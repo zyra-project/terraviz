@@ -1872,7 +1872,10 @@ your email.
 bootstrapped to `role='admin', status='active'` automatically.**
 Service tokens are excluded — a machine credential never
 self-elevates. So on a fresh node, you become the admin by signing
-in. No SQL required.
+in. No SQL required. **Do it before your Access policy admits anyone
+else**: whoever signs in first takes the role.
+[`SECURITY.md`](../SECURITY.md) has the rest of an operator's security
+checklist.
 
 Everyone after you lands at `reviewer`/`pending` (or
 `reviewer`/`active` if their domain is in
@@ -2556,6 +2559,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `VOICE_STREAM_MODEL` | plaintext | 14.5 | STT model override |
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
 | `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
+| `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch from, comma-separated exact hostnames. Only needed when legends live off NOAA's CDN and your R2 public base: without it Orbit skips describing those legends, nothing else changes |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
 | `CATALOG_R2_BUCKET` | plaintext | — | Bucket-name override |
 

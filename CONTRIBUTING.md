@@ -132,6 +132,9 @@ any alternatives you've considered.
 
 Open issues at <https://github.com/zyra-project/terraviz/issues>.
 
+**Security vulnerabilities are the exception:** report them privately, as
+[SECURITY.md](SECURITY.md) describes, never in a public issue or pull request.
+
 ---
 
 ## Code Style
