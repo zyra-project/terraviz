@@ -433,6 +433,17 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.colorTableLink).toBeUndefined()
   })
 
+  it('serves a single quote in a link percent-encoded', () => {
+    const wire = serializeDataset(
+      fakeRow({ thumbnail_ref: "https://upload.wikimedia.org/a/Earth's_City_Lights.jpg" }),
+      emptyDecoration,
+      fakeIdentity,
+      undefined,
+      r2Resolver,
+    )
+    expect(wire.thumbnailLink).toBe('https://upload.wikimedia.org/a/Earth%27s_City_Lights.jpg')
+  })
+
   it('omits fields when null even with the resolver bound', () => {
     const wire = serializeDataset(
       fakeRow({

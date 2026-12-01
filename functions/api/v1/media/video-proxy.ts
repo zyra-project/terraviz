@@ -80,9 +80,17 @@ const ALLOWED_CONTENT_TYPE_RE = /^(?:video\/|audio\/|image\/|application\/(?:vnd
 function safeContentType(upstream: string | null): string {
   const type = upstream?.split(';')[0].trim().toLowerCase() ?? ''
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type)) return 'application/octet-stream'
-  if (!ALLOWED_CONTENT_TYPE_RE.test(type) || type === 'image/svg+xml') return 'application/octet-stream'
+  // Any `+xml` type is rendered as an XML document when opened, where
+  // XHTML script runs (SVG among them); only the DASH manifest is media.
+  if (!ALLOWED_CONTENT_TYPE_RE.test(type) || (type.endsWith('+xml') && type !== 'application/dash+xml')) {
+    return 'application/octet-stream'
+  }
   return type
 }
+
+/** Off-list redirect pairs already logged by this isolate, so a video
+ *  that redirects is logged once rather than on every Range request. */
+const loggedRedirects = new Set<string>()
 
 /** On every answer, so nothing this proxy serves can run as a document
  *  on the app's origin, whatever its type: browsers render any `+xml`
@@ -170,7 +178,10 @@ async function handle(context: Parameters<PagesFunction<CatalogEnv>>[0], method:
     try {
       finalHost = new URL(upstream.url).hostname.toLowerCase()
     } catch { /* logged below as an unparseable host */ }
-    if (finalHost !== target.hostname.toLowerCase() && !allowed.has(finalHost)) {
+    const pair = `${target.hostname} -> ${finalHost || '(unparseable)'}`
+    if (finalHost !== target.hostname.toLowerCase() && !allowed.has(finalHost) && !loggedRedirects.has(pair)) {
+      if (loggedRedirects.size >= 256) loggedRedirects.clear()
+      loggedRedirects.add(pair)
       console.warn(`[video-proxy] ${target.hostname} redirected to unregistered host ${finalHost || '(unparseable)'}`)
     }
   }

@@ -147,6 +147,10 @@ describe('video-proxy', () => {
         ['video/mp4; codecs="avc1.42E01E"', 'video/mp4'],
         ['VIDEO/MP4', 'video/mp4'],
         ['application/vnd.apple.mpegurl', 'application/vnd.apple.mpegurl'],
+        ['application/dash+xml', 'application/dash+xml'],
+        // Any other +xml type renders as an XML document when opened.
+        ['image/x+xml', 'application/octet-stream'],
+        ['video/x+xml', 'application/octet-stream'],
       ]) {
         globalThis.fetch = vi.fn(async () => new Response('bytes', {
           status: 200,

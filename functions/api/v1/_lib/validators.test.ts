@@ -724,6 +724,8 @@ describe('auxiliary asset references', () => {
         'http://example.org/legacy/thumb.jpg',
         'https://example.org/a.png?v=2&size=large',
         // ERDDAP legends carry a literal `|`, which `new URL` keeps.
+        // A Wikimedia file name can carry `'`; it is served as %27.
+        "https://upload.wikimedia.org/wikipedia/commons/a/Earth's_City_Lights.jpg",
         'https://coastwatch.pfeg.noaa.gov/erddap/griddap/x.png?analysed_sst&.vars=longitude|latitude|time&.legend=Only',
         '',
         null,
@@ -749,6 +751,9 @@ describe('auxiliary asset references', () => {
         'r2:datasets//legend.png',
         'r2:datasets/x/legend.png"',
         'r2:',
+        // The URL parser repairs these; the served form would drop them.
+        'https:example.org/a.png',
+        'https:/example.org/a.png',
         '/relative/legend.png',
         'https://example.org/a.png\u0000',
       ]) {

@@ -135,7 +135,9 @@ export function readCurrentTime(): string | null {
  * off and the turn goes ahead without an image.
  */
 export function isImageDataUrl(url: string | null | undefined): url is string {
-  return !!url && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]/i.test(url)
+  // The chat route's own rule (`IMAGE_DATA_URL_RE` in
+  // functions/api/chat/completions.ts), so nothing this accepts is refused there.
+  return !!url && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(url)
 }
 
 /** Fetch a legend image URL and encode it as a full data URL.

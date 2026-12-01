@@ -31,27 +31,33 @@ the day this lands**: the diff is public from the merge.
     in `LEGEND_PROXY_HOSTS`. Without it, Orbit doesn't describe those
     legends. Nothing else changes.
 - **`/api/v1/media/video-proxy`** sandboxes every answer and re-emits only
-  the upstream's parsed media type from an allow-list, so SVG and anything
-  else non-media is served as `application/octet-stream`. It still follows
-  redirects (video CDNs need them) and logs any that land on a host that
-  is not a registered video source.
+  the upstream's parsed media type from an allow-list, so SVG, any other
+  `+xml` type but a DASH manifest, and anything non-media is served as
+  `application/octet-stream`. It still follows redirects (video CDNs need
+  them) and logs, once per pair, any that land on a host that is not a
+  registered video source.
 - **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
   `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
-  must be an `r2:` key or an http(s) URL, at most 1024 characters, with no
-  whitespace, quotes (single or double), angle brackets, backticks or
-  backslashes.
+  must be an `r2:` key or a URL starting `http://` or `https://`, at most
+  1024 characters, with no whitespace, double quotes, angle brackets,
+  backticks or backslashes. A single quote is allowed and served
+  percent-encoded.
   - **Behaviour change (publish API):** a value outside that rule is a 400
     with code `invalid_ref`; these fields can now also return `too_long` and
     `invalid_type`. Publishing re-checks a dataset's stored refs.
   - **Behaviour change (catalog API):** `thumbnailLink`, `legendLink`,
     `closedCaptionLink` and `colorTableLink` are served only as http(s)
-    URLs with none of the refused characters; any other stored value is
-    omitted. So are the `thumbnail_url` fields of `/api/v1/tours` and
-    `/api/v1/featured` ([docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md)).
-    The catalog's KV snapshot key moves to `catalog:snapshot:v2`, so the
-    cached catalog rebuilds on its first read after the deploy: no step
-    needed. If your node serves the federation feed, ask subscribers for
-    one full resync.
+    URLs with none of the refused characters (a single quote
+    percent-encoded); any other stored value is omitted. So are the
+    `thumbnail_url` fields of `/api/v1/tours` and `/api/v1/featured`
+    ([docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md)), and the
+    featured list no longer falls back to `R2_S3_ENDPOINT` URLs, which 403
+    on a private bucket. The catalog's KV snapshot key moves to
+    `catalog:snapshot:v2`, so the cached catalog rebuilds on its first read
+    after the deploy: no step needed. Every publisher write also deletes
+    the old key, so rolling back across this release serves the catalog
+    as it is, not as it was. If your node serves the federation feed, ask
+    subscribers for one full resync.
   - **Operators, before upgrading:** a stored value outside the rule blocks
     every later save of that dataset. Find them, and fix or clear each one
     (the CLI can send `null`):
@@ -66,7 +72,8 @@ the day this lands**: the diff is public from the merge.
     )
     SELECT * FROM refs WHERE v IS NOT NULL AND v <> '' AND (
       (v NOT GLOB 'r2:*' AND v NOT GLOB 'https://*' AND v NOT GLOB 'http://*')
-      OR v GLOB '*[<>"'' `\]*' OR length(v) > 1024
+      OR v GLOB '*[<>" `\]*' OR length(v) > 1024
+      OR v GLOB ('*[' || char(9, 10, 11, 12, 13) || ']*')
     );
     ```
 

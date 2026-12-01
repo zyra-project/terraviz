@@ -4,9 +4,11 @@
 /**
  * Build a publicly-readable URL for an R2 object key.
  *
- * Centralised here so the manifest endpoint, the docent's featured-
- * list helper, and any future consumer all agree on resolution
- * order. Tries:
+ * Centralised here so the manifest endpoint, the featured list and
+ * any future consumer agree on resolution order (the featured list
+ * and the tour list serve through `resolveServableAssetUrl`, the
+ * strict path, so the `R2_S3_ENDPOINT` fallback below does not reach
+ * them). Tries:
  *
  *   1. `R2_PUBLIC_BASE` — operator-configured custom-domain origin
  *      (e.g. `https://assets.terraviz.example.com`).
@@ -166,27 +168,42 @@ export function resolveHttpAssetUrl(
   ref: string | null | undefined,
 ): string | null {
   const resolved = resolveAssetRefStrict(env, ref)
-  return isServableHttpUrl(resolved) ? resolved : null
+  return resolved && /^https?:\/\//i.test(resolved) ? resolved : null
 }
 
-/** Characters no served link may carry, because a client writing it
- *  into markup could have its attribute or tag ended by them:
- *  whitespace, quotes, angle brackets, backtick, backslash and
- *  control characters. An R2 URL never has them (`encodeR2Key`). */
+/** Characters no served display link may carry, because a client
+ *  writing it into markup could have its attribute or tag ended by
+ *  them: whitespace, double quote, angle brackets, backtick, backslash
+ *  and control characters. An R2 URL never has them (`encodeR2Key`).
+ *  A single quote is not refused but percent-encoded, below. */
 // eslint-disable-next-line no-control-regex
-const MARKUP_UNSAFE_RE = /[\s"'<>`\\\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/
+const MARKUP_UNSAFE_RE = /[\s"<>`\\\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/
 
 /**
- * Is this a link the node may serve as an asset URL: absolute http(s),
- * with none of {@link MARKUP_UNSAFE_RE}'s characters? The write
- * validator (`isValidAssetRef`) holds new refs to the same characters;
- * this holds the *served* value to them too, so a ref stored before
- * that validator existed is omitted rather than handed to every
- * consumer of the catalog. Single quote is refused here though a write
- * allows it, since a consumer may quote with either.
+ * A link as the node serves it for display (a thumbnail, legend,
+ * caption or colour table), or null: absolute http(s), none of
+ * {@link MARKUP_UNSAFE_RE}'s characters, and a single quote
+ * percent-encoded, so a consumer quoting attributes either way cannot
+ * have one ended. The write validator (`isValidAssetRef`) holds new
+ * refs to the same characters; this holds the *served* value to them
+ * too, so a ref stored before that validator existed is omitted rather
+ * than handed to every consumer of the catalog.
+ *
+ * Only for display links. `resolveHttpAssetUrl` stays scheme-only,
+ * because it also resolves `data_ref` and `license_url` for fetches,
+ * which carry no such write rule and can legitimately hold `'` or `>`
+ * (a Wikimedia file name, an ERDDAP query).
  */
-export function isServableHttpUrl(url: string | null | undefined): url is string {
-  return !!url && /^https?:\/\//i.test(url) && !MARKUP_UNSAFE_RE.test(url)
+export function toServableLink(url: string | null | undefined): string | null {
+  if (!url || !/^https?:\/\//i.test(url) || MARKUP_UNSAFE_RE.test(url)) return null
+  return url.replace(/'/g, '%27')
+}
+
+/** `resolveAssetRefStrict` held to {@link toServableLink}, for a
+ *  display link served outside the dataset serializer (the tour list,
+ *  the featured list). */
+export function resolveServableAssetUrl(env: CatalogEnv, ref: string | null | undefined): string | null {
+  return toServableLink(resolveAssetRefStrict(env, ref))
 }
 
 /**

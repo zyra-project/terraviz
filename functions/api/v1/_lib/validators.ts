@@ -353,13 +353,15 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
 const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
 
 /** Characters refused in a stored ref because they could end the
- *  attribute or tag a client writes it into: whitespace, both quotes,
+ *  attribute or tag a client writes it into: whitespace, double quote,
  *  angle brackets, backtick and backslash. The serializer holds served
- *  links to the same set (`isServableHttpUrl`), so a ref that saves is
- *  a ref that is served. `| ^ { }` are allowed: real URLs carry them
- *  (an ERDDAP legend's `.vars=longitude|latitude|sst`), and none can
- *  break out of an escaped, quoted attribute. */
-const NOT_IN_A_URL_RE = /[\s"'<>`\\]/
+ *  links to the same set (`toServableLink`), so a ref that saves is a
+ *  ref that is served; a single quote is allowed (a Wikimedia file name
+ *  can carry one) and served percent-encoded. `| ^ { }` are allowed:
+ *  real URLs carry them (an ERDDAP legend's
+ *  `.vars=longitude|latitude|sst`), and none can break out of an
+ *  escaped, quoted attribute. */
+const NOT_IN_A_URL_RE = /[\s"<>`\\]/
 
 /** Whether a value is an `r2:` reference or an http(s) URL a client can
  *  safely write into markup, within `maxLen` characters. */
@@ -369,7 +371,9 @@ export function isValidAssetRef(value: string, maxLen = 1024): boolean {
     const key = value.slice('r2:'.length)
     return R2_REF_KEY_RE.test(key) && !key.split('/').some(s => s === '.' || s === '..')
   }
-  return looksLikeUrl(value)
+  // A literal `http://` or `https://`: the URL parser repairs
+  // `https:example.org/a.png`, which the served form would then drop.
+  return /^https?:\/\//i.test(value) && looksLikeUrl(value)
 }
 
 /**
@@ -395,7 +399,7 @@ export function validateAssetRef(field: string, value: unknown, errors: Validati
     errors.push(err(
       field,
       'invalid_ref',
-      `${field} must be an r2: reference or an http(s) URL, with no spaces, quotes, angle brackets, backticks or backslashes (percent-encode them).`,
+      `${field} must be an r2: reference or an http(s) URL starting http:// or https://, with no spaces, double quotes, angle brackets, backticks or backslashes (percent-encode them).`,
     ))
   }
 }

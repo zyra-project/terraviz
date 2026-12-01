@@ -15,9 +15,11 @@ major (`/schema/v2/`) and an entry with a migration note.
 
 - **`thumbnailLink`, `legendLink`, `closedCaptionLink` and
   `colorTableLink` are served only as absolute http(s) URLs** with no
-  whitespace, quotes, angle brackets, backtick, backslash or control
-  characters. A stored value that does not resolve to one is omitted, as
-  an unresolved `r2:` ref already was. Applies to `/api/v1/catalog`,
+  whitespace, double quote, angle brackets, backtick, backslash or control
+  characters, and a single quote percent-encoded. A stored value that does
+  not resolve to one is omitted, as an unresolved `r2:` ref already was.
+  So are the `thumbnail_url` fields of `/api/v1/tours` and
+  `/api/v1/featured`. Applies to `/api/v1/catalog`,
   `/api/v1/datasets/:id`, the preview route and the federation feed.
   No name, type or schema change: the fields were already optional, so
   a reader that handles their absence is unaffected. **Readers must

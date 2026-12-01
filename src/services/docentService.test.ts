@@ -3277,7 +3277,7 @@ describe('isImageDataUrl', () => {
     const { isImageDataUrl } = await import('./docentService')
     expect(isImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true)
     expect(isImageDataUrl('data:image/png;base64,iVBORw0K')).toBe(true)
-    for (const url of ['data:,', 'data:image/png;base64,', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.org/a.png', '', null, undefined]) {
+    for (const url of ['data:,', 'data:image/png;base64,', 'data:image/PNG;base64,iVBORw0K', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.org/a.png', '', null, undefined]) {
       expect(isImageDataUrl(url), String(url)).toBe(false)
     }
   })

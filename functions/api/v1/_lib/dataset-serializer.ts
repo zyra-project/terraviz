@@ -20,7 +20,7 @@
  * follow the manifest link.
  */
 
-import { isServableHttpUrl } from './r2-public-url'
+import { toServableLink } from './r2-public-url'
 import {
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
@@ -216,7 +216,7 @@ export type DataRefResolver = (dataRef: string) => string | null
  * rows on NOAA CloudFront still serialize correctly.
  *
  * The callback shape lets the serializer stay env-agnostic — the
- * route handler binds it once via `resolveAssetRef` from
+ * route handler binds it once via `resolveAssetRefStrict` from
  * `r2-public-url.ts`. When omitted, the serializer passes refs
  * through verbatim (useful in tests that don't care about R2
  * resolution), but the four auxiliary links are still served only
@@ -271,7 +271,7 @@ function nonBlank(v: string | null | undefined): string | undefined {
  * every consumer of the catalog, and the write validator only gates
  * new writes, so a value stored before it existed is dropped here. */
 function httpLink(url: string | undefined): string | undefined {
-  return isServableHttpUrl(url) ? url : undefined
+  return toServableLink(url) ?? undefined
 }
 
 /** Apply an optional asset-ref resolver, falling back to
