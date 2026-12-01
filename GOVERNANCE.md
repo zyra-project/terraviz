@@ -193,8 +193,7 @@ canonical repository and ships to all forks. No node runs a version with a
 known-fixed vulnerability because the fix was scoped to one operator. If the
 word "hardened" is used to describe a NOAA build, that is a signal to check
 which direction the hardening is flowing, because publishing the unhardened
-build to the public is the wrong way round. How vulnerabilities are reported
-and disclosed is in [`SECURITY.md`](SECURITY.md).
+build to the public is the wrong way round.
 
 **If NOAA-specific code becomes genuinely necessary**, it lands in the
 canonical repository behind a flag or configuration gate rather than as a

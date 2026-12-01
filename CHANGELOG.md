@@ -88,13 +88,45 @@ the day this lands**: the diff is public from the merge.
   - **Operators:** these limits are per isolate. Put a Cloudflare WAF
     rate-limiting rule on `/api/chat/completions` and `/api/voice/*`, or
     turn Orbit off if you don't use it ([SECURITY.md](SECURITY.md#for-node-operators)).
+- **`/api/feedback` and `/api/general-feedback`** bound what an anonymous
+  caller can store. Their rows live in the same D1 database as the catalog,
+  and an over-long field or an unbounded body let anyone fill it, which
+  stops every catalog write. Both routes now rate-limit each caller (an
+  IPv6 /64 or an IPv4 address) before reading the body, count the body
+  while reading it, and cap every stored field, so no row exceeds about
+  210 KB. Each feedback table also has a node-wide budget for a
+  rolling day, applied as part of the insert, so a burst of concurrent
+  requests cannot overshoot it: 200 Orbit ratings, and 100 reports shared
+  by the Help form and the standalone widget. Together they grow by at most
+  about 55 MB a day.
+  - **Behaviour change:** past the budget, a new rating or report gets a 503
+    with `Retry-After` until the oldest rows age out. A comment or tags
+    added to a stored rating are still accepted. The Help form shows the
+    error, and the standalone widget falls back to email. An Orbit rating
+    whose message id is over 128 characters is a 400. Stored fields are
+    shorter: the conversation keeps the newest messages that fit in 48 KB
+    (it was up to 500,000 characters), the system prompt 64 KB (was
+    100,000 characters), the rated reply 16 KB (was 50,000) and your
+    message 8 KB (was 10,000). The Help form's screenshot must be valid
+    base64.
+  - **What it does not do:** the budget limits how fast feedback grows, not
+    how much there is. Nothing deletes old feedback, so a caller who spends
+    it every day adds about 55 MB a day until you delete the flood. Anyone
+    can spend it with 200 ratings or 100 reports, which stops new feedback
+    for everyone until the rows age out. Widget screenshots go to R2, up to
+    9 MB each, so at most about 900 MB a day.
+  - **Operators:** add `/api/feedback` and `/api/general-feedback` to the
+    WAF rate-limiting rule above, and check **/publish/feedback** if new
+    feedback stops arriving. Or turn Feedback off under Features if you
+    don't review it.
 - **`.github/workflows/zyra-run.yml`** reads the dispatch payload's ids from
   environment variables, never inline in a script.
   - **Operators:** the workflow runs from your default branch, so syncing
     is the fix.
-- **[SECURITY.md](SECURITY.md)** is new: how to report a vulnerability
-  privately, and an operator checklist (first admin, dispatch token scope,
-  bounding the AI endpoints).
+- **[SECURITY.md](SECURITY.md#for-node-operators)** gains a section for
+  node operators: creating the first admin, the dispatch token's scope, and
+  bounding the public AI and feedback endpoints. It also says those
+  endpoints need no sign-in by design.
 - **Past exposure.** To check a node:
   - Run the query above and look at who last edited any row it returns.
   - In your fork's Actions history, look for a `zyra-run` run whose

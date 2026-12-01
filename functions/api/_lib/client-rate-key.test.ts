@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, expect, it } from 'vitest'
-import { clientRateKey } from './client-rate-key'
+import { RATE_WINDOW_MS, clientRateKey, makeRateLimiter } from './client-rate-key'
 
 describe('clientRateKey', () => {
   it('keys an IPv4 address as it is', () => {
@@ -34,5 +34,25 @@ describe('clientRateKey', () => {
   it('puts an address that will not parse in one shared bucket', () => {
     expect(clientRateKey('not:an:address::zz')).toBe('unknown')
     expect(clientRateKey('1:2:3:4:5:6:7:8:9')).toBe('unknown')
+  })
+})
+
+describe('makeRateLimiter', () => {
+  const T0 = 1_000_000
+
+  it('counts in a minute window unless given another', () => {
+    const limited = makeRateLimiter(2)
+    expect([limited('192.0.2.1', T0), limited('192.0.2.1', T0), limited('192.0.2.1', T0)]).toEqual([false, false, true])
+    expect(limited('192.0.2.1', T0 + RATE_WINDOW_MS + 1)).toBe(false)
+  })
+
+  it('holds a longer window when given one', () => {
+    const HOUR = 3_600_000
+    const limited = makeRateLimiter(2, HOUR)
+    limited('192.0.2.1', T0)
+    limited('192.0.2.1', T0)
+    // Past a minute, still inside the hour: still limited.
+    expect(limited('192.0.2.1', T0 + RATE_WINDOW_MS + 1)).toBe(true)
+    expect(limited('192.0.2.1', T0 + HOUR + 1)).toBe(false)
   })
 })

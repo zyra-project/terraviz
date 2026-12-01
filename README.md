@@ -456,9 +456,6 @@ See **[ROADMAP.md](ROADMAP.md)** for the web app roadmap and **[docs/DESKTOP_APP
 
 ## 🐛 Reporting Issues
 
-**Found a security vulnerability?** Report it privately, as
-[SECURITY.md](SECURITY.md) describes, not in a public issue.
-
 When you find issues, note:
 1. Browser and OS
 2. Console errors (if any)
