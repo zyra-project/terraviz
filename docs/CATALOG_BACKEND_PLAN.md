@@ -2027,8 +2027,10 @@ services.
 **Mitigations:** every server-side fetch passes through a single
 `safeFetch()` helper that:
 - Resolves the hostname before the request and rejects RFC-1918,
-  loopback, link-local, and `0.0.0.0/8` ranges (the existing
-  `/api/legend` does this; codify it).
+  loopback, link-local, and `0.0.0.0/8` ranges. (`/api/legend` no
+  longer relies on this: it fetches only from an allow-list of legend
+  hosts, refuses redirects, and serves raster types only. See
+  `functions/api/legend.ts`.)
 - Rejects redirects to such ranges (re-resolve on each hop).
 - Caps response size and timeout.
 - Has no access to D1/KV/R2 bindings — runs in a subworker or via

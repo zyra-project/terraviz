@@ -16,6 +16,75 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Security fixes: proxies, dataset links, chat bounds, zyra-run
+
+Fixes for privately reported vulnerabilities; the advisory on the
+repository's Security tab has the detail. **Sync your fork and redeploy
+the day this lands**: the diff is public from the merge.
+
+- **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
+  your `R2_PUBLIC_BASE` host, and exact hostnames in the new optional
+  plaintext variable `LEGEND_PROXY_HOSTS`. It refuses redirects, serves PNG,
+  JPEG, WebP and GIF only, up to 1 MB, and every answer is inert as a
+  document.
+  - **Operators:** if your datasets' legends live on another host, list it
+    in `LEGEND_PROXY_HOSTS`. Without it, Orbit doesn't describe those
+    legends. Nothing else changes.
+- **`/api/v1/media/video-proxy`** sandboxes every answer, serves SVG as
+  `application/octet-stream`, and refuses a redirect that lands on a host
+  that is not a registered video source.
+- **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
+  `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
+  must be an `r2:` key or an http(s) URL, at most 1024 characters, with no
+  whitespace, quotes, angle brackets, backticks or backslashes.
+  - **Behaviour change (publish API):** a value outside that rule is a 400
+    with code `invalid_ref`; these fields can now also return `too_long` and
+    `invalid_type`. Publishing re-checks a dataset's stored refs.
+  - **Behaviour change (catalog API):** `thumbnailLink`, `legendLink`,
+    `closedCaptionLink` and `colorTableLink` are served only as http(s)
+    URLs; any other stored value is omitted.
+  - **Operators, before upgrading:** a stored value outside the rule blocks
+    every later save of that dataset. Find them, and fix or clear each one
+    (the CLI can send `null`):
+
+    ```sql
+    WITH refs AS (
+      SELECT 'datasets' t, id, 'thumbnail_ref' c, thumbnail_ref v FROM datasets
+      UNION ALL SELECT 'datasets', id, 'legend_ref', legend_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'caption_ref', caption_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'color_table_ref', color_table_ref FROM datasets
+      UNION ALL SELECT 'tours', id, 'thumbnail_ref', thumbnail_ref FROM tours
+    )
+    SELECT * FROM refs WHERE v IS NOT NULL AND v <> '' AND (
+      (v NOT GLOB 'r2:*' AND v NOT GLOB 'https://*' AND v NOT GLOB 'http://*')
+      OR v GLOB '*[<>"'' `\]*' OR length(v) > 1024
+    );
+    ```
+
+    Run it with `npx wrangler d1 execute <catalog database> --remote
+    --command "…"`. It is read-only.
+- **`/api/chat/completions`** honours only the model names `/api/models`
+  lists (any other name gets the default), reads at most 2 MB, accepts only
+  the message shape Orbit sends, with at most 200,000 characters of text,
+  4 images (base64 raster data URLs) and 32 tools, and rate-limits requests
+  that carry no client address. Its per-caller limit counts an IPv6 /64 as
+  one caller, as the voice routes already did.
+  - **Operators:** these limits are per isolate. Put a Cloudflare WAF
+    rate-limiting rule on `/api/chat/completions` and `/api/voice/*`, or
+    turn Orbit off if you don't use it ([SECURITY.md](SECURITY.md#for-node-operators)).
+- **`.github/workflows/zyra-run.yml`** reads the dispatch payload's ids from
+  environment variables, never inline in a script.
+  - **Operators:** the workflow runs from your default branch, so syncing
+    is the fix.
+- **[SECURITY.md](SECURITY.md)** is new: how to report a vulnerability
+  privately, and an operator checklist (first admin, dispatch token scope,
+  bounding the AI endpoints).
+- **Past exposure.** To check a node:
+  - Run the query above and look at who last edited any row it returns.
+  - In your fork's Actions history, look for a `zyra-run` run whose
+    **Validate payload** step failed. If you find one, rotate the Access
+    service token, the R2 keys and the dispatch token.
+
 ## Unreleased - Feedback admin routes verify the Access token
 
 - The six feedback admin routes (`/api/feedback-admin` and the older

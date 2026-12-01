@@ -190,11 +190,11 @@ to need a fork-only patch should first be tried as configuration.
 
 **Security fixes flow upstream and reach every node.** Hardening lands in the
 canonical repository and ships to all forks. No node runs a version with a
-known-fixed vulnerability because the fix was scoped to one operator. How
-vulnerabilities are reported and disclosed is in [`SECURITY.md`](SECURITY.md). If the
+known-fixed vulnerability because the fix was scoped to one operator. If the
 word "hardened" is used to describe a NOAA build, that is a signal to check
 which direction the hardening is flowing, because publishing the unhardened
-build to the public is the wrong way round.
+build to the public is the wrong way round. How vulnerabilities are reported
+and disclosed is in [`SECURITY.md`](SECURITY.md).
 
 **If NOAA-specific code becomes genuinely necessary**, it lands in the
 canonical repository behind a flag or configuration gate rather than as a
