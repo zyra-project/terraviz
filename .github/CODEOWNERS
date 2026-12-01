@@ -1,0 +1,31 @@
+# GSL code owners for NOAA-GSL/terraviz.
+#
+# GitHub reads .github/CODEOWNERS ahead of the root CODEOWNERS file that
+# comes from upstream, so this file does not conflict with an upstream sync.
+#
+# With "require code owner review" on in the rulesets, a pull request that
+# touches these paths needs an approval from one of the people named here,
+# and it cannot be the person who opened the pull request. A code owner
+# needs write access to the repository for the approval to count.
+#
+# Replace the individual handles with a team (@NOAA-GSL/<team>) once one
+# exists.
+
+# Anything that changes what runs in Actions or what holds credentials.
+/.github/            @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+
+# Cloudflare resource IDs and the Pages headers and routing files. The
+# headers file holds the framing rules and the permissions policy. The
+# policy that limits which outside hosts the browser may contact is NOT
+# here: it is a response-header rule on the Cloudflare zone, so this file
+# does not gate changes to that list.
+/wrangler.toml       @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/public/_headers     @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/public/_routes.json @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+
+# Schema changes: migrations are forward-only on D1.
+/migrations/         @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+
+# Dependency manifests.
+/package.json        @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/package-lock.json   @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
