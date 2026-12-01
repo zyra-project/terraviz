@@ -18,9 +18,11 @@ referenced in [`README.md`](README.md).
 
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
-Fixes for privately reported vulnerabilities, and for one found while
-fixing them; the two advisories on the repository's Security tab have the
-detail. **Sync your fork and redeploy
+Fixes for privately reported vulnerabilities
+([GHSA-q5hr-hvrh-q2fr](https://github.com/zyra-project/terraviz/security/advisories/GHSA-q5hr-hvrh-q2fr)),
+and for one found while fixing them, in the feedback routes
+([GHSA-3p6v-hqqr-v34f](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3p6v-hqqr-v34f)).
+The advisories have the detail. **Sync your fork and redeploy
 the day this lands**: the diff is public from the merge.
 
 - **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
