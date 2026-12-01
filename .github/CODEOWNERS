@@ -20,6 +20,7 @@
 # here: it is a response-header rule on the Cloudflare zone, so this file
 # does not gate changes to that list.
 /wrangler.toml       @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
+/wrangler.staging.toml @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 /public/_headers     @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 /public/_routes.json @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 
