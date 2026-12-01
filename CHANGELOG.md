@@ -16,10 +16,11 @@ referenced in [`README.md`](README.md).
 
 ---
 
-## Unreleased - Security fixes: proxies, dataset links, chat bounds, zyra-run
+## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
-Fixes for privately reported vulnerabilities; the advisory on the
-repository's Security tab has the detail. **Sync your fork and redeploy
+Fixes for privately reported vulnerabilities, and for one found while
+fixing them; the two advisories on the repository's Security tab have the
+detail. **Sync your fork and redeploy
 the day this lands**: the diff is public from the merge.
 
 - **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
