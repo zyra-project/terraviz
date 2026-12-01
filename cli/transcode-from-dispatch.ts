@@ -157,6 +157,13 @@ export type Args =
 
 const FRAME_EXTENSION_ALLOWLIST = new Set(['png', 'jpg', 'webp'])
 
+/** A rejected argument as an error message shows it: quoted and
+ *  escaped, so a newline in a dispatch payload value cannot start a
+ *  workflow command in the runner's log. */
+function shown(value: string | null): string {
+  return value === null ? '(missing)' : JSON.stringify(value)
+}
+
 export function parseArgs(argv: readonly string[]): Args | { error: string } {
   const get = (name: string): string | null => {
     const prefix = `--${name}=`
@@ -167,16 +174,16 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
 
   const datasetId = get('dataset-id')
   if (!datasetId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(datasetId)) {
-    return { error: `--dataset-id must be a ULID (26 base32 chars); got ${datasetId ?? '(missing)'}` }
+    return { error: `--dataset-id must be a ULID (26 base32 chars); got ${shown(datasetId)}` }
   }
   const uploadId = get('upload-id')
   if (!uploadId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(uploadId)) {
-    return { error: `--upload-id must be a ULID (26 base32 chars); got ${uploadId ?? '(missing)'}` }
+    return { error: `--upload-id must be a ULID (26 base32 chars); got ${shown(uploadId)}` }
   }
   const sourceDigest = get('source-digest')
   if (!sourceDigest || !/^sha256:[0-9a-f]{64}$/.test(sourceDigest)) {
     return {
-      error: `--source-digest must be sha256:<64-hex>; got ${sourceDigest ?? '(missing)'}`,
+      error: `--source-digest must be sha256:<64-hex>; got ${shown(sourceDigest)}`,
     }
   }
   const workdir = get('workdir') ?? `/tmp/terraviz-transcode/${datasetId}-${uploadId}`
@@ -190,7 +197,7 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
   const sourceKindRaw = get('source-kind') ?? 'video'
   if (sourceKindRaw !== 'video' && sourceKindRaw !== 'frames') {
     return {
-      error: `--source-kind must be 'video' or 'frames'; got "${sourceKindRaw}"`,
+      error: `--source-kind must be 'video' or 'frames'; got ${shown(sourceKindRaw)}`,
     }
   }
   const sourceKind = sourceKindRaw as SourceKind
@@ -206,7 +213,7 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
     const expectedSourceKey = `uploads/${datasetId}/${uploadId}/source.mp4`
     if (!sourceKey || sourceKey !== expectedSourceKey) {
       return {
-        error: `--source-key must equal ${expectedSourceKey}; got ${sourceKey ?? '(missing)'}`,
+        error: `--source-key must equal ${expectedSourceKey}; got ${shown(sourceKey)}`,
       }
     }
     return {
@@ -230,13 +237,13 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
     frameCount > MAX_IMAGE_SEQUENCE_FRAMES
   ) {
     return {
-      error: `--frame-count must be a positive integer ≤ ${MAX_IMAGE_SEQUENCE_FRAMES}; got ${frameCountRaw ?? '(missing)'}`,
+      error: `--frame-count must be a positive integer ≤ ${MAX_IMAGE_SEQUENCE_FRAMES}; got ${shown(frameCountRaw)}`,
     }
   }
   const frameExtension = get('frame-extension')
   if (!frameExtension || !FRAME_EXTENSION_ALLOWLIST.has(frameExtension)) {
     return {
-      error: `--frame-extension must be one of ${[...FRAME_EXTENSION_ALLOWLIST].join(', ')}; got ${frameExtension ?? '(missing)'}`,
+      error: `--frame-extension must be one of ${[...FRAME_EXTENSION_ALLOWLIST].join(', ')}; got ${shown(frameExtension)}`,
     }
   }
   return {
