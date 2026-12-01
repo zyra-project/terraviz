@@ -713,7 +713,7 @@ describe('playback_fps', () => {
 
 describe('auxiliary asset references', () => {
   const draft = { title: 'Dataset', format: 'image/png' }
-  const FIELDS = ['thumbnail_ref', 'legend_ref', 'caption_ref'] as const
+  const FIELDS = ['thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref'] as const
 
   it('accepts r2: keys and http(s) URLs, and leaves blanks alone', () => {
     for (const field of FIELDS) {
@@ -723,6 +723,8 @@ describe('auxiliary asset references', () => {
         'https://d3sik7mbbzunjo.cloudfront.net/land/drought/colorbar-drought.png',
         'http://example.org/legacy/thumb.jpg',
         'https://example.org/a.png?v=2&size=large',
+        // ERDDAP legends carry a literal `|`, which `new URL` keeps.
+        'https://coastwatch.pfeg.noaa.gov/erddap/griddap/x.png?analysed_sst&.vars=longitude|latitude|time&.legend=Only',
         '',
         null,
         undefined,
@@ -760,6 +762,18 @@ describe('auxiliary asset references', () => {
         expect.objectContaining({ field, code: 'invalid_type' }),
       )
     }
+  })
+
+  it('holds a stored ref to the rule when the dataset is published', () => {
+    const publishable = {
+      title: 'Dataset', slug: 'a-dataset', format: 'image/png', data_ref: 'r2:datasets/x/a.png',
+      visibility: 'public', license_spdx: 'CC0-1.0', abstract: 'An abstract.',
+    }
+    expect(validateForPublish({ ...publishable, legend_ref: 'r2:datasets/x/legend.png' })
+      .filter(e => e.field.endsWith('_ref'))).toEqual([])
+    expect(validateForPublish({ ...publishable, legend_ref: 'x" onerror="alert(1)' })).toContainEqual(
+      expect.objectContaining({ field: 'legend_ref', code: 'invalid_ref' }),
+    )
   })
 
   it('holds a tour thumbnail to the same rule', () => {

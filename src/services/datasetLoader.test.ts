@@ -114,8 +114,18 @@ describe('displayDatasetInfo', () => {
     const thumb = imgs[0] as HTMLImageElement
     expect(thumb.hasAttribute('onerror')).toBe(false)
     expect(thumb.hasAttribute('data-x')).toBe(false)
-    expect(thumb.getAttribute('src')).toBe(payload)
+    expect(thumb.getAttribute('src')).toMatch(/^https:\/\/example\.com\/x\.png/)
     expect(document.querySelector('#info-body b')).toBeNull()
+  })
+
+  it('does not let an entity-spelled scheme through as a relative link', () => {
+    for (const payload of ['&#x6a;avascript:alert(1)', 'javascript&colon;alert(1)', 'javascript&#58;alert(1)']) {
+      displayDatasetInfo(makeDataset({ legendLink: payload, thumbnailLink: payload }), [], vi.fn())
+      for (const el of document.querySelectorAll<HTMLElement>('#info-body [href], #info-body [src]')) {
+        const url = el.getAttribute('href') ?? el.getAttribute('src')!
+        expect(url, payload).toMatch(/^https?:\/\//)
+      }
+    }
   })
 
   it('drops a legend or thumbnail link that is not http(s)', () => {

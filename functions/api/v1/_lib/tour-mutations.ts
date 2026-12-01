@@ -17,7 +17,7 @@ import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
 import {
   deriveSlug,
-  looksLikeUrl,
+  isValidAssetRef,
   validateTourDraft,
   type TourDraftBody,
   type ValidationError,
@@ -125,11 +125,7 @@ export async function createDraftTour(
   // bounded — anything else is dropped rather than stored.
   const rawThumb = overrides.thumbnailRef
   const thumbnailRef =
-    typeof rawThumb === 'string' &&
-    rawThumb.length <= 2048 &&
-    (rawThumb.startsWith('r2:') || looksLikeUrl(rawThumb))
-      ? rawThumb
-      : null
+    typeof rawThumb === 'string' && isValidAssetRef(rawThumb, 2048) ? rawThumb : null
   const slug = await ensureUniqueSlug(db, deriveSlug(title))
   const now = new Date().toISOString()
   const ref = tourDraftR2Ref(id)

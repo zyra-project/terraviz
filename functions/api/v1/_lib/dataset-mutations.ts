@@ -1024,6 +1024,10 @@ export async function publishDataset(
     license_spdx: row.license_spdx ?? undefined,
     license_statement: row.license_statement ?? undefined,
     abstract: row.abstract ?? undefined,
+    thumbnail_ref: row.thumbnail_ref ?? undefined,
+    legend_ref: row.legend_ref ?? undefined,
+    caption_ref: row.caption_ref ?? undefined,
+    color_table_ref: row.color_table_ref ?? undefined,
   })
   if (errors.length) return { ok: false, status: 400, errors }
 

@@ -262,6 +262,14 @@ function nonBlank(v: string | null | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed
 }
 
+/** An auxiliary link as served: an http(s) URL or nothing. A stored
+ * ref the resolver passes through (anything not `r2:`) reaches every
+ * consumer of the catalog, and the write validator only gates new
+ * writes, so a value stored before it existed is dropped here. */
+function httpLink(url: string | undefined): string | undefined {
+  return url && /^https?:\/\//i.test(url) ? url : undefined
+}
+
 /** Apply an optional asset-ref resolver, falling back to
  * verbatim passthrough when none is provided. */
 function resolveAsset(
@@ -400,10 +408,10 @@ export function serializeDataset(
     dataLink: manifestLink(identity.base_url, row.id),
     organization: nonNull(row.organization),
     abstractTxt: nonNull(row.abstract),
-    thumbnailLink: resolveAsset(row.thumbnail_ref, resolveAssetRef),
-    legendLink: resolveAsset(row.legend_ref, resolveAssetRef),
-    closedCaptionLink: resolveAsset(row.caption_ref, resolveAssetRef),
-    colorTableLink: resolveAsset(row.color_table_ref, resolveAssetRef),
+    thumbnailLink: httpLink(resolveAsset(row.thumbnail_ref, resolveAssetRef)),
+    legendLink: httpLink(resolveAsset(row.legend_ref, resolveAssetRef)),
+    closedCaptionLink: httpLink(resolveAsset(row.caption_ref, resolveAssetRef)),
+    colorTableLink: httpLink(resolveAsset(row.color_table_ref, resolveAssetRef)),
     websiteLink: nonNull(row.website_link),
     startTime: nonNull(row.start_time),
     endTime: nonNull(row.end_time),

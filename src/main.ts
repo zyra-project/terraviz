@@ -8,6 +8,7 @@
  * No dataset param = just the default Earth globe
  */
 
+import { httpUrlOrNull } from './ui/domUtils'
 import { MapRenderer } from './services/mapRenderer'
 import { ViewportManager, type ViewLayout } from './services/viewportManager'
 
@@ -1986,7 +1987,9 @@ class InteractiveSphere {
     for (let slot = 0; slot < this.panelStates.length; slot++) {
       const panel = this.panelStates[slot]
       const dataset = panel?.dataset ?? null
-      const legendLink = dataset?.legendLink ?? null
+      // Held to http(s) as the info panel's legend is (`httpUrlOrNull`),
+      // so a link one surface drops is not shown by the other.
+      const legendLink = httpUrlOrNull(dataset?.legendLink)
 
       // Decide whether this panel gets a floating legend:
       // - Off entirely if the Legend toggle is off

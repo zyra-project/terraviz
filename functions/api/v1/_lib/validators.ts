@@ -352,10 +352,23 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
  *  `-`, none empty. `.` and `..` segments are refused separately. */
 const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
 
-/** Characters that cannot appear in a URL as written. `new URL()`
- *  accepts them and percent-encodes, but the *stored* string is what
- *  `resolveAssetRef` passes to the client, so they are refused here. */
-const NOT_IN_A_URL_RE = /[\s"<>`\\^{|}]/
+/** Characters refused in a stored ref because they could end the
+ *  attribute or tag a client writes it into: whitespace, quotes, angle
+ *  brackets, backtick and backslash. `| ^ { }` are allowed: real URLs
+ *  carry them (an ERDDAP legend's `.vars=longitude|latitude|sst`), and
+ *  none can break out of an escaped, quoted attribute. */
+const NOT_IN_A_URL_RE = /[\s"<>`\\]/
+
+/** Whether a value is an `r2:` reference or an http(s) URL a client can
+ *  safely write into markup, within `maxLen` characters. */
+export function isValidAssetRef(value: string, maxLen = 1024): boolean {
+  if (value.length > maxLen || hasControlChars(value) || NOT_IN_A_URL_RE.test(value)) return false
+  if (value.startsWith('r2:')) {
+    const key = value.slice('r2:'.length)
+    return R2_REF_KEY_RE.test(key) && !key.split('/').some(s => s === '.' || s === '..')
+  }
+  return looksLikeUrl(value)
+}
 
 /**
  * An auxiliary asset reference (`thumbnail_ref`, `legend_ref`,
@@ -376,15 +389,13 @@ export function validateAssetRef(field: string, value: unknown, errors: Validati
     errors.push(err(field, 'too_long', `${field} must be at most 1024 characters.`))
     return
   }
-  const invalid = () =>
-    errors.push(err(field, 'invalid_ref', `${field} must be an r2: reference or a well-formed http(s) URL.`))
-  if (hasControlChars(value) || NOT_IN_A_URL_RE.test(value)) return void invalid()
-  if (value.startsWith('r2:')) {
-    const key = value.slice('r2:'.length)
-    if (!R2_REF_KEY_RE.test(key) || key.split('/').some(s => s === '.' || s === '..')) invalid()
-    return
+  if (!isValidAssetRef(value)) {
+    errors.push(err(
+      field,
+      'invalid_ref',
+      `${field} must be an r2: reference or an http(s) URL, with no spaces, quotes, angle brackets, backticks or backslashes (percent-encode them).`,
+    ))
   }
-  if (!looksLikeUrl(value)) invalid()
 }
 
 /**
@@ -837,6 +848,7 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   validateAssetRef('legend_ref', body.legend_ref, errors)
   validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -890,6 +902,7 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   validateAssetRef('legend_ref', body.legend_ref, errors)
   validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -928,6 +941,11 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
 export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
   const errors: ValidationError[] = []
   validateTitle(body.title, errors)
+  // A row stored before refs were validated must not be published as is.
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateSlug(body.slug, errors, /* required */ true)
   validateFormat(body.format, errors, /* required */ true)
   validateVisibility(body.visibility, errors, /* required */ true)
