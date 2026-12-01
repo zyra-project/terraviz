@@ -120,6 +120,47 @@ describe('video-proxy', () => {
     }
   })
 
+  it('never passes SVG through, and makes every answer inert as a document', async () => {
+    const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
+    const orig = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', {
+      status: 200,
+      headers: { 'content-type': 'image/svg+xml; charset=utf-8' },
+    })) as unknown as typeof fetch
+    try {
+      const res = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.svg')}`))
+      expect(res.headers.get('content-type')).toBe('application/octet-stream')
+      expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+      const refused = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://attacker.example/a.svg')}`))
+      expect(refused.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+
+  it('refuses a redirect that lands on a host that is not registered', async () => {
+    const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
+    const orig = globalThis.fetch
+    const landed = (url: string) => {
+      const res = new Response('bytes', { status: 200, headers: { 'content-type': 'video/mp4' } })
+      Object.defineProperty(res, 'redirected', { value: true })
+      Object.defineProperty(res, 'url', { value: url })
+      return res
+    }
+    try {
+      globalThis.fetch = vi.fn(async () => landed('https://attacker.example/x.svg')) as unknown as typeof fetch
+      const off = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.mp4')}`))
+      expect(off.status).toBe(502)
+
+      globalThis.fetch = vi.fn(async () => landed('https://oceantoday.noaa.gov/cdn/a.mp4')) as unknown as typeof fetch
+      const on = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.mp4')}`))
+      expect(on.status).toBe(200)
+      expect(on.headers.get('content-type')).toBe('video/mp4')
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+
   it('passes a real media content-type through', async () => {
     const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
     const orig = globalThis.fetch

@@ -72,10 +72,24 @@ const FORWARD_HEADERS = [
 const ALLOWED_CONTENT_TYPE_RE = /^(?:video\/|audio\/|image\/|application\/(?:vnd\.apple\.mpegurl|x-mpegurl|dash\+xml|octet-stream)\b)/i
 
 /** The content-type to advertise: the upstream value when it's a media
- *  type, else a non-renderable default. */
+ *  type, else a non-renderable default. SVG is the exception among
+ *  `image/` types: opened as a page it is a document that runs script,
+ *  on this app's origin. */
 function safeContentType(upstream: string | null): string {
-  if (upstream && ALLOWED_CONTENT_TYPE_RE.test(upstream.trim())) return upstream
+  const type = upstream?.split(';')[0].trim().toLowerCase() ?? ''
+  if (upstream && ALLOWED_CONTENT_TYPE_RE.test(upstream.trim()) && type !== 'image/svg+xml') return upstream
   return 'application/octet-stream'
+}
+
+/** On every answer, so nothing this proxy serves can run as a document
+ *  on the app's origin, whatever its type: browsers render any `+xml`
+ *  type (a DASH manifest included) as an XML document, where XHTML
+ *  script runs. A CSP on a response a `<video>` or hls.js consumes has
+ *  no effect on playback; it applies only when the response is opened
+ *  as a page. */
+const INERT_DOCUMENT_HEADERS: Record<string, string> = {
+  'Content-Security-Policy': "default-src 'none'; sandbox",
+  'X-Content-Type-Options': 'nosniff',
 }
 
 function corsHeaders(): Record<string, string> {
@@ -90,7 +104,7 @@ function corsHeaders(): Record<string, string> {
 function refuse(status: number, message: string): Response {
   return new Response(message, {
     status,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders() },
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders(), ...INERT_DOCUMENT_HEADERS },
   })
 }
 
@@ -135,6 +149,20 @@ async function handle(context: Parameters<PagesFunction<CatalogEnv>>[0], method:
     return refuse(502, 'Could not reach the upstream video.')
   }
 
+  // A redirect is followed (agency CDNs use them), but where it lands
+  // must be a registered host too, or one allowed host's open redirect
+  // would make this a proxy for anything.
+  if (upstream.redirected) {
+    let finalHost = ''
+    try {
+      finalHost = new URL(upstream.url).hostname.toLowerCase()
+    } catch { /* an unparseable final URL is refused below */ }
+    if (!allowed.has(finalHost)) {
+      await upstream.body?.cancel().catch(() => {})
+      return refuse(502, 'The upstream redirected to a host that is not a registered video source.')
+    }
+  }
+
   const headers = new Headers(corsHeaders())
   for (const name of FORWARD_HEADERS) {
     const value = upstream.headers.get(name)
@@ -144,7 +172,7 @@ async function handle(context: Parameters<PagesFunction<CatalogEnv>>[0], method:
   // served through this same-origin proxy can never execute as HTML on
   // the app's origin (the upstream, or a redirect target, is untrusted).
   headers.set('Content-Type', safeContentType(upstream.headers.get('content-type')))
-  headers.set('X-Content-Type-Options', 'nosniff')
+  for (const [name, value] of Object.entries(INERT_DOCUMENT_HEADERS)) headers.set(name, value)
   // A HEAD has no body; a GET streams the upstream body straight through.
   return new Response(method === 'HEAD' ? null : upstream.body, {
     status: upstream.status,
