@@ -3,8 +3,8 @@
 > **Last reviewed:** 2026-12-01
 > **Revisit when:** a second maintainer joins (the response targets), the
 > canonical repository moves (the reporting link, see
-> [`CANONICAL_TRANSITION.md`](CANONICAL_TRANSITION.md)), TerraViz reaches 1.0
-> (supported versions), or 12 months pass.
+> [`GOVERNANCE.md`](GOVERNANCE.md) §Transferring canonical status), TerraViz
+> reaches 1.0 (supported versions), or 12 months pass.
 
 Thank you for looking. This page says how to report a vulnerability in
 TerraViz, what happens after you do, and which problems are this project's to
@@ -219,10 +219,3 @@ Research done in good faith within these rules is welcome. The project will not
 pursue or support legal action over it, and will say so if anyone asks. That
 covers this repository and the project's own node only. The project cannot
 authorize testing of anything someone else operates.
-
-## If the canonical repository has moved
-
-[`CANONICAL_TRANSITION.md`](CANONICAL_TRANSITION.md) proposes moving canonical
-development to `NOAA-GSL/terraviz`, with `zyra-project/terraviz` becoming a
-fork of it. Until that happens, report here. Once it has, report to the
-canonical repository, and this file will be updated to point there.
