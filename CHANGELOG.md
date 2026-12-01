@@ -73,21 +73,39 @@ from the merge.
 
     ```sql
     WITH refs AS (
-      SELECT 'datasets' t, id, 'thumbnail_ref' c, thumbnail_ref v FROM datasets
+      SELECT 'datasets' AS tbl, id, 'thumbnail_ref' AS col, thumbnail_ref AS v FROM datasets
       UNION ALL SELECT 'datasets', id, 'legend_ref', legend_ref FROM datasets
       UNION ALL SELECT 'datasets', id, 'caption_ref', caption_ref FROM datasets
       UNION ALL SELECT 'datasets', id, 'color_table_ref', color_table_ref FROM datasets
       UNION ALL SELECT 'tours', id, 'thumbnail_ref', thumbnail_ref FROM tours
     )
-    SELECT * FROM refs WHERE v IS NOT NULL AND v <> '' AND (
-      (v NOT GLOB 'r2:*' AND v NOT GLOB 'https://*' AND v NOT GLOB 'http://*')
-      OR v GLOB '*[<>" `\]*' OR length(v) > 1024
-      OR v GLOB ('*[' || char(9, 10, 11, 12, 13) || ']*')
-    );
+    SELECT tbl, id, col, v FROM refs
+    WHERE v IS NOT NULL AND v <> '' AND (
+      length(v) > 1024
+      OR v GLOB ('*[' || char(60, 62, 34, 32, 96, 92) || ']*')
+      OR v GLOB ('*[' || char(1) || '-' || char(31) || char(127, 160, 5760, 8192) || '-' || char(8202) || char(8232, 8233, 8239, 8287, 12288, 65279) || ']*')
+      OR (v GLOB 'r2:*' AND (
+        substr(v, 4) = ''
+        OR substr(v, 4) GLOB '*[^A-Za-z0-9._/-]*'
+        OR '/' || substr(v, 4) || '/' GLOB '*//*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/./*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/../*'
+      ))
+      OR (NOT v GLOB 'r2:*' AND lower(substr(v, 1, 7)) <> 'http://' AND lower(substr(v, 1, 8)) <> 'https://')
+      OR (lower(substr(v, 1, 8)) = 'https://' AND length(v) = 8)
+      OR (lower(substr(v, 1, 7)) = 'http://' AND length(v) = 7)
+    )
+    ORDER BY tbl, id, col
     ```
 
-    Run it with `npx wrangler d1 execute <catalog database> --remote
-    --command "…"`. It is read-only.
+    It is read-only. Paste it into the database's **Console** tab in the
+    Cloudflare dashboard, or pass it to `npx wrangler d1 execute <catalog
+    database> --remote --command "…"`. Not `--file`: Wrangler runs a file
+    against a remote database as an import, which prints no rows and
+    takes the database offline while it runs. The query finds what the
+    validator refuses except a value that does not parse as a URL at
+    all, which is rare. A dataset row is easiest to fix in **/publish**:
+    edit the field named, correct or clear it, and save.
 - **`/api/chat/completions`** honours only the model names `/api/models`
   lists (any other name gets the default), reads at most 2 MB, accepts only
   the message shape Orbit sends, with at most 200,000 characters of text,
