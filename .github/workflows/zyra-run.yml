@@ -82,7 +82,8 @@ jobs:
           set -euo pipefail
           for VAR in WORKFLOW_ID RUN_ID; do
             if ! [[ "${!VAR}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
-              echo "::error::client_payload.${VAR,,} must be a 26-char ULID; got '${!VAR}'"
+              # %q, so a newline in the value cannot start a workflow command.
+              echo "::error::client_payload.${VAR,,} must be a 26-char ULID; got $(printf '%q' "${!VAR}")"
               exit 1
             fi
           done
