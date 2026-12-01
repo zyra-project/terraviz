@@ -14,7 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
-import { readSnapshot, SNAPSHOT_KEY, type SnapshotPayload } from './snapshot'
+import { invalidateSnapshot, readSnapshot, RETIRED_SNAPSHOT_KEYS, SNAPSHOT_KEY, type SnapshotPayload } from './snapshot'
 import { makeFailingKV, makeKV } from './test-helpers'
 
 const PAYLOAD: SnapshotPayload = {
@@ -46,5 +46,14 @@ describe('readSnapshot', () => {
     expect(await readSnapshot({ CATALOG_KV: makeFailingKV() })).toBeNull()
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0].join(' ')).toMatch(/KV snapshot read failed.*KV namespace not found/)
+  })
+})
+
+describe('invalidateSnapshot', () => {
+  it('deletes the current key and every retired one, so a rollback reads nothing frozen', async () => {
+    const kv = makeKV()
+    for (const key of [SNAPSHOT_KEY, ...RETIRED_SNAPSHOT_KEYS]) kv._store.set(key, JSON.stringify(PAYLOAD))
+    await invalidateSnapshot({ CATALOG_KV: kv })
+    for (const key of [SNAPSHOT_KEY, ...RETIRED_SNAPSHOT_KEYS]) expect(kv._store.has(key), key).toBe(false)
   })
 })

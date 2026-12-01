@@ -412,6 +412,38 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.legendLink).toBe('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')
   })
 
+  it('drops a stored auxiliary ref that does not resolve to an http(s) URL', () => {
+    // Rows written before the publish API validated these refs can hold
+    // anything; the resolver passes non-r2 values through verbatim.
+    const wire = serializeDataset(
+      fakeRow({
+        thumbnail_ref: 'javascript:alert(1)',
+        legend_ref: 'https://example.org/a.png" onerror="alert(1)',
+        caption_ref: '&#x6a;avascript:alert(1)',
+        color_table_ref: 'vimeo:123',
+      }),
+      emptyDecoration,
+      fakeIdentity,
+      undefined,
+      r2Resolver,
+    )
+    expect(wire.thumbnailLink).toBeUndefined()
+    expect(wire.legendLink).toBeUndefined()
+    expect(wire.closedCaptionLink).toBeUndefined()
+    expect(wire.colorTableLink).toBeUndefined()
+  })
+
+  it('serves a single quote in a link percent-encoded', () => {
+    const wire = serializeDataset(
+      fakeRow({ thumbnail_ref: "https://upload.wikimedia.org/a/Earth's_City_Lights.jpg" }),
+      emptyDecoration,
+      fakeIdentity,
+      undefined,
+      r2Resolver,
+    )
+    expect(wire.thumbnailLink).toBe('https://upload.wikimedia.org/a/Earth%27s_City_Lights.jpg')
+  })
+
   it('omits fields when null even with the resolver bound', () => {
     const wire = serializeDataset(
       fakeRow({
@@ -492,16 +524,18 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.runTourOnLoad).toBeUndefined()
   })
 
-  it('falls back to verbatim passthrough when no resolver is given (test convenience)', () => {
-    // Existing tests don't pass a resolver. Behavior must stay
-    // unchanged (verbatim r2: string) so we don't have to pipe a
-    // resolver through every legacy test fixture.
+  it('with no resolver, passes http(s) refs through and omits an unresolved r2: ref', () => {
+    // Existing tests don't pass a resolver, and every production
+    // route does. An auxiliary link is served only as an http(s) URL,
+    // so an `r2:` string nothing resolved (unrenderable anyway) is
+    // omitted rather than served verbatim.
     const wire = serializeDataset(
-      fakeRow({ thumbnail_ref: r2Thumbnail }),
+      fakeRow({ thumbnail_ref: r2Thumbnail, legend_ref: 'https://d3sik7mbbzunjo.cloudfront.net/x/legend.png' }),
       emptyDecoration,
       fakeIdentity,
     )
-    expect(wire.thumbnailLink).toBe(r2Thumbnail)
+    expect(wire.thumbnailLink).toBeUndefined()
+    expect(wire.legendLink).toBe('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')
   })
 })
 

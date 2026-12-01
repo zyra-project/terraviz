@@ -710,3 +710,82 @@ describe('playback_fps', () => {
     }
   })
 })
+
+describe('auxiliary asset references', () => {
+  const draft = { title: 'Dataset', format: 'image/png' }
+  const FIELDS = ['thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref'] as const
+
+  it('accepts r2: keys and http(s) URLs, and leaves blanks alone', () => {
+    for (const field of FIELDS) {
+      for (const value of [
+        'r2:datasets/01HXYZ/by-digest/sha256/' + 'a'.repeat(64) + '/legend.png',
+        'r2:datasets/01HXYZ/legend.png',
+        'https://d3sik7mbbzunjo.cloudfront.net/land/drought/colorbar-drought.png',
+        'http://example.org/legacy/thumb.jpg',
+        'https://example.org/a.png?v=2&size=large',
+        // ERDDAP legends carry a literal `|`, which `new URL` keeps.
+        // A Wikimedia file name can carry `'`; it is served as %27.
+        "https://upload.wikimedia.org/wikipedia/commons/a/Earth's_City_Lights.jpg",
+        'https://coastwatch.pfeg.noaa.gov/erddap/griddap/x.png?analysed_sst&.vars=longitude|latitude|time&.legend=Only',
+        '',
+        null,
+        undefined,
+      ]) {
+        expect(validateDraftCreate({ ...draft, [field]: value }), `${field}=${value}`).toEqual([])
+        expect(validateDraftUpdate({ [field]: value }), `${field}=${value}`).toEqual([])
+      }
+    }
+  })
+
+  it('refuses anything that would break out of an attribute or run as a URL', () => {
+    for (const field of FIELDS) {
+      for (const value of [
+        'x" onerror="alert(1)',
+        "https://example.org/a.png' onerror='alert(1)",
+        'https://example.org/a.png" onerror="alert(1)',
+        'https://example.org/<script>',
+        'https://example.org/a b.png',
+        'javascript:alert(1)',
+        'data:image/svg+xml,<svg onload=alert(1)>',
+        'r2:../other/legend.png',
+        'r2:datasets//legend.png',
+        'r2:datasets/x/legend.png"',
+        'r2:',
+        // The URL parser repairs these; the served form would drop them.
+        'https:example.org/a.png',
+        'https:/example.org/a.png',
+        '/relative/legend.png',
+        'https://example.org/a.png\u0000',
+      ]) {
+        for (const errors of [validateDraftCreate({ ...draft, [field]: value }), validateDraftUpdate({ [field]: value })]) {
+          expect(errors, `${field}=${value}`).toContainEqual(expect.objectContaining({ field, code: 'invalid_ref' }))
+        }
+      }
+      expect(validateDraftUpdate({ [field]: 'https://example.org/' + 'a'.repeat(1024) })).toContainEqual(
+        expect.objectContaining({ field, code: 'too_long' }),
+      )
+      expect(validateDraftUpdate({ [field]: 42 } as never)).toContainEqual(
+        expect.objectContaining({ field, code: 'invalid_type' }),
+      )
+    }
+  })
+
+  it('holds a stored ref to the rule when the dataset is published', () => {
+    const publishable = {
+      title: 'Dataset', slug: 'a-dataset', format: 'image/png', data_ref: 'r2:datasets/x/a.png',
+      visibility: 'public', license_spdx: 'CC0-1.0', abstract: 'An abstract.',
+    }
+    expect(validateForPublish({ ...publishable, legend_ref: 'r2:datasets/x/legend.png' })
+      .filter(e => e.field.endsWith('_ref'))).toEqual([])
+    expect(validateForPublish({ ...publishable, legend_ref: 'x" onerror="alert(1)' })).toContainEqual(
+      expect.objectContaining({ field: 'legend_ref', code: 'invalid_ref' }),
+    )
+  })
+
+  it('holds a tour thumbnail to the same rule', () => {
+    expect(validateTourDraft({ title: 'Tour', thumbnail_ref: 'r2:tours/01HXYZ/thumbnail.jpg' })).toEqual([])
+    expect(validateTourDraft({ title: 'Tour', thumbnail_ref: 'javascript:alert(1)' })).toContainEqual(
+      expect.objectContaining({ field: 'thumbnail_ref', code: 'invalid_ref' }),
+    )
+  })
+})

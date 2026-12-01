@@ -1449,7 +1449,7 @@ Secrets:
 | `R2_S3_ENDPOINT` | 8.5 | `W21` — `https://<acct>.r2.cloudflarestorage.com` | The `migrate-r2-hls` / `-assets` / `-tours` CLIs (and their rollbacks) fail at credential validation. The operator's shell needs the same value |
 | `R2_ACCESS_KEY_ID` | 8.5 | `W20` | As above |
 | `R2_SECRET_ACCESS_KEY` | 8.5 | `W20b` — shown once, when the token is minted | As above |
-| `GITHUB_DISPATCH_TOKEN` | 8.6 | `W22` — fine-grained personal access token (PAT) with Contents: write, or a classic PAT with `repo` | Video-upload finalisation 503s with `github_dispatch_unconfigured` |
+| `GITHUB_DISPATCH_TOKEN` | 8.6 | `W22` — fine-grained personal access token (PAT) on that repository only, Contents: read and write. A classic `repo` PAT works but reaches every repository you can push to; either can push code ([`SECURITY.md`](../SECURITY.md#for-node-operators)) | Video-upload finalisation 503s with `github_dispatch_unconfigured` |
 
 ## 8.5 Asset storage — R2 public origin, CORS, and the S3 token
 
@@ -1541,7 +1541,7 @@ engine's `frameRate` task assumes 30).
 |---|---|
 | `GITHUB_OWNER` | your fork's owner |
 | `GITHUB_REPO` | your fork's name |
-| `GITHUB_DISPATCH_TOKEN` | **Secret** — PAT with `repo` scope (or fine-grained Contents:write) on that repo. `W22`. |
+| `GITHUB_DISPATCH_TOKEN` | **Secret** — a fine-grained token on that repository only, Contents: read and write. A classic `repo` token works but reaches every repository you can push to. `W22`. |
 
 **GitHub side** (repo Settings → Secrets and variables → Actions):
 `R2_S3_ENDPOINT` (`W21`), `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`
@@ -1872,7 +1872,13 @@ your email.
 bootstrapped to `role='admin', status='active'` automatically.**
 Service tokens are excluded — a machine credential never
 self-elevates. So on a fresh node, you become the admin by signing
-in. No SQL required.
+in. No SQL required. **Do it as soon as the redeploy in 8.8 is
+live.** Until someone has, the first person your Access policy admits
+who opens `/publish` becomes admin, and 6.2's `Staff` policy admits
+everyone at your domain. If `/publish/me` shows you as `reviewer`,
+someone got there first: run the SQL below for your own address, then
+demote them in **/publish/users**. [`SECURITY.md`](../SECURITY.md) has
+the rest of an operator's security checklist.
 
 Everyone after you lands at `reviewer`/`pending` (or
 `reviewer`/`active` if their domain is in
@@ -1889,9 +1895,10 @@ the sidebar shows the Users tab.
 <details>
 <summary>If you somehow have no admin</summary>
 
-Only reachable if a service token was the first identity *and* a
-human signed in during a window where the bootstrap didn't fire.
-One-shot fix from the dashboard D1 console:
+Two things lead here. A service token was the first identity, and a
+human signed in during a window where the bootstrap didn't fire. Or
+someone else signed in before you did. One-shot fix from the
+dashboard D1 console:
 
 ```sql
 UPDATE publishers
@@ -2556,6 +2563,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `VOICE_STREAM_MODEL` | plaintext | 14.5 | STT model override |
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
 | `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
+| `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, Orbit doesn't describe those legends. List only hosts you control: a shared host admits everyone's files on it |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
 | `CATALOG_R2_BUCKET` | plaintext | — | Bucket-name override |
 

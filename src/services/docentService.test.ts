@@ -3271,3 +3271,14 @@ describe('processMessage — §A6 find_extremum moves the globe itself', () => {
     expect(actions(chunks, 'fly-to')).toHaveLength(0)
   })
 })
+
+describe('isImageDataUrl', () => {
+  it('accepts a raster base64 data URL and refuses what the chat route would', async () => {
+    const { isImageDataUrl } = await import('./docentService')
+    expect(isImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true)
+    expect(isImageDataUrl('data:image/png;base64,iVBORw0K')).toBe(true)
+    for (const url of ['data:,', 'data:image/png;base64,', 'data:image/PNG;base64,iVBORw0K', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.org/a.png', '', null, undefined]) {
+      expect(isImageDataUrl(url), String(url)).toBe(false)
+    }
+  })
+})

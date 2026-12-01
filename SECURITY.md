@@ -187,6 +187,12 @@ Some kinds of report are particular to TerraViz:
 - Volumetric denial of service. A single request whose cost is out of all
   proportion to it, or an input that breaks the page for every visitor, is a
   good report.
+- Public endpoints needing no sign-in. Orbit's chat and voice routes
+  (`/api/chat/completions`, `/api/voice/*`) and the feedback routes
+  (`/api/feedback`, `/api/general-feedback`) are open because visitors use
+  them, and their own rate limits are per isolate. The operator section
+  below says how to bound them. A way past their per-request bounds (the
+  request size, the model list, the feedback budget) is a good report.
 - Weaknesses that this repository's own docs already record as open. Check the
   relevant plan doc first. A report is still useful if it shows a path or an
   impact the doc does not describe.
@@ -219,3 +225,44 @@ Research done in good faith within these rules is welcome. The project will not
 pursue or support legal action over it, and will say so if anyone asks. That
 covers this repository and the project's own node only. The project cannot
 authorize testing of anything someone else operates.
+
+## For node operators
+
+A fix reaches your node only when you sync and redeploy (see
+[Supported versions](#supported-versions)). Beyond that, your part:
+
+- **Create your first admin deliberately.** On a node with no active admin,
+  the first person your Access policy admits who opens `/publish` becomes
+  admin ([docs/SELF_HOSTING.md](docs/SELF_HOSTING.md#phase-11--sign-in-and-become-admin)).
+  Sign in as soon as the node is deployed, then check **/publish/users**
+  lists no one else. To close the gap entirely, start the Access policy as
+  your own address and widen it after you have signed in.
+- **Treat `GITHUB_DISPATCH_TOKEN` as able to deploy code to your node.**
+  Repository dispatch needs Contents: write, which also lets the token push.
+  Use a fine-grained token on your one repository; a classic `repo` token
+  reaches every repository you can push to. A push to your default branch
+  deploys. With the Git integration, a push to any other branch builds a
+  preview, and the guide gives previews production's bindings and secrets.
+  So protect the default branch with no bypass for administrators, and in
+  Pages → Settings → Builds → Branch control, limit preview builds to
+  branches you name, or turn them off.
+- **Bound the public AI endpoints.** Orbit is on unless you turn it off under
+  Features at **/publish/node-profile**, and its endpoints need no sign-in, so
+  anyone can spend your Workers AI allowance through them. A Cloudflare WAF
+  rate-limiting rule on `/api/chat/completions` and `/api/voice/*` limits any
+  one source across Cloudflare's network. A ceiling on total spend needs more:
+  AI Gateway's rate limiting, or billing notifications. The app's own limits
+  count an IPv6 /64 or an IPv4 address as one caller, so kiosks sharing one
+  address share one allowance. If you don't use Orbit, turning it off closes
+  both.
+- **Bound the public feedback endpoints too.** `/api/feedback` and
+  `/api/general-feedback` need no sign-in and write to the database your
+  catalog lives in. Each feedback table has a daily budget, which limits
+  how fast they can grow but not the total, since nothing deletes old
+  feedback. Someone who spends it every day adds about 55 MB a day to the
+  database, and up to about 900 MB of widget screenshots to R2, and stops
+  new feedback for everyone while they do. The same WAF rule,
+  extended to both paths, makes that harder. Check **/publish/feedback** if
+  new feedback stops arriving, and delete a flood once you find one.
+  Turning Feedback off under Features drops submissions without storing
+  them.

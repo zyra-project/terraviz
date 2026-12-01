@@ -13,7 +13,7 @@
  * invalidation.
  *
  * Layout:
- *   key:   `catalog:snapshot:v1`
+ *   key:   `catalog:snapshot:v2`
  *   value: JSON `{ etag, generatedAt, body, contentType }`
  *
  * The body is the fully-rendered JSON string with no transforms
@@ -29,7 +29,21 @@
 
 import { CatalogEnv } from './env'
 
-export const SNAPSHOT_KEY = 'catalog:snapshot:v1'
+/**
+ * Versioned so a deploy that changes what the serializer emits for
+ * existing rows can retire every cached body at once: the old key is
+ * simply never read again. Bump it when a cached catalog must not
+ * outlive the deploy (v2: auxiliary links served only as http(s)
+ * URLs). A bump costs one D1 rebuild on the next read. The old key
+ * joins `RETIRED_SNAPSHOT_KEYS`, which every invalidation also
+ * deletes, so a rollback never reads it frozen.
+ */
+export const SNAPSHOT_KEY = 'catalog:snapshot:v2'
+
+/** Keys earlier versions read and wrote. Invalidation deletes them too,
+ *  so a rollback to code that reads one does not serve the catalog as
+ *  it stood on the day of the bump. */
+export const RETIRED_SNAPSHOT_KEYS = ['catalog:snapshot:v1'] as const
 
 export interface SnapshotPayload {
   /** Strong validator that goes into the `ETag` response header. */
@@ -130,7 +144,7 @@ export async function buildAndCacheSnapshot(
 export async function invalidateSnapshot(env: CatalogEnv): Promise<void> {
   if (!env.CATALOG_KV) return
   try {
-    await env.CATALOG_KV.delete(SNAPSHOT_KEY)
+    await Promise.all([SNAPSHOT_KEY, ...RETIRED_SNAPSHOT_KEYS].map(key => env.CATALOG_KV!.delete(key)))
   } catch {
     // See writeSnapshot.
   }

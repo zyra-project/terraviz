@@ -9,9 +9,25 @@
  * response feedback table with a different row shape.
  *
  * POST /api/general-feedback — JSON body matching GeneralFeedbackBody
+ *
+ * Needs no sign-in and writes to the database the catalog also lives in,
+ * so what one request can store is bounded at every step: the caller is
+ * rate-limited by IPv6 /64 before the body is read, the body is counted
+ * while it is read (`MAX_BODY_BYTES`), every stored field is capped (the
+ * largest row is about 210 KB, most of it a screenshot), and the table's
+ * node-wide daily budget (`_lib/feedback-budget.ts`) is the insert's own
+ * condition.
  */
 
 import { getEffectiveFeatures } from './v1/_lib/node-settings-store'
+import { makeRateLimiter } from './_lib/client-rate-key'
+import { readBounded } from './_lib/read-bounded'
+import {
+  budgetCondition,
+  feedbackBudgetResponse,
+  isFeedbackBudgetKnownSpent,
+  noteFeedbackBudgetSpent,
+} from './_lib/feedback-budget'
 
 interface Env {
   FEEDBACK_DB?: D1Database
@@ -42,29 +58,20 @@ const MAX_URL = 500
 const MAX_UA = 500
 const MAX_APP_VERSION = 64
 const MAX_SCREENSHOT = 200_000 // ~200KB data URL
+/** A dataset id is a ULID or a legacy SOS id; this is generous for both. */
+const MAX_DATASET_ID = 300
+/** The whole request: a capped screenshot plus every other capped field,
+ *  with room for JSON escaping. Counted while reading, so a chunked body
+ *  with no `Content-Length` is bounded too. */
+export const MAX_BODY_BYTES = 256 * 1024
 
 // --- Rate limiting (in-memory, per-isolate) ---
 
-const RATE_LIMIT = 5
-const RATE_WINDOW_MS = 60_000
-
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-    if (rateLimitMap.size > 1000) {
-      for (const [key, val] of rateLimitMap) {
-        if (now > val.resetAt) rateLimitMap.delete(key)
-      }
-    }
-    return false
-  }
-  entry.count++
-  return entry.count > RATE_LIMIT
-}
+/** Submissions per caller per minute, per isolate. A caller is an IPv6
+ *  /64 or an IPv4 address (`clientRateKey`); a request with no address
+ *  counts in one shared bucket rather than skipping the limit. */
+export const RATE_LIMIT = 5
+const isRateLimited = makeRateLimiter(RATE_LIMIT)
 
 // --- CORS ---
 
@@ -112,8 +119,11 @@ function isValidBody(body: unknown): body is GeneralFeedbackBody {
   return true
 }
 
+/** A raster image as a base64 data URL. The whole value is checked, not
+ *  only its prefix, so the screenshot's character cap is also its byte
+ *  cap: base64 is ASCII. */
 function isValidDataUrl(s: string): boolean {
-  return /^data:image\/(jpeg|png|webp);base64,/.test(s)
+  return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(s)
 }
 
 // --- Handlers ---
@@ -132,18 +142,26 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return new Response(null, { status: 403 })
   }
   const cors = corsHeaders(origin)
-  const ip = context.request.headers.get('CF-Connecting-IP')
 
-  if (ip && isRateLimited(ip)) {
+  if (isRateLimited(context.request.headers.get('CF-Connecting-IP') ?? 'anon')) {
     return new Response(JSON.stringify({ error: 'Rate limit exceeded. Try again shortly.' }), {
       status: 429,
       headers: { ...cors, 'Content-Type': 'application/json' },
     })
   }
 
+  const tooLarge = () => new Response(JSON.stringify({ error: 'Payload too large' }), {
+    status: 413,
+    headers: { ...cors, 'Content-Type': 'application/json' },
+  })
+  const declared = Number(context.request.headers.get('Content-Length'))
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return tooLarge()
+  const raw = await readBounded(context.request.body, MAX_BODY_BYTES)
+  if (!raw) return tooLarge()
+
   let body: unknown
   try {
-    body = await context.request.json()
+    body = JSON.parse(new TextDecoder().decode(raw))
   } catch {
     return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
       status: 400,
@@ -175,7 +193,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const url = (body.url ?? '').slice(0, MAX_URL)
   const appVersion = (body.appVersion ?? '').slice(0, MAX_APP_VERSION)
   const platform = body.platform ?? 'web'
-  const datasetId = body.datasetId ?? null
+  const datasetId = body.datasetId ? body.datasetId.slice(0, MAX_DATASET_ID) : null
   const userAgent = (context.request.headers.get('User-Agent') ?? '').slice(0, MAX_UA)
 
   let screenshot = ''
@@ -198,10 +216,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   // Store in D1 if binding is available, otherwise log
   const db = context.env.FEEDBACK_DB
   if (db) {
+    if (isFeedbackBudgetKnownSpent('general_feedback')) return feedbackBudgetResponse(cors)
     try {
-      await db.prepare(
+      // Inserted only while the day's budget has room, in the same
+      // statement, so concurrent requests cannot all pass a check made
+      // before any of them wrote.
+      const budget = budgetCondition('general_feedback')
+      const inserted = await db.prepare(
         `INSERT INTO general_feedback (kind, message, contact, url, user_agent, app_version, platform, dataset_id, screenshot, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE ${budget.sql}`,
       ).bind(
         body.kind,
         message,
@@ -213,7 +237,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         datasetId,
         screenshot,
         new Date().toISOString(),
+        ...budget.binds,
       ).run()
+      if (!inserted.meta.changes) {
+        noteFeedbackBudgetSpent('general_feedback')
+        return feedbackBudgetResponse(cors)
+      }
     } catch (err) {
       console.error('Failed to write general_feedback to D1:', err)
       return new Response(JSON.stringify({ error: 'Failed to store feedback' }), {

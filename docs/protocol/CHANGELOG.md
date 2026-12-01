@@ -11,6 +11,27 @@ Additive changes (new optional field, new enum value) stay under the
 current major and get an entry here. Breaking changes mint a new
 major (`/schema/v2/`) and an entry with a migration note.
 
+## v1 (behaviour change, no schema change) — unreleased
+
+- **`thumbnailLink`, `legendLink`, `closedCaptionLink` and
+  `colorTableLink` are served only as absolute http(s) URLs** with no
+  whitespace, double quote, angle brackets, backtick, backslash or control
+  characters, and a single quote percent-encoded. A stored value that does
+  not resolve to one is omitted, as an unresolved `r2:` ref already was.
+  So are the `thumbnail_url` fields of `/api/v1/tours` and
+  `/api/v1/featured`. Applies to `/api/v1/catalog`,
+  `/api/v1/datasets/:id`, the preview route and the federation feed.
+  No name, type or schema change: the fields were already optional, so
+  a reader that handles their absence is unaffected. **Readers must
+  still check the scheme and escape what they write:** nodes built
+  before this change, and any peer, may send other strings.
+- **After deploying:** the serializer change does not restamp existing
+  rows. The catalog's KV snapshot key moves to `catalog:snapshot:v2`,
+  so the no-cursor `/api/v1/catalog` rebuilds on its first read with no
+  operator step. A feed subscriber, or a `?since=` syncer, keeps the
+  values it already holds until one full resync, so ask for one if
+  your node serves the feed.
+
 ## v1 (behaviour change, no schema change) — 2026-11-02
 
 - **The feed serves `federated` rows, not only `public`.** `federated`

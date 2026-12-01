@@ -16,6 +16,150 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
+
+Fixes for six vulnerabilities: four reported privately, and two found
+while fixing them. Each has an advisory with the detail:
+
+- [GHSA-q5hr-hvrh-q2fr](https://github.com/zyra-project/terraviz/security/advisories/GHSA-q5hr-hvrh-q2fr): `/api/legend`
+- [GHSA-rq5p-3q5r-j3fv](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rq5p-3q5r-j3fv): dataset asset links
+- [GHSA-rjcg-88xg-wjmc](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rjcg-88xg-wjmc): the zyra-run workflow
+- [GHSA-3g65-j8m3-v83m](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3g65-j8m3-v83m): `/api/v1/media/video-proxy`
+- [GHSA-89jr-r4c8-xch8](https://github.com/zyra-project/terraviz/security/advisories/GHSA-89jr-r4c8-xch8): `/api/chat/completions`
+- [GHSA-3p6v-hqqr-v34f](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3p6v-hqqr-v34f): `/api/feedback` and `/api/general-feedback`
+
+**Sync your fork and redeploy the day this lands**: the diff is public
+from the merge.
+
+- **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
+  your `R2_PUBLIC_BASE` host, and exact hostnames in the new optional
+  plaintext variable `LEGEND_PROXY_HOSTS`. It refuses redirects, serves PNG,
+  JPEG, WebP and GIF only, up to 1 MB, and every answer is inert as a
+  document.
+  - **Operators:** if your datasets' legends live on another host, list it
+    in `LEGEND_PROXY_HOSTS`. Without it, Orbit doesn't describe those
+    legends. Nothing else changes.
+- **`/api/v1/media/video-proxy`** sandboxes every answer and re-emits only
+  the upstream's parsed media type from an allow-list, so SVG, any other
+  `+xml` type but a DASH manifest, and anything non-media is served as
+  `application/octet-stream`. It still follows redirects (video CDNs need
+  them) and logs, once per pair, any that land on a host that is not a
+  registered video source.
+- **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
+  `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
+  must be an `r2:` key or a URL starting `http://` or `https://`, at most
+  1024 characters, with no whitespace, double quotes, angle brackets,
+  backticks or backslashes. A single quote is allowed and served
+  percent-encoded.
+  - **Behaviour change (publish API):** a value outside that rule is a 400
+    with code `invalid_ref`; these fields can now also return `too_long` and
+    `invalid_type`. Publishing re-checks a dataset's stored refs.
+  - **Behaviour change (catalog API):** `thumbnailLink`, `legendLink`,
+    `closedCaptionLink` and `colorTableLink` are served only as http(s)
+    URLs with none of the refused characters (a single quote
+    percent-encoded); any other stored value is omitted. So are the
+    `thumbnail_url` fields of `/api/v1/tours` and `/api/v1/featured`
+    ([docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md)), and the
+    featured list no longer falls back to `R2_S3_ENDPOINT` URLs, which 403
+    on a private bucket. The catalog's KV snapshot key moves to
+    `catalog:snapshot:v2`, so the cached catalog rebuilds on its first read
+    after the deploy: no step needed. Every publisher write also deletes
+    the old key, so rolling back across this release serves the catalog
+    as it is, not as it was. If your node serves the federation feed, ask
+    subscribers for one full resync.
+  - **Operators, before upgrading:** a stored value outside the rule blocks
+    every later save of that dataset. Find them, and fix or clear each one
+    (the CLI can send `null`):
+
+    ```sql
+    WITH refs AS (
+      SELECT 'datasets' AS tbl, id, 'thumbnail_ref' AS col, thumbnail_ref AS v FROM datasets
+      UNION ALL SELECT 'datasets', id, 'legend_ref', legend_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'caption_ref', caption_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'color_table_ref', color_table_ref FROM datasets
+      UNION ALL SELECT 'tours', id, 'thumbnail_ref', thumbnail_ref FROM tours
+    )
+    SELECT tbl, id, col, v FROM refs
+    WHERE v IS NOT NULL AND v <> '' AND (
+      length(v) > 1024
+      OR v GLOB ('*[' || char(60, 62, 34, 32, 96, 92) || ']*')
+      OR v GLOB ('*[' || char(1) || '-' || char(31) || char(127, 160, 5760, 8192) || '-' || char(8202) || char(8232, 8233, 8239, 8287, 12288, 65279) || ']*')
+      OR (v GLOB 'r2:*' AND (
+        substr(v, 4) = ''
+        OR substr(v, 4) GLOB '*[^A-Za-z0-9._/-]*'
+        OR '/' || substr(v, 4) || '/' GLOB '*//*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/./*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/../*'
+      ))
+      OR (NOT v GLOB 'r2:*' AND lower(substr(v, 1, 7)) <> 'http://' AND lower(substr(v, 1, 8)) <> 'https://')
+      OR (lower(substr(v, 1, 8)) = 'https://' AND length(v) = 8)
+      OR (lower(substr(v, 1, 7)) = 'http://' AND length(v) = 7)
+    )
+    ORDER BY tbl, id, col
+    ```
+
+    It is read-only. Paste it into the database's **Console** tab in the
+    Cloudflare dashboard, or pass it to `npx wrangler d1 execute <catalog
+    database> --remote --command "…"`. Not `--file`: Wrangler runs a file
+    against a remote database as an import, which prints no rows and
+    takes the database offline while it runs. The query finds what the
+    validator refuses except a value that does not parse as a URL at
+    all, which is rare. A dataset row is easiest to fix in **/publish**:
+    edit the field named, correct or clear it, and save.
+- **`/api/chat/completions`** honours only the model names `/api/models`
+  lists (any other name gets the default), reads at most 2 MB, accepts only
+  the message shape Orbit sends, with at most 200,000 characters of text,
+  4 images (base64 raster data URLs) and 32 tools, and rate-limits requests
+  that carry no client address. Its per-caller limit counts an IPv6 /64 as
+  one caller, as the voice routes already did.
+  - **Operators:** these limits are per isolate. Put a Cloudflare WAF
+    rate-limiting rule on `/api/chat/completions` and `/api/voice/*`, or
+    turn Orbit off if you don't use it ([SECURITY.md](SECURITY.md#for-node-operators)).
+- **`/api/feedback` and `/api/general-feedback`** bound what an anonymous
+  caller can store. Their rows live in the same D1 database as the catalog,
+  and an over-long field or an unbounded body let anyone fill it, which
+  stops every catalog write. Both routes now rate-limit each caller (an
+  IPv6 /64 or an IPv4 address) before reading the body, count the body
+  while reading it, and cap every stored field, so no row exceeds about
+  210 KB. Each feedback table also has a node-wide budget for a
+  rolling day, applied as part of the insert, so a burst of concurrent
+  requests cannot overshoot it: 200 Orbit ratings, and 100 reports shared
+  by the Help form and the standalone widget. Together they grow by at most
+  about 55 MB a day.
+  - **Behaviour change:** past the budget, a new rating or report gets a 503
+    with `Retry-After` until the oldest rows age out. A comment or tags
+    added to a stored rating are still accepted. The Help form shows the
+    error, and the standalone widget falls back to email. An Orbit rating
+    whose message id is over 128 characters is a 400. Stored fields are
+    shorter: the conversation keeps the newest messages that fit in 48 KB
+    (it was up to 500,000 characters), the system prompt 64 KB (was
+    100,000 characters), the rated reply 16 KB (was 50,000) and your
+    message 8 KB (was 10,000). The Help form's screenshot must be valid
+    base64.
+  - **What it does not do:** the budget limits how fast feedback grows, not
+    how much there is. Nothing deletes old feedback, so a caller who spends
+    it every day adds about 55 MB a day until you delete the flood. Anyone
+    can spend it with 200 ratings or 100 reports, which stops new feedback
+    for everyone until the rows age out. Widget screenshots go to R2, up to
+    9 MB each, so at most about 900 MB a day.
+  - **Operators:** add `/api/feedback` and `/api/general-feedback` to the
+    WAF rate-limiting rule above, and check **/publish/feedback** if new
+    feedback stops arriving. Or turn Feedback off under Features if you
+    don't review it.
+- **`.github/workflows/zyra-run.yml`** reads the dispatch payload's ids from
+  environment variables, never inline in a script.
+  - **Operators:** the workflow runs from your default branch, so syncing
+    is the fix.
+- **[SECURITY.md](SECURITY.md#for-node-operators)** gains a section for
+  node operators: creating the first admin, the dispatch token's scope, and
+  bounding the public AI and feedback endpoints. It also says those
+  endpoints need no sign-in by design.
+- **Past exposure.** To check a node:
+  - Run the query above and look at who last edited any row it returns.
+  - In your fork's Actions history, look for a `zyra-run` run whose
+    **Validate payload** step failed. If you find one, rotate the Access
+    service token, the R2 keys and the dispatch token.
+
 ## Unreleased - Feedback admin routes verify the Access token
 
 - The six feedback admin routes (`/api/feedback-admin` and the older

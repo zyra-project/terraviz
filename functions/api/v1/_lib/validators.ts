@@ -347,6 +347,63 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
   }
 }
 
+/** An `r2:` key as every server and CLI path mints one
+ *  (`datasets/<ULID>/…`): segments of letters, digits, `.`, `_` and
+ *  `-`, none empty. `.` and `..` segments are refused separately. */
+const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+/** Characters refused in a stored ref because they could end the
+ *  attribute or tag a client writes it into: whitespace, double quote,
+ *  angle brackets, backtick and backslash. The serializer holds served
+ *  links to the same set (`toServableLink`), so a ref that saves is a
+ *  ref that is served; a single quote is allowed (a Wikimedia file name
+ *  can carry one) and served percent-encoded. `| ^ { }` are allowed:
+ *  real URLs carry them (an ERDDAP legend's
+ *  `.vars=longitude|latitude|sst`), and none can break out of an
+ *  escaped, quoted attribute. */
+const NOT_IN_A_URL_RE = /[\s"<>`\\]/
+
+/** Whether a value is an `r2:` reference or an http(s) URL a client can
+ *  safely write into markup, within `maxLen` characters. */
+export function isValidAssetRef(value: string, maxLen = 1024): boolean {
+  if (value.length > maxLen || hasControlChars(value) || NOT_IN_A_URL_RE.test(value)) return false
+  if (value.startsWith('r2:')) {
+    const key = value.slice('r2:'.length)
+    return R2_REF_KEY_RE.test(key) && !key.split('/').some(s => s === '.' || s === '..')
+  }
+  // A literal `http://` or `https://`: the URL parser repairs
+  // `https:example.org/a.png`, which the served form would then drop.
+  return /^https?:\/\//i.test(value) && looksLikeUrl(value)
+}
+
+/**
+ * An auxiliary asset reference (`thumbnail_ref`, `legend_ref`,
+ * `caption_ref`): `r2:<key>`, or an http(s) URL. Those are the two
+ * shapes `resolveAssetRef` understands; anything else it passes to the
+ * client verbatim, where it is written into the info panel's markup.
+ * `http:` stays allowed because the form re-sends a stored value on
+ * every save, and a rule stricter than what is stored would block
+ * unrelated edits.
+ */
+export function validateAssetRef(field: string, value: unknown, errors: ValidationError[]): void {
+  if (value == null || value === '') return
+  if (typeof value !== 'string') {
+    errors.push(err(field, 'invalid_type', `${field} must be a string.`))
+    return
+  }
+  if (value.length > 1024) {
+    errors.push(err(field, 'too_long', `${field} must be at most 1024 characters.`))
+    return
+  }
+  if (!isValidAssetRef(value)) {
+    errors.push(err(
+      field,
+      'invalid_ref',
+      `${field} must be an r2: reference or an http(s) URL starting http:// or https://, with no spaces, double quotes, angle brackets, backticks or backslashes (percent-encode them).`,
+    ))
+  }
+}
+
 /**
  * Validate a JSON-stringified blob column. Used for Phase 3b's
  * `probing_info` — arrives as a plain string on the wire (caller
@@ -794,6 +851,10 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateVisibility(body.visibility, errors, /* required */ false)
   validateOptionalString('data_ref', body.data_ref, 1024, errors)
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -844,6 +905,10 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   if (body.visibility !== undefined) validateVisibility(body.visibility, errors, false)
   validateOptionalString('data_ref', body.data_ref, 1024, errors)
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -882,6 +947,11 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
 export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
   const errors: ValidationError[] = []
   validateTitle(body.title, errors)
+  // A row stored before refs were validated must not be published as is.
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
+  validateAssetRef('color_table_ref', body.color_table_ref, errors)
   validateSlug(body.slug, errors, /* required */ true)
   validateFormat(body.format, errors, /* required */ true)
   validateVisibility(body.visibility, errors, /* required */ true)
@@ -913,6 +983,7 @@ export function validateTourDraft(body: TourDraftBody): ValidationError[] {
   validateSlug(body.slug, errors, /* required */ false)
   validateOptionalString('description', body.description, 8000, errors)
   validateOptionalString('tour_json_ref', body.tour_json_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   if (body.visibility !== undefined) validateVisibility(body.visibility, errors, false)
   return errors
 }
