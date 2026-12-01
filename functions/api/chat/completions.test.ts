@@ -23,11 +23,13 @@ import {
   MAX_REQUEST_BYTES,
   MAX_TEXT_CHARS,
   MAX_TOOLS,
+  MAX_TOOLS_JSON_CHARS,
   RATE_LIMIT,
   onRequestPost,
   resolveModel,
 } from './completions'
 import { resetOrbitGateForTests } from '../_lib/orbit-gate'
+import { MAX_LEGEND_BYTES } from '../legend'
 
 // The gate memoises per module instance; each case starts cold.
 beforeEach(resetOrbitGateForTests)
@@ -565,10 +567,10 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
     expect(run.mock.calls[0][0]).toBe('@cf/meta/llama-4-scout-17b-16e-instruct')
   })
 
-  it('serves the largest request Orbit makes: the prompt, tools and a full-size legend', async () => {
-    const legend = 'data:image/png;base64,' + 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3))
+  it('serves the largest request Orbit makes: the prompt, tools and a legend at the proxy cap', async () => {
+    const legend = 'data:image/png;base64,' + 'A'.repeat(Math.ceil(MAX_LEGEND_BYTES / 3) * 4)
     const messages = [
-      { role: 'system', content: 'S'.repeat(17_000) },
+      { role: 'system', content: 'S'.repeat(26_000) },
       ...Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'h'.repeat(4_000) })),
       { role: 'user', content: [{ type: 'text', text: 'Describe this legend.' }, { type: 'image_url', image_url: { url: legend } }] },
     ]
@@ -624,6 +626,62 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
     const messages = [{ role: 'user', content: Array.from({ length: MAX_IMAGES + 1 }, () => image) }]
     expect((await onRequestPost(ctx({ body: { messages }, run: ok() }))).status).toBe(413)
+  })
+
+  it('serves a tool round trip in the shape Orbit sends it', async () => {
+    const run = ok()
+    const messages = [
+      { role: 'system', content: 'You are Orbit.' },
+      { role: 'user', content: 'Show me hurricanes' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_datasets', arguments: '{"query":"hurricanes"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '{"datasets":[]}' },
+    ]
+    const tools = [{ type: 'function', function: { name: 'search_datasets', parameters: { type: 'object' } } }]
+    expect((await onRequestPost(ctx({ body: { messages, tools, stream: false }, run }))).status).toBe(200)
+    expect(run).toHaveBeenCalled()
+  })
+
+  it('refuses every message shape the forwarding paths would carry uncounted', async () => {
+    const big = 'x'.repeat(MAX_TEXT_CHARS + 1)
+    const shapes: unknown[][] = [
+      // A text part whose text is not a string: the plain path joins it.
+      [{ role: 'user', content: [{ type: 'text', text: [big] }] }],
+      // A role outside the four: every path forwards it into the prompt.
+      [{ role: big, content: 'hi' }],
+      // A tool_call_id that is not a string: forwarded whenever truthy.
+      [{ role: 'tool', tool_call_id: [big], content: 'r' }],
+      // Bare strings as parts: the tool path forwards content verbatim.
+      [{ role: 'user', content: [big] }],
+      // A null part: used to throw past the handler's try.
+      [{ role: 'user', content: [null] }],
+      // Tool-call arguments that are not a string.
+      [{ role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'f', arguments: { q: big } } }] }],
+      // An image the model host would fetch rather than one Orbit encoded.
+      [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.org/x.png' } }] }],
+      [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/svg+xml;base64,PHN2Zz4=' } }] }],
+    ]
+    for (const messages of shapes) {
+      const run = ok()
+      const res = await onRequestPost(ctx({ body: { messages, stream: false }, run }))
+      expect(res.status, JSON.stringify(messages).slice(0, 80)).toBe(400)
+      expect(run).not.toHaveBeenCalled()
+    }
+  })
+
+  it('answers 400, not a thrown error, for tools nested too deep to serialise', async () => {
+    const depth = 200_000
+    const rawBody = '{"messages":[{"role":"user","content":"hi"}],"tools":[' + '['.repeat(depth) + ']'.repeat(depth) + ']}'
+    const res = await onRequestPost(ctx({ body: null, rawBody, run: ok() }))
+    expect(res.status).toBe(400)
+  })
+
+  it('refuses tool definitions over the size limit', async () => {
+    const tools = [{ type: 'function', function: { name: 'f', description: 'd'.repeat(MAX_TOOLS_JSON_CHARS) } }]
+    expect((await onRequestPost(ctx({ body: { messages: MESSAGES, tools }, run: ok() }))).status).toBe(413)
   })
 
   it('refuses too many tools, or tools that are not an array', async () => {

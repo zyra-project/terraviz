@@ -147,13 +147,20 @@ const isRateLimited = makeRateLimiter(RATE_LIMIT)
 /**
  * Bounds on one request. This route needs no sign-in, so these are
  * what limit what a caller can spend. Set from the largest request
- * Orbit makes, with room: the text is a ~17 K-character system prompt,
- * ~13 K of tool definitions, compressed history and a few tool
- * results, well under 100 K; the one large image is a legend for the
- * vision describe call, which `/api/legend` caps at 5 MB (about 6.7 MB
- * as a base64 data URL). A chat screenshot is a ~512 px JPEG.
+ * Orbit makes, with room: the text is a ~26 K-character system prompt
+ * (with a legend description and Q&A context), ~13 K of tool
+ * definitions, compressed history and a few tool results, well under
+ * 100 K; the one large image is a legend for the vision describe call,
+ * which `/api/legend` caps at 1 MB (about 1.4 MB as a base64 data
+ * URL; the largest SOS legend is 286 KB). A chat screenshot is a
+ * ~512 px JPEG.
+ *
+ * Characters do not bound tokens (a tokenizer can split one character
+ * into several), so the real ceiling on one request's input is the
+ * model's context window; output is fixed at `DEFAULT_MAX_TOKENS`.
+ * The byte bound also bounds the memory a parse can take.
  */
-export const MAX_REQUEST_BYTES = 8 * 1024 * 1024
+export const MAX_REQUEST_BYTES = 2 * 1024 * 1024
 export const MAX_TEXT_CHARS = 200_000
 export const MAX_IMAGES = 4
 export const MAX_TOOLS = 32
@@ -172,37 +179,87 @@ export function resolveModel(requested: unknown): string {
     : MODEL_MAP['default']
 }
 
+const ROLES: ReadonlySet<string> = new Set(['system', 'user', 'assistant', 'tool'])
+
+/** The only images a request may carry: what Orbit sends (a legend read
+ *  through `FileReader`, a canvas `toDataURL`). Never a URL the model
+ *  host would fetch. */
+const IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+type BoundsError = { status: number; error: string }
+const malformed = (error: string): BoundsError => ({ status: 400, error })
+
 /**
- * Why this request is out of bounds, or null. Counts what reaches the
- * model: the messages after truncation, and the tools.
+ * Why this request is out of bounds or malformed, or null.
+ *
+ * Checks every field the forwarding paths read, in exactly the shape
+ * Orbit sends (`LLMMessage` in `src/services/llmProvider.ts`), so what
+ * is counted is what reaches the model: a role from the four, content
+ * that is a string, null, or text and image parts, `tool_calls` with
+ * string ids, names and arguments, and a string `tool_call_id`. A
+ * looser shape would be forwarded, and stringified by the plain path,
+ * without being counted. Counts the messages after truncation, and the
+ * tools.
  */
-export function requestBoundsError(messages: ChatMessage[], tools: unknown): { status: number; error: string } | null {
+export function requestBoundsError(messages: unknown[], tools: unknown): BoundsError | null {
   let textChars = 0
   let images = 0
   for (const m of messages) {
-    if (!m || typeof m !== 'object') return { status: 400, error: 'Each message must be an object' }
+    if (!isObject(m)) return malformed('Each message must be an object')
+    if (typeof m.role !== 'string' || !ROLES.has(m.role)) return malformed('Unknown message role')
     const content = m.content
     if (typeof content === 'string') {
       textChars += content.length
     } else if (Array.isArray(content)) {
       for (const part of content) {
-        if (part?.type === 'image_url') images++
-        else if (typeof part?.text === 'string') textChars += part.text.length
+        if (!isObject(part)) return malformed('Each content part must be an object')
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textChars += part.text.length
+        } else if (
+          part.type === 'image_url' && isObject(part.image_url) &&
+          typeof part.image_url.url === 'string' && IMAGE_DATA_URL_RE.test(part.image_url.url)
+        ) {
+          images++
+        } else {
+          return malformed('Content parts must be text, or an image as a base64 data URL')
+        }
       }
     } else if (content != null) {
-      return { status: 400, error: 'Message content must be a string, an array of parts, or null' }
+      return malformed('Message content must be a string, an array of parts, or null')
     }
-    const extra = m as unknown as Record<string, unknown>
-    if (extra.tool_calls !== undefined) textChars += JSON.stringify(extra.tool_calls).length
-    if (typeof extra.tool_call_id === 'string') textChars += extra.tool_call_id.length
+    if (m.tool_calls !== undefined) {
+      if (!Array.isArray(m.tool_calls)) return malformed('tool_calls must be an array')
+      for (const call of m.tool_calls) {
+        if (
+          !isObject(call) || typeof call.id !== 'string' || call.type !== 'function' ||
+          !isObject(call.function) || typeof call.function.name !== 'string' ||
+          typeof call.function.arguments !== 'string'
+        ) {
+          return malformed('Each tool call must have a string id, name and arguments')
+        }
+        textChars += call.id.length + call.function.name.length + call.function.arguments.length
+      }
+    }
+    if (m.tool_call_id !== undefined) {
+      if (typeof m.tool_call_id !== 'string') return malformed('tool_call_id must be a string')
+      textChars += m.tool_call_id.length
+    }
   }
   if (textChars > MAX_TEXT_CHARS) return { status: 413, error: 'Conversation too long' }
   if (images > MAX_IMAGES) return { status: 413, error: 'Too many images' }
   if (tools !== undefined && tools !== null) {
-    if (!Array.isArray(tools)) return { status: 400, error: 'tools must be an array' }
-    if (tools.length > MAX_TOOLS || JSON.stringify(tools).length > MAX_TOOLS_JSON_CHARS) {
-      return { status: 413, error: 'Too many tools' }
+    if (!Array.isArray(tools)) return malformed('tools must be an array')
+    if (tools.length > MAX_TOOLS) return { status: 413, error: 'Too many tools' }
+    let toolsChars: number
+    try {
+      toolsChars = JSON.stringify(tools).length
+    } catch {
+      return malformed('tools could not be read')
     }
+    if (toolsChars > MAX_TOOLS_JSON_CHARS) return { status: 413, error: 'Too many tools' }
   }
   return null
 }

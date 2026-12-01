@@ -32,8 +32,8 @@
  *   braces, so a later change that admitted a scriptable type still
  *   could not run it. The caller reads the body with `fetch()`, which
  *   none of the three affects.
- * - **Bounded size**, checked against `Content-Length` and counted
- *   while reading.
+ * - **Bounded size** (1 MB), checked against `Content-Length` and
+ *   counted while reading.
  * - **No reflected CORS.** The caller is same-origin and needs none;
  *   only this node and the local dev servers get the header.
  */
@@ -66,8 +66,11 @@ const DEFAULT_SOURCES: readonly LegendSource[] = [
 
 const ALLOWED_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-/** Largest legend served. Colour bars are tens of kilobytes. */
-export const MAX_LEGEND_BYTES = 5 * 1024 * 1024
+/** Largest legend served. Of the 88 SOS legends that resolve, the median
+ *  is 22 KB and the largest 286 KB. The caller sends it to the chat
+ *  route as base64, whose own bound (`MAX_REQUEST_BYTES` there) is sized
+ *  to hold one legend at this cap. */
+export const MAX_LEGEND_BYTES = 1024 * 1024
 
 const DEV_ORIGINS: ReadonlySet<string> = new Set(['http://localhost:5173', 'http://localhost:4173'])
 
