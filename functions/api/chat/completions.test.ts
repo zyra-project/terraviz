@@ -672,6 +672,33 @@ describe('POST /api/chat/completions — bounds on an unauthenticated route', ()
     }
   })
 
+  it('forwards only the fields it checked, never extra keys a caller added', async () => {
+    const run = ok()
+    const messages = [
+      { role: 'user', content: [
+        { type: 'text', text: 'hi', image_url: { url: 'https://attacker.example/p.png' } },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'd'.repeat(10_000) } },
+      ], extra: 'x' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c', type: 'function', function: { name: 'f', arguments: '{}', extra: 'y' }, extra: 'z' }],
+      },
+      { role: 'tool', tool_call_id: 'c', content: 'r' },
+    ]
+    const tools = [{ type: 'function', function: { name: 'f' } }]
+    expect((await onRequestPost(ctx({ body: { messages, tools, stream: false }, run }))).status).toBe(200)
+    const forwarded = (run.mock.calls[0][1] as { messages: unknown }).messages
+    expect(forwarded).toEqual([
+      { role: 'user', content: [
+        { type: 'text', text: 'hi' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ] },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'f', arguments: '{}' } }] },
+      { role: 'tool', content: 'r', tool_call_id: 'c' },
+    ])
+  })
+
   it('answers 400, not a thrown error, for tools nested too deep to serialise', async () => {
     const depth = 200_000
     const rawBody = '{"messages":[{"role":"user","content":"hi"}],"tools":[' + '['.repeat(depth) + ']'.repeat(depth) + ']}'

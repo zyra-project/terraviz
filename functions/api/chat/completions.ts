@@ -35,9 +35,17 @@ interface ContentPart {
   image_url?: { url: string }
 }
 
+interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string | ContentPart[] | null
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
 }
 
 interface RequestBody {
@@ -193,75 +201,94 @@ type BoundsError = { status: number; error: string }
 const malformed = (error: string): BoundsError => ({ status: 400, error })
 
 /**
- * Why this request is out of bounds or malformed, or null.
+ * The caller's messages rebuilt from the fields Orbit sends, or why
+ * they are out of bounds or malformed.
  *
  * Checks every field the forwarding paths read, in exactly the shape
- * Orbit sends (`LLMMessage` in `src/services/llmProvider.ts`), so what
- * is counted is what reaches the model: a role from the four, content
- * that is a string, null, or text and image parts, `tool_calls` with
- * string ids, names and arguments, and a string `tool_call_id`. A
- * looser shape would be forwarded, and stringified by the plain path,
- * without being counted. Counts the messages after truncation, and the
- * tools.
+ * Orbit sends (`LLMMessage` in `src/services/llmProvider.ts`): a role
+ * from the four, content that is a string, null, or text and image
+ * parts, `tool_calls` with string ids, names and arguments, and a
+ * string `tool_call_id`. Then returns **new** objects carrying only
+ * those fields, which is what every path forwards. Checking the
+ * caller's objects and forwarding them let extra keys ride along
+ * uncounted: an image URL on a text part, a long `detail` on an image,
+ * extra keys on a tool call. Counts the messages after truncation,
+ * and the tools.
  */
-export function requestBoundsError(messages: unknown[], tools: unknown): BoundsError | null {
+export function normaliseChatRequest(
+  messages: unknown[],
+  tools: unknown,
+): { ok: true; messages: ChatMessage[] } | ({ ok: false } & BoundsError) {
+  const fail = (e: BoundsError) => ({ ok: false as const, ...e })
+  const out: ChatMessage[] = []
   let textChars = 0
   let images = 0
   for (const m of messages) {
-    if (!isObject(m)) return malformed('Each message must be an object')
-    if (typeof m.role !== 'string' || !ROLES.has(m.role)) return malformed('Unknown message role')
+    if (!isObject(m)) return fail(malformed('Each message must be an object'))
+    if (typeof m.role !== 'string' || !ROLES.has(m.role)) return fail(malformed('Unknown message role'))
+    const msg: ChatMessage = { role: m.role as ChatMessage['role'], content: null }
     const content = m.content
     if (typeof content === 'string') {
       textChars += content.length
+      msg.content = content
     } else if (Array.isArray(content)) {
+      const parts: ContentPart[] = []
       for (const part of content) {
-        if (!isObject(part)) return malformed('Each content part must be an object')
+        if (!isObject(part)) return fail(malformed('Each content part must be an object'))
         if (part.type === 'text' && typeof part.text === 'string') {
           textChars += part.text.length
+          parts.push({ type: 'text', text: part.text })
         } else if (
           part.type === 'image_url' && isObject(part.image_url) &&
           typeof part.image_url.url === 'string' && IMAGE_DATA_URL_RE.test(part.image_url.url)
         ) {
           images++
+          parts.push({ type: 'image_url', image_url: { url: part.image_url.url } })
         } else {
-          return malformed('Content parts must be text, or an image as a base64 data URL')
+          return fail(malformed('Content parts must be text, or an image as a base64 data URL'))
         }
       }
+      msg.content = parts
     } else if (content != null) {
-      return malformed('Message content must be a string, an array of parts, or null')
+      return fail(malformed('Message content must be a string, an array of parts, or null'))
     }
     if (m.tool_calls !== undefined) {
-      if (!Array.isArray(m.tool_calls)) return malformed('tool_calls must be an array')
+      if (!Array.isArray(m.tool_calls)) return fail(malformed('tool_calls must be an array'))
+      const calls: ToolCall[] = []
       for (const call of m.tool_calls) {
         if (
           !isObject(call) || typeof call.id !== 'string' || call.type !== 'function' ||
           !isObject(call.function) || typeof call.function.name !== 'string' ||
           typeof call.function.arguments !== 'string'
         ) {
-          return malformed('Each tool call must have a string id, name and arguments')
+          return fail(malformed('Each tool call must have a string id, name and arguments'))
         }
         textChars += call.id.length + call.function.name.length + call.function.arguments.length
+        calls.push({ id: call.id, type: 'function', function: { name: call.function.name, arguments: call.function.arguments } })
       }
+      msg.tool_calls = calls
     }
     if (m.tool_call_id !== undefined) {
-      if (typeof m.tool_call_id !== 'string') return malformed('tool_call_id must be a string')
+      if (typeof m.tool_call_id !== 'string') return fail(malformed('tool_call_id must be a string'))
       textChars += m.tool_call_id.length
+      msg.tool_call_id = m.tool_call_id
     }
+    out.push(msg)
   }
-  if (textChars > MAX_TEXT_CHARS) return { status: 413, error: 'Conversation too long' }
-  if (images > MAX_IMAGES) return { status: 413, error: 'Too many images' }
+  if (textChars > MAX_TEXT_CHARS) return fail({ status: 413, error: 'Conversation too long' })
+  if (images > MAX_IMAGES) return fail({ status: 413, error: 'Too many images' })
   if (tools !== undefined && tools !== null) {
-    if (!Array.isArray(tools)) return malformed('tools must be an array')
-    if (tools.length > MAX_TOOLS) return { status: 413, error: 'Too many tools' }
+    if (!Array.isArray(tools)) return fail(malformed('tools must be an array'))
+    if (tools.length > MAX_TOOLS) return fail({ status: 413, error: 'Too many tools' })
     let toolsChars: number
     try {
       toolsChars = JSON.stringify(tools).length
     } catch {
-      return malformed('tools could not be read')
+      return fail(malformed('tools could not be read'))
     }
-    if (toolsChars > MAX_TOOLS_JSON_CHARS) return { status: 413, error: 'Too many tools' }
+    if (toolsChars > MAX_TOOLS_JSON_CHARS) return fail({ status: 413, error: 'Too many tools' })
   }
-  return null
+  return { ok: true, messages: out }
 }
 
 // Allowed CORS origins — same-origin in production, localhost for dev
@@ -342,10 +369,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const cfModel = resolveModel(body.model ?? 'default')
 
   // Truncate messages to limit token usage
-  const truncated = body.messages.slice(-22) // system + 20 history + user
-
-  const bounds = requestBoundsError(truncated, body.tools)
-  if (bounds) return jsonError(bounds.error, bounds.status)
+  // Only the rebuilt messages are forwarded, never the caller's objects.
+  const checked = normaliseChatRequest(body.messages.slice(-22), body.tools) // system + 20 history + user
+  if (!checked.ok) return jsonError(checked.error, checked.status)
+  const truncated = checked.messages
 
   // Strip tools on models that don't support function calling. Tool-call-
   // driven action cards only work with models listed in TOOL_CALLING_MODELS;
