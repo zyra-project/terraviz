@@ -16,7 +16,7 @@ import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
 import { waitForDecodableFrame, playableStart } from '../utils/mediaReadiness'
-import { escapeHtml, escapeAttr } from '../ui/domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
 import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
 import type { PlaybackState } from '../ui/playbackController'
@@ -855,8 +855,13 @@ export function displayDatasetInfo(
     }
   }
 
-  if (dataset.legendLink) {
-    html += `<img src="${dataset.legendLink}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
+  // `legendLink` and `thumbnailLink` come from catalog data a publisher
+  // wrote, so both are escaped *and* held to http(s): escaping keeps a
+  // value inside its attribute, the scheme check keeps a `javascript:`
+  // URL out of the `href`.
+  const legendLink = httpUrlOrNull(dataset.legendLink)
+  if (legendLink) {
+    html += `<img src="${escapeAttr(legendLink)}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
   }
 
   if (e?.categories) {
@@ -926,13 +931,14 @@ export function displayDatasetInfo(
   // Only when a separate thumbnail asset exists. The download link
   // is a plain `<a download>` — works on web today; the Tauri
   // download service path layers on in Phase 6 (§4.5 risk).
-  if (dataset.thumbnailLink) {
-    html += `<a href="${escapeAttr(dataset.thumbnailLink)}"`
+  const thumbnailLink = httpUrlOrNull(dataset.thumbnailLink)
+  if (thumbnailLink) {
+    html += `<a href="${escapeAttr(thumbnailLink)}"`
       + ` download`
       + ` target="_blank" rel="noopener noreferrer"`
       + ` class="info-thumbnail-download"`
       + ` aria-label="${tAttr('infoPanel.thumbnail.download')}">`
-    html += `<img src="${escapeAttr(dataset.thumbnailLink)}"`
+    html += `<img src="${escapeAttr(thumbnailLink)}"`
       + ` alt="${escapeAttr(t('infoPanel.thumbnail.alt', { title: dataset.title }))}"`
       + ` class="info-thumbnail">`
     html += `<span class="info-thumbnail-download-label">${escapeHtml(t('infoPanel.thumbnail.download'))}</span>`

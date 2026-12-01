@@ -105,6 +105,35 @@ describe('displayDatasetInfo', () => {
     expect(thumb.getAttribute('aria-label')).toBe('Enlarge Sea Surface Temperature legend')
   })
 
+  it('keeps a legend link that carries markup inside its src attribute', () => {
+    const payload = 'https://example.com/x.png" onerror="window.__pwned=1" data-x="<b>'
+    displayDatasetInfo(makeDataset({ legendLink: payload }), [], vi.fn())
+
+    const imgs = document.querySelectorAll('#info-body img')
+    expect(imgs).toHaveLength(1)
+    const thumb = imgs[0] as HTMLImageElement
+    expect(thumb.hasAttribute('onerror')).toBe(false)
+    expect(thumb.hasAttribute('data-x')).toBe(false)
+    expect(thumb.getAttribute('src')).toBe(payload)
+    expect(document.querySelector('#info-body b')).toBeNull()
+  })
+
+  it('drops a legend or thumbnail link that is not http(s)', () => {
+    displayDatasetInfo(makeDataset({
+      legendLink: 'javascript:alert(1)',
+      thumbnailLink: 'JavaScript:alert(2)',
+    }), [], vi.fn())
+
+    expect(document.querySelector('.info-legend-thumb')).toBeNull()
+    expect(document.querySelector('.info-thumbnail-download')).toBeNull()
+    expect(document.querySelector('#info-body [href^="javascript" i]')).toBeNull()
+  })
+
+  it('still renders a relative legend link', () => {
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    expect(document.querySelector('.info-legend-thumb')).not.toBeNull()
+  })
+
   it('renders categories from enriched metadata', () => {
     const dataset = makeDataset({
       enriched: {

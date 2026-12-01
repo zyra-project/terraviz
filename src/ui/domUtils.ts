@@ -24,6 +24,23 @@ export function escapeAttr(value: string): string {
 }
 
 /**
+ * The value if it is an http(s) URL, absolute or relative to this
+ * page, else null. For a URL from data written into an `href` or
+ * `src`: escaping keeps it inside the attribute but does nothing about
+ * a `javascript:` scheme. Still escape what this returns.
+ */
+export function httpUrlOrNull(value: string | null | undefined): string | null {
+  if (!value) return null
+  try {
+    const base = typeof location !== 'undefined' ? location.href : 'http://localhost/'
+    const { protocol } = new URL(value, base)
+    return protocol === 'http:' || protocol === 'https:' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Push a polite announcement to the app-wide ARIA live region
  * (`#a11y-announcer`, in `src/index.html`).
  *

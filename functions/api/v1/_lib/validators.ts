@@ -347,6 +347,46 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
   }
 }
 
+/** An `r2:` key as every server and CLI path mints one
+ *  (`datasets/<ULID>/…`): segments of letters, digits, `.`, `_` and
+ *  `-`, none empty. `.` and `..` segments are refused separately. */
+const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+/** Characters that cannot appear in a URL as written. `new URL()`
+ *  accepts them and percent-encodes, but the *stored* string is what
+ *  `resolveAssetRef` passes to the client, so they are refused here. */
+const NOT_IN_A_URL_RE = /[\s"<>`\\^{|}]/
+
+/**
+ * An auxiliary asset reference (`thumbnail_ref`, `legend_ref`,
+ * `caption_ref`): `r2:<key>`, or an http(s) URL. Those are the two
+ * shapes `resolveAssetRef` understands; anything else it passes to the
+ * client verbatim, where it is written into the info panel's markup.
+ * `http:` stays allowed because the form re-sends a stored value on
+ * every save, and a rule stricter than what is stored would block
+ * unrelated edits.
+ */
+export function validateAssetRef(field: string, value: unknown, errors: ValidationError[]): void {
+  if (value == null || value === '') return
+  if (typeof value !== 'string') {
+    errors.push(err(field, 'invalid_type', `${field} must be a string.`))
+    return
+  }
+  if (value.length > 1024) {
+    errors.push(err(field, 'too_long', `${field} must be at most 1024 characters.`))
+    return
+  }
+  const invalid = () =>
+    errors.push(err(field, 'invalid_ref', `${field} must be an r2: reference or a well-formed http(s) URL.`))
+  if (hasControlChars(value) || NOT_IN_A_URL_RE.test(value)) return void invalid()
+  if (value.startsWith('r2:')) {
+    const key = value.slice('r2:'.length)
+    if (!R2_REF_KEY_RE.test(key) || key.split('/').some(s => s === '.' || s === '..')) invalid()
+    return
+  }
+  if (!looksLikeUrl(value)) invalid()
+}
+
 /**
  * Validate a JSON-stringified blob column. Used for Phase 3b's
  * `probing_info` — arrives as a plain string on the wire (caller
@@ -794,6 +834,9 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateVisibility(body.visibility, errors, /* required */ false)
   validateOptionalString('data_ref', body.data_ref, 1024, errors)
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -844,6 +887,9 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   if (body.visibility !== undefined) validateVisibility(body.visibility, errors, false)
   validateOptionalString('data_ref', body.data_ref, 1024, errors)
   validateOptionalString('color_table_ref', body.color_table_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
+  validateAssetRef('legend_ref', body.legend_ref, errors)
+  validateAssetRef('caption_ref', body.caption_ref, errors)
   validateJsonStringField('probing_info', body.probing_info, 4096, errors)
   validateBoundingBox(body.bounding_box, errors)
   validateOptionalString('celestial_body', body.celestial_body, 64, errors)
@@ -913,6 +959,7 @@ export function validateTourDraft(body: TourDraftBody): ValidationError[] {
   validateSlug(body.slug, errors, /* required */ false)
   validateOptionalString('description', body.description, 8000, errors)
   validateOptionalString('tour_json_ref', body.tour_json_ref, 1024, errors)
+  validateAssetRef('thumbnail_ref', body.thumbnail_ref, errors)
   if (body.visibility !== undefined) validateVisibility(body.visibility, errors, false)
   return errors
 }
