@@ -20,6 +20,7 @@
  * follow the manifest link.
  */
 
+import { isServableHttpUrl } from './r2-public-url'
 import {
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
@@ -45,10 +46,11 @@ export interface WireDataset {
   thumbnailLink?: string
   legendLink?: string
   closedCaptionLink?: string
-  /** Color-ramp image used by interactive probing — populated
-   * verbatim from the catalog's `color_table_ref`. Distinct from
-   * `legendLink` in ~2 of 14 overlap cases. Optional; omitted when
-   * the row carries no value. */
+  /** Color-ramp image used by interactive probing, resolved from the
+   * catalog's `color_table_ref`. Distinct from `legendLink` in ~2 of
+   * 14 overlap cases. Optional; omitted when the row carries no value
+   * or it does not resolve to a servable http(s) URL (`httpLink`),
+   * like the other three auxiliary links. */
   colorTableLink?: string
   websiteLink?: string
   startTime?: string
@@ -215,10 +217,12 @@ export type DataRefResolver = (dataRef: string) => string | null
  *
  * The callback shape lets the serializer stay env-agnostic — the
  * route handler binds it once via `resolveAssetRef` from
- * `r2-public-url.ts`. When omitted, the serializer falls back
- * to verbatim passthrough (useful in tests that don't care
- * about R2 resolution); production routes must always pass one
- * or the SPA receives unrenderable `r2:` strings.
+ * `r2-public-url.ts`. When omitted, the serializer passes refs
+ * through verbatim (useful in tests that don't care about R2
+ * resolution), but the four auxiliary links are still served only
+ * as http(s) URLs (`httpLink`), so an unresolved `r2:` ref is
+ * omitted. Production routes always pass one. `runTourOnLoad` is
+ * not a link a client renders and stays verbatim.
  */
 export type AssetRefResolver = (ref: string | null | undefined) => string | null
 
@@ -262,12 +266,12 @@ function nonBlank(v: string | null | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed
 }
 
-/** An auxiliary link as served: an http(s) URL or nothing. A stored
- * ref the resolver passes through (anything not `r2:`) reaches every
- * consumer of the catalog, and the write validator only gates new
- * writes, so a value stored before it existed is dropped here. */
+/** An auxiliary link as served: a servable http(s) URL or nothing. A
+ * stored ref the resolver passes through (anything not `r2:`) reaches
+ * every consumer of the catalog, and the write validator only gates
+ * new writes, so a value stored before it existed is dropped here. */
 function httpLink(url: string | undefined): string | undefined {
-  return url && /^https?:\/\//i.test(url) ? url : undefined
+  return isServableHttpUrl(url) ? url : undefined
 }
 
 /** Apply an optional asset-ref resolver, falling back to

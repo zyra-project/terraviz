@@ -166,7 +166,27 @@ export function resolveHttpAssetUrl(
   ref: string | null | undefined,
 ): string | null {
   const resolved = resolveAssetRefStrict(env, ref)
-  return resolved && /^https?:\/\//i.test(resolved) ? resolved : null
+  return isServableHttpUrl(resolved) ? resolved : null
+}
+
+/** Characters no served link may carry, because a client writing it
+ *  into markup could have its attribute or tag ended by them:
+ *  whitespace, quotes, angle brackets, backtick, backslash and
+ *  control characters. An R2 URL never has them (`encodeR2Key`). */
+// eslint-disable-next-line no-control-regex
+const MARKUP_UNSAFE_RE = /[\s"'<>`\\\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/
+
+/**
+ * Is this a link the node may serve as an asset URL: absolute http(s),
+ * with none of {@link MARKUP_UNSAFE_RE}'s characters? The write
+ * validator (`isValidAssetRef`) holds new refs to the same characters;
+ * this holds the *served* value to them too, so a ref stored before
+ * that validator existed is omitted rather than handed to every
+ * consumer of the catalog. Single quote is refused here though a write
+ * allows it, since a consumer may quote with either.
+ */
+export function isServableHttpUrl(url: string | null | undefined): url is string {
+  return !!url && /^https?:\/\//i.test(url) && !MARKUP_UNSAFE_RE.test(url)
 }
 
 /**

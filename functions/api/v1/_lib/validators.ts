@@ -353,11 +353,13 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
 const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
 
 /** Characters refused in a stored ref because they could end the
- *  attribute or tag a client writes it into: whitespace, quotes, angle
- *  brackets, backtick and backslash. `| ^ { }` are allowed: real URLs
- *  carry them (an ERDDAP legend's `.vars=longitude|latitude|sst`), and
- *  none can break out of an escaped, quoted attribute. */
-const NOT_IN_A_URL_RE = /[\s"<>`\\]/
+ *  attribute or tag a client writes it into: whitespace, both quotes,
+ *  angle brackets, backtick and backslash. The serializer holds served
+ *  links to the same set (`isServableHttpUrl`), so a ref that saves is
+ *  a ref that is served. `| ^ { }` are allowed: real URLs carry them
+ *  (an ERDDAP legend's `.vars=longitude|latitude|sst`), and none can
+ *  break out of an escaped, quoted attribute. */
+const NOT_IN_A_URL_RE = /[\s"'<>`\\]/
 
 /** Whether a value is an `r2:` reference or an http(s) URL a client can
  *  safely write into markup, within `maxLen` characters. */

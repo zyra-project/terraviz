@@ -739,6 +739,7 @@ describe('auxiliary asset references', () => {
     for (const field of FIELDS) {
       for (const value of [
         'x" onerror="alert(1)',
+        "https://example.org/a.png' onerror='alert(1)",
         'https://example.org/a.png" onerror="alert(1)',
         'https://example.org/<script>',
         'https://example.org/a b.png',

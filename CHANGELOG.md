@@ -36,13 +36,20 @@ the day this lands**: the diff is public from the merge.
 - **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
   `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
   must be an `r2:` key or an http(s) URL, at most 1024 characters, with no
-  whitespace, quotes, angle brackets, backticks or backslashes.
+  whitespace, quotes (single or double), angle brackets, backticks or
+  backslashes.
   - **Behaviour change (publish API):** a value outside that rule is a 400
     with code `invalid_ref`; these fields can now also return `too_long` and
     `invalid_type`. Publishing re-checks a dataset's stored refs.
   - **Behaviour change (catalog API):** `thumbnailLink`, `legendLink`,
     `closedCaptionLink` and `colorTableLink` are served only as http(s)
-    URLs; any other stored value is omitted.
+    URLs with none of the refused characters; any other stored value is
+    omitted. So are the `thumbnail_url` fields of `/api/v1/tours` and
+    `/api/v1/featured` ([docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md)).
+    The catalog's KV snapshot key moves to `catalog:snapshot:v2`, so the
+    cached catalog rebuilds on its first read after the deploy: no step
+    needed. If your node serves the federation feed, ask subscribers for
+    one full resync.
   - **Operators, before upgrading:** a stored value outside the rule blocks
     every later save of that dataset. Find them, and fix or clear each one
     (the CLI can send `null`):

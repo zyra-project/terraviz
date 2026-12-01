@@ -418,7 +418,7 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     const wire = serializeDataset(
       fakeRow({
         thumbnail_ref: 'javascript:alert(1)',
-        legend_ref: 'x" onerror="alert(1)',
+        legend_ref: 'https://example.org/a.png" onerror="alert(1)',
         caption_ref: '&#x6a;avascript:alert(1)',
         color_table_ref: 'vimeo:123',
       }),
