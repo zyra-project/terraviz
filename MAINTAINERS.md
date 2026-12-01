@@ -40,7 +40,10 @@ None yet.
 
 ## Contacting maintainers
 
-Open an issue. For anything that should not be public, ______________________.
+Open an issue. To report a security vulnerability, follow
+[`SECURITY.md`](SECURITY.md) instead: it goes through GitHub's private
+reporting, not an issue. For anything else that should not be public,
+______________________.
 
 ## Becoming a maintainer
 
