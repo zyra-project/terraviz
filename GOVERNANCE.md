@@ -130,6 +130,7 @@ the git history orphans the rest. The full inventory:
 | Published contracts: `/schema/v1`, the embed URL grammar, the federation feed | Served by the canonical node |
 | The default node origin compiled into the WordPress plugin and CLI | Plugin settings default, `VITE_*` build config |
 | Package names the CLI publishes under | npm |
+| Private vulnerability reporting, security advisories, and the links in `SECURITY.md` | The canonical repository's Security tab and settings |
 | Documentation domain and redirects | DNS |
 
 Each row needs an owner on the receiving side before the transfer is complete.

@@ -338,8 +338,9 @@ owners before T4 closes:
 | npm package names the CLI publishes under | Not addressed. If the scope changes, existing installs break; if it does not, a federal project publishes under a personal scope. |
 
 The remaining rows are covered: git history, issue history, and release
-artifacts by the transfer itself, the Zenodo deposit in T3, the name in open
-question 6, and the documentation domain in T4.
+artifacts by the transfer itself, the Zenodo deposit and private vulnerability
+reporting in T3, the name in open question 6, and the documentation domain in
+T4.
 
 ### The fork-network problem
 
@@ -380,7 +381,7 @@ Recorded here because the choice is not obvious and someone will ask.
 | **T0 — Clearances** | Ethics office consult on § 105 and outside-activity status. GSL ITS answers the §2 table. Name resolved (§6). DOC implementing policy read (open question 7). Outside forks notified. | All five answered in writing. |
 | **T1 — Clear the collision** | Confirm `NOAA-GSL/terraviz` (last updated 2026-06-16) holds no unique commits. Archive a bare clone, then delete it to free the name for the transfer. | Bare clone stored at ______________; name available. |
 | **T2 — Parity proof** | Scratch repo in `NOAA-GSL`. Run the four workflows green. | Checklist below all green. |
-| **T3 — Transfer** | Transfer `zyra-project/terraviz` → `NOAA-GSL`. Recreate secrets, branch protections, CODEOWNERS, DCO check, Cloudflare deploy hooks. Land `GOVERNANCE.md` and `MAINTAINERS.md`. Re-point Zenodo. | `main` builds and deploys from the new path. |
+| **T3 — Transfer** | Transfer `zyra-project/terraviz` → `NOAA-GSL`. Recreate secrets, branch protections, CODEOWNERS, DCO check, Cloudflare deploy hooks, and private vulnerability reporting. Land `GOVERNANCE.md` and `MAINTAINERS.md`. Re-point Zenodo. | `main` builds and deploys from the new path. |
 | **T4 — Fork back and document** | Fork `NOAA-GSL/terraviz` → `zyra-project/terraviz` as the community fork. Issue redirect upstream. Update every doc, README badge, and `docs/SELF_HOSTING.md` reference. Walk the `GOVERNANCE.md` canonical-status inventory row by row. Retire this document: move it to `docs/history/` or delete it. | Community fork shows "forked from NOAA-GSL/terraviz"; no stale canonical references remain; every inventory row has an owner; this document no longer sits at the repository root. |
 
 ### Pre-cutover checklist (all must be green before T4)
@@ -396,6 +397,7 @@ Recorded here because the choice is not obvious and someone will ask.
 - [ ] Catalog migrations documented for the new path in `docs/SELF_HOSTING.md`
 - [ ] `GOVERNANCE.md` and `MAINTAINERS.md` merged
 - [ ] Bare clone of the old `NOAA-GSL/terraviz` archived
+- [ ] Private vulnerability reporting enabled on `NOAA-GSL/terraviz`, any open advisories still reachable there, and `SECURITY.md`'s links repointed
 - [ ] Every outside fork enumerated and contacted before transfer
 - [ ] Ownership of the published contracts (`/schema/v1`, embed grammar, feed) decided
 - [ ] WordPress plugin and CLI default node origin repointed
