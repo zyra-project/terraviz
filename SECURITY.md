@@ -129,8 +129,9 @@ Some kinds of report are particular to TerraViz:
   vulnerability.
 - **Framing the admin portal.** The public app is meant to be embedded, and by
   default any site may frame it, so framing the public app is not a finding.
-  Framing anything under `/publish` is, and so is a stored embedding policy
-  that allows more framing than the operator saved.
+  The portal under `/publish` allows only same-origin framing
+  (`public/_headers`). Framing it from another origin is a finding, and so is
+  a stored embedding policy that allows more framing than the operator saved.
 - **Telemetry privacy.** Telemetry has invariants it must never break, listed
   in [`docs/ANALYTICS_CONTRIBUTING.md`](docs/ANALYTICS_CONTRIBUTING.md). They
   include no IP addresses, no User-Agent strings, free text hashed, errors
@@ -151,7 +152,10 @@ Some kinds of report are particular to TerraViz:
   the keychain or the filesystem, or an update that installs without a valid
   signature.
 - **Node identity.** Exposure of a node's private signing key, or a way to get
-  something signed with it.
+  the node to sign something outside the federation contract
+  ([`docs/protocol/README.md`](docs/protocol/README.md#the-federation-feed)).
+  The federation feed signs every response it serves, so fetching it is not a
+  finding.
 
 ### Report these elsewhere
 
@@ -189,11 +193,15 @@ Some kinds of report are particular to TerraViz:
 
 ## Testing
 
-- **Test against your own copy.** `npm run dev` and `npm run dev:functions` run
-  the app and the backend locally
-  ([`docs/CATALOG_BACKEND_DEVELOPMENT.md`](docs/CATALOG_BACKEND_DEVELOPMENT.md)),
-  and `npm run setup` provisions a node on your own Cloudflare account
-  ([`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md)).
+- **Test against your own copy.** Run the backend with `npm run dev:functions`,
+  then set `VITE_DEV_API_TARGET=http://localhost:8788` in `.env.local` before
+  you start the app with `npm run dev`
+  ([`docs/CATALOG_BACKEND_DEVELOPMENT.md`](docs/CATALOG_BACKEND_DEVELOPMENT.md)).
+  **Without that setting, the dev server forwards every `/api` request to the
+  project's live node**, so your probes land there instead. A desktop build,
+  `npm run dev:desktop` included, calls the live node too unless it was built
+  with `VITE_API_ORIGIN` naming your own. `npm run setup` provisions a node on
+  your own Cloudflare account ([`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md)).
 - **Don't test nodes other people run** without their permission. A node run by
   a U.S. federal agency is covered by that agency's own vulnerability
   disclosure policy, not this one.
