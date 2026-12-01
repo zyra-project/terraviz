@@ -375,7 +375,9 @@ jobs:
       # Not when validation rejected the payload: the node never minted
       # those ids, so there is no run row to report against. `!=
       # 'failure'` rather than `== 'success'`, so a run cancelled before
-      # validation still reports.
+      # validation still reports. `--no-install`, so a run that stopped
+      # before `npm ci` fails here rather than fetching the latest tsx
+      # from the registry into a step holding the Access token.
       - name: Report failure
         if: (failure() || cancelled()) && steps.validate.outcome != 'failure'
         env:
@@ -384,7 +386,7 @@ jobs:
           TERRAVIZ_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           TERMINAL_STATUS: ${{ job.status == 'cancelled' && 'canceled' || 'failed' }}
         run: |
-          npx tsx cli/zyra-publish-from-dispatch.ts \
+          npx --no-install tsx cli/zyra-publish-from-dispatch.ts \
             --phase=report-failure \
             --workflow-id="$WORKFLOW_ID" \
             --run-id="$RUN_ID" \

@@ -60,6 +60,7 @@ jobs:
 
     steps:
       - name: Validate dispatch payload
+        id: validate
         # client_payload fields are JSON-decoded by the runner but
         # still untrusted input — a forged dispatch could include
         # shell metacharacters in any of them. Move into env vars
@@ -105,7 +106,8 @@ jobs:
               exit 1
             fi
           else
-            echo "::error::client_payload.kind must be 'video' or 'frames' (got '$PAYLOAD_KIND')"
+            # %q, so a newline in the value cannot start a workflow command.
+            echo "::error::client_payload.kind must be 'video' or 'frames' (got $(printf '%q' "$PAYLOAD_KIND"))"
             exit 1
           fi
 
@@ -206,8 +208,12 @@ jobs:
       # `transcode-complete`. `failure() || cancelled()` covers both and
       # never fires on success. The server leaves `data_ref` on the
       # prior good bundle and is idempotent, so this is safe to run.
+      # Not when validation rejected the payload, as zyra-run.yml does:
+      # the node never sent those ids. `--no-install`, so a run that
+      # stopped before `npm ci` fails here rather than fetching the
+      # latest tsx from the registry into a step holding the Access token.
       - name: Report transcode failure
-        if: ${{ failure() || cancelled() }}
+        if: ${{ (failure() || cancelled()) && steps.validate.outcome != 'failure' }}
         env:
           TERRAVIZ_SERVER: ${{ secrets.TERRAVIZ_SERVER }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -216,7 +222,7 @@ jobs:
           PAYLOAD_UPLOAD_ID: ${{ github.event.client_payload.upload_id }}
         run: |
           set -euo pipefail
-          npx tsx cli/report-transcode-failure.ts \
+          npx --no-install tsx cli/report-transcode-failure.ts \
             --dataset-id="$PAYLOAD_DATASET_ID" \
             --upload-id="$PAYLOAD_UPLOAD_ID" \
             --error-summary="Transcode failed or timed out in GitHub Actions run ${{ github.run_id }} — see the Actions log."
@@ -227,8 +233,11 @@ jobs:
           PAYLOAD_DATASET_ID: ${{ github.event.client_payload.dataset_id }}
           JOB_STATUS: ${{ job.status }}
         run: |
+          # %q, so a newline in the value cannot start a workflow command:
+          # this step runs even when validation rejected the payload.
+          DATASET=$(printf '%q' "$PAYLOAD_DATASET_ID")
           if [ "$JOB_STATUS" = "success" ]; then
-            echo "::notice::Transcode complete for $PAYLOAD_DATASET_ID"
+            echo "::notice::Transcode complete for $DATASET"
           else
-            echo "::error::Transcode failed for $PAYLOAD_DATASET_ID (job status: $JOB_STATUS). The Report-transcode-failure step attempts to release the dataset's transcoding lock — if that step also failed (see its log), clear it manually. Then retry the publish from the dashboard."
+            echo "::error::Transcode failed for $DATASET (job status: $JOB_STATUS). The Report-transcode-failure step attempts to release the dataset's transcoding lock — if that step also failed (see its log), clear it manually. Then retry the publish from the dashboard."
           fi
