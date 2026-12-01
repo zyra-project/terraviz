@@ -18,12 +18,18 @@ referenced in [`README.md`](README.md).
 
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
-Fixes for privately reported vulnerabilities
-([GHSA-q5hr-hvrh-q2fr](https://github.com/zyra-project/terraviz/security/advisories/GHSA-q5hr-hvrh-q2fr)),
-and for one found while fixing them, in the feedback routes
-([GHSA-3p6v-hqqr-v34f](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3p6v-hqqr-v34f)).
-The advisories have the detail. **Sync your fork and redeploy
-the day this lands**: the diff is public from the merge.
+Fixes for six vulnerabilities: four reported privately, and two found
+while fixing them. Each has an advisory with the detail:
+
+- [GHSA-q5hr-hvrh-q2fr](https://github.com/zyra-project/terraviz/security/advisories/GHSA-q5hr-hvrh-q2fr): `/api/legend`
+- [GHSA-rq5p-3q5r-j3fv](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rq5p-3q5r-j3fv): dataset asset links
+- [GHSA-rjcg-88xg-wjmc](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rjcg-88xg-wjmc): the zyra-run workflow
+- [GHSA-3g65-j8m3-v83m](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3g65-j8m3-v83m): `/api/v1/media/video-proxy`
+- [GHSA-89jr-r4c8-xch8](https://github.com/zyra-project/terraviz/security/advisories/GHSA-89jr-r4c8-xch8): `/api/chat/completions`
+- [GHSA-3p6v-hqqr-v34f](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3p6v-hqqr-v34f): `/api/feedback` and `/api/general-feedback`
+
+**Sync your fork and redeploy the day this lands**: the diff is public
+from the merge.
 
 - **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
   your `R2_PUBLIC_BASE` host, and exact hostnames in the new optional
