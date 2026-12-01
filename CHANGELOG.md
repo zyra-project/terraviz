@@ -30,9 +30,11 @@ the day this lands**: the diff is public from the merge.
   - **Operators:** if your datasets' legends live on another host, list it
     in `LEGEND_PROXY_HOSTS`. Without it, Orbit doesn't describe those
     legends. Nothing else changes.
-- **`/api/v1/media/video-proxy`** sandboxes every answer, serves SVG as
-  `application/octet-stream`, and refuses a redirect that lands on a host
-  that is not a registered video source.
+- **`/api/v1/media/video-proxy`** sandboxes every answer and re-emits only
+  the upstream's parsed media type from an allow-list, so SVG and anything
+  else non-media is served as `application/octet-stream`. It still follows
+  redirects (video CDNs need them) and logs any that land on a host that
+  is not a registered video source.
 - **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
   `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
   must be an `r2:` key or an http(s) URL, at most 1024 characters, with no
