@@ -25,9 +25,11 @@ import {
   encodeR2Key,
   resolveAssetRef,
   resolveAssetRefStrict,
-  resolveHttpAssetUrl,
   resolveR2HlsPublicUrl,
   resolveR2PublicUrl,
+  resolveHttpAssetUrl,
+  resolveServableAssetUrl,
+  toServableLink,
 } from './r2-public-url'
 import type { CatalogEnv } from './env'
 
@@ -298,5 +300,39 @@ describe('resolveHttpAssetUrl (PR #208 — portal fetch/img safety)', () => {
     const env: CatalogEnv = { R2_PUBLIC_BASE: 'https://assets.example.com' }
     expect(resolveHttpAssetUrl(env, null)).toBeNull()
     expect(resolveHttpAssetUrl(env, '')).toBeNull()
+  })
+})
+
+describe('toServableLink', () => {
+  it('serves an http(s) link as is, and percent-encodes a single quote', () => {
+    expect(toServableLink('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')).toBe('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')
+    expect(toServableLink('https://coastwatch.pfeg.noaa.gov/x.png?.vars=a|b')).toBe('https://coastwatch.pfeg.noaa.gov/x.png?.vars=a|b')
+    expect(toServableLink("https://upload.wikimedia.org/a/Earth's_City_Lights.jpg")).toBe('https://upload.wikimedia.org/a/Earth%27s_City_Lights.jpg')
+  })
+
+  it('omits a link carrying anything that could end an attribute or tag', () => {
+    for (const ch of [' ', '\t', '\n', '"', '<', '>', '`', '\\', '\u0000', '\u007f']) {
+      expect(toServableLink(`https://example.org/a${ch}b.png`), JSON.stringify(ch)).toBeNull()
+    }
+  })
+
+  it('requires a literal http(s) scheme', () => {
+    for (const url of ['javascript:alert(1)', 'https:example.org/a.png', '//example.org/a.png', 'r2:datasets/x/a.png', '', null, undefined]) {
+      expect(toServableLink(url), String(url)).toBeNull()
+    }
+  })
+})
+
+describe('resolveServableAssetUrl and resolveHttpAssetUrl', () => {
+  const env = { R2_PUBLIC_BASE: 'https://assets.example.org' } as CatalogEnv
+  it('holds display links to toServableLink', () => {
+    expect(resolveServableAssetUrl(env, 'r2:datasets/X/thumbnail.jpg')).toBe('https://assets.example.org/datasets/X/thumbnail.jpg')
+    expect(resolveServableAssetUrl(env, 'https://example.org/a.png" onerror="x')).toBeNull()
+  })
+
+  it('leaves resolveHttpAssetUrl scheme-only, for data_ref and license_url fetches', () => {
+    expect(resolveHttpAssetUrl(env, "https://upload.wikimedia.org/a/Earth's_City_Lights.jpg")).toBe("https://upload.wikimedia.org/a/Earth's_City_Lights.jpg")
+    expect(resolveHttpAssetUrl(env, 'https://erddap.example.org/t.png?time>=2020-01-01')).toBe('https://erddap.example.org/t.png?time>=2020-01-01')
+    expect(resolveHttpAssetUrl(env, 'javascript:alert(1)')).toBeNull()
   })
 })

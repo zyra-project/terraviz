@@ -28,6 +28,7 @@ import { asD1, makeKV, seedFixtures } from '../../../../../_lib/test-helpers'
 import type { PublisherRow } from '../../../../../_lib/publisher-store'
 import { CapturingJobQueue } from '../../../../../_lib/job-queue'
 import { sampleFrameIndices } from '../../../../../_lib/asset-uploads'
+import { SNAPSHOT_KEY } from '../../../../../_lib/snapshot'
 
 const ADMIN: PublisherRow = {
   id: 'PUB-ADMIN',
@@ -72,7 +73,7 @@ function setupEnv(opts: { datasetPublished?: boolean } = {}) {
   }
   const kv = makeKV()
   // Seed a snapshot so we can assert invalidation actually runs.
-  void kv.put('catalog:snapshot:v1', JSON.stringify({ etag: '"x"', generatedAt: 'now', body: '{}', contentType: 'application/json' }))
+  void kv.put(SNAPSHOT_KEY, JSON.stringify({ etag: '"x"', generatedAt: 'now', body: '{}', contentType: 'application/json' }))
   return { sqlite, datasetId, kv }
 }
 
@@ -236,7 +237,7 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     expect(typeof upload.completed_at).toBe('string')
 
     // Snapshot was invalidated because the dataset is currently published.
-    expect(await kv.get('catalog:snapshot:v1')).toBeNull()
+    expect(await kv.get(SNAPSHOT_KEY)).toBeNull()
   })
 
   it('flips thumbnail_ref and merges into auxiliary_digests', async () => {
@@ -298,7 +299,7 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     expect(aux.sphere_thumbnail).toBe(HELLO_DIGEST)
 
     // Draft datasets don't trigger snapshot invalidation.
-    expect(await kv.get('catalog:snapshot:v1')).not.toBeNull()
+    expect(await kv.get(SNAPSHOT_KEY)).not.toBeNull()
   })
 })
 

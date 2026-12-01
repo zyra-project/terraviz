@@ -16,7 +16,7 @@ import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
 import { waitForDecodableFrame, playableStart } from '../utils/mediaReadiness'
-import { escapeHtml, escapeAttr } from '../ui/domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
 import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
 import type { PlaybackState } from '../ui/playbackController'
@@ -442,8 +442,9 @@ function truncateDescription(text: string): string {
  * catalog itself does the same.
  */
 function renderCreditRow(label: string, value: string, affiliationUrl?: string): string {
-  const valueHtml = affiliationUrl
-    ? `<a href="${escapeAttr(affiliationUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
+  const href = httpUrlOrNull(affiliationUrl)
+  const valueHtml = href
+    ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
     : escapeHtml(value)
   return `<div class="info-credit-row">`
     + `<dt class="info-credit-label">${escapeHtml(label)}</dt>`
@@ -855,8 +856,13 @@ export function displayDatasetInfo(
     }
   }
 
-  if (dataset.legendLink) {
-    html += `<img src="${dataset.legendLink}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
+  // `legendLink` and `thumbnailLink` come from catalog data a publisher
+  // wrote. Each is parsed into an absolute http(s) URL (`httpUrlOrNull`)
+  // and written with `escapeHtml`, which also escapes `&`, so neither
+  // an attribute breakout nor an entity-spelled `javascript:` survives.
+  const legendLink = httpUrlOrNull(dataset.legendLink)
+  if (legendLink) {
+    html += `<img src="${escapeHtml(legendLink)}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
   }
 
   if (e?.categories) {
@@ -926,13 +932,14 @@ export function displayDatasetInfo(
   // Only when a separate thumbnail asset exists. The download link
   // is a plain `<a download>` — works on web today; the Tauri
   // download service path layers on in Phase 6 (§4.5 risk).
-  if (dataset.thumbnailLink) {
-    html += `<a href="${escapeAttr(dataset.thumbnailLink)}"`
+  const thumbnailLink = httpUrlOrNull(dataset.thumbnailLink)
+  if (thumbnailLink) {
+    html += `<a href="${escapeHtml(thumbnailLink)}"`
       + ` download`
       + ` target="_blank" rel="noopener noreferrer"`
       + ` class="info-thumbnail-download"`
       + ` aria-label="${tAttr('infoPanel.thumbnail.download')}">`
-    html += `<img src="${escapeAttr(dataset.thumbnailLink)}"`
+    html += `<img src="${escapeHtml(thumbnailLink)}"`
       + ` alt="${escapeAttr(t('infoPanel.thumbnail.alt', { title: dataset.title }))}"`
       + ` class="info-thumbnail">`
     html += `<span class="info-thumbnail-download-label">${escapeHtml(t('infoPanel.thumbnail.download'))}</span>`
@@ -940,9 +947,10 @@ export function displayDatasetInfo(
   }
 
   // --- External catalog link --------------------------------------
-  if (e?.catalogUrl) {
+  const catalogUrl = httpUrlOrNull(e?.catalogUrl)
+  if (catalogUrl) {
     html += `<p class="info-section-label">${escapeHtml(t('infoPanel.section.links'))}</p>`
-    html += `<a href="${escapeAttr(e.catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
+    html += `<a href="${escapeHtml(catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
   }
 
   infoBody.innerHTML = html
@@ -974,7 +982,7 @@ export function displayDatasetInfo(
 
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
-  if (legendThumb && dataset.legendLink) {
+  if (legendThumb && legendLink) {
     const openLegendModal = () => {
       let overlay = document.getElementById('legend-modal-overlay')
       if (!overlay) {
@@ -1000,7 +1008,7 @@ export function displayDatasetInfo(
         document.body.appendChild(overlay)
       }
       const img = overlay.querySelector('img')!
-      img.src = dataset.legendLink!
+      img.src = legendLink
       img.alt = `${dataset.title} legend`
       overlay.setAttribute('aria-label', `${dataset.title} legend`)
       overlay.classList.remove('hidden')

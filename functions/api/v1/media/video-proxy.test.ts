@@ -120,6 +120,80 @@ describe('video-proxy', () => {
     }
   })
 
+  it('never passes SVG through, and makes every answer inert as a document', async () => {
+    const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
+    const orig = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => new Response('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', {
+      status: 200,
+      headers: { 'content-type': 'image/svg+xml; charset=utf-8' },
+    })) as unknown as typeof fetch
+    try {
+      const res = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.svg')}`))
+      expect(res.headers.get('content-type')).toBe('application/octet-stream')
+      expect(res.headers.get('content-security-policy')).toMatch(/default-src 'none'.*; sandbox$/)
+      const refused = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://attacker.example/a.svg')}`))
+      expect(refused.headers.get('content-security-policy')).toMatch(/default-src 'none'.*; sandbox$/)
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+
+  it('re-emits only the parsed media type, never a list a browser would read as HTML', async () => {
+    const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
+    const orig = globalThis.fetch
+    try {
+      for (const [upstreamType, served] of [
+        ['video/mp4, text/html', 'application/octet-stream'],
+        ['video/mp4; codecs="avc1.42E01E"', 'video/mp4'],
+        ['VIDEO/MP4', 'video/mp4'],
+        ['application/vnd.apple.mpegurl', 'application/vnd.apple.mpegurl'],
+        ['application/dash+xml', 'application/dash+xml'],
+        // Any other +xml type renders as an XML document when opened.
+        ['image/x+xml', 'application/octet-stream'],
+        ['video/x+xml', 'application/octet-stream'],
+      ]) {
+        globalThis.fetch = vi.fn(async () => new Response('bytes', {
+          status: 200,
+          headers: { 'content-type': upstreamType },
+        })) as unknown as typeof fetch
+        const res = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.mp4')}`))
+        expect(res.headers.get('content-type'), upstreamType).toBe(served)
+      }
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+
+  it('follows a redirect to another host, serving it inert and logging an unregistered one', async () => {
+    const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
+    const orig = globalThis.fetch
+    const landed = (url: string) => {
+      const res = new Response('bytes', { status: 200, headers: { 'content-type': 'video/mp4' } })
+      Object.defineProperty(res, 'redirected', { value: true })
+      Object.defineProperty(res, 'url', { value: url })
+      return res
+    }
+    try {
+      // Ocean Today's real shape: every video 301s to a CDN host the
+      // sitemap never names.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      globalThis.fetch = vi.fn(async () => landed('https://cdn.oceanservice.noaa.gov/media/a.mp4')) as unknown as typeof fetch
+      const cdn = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.mp4')}`))
+      expect(cdn.status).toBe(200)
+      expect(cdn.headers.get('content-type')).toBe('video/mp4')
+      expect(cdn.headers.get('content-security-policy')).toMatch(/sandbox$/)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('cdn.oceanservice.noaa.gov'))
+      warn.mockRestore()
+
+      globalThis.fetch = vi.fn(async () => landed('https://oceantoday.noaa.gov/cdn/a.mp4')) as unknown as typeof fetch
+      const on = await onRequestGet(ctx(env, `${PROXY}?url=${encodeURIComponent('https://oceantoday.noaa.gov/a.mp4')}`))
+      expect(on.status).toBe(200)
+      expect(on.headers.get('content-type')).toBe('video/mp4')
+    } finally {
+      globalThis.fetch = orig
+    }
+  })
+
   it('passes a real media content-type through', async () => {
     const env = await envWithAllowlistedHost('oceantoday.noaa.gov')
     const orig = globalThis.fetch

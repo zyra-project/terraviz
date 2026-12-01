@@ -19,7 +19,7 @@
 import type { PublisherRow } from './publisher-store'
 import type { DatasetRow, DecorationRows } from './catalog-store'
 import { getDecorations } from './catalog-store'
-import { resolveAssetRef } from './r2-public-url'
+import { resolveServableAssetUrl } from './r2-public-url'
 import type { CatalogEnv } from './env'
 
 export interface FeaturedRow {
@@ -287,7 +287,11 @@ function pickThumbnailUrl(env: CatalogEnv, row: DatasetRow): string | null {
   // Prefer the sphere variant — the docent's mini-globe widget is
   // the visual receiver. Fall back to the flat thumbnail (legacy
   // SOS rows + un-regenerated datasets) when the sphere is missing.
-  return resolveAssetRef(env, row.sphere_thumbnail_ref) ?? resolveAssetRef(env, row.thumbnail_ref)
+  // Served as the catalog's links are (`resolveServableAssetUrl`): an
+  // unresolvable or legacy value is null, and the strict resolver means
+  // an `r2:` ref no longer falls back to the S3 endpoint, whose URLs
+  // 403 on a private bucket.
+  return resolveServableAssetUrl(env, row.sphere_thumbnail_ref) ?? resolveServableAssetUrl(env, row.thumbnail_ref)
 }
 
 function extractCategoryValues(decorations: DecorationRows): string[] {

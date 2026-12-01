@@ -24,6 +24,30 @@ export function escapeAttr(value: string): string {
 }
 
 /**
+ * The value as an absolute http(s) URL, resolved against this page,
+ * or null. For a URL from data written into an `href` or `src`:
+ * escaping keeps a value inside its attribute but does nothing about a
+ * `javascript:` scheme.
+ *
+ * Returns the *parsed* URL, never the input, so what is written always
+ * starts with a literal `http://` or `https://`. Checking the input and
+ * writing it back was bypassable: `&#x6a;avascript:alert(1)` has no
+ * scheme, so it parses as a relative path and passes, and the HTML
+ * parser then decodes the entity inside the attribute. Write the
+ * result with `escapeHtml`, which escapes `&`; `escapeAttr` does not.
+ */
+export function httpUrlOrNull(value: string | null | undefined): string | null {
+  if (!value) return null
+  try {
+    const base = typeof location !== 'undefined' ? location.href : 'http://localhost/'
+    const url = new URL(value, base)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Push a polite announcement to the app-wide ARIA live region
  * (`#a11y-announcer`, in `src/index.html`).
  *

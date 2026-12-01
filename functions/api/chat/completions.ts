@@ -11,6 +11,8 @@
 
 import { isOrbitEnabled, orbitDisabledResponse, type OrbitGateEnv } from '../_lib/orbit-gate'
 import { isWorkersAiQuotaError, workersAiErrorMessage } from '../_lib/workers-ai-error'
+import { makeRateLimiter } from '../_lib/client-rate-key'
+import { readBounded } from '../_lib/read-bounded'
 import {
   extractModelText,
   extractModelToolCalls,
@@ -33,9 +35,17 @@ interface ContentPart {
   image_url?: { url: string }
 }
 
+interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string | ContentPart[] | null
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
 }
 
 interface RequestBody {
@@ -131,26 +141,154 @@ function extractImageAndNormalise(
 // 512 tokens ≈ 380 words — enough for Orbit's 150-word guideline with headroom.
 const DEFAULT_MAX_TOKENS = 512
 
-// Basic per-IP rate limiting (in-memory, resets on deploy)
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-const RATE_LIMIT = 30 // requests per window
-const RATE_WINDOW_MS = 60_000 // 1 minute
+/**
+ * Requests per caller per minute, per isolate. A caller is
+ * `clientRateKey(CF-Connecting-IP)`, so an IPv6 /64 is one caller, and
+ * a request with no address counts in one shared `anon` bucket rather
+ * than skipping the limit. Per isolate, so this is a floor on one
+ * caller's pace, not a quota: a shared limit belongs at the edge (a
+ * WAF rate-limiting rule, or AI Gateway).
+ */
+export const RATE_LIMIT = 30
+const isRateLimited = makeRateLimiter(RATE_LIMIT)
 
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-    // Prune expired entries to prevent unbounded growth
-    if (rateLimitMap.size > 1000) {
-      for (const [key, val] of rateLimitMap) {
-        if (now > val.resetAt) rateLimitMap.delete(key)
+/**
+ * Bounds on one request. This route needs no sign-in, so these are
+ * what limit what a caller can spend. Set from the largest request
+ * Orbit makes, with room: the text is a ~26 K-character system prompt
+ * (with a legend description and Q&A context), ~13 K of tool
+ * definitions, compressed history and a few tool results, well under
+ * 100 K; the one large image is a legend for the vision describe call,
+ * which `/api/legend` caps at 1 MB (about 1.4 MB as a base64 data
+ * URL; the largest SOS legend is 286 KB). A chat screenshot is a
+ * ~512 px JPEG.
+ *
+ * Characters do not bound tokens (a tokenizer can split one character
+ * into several), so the real ceiling on one request's input is the
+ * model's context window; output is fixed at `DEFAULT_MAX_TOKENS`.
+ * The byte bound also bounds the memory a parse can take.
+ */
+export const MAX_REQUEST_BYTES = 2 * 1024 * 1024
+export const MAX_TEXT_CHARS = 200_000
+export const MAX_IMAGES = 4
+export const MAX_TOOLS = 32
+export const MAX_TOOLS_JSON_CHARS = 64_000
+
+/**
+ * The Workers AI model for a requested name. Only the names in
+ * `MODEL_MAP` (the list `/api/models` offers) are honoured; anything
+ * else, a raw `@cf/…` id included, gets the default, as an unknown
+ * name always has. Passing `@cf/` ids through let any caller run any
+ * Workers AI model on the node's account.
+ */
+export function resolveModel(requested: unknown): string {
+  return typeof requested === 'string' && Object.hasOwn(MODEL_MAP, requested)
+    ? MODEL_MAP[requested]
+    : MODEL_MAP['default']
+}
+
+const ROLES: ReadonlySet<string> = new Set(['system', 'user', 'assistant', 'tool'])
+
+/** The only images a request may carry: what Orbit sends (a legend read
+ *  through `FileReader`, a canvas `toDataURL`). Never a URL the model
+ *  host would fetch. */
+const IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+type BoundsError = { status: number; error: string }
+const malformed = (error: string): BoundsError => ({ status: 400, error })
+
+/**
+ * The caller's messages rebuilt from the fields Orbit sends, or why
+ * they are out of bounds or malformed.
+ *
+ * Checks every field the forwarding paths read, in exactly the shape
+ * Orbit sends (`LLMMessage` in `src/services/llmProvider.ts`): a role
+ * from the four, content that is a string, null, or text and image
+ * parts, `tool_calls` with string ids, names and arguments, and a
+ * string `tool_call_id`. Then returns **new** objects carrying only
+ * those fields, which is what every path forwards. Checking the
+ * caller's objects and forwarding them let extra keys ride along
+ * uncounted: an image URL on a text part, a long `detail` on an image,
+ * extra keys on a tool call. Counts the messages after truncation,
+ * and the tools.
+ */
+export function normaliseChatRequest(
+  messages: unknown[],
+  tools: unknown,
+): { ok: true; messages: ChatMessage[] } | ({ ok: false } & BoundsError) {
+  const fail = (e: BoundsError) => ({ ok: false as const, ...e })
+  const out: ChatMessage[] = []
+  let textChars = 0
+  let images = 0
+  for (const m of messages) {
+    if (!isObject(m)) return fail(malformed('Each message must be an object'))
+    if (typeof m.role !== 'string' || !ROLES.has(m.role)) return fail(malformed('Unknown message role'))
+    const msg: ChatMessage = { role: m.role as ChatMessage['role'], content: null }
+    const content = m.content
+    if (typeof content === 'string') {
+      textChars += content.length
+      msg.content = content
+    } else if (Array.isArray(content)) {
+      const parts: ContentPart[] = []
+      for (const part of content) {
+        if (!isObject(part)) return fail(malformed('Each content part must be an object'))
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textChars += part.text.length
+          parts.push({ type: 'text', text: part.text })
+        } else if (
+          part.type === 'image_url' && isObject(part.image_url) &&
+          typeof part.image_url.url === 'string' && IMAGE_DATA_URL_RE.test(part.image_url.url)
+        ) {
+          images++
+          parts.push({ type: 'image_url', image_url: { url: part.image_url.url } })
+        } else {
+          return fail(malformed('Content parts must be text, or an image as a base64 data URL'))
+        }
       }
+      msg.content = parts
+    } else if (content != null) {
+      return fail(malformed('Message content must be a string, an array of parts, or null'))
     }
-    return false
+    if (m.tool_calls !== undefined) {
+      if (!Array.isArray(m.tool_calls)) return fail(malformed('tool_calls must be an array'))
+      const calls: ToolCall[] = []
+      for (const call of m.tool_calls) {
+        if (
+          !isObject(call) || typeof call.id !== 'string' || call.type !== 'function' ||
+          !isObject(call.function) || typeof call.function.name !== 'string' ||
+          typeof call.function.arguments !== 'string'
+        ) {
+          return fail(malformed('Each tool call must have a string id, name and arguments'))
+        }
+        textChars += call.id.length + call.function.name.length + call.function.arguments.length
+        calls.push({ id: call.id, type: 'function', function: { name: call.function.name, arguments: call.function.arguments } })
+      }
+      msg.tool_calls = calls
+    }
+    if (m.tool_call_id !== undefined) {
+      if (typeof m.tool_call_id !== 'string') return fail(malformed('tool_call_id must be a string'))
+      textChars += m.tool_call_id.length
+      msg.tool_call_id = m.tool_call_id
+    }
+    out.push(msg)
   }
-  entry.count++
-  return entry.count > RATE_LIMIT
+  if (textChars > MAX_TEXT_CHARS) return fail({ status: 413, error: 'Conversation too long' })
+  if (images > MAX_IMAGES) return fail({ status: 413, error: 'Too many images' })
+  if (tools !== undefined && tools !== null) {
+    if (!Array.isArray(tools)) return fail(malformed('tools must be an array'))
+    if (tools.length > MAX_TOOLS) return fail({ status: 413, error: 'Too many tools' })
+    let toolsChars: number
+    try {
+      toolsChars = JSON.stringify(tools).length
+    } catch {
+      return fail(malformed('tools could not be read'))
+    }
+    if (toolsChars > MAX_TOOLS_JSON_CHARS) return fail({ status: 413, error: 'Too many tools' })
+  }
+  return { ok: true, messages: out }
 }
 
 // Allowed CORS origins — same-origin in production, localhost for dev
@@ -200,41 +338,41 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   // Orbit turned off for this node — refuse before the rate limiter
   // and the body parse, so a disabled node does no work for it.
   if (!(await isOrbitEnabled(context.env))) return orbitDisabledResponse(cors)
-  const ip = context.request.headers.get('CF-Connecting-IP')
-
-  if (ip && isRateLimited(ip)) {
-    return new Response(JSON.stringify({ error: 'Rate limit exceeded. Try again shortly.' }), {
-      status: 429,
+  const jsonError = (error: string, status: number) =>
+    new Response(JSON.stringify({ error }), {
+      status,
       headers: { ...cors, 'Content-Type': 'application/json' },
     })
+
+  if (isRateLimited(context.request.headers.get('CF-Connecting-IP') ?? 'anon')) {
+    return jsonError('Rate limit exceeded. Try again shortly.', 429)
   }
+
+  // Bounded before parsing: the header can be absent or wrong, so the
+  // body is also counted as it is read.
+  const declared = Number(context.request.headers.get('Content-Length'))
+  if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) return jsonError('Request too large', 413)
+  const raw = await readBounded(context.request.body, MAX_REQUEST_BYTES)
+  if (!raw) return jsonError('Request too large', 413)
 
   let body: RequestBody
   try {
-    body = await context.request.json()
+    body = JSON.parse(new TextDecoder().decode(raw))
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
-      status: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+    return jsonError('Invalid JSON', 400)
   }
 
-  if (!body.messages || !Array.isArray(body.messages)) {
-    return new Response(JSON.stringify({ error: 'messages array required' }), {
-      status: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) {
+    return jsonError('messages array required', 400)
   }
 
-  // Resolve the Cloudflare AI model — accept friendly names via MODEL_MAP
-  // or pass through full @cf/... model IDs directly
-  const requestedModel = body.model ?? 'default'
-  const cfModel = requestedModel.startsWith('@cf/')
-    ? requestedModel
-    : (MODEL_MAP[requestedModel] ?? MODEL_MAP['default'])
+  const cfModel = resolveModel(body.model ?? 'default')
 
   // Truncate messages to limit token usage
-  const truncated = body.messages.slice(-22) // system + 20 history + user
+  // Only the rebuilt messages are forwarded, never the caller's objects.
+  const checked = normaliseChatRequest(body.messages.slice(-22), body.tools) // system + 20 history + user
+  if (!checked.ok) return jsonError(checked.error, checked.status)
+  const truncated = checked.messages
 
   // Strip tools on models that don't support function calling. Tool-call-
   // driven action cards only work with models listed in TOOL_CALLING_MODELS;
