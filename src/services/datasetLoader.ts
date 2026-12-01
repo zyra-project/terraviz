@@ -655,12 +655,16 @@ function eventHasNavTarget(ev: PublicEvent): boolean {
 function renderNewsItemHtml(ev: PublicEvent): string {
   const when = ev.occurredStart ?? ev.source.publishedAt
   const dateLabel = when ? escapeHtml(when.slice(0, 10)) : ''
-  // `ev.source.url` is guaranteed http(s) by `sanitizePublicEvent`.
+  // `sanitizePublicEvent` already holds `ev.source.url` to http(s); it is
+  // parsed and escaped here too, as every link this panel writes is.
+  const sourceHref = httpUrlOrNull(ev.source.url)
   let html = `<li class="info-news-item">`
   html += `<p class="info-news-title">${escapeHtml(ev.title)}</p>`
   html += `<p class="info-news-meta">`
-  html += `<a href="${escapeAttr(ev.source.url)}" target="_blank" rel="noopener noreferrer" class="info-news-source">`
-    + `${escapeHtml(ev.source.name)} ↗</a>`
+  html += sourceHref
+    ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer" class="info-news-source">`
+      + `${escapeHtml(ev.source.name)} ↗</a>`
+    : `<span class="info-news-source">${escapeHtml(ev.source.name)}</span>`
   if (dateLabel) html += `<span class="info-news-date"> · ${dateLabel}</span>`
   html += `</p>`
   if (eventHasNavTarget(ev)) {

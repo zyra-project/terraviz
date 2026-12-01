@@ -49,6 +49,24 @@ describe('renderEventDetail — story image (task: story media)', () => {
   })
 })
 
+describe('renderEventDetail — source link', () => {
+  it('links an http(s) source, and shows any other as a name with no link', () => {
+    const good = renderEventDetail(event(), { fetchFn: okFetch() } as never)
+    const link = good.querySelector('.publisher-events-source-link') as HTMLAnchorElement
+    expect(link.tagName).toBe('A')
+    expect(link.getAttribute('href')).toBe('https://example.gov/x')
+
+    const evil = renderEventDetail(
+      // eslint-disable-next-line no-script-url
+      event({ source: { name: 'Feed', url: 'javascript:alert(1)' } } as Partial<ReviewEvent>),
+      { fetchFn: okFetch() } as never,
+    )
+    expect(evil.querySelector('.publisher-events-source-link')).toBeNull()
+    expect([...evil.querySelectorAll('.publisher-events-meta-value')].map(v => v.textContent)).toContain('Feed')
+    expect(evil.querySelector('a[href^="javascript" i]')).toBeNull()
+  })
+})
+
 describe('renderEventDetail — layout', () => {
   it('places the Approve/Reject decision directly under the title, above media and pairings', () => {
     const pane = renderEventDetail(

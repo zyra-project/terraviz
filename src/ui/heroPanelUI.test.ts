@@ -8,13 +8,14 @@ import { resetHeroCacheForTests, REAL_TIME_TAG } from '../services/heroService'
 import type { Dataset } from '../types'
 import { until } from '../test-utils'
 
-function ds(id: string, opts: { tags?: string[]; endTime?: string; title?: string } = {}): Dataset {
+function ds(id: string, opts: { tags?: string[]; endTime?: string; title?: string; thumbnailLink?: string } = {}): Dataset {
   return {
     id,
     title: opts.title ?? id,
     dataLink: '',
     tags: opts.tags,
     endTime: opts.endTime,
+    thumbnailLink: opts.thumbnailLink,
   } as unknown as Dataset
 }
 
@@ -130,6 +131,33 @@ describe('renderHeroPanel', () => {
     const link = host.querySelector('.hero-panel-source-link') as HTMLAnchorElement | null
     expect(link?.textContent).toBe('NOAA')
     expect(link?.getAttribute('href')).toBe('https://example.gov/storm')
+  })
+
+  it('writes links from data with `&` escaped, so an entity in them stays literal', async () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const source = 'https://example.gov/storm?a=1&amp;b=2'
+    const thumb = 'https://example.gov/t.png?a=1&amp;b=2'
+    vi.stubGlobal('fetch', vi.fn((url: unknown) => Promise.resolve({
+      ok: true,
+      json: async () => String(url).includes('featured-event')
+        ? { event: { title: 'Hurricane Lena', datasetId: 'feat', source: { name: 'NOAA', url: source } } }
+        : {},
+    })))
+    await renderHeroPanel({ datasets: [ds('feat', { title: 'Live Storm', thumbnailLink: thumb })], onSelect: vi.fn(), isCatalogMode: true })
+    const host = document.getElementById('hero-panel')!
+    expect(host.querySelector('.hero-panel-source-link')?.getAttribute('href')).toBe(source)
+    expect(host.querySelector('.hero-panel-thumb')?.getAttribute('src')).toBe(thumb)
+  })
+
+  it('shows no thumbnail for a link that is not http(s)', async () => {
+    await renderHeroPanel({
+      datasets: [{ ...realtime, thumbnailLink: 'javascript:alert(1)' }],
+      onSelect: vi.fn(),
+      isCatalogMode: true,
+    })
+    expect(document.querySelector('.hero-panel-card')).not.toBeNull()
+    expect(document.querySelector('.hero-panel-thumb')).toBeNull()
   })
 })
 
