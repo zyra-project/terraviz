@@ -24,7 +24,7 @@ import { closeDownloadPanel } from './downloadUI'
 import { openDownloadDialog } from './downloadDialogUI'
 import { toggleHelp } from './helpUI'
 import { openAddToPlaylistPopover } from './playlistUI'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { emit, startDwell, hashQuery, type DwellHandle } from '../analytics'
 import { plural, t } from '../i18n'
 import { formatDate, formatNumber } from '../i18n/format'
@@ -2063,7 +2063,9 @@ export function showBrowseUI(
       const visDev = d.enriched?.visDeveloper?.name
       const dateAdded = d.enriched?.dateAdded
       const keywords = [...(d.enriched?.keywords ?? []), ...(d.tags ?? [])]
-      const catalogUrl = d.enriched?.catalogUrl
+      // Held to http(s) and written with escapeHtml, as the info panel's
+      // links are: escaping alone does not stop a `javascript:` href.
+      const catalogUrl = httpUrlOrNull(d.enriched?.catalogUrl)
       const timeRange = d.startTime && d.endTime
         ? `${formatDate(d.startTime)} – ${formatDate(d.endTime)}`
         : ''
@@ -2076,7 +2078,7 @@ export function showBrowseUI(
       const scrubberHtml = renderFrameScrubber(d)
       if (scrubberHtml) metaHtml += scrubberHtml
       if (dateAdded) metaHtml += `<div class="browse-card-meta"><strong>${escapeHtml(t('browse.card.meta.added'))}</strong> ${escapeHtml(dateAdded)}</div>`
-      if (catalogUrl) metaHtml += `<div class="browse-card-meta"><a href="${escapeAttr(catalogUrl)}" target="_blank" rel="noopener" style="color: #4da6ff; text-decoration: none; font-size: 0.65rem;">${escapeHtml(t('browse.card.catalogLink'))}</a></div>`
+      if (catalogUrl) metaHtml += `<div class="browse-card-meta"><a href="${escapeHtml(catalogUrl)}" target="_blank" rel="noopener" style="color: #4da6ff; text-decoration: none; font-size: 0.65rem;">${escapeHtml(t('browse.card.catalogLink'))}</a></div>`
 
       const keywordsHtml = keywords.length
         ? `<div class="browse-card-keywords">${keywords.slice(0, MAX_CARD_KEYWORDS).map(k => `<span class="browse-card-keyword" data-keyword="${escapeAttr(k)}" role="button" tabindex="0" aria-label="${escapeAttr(t('browse.card.keyword.aria', { keyword: k }))}">${escapeHtml(k)}</span>`).join('')}</div>`
