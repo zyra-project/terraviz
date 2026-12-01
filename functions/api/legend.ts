@@ -38,6 +38,8 @@
  *   only this node and the local dev servers get the header.
  */
 
+import { readBounded } from './_lib/read-bounded'
+
 export interface LegendEnv {
   /** Public origin of the node's R2 assets (`r2-public-url.ts`). An
    *  `r2:` legend resolves under it, so its host is always allowed. */
@@ -142,31 +144,6 @@ function refuse(message: string, status: number, origin: string | null): Respons
     status,
     headers: { ...baseHeaders(origin), 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
   })
-}
-
-/** Read a body up to `limit` bytes; null if it runs past. */
-async function readBounded(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (!body) return new Uint8Array(new ArrayBuffer(0))
-  const reader = body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > limit) {
-      await reader.cancel().catch(() => {})
-      return null
-    }
-    chunks.push(value)
-  }
-  const out = new Uint8Array(new ArrayBuffer(total))
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
 }
 
 export const onRequestGet: PagesFunction<LegendEnv> = async (context) => {

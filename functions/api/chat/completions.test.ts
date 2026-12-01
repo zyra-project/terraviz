@@ -17,7 +17,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultFeatures } from '../../../src/types/node-features'
 import { NODE_FEATURES_CACHE_KEY } from '../v1/_lib/node-settings-store'
 import { makeKV } from '../v1/_lib/test-helpers'
-import { EMPTY_STREAM_PROBE_TIMEOUT_MS, onRequestPost } from './completions'
+import {
+  EMPTY_STREAM_PROBE_TIMEOUT_MS,
+  MAX_IMAGES,
+  MAX_REQUEST_BYTES,
+  MAX_TEXT_CHARS,
+  MAX_TOOLS,
+  RATE_LIMIT,
+  onRequestPost,
+  resolveModel,
+} from './completions'
 import { resetOrbitGateForTests } from '../_lib/orbit-gate'
 
 // The gate memoises per module instance; each case starts cold.
@@ -25,18 +34,40 @@ beforeEach(resetOrbitGateForTests)
 
 type AiRun = (model: string, inputs: Record<string, unknown>, options?: unknown) => Promise<unknown>
 
-function ctx(opts: { body: unknown; run: AiRun; env?: Record<string, unknown> }) {
+let clientCounter = 0
+/** A distinct documentation-range IPv4 address per call. */
+function nextClientIp(): string {
+  clientCounter++
+  return `198.51.${(clientCounter >> 8) & 0xff}.${clientCounter & 0xff}`
+}
+
+function ctx(opts: {
+  body: unknown
+  run: AiRun
+  env?: Record<string, unknown>
+  /** Extra request headers, lowercase names; `null` removes one. */
+  headers?: Record<string, string | null>
+  /** The body as sent, when it should not be `JSON.stringify(body)`. */
+  rawBody?: BodyInit
+}) {
   const url = 'https://localhost/api/chat/completions'
   // A stub rather than a real Request: happy-dom emulates the browser's
   // forbidden-header rules and silently strips `Origin`, which the route
-  // requires for its CORS allowlist gate.
+  // requires for its CORS allowlist gate. The body is a real stream,
+  // since the route reads it with a byte bound rather than `json()`.
+  // A fresh client address per request: the route's rate limiter is
+  // module state, so cases sharing one address (or the `anon` bucket a
+  // request with none falls into) would trip it on each other.
+  const headers: Record<string, string | null> = {
+    origin: 'http://localhost:5173',
+    'cf-connecting-ip': nextClientIp(),
+    ...opts.headers,
+  }
   const request = {
     url,
     method: 'POST',
-    headers: {
-      get: (name: string) => (name.toLowerCase() === 'origin' ? 'http://localhost:5173' : null),
-    },
-    json: async () => opts.body,
+    headers: { get: (name: string) => headers[name.toLowerCase()] ?? null },
+    body: new Response(opts.rawBody ?? JSON.stringify(opts.body)).body,
   } as unknown as Request
   return {
     request,
@@ -517,5 +548,103 @@ describe('POST /api/chat/completions — tool shim failures', () => {
     expect(res.status).toBe(502)
     const json = await res.json() as { error: { message: string } }
     expect(json.error.message).toBe('5007: No such model')
+  })
+})
+
+describe('POST /api/chat/completions — bounds on an unauthenticated route', () => {
+  const ok = () => vi.fn(async (_model: string, _inputs: Record<string, unknown>) => ({ response: 'ok' }))
+
+  it('honours only the listed model names', async () => {
+    expect(resolveModel('llama-3.1-8b')).toBe('@cf/meta/llama-3.1-8b-instruct')
+    for (const name of ['@cf/meta/llama-3.1-8b-instruct', '@cf/anything/else', '__proto__', 'toString', 42, undefined]) {
+      expect(resolveModel(name), String(name)).toBe('@cf/meta/llama-4-scout-17b-16e-instruct')
+    }
+    const run = ok()
+    const res = await onRequestPost(ctx({ body: { model: '@cf/some/expensive-model', messages: MESSAGES, stream: false }, run }))
+    expect(res.status).toBe(200)
+    expect(run.mock.calls[0][0]).toBe('@cf/meta/llama-4-scout-17b-16e-instruct')
+  })
+
+  it('serves the largest request Orbit makes: the prompt, tools and a full-size legend', async () => {
+    const legend = 'data:image/png;base64,' + 'A'.repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3))
+    const messages = [
+      { role: 'system', content: 'S'.repeat(17_000) },
+      ...Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'h'.repeat(4_000) })),
+      { role: 'user', content: [{ type: 'text', text: 'Describe this legend.' }, { type: 'image_url', image_url: { url: legend } }] },
+    ]
+    const tools = Array.from({ length: 15 }, (_, i) => ({ type: 'function', function: { name: `t${i}`, description: 'd'.repeat(800) } }))
+    const run = ok()
+    const res = await onRequestPost(ctx({ body: { messages, tools, stream: false }, run }))
+    expect(res.status).toBe(200)
+    expect(run).toHaveBeenCalled()
+  })
+
+  it('refuses a body over the limit by its declared length, before reading it', async () => {
+    const run = ok()
+    const res = await onRequestPost(ctx({
+      body: { messages: MESSAGES },
+      headers: { 'content-length': String(MAX_REQUEST_BYTES + 1) },
+      run,
+    }))
+    expect(res.status).toBe(413)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses a body over the limit that declares no length', async () => {
+    const run = ok()
+    const res = await onRequestPost(ctx({ body: null, rawBody: 'x'.repeat(MAX_REQUEST_BYTES + 1), run }))
+    expect(res.status).toBe(413)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 for a body that is not JSON or has no messages', async () => {
+    expect((await onRequestPost(ctx({ body: null, rawBody: '{not json', run: ok() }))).status).toBe(400)
+    expect((await onRequestPost(ctx({ body: { messages: 'hi' }, run: ok() }))).status).toBe(400)
+    expect((await onRequestPost(ctx({ body: { messages: [{ role: 'user', content: { a: 1 } }] }, run: ok() }))).status).toBe(400)
+  })
+
+  it('refuses a conversation over the text limit', async () => {
+    const run = ok()
+    const messages = [{ role: 'user', content: 'x'.repeat(MAX_TEXT_CHARS + 1) }]
+    expect((await onRequestPost(ctx({ body: { messages }, run }))).status).toBe(413)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('counts tool-call arguments toward the text limit', async () => {
+    const run = ok()
+    const messages = [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'f', arguments: 'x'.repeat(MAX_TEXT_CHARS) } }] },
+      { role: 'user', content: 'hi' },
+    ]
+    expect((await onRequestPost(ctx({ body: { messages }, run }))).status).toBe(413)
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('refuses too many images', async () => {
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+    const messages = [{ role: 'user', content: Array.from({ length: MAX_IMAGES + 1 }, () => image) }]
+    expect((await onRequestPost(ctx({ body: { messages }, run: ok() }))).status).toBe(413)
+  })
+
+  it('refuses too many tools, or tools that are not an array', async () => {
+    const tool = { type: 'function', function: { name: 'f' } }
+    const tools = Array.from({ length: MAX_TOOLS + 1 }, () => tool)
+    expect((await onRequestPost(ctx({ body: { messages: MESSAGES, tools }, run: ok() }))).status).toBe(413)
+    expect((await onRequestPost(ctx({ body: { messages: MESSAGES, tools: { f: 1 } }, run: ok() }))).status).toBe(400)
+  })
+
+  it('limits one caller, and an IPv6 caller across its /64', async () => {
+    const send = (ip: string) => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': ip }, run: ok() }))
+    for (let i = 0; i < RATE_LIMIT; i++) expect((await send('203.0.113.7')).status).toBe(200)
+    expect((await send('203.0.113.7')).status).toBe(429)
+
+    for (let i = 0; i < RATE_LIMIT; i++) expect((await send(`2001:db8:1:2::${(i + 1).toString(16)}`)).status).toBe(200)
+    expect((await send('2001:db8:1:2:ffff::1')).status).toBe(429)
+  })
+
+  it('limits requests with no client address instead of skipping the limit', async () => {
+    const send = () => onRequestPost(ctx({ body: { messages: MESSAGES, stream: false }, headers: { 'cf-connecting-ip': null }, run: ok() }))
+    for (let i = 0; i < RATE_LIMIT; i++) expect((await send()).status).toBe(200)
+    expect((await send()).status).toBe(429)
   })
 })

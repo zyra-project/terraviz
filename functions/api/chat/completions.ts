@@ -11,6 +11,8 @@
 
 import { isOrbitEnabled, orbitDisabledResponse, type OrbitGateEnv } from '../_lib/orbit-gate'
 import { isWorkersAiQuotaError, workersAiErrorMessage } from '../_lib/workers-ai-error'
+import { makeRateLimiter } from '../_lib/client-rate-key'
+import { readBounded } from '../_lib/read-bounded'
 import {
   extractModelText,
   extractModelToolCalls,
@@ -131,26 +133,78 @@ function extractImageAndNormalise(
 // 512 tokens ≈ 380 words — enough for Orbit's 150-word guideline with headroom.
 const DEFAULT_MAX_TOKENS = 512
 
-// Basic per-IP rate limiting (in-memory, resets on deploy)
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-const RATE_LIMIT = 30 // requests per window
-const RATE_WINDOW_MS = 60_000 // 1 minute
+/**
+ * Requests per caller per minute, per isolate. A caller is
+ * `clientRateKey(CF-Connecting-IP)`, so an IPv6 /64 is one caller, and
+ * a request with no address counts in one shared `anon` bucket rather
+ * than skipping the limit. Per isolate, so this is a floor on one
+ * caller's pace, not a quota: a shared limit belongs at the edge (a
+ * WAF rate-limiting rule, or AI Gateway).
+ */
+export const RATE_LIMIT = 30
+const isRateLimited = makeRateLimiter(RATE_LIMIT)
 
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-    // Prune expired entries to prevent unbounded growth
-    if (rateLimitMap.size > 1000) {
-      for (const [key, val] of rateLimitMap) {
-        if (now > val.resetAt) rateLimitMap.delete(key)
+/**
+ * Bounds on one request. This route needs no sign-in, so these are
+ * what limit what a caller can spend. Set from the largest request
+ * Orbit makes, with room: the text is a ~17 K-character system prompt,
+ * ~13 K of tool definitions, compressed history and a few tool
+ * results, well under 100 K; the one large image is a legend for the
+ * vision describe call, which `/api/legend` caps at 5 MB (about 6.7 MB
+ * as a base64 data URL). A chat screenshot is a ~512 px JPEG.
+ */
+export const MAX_REQUEST_BYTES = 8 * 1024 * 1024
+export const MAX_TEXT_CHARS = 200_000
+export const MAX_IMAGES = 4
+export const MAX_TOOLS = 32
+export const MAX_TOOLS_JSON_CHARS = 64_000
+
+/**
+ * The Workers AI model for a requested name. Only the names in
+ * `MODEL_MAP` (the list `/api/models` offers) are honoured; anything
+ * else, a raw `@cf/…` id included, gets the default, as an unknown
+ * name always has. Passing `@cf/` ids through let any caller run any
+ * Workers AI model on the node's account.
+ */
+export function resolveModel(requested: unknown): string {
+  return typeof requested === 'string' && Object.hasOwn(MODEL_MAP, requested)
+    ? MODEL_MAP[requested]
+    : MODEL_MAP['default']
+}
+
+/**
+ * Why this request is out of bounds, or null. Counts what reaches the
+ * model: the messages after truncation, and the tools.
+ */
+export function requestBoundsError(messages: ChatMessage[], tools: unknown): { status: number; error: string } | null {
+  let textChars = 0
+  let images = 0
+  for (const m of messages) {
+    if (!m || typeof m !== 'object') return { status: 400, error: 'Each message must be an object' }
+    const content = m.content
+    if (typeof content === 'string') {
+      textChars += content.length
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part?.type === 'image_url') images++
+        else if (typeof part?.text === 'string') textChars += part.text.length
       }
+    } else if (content != null) {
+      return { status: 400, error: 'Message content must be a string, an array of parts, or null' }
     }
-    return false
+    const extra = m as unknown as Record<string, unknown>
+    if (extra.tool_calls !== undefined) textChars += JSON.stringify(extra.tool_calls).length
+    if (typeof extra.tool_call_id === 'string') textChars += extra.tool_call_id.length
   }
-  entry.count++
-  return entry.count > RATE_LIMIT
+  if (textChars > MAX_TEXT_CHARS) return { status: 413, error: 'Conversation too long' }
+  if (images > MAX_IMAGES) return { status: 413, error: 'Too many images' }
+  if (tools !== undefined && tools !== null) {
+    if (!Array.isArray(tools)) return { status: 400, error: 'tools must be an array' }
+    if (tools.length > MAX_TOOLS || JSON.stringify(tools).length > MAX_TOOLS_JSON_CHARS) {
+      return { status: 413, error: 'Too many tools' }
+    }
+  }
+  return null
 }
 
 // Allowed CORS origins — same-origin in production, localhost for dev
@@ -200,41 +254,41 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   // Orbit turned off for this node — refuse before the rate limiter
   // and the body parse, so a disabled node does no work for it.
   if (!(await isOrbitEnabled(context.env))) return orbitDisabledResponse(cors)
-  const ip = context.request.headers.get('CF-Connecting-IP')
-
-  if (ip && isRateLimited(ip)) {
-    return new Response(JSON.stringify({ error: 'Rate limit exceeded. Try again shortly.' }), {
-      status: 429,
+  const jsonError = (error: string, status: number) =>
+    new Response(JSON.stringify({ error }), {
+      status,
       headers: { ...cors, 'Content-Type': 'application/json' },
     })
+
+  if (isRateLimited(context.request.headers.get('CF-Connecting-IP') ?? 'anon')) {
+    return jsonError('Rate limit exceeded. Try again shortly.', 429)
   }
+
+  // Bounded before parsing: the header can be absent or wrong, so the
+  // body is also counted as it is read.
+  const declared = Number(context.request.headers.get('Content-Length'))
+  if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) return jsonError('Request too large', 413)
+  const raw = await readBounded(context.request.body, MAX_REQUEST_BYTES)
+  if (!raw) return jsonError('Request too large', 413)
 
   let body: RequestBody
   try {
-    body = await context.request.json()
+    body = JSON.parse(new TextDecoder().decode(raw))
   } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
-      status: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+    return jsonError('Invalid JSON', 400)
   }
 
-  if (!body.messages || !Array.isArray(body.messages)) {
-    return new Response(JSON.stringify({ error: 'messages array required' }), {
-      status: 400,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    })
+  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) {
+    return jsonError('messages array required', 400)
   }
 
-  // Resolve the Cloudflare AI model — accept friendly names via MODEL_MAP
-  // or pass through full @cf/... model IDs directly
-  const requestedModel = body.model ?? 'default'
-  const cfModel = requestedModel.startsWith('@cf/')
-    ? requestedModel
-    : (MODEL_MAP[requestedModel] ?? MODEL_MAP['default'])
+  const cfModel = resolveModel(body.model ?? 'default')
 
   // Truncate messages to limit token usage
   const truncated = body.messages.slice(-22) // system + 20 history + user
+
+  const bounds = requestBoundsError(truncated, body.tools)
+  if (bounds) return jsonError(bounds.error, bounds.status)
 
   // Strip tools on models that don't support function calling. Tool-call-
   // driven action cards only work with models listed in TOOL_CALLING_MODELS;
