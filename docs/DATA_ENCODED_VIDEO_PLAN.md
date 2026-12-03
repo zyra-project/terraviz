@@ -610,6 +610,11 @@ Steps 2 and 3 can run in parallel once step 1 clears; 4 depends on both.
   tool results are surveyed in
   [`DATA_ANALYSIS_PLAN.md`](DATA_ANALYSIS_PLAN.md), which also proposes the
   nodata sentinel the diverging-field item above needs.
+- **More than one level.** Packing a 3D field's vertical levels as tiles of
+  one data-luma frame and raymarching them as a shell, with live vertical
+  exaggeration, is drafted in
+  [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md). It keeps every level
+  in luma for the reasons in §Why the chroma planes aren't spare precision.
 
 ### Why the chroma planes aren't spare precision
 
