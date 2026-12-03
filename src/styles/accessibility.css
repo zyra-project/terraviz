@@ -75,6 +75,15 @@
         outline-offset: -3px;
         pointer-events: none;
     }
+    /* Forced colours makes both bands one system colour, which a dark
+       theme draws white and loses over cloud; two contrasting system
+       colours keep one band visible whatever the picture. */
+    @media (forced-colors: active) {
+        .maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+            border-color: Canvas;
+            outline-color: CanvasText;
+        }
+    }
 }
 
 .transport-btn:focus-visible {

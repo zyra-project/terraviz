@@ -2211,7 +2211,7 @@
   "viewport.panel.nowActive": "Panel {index} is now active",
   "viewport.panel.nowActiveShowing": "Panel {index} is now active, showing {title}",
   "viewport.panel.outOfRange": "No data for current time",
-  "viewport.panel.outOfRangeSpoken": "No data for the date on the time label. Showing the nearest date it has.",
+  "viewport.panel.outOfRangeSpoken": "No data for the date on the time label. Showing {date}, the nearest date it has.",
   "viewport.panel.streamFailed": "Stopped updating",
   "viewport.panel.timeMismatch": "Showing {date}",
   "viewport.panel.timeMismatchSpoken": "Showing {date}, not the date on the time label",

@@ -686,27 +686,30 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     const vm = new ViewportManager()
     vm.init(makeGrid(), '2h')
     // Not out of range: nothing to read, since nothing says so on screen.
-    vm.sayOutOfRange(1)
+    vm.sayOutOfRange(1, '1 Jan 2020')
     expect(announcePolite).not.toHaveBeenCalled()
 
     vm.setOutOfRange(1, true)
-    vm.sayOutOfRange(1)
-    vm.sayOutOfRange(1)
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    vm.sayOutOfRange(1, '1 Jan 2020')
     expect(announcePolite.mock.calls).toEqual([
-      ['Panel 2: No data for the date on the time label. Showing the nearest date it has.'],
+      ['Panel 2: No data for the date on the time label. Showing 1 Jan 2020, the nearest date it has.'],
     ])
 
     // Played back into range and out again, then paused: read again.
     vm.setOutOfRange(1, false)
     vm.setOutOfRange(1, true)
-    vm.sayOutOfRange(1)
+    vm.sayOutOfRange(1, '1 Jan 2020')
     expect(announcePolite).toHaveBeenCalledTimes(2)
+    // Paused again on the other boundary: a new date is read.
+    vm.sayOutOfRange(1, '31 Dec 2020')
+    expect(announcePolite).toHaveBeenCalledTimes(3)
 
     // A failure outranks it on screen, so it is not what is read.
     announcePolite.mockClear()
     vm.setPanelStreamNotice(1, true)
     announcePolite.mockClear()
-    vm.sayOutOfRange(1)
+    vm.sayOutOfRange(1, '1 Jan 2020')
     expect(announcePolite).not.toHaveBeenCalled()
     vm.dispose()
   })

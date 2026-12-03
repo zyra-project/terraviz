@@ -1435,6 +1435,11 @@ export class MapRenderer implements GlobeRenderer {
     this.transectOnChange = onChange
     const map = this.map
     const onClick = (e: maplibregl.MapMouseEvent): void => {
+      // A click on the first point is not a pick: MapLibre reports a
+      // click inside its canvas container as a map click, and a screen
+      // reader or voice control activating the point sends one.
+      const target = e.originalEvent?.target
+      if (target instanceof Element && target.closest('.maplibregl-marker')) return
       this.transectPoints.push({ lat: e.lngLat.lat, lon: e.lngLat.lng })
       if (this.transectPoints.length === 1) {
         this.addTransectMarker(0)

@@ -425,12 +425,13 @@ export class ViewportManager {
    * with no data for the labelled date is not the one condition a
    * screen reader is never told, while one merely on another date is.
    * Nothing is read unless the notice on screen is the out-of-range
-   * one.
+   * one. Takes the formatted date the panel holds instead, which the
+   * dimmed picture shows and a listener cannot see.
    */
-  sayOutOfRange(slot: number): void {
+  sayOutOfRange(slot: number, shownDate: string): void {
     const vp = this.viewports[slot]
     if (!vp?.outOfRange || vp.displayLost || vp.streamFailed) return
-    this.speakNotice(slot, t('viewport.panel.outOfRangeSpoken'))
+    this.speakNotice(slot, t('viewport.panel.outOfRangeSpoken', { date: shownDate }))
   }
 
   /**

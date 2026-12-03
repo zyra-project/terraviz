@@ -3971,9 +3971,14 @@ class InteractiveSphere {
       // different vocabularies is worse than saying it once. Its notice
       // is read here instead: it comes and goes too often to read while
       // an animation plays, and this pause is when someone is checking.
+      const showTime = ds.period
+        ? isSubDailyPeriod(ds.period)
+        : (this.playback.displayInterval?.showTime ?? false)
       if (verdict.alignment !== 'off') {
         this.setSiblingTimeNotice(i, null)
-        if (verdict.alignment === 'uncovered') this.viewports.sayOutOfRange(i)
+        if (verdict.alignment === 'uncovered') {
+          this.viewports.sayOutOfRange(i, formatDate(verdict.shownDate, showTime))
+        }
         continue
       }
 
@@ -3991,9 +3996,6 @@ class InteractiveSphere {
         continue
       }
 
-      const showTime = ds.period
-        ? isSubDailyPeriod(ds.period)
-        : (this.playback.displayInterval?.showTime ?? false)
       this.setSiblingTimeNotice(i, formatDate(verdict.shownDate, showTime))
       logger.debug(
         `[App] Panel ${i} is ${Math.round(verdict.driftMs / 1000)}s of real time off the label`

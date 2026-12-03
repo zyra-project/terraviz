@@ -78,3 +78,33 @@ describe('the globe canvas', () => {
     expect(container.querySelectorAll('p[hidden]')).toHaveLength(0)
   })
 })
+
+describe('picking the Analyze line', () => {
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it('takes a click on the first point as activating it, not as the second pick', () => {
+    const r = new MapRenderer()
+    let onClick: ((e: unknown) => void) | null = null
+    const inner = r as unknown as { map: unknown; addTransectMarker: (i: number) => void }
+    inner.map = {
+      on: (type: string, fn: (e: unknown) => void) => { if (type === 'click') onClick = fn },
+      off: () => {},
+    }
+    // The point itself needs a real map; only the pick is under test.
+    inner.addTransectMarker = () => {}
+    r.beginTransect(() => {})
+    const click = (target: EventTarget) => onClick!({ lngLat: { lat: 10, lng: 20 }, originalEvent: { target } })
+
+    click(document.createElement('canvas'))
+    expect(r.transectProgress()).toBe(1)
+    // MapLibre reports a click inside its canvas container as a map
+    // click, and a screen reader or voice control activating the point
+    // sends one, which dropped the end on top of the start.
+    const point = document.createElement('div')
+    point.className = 'maplibregl-marker'
+    const pin = document.createElement('svg')
+    point.appendChild(pin)
+    click(pin)
+    expect(r.transectProgress()).toBe(1)
+  })
+})
