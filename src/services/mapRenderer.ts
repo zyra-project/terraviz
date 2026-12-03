@@ -590,29 +590,7 @@ export class MapRenderer implements GlobeRenderer {
     // and `flyTo` completion — good enough for "user parked the
     // camera here". The shared throttle in analytics/camera.ts
     // caps the emit rate to ≤ 30/min per session across 2D + VR.
-    this.map.on('moveend', () => {
-      if (!this.map) return
-      // Skip moves driven by auto-rotate: it sweeps the centre
-      // longitude on a timer (`easeTo` every 10s), and each ease
-      // completion is a `moveend`. Those are globe spin, not
-      // attention — emitting them paints a spurious latitude-wide
-      // band of bins across the spatial heatmap. User interaction
-      // clears `autoRotating` (mousedown/touchstart, and a move that
-      // carries its event: the keyboard, the wheel) before any real
-      // move settles, so genuine settles still emit.
-      if (this.autoRotating) return
-      const center = this.map.getCenter()
-      emitCameraSettled({
-        slot_index: String(this.slotIndex),
-        projection: this.projection,
-        center_lat: center.lat,
-        center_lon: center.lng,
-        zoom: this.map.getZoom(),
-        bearing: this.map.getBearing(),
-        pitch: this.map.getPitch(),
-        layer_id: this.getLayerId?.() ?? '',
-      })
-    })
+    this.map.on('moveend', this.onMoveEnd)
 
     // Emit `map_click` on every single-click (not double-click,
     // which resets the view). Classification for now is simply
@@ -1112,6 +1090,31 @@ export class MapRenderer implements GlobeRenderer {
     }
   }
 
+  /** A settled camera, reported unless auto-rotate moved it. */
+  private onMoveEnd = (): void => {
+    if (!this.map) return
+    // Skip moves driven by auto-rotate: it sweeps the centre
+    // longitude on a timer (`easeTo` every 10s), and each ease
+    // completion is a `moveend`. Those are globe spin, not
+    // attention — emitting them paints a spurious latitude-wide
+    // band of bins across the spatial heatmap. User interaction
+    // clears `autoRotating` (mousedown/touchstart, and a move that
+    // carries its event: the keyboard, the wheel) before any real
+    // move settles, so genuine settles still emit.
+    if (this.autoRotating) return
+    const center = this.map.getCenter()
+    emitCameraSettled({
+      slot_index: String(this.slotIndex),
+      projection: this.projection,
+      center_lat: center.lat,
+      center_lon: center.lng,
+      zoom: this.map.getZoom(),
+      bearing: this.map.getBearing(),
+      pitch: this.map.getPitch(),
+      layer_id: this.getLayerId?.() ?? '',
+    })
+  }
+
   private stopOnInteraction = () => {
     if (this.autoRotating) {
       this.autoRotating = false
@@ -1119,12 +1122,22 @@ export class MapRenderer implements GlobeRenderer {
     }
   }
 
-  /** A move a person started: the keyboard and the wheel, which fire no
-   *  mousedown, carry the event that caused them. Auto-rotate's own
-   *  eases carry none. Without this an arrow key moved the globe and
-   *  the next tick spun it on, and the move was never reported. */
+  /**
+   * A move a person started: the keyboard and the wheel, which fire no
+   * mousedown, carry the event that caused them. Auto-rotate's own
+   * eases carry none. Without this an arrow key moved the globe and
+   * the next tick spun it on, and the move was never reported.
+   *
+   * It leaves the ease alone. This runs inside MapLibre's own gesture,
+   * which has already ended the rotation's ease by now, and `stop()`
+   * from here cancels the gesture instead: measured on MapLibre 6.9.1,
+   * a wheel notch zoomed a tenth of its step and its settle was
+   * reported early and then again.
+   */
   private stopOnUserMove = (e: { originalEvent?: unknown }) => {
-    if (e.originalEvent) this.stopOnInteraction()
+    if (!e.originalEvent || !this.autoRotating) return
+    this.autoRotating = false
+    this.stopAutoRotate({ cancelEase: false })
   }
 
   private startAutoRotate(): void {
@@ -1150,7 +1163,7 @@ export class MapRenderer implements GlobeRenderer {
     this.map?.on('movestart', this.stopOnUserMove)
   }
 
-  private stopAutoRotate(): void {
+  private stopAutoRotate(options: { cancelEase?: boolean } = {}): void {
     if (this.autoRotateInterval !== null) {
       clearInterval(this.autoRotateInterval)
       this.autoRotateInterval = null
@@ -1158,7 +1171,7 @@ export class MapRenderer implements GlobeRenderer {
     this.map?.off('mousedown', this.stopOnInteraction)
     this.map?.off('touchstart', this.stopOnInteraction)
     this.map?.off('movestart', this.stopOnUserMove)
-    this.map?.stop() // cancel any in-flight easeTo
+    if (options.cancelEase !== false) this.map?.stop() // cancel any in-flight easeTo
   }
 
   // --- Lat/lng tracking ---
