@@ -17,7 +17,11 @@ command for it:
   from HRRR's own geopotential height (the plan's default tier) and
   interpolates each column, linearly in height, onto the target
   heights. The gap between the ground and the lowest model level is
-  filled from `MASSDEN:8 m above ground` (`nearSurface: 'field'`).
+  filled from `MASSDEN:8 m above ground` (`nearSurface: 'field'`). For
+  HRRR that record is byte-identical to hybrid level 1 (which sits
+  10-11 m above ground), so 'field' here is 'held' in effect: a planner
+  should notice a near-surface record that repeats a level and record
+  `held`.
 
 The result is cached on HRRR's own Lambert grid. Regridding to an
 equirect tile is the atlas stage's job, because each packing plan wants
@@ -318,9 +322,10 @@ def build_hour(cache: Path, date: str, cycle: int, fhr: int) -> tuple[HourStack,
     surface_m = geometric_height(sfc_z.astype(np.float64), lat).astype(np.float32)
     z_agl = (geometric_height(hgt.astype(np.float64), lat[None]) - surface_m[None]).astype(np.float32)
     on_heights = interpolate_to_heights(smoke, z_agl, near, 8.0, TARGET_HEIGHTS_M)
-    # The 2D companion the plan settles on: the column total. Integrated
-    # here from the native levels (trapezoid in height), the same
-    # quantity as HRRR's own COLMD.
+    # The 2D companion the plan settles on: the column total. A rough
+    # one: each level's density times the height from the level below
+    # (a right Riemann sum from the ground), close to HRRR's own COLMD
+    # but not its formula. No measurement reads it.
     dz = np.diff(np.concatenate([np.zeros((1, *z_agl.shape[1:]), np.float32), z_agl]), axis=0)
     column = np.nansum(smoke * dz, axis=0).astype(np.float32)
     np.savez(out, smoke=on_heights, surface_m=surface_m, column=column)

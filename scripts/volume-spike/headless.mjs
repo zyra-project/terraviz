@@ -62,7 +62,8 @@ for (const plan of Object.keys(layouts)) {
   if (r.errors.length) failed = true
   const v = r.video || {}
   console.log(`${plan} video (${webm}): ${r.errors.length ? 'ERROR ' + r.errors.join('; ') : 'ok'}  presented ${v.presented}, ` +
-    `timesteps ${v.steps}, torn ${v.torn}, dropped ${v.droppedByMetadata}, seeks ${JSON.stringify((v.seekMs || []).map(Math.round))}`)
+    `timesteps ${v.steps}, dropped timesteps ${v.dropped}, bad headers ${v.badHeader}, dropped frames ${v.droppedByMetadata}, ` +
+    `seeks ${JSON.stringify((v.seekMs || []).map(Math.round))}, seek timeouts ${v.seekTimeouts ?? 0}`)
 }
 writeFileSync(join(root, 'headless.json'), JSON.stringify(out, null, 1))
 await browser.close()

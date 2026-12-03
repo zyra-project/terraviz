@@ -250,7 +250,9 @@ void main() {
     // Physical distance: the vertical part of the step undone by the
     // exaggeration, so exaggeration changes geometry and not opacity.
     float radial = dt * dot(dir, n);
-    float tangential = dt * sqrt(max(0.0, 1.0 - dot(dir, n) * dot(dir, n)));
+    // The tangential part scaled from the displayed radius to the true
+    // one: the same angle, a shorter arc.
+    float tangential = dt * sqrt(max(0.0, 1.0 - dot(dir, n) * dot(dir, n))) * (1.0 + hKm / R_KM) / r;
     float dsKm = sqrt(tangential * tangential + (radial / uExag) * (radial / uExag)) * R_KM;
     float a = 1.0 - exp(-uDensity * col.a * dsKm);
     acc += (1.0 - alpha) * a * col.rgb;
@@ -375,27 +377,38 @@ void main() {
     const v = document.createElement('video')
     v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous'
     v.src = Q.get('file') || L.video
-    const stats = { presented: 0, droppedByMetadata: 0, steps: 0, torn: 0, uploadMs: [], seekMs: [] }
+    // steps: timesteps completed and swapped in. dropped: timesteps a
+    // later one superseded before every frame arrived (the "assembly
+    // drops a frame" number). badHeader: frames whose header failed its
+    // check. Copies of a frame already held are ignored, which at
+    // production cadence is most presented frames.
+    const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, badHeader: 0, uploadMs: [], seekMs: [] }
     result.video = stats
-    let lastPresented = null, pending = new Map(), back = 1
+    const F = L.framesPerStep
+    let lastPresented = null, back = 1, assembling = null, have = new Set(), completed = null
     const onFrame = (now, meta) => {
       const t0 = performance.now()
       upload(v)
-      let sub = 0, step = -1, ok = true
+      // Where the clock says this frame is; the header, when there is
+      // one, is what assembly trusts.
+      const seq = Math.floor(Math.round(meta.mediaTime * 30) / L.holdCopies)
+      let step = Math.floor(seq / F), sub = seq % F, ok = true
       if (L.header) ({ step, sub, ok } = readHeader())
-      if (!ok) stats.torn++
-      else {
-        copyTiles(sub, back)
-        pending.set(sub, step)
-        const steps = [...pending.values()]
-        if (pending.size === L.framesPerStep && steps.every(s => s === steps[0])) {
-          front = back; back = 1 - back; pending.clear(); stats.steps++
-          stats.lastStep = steps[0]
-        } else if (steps.some(s => s !== steps[0])) {
-          // A frame from another timestep arrived before this one was
-          // complete: drop what we have rather than mix timesteps.
-          stats.torn++
-          pending = new Map([[sub, step]])
+      if (!ok) stats.badHeader++
+      else if (step !== completed) {
+        if (step !== assembling) {
+          if (assembling !== null) stats.dropped++
+          assembling = step; have = new Set()
+        }
+        if (!have.has(sub)) {
+          copyTiles(sub, back)
+          have.add(sub)
+          if (have.size === F) {
+            front = back; back = 1 - back
+            completed = step; assembling = null; stats.steps++
+            stats.lastStep = step
+            stats.lastStepAt = performance.now()
+          }
         }
       }
       gl.finish()
@@ -405,6 +418,9 @@ void main() {
       lastPresented = meta.presentedFrames
       v.requestVideoFrameCallback(onFrame)
     }
+    // A seek starts assembly afresh, or a seek to the timestep last
+    // completed would wait on frames it ignores as copies.
+    v.resetAssembly = () => { completed = null; assembling = null; have = new Set() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
     await v.play()
@@ -453,7 +469,8 @@ void main() {
     }
     if (result.video) {
       const v = result.video
-      lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, torn ${v.torn}, dropped (metadata) ${v.droppedByMetadata},`
+      lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, dropped timesteps ${v.dropped}, bad headers ${v.badHeader},`
+        + ` dropped frames (metadata) ${v.droppedByMetadata},`
         + ` upload+copy median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
     }
@@ -475,17 +492,27 @@ void main() {
   btn.onclick = () => navigator.clipboard.writeText(JSON.stringify(result, null, 1))
   hud.appendChild(btn)
 
+  // Seek to a timestep, timed until that timestep is assembled and on
+  // the array (every frame of it), the same end point for any F.
   async function timeSeeks(v, L) {
     const stepSeconds = L.framesPerStep * L.holdCopies / 30
+    const stats = result.video
+    stats.seekTimeouts = 0
     for (const k of [7, 2, 10, 4, 9]) {
       const t0 = performance.now()
-      const want = k
+      stats.lastStep = null
+      v.resetAssembly()
       v.currentTime = k * stepSeconds + 0.001
-      await new Promise(resolve => {
-        const check = () => (result.video.lastStep === want || !L.header) ? resolve() : setTimeout(check, 5)
-        v.addEventListener('seeked', () => setTimeout(check, 0), { once: true })
+      const done = await new Promise(resolve => {
+        const check = () => {
+          if (stats.lastStep === k) resolve(true)
+          else if (performance.now() - t0 > 10000) resolve(false)
+          else setTimeout(check, 2)
+        }
+        check()
       })
-      result.video.seekMs.push(performance.now() - t0)
+      if (done) stats.seekMs.push(stats.lastStepAt - t0)
+      else stats.seekTimeouts++
     }
   }
 }

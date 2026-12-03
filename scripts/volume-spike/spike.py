@@ -115,6 +115,12 @@ def cmd_atlas(args) -> None:
     results_path = out / ('results.json' if not args.only else 'results-partial.json')
     done = json.loads(results_path.read_text()) if results_path.exists() else []
     names = {d['name'] for d in done}
+    # An encode already on disk is measured again, not redone: the
+    # measurement changed (seam mask, steady-window bitrate) and the
+    # arguments of a non-keyframe encode did not. A keyframe encode made
+    # before `forced-idr` must be deleted by hand.
+    prior_path = out / 'results-v1.json'
+    prior = {d['name']: d for d in json.loads(prior_path.read_text())} if prior_path.exists() else {}
     cache_rasters: dict[str, list] = {}
     for m in matrix:
         plan, fps, key, crf = m
@@ -123,7 +129,9 @@ def cmd_atlas(args) -> None:
         if plan.name not in cache_rasters:
             cache_rasters = {plan.name: rasters(plan, regrid, stacks, vmax, zmin, zmax)}
         r = atlas.run(plan, cache_rasters[plan.name], to_y, fps, key, out,
-                      steady_from=len(stacks) // 2, crf=crf)
+                      steady_from=len(stacks) // 2, crf=crf, reuse=True)
+        if r.reused and label(m) in prior:
+            r.encode_s = prior[label(m)]['encode_s']
         print_result(r)
         done.append(atlas.result_json(r))
         results_path.write_text(json.dumps(done, indent=1))
@@ -146,7 +154,8 @@ def measure_gray_to_y(cache: Path) -> np.ndarray:
 
 def print_result(r: atlas.Result) -> None:
     j = atlas.result_json(r)
-    head = f'{j["name"]:<28} {j["bytes"] / 1e6:7.2f} MB {j["mbps"]:6.1f} Mbps  enc {j["encode_s"]:.0f}s'
+    head = (f'{j["name"]:<28} {j["bytes"] / 1e6:7.2f} MB {j["mbps"]:6.1f} Mbps  steady {j["steady_mbps"]:5.1f} Mbps'
+            f'  enc {j["encode_s"]:.0f}s{" (reused)" if r.reused else ""}')
     if r.header_frames:
         head += f'  header bad {r.header_bad}/{r.header_frames}'
     print(head)

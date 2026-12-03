@@ -238,8 +238,14 @@ def encode_args(plan: Plan, out: Path, input_fps: int, key_per_step: bool, crf: 
     x265 = ['log-level=error', 'scenecut=0']
     if key_per_step:
         # One keyframe at the first copy of every timestep's frame 0.
+        # libx265 takes a forced frame as an I-frame and makes it a
+        # keyframe only when `keyint_min` frames have passed, unless
+        # `forced-idr` is set: without it every forced frame here was a
+        # non-IRAP I-frame and a seek still decoded from frame 0.
         hold_step = 30 // input_fps * plan.frames_per_step
         args += ['-force_key_frames', f'expr:eq(mod(n,{hold_step}),0)']
+        if plan.codec == 'hevc':
+            args += ['-forced-idr', '1']
     if plan.codec == 'hevc':
         args += ['-x265-params', ':'.join(x265)]
     args += ['-an', str(out)]
@@ -268,6 +274,57 @@ def edge_distance(w: int, h: int) -> np.ndarray:
     x = np.minimum(np.arange(w), w - 1 - np.arange(w))
     y = np.minimum(np.arange(h), h - 1 - np.arange(h))
     return np.minimum(y[:, None], x[None, :])
+
+
+def seam_distance(plan: Plan, slot: int) -> np.ndarray:
+    """Distance from each raster texel to the nearest edge of its tile
+    that has something on the other side: another tile, or the frame's
+    unused margin. An edge on the picture boundary has no neighbour to
+    bleed from, and counting it dilutes the seam bucket with texels
+    that cannot show seam bleed."""
+    rw, rh = plan.raster
+    x0, y0 = plan.slot_origin(slot)
+    big = np.iinfo(np.int32).max
+    xs, ys = np.arange(rw), np.arange(rh)
+    dx = np.full(rw, big, np.int64)
+    dy = np.full(rh, big, np.int64)
+    if x0 > 0:
+        dx = np.minimum(dx, xs)
+    if x0 + plan.pitch[0] < plan.frame[0]:
+        dx = np.minimum(dx, rw - 1 - xs)
+    if y0 > 0:
+        dy = np.minimum(dy, ys)
+    if y0 + plan.pitch[1] < plan.frame[1]:
+        dy = np.minimum(dy, rh - 1 - ys)
+    return np.minimum(dy[:, None], dx[None, :])
+
+
+def packet_bitrate(path: Path, playback_fps: int, frames_per_step: int, steps: int,
+                   steady_from: int) -> dict:
+    """Bitrate over the steady timesteps only, from the packets.
+
+    The clip is short (12 timesteps), so its one opening keyframe is a
+    large share of a whole-clip average, and a production GOP is 180
+    frames. This reports the steady window's rate, which holds a keyframe
+    only where one was forced, and the opening keyframe's size, so a
+    production rate can be estimated as steady + key / 6 s."""
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                        'packet=pts_time,size,flags', '-of', 'csv=p=0', str(path)],
+                       capture_output=True, text=True, check=True)
+    hold = 30 // (playback_fps * frames_per_step)
+    first_steady = steady_from * frames_per_step * hold
+    steady_bytes, steady_keys, open_key = 0, 0, 0
+    for line in r.stdout.split():
+        pts, size, flags = line.split(',')[:3]
+        n = round(float(pts) * 30)
+        if n == 0 and 'K' in flags:
+            open_key = int(size)
+        if n >= first_steady:
+            steady_bytes += int(size)
+            steady_keys += 'K' in flags
+    seconds = (steps - steady_from) / playback_fps
+    return {'steady_mbps': steady_bytes * 8 / seconds / 1e6, 'steady_keyframes': steady_keys,
+            'open_key_bytes': open_key}
 
 
 @dataclass
@@ -303,6 +360,8 @@ class Result:
     encode_s: float = 0.0
     header_frames: int = 0
     header_bad: int = 0
+    reused: bool = False
+    rate: dict = field(default_factory=dict)
     buckets: dict = field(default_factory=dict)
 
     def acc(self, *key: str) -> Acc:
@@ -319,11 +378,14 @@ def expand_lut() -> np.ndarray:
 
 def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.ndarray,
         playback_fps: int, key_per_step: bool, out_dir: Path, steady_from: int,
-        crf: int = 18) -> Result:
+        crf: int = 18, reuse: bool = False) -> Result:
     """Encode `steps` (each: level code rasters, elevation raster) and
     measure every timestep's first and last copy. Timesteps before
     `steady_from` are reported separately from those after, since the
-    encoder's rate buffer starts most of the way full."""
+    encoder's rate buffer starts most of the way full. With `reuse`, an
+    existing encode of the same name is measured again rather than
+    re-encoded (the caller vouches that its arguments have not changed).
+    `encode_s` is wall time including building the frames."""
     import time
     f = plan.frames_per_step
     if 30 % (playback_fps * f):
@@ -334,30 +396,36 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
     res = Result(name, playback_fps, key_per_step, crf)
 
     t0 = time.time()
-    enc = subprocess.Popen(encode_args(plan, path, playback_fps * f, key_per_step, crf), stdin=subprocess.PIPE)
+    encode = not (reuse and path.exists())
+    enc = (subprocess.Popen(encode_args(plan, path, playback_fps * f, key_per_step, crf), stdin=subprocess.PIPE)
+           if encode else None)
     sources: list[list[np.ndarray]] = []
     for step, (levels, elev) in enumerate(steps):
         frames = build_frames(plan, levels, elev, step)
         sources.append(frames)
-        for fr in frames:
-            enc.stdin.write(fr.tobytes())
-    enc.stdin.close()
-    if enc.wait() != 0:
-        raise RuntimeError(f'encode failed for {name}')
-    res.encode_s = time.time() - t0
+        if enc:
+            for fr in frames:
+                enc.stdin.write(fr.tobytes())
+    if enc:
+        enc.stdin.close()
+        if enc.wait() != 0:
+            raise RuntimeError(f'encode failed for {name}')
+        res.encode_s = time.time() - t0
+    res.reused = not encode
     res.bytes = path.stat().st_size
     res.seconds = len(steps) / playback_fps
+    res.rate = packet_bitrate(path, playback_fps, f, len(steps), steady_from)
 
     expand = expand_lut()
     layout = plan.layout(len(steps[0][0]))
     rw, rh = plan.raster
-    dist = edge_distance(rw, rh)
-    seam, interior = dist < SEAM_BAND, dist >= INTERIOR_FROM
+    interior = edge_distance(rw, rh) >= INTERIOR_FROM
+    seams = {slot: seam_distance(plan, slot) < SEAM_BAND for slot in range(plan.slots)}
     w, h = plan.frame
     for n, y in enumerate(decode_y(path, w, h)):
         seq, pos = divmod(n, hold)
         step, sub = divmod(seq, f)
-        if plan.header_origin is not None and pos == 0:
+        if plan.header_origin is not None:
             got = read_header(y, plan.header_origin)
             res.header_frames += 1
             if not (got[2] and got[0] == step and got[1] == sub):
@@ -374,6 +442,7 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
             codec_err = dec.astype(np.int16) - to_y[src].astype(np.int16)
             e2e = expand[dec].astype(np.int16) - src.astype(np.int16)
             tag = f'level{k:02d}' if kind == 'level' else 'elev'
+            seam = seams[slot]
             for label, e in (('codec', codec_err), ('e2e', e2e)):
                 res.acc(phase, which, label, tag, 'all').add(e)
                 res.acc(phase, which, label, tag, 'seam').add(e[seam])
@@ -392,6 +461,7 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
 def result_json(r: Result) -> dict:
     return {'name': r.plan, 'playback_fps': r.playback_fps, 'key_per_step': r.key_per_step, 'crf': r.crf,
             'bytes': r.bytes, 'mbps': r.bytes * 8 / r.seconds / 1e6, 'encode_s': round(r.encode_s, 1),
+            'reused': r.reused, **r.rate,
             'header': {'frames': r.header_frames, 'bad': r.header_bad},
             'buckets': {k: v.summary() for k, v in sorted(r.buckets.items())}}
 
