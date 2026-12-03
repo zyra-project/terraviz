@@ -7,13 +7,13 @@ policy. Promised at
 [`CATALOG_FEDERATION_PROTOCOL.md`](../CATALOG_FEDERATION_PROTOCOL.md)
 and federation-scoping.md §7 Directive 2.
 
-Additive changes (a new optional field, or a new value for a field the
-schemas leave an open `string`) stay under the current
-`schema_version` and get an entry here. A change an existing reader
-cannot take, a new value for a closed `enum` included, bumps
-`schema_version`, publishes that version's schemas at `/schema/v2/`
-beside `/schema/v1/`, and gets an entry with a migration note.
-[`README.md`](README.md) §Versioning states the rule.
+Additive changes (ones a reader ignoring them misreads nothing by)
+stay at the current version and get an entry here. A change an
+existing reader cannot take, a new value for a closed `enum`
+included, bumps the version of the records it touches and of the
+envelopes carrying them, publishes that version's schemas at
+`/schema/vN/` beside the earlier ones, and gets an entry with a
+migration note. [`README.md`](README.md) §Versioning states the rule.
 
 ## v1 (behaviour change, no schema change) — unreleased
 
