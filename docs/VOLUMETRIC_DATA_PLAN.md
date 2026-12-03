@@ -1,6 +1,6 @@
 # Volumetric data: packed vertical levels, raymarched on the globe
 
-**Status: draft for review.** Nothing is built. This plan proposes
+**Status: draft for review; Phase 1 built.** Nothing renders yet. This plan proposes
 carrying a 3D gridded field (smoke first) as a stack of vertical
 levels packed into **one data-encoded video frame**, putting it back
 together in the browser as a **spherical shell**, and **raymarching**
@@ -9,15 +9,17 @@ it plays. It covers both the flat-screen globe, tilted, and VR/AR.
 The maintainer settled the plan's open questions on 3 December 2026
 ([§Decisions taken](#decisions-taken)). Phase 0's offline half reported
 the same day ([§Phase 0 results](#phase-0-results)): seams and pressure
-pass, and the value error's tail is a CRF choice left for review. The
-engineering choices under §Proposed still wait on review and on Phase
-0's device timing.
+pass. The review items that followed were settled the same day too:
+volumes encode at CRF 12, the engineering choices are confirmed, and
+whether a dataset goes native waits on Phase 0's device timing, which
+the maintainer will read.
 
 **Last reviewed:** 2026-12-03 (first draft, from desk reading of the
 render paths plus HRRR native- and pressure-level inventories, the RRFS
 retrospective inventory and a GEFS-Aerosols listing read off the open
 buckets; open questions settled the same day; Phase 0's offline
-measurements folded in the same day).
+measurements folded in the same day; Phase 1 built and its review items
+settled the same day).
 **Revisit when:** Phase 0's device runs report (desktop Chrome, an
 iPhone, a Quest 3); a first 3D source other
 than HRRR is chosen, RRFS above all, which is to replace HRRR once its
@@ -162,13 +164,47 @@ The rest were settled by the maintainer on 3 December 2026, answering
   and heights placed by it are labelled approximate on every surface
   (§Part 2).
 
-## Proposed (pending confirmation)
+After Phase 0's offline results and Phase 1, the maintainer settled
+the items left for review, also on 3 December 2026:
 
-| Decision | Proposal | Section |
+- **Volumes encode at CRF 12; 2D is unchanged.** Near-native at CRF 12
+  left 5.9% of smoke texels more than a code off and a 22-code worst
+  texel, at 8.9 Mbps, against CRF 18's 16.9%, 58 codes and 4.9 Mbps,
+  both at `playback_fps` 3 ([§Value error](#value-error)). The planner holds that tail at the
+  dataset's own `playback_fps`, since one CRF does not give one tail at
+  every cadence. Whether 2D data-encoded video tightens too is a
+  separate decision, not taken here.
+- **Native or near-native is decided on the device numbers.** The
+  maintainer reads Phase 0's device runs (desktop Chrome, an iPhone, a
+  Quest 3) and decides; no rule is fixed in advance. At CRF 12's error,
+  native costs 11.1 against 8.9 Mbps; its real cost is the second frame.
+- **Over steep terrain the readout labels pressure approximate.** No
+  extra slots for full-resolution ratio tiles. The client holds the
+  elevation tile at full resolution, so it can see where the surface
+  under a ratio sample's footprint spans more than a threshold, and say
+  so there. The threshold is set when the readout is built, from Phase
+  0's worst columns (Mount Rainier's summit and a deep valley in
+  southern British Columbia, beside surfaces a kilometre or more higher
+  or lower; [§Carried pressure](#carried-pressure)).
+- **A reader that meets a kind of volume it does not know shows the 2D
+  companion.** On the wire, `projection`, `verticalDatum` and
+  `heightSource` are typed as strings, so a schema-validating peer
+  accepts a later `msl` datum or native grid. The parser is the closed
+  gate: it refuses a value it does not know, and the dataset falls back
+  (§The wire).
+- **A breaking change ships as one rule: a `schema_version` bump with
+  matching schema files at `/schema/v2/`.** The two protocol documents
+  are reconciled to say so.
+- **The engineering choices below are confirmed.** They were proposals
+  until this review; Phase 1 is built on them.
+
+## Engineering choices (confirmed 3 December 2026)
+
+| Decision | Choice | Section |
 |---|---|---|
 | Frame and codec | **HEVC at 8192×4096**, riding the delivery work `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 already scopes | §Part 1 |
 | Packing | Luma tiles in a grid, gutters, tile pitch a multiple of 64, tile size planned per dataset | §Part 1 |
-| More than one frame per timestep | Allowed up to about 4; levels **interleaved** across frames, so each frame alone is a complete, coarser volume | §Part 1 |
+| More than one frame per timestep | Allowed up to 4, the parser's ceiling; levels **interleaved** across frames, so each frame alone is a complete, coarser volume | §Part 1 |
 | Pressure and hybrid sources | Converted with the model's own geopotential height; hypsometric integration when that is missing | §Part 2 |
 | Back-compat on the wire | `dataLink` stays a correct **2D** data-luma companion (the column total); the atlas rides an additive `volume` field | §Part 1 |
 | Interpolation | Smooth for display, exact for readout | §Part 3 |
@@ -573,7 +609,8 @@ exponential in height, so ln p is close to linear and p is not.
 pressure](#carried-pressure)): a mean under 1 hPa and a 99th percentile
 under 4 hPa at every height to 12 km. The worst columns, about 13 hPa,
 are steep terrain, where the quarter-resolution ratio is smoothed
-across a peak. Both tiles have to be **dilated into no-data** before
+across a peak; there the readout labels pressure approximate rather
+than spending slots on full-resolution ratios (§Decisions taken). Both tiles have to be **dilated into no-data** before
 encoding, as a gutter is into the margin, or a linear sample near the
 domain's edge blends in the far end of a ratio's range (up to 50 hPa
 measured undilated, 5.6 hPa dilated). The reasoning
@@ -765,8 +802,13 @@ the reader test: an old reader ignores it and every companion field
 keeps its meaning. That holds only if the following are done when it
 reaches the wire.
 
-**Escalated to the maintainer: how the discriminators are typed on
-the wire.**
+**How the discriminators are typed on the wire: decided by the
+maintainer, 3 December 2026, as option one.** A reader that meets a
+kind it does not know shows the companion, so `projection`,
+`verticalDatum` and `heightSource` cross the wire as strings and the
+parser is the closed gate. Breaking changes ship as a `schema_version`
+bump with matching `/schema/v2/` files, and the two protocol documents
+are reconciled to say so. The question as it was put:
 - *The conflict.* `docs/protocol/README.md` calls a new enum value an
   additive change, but the schema generator publishes TypeScript
   literal unions as closed `const`/`enum`. A validating reader
@@ -1030,7 +1072,9 @@ tail matches today's 2D encode's, a sixth of smoke texels more than a
 code off; CRF 6 brings that to one in ninety at under a fifth of the 8K
 cap, and the cap never binds. The CRF also has to be chosen at the
 dataset's own `playback_fps`, since fewer held copies give a timestep's
-frame fewer bits.
+frame fewer bits. **Volumes encode at CRF 12** (§Decisions taken): one
+smoke texel in seventeen more than a code off and a 22-code worst, at
+8.9 Mbps, measured at `playback_fps` 3 (ten held copies a timestep).
 
 ---
 
@@ -1667,18 +1711,20 @@ error; the pipeline's criterion gains a tail term and a cadence
 fallback tier's accuracy is measured (§Pressure, Part 2); the
 near-surface choice is detected, not assumed.
 
-**For review:**
+**For review** (all settled 3 December 2026; §Decisions taken):
 
-- **Which CRF a volume uses.** CRF 18 matches what 2D ships and leaves
+- **Which CRF a volume uses.** *Settled: CRF 12, 2D unchanged.* CRF 18 matches what 2D ships and leaves
   one smoke texel in six more than a code off; CRF 6 leaves one in ninety
   at under a fifth of the 8K cap. Holding a volume to a stricter tail than
   2D is a choice about the readout, not about seams or bits, and it
   would raise the question for 2D too.
-- **Native or near-native.** Native's cost in bits is about a fifth, for
+- **Native or near-native.** *Settled: the maintainer decides on the
+  device numbers.* Native's cost in bits is about a fifth, for
   HRRR's own grid against ~3.3 km. Its real cost is the second frame on a
   device, which the device runs answer.
 - **Full-resolution ratio tiles** for pressure over steep terrain, or a
-  readout that says pressure is approximate there.
+  readout that says pressure is approximate there. *Settled: labelled
+  approximate.*
 
 ## Verification
 
@@ -1730,9 +1776,10 @@ near-surface choice is detected, not assumed.
 
 ## Open questions
 
-None are open. All nine were settled on 3 December 2026 and are
+None are open. All fourteen were settled on 3 December 2026 and are
 recorded under §Decisions taken; the list stays here as the record of
-what was asked.
+what was asked. The first nine were asked before Phase 0, the rest
+after Phase 0's offline results and Phase 1.
 
 1. ~~**What made the reference video?**~~ **Decided 2026-12-03:** a
    commercial product built on TerraViz. None of its code or format is
@@ -1754,3 +1801,15 @@ what was asked.
 9. ~~**The standard atmosphere, refused by default.**~~ **Decided
    2026-12-03:** refused unless the publisher opts in, with heights
    labelled approximate everywhere.
+10. ~~**Which CRF a volume uses.**~~ **Decided 2026-12-03:** CRF 12;
+    2D data-encoded video unchanged.
+11. ~~**Native or near-native, once devices report.**~~ **Decided
+    2026-12-03:** the maintainer decides on the device numbers.
+12. ~~**Pressure over steep terrain.**~~ **Decided 2026-12-03:** the
+    readout labels it approximate; no full-resolution ratio tiles.
+13. ~~**A kind of volume a reader does not know.**~~ **Decided
+    2026-12-03:** it shows the 2D companion; the discriminators are
+    strings on the wire. Breaking changes are a `schema_version` bump
+    with matching `/schema/v2/` files.
+14. ~~**The engineering proposals.**~~ **Decided 2026-12-03:** all
+    confirmed.
