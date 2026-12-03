@@ -423,6 +423,9 @@ void main() {
     v.resetAssembly = () => { completed = null; assembling = null; have = new Set() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
+    // rate < 1 slows playback for a decoder that cannot keep up (headless
+    // Chromium decodes 8K VP9 in software); a device run leaves it at 1.
+    v.playbackRate = Number(Q.get('rate') || 1)
     await v.play()
     await new Promise(r => setTimeout(r, 1500))
     return v

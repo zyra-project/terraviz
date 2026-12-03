@@ -10,7 +10,7 @@
  *   node scripts/volume-spike/headless.mjs scripts/volume-spike/out/page
  */
 import { createServer } from 'node:http'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
@@ -33,7 +33,10 @@ const server = createServer((req, res) => {
 await new Promise(r => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
 
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
+// A Playwright the repo pins may expect a browser build other than the
+// one installed; an explicit CHROMIUM path (or the cloud image's) wins.
+const executablePath = process.env.CHROMIUM || (existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined)
+const browser = await chromium.launch({ executablePath, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
 const page = await browser.newPage({ viewport: { width: 640, height: 400 } })
 const out = {}
 let failed = false
@@ -55,7 +58,13 @@ for (const plan of Object.keys(layouts)) {
 for (const plan of Object.keys(layouts)) {
   const webm = layouts[plan].video.replace(/\.mp4$/, '.webm')
   try { statSync(join(root, webm)) } catch { continue }
-  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=video&file=${webm}&steps=32&seconds=4&seek=1`)
+  // Software VP9 cannot decode 8192x4096 at 30 fps, so a two-frame plan
+  // plays at a sixteenth of real time (Chromium's floor): long enough to
+  // assemble several timesteps from every frame, too slow to time seeks
+  // (owed on devices).
+  const slow = layouts[plan].framesPerStep > 1
+  const q = slow ? 'steps=8&seconds=45&seek=0&rate=0.0625' : 'steps=32&seconds=4&seek=1'
+  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=video&file=${webm}&${q}`)
   await page.waitForFunction(() => window.__marchResult !== null, null, { timeout: 180_000 })
   const r = await page.evaluate(() => window.__marchResult)
   out[`${plan}_video`] = r
