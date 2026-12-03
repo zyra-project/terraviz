@@ -593,6 +593,11 @@ the source of truth; this sketch follows it:
 interface SlotRef { frame: number; slot: number }
 
 interface VolumeLayout {
+  /** The format, 1. Refused when absent or unknown (below). */
+  version: 1
+  /** The box every tile spans, degrees. Must equal the row's
+   *  `boundingBox`, or the reader shows the 2D companion. */
+  box: { n: number; s: number; w: number; e: number }
   /** Frame size in texels. Must be one of the measured shapes. */
   frame: { width: number; height: number }
   /** Frames per timestep, 1 to 4. 1 unless the plan could not fit in one. */
@@ -617,8 +622,10 @@ interface VolumeLayout {
   /** How the source's levels became heights (§Part 2), so the UI can
    *  say when heights are approximate. */
   heightSource: 'model-geopotential' | 'hypsometric' | 'standard-atmosphere'
-  /** Below the first source level above ground: interpolated from a
-   *  near-surface field, or the lowest level held down to the ground. */
+  /** Provenance for the readout: how the pipeline filled the gap below
+   *  the first real source level (§Part 2), from a near-surface field
+   *  or by holding that level down. The client draws nothing below the
+   *  lowest level it is sent. */
   nearSurface?: 'field' | 'held'
   /** The static surface-elevation tile, if present, and the range its
    *  luma maps to (metres). */
@@ -649,6 +656,9 @@ interface VolumeLayout {
 
 Parsed fail-closed, like `parseColorScale`. A layout returns `null`,
 and the dataset falls back to its 2D companion, in any of these cases:
+- its `version` is absent or not one this reader knows;
+- its `box` is malformed (not finite, `n <= s`, no width, or more than
+  a turn);
 - its frame is not a measured shape;
 - its tiles don't fit the frame;
 - its levels aren't ascending or aren't interleaved;
@@ -669,6 +679,36 @@ mean the producer was confused about which tile is which.
 native grid can be added later without overloading a field. An unknown
 `heightSource` is refused, because the readout could not say whether
 its heights are approximate.
+
+**Why a version, when unknown keys are already ignored.** Ignoring
+unknown keys keeps an *additive* field safe: an old reader that skips
+it misreads nothing. It cannot protect a reader from a field that
+changes how the others are read. Examples: a no-data band on the coded
+tiles (the `dataMinLuma` precedent), another slot order or interleave,
+another header bit layout, a projection's parameters. An old parser
+would skip that field and draw levels in the wrong place. So the rule
+is:
+- a field an older reader can ignore without misreading anything is
+  added at the same `version`;
+- anything else bumps it, and an older parser refuses the layout and
+  shows the companion.
+
+The marker has to be in the first published layout, since a parser
+that ignores unknown keys would ignore one added later. Version 1
+fixes the header at 24 blocks of the spike's bits.
+
+**Why the layout carries its box.** The tiles span a box, and the row
+has one. They can disagree in two ways:
+- the wire omits `boundingBox` when a corner is NULL, and readers then
+  default it to the whole globe, which would stretch a CONUS atlas
+  over the planet;
+- a publisher can edit the box after the atlas was packed.
+
+So the layout records the box it was packed over, and a reader shows
+the volume only when the row's box is present and equal to it
+(`layoutMatchesBox`). The volume has its own image-space orientation,
+so it ignores the row's `lonOrigin` and `isFlippedInY`, and it is
+Earth's: a reader refuses a volume on a row with `celestialBody` set.
 
 ### The wire: why the atlas is not `dataLink`
 
@@ -706,6 +746,81 @@ Federation Reviewer** and a regeneration of the WordPress plugin's
 | New `renderEncoding` value on `dataLink` | A tiled mosaic, wrong | Nothing extra | **Rejected** |
 | Separate dataset row with a new `format` | Nothing (unplayable format skipped) | Two catalog entries per field, drift between them | Workable, worse |
 | **Companion `dataLink` + additive `volume`** | A correct 2D field | Second encode | **Proposed** |
+
+**What Phase 4 owes the contract** (from the federation review of the
+Phase 1 type, 3 December 2026). The `volume` object is additive under
+the reader test: an old reader ignores it and every companion field
+keeps its meaning. That holds only if the following are done when it
+reaches the wire.
+
+**Escalated to the maintainer: how the discriminators are typed on
+the wire.**
+- *The conflict.* `docs/protocol/README.md` calls a new enum value an
+  additive change, but the schema generator publishes TypeScript
+  literal unions as closed `const`/`enum`. A validating reader
+  enforces those.
+- *The consequence.* If `WireDataset.volume` reuses `VolumeLayout` as
+  `colorScale` reuses `ColorScale`, then the first `msl` datum, native
+  grid or new height source makes such a reader reject the whole
+  dataset, and in `catalog.schema.json` the whole response. That
+  growth path is exactly the one this section plans for.
+- *Option one.* A wire type whose discriminators are `string`, with
+  this parser as the closed gate ("refuse a value you do not know and
+  show the companion").
+- *Option two.* Closed enums, with any new value a versioned break.
+- *A second conflict.* The README and `CATALOG_FEDERATION_PROTOCOL.md`
+  describe different processes for a breaking change (a `/schema/v2/`
+  versus a `schema_version` bump). That decides how any later break of
+  `volume` would ship.
+
+**For the serializer.**
+- Emit `volume` only when all of these hold:
+  - the layout, its `ColorScale` and its asset all parse or resolve;
+  - the row has a `boundingBox` equal to the layout's;
+  - `playbackFps × framesPerStep` divides 30.
+
+  Note that `playbackFps` defaults to 30 when absent, so an `F > 1`
+  volume needs it set.
+- Never throw: a throw holds the whole row at peers.
+- Make the link absolute like `dataLink`.
+- Enforce the 16 KB layout cap at write time as well as on read.
+- Add a migration in the 0042 style.
+- Regenerate the three schemas, write a CHANGELOG entry, and move the
+  snapshot key.
+- Add a feed conformance fixture with a volume row.
+
+**For the volume manifest.**
+- It offers one rendition, at exactly `frame`, and a reader refuses the
+  volume when the decoded size differs: an ABR rung would silently move
+  every tile.
+- The `volume` object declares its codec, so a peer that cannot decode
+  8K HEVC falls back without fetching.
+- The companion and the atlas share `startTime`, `period` and
+  duration.
+
+**For `wireToDataset`.**
+- Copy `volume` inbound.
+- Accept it only against the wire's own box, read before the
+  whole-globe default is applied, and only when the timing rule holds.
+- Run its `ColorScale` through `toDisplayUnits` at the
+  `dataEncodingFromWire` seam.
+- The web output (`webDataset.ts`) keeps ignoring `volume` (§Part 7).
+
+**For peers and the plugin.**
+- Any renderer of mirrored rows runs the same parse and box rule.
+- Volume media sit outside the feed signature, so show them for vetted
+  peers only.
+- The WordPress plugin regenerates `src/Contract/*`, and its cards
+  ignore `volume`.
+
+**Written semantics, and review routing.**
+- The schema strips comments and cannot express integer-ness, ranges,
+  ordering or cross-field rules. The layout's rules therefore need a
+  protocol document, not only this draft and the code: units, the
+  coded-tile mapping, orientation, interleave, collisions, header
+  placement and bits, and the rules above.
+- `CLAUDE.md`'s Federation Reviewer row should name
+  `src/types/volume-layout.ts` once `WireDataset` reaches it.
 
 ---
 
