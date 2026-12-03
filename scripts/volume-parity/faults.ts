@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The deliberate faults the volume checks must catch: substitutions in
+ * the march's GLSL (`index.ts`) and in the atlas's source
+ * (`assembly.ts`). Each `find` must occur exactly once in its target,
+ * and `faults.test.ts` holds that in the unit suite, so a fault whose
+ * text moved fails in CI rather than only when someone runs a browser
+ * job that takes minutes.
+ */
+
+export interface GlslFault {
+  name: string
+  /** Text the substitution replaces in `VOLUME_MARCH_GLSL`, which must occur exactly once. */
+  find?: string
+  replace?: string
+  /** Sample the volume with REPEAT, as a host that forgot the clamp would. */
+  wrapRepeat?: boolean
+}
+
+export const GLSL_FAULTS: GlslFault[] = [
+  {
+    name: 'level order swapped',
+    find: 'return vec2(c0 * (1.0 - wl) + c1 * wl, 1.0);',
+    replace: 'return vec2(c1 * (1.0 - wl) + c0 * wl, 1.0);',
+  },
+  { name: 'tile UV unclamped (REPEAT)', wrapRepeat: true },
+  {
+    name: 'tile UV unclamped (eight-tap)',
+    find: 'float x = clamp(uv.x * float(size.x) - 0.5, 0.0, float(size.x - 1));',
+    replace: 'float x = uv.x * float(size.x) - 0.5;',
+  },
+  {
+    name: 'missing / e',
+    find: 'length(vec2(tangential, radial / e))',
+    replace: 'length(vec2(tangential, radial))',
+  },
+  {
+    name: 'V flipped',
+    find: 'uv = vec2(du / width, (n - lat) / (n - s));',
+    replace: 'uv = vec2(du / width, (lat - s) / (n - s));',
+  },
+  {
+    name: "the spike's longitude frame",
+    find: 'degrees(atan(n.z, n.x))',
+    replace: 'degrees(atan(n.x, n.z))',
+  },
+  { name: 'ground ignored', find: 'if (dot(o, d) < 0.0) t1 = ', replace: 'if (false) t1 = ' },
+  { name: 'no-data blended', find: 'if (c >= lo) {', replace: 'if (true) {' },
+  {
+    name: 'north bound dropped',
+    find: 'if (uVolumeClip.y != 0) n = ',
+    replace: 'if (false) n = ',
+  },
+  {
+    name: 'wide wedge intersected',
+    find: 'return VolumeBound(eastOfW, westOfE, uVolumeClip.w != 0, true);',
+    replace: 'return VolumeBound(eastOfW, westOfE, false, true);',
+  },
+  {
+    name: 'levels linear in height',
+    find: 'level = a * (1.0 - f) + b * f;',
+    replace: 'level = (heightM - bottom) / (top - bottom) * float(textureSize(uVolume, 0).z - 1);',
+  },
+  {
+    name: 'an unused bound taken as a bound',
+    find: 'VolumeBound volumeOff() { return VolumeBound(volumeNone(), volumeNone(), false, false); }',
+    replace: 'VolumeBound volumeOff() { return VolumeBound(volumeNone(), volumeNone(), false, true); }',
+  },
+  { name: 'inside the Earth not seen out of', find: 't0 = max(t0, ground.y);', replace: '' },
+  {
+    name: 'ray-sphere by cancellation',
+    find: 'vec3 f = o - b * d;\n  float h = r * r - dot(f, f);',
+    replace: 'float h = b * b - (dot(o, o) - r * r);',
+  },
+]
+
+export interface AtlasFault {
+  name: string
+  /** Text the substitution replaces in `volumeAtlas.ts`, which must occur exactly once. */
+  find: string
+  replace: string
+}
+
+export const ATLAS_FAULTS: AtlasFault[] = [
+  {
+    name: 'gutter not skipped',
+    find: 'return { level, x: r.x, y: r.y,',
+    replace: 'return { level, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
+  },
+  {
+    name: 'slot used as the layer',
+    find: 'return { level, x: r.x, y: r.y,',
+    replace: 'return { level: layout.levels[level].at.slot, x: r.x, y: r.y,',
+  },
+  { name: 'transposed tile copied as stored', find: 'if (!c.transposed) {', replace: 'if (true) {' },
+  { name: 'transposed axes not swapped', find: 'uOrigin + p.yx', replace: 'uOrigin + p.xy' },
+  {
+    name: 'frame flipped on upload',
+    find: 'luma code.\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)',
+    replace: 'luma code.\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)',
+  },
+  {
+    name: 'header read bottom-up',
+    find: 'gl.readPixels(header.x, header.y, w, h,',
+    replace: 'gl.readPixels(header.x, this.layout.frame.height - header.y - h, w, h,',
+  },
+  {
+    name: 'state left as the atlas set it',
+    find: '      return decision\n    } finally {\n      restore()\n    }',
+    replace: '      return decision\n    } finally {\n    }',
+  },
+  {
+    name: 'the filling array shown',
+    find: 'this.hasShown ? this.arrays[1 - this.filling] : null',
+    replace: 'this.hasShown ? this.arrays[this.filling] : null',
+  },
+  {
+    name: 'ImageData taken for a plane',
+    find: "return 'data' in source && (source as { data: unknown }).data instanceof Uint8Array",
+    replace: "return 'data' in source",
+  },
+]
+
+/** Apply a fault's substitution, refusing one whose text is not there exactly once. */
+export function applyFault(text: string, fault: { name: string; find?: string; replace?: string } | null, where: string): string {
+  if (!fault?.find) return text
+  const n = text.split(fault.find).length - 1
+  if (n !== 1) throw new Error(`fault "${fault.name}": its text occurs ${n} times in ${where}, not once`)
+  return text.replace(fault.find, fault.replace ?? '')
+}

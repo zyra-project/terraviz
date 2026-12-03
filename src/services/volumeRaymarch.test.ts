@@ -127,12 +127,14 @@ describe('geometry', () => {
     // East at -97°, tilted a little above the horizon.
     const east = { x: -Math.sin(-97 * rad), y: 0, z: Math.cos(-97 * rad) }
     const up = { x: east.x + 0.01 * n.x, y: east.y + 0.01 * n.y, z: east.z + 0.01 * n.z }
-    for (const k of [1, 1 - 1e-15, 1 + 1e-15, 1 - 1e-12]) {
+    // Float32's rounding near 1 (about 6e-8) and a camera well inside
+    // the tolerance band, which the shader must call on the ground too.
+    for (const k of [1, 1 - 1e-15, 1 + 1e-15, 1 - 6e-8, 1 + 6e-8, 1 - 5e-7]) {
       const o = scaleBy(n, k)
       // Looking down from the surface used to march the far side of the
       // planet. Now it sees nothing, or the nanometres above the ground.
       const down = marchSpan(o, neg(n), layout(), 40)
-      expect(down === null || down.t1 < 1e-12).toBe(true)
+      expect(down === null || down.t1 < 1e-6).toBe(true)
       const span = marchSpan(o, up, layout(), 40)
       expect(span).not.toBeNull()
       expect(span!.t0).toBe(0)
@@ -144,6 +146,17 @@ describe('geometry', () => {
     const span = marchSpan(scaleBy(n, 0.5), n, layout(), 40)!
     expect(span.t0).toBeCloseTo(0.5, 12)
     expect(span.t1).toBeCloseTo(shellTopRadius(layout(), 40) - 0.5, 12)
+  })
+
+  it('puts a camera just past the tolerance inside the Earth', () => {
+    const n = latLonToDirection(37, -97)
+    // At CONUS's antipode, looking straight down at it. 5e-7 below the
+    // surface is the ground, which sees nothing below its horizon; 2e-6
+    // (about 13 m) is inside, and sees CONUS out through the far side.
+    expect(marchSpan(scaleBy(neg(n), 1 - 5e-7), n, layout(), 40)).toBeNull()
+    const span = marchSpan(scaleBy(neg(n), 1 - 2e-6), n, layout(), 40)
+    expect(span).not.toBeNull()
+    expect(span!.t0).toBeGreaterThan(1.9)
   })
 
   // The clip against brute force: every in-box point of the shell along
@@ -376,9 +389,13 @@ describe('the GLSL', () => {
     expect(VOLUME_MARCH_GLSL).toContain('const float VOLUME_EARTH_RADIUS_M = 6371000.0;')
     expect(VOLUME_MARCH_GLSL).toContain('const float VOLUME_MIN_TRANSMITTANCE = 0.01;')
     expect(VOLUME_MARCH_GLSL).toContain(`const int VOLUME_MAX_STEPS = ${VOLUME_MAX_STEPS};`)
-    // A ground radius float32 can tell from 1, with room for a camera's rounding.
-    const r2 = Number(/VOLUME_GROUND_R2 = ([\d.]+);/.exec(VOLUME_MARCH_GLSL)![1])
-    expect(Math.fround(r2)).toBeLessThan(1 - 1e-6)
+    // A ground radius float32 can tell from 1, with room for a camera's
+    // rounding: one 5e-7 below the surface is on the ground, one 2e-6
+    // below it is inside, in float32 as in the mirror.
+    const r2 = Math.fround(Number(/VOLUME_GROUND_R2 = ([\d.]+);/.exec(VOLUME_MARCH_GLSL)![1]))
+    expect(Math.fround(Math.fround(1 - 5e-7) ** 2)).toBeGreaterThanOrEqual(r2)
+    expect(Math.fround(Math.fround(1 - 2e-6) ** 2)).toBeLessThan(r2)
+    expect(VOLUME_MARCH_GLSL).toContain('const float VOLUME_HULL_TOLERANCE = ')
   })
 
   it('packs a box into the uniforms the clip reads', () => {

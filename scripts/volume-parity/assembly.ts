@@ -37,6 +37,7 @@ import { createVolumeAssembly } from '../../src/services/volumeAtlas'
 import { frameTexels } from '../../src/services/volumeRaymarch'
 import { buildLevelLut, parseVolumeLayout, type VolumeLayout } from '../../src/types/volume-layout'
 import { framePlane, type FrameHeader, type Scenario, type ScenarioResult } from './assembly-page'
+import { applyFault, ATLAS_FAULTS, type AtlasFault } from './faults'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ATLAS_PATH = join(HERE, '..', '..', 'src', 'services', 'volumeAtlas.ts')
@@ -202,70 +203,19 @@ function check(s: Scenario, r: ScenarioResult, expected: Expected[]): string[] {
 
 // --- the faults ------------------------------------------------------------------
 
-interface Fault {
-  name: string
-  find: string
-  replace: string
-}
-
-const FAULTS: Fault[] = [
-  {
-    name: 'gutter not skipped',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
-  },
-  {
-    name: 'slot used as the layer',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level: layout.levels[level].at.slot, x: r.x, y: r.y,',
-  },
-  { name: 'transposed tile copied as stored', find: 'if (!c.transposed) {', replace: 'if (true) {' },
-  { name: 'transposed axes not swapped', find: 'uOrigin + p.yx', replace: 'uOrigin + p.xy' },
-  {
-    name: 'frame flipped on upload',
-    find: 'luma code.\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)',
-    replace: 'luma code.\n    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)',
-  },
-  {
-    name: 'header read bottom-up',
-    find: 'gl.readPixels(header.x, header.y, w, h,',
-    replace: 'gl.readPixels(header.x, this.layout.frame.height - header.y - h, w, h,',
-  },
-  {
-    name: 'state left as the atlas set it',
-    find: '      return decision\n    } finally {\n      restore()\n    }',
-    replace: '      return decision\n    } finally {\n    }',
-  },
-  {
-    name: 'the filling array shown',
-    find: 'this.hasShown ? this.arrays[1 - this.filling] : null',
-    replace: 'this.hasShown ? this.arrays[this.filling] : null',
-  },
-  {
-    name: 'ImageData taken for a plane',
-    find: "return 'data' in source && (source as { data: unknown }).data instanceof Uint8Array",
-    replace: "return 'data' in source",
-  },
-]
-
-function faultPlugin(fault: Fault | null): Plugin {
+function faultPlugin(fault: AtlasFault | null): Plugin {
   return {
     name: 'volume-atlas-fault',
     setup(b) {
       b.onLoad({ filter: /volumeAtlas\.ts$/ }, args => {
-        let contents = readFileSync(args.path, 'utf8')
-        if (fault) {
-          const n = contents.split(fault.find).length - 1
-          if (n !== 1) throw new Error(`fault "${fault.name}": its text appears ${n} times`)
-          contents = contents.replace(fault.find, fault.replace)
-        }
+        const contents = applyFault(readFileSync(args.path, 'utf8'), fault, 'volumeAtlas.ts')
         return { contents, loader: 'ts' }
       })
     },
   }
 }
 
-async function bundle(fault: Fault | null): Promise<string> {
+async function bundle(fault: AtlasFault | null): Promise<string> {
   const out = await build({
     entryPoints: [join(HERE, 'assembly-page.ts')],
     bundle: true,
@@ -319,7 +269,7 @@ async function main(): Promise<number> {
     })
 
     console.log('\nFaults (each must make some scenario fail)')
-    for (const fault of FAULTS) {
+    for (const fault of ATLAS_FAULTS) {
       const r = await runAll(page, await bundle(fault))
       const caught = SCENARIOS.map((s, i) => ({ s, problems: check(s, r[i], expected[i]) })).filter(x => x.problems.length)
       if (!caught.length) failures++

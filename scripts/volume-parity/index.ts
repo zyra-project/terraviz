@@ -45,6 +45,9 @@ import {
   type MarchVolume,
   type VolumeTexels,
 } from '../../src/services/volumeRaymarch'
+import { applyFault as substitute, GLSL_FAULTS, type GlslFault } from './faults'
+
+const applyFault = (glsl: string, fault: Fault | null): string => substitute(glsl, fault, 'VOLUME_MARCH_GLSL')
 
 // --- the fixture ---------------------------------------------------------------
 
@@ -263,6 +266,34 @@ const CASES: Case[] = [
     camera: lookAt(at(28, -104, 1.15), at(40, -97, 1), 44, ASPECT),
     jitter: 'hash',
   },
+  {
+    name: 'a cap to the pole',
+    box: { n: 90, s: 55, w: -180, e: 180 },
+    opts: { exaggeration: 60, densityPerKm: 0.03, steps: 128 },
+    camera: lookAt(at(50, 10, 1.7), at(80, 20, 1), 50, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    name: 'the whole globe',
+    box: { n: 90, s: -90, w: -180, e: 180 },
+    opts: { exaggeration: 120, densityPerKm: 0.01, steps: 128 },
+    camera: lookAt(at(20, 30, 3), { x: 0, y: 0, z: 0 }, 50, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    name: 'camera inside the Earth',
+    box: CONUS,
+    opts: { exaggeration: 60, densityPerKm: 0.03, steps: 128 },
+    camera: lookAt(at(37, -97, 0.6), at(40, -95, 1.1), 70, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    name: 'far camera at 1x',
+    box: CONUS,
+    opts: { exaggeration: 1, densityPerKm: 0.3, steps: 64 },
+    camera: lookAt(at(30, -97, 4), at(37, -97, 1), 14, ASPECT),
+    jitter: 'hash',
+  },
 ]
 
 /**
@@ -277,67 +308,8 @@ const PASS = { p99: 1, outlierSteps: 4, outlierShare: 0.001 }
 
 // --- faults --------------------------------------------------------------------
 
-interface Fault {
-  name: string
-  /** Text the substitution replaces, which must occur exactly once. */
-  find?: string
-  replace?: string
-  /** Sample the volume with REPEAT, as a host that forgot the clamp would. */
-  wrapRepeat?: boolean
-}
-
-const FAULTS: Fault[] = [
-  {
-    name: 'level order swapped',
-    find: 'return vec2(c0 * (1.0 - wl) + c1 * wl, 1.0);',
-    replace: 'return vec2(c1 * (1.0 - wl) + c0 * wl, 1.0);',
-  },
-  { name: 'tile UV unclamped (REPEAT)', wrapRepeat: true },
-  {
-    name: 'tile UV unclamped (eight-tap)',
-    find: 'float x = clamp(uv.x * float(size.x) - 0.5, 0.0, float(size.x - 1));',
-    replace: 'float x = uv.x * float(size.x) - 0.5;',
-  },
-  {
-    name: 'missing / e',
-    find: 'length(vec2(tangential, radial / e))',
-    replace: 'length(vec2(tangential, radial))',
-  },
-  {
-    name: 'V flipped',
-    find: 'uv = vec2(du / width, (n - lat) / (n - s));',
-    replace: 'uv = vec2(du / width, (lat - s) / (n - s));',
-  },
-  {
-    name: "the spike's longitude frame",
-    find: 'float lon = degrees(atan(n.z, n.x));',
-    replace: 'float lon = degrees(atan(n.x, n.z));',
-  },
-  { name: 'ground ignored', find: 'if (dot(o, d) < 0.0) t1 = ', replace: 'if (false) t1 = ' },
-  { name: 'no-data blended', find: 'if (c >= lo) {', replace: 'if (true) {' },
-  {
-    name: 'north bound dropped',
-    find: 'if (uVolumeClip.y != 0) n = ',
-    replace: 'if (false) n = ',
-  },
-  {
-    name: 'wide wedge intersected',
-    find: 'return VolumeBound(eastOfW, westOfE, uVolumeClip.w != 0, true);',
-    replace: 'return VolumeBound(eastOfW, westOfE, false, true);',
-  },
-  {
-    name: 'levels linear in height',
-    find: 'level = a * (1.0 - f) + b * f;',
-    replace: 'level = (heightM - bottom) / (top - bottom) * float(textureSize(uVolume, 0).z - 1);',
-  },
-]
-
-function applyFault(glsl: string, fault: Fault | null): string {
-  if (!fault?.find) return glsl
-  const n = glsl.split(fault.find).length - 1
-  if (n !== 1) throw new Error(`fault "${fault.name}": its text occurs ${n} times in VOLUME_MARCH_GLSL, not once`)
-  return glsl.replace(fault.find, fault.replace ?? '')
-}
+type Fault = GlslFault
+const FAULTS = GLSL_FAULTS
 
 // --- the page ------------------------------------------------------------------
 

@@ -1746,21 +1746,31 @@ near-surface choice is detected, not assumed.
   compare every pixel with the mirror's prediction, and confirm that
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels. **Built in Phase 2a**
-  (`scripts/volume-parity`, `npm run check:volume-parity`): twelve
+  (`scripts/volume-parity`, `npm run check:volume-parity`): sixteen
   cases on SwiftShader, among them a 1× overhead view, a grazing limb,
-  a camera inside the shell and one on the ground, a box across the
-  antimeridian, a wedge wider than a half turn, voxels, and the no-data
-  path. Every pixel agrees within 2 eight-bit steps, median 0, so the
-  pass bar is a p99 of 1 step and at most 0.1% of pixels over 4. The
-  plan's three faults and eight more (a flipped V, the spike's
-  longitude, the ground ignored, no-data blended, a dropped bound, a
-  wide wedge intersected, levels linear in height, REPEAT in place of
-  the clamp) each fail at least one case, most by thousands of pixels.
-  It found two things a unit test could not: WebGL refuses `?:` on
-  structures, which desktop GLSL accepts, and a ground tolerance of
-  1e-9 squares to exactly 1 in float32, so the mirror's tolerance is
-  now 1e-6 (about 6 m). The bar is SwiftShader's; a GPU that holds
-  bilinear weights to 8 bits would need a looser one, measured there.
+  a camera inside the shell, one on the ground and one inside the
+  Earth, a box across the antimeridian, a wedge wider than a half turn,
+  a cap to the pole, the whole globe, voxels, the no-data path, and a
+  camera four radii out at 1×. The median pixel agrees exactly and the
+  worst within 3 eight-bit steps, but for the far camera, where 3
+  pixels at the shell's edge reach 5; the pass bar is a p99 of 1 step
+  and at most 0.1% of pixels over 4. The plan's three faults and eleven
+  more (a flipped V, the spike's longitude, the ground ignored, no-data
+  blended, a dropped bound, a wide wedge intersected, levels linear in
+  height, REPEAT in place of the clamp, an unused bound applied, the
+  inside of the Earth not seen out of, the cancelling ray–sphere form)
+  each fail at least one case, most by thousands of pixels. A unit
+  test holds every fault's text to occurring once, so the list cannot
+  drift unseen while the browser job sits outside CI. It found what a
+  unit test could not: WebGL refuses `?:` on structures, which desktop
+  GLSL accepts; a ground tolerance of 1e-9 squares to exactly 1 in
+  float32, so the mirror's tolerance is now 1e-6 (about 6 m); and the
+  textbook ray–sphere form cancels for a far camera, putting the ground
+  tens of metres off at eight radii (found in review), so both sides
+  now meet the sphere from the foot of the perpendicular. Float32 still
+  resolves positions eight radii out to about 3 m, below a pixel at
+  that distance. The bar is SwiftShader's; a GPU that holds bilinear
+  weights to 8 bits would need a looser one, measured there.
 - **Assembly against the texels the march reads**, built in Phase 2b
   (`scripts/volume-parity/assembly.ts`, in the same npm script): the
   real `volumeAtlas.ts`, bundled into headless Chromium, is fed frames
