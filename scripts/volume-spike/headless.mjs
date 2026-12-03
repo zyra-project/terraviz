@@ -64,7 +64,7 @@ for (const plan of Object.keys(layouts)) {
   // (owed on devices).
   const slow = layouts[plan].framesPerStep > 1
   const q = slow ? 'steps=8&seconds=45&seek=0&rate=0.0625' : 'steps=32&seconds=4&seek=1'
-  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=video&file=${webm}&${q}`)
+  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=video&copy=webm&${q}`)
   await page.waitForFunction(() => window.__marchResult !== null, null, { timeout: 180_000 })
   const r = await page.evaluate(() => window.__marchResult)
   out[`${plan}_video`] = r

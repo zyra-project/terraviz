@@ -32,7 +32,8 @@
  *   scale=1                                    canvas pixels per CSS pixel x devicePixelRatio
  *   exag=40  density=0.02                      vertical exaggeration, opacity per km
  *   seek=1                                     (video) also time seeks to a timestep
- *   file=name.webm                             (video) another encoding of the same atlas
+ *   copy=webm                                  (video) the plan's VP9 copy instead of its MP4
+ *   rate=1                                     (video) playback rate, for a slow software decoder
  *
  * The page writes its findings to window.__marchResult and to the HUD,
  * with a button that copies them, because a headset and a phone have no
@@ -56,8 +57,8 @@ function log(s) { hud.textContent = s }
 
 async function main() {
   const layouts = await (await fetch('layout.json')).json()
+  if (!Object.hasOwn(layouts, PLAN)) throw new Error(`no plan ${PLAN} in layout.json`)
   const L = layouts[PLAN]
-  if (!L) throw new Error(`no plan ${PLAN} in layout.json`)
   const dpr = (window.devicePixelRatio || 1) * SCALE
   canvas.width = Math.round(canvas.clientWidth * dpr)
   canvas.height = Math.round(canvas.clientHeight * dpr)
@@ -376,7 +377,9 @@ void main() {
   async function startVideo(L) {
     const v = document.createElement('video')
     v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous'
-    v.src = Q.get('file') || L.video
+    // The source is always one the layout names, never a URL from the
+    // address: `copy=webm` picks the plan's VP9 copy beside its MP4.
+    v.src = Q.get('copy') === 'webm' ? L.video.replace(/\.mp4$/, '.webm') : L.video
     // steps: timesteps completed and swapped in. dropped: timesteps a
     // later one superseded before every frame arrived (the "assembly
     // drops a frame" number). badHeader: frames whose header failed its
