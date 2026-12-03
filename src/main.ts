@@ -45,7 +45,7 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, openVolumeControls, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import { closeVolumeControls, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
@@ -2141,6 +2141,14 @@ class InteractiveSphere {
               }),
             ))
             anyColorbar = true
+          } else if (showFloating && legendLink && dataset) {
+            // A picture dataset's legend joins the stack too: in the
+            // panel's legend corner it would share the stack's anchor.
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderLegendImageButton(legendLink, dataset.title, () => this.openLegendModal(legendLink, dataset.title)),
+            ))
           }
         }
         const legend = renderVolumeLegend({
@@ -2153,15 +2161,7 @@ class InteractiveSphere {
         const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
         if (chip) this.volumeChips.set(slot, chip)
         this.viewports.setPanelColorbar(slot, legend)
-        // A picture dataset under the volume keeps its legend image.
-        if (showFloating && legendLink && dataset && !scale) {
-          this.viewports.setPanelLegend(slot, legendLink, {
-            title: dataset.title,
-            onClick: () => this.openLegendModal(legendLink, dataset.title),
-          })
-        } else {
-          this.viewports.setPanelLegend(slot, null)
-        }
+        this.viewports.setPanelLegend(slot, null)
         continue
       }
       this.volumeChips.delete(slot)

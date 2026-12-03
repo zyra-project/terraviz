@@ -119,6 +119,18 @@ export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heig
   return t('volume.chip.both', { heights: main, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
 }
 
+/** The chip's visible words with the span spelled out, for its name. */
+export function volumeChipSpokenLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights): string {
+  const main = t('volume.chip.heightsSpoken', {
+    factor: factor(view.exaggeration),
+    bottom: km(heights.bottomM),
+    top: km(heights.topM),
+  })
+  const gain = opacityGain(view, baseDensityPerKm)
+  if (gain === 1) return main
+  return t('volume.chip.bothSpoken', { heights: main, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
+}
+
 /** The chip's description: what the factor applies to, in words, with
  *  the datum the visible text leaves out for room. */
 export function volumeChipDescription(view: VolumeView, heights: VolumeHeights): string {
@@ -151,8 +163,10 @@ export function renderVolumeChip(options: VolumeChipOptions): HTMLElement {
   el.title = volumeChipDescription(view, heights)
   if (el instanceof HTMLButtonElement) {
     el.type = 'button'
-    // The visible words lead the name, so a voice user can say them.
-    el.setAttribute('aria-label', t('volume.chip.ariaAdjust', { label }))
+    // The visible words lead the name, so a voice user can say them, with
+    // the span spelled out: the dot and the dash are dropped at a screen
+    // reader's usual punctuation level.
+    el.setAttribute('aria-label', t('volume.chip.ariaAdjust', { label: volumeChipSpokenLabel(view, baseDensityPerKm, heights) }))
     el.setAttribute('aria-haspopup', 'dialog')
     el.setAttribute('aria-expanded', String(isVolumeControlsOpen()))
     el.addEventListener('click', (ev) => {
@@ -185,6 +199,29 @@ export function renderVolumeBar(kind: 'volume' | 'surface', title: string, color
     wrap.appendChild(note)
   }
   return wrap
+}
+
+/**
+ * A picture dataset's legend image under a volume: a button that opens
+ * it full size. It goes in the volume's stack as a surface card rather
+ * than in the panel's legend corner, which the stack also anchors to,
+ * so the two cannot cover each other.
+ */
+export function renderLegendImageButton(src: string, title: string, onOpen: () => void): HTMLElement {
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = 'panel-volume-legend-image'
+  btn.setAttribute('aria-label', t('volume.colorbar.legendImage', { title }))
+  const img = document.createElement('img')
+  // The button's name says what it is; the picture repeats it.
+  img.alt = ''
+  img.src = src
+  btn.appendChild(img)
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    onOpen()
+  })
+  return btn
 }
 
 export interface VolumeLegendOptions extends VolumeChipOptions {
@@ -249,6 +286,8 @@ export function closeVolumeControls(options: { restoreFocus?: boolean } = {}): v
   openPopover.remove()
   openPopover = null
   document.removeEventListener('keydown', onEscape, true)
+  if (onResize) window.removeEventListener('resize', onResize)
+  onResize = undefined
   stopTiltWatch?.()
   stopTiltWatch = undefined
   syncChipsExpanded()
@@ -334,23 +373,63 @@ function factorSlider(opts: {
   return group
 }
 
-/** The least room above the chip worth opening into; below it the
- *  controls take the colour controls' corner. */
-const MIN_ROOM_ABOVE_PX = 240
+/** The least room worth opening into, above the chip or beside it;
+ *  the controls scroll inside it. */
+const MIN_ROOM_PX = 160
+const PLACE_GAP_PX = 8
+
+/** How far down the page's top controls reach (the Help button sits
+ *  over everything else there), so the controls stop short of them. */
+function topReserve(): number {
+  const help = document.getElementById('help-trigger')
+  const bottom = help && help.offsetParent !== null ? help.getBoundingClientRect().bottom : 0
+  return Math.max(0, bottom) + PLACE_GAP_PX
+}
 
 /**
- * Open the controls just above the chip rather than in the corner the
- * colour controls use, which covers the chip and the Tools bar, so
- * neither sits hidden under them while they are open.
+ * Open the controls next to the chip that opened them rather than in
+ * the corner the colour controls use, which covers the chip and the
+ * Tools bar: above the chip with their inline end on its inline end,
+ * else beside it on its inline-start side with their bottom on its
+ * bottom. Only where there is room for neither (a phone held sideways
+ * at a large text size) do they take the corner, over the chip. Either
+ * way they stop short of the Help button, and they are placed again on
+ * every resize, since a zoom or a rotation moves the chip.
  */
-function placeAbove(root: HTMLElement, chip: HTMLElement | null): void {
+function placeNearChip(root: HTMLElement, chip: HTMLElement | null): void {
+  root.style.insetBlockEnd = ''
+  root.style.insetInlineEnd = ''
+  root.style.maxBlockSize = ''
   if (!chip?.isConnected) return
-  const top = chip.getBoundingClientRect().top
-  const gap = 8
-  if (top - 2 * gap < MIN_ROOM_ABOVE_PX) return
-  root.style.insetBlockEnd = `${Math.round(window.innerHeight - top + gap)}px`
-  root.style.maxBlockSize = `${Math.round(top - 2 * gap)}px`
+  const r = chip.getBoundingClientRect()
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const rtl = getComputedStyle(root).direction === 'rtl'
+  const gap = PLACE_GAP_PX
+  const reserve = topReserve()
+  const width = root.getBoundingClientRect().width
+  const px = (n: number) => `${Math.round(n)}px`
+
+  const above = r.top - gap - reserve
+  if (above >= MIN_ROOM_PX) {
+    root.style.insetInlineEnd = px(Math.max(gap, rtl ? r.left : vw - r.right))
+    root.style.insetBlockEnd = px(vh - r.top + gap)
+    root.style.maxBlockSize = px(above)
+    return
+  }
+  const besideRoom = (rtl ? vw - r.right : r.left) - 2 * gap
+  const besideHeight = r.bottom - reserve
+  if (besideRoom >= width && besideHeight >= MIN_ROOM_PX) {
+    root.style.insetInlineEnd = px(rtl ? r.right + gap : vw - r.left + gap)
+    root.style.insetBlockEnd = px(Math.max(gap, vh - r.bottom))
+    root.style.maxBlockSize = px(besideHeight)
+    return
+  }
+  root.style.maxBlockSize = px(Math.max(MIN_ROOM_PX, vh - reserve - gap))
 }
+
+/** What re-places the open controls on a resize. */
+let onResize: (() => void) | undefined
 
 /**
  * Open the 3D view controls: exaggeration, opacity, show grid cells and
@@ -510,17 +589,50 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
   })
   root.appendChild(resetBtn)
 
-  root.addEventListener('focusout', (ev) => {
-    const to = ev.relatedTarget
-    if (!(to instanceof Element) || root.contains(to)) return
+  // Focusable itself, so a click on its text keeps focus inside rather
+  // than dropping it to the page, which would read as leaving.
+  root.tabIndex = -1
+  const keepsOpen = (el: Element) =>
+    root.contains(el) ||
     // The globe keeps them open (a drag to tilt focuses its canvas), and
     // a chip toggles them itself.
-    if (to.closest('.maplibregl-canvas-container, .panel-volume-chip')) return
-    closeVolumeControls({ restoreFocus: false })
+    el.closest('.maplibregl-canvas-container, .panel-volume-chip') !== null
+  root.addEventListener('focusout', (ev) => {
+    const to = ev.relatedTarget
+    if (to instanceof Element) {
+      if (!keepsOpen(to)) closeVolumeControls({ restoreFocus: false })
+      return
+    }
+    // Focus went nowhere: a click on something that takes none, or the
+    // window losing focus, which should not close them.
+    setTimeout(() => {
+      if (openPopover !== root || !document.hasFocus()) return
+      const now = document.activeElement
+      if (now && now !== document.body && keepsOpen(now)) return
+      closeVolumeControls({ restoreFocus: false })
+    }, 0)
+  })
+  // They are added at the end of the page, so Tab past either end would
+  // leave them open over whatever it reached: it closes them instead and
+  // goes back to the chip, from where the page's order carries on.
+  root.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Tab' || ev.altKey || ev.ctrlKey || ev.metaKey) return
+    const focusable = [...root.querySelectorAll<HTMLElement>('button, input, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => !(el as HTMLButtonElement).disabled && el.offsetParent !== null)
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    const at = document.activeElement
+    if ((ev.shiftKey && (at === first || at === root)) || (!ev.shiftKey && at === last)) {
+      ev.preventDefault()
+      closeVolumeControls()
+    }
   })
 
   document.body.appendChild(root)
-  placeAbove(root, options.returnFocus?.() ?? null)
+  const place = () => placeNearChip(root, options.returnFocus?.() ?? null)
+  place()
+  onResize = place
+  window.addEventListener('resize', place)
   openPopover = root
   focusOnClose = options.returnFocus
   stopTiltWatch = options.onTiltChange?.(showTilt)

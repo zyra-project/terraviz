@@ -372,7 +372,9 @@
   "publisher.nodeProfile.browseSubtitle.hint": "Help text under the dataset browser subtitle field (publisher.nodeProfile.browseSubtitle). Preserve {max}, the number 120 (the limit, so translate the plural for 120), and {default}, the app’s own subtitle (browse.subtitle, “Browse environmental datasets from NOAA Science On a Sphere”), inserted as translated; put {default} in quotation marks in your language’s usual style. “Catalog” is the node’s own collection of datasets. “Graph”, “Map” and “Timeline” are the browser’s view buttons: translate them as browse.viewMode.graph, browse.viewMode.map and browse.viewMode.timeline are. “Terraviz” is the product name and stays untranslated.",
   "volume.chip.opacity": "Shown beside the heights chip when the viewer changed how opaque the volume is drawn. {factor} is a gain, e.g. 2. A display setting, not an amount; use the same word as volume.controls.opacity.label.",
   "volume.chip.both": "Joins the two chip parts, {heights} and {opacity}, e.g. 'Heights ×50 · 0–12 km · Opacity ×2'.",
-  "volume.chip.ariaAdjust": "Screen-reader name of the chip button. {label} is the chip's visible text and must come first, so voice users can say it.",
+  "volume.chip.ariaAdjust": "Screen-reader name of the chip button. {label} is the chip's words (volume.chip.heightsSpoken) and must come first, so voice users can say them.",
+  "volume.chip.heightsSpoken": "The chip's words as its screen-reader name reads them: volume.chip.heights with the span spelled out ({bottom} to {top} km), since screen readers drop the dot and the dash. Keep the start the same as volume.chip.heights, so a voice user saying the visible words matches it.",
+  "volume.chip.bothSpoken": "Joins volume.chip.heightsSpoken and volume.chip.opacity in the screen-reader name, with a comma where the visible chip has a dot.",
   "volume.controls.factor": "Slider readout: {factor} is a multiplier such as 50 or 1.5. You may place × the way your language writes a multiplier (×50 or 50×).",
   "volume.controls.opacity.label": "A rendering control: how see-through the 3D volume is drawn. Not the data's concentration values; avoid words for 'density' or 'amount'.",
   "volume.controls.voxels.label": "A voxel is one 3D grid cell of the dataset. This shows each cell of the dataset's grid, drawn without smoothing.",
@@ -389,6 +391,7 @@
   "volume.controls.resetDone": "Announced to screen readers after Reset. {factor} is the exaggeration the volume opened with.",
   "volume.controls.tilt.hint": "Ctrl is the keyboard key; the gestures are the map's own.",
   "volume.colorbar.volume": "Visible name over the colorbar of a 3D volume, e.g. '3D: Smoke'. {title} is the dataset's title. Two colorbars can stack, one for the 3D volume and one for the flat map under it.",
+  "volume.colorbar.legendImage": "Screen-reader name of a button showing a dataset's legend picture under a 3D volume; pressing it opens the legend full size. {title} is the dataset's title.",
   "volume.colorbar.surface": "Visible name over the colorbar of the flat dataset under a 3D volume, e.g. 'Surface: Temperature'. {title} is the dataset's title.",
   "volume.colorbar.blends": "Caption under a 3D volume's colorbar. A pixel of a 3D view mixes the colours of every layer it looks through and the ground behind, so its colour cannot be read off the bar the way a flat map's can. Keep that warning; it is why the caption exists."
 }

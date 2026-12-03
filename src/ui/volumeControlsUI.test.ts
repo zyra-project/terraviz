@@ -15,6 +15,7 @@ import {
   opacityGain,
   opacityPosition,
   openVolumeControls,
+  renderLegendImageButton,
   renderVolumeBar,
   renderVolumeChip,
   renderVolumeLegend,
@@ -96,7 +97,8 @@ describe('the chip', () => {
     document.body.appendChild(chip)
     expect(chip.tagName).toBe('BUTTON')
     expect(chip.textContent).toBe('Heights ×40 · 0–12 km')
-    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×40 · 0–12 km')).toBe(true)
+    // The visible words lead it, the span spelled out for a screen reader.
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×40, 0 to 12 km')).toBe(true)
     // The description says what the name does not, without repeating it.
     expect(chip.title).toContain('above ground')
     expect(chip.getAttribute('aria-haspopup')).toBe('dialog')
@@ -129,6 +131,18 @@ describe('the chip', () => {
     const surface = renderVolumeBar('surface', 'Temperature', document.createElement('button'))
     expect(surface.querySelector('.panel-volume-bar-label')?.textContent).toBe('Surface: Temperature')
     expect(surface.querySelector('.panel-volume-bar-caption')).toBeNull()
+  })
+})
+
+describe('a picture legend under a volume', () => {
+  it('joins the stack as a button that enlarges it, named for what it does', () => {
+    const onOpen = vi.fn()
+    const btn = renderLegendImageButton('https://example.org/legend.png', 'Sea ice', onOpen)
+    expect(btn.tagName).toBe('BUTTON')
+    expect(btn.getAttribute('aria-label')).toBe('Enlarge the legend for Sea ice')
+    expect(btn.querySelector('img')?.alt).toBe('')
+    btn.click()
+    expect(onOpen).toHaveBeenCalledOnce()
   })
 })
 
@@ -255,6 +269,70 @@ describe('the controls', () => {
     c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tools }))
     expect(isVolumeControlsOpen()).toBe(false)
     expect(document.activeElement).toBe(tools)
+  })
+
+  it('close and hand focus to the chip when Tab passes either end, as they sit at the end of the page', () => {
+    const chip = document.createElement('button')
+    document.body.appendChild(chip)
+    const ends: Array<[boolean, (els: HTMLElement[]) => HTMLElement]> = [
+      [false, els => els[els.length - 1]],
+      [true, els => els[0]],
+    ]
+    for (const [shiftKey, pick] of ends) {
+      const c = open({ returnFocus: () => chip })
+      const els = [...c.root.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')].filter(el => !el.disabled)
+      const end = pick(els)
+      end.focus()
+      const ev = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      end.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      expect(isVolumeControlsOpen()).toBe(false)
+      expect(document.activeElement).toBe(chip)
+    }
+    // Tab between them is the browser's.
+    const c = open({ returnFocus: () => chip })
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    c.exaggeration.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(false)
+    expect(isVolumeControlsOpen()).toBe(true)
+  })
+
+  it('close when focus goes nowhere while the page keeps it, but not when the window loses it', async () => {
+    const c = open()
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    c.exaggeration.blur()
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await new Promise(r => setTimeout(r, 0))
+    expect(isVolumeControlsOpen()).toBe(true)
+    hasFocus.mockReturnValue(true)
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await new Promise(r => setTimeout(r, 0))
+    expect(isVolumeControlsOpen()).toBe(false)
+    hasFocus.mockRestore()
+  })
+
+  it('open above the chip, else beside it, and follow it when the window is resized', () => {
+    const chip = document.createElement('button')
+    document.body.appendChild(chip)
+    let rect = { top: 600, bottom: 630, left: 900, right: 1000 }
+    chip.getBoundingClientRect = () => ({ ...rect, x: rect.left, y: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top, toJSON: () => ({}) })
+    const { innerWidth: vw, innerHeight: vh } = window
+    const c = open({ returnFocus: () => chip })
+    // Above, its inline end on the chip's, stopping short of the top.
+    expect(c.root.style.insetInlineEnd).toBe(`${vw - 1000}px`)
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 600 + 8}px`)
+    expect(c.root.style.maxBlockSize).toBe(`${600 - 16}px`)
+    // Too little room above: beside it, bottoms aligned.
+    rect = { top: 150, bottom: 180, left: 700, right: 800 }
+    window.dispatchEvent(new Event('resize'))
+    expect(c.root.style.insetInlineEnd).toBe(`${vw - 700 + 8}px`)
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 180}px`)
+    expect(c.root.style.maxBlockSize).toBe(`${180 - 8}px`)
+    closeVolumeControls()
+    // Closed, a resize places nothing.
+    rect = { top: 600, bottom: 630, left: 900, right: 1000 }
+    window.dispatchEvent(new Event('resize'))
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 180}px`)
   })
 
   it('announce a reset, which moves focus to the heading', () => {
