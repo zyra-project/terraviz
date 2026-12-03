@@ -777,7 +777,9 @@ dimensions.
   outside the dataset's span stays a 404.
 
 Living under `/api/v1/` puts the service inside the node's existing
-versioned surface: a breaking change is a `/v2/`, and the contract is
+versioned surface: a breaking change is a `/v2/`, since a tile has no
+version marker inside its data and so any break there is a change to
+the route (`docs/protocol/README.md` §Versioning), and the contract is
 pinned in `docs/protocol/` the way STAC's is (§8).
 
 ### 5.3 Time

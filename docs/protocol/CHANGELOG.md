@@ -13,7 +13,9 @@ existing reader cannot take, a new value for a closed `enum`
 included, bumps the version of the records it touches and of the
 envelopes carrying them, publishes that version's schemas at
 `/schema/vN/` beside the earlier ones, and gets an entry with a
-migration note. [`README.md`](README.md) §Versioning states the rule.
+migration note. The first such bump waits until readers that skip
+what they cannot read are in use. [`README.md`](README.md)
+§Versioning states the rule.
 
 ## v1 (behaviour change, no schema change) — unreleased
 
