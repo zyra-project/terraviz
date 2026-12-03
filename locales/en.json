@@ -1751,7 +1751,7 @@
   "publisher.nodeProfile.features.desc.blog": "Blog authoring and the public /blog pages.",
   "publisher.nodeProfile.features.desc.datasets": "Dataset authoring: the Datasets and Import tabs and publishing. Published datasets stay visible in the catalog.",
   "publisher.nodeProfile.features.desc.events": "The current-events pipeline: feeds, the review queue, and the public events overlays and \"In the news\" panels.",
-  "publisher.nodeProfile.features.desc.feedback": "The feedback review tab, the Help panel's feedback form and the ratings under Orbit's replies. While off, visitors are not offered the form or the ratings, and a report sent from a page opened earlier is not stored.",
+  "publisher.nodeProfile.features.desc.feedback": "The feedback review tab, the feedback form in the Help panel, and the ratings on Orbit's answers. While off, visitors are not offered the form or the ratings. If a page still shows the form or the ratings, anything sent from it is accepted but not stored. Feedback already stored is not deleted.",
   "publisher.nodeProfile.features.desc.hero": "The \"Right now\" hero spotlight on the catalog landing surface.",
   "publisher.nodeProfile.features.desc.orbit": "Orbit, the chat assistant that uses generative AI to answer visitors' questions about datasets. While off, Orbit's chat and voice are removed from the public site and the desktop app. AI drafting in Blog and Events is unaffected.",
   "publisher.nodeProfile.features.desc.tours": "Tour authoring and the public tour cards in Browse.",
