@@ -33,8 +33,18 @@ export const GLSL_FAULTS: GlslFault[] = [
   },
   {
     name: 'missing / e',
-    find: 'length(vec2(tangential, radial / e))',
-    replace: 'length(vec2(tangential, radial))',
+    find: 'dt * VOLUME_EARTH_RADIUS_M / (1000.0 * e)',
+    replace: 'dt * VOLUME_EARTH_RADIUS_M / 1000.0',
+  },
+  {
+    name: 'extinction flag read backwards',
+    find: 'if (!uVolumeOpacityFromValue) return alpha * s.y;',
+    replace: 'if (uVolumeOpacityFromValue) return alpha * s.y;',
+  },
+  {
+    name: 'opacity from the value with no gate',
+    find: 'float amount = alpha > 0.0 ? clamp(',
+    replace: 'float amount = true ? clamp(',
   },
   {
     name: 'V flipped',

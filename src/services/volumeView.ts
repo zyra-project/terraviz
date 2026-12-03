@@ -28,11 +28,16 @@ export type VolumeView = Omit<MarchOptions, 'jitter'>
 export const VOLUME_EXAGGERATION_RANGE = Object.freeze({ min: 1, max: 200 })
 
 /** Until a sidecar or the controls say otherwise: 50×, and an extinction
- *  of 0.1 per kilometre at full palette alpha, a moderate smoke
- *  (visibility about 30 km). */
+ *  of 0.4 per kilometre of true height at the top of the scale. That is
+ *  of the order of real smoke where a scale tops out near 100 µg m⁻³
+ *  (a mass extinction of about 4 m² g⁻¹), and on the dev fixture's
+ *  opening view (50° tilt, 50×) it reads a median opacity of 0.37 with
+ *  the plume's core at 0.78 and nothing saturated. It was 0.1 under the
+ *  first integration, which crossed a tilted layer tens of times too
+ *  far and needed a quarter of the extinction to stay readable. */
 export const DEFAULT_VOLUME_VIEW: Readonly<VolumeView> = Object.freeze({
   exaggeration: 50,
-  densityPerKm: 0.1,
+  densityPerKm: 0.4,
   steps: 64,
   voxels: false,
 })

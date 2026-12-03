@@ -191,12 +191,18 @@ describe('parseVolumeLayout: the measured plans', () => {
     const l = parsed(edit(near8k(), r => { r.header = { x: 0, y: 3968, blocks: 24 } }))
     expect(l.header).toBeUndefined()
   })
+  it('reads how opacity is drawn: by value unless the producer says by palette', () => {
+    expect(parseVolumeLayout(near8k())!.extinction).toBeUndefined()
+    expect(parseVolumeLayout(edit(near8k(), r => { r.extinction = 'palette' }))!.extinction).toBe('palette')
+    expect(parseVolumeLayout(edit(near8k(), r => { r.extinction = 'value' }))!.extinction).toBe('value')
+  })
 })
 
 describe('parseVolumeLayout: refusals', () => {
   const refused: Array<[string, Record<string, unknown> | string]> = [
     ['no version', edit(near8k(), r => { delete r.version })],
     ['a version this reader does not know', edit(near8k(), r => { r.version = 2 })],
+    ['an extinction rule this reader does not know', edit(near8k(), r => { r.extinction = 'emission' })],
     ['no box', edit(near8k(), r => { delete r.box })],
     ['a box with no height', edit(near8k(), r => { r.box.s = 53 })],
     ['a box past a pole', edit(near8k(), r => { r.box.n = 91 })],

@@ -380,7 +380,7 @@
   "volume.chip.description.one": "The chip's hover text and screen-reader description, for an exaggeration your language's plural rule calls 'one'. Heights are above the ground, not above sea level. {bottom} and {top} are kilometres; {factor} is the exaggeration and may be a decimal.",
   "volume.chip.description.other": "As volume.chip.description.one, for every other exaggeration. {factor} arrives formatted and may be a decimal such as 1.5.",
   "volume.controls.exaggeration.label": "The cartography and geology term for stretching heights; use your language's term (e.g. German 'Überhöhung'), not a word meaning 'overstatement'.",
-  "volume.controls.exaggeration.hint": "Must not imply that stretching adds data. 'Looks more solid' describes the picture from a tilted view: the eye looks through more of each stretched layer.",
+  "volume.controls.exaggeration.hint": "Must not imply that stretching adds data. 'Thin as they stretch': each layer is drawn more see-through in step with how far it is stretched, so the amount on screen stays the same.",
   "volume.controls.exaggeration.valueText.one": "What a screen reader announces for the exaggeration slider's value, for a {factor} your language's plural rule calls 'one' (in English, exactly 1, which is true scale). {factor} may be a decimal in languages whose 'one' covers decimals; keep it.",
   "volume.controls.exaggeration.valueText.other": "The same, for every other value, e.g. '50 times true scale'.",
   "volume.controls.opacity.hint": "Must not imply the data changes: only the drawing does.",

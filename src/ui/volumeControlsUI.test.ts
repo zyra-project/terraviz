@@ -68,8 +68,8 @@ describe('the sliders', () => {
 
   it('read the opacity as a gain on the volume’s own extinction', () => {
     expect(opacityGain(view(), BASE)).toBe(1)
-    expect(opacityGain(view({ densityPerKm: 0.2 }), BASE)).toBe(2)
-    expect(opacityGain(view({ densityPerKm: 0.03 }), BASE)).toBe(0.3)
+    expect(opacityGain(view({ densityPerKm: BASE * 2 }), BASE)).toBe(2)
+    expect(opacityGain(view({ densityPerKm: BASE * 0.3 }), BASE)).toBe(0.3)
   })
 })
 
@@ -77,7 +77,7 @@ describe('the chip', () => {
   it('says the exaggeration and the span it applies to, and the opacity only when it is not the volume’s own', () => {
     expect(volumeChipLabel(view(), BASE, HEIGHTS)).toBe('Heights ×50 · 0–12 km')
     expect(volumeChipLabel(view({ exaggeration: 1 }), BASE, { bottomM: 500, topM: 3250 })).toBe('Heights ×1 · 0.5–3.3 km')
-    expect(volumeChipLabel(view({ densityPerKm: 0.2 }), BASE, HEIGHTS)).toBe('Heights ×50 · 0–12 km · Opacity ×2')
+    expect(volumeChipLabel(view({ densityPerKm: BASE * 2 }), BASE, HEIGHTS)).toBe('Heights ×50 · 0–12 km · Opacity ×2')
   })
 
   it('describes the datum in words, with the plural the factor takes', () => {
@@ -162,9 +162,9 @@ describe('the controls', () => {
     expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200 })
     expect(c.exaggeration.getAttribute('aria-valuetext')).toBe('200 times true scale')
     slide(c.opacity, 1)
-    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: 1 })
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: BASE * 10 })
     c.voxels.click()
-    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: 1, voxels: true })
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: BASE * 10, voxels: true })
   })
 
   it('label every control and describe it', () => {

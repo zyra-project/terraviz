@@ -25,6 +25,11 @@
  *   npx tsx scripts/volume-parity            # cases, then faults
  *   npx tsx scripts/volume-parity --out DIR  # also write each case's
  *                                            # GPU, mirror and error PNGs
+ *   npx tsx scripts/volume-parity --mirror-only
+ *                                            # each case's opacity from the
+ *                                            # mirror alone, no browser: for
+ *                                            # tuning a case's density so it
+ *                                            # neither saturates nor vanishes
  *
  * Exit code 1 when a case fails or a fault passes.
  */
@@ -88,15 +93,18 @@ const SMOKE: ColorScale = {
 /** The same ramp with a no-data band below code 16, so the eight-tap
  *  absence-aware path runs. */
 const BANDED: ColorScale = { ...SMOKE, transparentRange: 0, dataMinLuma: 16 }
+/** The same ramp hiding everything below code 96, as a threshold would:
+ *  values there are data but drawn clear, so they must stop no light. */
+const CUT: ColorScale = { ...SMOKE, transparentRange: 96 / 256 }
 
 /**
  * A plume that leans east with height and thins upward, over a floor of
  * faint smoke that reaches every edge (so edge handling shows), with a
- * ripple that varies along all three axes. Densities are per case and
- * low for oblique views: exaggeration stretches only the vertical, so a
- * slanted ray crosses hundreds of kilometres of true path, and a floor
- * that saturates would leave one flat colour to compare. `hole` cuts a block of code
- * 0, no data under `BANDED`.
+ * ripple that varies along all three axes. Densities are per case,
+ * set with `--mirror-only` so each case's median drawn pixel sits near
+ * 0.2 to 0.5 of opacity: a case that saturates leaves one flat colour to
+ * compare, and one that vanishes compares nothing. `hole` cuts a block
+ * of code 0, no data under `BANDED`.
  */
 function field(hole: boolean): Uint8Array {
   const L = HEIGHTS.length
@@ -173,6 +181,10 @@ interface Case {
   name: string
   box: VolumeBox
   banded?: boolean
+  /** Draw with `CUT`'s wide transparent band. */
+  cut?: boolean
+  /** The layout's opacity rule, when not the default `value`. */
+  extinction?: 'palette'
   opts: Omit<MarchOptions, 'jitter'>
   camera: Camera
   /** A fixed jitter, or the pixel hash the shader uses by default. */
@@ -183,70 +195,86 @@ const CASES: Case[] = [
   {
     name: 'oblique',
     box: CONUS,
-    opts: { exaggeration: 40, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
+    camera: lookAt(at(24, -116, 1.3), at(37, -97, 1), 48, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    name: 'opacity from the palette',
+    box: CONUS,
+    extinction: 'palette',
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
+    camera: lookAt(at(24, -116, 1.3), at(37, -97, 1), 48, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    name: 'a wide transparent band',
+    box: CONUS,
+    cut: true,
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(24, -116, 1.3), at(37, -97, 1), 48, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'oblique, fixed jitter',
     box: CONUS,
-    opts: { exaggeration: 40, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(24, -116, 1.3), at(37, -97, 1), 48, ASPECT),
     jitter: 0.5,
   },
   {
     name: 'overhead at 1x',
     box: CONUS,
-    opts: { exaggeration: 1, densityPerKm: 0.3, steps: 64 },
+    opts: { exaggeration: 1, densityPerKm: 0.1, steps: 64 },
     camera: lookAt(at(37, -97, 1.12), at(37, -97, 1), 60, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'grazing the limb',
     box: CONUS,
-    opts: { exaggeration: 20, densityPerKm: 0.01, steps: 192 },
+    opts: { exaggeration: 20, densityPerKm: 0.04, steps: 192 },
     camera: lookAt(at(22, -150, 1.08), at(40, -95, 1.02), 40, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'camera inside the shell',
     box: CONUS,
-    opts: { exaggeration: 200, densityPerKm: 0.01, steps: 192 },
+    opts: { exaggeration: 200, densityPerKm: 0.06, steps: 192 },
     camera: lookAt(at(30, -110, 1.08), at(45, -80, 1.15), 70, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'camera on the ground',
     box: CONUS,
-    opts: { exaggeration: 60, densityPerKm: 0.02, steps: 128 },
+    opts: { exaggeration: 60, densityPerKm: 0.05, steps: 128 },
     camera: lookAt(at(37, -100, 1), at(41, -92, 1.01), 80, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'across the antimeridian',
     box: PACIFIC,
-    opts: { exaggeration: 60, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 60, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(-25, 165, 1.35), at(0, 180, 1), 50, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'a wedge wider than a half turn',
     box: WIDE,
-    opts: { exaggeration: 120, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 120, densityPerKm: 0.08, steps: 128 },
     camera: lookAt(at(15, 140, 2.6), at(0, 120, 0), 46, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'few steps, looking out of the box',
     box: CONUS,
-    opts: { exaggeration: 100, densityPerKm: 0.01, steps: 24 },
+    opts: { exaggeration: 100, densityPerKm: 0.04, steps: 24 },
     camera: lookAt(at(30, -97, 1.03), at(62, -97, 1.06), 60, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'show voxels',
     box: CONUS,
-    opts: { exaggeration: 40, densityPerKm: 0.03, steps: 128, voxels: true },
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128, voxels: true },
     camera: lookAt(at(24, -116, 1.3), at(37, -97, 1), 48, ASPECT),
     jitter: 'hash',
   },
@@ -254,7 +282,7 @@ const CASES: Case[] = [
     name: 'no-data band, its west edge',
     box: CONUS,
     banded: true,
-    opts: { exaggeration: 40, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(30, -150, 1.12), at(36, -130, 1), 40, ASPECT),
     jitter: 'hash',
   },
@@ -262,28 +290,28 @@ const CASES: Case[] = [
     name: 'no-data band, around its hole',
     box: CONUS,
     banded: true,
-    opts: { exaggeration: 40, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(28, -104, 1.15), at(40, -97, 1), 44, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'a cap to the pole',
     box: { n: 90, s: 55, w: -180, e: 180 },
-    opts: { exaggeration: 60, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 60, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(50, 10, 1.7), at(80, 20, 1), 50, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'the whole globe',
     box: { n: 90, s: -90, w: -180, e: 180 },
-    opts: { exaggeration: 120, densityPerKm: 0.01, steps: 128 },
+    opts: { exaggeration: 120, densityPerKm: 0.05, steps: 128 },
     camera: lookAt(at(20, 30, 3), { x: 0, y: 0, z: 0 }, 50, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'camera inside the Earth',
     box: CONUS,
-    opts: { exaggeration: 60, densityPerKm: 0.03, steps: 128 },
+    opts: { exaggeration: 60, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(37, -97, 0.6), at(40, -95, 1.1), 70, ASPECT),
     jitter: 'hash',
   },
@@ -458,8 +486,8 @@ interface Prepared {
 }
 
 function prepare(c: Case): Prepared {
-  const layout = layoutFor(c.box)
-  const scale = c.banded ? BANDED : SMOKE
+  const layout = c.extinction ? { ...layoutFor(c.box), extinction: c.extinction } : layoutFor(c.box)
+  const scale = c.banded ? BANDED : c.cut ? CUT : SMOKE
   const data = field(c.banded === true)
   return {
     data,
@@ -633,7 +661,25 @@ function heat(error: Float32Array): Uint8Array {
 
 // --- main ------------------------------------------------------------------------
 
+/** Each case's opacity over the pixels it draws, from the mirror. */
+function mirrorReport(): void {
+  console.log('  case                                drawn    p50    p90   max  saturated')
+  for (const c of CASES) {
+    const m = renderMirror(c, prepare(c))
+    const alphas: number[] = []
+    for (let i = 3; i < m.length; i += 4) if (m[i] > 1 / 255) alphas.push(m[i])
+    alphas.sort((a, b) => a - b)
+    const q = (x: number) => (alphas.length ? alphas[Math.floor(x * (alphas.length - 1))] : 0).toFixed(2)
+    const sat = alphas.filter(a => a > 0.95).length / Math.max(1, alphas.length)
+    console.log(`  ${c.name.padEnd(34)} ${String(alphas.length).padStart(6)} ${q(0.5).padStart(6)} ${q(0.9).padStart(6)} ${q(1).padStart(5)} ${(100 * sat).toFixed(0).padStart(9)}%`)
+  }
+}
+
 async function main(): Promise<number> {
+  if (process.argv.includes('--mirror-only')) {
+    mirrorReport()
+    return 0
+  }
   const outIndex = process.argv.indexOf('--out')
   const outDir = outIndex > 0 ? process.argv[outIndex + 1] : null
   if (outDir) mkdirSync(outDir, { recursive: true })

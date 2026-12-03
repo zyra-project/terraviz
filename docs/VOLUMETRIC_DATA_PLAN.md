@@ -708,6 +708,11 @@ interface VolumeLayout {
   header?: { x: number; y: number; blocks: number }
   /** Exaggeration a viewer starts at. The viewer can always change it. */
   defaultExaggeration?: number
+  /** What stops light (§Part 3, Integration): the value, for an amount
+   *  such as a concentration (the default), or the palette's alpha, for
+   *  an intensive field such as temperature, where more of the value is
+   *  not more of anything along a line of sight. */
+  extinction?: 'value' | 'palette'
 }
 ```
 
@@ -725,7 +730,8 @@ and the dataset falls back to its 2D companion, in any of these cases:
 - its slots collide;
 - it spans more than four frames;
 - it spans several frames with no header, or with a header that is not
-  on whole blocks or crosses a tile.
+  on whole blocks or crosses a tile;
+- its `extinction` is present and neither `value` nor `palette`.
 
 It never draws a volume from a half-understood layout. A malformed
 `pressure` or `surfaceTile` block alone is dropped and the volume kept,
@@ -736,7 +742,9 @@ mean the producer was confused about which tile is which.
 `verticalDatum` and `projection` are enums of one so that `msl` and a
 native grid can be added later without overloading a field. An unknown
 `heightSource` is refused, because the readout could not say whether
-its heights are approximate.
+its heights are approximate. An unknown `extinction` is refused rather
+than read as the default, because a later mode drawn as `value` would
+look plausible and be wrong.
 
 **Why a version, when unknown keys are already ignored.** Ignoring
 unknown keys keeps an *additive* field safe: an old reader that skips
@@ -754,6 +762,13 @@ is:
 The marker has to be in the first published layout, since a parser
 that ignores unknown keys would ignore one added later. Version 1
 fixes the header at 24 blocks of the spike's bits.
+
+`extinction` joined version 1 in Phase 2, before any volume could be
+published. By the rule above it is borderline: a reader that skipped
+it would draw an intensive field's opacity from its value, which is a
+wrong picture though not a wrong number (the readout does not read
+it). Adding it now, while every reader is this one, costs nothing;
+after publication a field like it would need that judgement made.
 
 **Why the layout carries its box.** The tiles span a box, and the row
 has one. They can disagree in two ways:
@@ -1156,27 +1171,68 @@ Proposed:
 The **Scientific Visualization Reviewer** should rule on this split
 before Phase 2 ships.
 
-### Integration: physical distance, so exaggeration is only geometry
+### Integration: the amount is the data's, not the drawing's
 
-Each step's palette alpha is treated as opacity per unit *true*
-length. The step length is measured with the vertical component
-divided back by `e`:
+Two rules, both the maintainer's decision of 3 December 2026, after
+the Phase 2d review found that the first version of each let the
+picture claim more than the data holds.
+
+**Opacity follows the value.** A step stops light in proportion to
+the decoded value's share of the scale above its cut:
 
 ```
-Δs_true = length(vec2(Δhorizontal, Δvertical / e))
+amount = clamp((code − lo) / (255 − lo), 0, 1)   // lo = dataMinLuma, else 0
+amount = 0 where the palette's alpha is 0          // the transparent cut
+σ      = densityPerKm × amount × present           // per km
 ```
 
-So **exaggeration changes the shape, not the amount**. Looking
-straight down, a column shows the same opacity at 1× and 100×. A
-slider that made smoke look denser as it made it taller would claim
-more smoke than there is. The cost: a horizontal ray through a
-500 km plume crosses 500 km of smoke, and side views saturate fast.
-That is physically honest and visually harsh. A **density** control
-(a gain on extinction, disclosed like the exaggeration) is the knob
-for it. Phase 2d built it as **Opacity**, not density: the gain
-changes how strongly the smoke is drawn, not what was measured, and
-"density ×2" reads as twice the smoke, which is the claim the
-true-length integration above exists to avoid.
+The palette gives colour only. The first version took opacity from
+the palette's alpha, and a smoke ramp reaches full alpha early and
+stays there, so a column at half the scale's top drew as dark as one
+at the top: twice the smoke looked the same. Extinction in proportion
+to concentration is the physics (Beer–Lambert with a mass extinction
+coefficient). For an intensive field (temperature, relative humidity)
+more of the value is not more of anything along a line of sight, and
+its sidecar says so with `extinction: 'palette'`, which keeps the
+palette's alpha as the opacity.
+
+**Exaggeration thins as it stretches.** A step's length in kilometres
+is its displayed length divided by `e`:
+
+```
+Δs = Δs_displayed / e
+```
+
+A layer stretched `e` times is drawn `e` times thinner, so a ray at
+any slant through it sees the same opacity at any stretch: for a thin
+layer crossed at 42°, 0.326 at 1×, 10× and 40×, and 0.325 at 200×
+(the mirror's test pins it). Straight down nothing changed. The first
+version held that too, by dividing only the *vertical* component back
+by `e` and counting the horizontal at full length, so exaggeration
+changed the shape and not the amount only for a viewer looking
+straight down. Tilted, a ray through a stretched layer travels a long
+way sideways inside it, and all of that counted, so the 50× plume
+tilted at 50° drew nearly opaque where at 1× it was faint. A slider
+that makes smoke look denser as it makes it taller claims more smoke
+than there is, and now it cannot, from any angle.
+
+One part of the stretch is not thinned: shells are stretched about
+the Earth's centre, so the horizontal spread at height grows by
+`(1 + e·h/R) / (1 + h/R)`, 9% at 12 km and 50×. It is left alone,
+because correcting it would bend the geometry the readout picks
+through, and it is small beside the vertical.
+
+`DEFAULT_VOLUME_VIEW.densityPerKm` is 0.4 per kilometre at the top of
+the scale. On the fixture at 50× tilted to 50° the median drawn pixel
+is 0.37 and the plume's core 0.78, with nothing saturated. For real
+smoke that is what a scale topping out at 100 µg m⁻³ gives with a
+mass extinction near 4 m² g⁻¹, which is a fair middle for smoke.
+
+An **Opacity** control (a gain on extinction, disclosed like the
+exaggeration) is the knob for the rest. Phase 2d built it as
+**Opacity**, not density: the gain changes how strongly the field is
+drawn, not what was measured, and "density ×2" reads as twice the
+smoke, which is the claim the rules above exist to avoid.
 
 Front-to-back accumulation with early exit at transmittance < 0.01. A
 per-pixel jittered start offset hides banding at low step counts.
@@ -1407,7 +1463,7 @@ timestep. `glLumaSampler.snapshot()` already reads a whole frame once
 per frame through an R8 framebuffer; here it reads each layer of the
 atlas array, `F` reads per timestep, cached until the timestep
 changes. It reports the sample that
-contributed most (palette alpha × transmittance so far): **lat, lon,
+contributed most (its opacity × the transmittance so far): **lat, lon,
 true height, value**, from the nearest voxel's exact code. Height is
 given above ground and above sea level (the surface tile turns one into
 the other). When the dataset carries pressure, it is given as well:
@@ -1463,7 +1519,7 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
 | **5 — readout and analysis** | CPU picking, vertical profile, curtain, volume stats | |
@@ -1842,27 +1898,31 @@ near-surface choice is detected, not assumed.
   encode their own (frame, level, row, column).
 - **March:** the TS mirror against hand-built volumes (a single lit
   voxel, a uniform slab, a column), including camera-inside-shell,
-  grazing rays, and the property that top-down opacity doesn't change
-  with exaggeration.
+  grazing rays, the property that a layer's opacity, straight down or
+  slanted, doesn't change with exaggeration, and opacity in proportion
+  to the value for an amount and to the palette for an intensive field.
 - **GLSL against the mirror on real WebGL**: the differential harness
   `projectorWarp.ts` used. Render a synthetic atlas through the pass,
   compare every pixel with the mirror's prediction, and confirm that
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels. **Built in Phase 2a**
-  (`scripts/volume-parity`, `npm run check:volume-parity`): sixteen
+  (`scripts/volume-parity`, `npm run check:volume-parity`): eighteen
   cases on SwiftShader, among them a 1× overhead view, a grazing limb,
   a camera inside the shell, one on the ground and one inside the
   Earth, a box across the antimeridian, a wedge wider than a half turn,
-  a cap to the pole, the whole globe, voxels, the no-data path, and a
-  camera four radii out at 1×. The median pixel agrees exactly and the
-  worst within 3 eight-bit steps, but for the far camera, where 3
-  pixels at the shell's edge reach 5; the pass bar is a p99 of 1 step
-  and at most 0.1% of pixels over 4. The plan's three faults and eleven
-  more (a flipped V, the spike's longitude, the ground ignored, no-data
-  blended, a dropped bound, a wide wedge intersected, levels linear in
-  height, REPEAT in place of the clamp, an unused bound applied, the
-  inside of the Earth not seen out of, the cancelling ray–sphere form)
-  each fail at least one case, most by thousands of pixels. A unit
+  a cap to the pole, the whole globe, voxels, the no-data path, a
+  layout drawn with `extinction: 'palette'`, a scale hiding everything
+  below code 96, and a camera four radii out at 1×. The median pixel
+  agrees exactly and the worst within 3 eight-bit steps, but for the
+  far camera, where 7 pixels at the shell's edge reach 5; the pass bar
+  is a p99 of 1 step and at most 0.1% of pixels over 4. The plan's
+  three faults and thirteen more (a flipped V, the spike's longitude,
+  the ground ignored, no-data blended, a dropped bound, a wide wedge
+  intersected, levels linear in height, REPEAT in place of the clamp,
+  an unused bound applied, the inside of the Earth not seen out of,
+  the cancelling ray–sphere form, the extinction flag read backwards,
+  a value's opacity not gated by the palette's transparent band) each
+  fail at least one case, most by thousands of pixels. A unit
   test holds every fault's text to occurring once, so the list cannot
   drift unseen while the browser job sits outside CI. It found what a
   unit test could not: WebGL refuses `?:` on structures, which desktop

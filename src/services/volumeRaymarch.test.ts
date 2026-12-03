@@ -6,8 +6,8 @@
  * checked against brute force along random rays, since an analytic
  * clip that is too tight drops smoke at the box's edge and one that is
  * too loose only costs steps; the integration against the closed form
- * of a uniform column, since that is where "exaggeration is geometry
- * only" is a number rather than a claim.
+ * of a uniform column and a thin slanted layer, since that is where
+ * "exaggeration thins as it stretches" is a number rather than a claim.
  */
 import { describe, expect, it } from 'vitest'
 import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
@@ -292,9 +292,10 @@ describe('the march', () => {
   const lut = buildColorScaleLut(SCALE)
   const opacityAt = (code: number) => lut[code * 4 + 3] / 255
 
-  it('makes exaggeration geometry only: a column straight down is as opaque at 1× as at 40×', () => {
+  it('keeps a column seen straight down as opaque at 1× as at 40×', () => {
     const v = volume(texels(() => 200))
-    const expected = 1 - Math.exp(-0.05 * opacityAt(200) * 12)
+    // A `value` volume's opacity is its value's share of the scale.
+    const expected = 1 - Math.exp(-0.05 * (200 / 255) * 12)
     for (const e of [1, 40]) {
       const { o, d } = overhead(37, -97, 0.3)
       const r = marchRay(o, d, v, { exaggeration: e, densityPerKm: 0.05, steps: 256 })
@@ -304,13 +305,52 @@ describe('the march', () => {
     }
   })
 
-  it('lets exaggeration change what a slanted ray crosses', () => {
-    const v = volume(texels(() => 200))
-    const o = scaleBy(latLonToDirection(37, -120), 1.2)
+  it('thins a layer as it stretches, so a slanted ray finds it as opaque at any exaggeration', () => {
+    // Smoke in the lowest 250 m, fading to none at 500 m: thin enough
+    // that even at 40× the curvature across it is small.
+    const v = volume(texels(level => (level <= 2 ? 200 : 0)))
     const target = latLonToDirection(37, -97)
-    const dv = { x: target.x - o.x, y: target.y - o.y, z: target.z - o.z }
-    const at = (e: number) => marchRay(o, dv, v, { exaggeration: e, densityPerKm: 0.05, steps: 256 }).alpha
-    expect(Math.abs(at(1) - at(40))).toBeGreaterThan(0.01)
+    // About 42° from vertical where it reaches the ground.
+    const o = scaleBy(latLonToDirection(37, -100), 1.05)
+    const d = { x: target.x - o.x, y: target.y - o.y, z: target.z - o.z }
+    const len = Math.hypot(d.x, d.y, d.z)
+    const cosA = -(d.x * target.x + d.y * target.y + d.z * target.z) / len
+    // 375 m of smoke at 200/255, crossed at the angle A from vertical.
+    const tau = (1.0 * (200 / 255) * 0.375) / cosA
+    const at = (e: number) => marchRay(o, d, v, { exaggeration: e, densityPerKm: 1, steps: 512 }).alpha
+    expect(Math.acos(cosA) * (180 / Math.PI)).toBeCloseTo(41.8, 0)
+    // 0.326 at 1×, 10× and 40×, and 0.3245 at 200×, where the curvature
+    // across 100 km of displayed layer starts to tell. Counting only the
+    // radial step as stretched, as the first build did, the 40× layer
+    // was crossed tens of times as far and read nearly opaque.
+    for (const e of [1, 10, 40, 200]) expect(at(e)).toBeCloseTo(1 - Math.exp(-tau), 2)
+  })
+
+  it('stops light in proportion to the value, and leaves the transparent band clear', () => {
+    // A palette whose alpha levels off, as published palettes do: its
+    // alpha says nothing about how much is there, and the value does.
+    const plateau: ColorScale = {
+      ...SCALE,
+      stops: [{ t: 0, rgba: [0, 0, 0, 0] }, { t: 0.2, rgba: [255, 128, 0, 242] }, { t: 1, rgba: [255, 128, 0, 242] }],
+    }
+    const tauOf = (code: number, extinction?: 'palette') => {
+      const v = volume(texels(() => code), plateau)
+      if (extinction) v.layout = { ...v.layout, extinction }
+      const { o, d } = overhead(37, -97, 0.3)
+      return -Math.log(1 - marchRay(o, d, v, { exaggeration: 1, densityPerKm: 0.02, steps: 256 }).alpha)
+    }
+    expect(tauOf(120) / tauOf(60)).toBeCloseTo(2, 3)
+    expect(tauOf(120, 'palette') / tauOf(60, 'palette')).toBeCloseTo(1, 3)
+    // Below the transparent cut (12/256 of the range) nothing is drawn.
+    expect(tauOf(10)).toBeCloseTo(0, 12)
+  })
+
+  it('counts a value from the bottom of its scale where a no-data band is declared', () => {
+    const banded: ColorScale = { ...SCALE, transparentRange: 0, dataMinLuma: 16 }
+    const v = volume(texels(() => 16 + 60), banded)
+    const { o, d } = overhead(37, -97, 0.3)
+    const r = marchRay(o, d, v, { exaggeration: 1, densityPerKm: 0.05, steps: 256 })
+    expect(-Math.log(1 - r.alpha)).toBeCloseTo(0.05 * (60 / (255 - 16)) * 12, 3)
   })
 
   it('stops early once nothing behind would show', () => {
@@ -411,7 +451,11 @@ describe('the GLSL', () => {
     expect(u.uVolumeClip).toEqual([1, 1, 1, 0])
     expect(u.uVolumeHeights).toEqual([0, 12000])
     expect(u.uVolumeNoData).toBe(0)
+    expect(u.uVolumeOpacityFromValue).toBe(true)
     expect(u.uVolumeVoxels).toBe(false)
+    const palette = volume(texels(() => 0))
+    palette.layout = { ...palette.layout, extinction: 'palette' }
+    expect(volumeUniforms(palette, { exaggeration: 1, densityPerKm: 1, steps: 1 }).uVolumeOpacityFromValue).toBe(false)
   })
 
   it('clips a wide wedge as a union and a whole globe not at all', () => {

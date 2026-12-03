@@ -226,7 +226,24 @@ export interface VolumeLayout {
   header?: VolumeHeader
   /** Exaggeration a viewer starts at; the viewer can always change it. */
   defaultExaggeration?: number
+  /**
+   * What makes a sample opaque (`VolumeExtinction`). Absent means
+   * `value`, an amount's rule. A field that is not an amount, such as a
+   * temperature, must say `palette`.
+   */
+  extinction?: VolumeExtinction
 }
+
+/**
+ * What makes a sample opaque. `value`, for an amount (a concentration, a
+ * mass density): extinction in proportion to the value above the bottom
+ * of its scale, the palette's colour for colour only and its alpha only
+ * to keep the transparent band clear, so twice the smoke stops twice
+ * the light. `palette`, for a field that is not an amount (a
+ * temperature, a wind speed), where "twice as much" means nothing: the
+ * palette's own alpha, a drawing choice the producer made.
+ */
+export type VolumeExtinction = 'value' | 'palette'
 
 // --- parsing ---------------------------------------------------------------
 
@@ -378,6 +395,12 @@ export function parseVolumeLayout(input: unknown): VolumeLayout | null {
     heightSource: raw.heightSource as VolumeHeightSource,
   }
   if (raw.nearSurface === 'field' || raw.nearSurface === 'held') layout.nearSurface = raw.nearSurface
+  // How opacity is drawn is not a detail to guess at: a rule this build
+  // does not know is refused, and the dataset shows its 2D companion.
+  if (raw.extinction !== undefined) {
+    if (raw.extinction !== 'value' && raw.extinction !== 'palette') return null
+    layout.extinction = raw.extinction
+  }
 
   // Optional tiles: a bad block is dropped, its slot still claimed.
   if (isObject(raw.surfaceTile)) {

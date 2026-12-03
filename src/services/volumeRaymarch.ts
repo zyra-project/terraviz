@@ -30,8 +30,8 @@
  *
  * What this does not do yet, by the plan's phasing: lift the floor by
  * terrain (Phase 2), skip empty columns (Phase 6), or light anything
- * (the "natural" look, later). It draws the "data" look: palette
- * colour and alpha straight from the LUT.
+ * (the "natural" look, later). It draws the "data" look: colour from
+ * the palette, and opacity from the value (`sampleOpacity`).
  */
 
 import { isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
@@ -98,7 +98,9 @@ export interface MarchVolume {
 
 export interface MarchOptions {
   exaggeration: number
-  /** Extinction per kilometre of true path at palette alpha 1. */
+  /** Extinction per kilometre of true height (a displayed kilometre is
+   *  `1 / exaggeration` of one) at full opacity: the top of the scale
+   *  for a `value` volume, palette alpha 1 for a `palette` one. */
   densityPerKm: number
   /** Samples across the clipped span. */
   steps: number
@@ -138,7 +140,6 @@ export interface MarchResult {
 // --- geometry ----------------------------------------------------------------
 
 const dot = (a: Vec3, b: Vec3) => a.x * b.x + a.y * b.y + a.z * b.z
-const cross = (a: Vec3, b: Vec3): Vec3 => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x })
 const along = (o: Vec3, d: Vec3, t: number): Vec3 => ({ x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t })
 
 /** A unit ray against a sphere at the origin: the entry and exit
@@ -401,16 +402,39 @@ export function displayCode(
 // --- the march ---------------------------------------------------------------
 
 /**
+ * How opaque a sample is, before the step length: its share of full
+ * extinction. A `value` volume (an amount, the default) takes the
+ * value above the bottom of its scale, `(code - lo) / (255 - lo)`, and
+ * the palette's alpha only as a gate, so the transparent band and a
+ * threshold stay clear; a `palette` volume takes the palette's alpha.
+ * Either way the present fraction scales it, so absence adds nothing.
+ */
+export function sampleOpacity(volume: Pick<MarchVolume, 'layout' | 'scale' | 'lut'>, code: number, present: number): number {
+  const k = Math.min(255, Math.max(0, Math.round(code))) * 4
+  const alpha = volume.lut[k + 3] / 255
+  if (volume.layout.extinction === 'palette') return alpha * present
+  const lo = volume.scale.dataMinLuma ?? 0
+  const amount = alpha > 0 ? Math.min(1, Math.max(0, (code - lo) / (255 - lo))) : 0
+  return amount * present
+}
+
+/**
  * One ray through the volume: front-to-back emission and absorption,
  * stopping once less than `MARCH_MIN_TRANSMITTANCE` shows through.
  *
- * **Exaggeration is geometry only.** Each step's palette alpha is
- * opacity per unit of *true* length: the radial part of the step is
- * divided back by `e`, and the tangential part scaled from the
- * displayed radius to the true one (the same angle, a shorter arc). A
- * column seen straight down is as opaque at 1× as at 100×; a slider
- * that made smoke denser as it made it taller would claim more smoke
- * than there is.
+ * **Exaggeration thins as it stretches.** A volume drawn `e` times
+ * taller is drawn `e` times thinner: extinction is per kilometre of
+ * true height, and a displayed step of length `ds` counts as `ds / e`,
+ * whatever its direction. So a layer seen at a given angle looks the
+ * same at any exaggeration, as the true field looks at that angle, and
+ * straight down a column is as opaque at 1× as at 100×. Counting only
+ * the step's radial part as stretched (the first build) kept the
+ * straight-down column true and nothing else: at the 50° a volume opens
+ * at, a stretched layer was crossed about 38 times as far as at 1× and
+ * read as a wall, more smoke than there is. The shells' sideways
+ * spread, `(1 + e·h/R) / (1 + h/R)`, is not thinned (9% at 12 km and
+ * 50×), so a layer high in a strongly stretched volume is drawn over a
+ * little more ground than it covers.
  */
 export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opts: MarchOptions): MarchResult {
   const len = Math.hypot(direction.x, direction.y, direction.z)
@@ -440,13 +464,9 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     const s = displayCode(volume, level, uv.u, uv.v, opts.voxels)
     if (s.present === 0) continue
     const k = Math.min(255, Math.max(0, Math.round(s.code))) * 4
-    const opacity = (volume.lut[k + 3] / 255) * s.present
+    const opacity = sampleOpacity(volume, s.code, s.present)
     if (opacity === 0) continue
-    const cosA = dot(d, n)
-    const radial = dt * cosA
-    const sinA = cross(d, n)
-    const tangential = (dt * Math.hypot(sinA.x, sinA.y, sinA.z) * (1 + heightM / EARTH_RADIUS_M)) / r
-    const dsKm = (Math.hypot(tangential, radial / e) * EARTH_RADIUS_M) / 1000
+    const dsKm = (dt * EARTH_RADIUS_M) / (1000 * e)
     const a = 1 - Math.exp(-opts.densityPerKm * opacity * dsKm)
     const w = (1 - result.alpha) * a
     result.rgb[0] += (w * volume.lut[k]) / 255
@@ -524,8 +544,10 @@ export const VOLUME_UNIFORM_TYPES = {
   uVolumeHeights: 'vec2',
   /** `dataMinLuma`, 0 where absence is zero. */
   uVolumeNoData: 'float',
+  /** A `value` volume (`sampleOpacity`): false for `palette`. */
+  uVolumeOpacityFromValue: 'bool',
   uVolumeExaggeration: 'float',
-  /** Extinction per kilometre of true path at palette alpha 1. */
+  /** `MarchOptions.densityPerKm`. */
   uVolumeDensity: 'float',
   uVolumeSteps: 'int',
   uVolumeVoxels: 'bool',
@@ -589,6 +611,7 @@ export function volumeUniforms(
     uVolumeClip: [box.s > -90 ? 1 : 0, box.n < 90 ? 1 : 0, width < 360 ? 1 : 0, width > 180 ? 1 : 0],
     uVolumeHeights: [volume.layout.levels[0].heightM, volumeTopM(volume.layout)],
     uVolumeNoData: volume.scale.dataMinLuma ?? 0,
+    uVolumeOpacityFromValue: volume.layout.extinction !== 'palette',
     uVolumeExaggeration: opts.exaggeration,
     uVolumeDensity: opts.densityPerKm,
     uVolumeSteps: opts.steps,
@@ -645,6 +668,7 @@ uniform vec4 uVolumeMeridians;
 uniform ivec4 uVolumeClip;
 uniform vec2 uVolumeHeights;
 uniform float uVolumeNoData;
+uniform bool uVolumeOpacityFromValue;
 uniform float uVolumeExaggeration;
 uniform float uVolumeDensity;
 uniform int uVolumeSteps;
@@ -882,6 +906,14 @@ vec2 volumeDisplayCode(float level, vec2 uv) {
   return weight > 0.0 ? vec2(sum / weight, weight) : vec2(0.0);
 }
 
+// sampleOpacity: s is (code, present).
+float volumeSampleOpacity(vec2 s, float alpha) {
+  if (!uVolumeOpacityFromValue) return alpha * s.y;
+  float lo = uVolumeNoData;
+  float amount = alpha > 0.0 ? clamp((s.x - lo) / (255.0 - lo), 0.0, 1.0) : 0.0;
+  return amount * s.y;
+}
+
 // marchRay: premultiplied colour and alpha.
 vec4 volumeMarch(vec3 origin, vec3 direction, float jitter) {
   vec3 d = normalize(direction);
@@ -908,12 +940,9 @@ vec4 volumeMarch(vec3 origin, vec3 direction, float jitter) {
     vec2 s = volumeDisplayCode(level, uv);
     if (s.y == 0.0) continue;
     vec4 col = texelFetch(uVolumeLut, ivec2(clamp(int(floor(s.x + 0.5)), 0, 255), 0), 0);
-    float opacity = col.a * s.y;
+    float opacity = volumeSampleOpacity(s, col.a);
     if (opacity == 0.0) continue;
-    float cosA = dot(d, n);
-    float radial = dt * cosA;
-    float tangential = dt * length(cross(d, n)) * (1.0 + heightM / VOLUME_EARTH_RADIUS_M) / r;
-    float dsKm = length(vec2(tangential, radial / e)) * VOLUME_EARTH_RADIUS_M / 1000.0;
+    float dsKm = dt * VOLUME_EARTH_RADIUS_M / (1000.0 * e);
     float a = 1.0 - exp(-uVolumeDensity * opacity * dsKm);
     float w = (1.0 - acc.a) * a;
     acc += vec4(w * col.rgb, w);
