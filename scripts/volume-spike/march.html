@@ -25,7 +25,7 @@
  * Phase 0 march check for docs/VOLUMETRIC_DATA_PLAN.md.
  *
  * Query parameters:
- *   plan=near8k_g8 | native8k_g8 | ctrl4k_g8   which atlas (layout.json key)
+ *   plan=near8k_g8 | native8k_g8 | native8k_g8_key | ctrl4k_g8   which atlas (layout.json key)
  *   src=png | video                            decoded PNG frame, or the stream itself
  *   steps=32,48,64,128                         step counts to time, in order
  *   seconds=3                                  seconds per step count
@@ -393,7 +393,12 @@ void main() {
     const F = L.framesPerStep
     const clipSteps = () => Number.isFinite(v.duration) ? Math.round(v.duration * 30 / (F * L.holdCopies)) : 0
     let lastPresented = null, back = 1, assembling = null, have = new Set(), completed = null
+    // Timesteps dropped since the last completion: they sit in the gap the
+    // next completion sees, and are counted once, as dropped.
+    let droppedSince = 0, recording = true
     const onFrame = (now, meta) => {
+      // Once the results are posted the page stops counting.
+      if (!recording) return
       // A frame from before a seek, delivered while it is under way, says
       // nothing about the seek's target.
       if (v.seeking) { lastPresented = meta.presentedFrames; v.requestVideoFrameCallback(onFrame); return }
@@ -410,7 +415,7 @@ void main() {
       if (!ok) stats.badHeader++
       else if (step !== completed) {
         if (step !== assembling) {
-          if (assembling !== null) stats.dropped++
+          if (assembling !== null) { stats.dropped++; droppedSince++ }
           assembling = step; have = new Set()
         }
         if (!have.has(sub)) {
@@ -421,7 +426,8 @@ void main() {
           if (have.size === F) {
             front = back; back = 1 - back
             const n = clipSteps()
-            if (completed !== null && n) stats.skipped += (step - completed - 1 + n) % n
+            if (completed !== null && n) stats.skipped += Math.max(0, (step - completed - 1 + n) % n - droppedSince)
+            droppedSince = 0
             completed = step; assembling = null; stats.steps++
             stats.lastStep = step
             stats.lastStepAt = performance.now()
@@ -435,7 +441,8 @@ void main() {
     }
     // A seek starts assembly afresh, or a seek to the timestep last
     // completed would wait on frames it ignores as copies.
-    v.resetAssembly = () => { completed = null; assembling = null; have = new Set() }
+    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0 }
+    v.stopRecording = () => { recording = false; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
     // rate < 1 slows playback for a decoder that cannot keep up (headless
@@ -504,6 +511,7 @@ void main() {
   if (video && Q.get('seek') === '1') await timeSeeks(video, L)
   draw(STEPS[STEPS.length - 1] || 64, 0)
   render()
+  if (video) video.stopRecording()
   if (result.video) {
     const v = result.video
     Object.assign(v, { uploadMedianMs: median(v.uploadMs), uploadP95Ms: p95(v.uploadMs),
@@ -525,7 +533,8 @@ void main() {
     const stepSeconds = L.framesPerStep * L.holdCopies / 30
     const stats = result.video
     stats.seekTimeouts = 0
-    const before = { dropped: stats.dropped, skipped: stats.skipped, badHeader: stats.badHeader }
+    const keys = ['steps', 'presented', 'dropped', 'skipped', 'badHeader', 'droppedByMetadata']
+    const before = Object.fromEntries(keys.map(k => [k, stats[k]]))
     for (const k of [7, 2, 10, 4, 9]) {
       const t0 = performance.now()
       stats.lastStep = null

@@ -35,13 +35,18 @@ const server = createServer((req, res) => {
     res.writeHead(404).end()
     return
   }
+  // Read before the head is written, so a directory or a vanished file
+  // is a 404 rather than a second head on a sent response.
+  let body
   try {
-    statSync(file)
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' })
-    res.end(readFileSync(file))
+    if (!statSync(file).isFile()) throw new Error('not a file')
+    body = readFileSync(file)
   } catch {
     res.writeHead(404).end()
+    return
   }
+  res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' })
+  res.end(body)
 })
 await new Promise(r => server.listen(0, '127.0.0.1', r))
 const port = server.address().port

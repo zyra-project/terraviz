@@ -121,11 +121,14 @@ def cmd_atlas(args) -> None:
     old = json.loads(results_path.read_text()) if results_path.exists() else []
     done = [d for d in old if d.get('schema') == atlas.RESULT_SCHEMA]
     names = {d['name'] for d in done}
-    # Encode times survive a re-measurement from any earlier file.
-    prior = {d['name']: d for d in old}
-    for extra in ('results-v2.json', 'results-v1.json'):
-        if (out / extra).exists():
-            prior.update({d['name']: d for d in json.loads((out / extra).read_text()) if d['name'] not in prior})
+    # Encode times survive a re-measurement: taken from the results file
+    # or any copy of an earlier one beside it (`results-v*.json`), the
+    # first that knows the time winning.
+    prior: dict[str, float] = {}
+    for f in [results_path, *sorted(out.glob('results-v*.json'), reverse=True)]:
+        for d in (old if f == results_path else json.loads(f.read_text()) if f.exists() else []):
+            if d.get('encode_s') is not None:
+                prior.setdefault(d['name'], d['encode_s'])
     cache_rasters: dict[str, list] = {}
     for m in matrix:
         plan, fps, key, crf = m
@@ -135,11 +138,19 @@ def cmd_atlas(args) -> None:
             cache_rasters = {plan.name: rasters(plan, regrid, stacks, vmax, zmin, zmax)}
         r = atlas.run(plan, cache_rasters[plan.name], to_y, fps, key, out,
                       steady_from=len(stacks) // 2, crf=crf, reuse=True)
-        if r.reused and label(m) in prior:
-            r.encode_s = prior[label(m)].get('encode_s')
+        if r.reused:
+            r.encode_s = prior.get(label(m))
         print_result(r)
         done.append(atlas.result_json(r))
-        results_path.write_text(json.dumps(done, indent=1))
+        # Older-schema entries stay in the file until measured again, so a
+        # run that dies first loses nothing, encode times included. The
+        # write is atomic, so a kill mid-write cannot leave a file the
+        # next resume fails to parse.
+        measured = {d['name'] for d in done}
+        stale = [d for d in old if d.get('schema') != atlas.RESULT_SCHEMA and d['name'] not in measured]
+        tmp = results_path.with_name(results_path.name + '.tmp')
+        tmp.write_text(json.dumps(done + stale, indent=1))
+        tmp.replace(results_path)
 
 
 def measure_gray_to_y(cache: Path) -> np.ndarray:

@@ -267,15 +267,25 @@ def decode_y(path: Path, w: int, h: int):
     p = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', str(path),
                           '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], stdout=subprocess.PIPE)
     frame_bytes = w * h * 3 // 2
+    ended = False
     try:
         while True:
             buf = p.stdout.read(frame_bytes)
             if len(buf) < frame_bytes:
+                ended = True
                 break
             yield np.frombuffer(buf, np.uint8, w * h).reshape(h, w)
     finally:
+        # A caller that stops early (the page wants one frame) would
+        # otherwise leave ffmpeg to report the closed pipe as an error.
+        if not ended:
+            p.kill()
         p.stdout.close()
-        p.wait()
+        code = p.wait()
+    # Reached only at the stream's end. A decoder killed partway (memory
+    # is shared) ends the stream early too, and is not a short clip.
+    if code != 0:
+        raise RuntimeError(f'decoding {path.name} failed (ffmpeg exit {code})')
 
 
 # --- measurement ----------------------------------------------------------
@@ -459,7 +469,9 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
     interior = edge_distance(rw, rh) >= INTERIOR_FROM
     seams = {slot: seam_distance(plan, slot) < SEAM_BAND for slot in range(plan.slots)}
     w, h = plan.frame
+    decoded = 0
     for n, y in enumerate(decode_y(path, w, h)):
+        decoded = n + 1
         seq, pos = divmod(n, hold)
         step, sub = divmod(seq, f)
         if plan.header_origin is not None:
@@ -492,6 +504,8 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
                     res.acc(phase, which, label, 'levels', 'interior').add(e[interior])
                     res.acc(phase, which, label, 'levels', 'data').add(e[data])
                     res.acc(phase, which, label, 'levels', 'data_seam').add(e[data & seam])
+    if decoded != want:
+        raise RuntimeError(f'{path.name}: decoded {decoded} frames, expected {want}')
     return res
 
 

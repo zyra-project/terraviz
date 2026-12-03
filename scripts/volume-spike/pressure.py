@@ -241,17 +241,20 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
 
     from scipy import ndimage
     # The core is in-domain texels more than two ratio sub-texels from
-    # the domain's edge. `touched` is exactly the in-domain texels whose
-    # bilinear ratio sample reads a sub-texel outside the domain: what
-    # the dilation changes. The band between is reported too, the same
-    # population in the dilated run and the control.
+    # the domain's edge. `touched` is the in-domain texels whose bilinear
+    # ratio sample gives weight to a sub-texel outside the domain: the
+    # ones the dilation's fill reaches directly (through the codec it
+    # reaches further, a little). The band between is reported too, the
+    # same population in the dilated run and the control.
     edge_px = 2 * max(rw / sub_raster[0], rh / sub_raster[1])
     edge = inside & (ndimage.distance_transform_edt(inside) <= edge_px)
     core = inside & ~edge
     outside_sub = rg.index(*sub_raster) < 0
-    x0, x1, _, y0, y1, _ = bilinear_footprint(sub_raster[0], sub_raster[1], rw, rh)
-    touched = inside & (outside_sub[y0][:, x0] | outside_sub[y0][:, x1]
-                        | outside_sub[y1][:, x0] | outside_sub[y1][:, x1])
+    x0, x1, fx, y0, y1, fy = bilinear_footprint(sub_raster[0], sub_raster[1], rw, rh)
+    touched = inside & ((outside_sub[y0][:, x0] & ((1 - fx) * (1 - fy) > 0))
+                        | (outside_sub[y0][:, x1] & (fx * (1 - fy) > 0))
+                        | (outside_sub[y1][:, x0] & ((1 - fx) * fy > 0))
+                        | (outside_sub[y1][:, x1] & (fx * fy > 0)))
     elev = atlas.to_codes(rg.apply(elev_m, rw, rh), -100, 4000)
     frames, sources = [], []
     for step in range(len(hours)):
@@ -290,7 +293,9 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
     surface_r = rg.apply(elev_m, rw, rh)
     lat_r = 53 - (np.arange(rh) + 0.5) * 32 / rh
     lon_r = -134 + (np.arange(rw) + 0.5) * 74 / rw
+    decoded = 0
     for n, y in enumerate(atlas.decode_y(path, *plan.frame)):
+        decoded = n + 1
         step, pos = divmod(n, hold)
         if pos != 0 or step < len(hours) // 2:
             continue
@@ -319,6 +324,9 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
                 into.append({'height_m': hgt, 'step': step, 'err_hPa': float(e[jy, jx]),
                              'lat': float(lat_r[jy]), 'lon': float(lon_r[jx]),
                              'surface_m': float(surface_r[jy, jx])})
+
+    if decoded != hold * len(hours):
+        raise RuntimeError(f'{path.name}: decoded {decoded} frames, expected {hold * len(hours)}')
 
     def stats(d):
         rows = []
