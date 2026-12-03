@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volume march: device runs</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 16px; font: 18px/1.45 system-ui, sans-serif; background: #111; color: #eee; max-width: 46rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+  p { margin: .5rem 0; }
+  label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
+  input { font: inherit; padding: .6rem .7rem; width: 100%; box-sizing: border-box; border-radius: 6px; border: 1px solid #555; background: #222; color: #eee; }
+  button, a.run { display: block; font: inherit; text-align: center; padding: .9rem; margin: .6rem 0; border-radius: 8px; border: 0; background: #2f6fde; color: #fff; text-decoration: none; }
+  a.run { background: #2a2a2a; color: #ddd; padding: .6rem; font-size: .95rem; }
+  #done { background: #1d4d2a; padding: .8rem; border-radius: 8px; }
+  small { color: #aaa; }
+</style>
+</head>
+<body>
+<h1>Volume march: device runs</h1>
+<p>Phase 0 of the volumetric plan. Each run loads a packed smoke volume, times the raymarch, plays
+the stream, and sends its numbers to the machine serving this page. Nothing leaves your network.</p>
+<p id="done" hidden>All runs finished and were sent to the server. Run the next device, or close this page.</p>
+<label for="device">Device name</label>
+<input id="device" autocomplete="off" placeholder="e.g. quest3, iphone15, desktop-chrome">
+<button id="all">Run all</button>
+<p><small>Takes about five minutes. Plug the device in, close other tabs, and leave it alone until
+this page comes back. Each run gives up after three minutes and moves on.</small></p>
+<p><small>Single runs:</small></p>
+<div id="runs"></div>
+<script>
+const input = document.getElementById('device')
+const Q = new URLSearchParams(location.search)
+let stored = ''
+try { stored = localStorage.getItem('march-device') || '' } catch {}
+input.value = Q.get('device') || stored
+if (Q.get('done')) document.getElementById('done').hidden = false
+const device = () => input.value.trim().replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 40)
+input.addEventListener('change', () => { try { localStorage.setItem('march-device', device()) } catch {} })
+const href = (run, k, auto) => `march.html?${run.query}&device=${encodeURIComponent(device())}${auto ? `&auto=${k}` : ''}`
+fetch('runs.json').then(r => r.json()).then(runs => {
+  const box = document.getElementById('runs')
+  runs.forEach((run, k) => {
+    const a = document.createElement('a')
+    a.className = 'run'
+    a.textContent = run.label
+    a.href = '#'
+    a.onclick = e => { e.preventDefault(); if (check()) location.href = href(run, k, false) }
+    box.appendChild(a)
+  })
+  document.getElementById('all').onclick = () => { if (check()) location.href = href(runs[0], 0, true) }
+})
+function check() {
+  if (device()) { try { localStorage.setItem('march-device', device()) } catch {} ; return true }
+  input.focus()
+  input.setAttribute('aria-invalid', 'true')
+  return false
+}
+</script>
+</body>
+</html>

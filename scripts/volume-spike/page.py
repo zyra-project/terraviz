@@ -6,15 +6,19 @@
 `spike.py page` writes `out/page/`: `march.html`, a `layout.json` per
 packing plan (the sidecar the page reads, in the shape of the plan's
 `VolumeLayout`), each plan's encoded atlas from the atlas stage, and
-one decoded timestep per plan as a grayscale PNG for browsers that
-cannot decode the stream (headless Chromium has neither H.264 nor
-HEVC). The PNG is the codec's own output, expanded to full range the
-way a browser expands it, so the march reads the texels a device would.
+one decoded timestep per plan as a grayscale PNG, so the march can be
+timed alone and in a browser that cannot decode the stream (headless
+Chromium has no HEVC). The PNG is the codec's own output, expanded to
+full range the way a browser expands it, so the march reads the texels
+a device would.
 
-`spike.py page --serve` serves that folder on the LAN with byte ranges
-(Safari will not play a video from a server without them) for the
-devices the plan names: desktop Chrome, an iPhone and a Quest 3. Run it
-on a machine those devices can reach; a cloud container is not one.
+`spike.py page --serve` serves that folder on the LAN (`serve.py`: byte
+ranges, which Safari needs, and a `POST /result` that keeps what each
+run sends) for the devices the plan names: desktop Chrome, an iPhone and
+a Quest 3. Run it on a machine those devices can reach; a cloud
+container is not one. `spike.py page --bundle` zips the folder with
+`serve.py` into `out/volume-spike-devices.zip`, which needs only
+Python 3 to serve: no HRRR, no encodes, no numpy.
 
 `spike.py page --headless` loads the page in Playwright's Chromium as a
 functional check. Its timings are a software rasterizer's and say
@@ -23,14 +27,11 @@ nothing about a device.
 
 from __future__ import annotations
 
-import http.server
 import json
-import os
-import re
 import shutil
-import socket
 import struct
 import subprocess
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -38,6 +39,7 @@ import numpy as np
 
 import atlas
 import hrrr
+import serve as devserver
 
 HERE = Path(__file__).resolve().parent
 
@@ -56,11 +58,11 @@ PALETTE = {
 }
 
 PLANS = {
-    'near8k_g8': (atlas.near8k(8), 'near8k_g8_p3.mp4'),
-    'native8k_g8': (atlas.native8k(), 'native8k_g8_p3.mp4'),
+    'near8k_g8': (atlas.near8k(8), 'device/near8k_g8_p3.mp4'),
+    'native8k_g8': (atlas.native8k(), 'device/native8k_g8_p3.mp4'),
     # The same plan with a keyframe on every timestep, for seek timing
     # with and without them.
-    'native8k_g8_key': (atlas.native8k(), 'native8k_g8_p3_key.mp4'),
+    'native8k_g8_key': (atlas.native8k(), 'device/native8k_g8_p3_key.mp4'),
     'ctrl4k_g8': (atlas.ctrl4k(8), 'ctrl4k_g8_p3.mp4'),
 }
 PLAYBACK_FPS = 3
@@ -111,7 +113,6 @@ def layout_for(plan: atlas.Plan, video: str, png: list[str]) -> dict:
 def build(out: Path) -> Path:
     page = out / 'page'
     page.mkdir(parents=True, exist_ok=True)
-    shutil.copy(HERE / 'march.html', page / 'march.html')
     expand = atlas.expand_lut()
     layouts = {}
     for key, (plan, mp4) in PLANS.items():
@@ -119,6 +120,7 @@ def build(out: Path) -> Path:
         if not src.exists():
             print(f'  {key}: {mp4} missing; run `spike.py atlas` first')
             continue
+        mp4 = src.name
         shutil.copy(src, page / mp4)
         hold = 30 // (PLAYBACK_FPS * plan.frames_per_step)
         wanted = {(SHOWN_STEP * plan.frames_per_step + j) * hold: j for j in range(plan.frames_per_step)}
@@ -131,71 +133,115 @@ def build(out: Path) -> Path:
             if n > max(wanted):
                 break
         layouts[key] = layout_for(plan, mp4, png)
-        print(f'  {key}: {mp4}, {", ".join(png)}')
+        # What the page asks the browser before trying the stream: the
+        # codec string, frame size and rate of the file itself.
+        layouts[key]['codecs'] = codec_string(src)
+        layouts[key]['bitrate'] = round(src.stat().st_size * 8 / duration_s(src))
+        print(f'  {key}: {mp4} ({layouts[key]["codecs"]}), {", ".join(png)}')
     (page / 'layout.json').write_text(json.dumps(layouts, indent=1))
+    (page / 'runs.json').write_text(json.dumps(runs_for(layouts), indent=1))
+    for name in ('march.html', 'index.html', 'serve.py'):
+        shutil.copy(HERE / name, page / name)
     return page
 
 
-class RangeHandler(http.server.SimpleHTTPRequestHandler):
-    """Static files with single byte ranges, which Safari requires to
-    play video at all."""
-
-    def send_head(self):
-        path = Path(self.translate_path(self.path))
-        rng = self.headers.get('Range')
-        if not rng or not path.is_file():
-            return super().send_head()
-        m = re.match(r'bytes=(\d*)-(\d*)$', rng)
-        if not m:
-            return super().send_head()
-        size = path.stat().st_size
-        start = int(m.group(1)) if m.group(1) else max(0, size - int(m.group(2)))
-        end = int(m.group(2)) if m.group(1) and m.group(2) else size - 1
-        end = min(end, size - 1)
-        if start > end:
-            self.send_error(416)
-            return None
-        fh = open(path, 'rb')
-        fh.seek(start)
-        self.send_response(206)
-        self.send_header('Content-Type', self.guess_type(str(path)))
-        self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
-        self.send_header('Content-Length', str(end - start + 1))
-        self.send_header('Accept-Ranges', 'bytes')
-        self.end_headers()
-        self._remaining = end - start + 1
-        return fh
-
-    def copyfile(self, source, outputfile):
-        remaining = getattr(self, '_remaining', None)
-        if remaining is None:
-            return super().copyfile(source, outputfile)
-        while remaining > 0:
-            chunk = source.read(min(1 << 20, remaining))
-            if not chunk:
-                break
-            outputfile.write(chunk)
-            remaining -= len(chunk)
-
-    def end_headers(self):
-        self.send_header('Cache-Control', 'no-store')
-        super().end_headers()
+# The order a device runs them in: the raymarch alone from decoded PNGs
+# first (lighter, and it is the frame-time number), then each stream,
+# smallest first, so a device that cannot decode 8K HEVC has given every
+# other number before it fails. The keyframe encode only differs in its
+# stream, so it has no PNG run.
+RUN_ORDER = ['ctrl4k_g8', 'near8k_g8', 'native8k_g8', 'native8k_g8_key']
+RUN_NAMES = {
+    'ctrl4k_g8': '4K control, H.264',
+    'near8k_g8': 'near-native 8K, HEVC',
+    'native8k_g8': 'native 8K, HEVC, two frames a timestep',
+    'native8k_g8_key': 'native 8K, HEVC, two frames, a keyframe every timestep',
+}
 
 
-def serve(page: Path, port: int) -> None:
-    os.chdir(page)
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(('192.0.2.1', 9))  # no packet is sent; this picks the LAN interface
-        ip = s.getsockname()[0]
-        s.close()
-    except OSError:
-        ip = '127.0.0.1'
-    print(f'\nOpen on each device (same network):\n')
-    for plan in PLANS:
-        print(f'  http://{ip}:{port}/march.html?plan={plan}&src=video&seek=1')
-    print(f'\n  add &src=png to time the march alone; Ctrl+C to stop\n')
-    http.server.ThreadingHTTPServer(('0.0.0.0', port), RangeHandler).serve_forever()
+def runs_for(layouts: dict) -> list[dict]:
+    runs = [{'label': f'Raymarch only: {RUN_NAMES[k]}', 'query': f'plan={k}&src=png'}
+            for k in RUN_ORDER if k in layouts and k != 'native8k_g8_key']
+    runs += [{'label': f'Stream and seeks: {RUN_NAMES[k]}', 'query': f'plan={k}&src=video&seek=1'}
+             for k in RUN_ORDER if k in layouts]
+    return runs
+
+
+def codec_string(mp4: Path) -> str:
+    """The RFC 6381 `codecs` value for an MP4's video track, read from
+    its avcC or hvcC box inside `moov` (ISO/IEC 14496-15 Annex E)."""
+    data = mp4.read_bytes()
+    i, moov = 0, None
+    while i + 8 <= len(data):
+        size, kind = struct.unpack('>I4s', data[i:i + 8])
+        if size == 1:
+            size = struct.unpack('>Q', data[i + 8:i + 16])[0]
+        elif size == 0:
+            size = len(data) - i
+        if kind == b'moov':
+            moov = data[i:i + size]
+            break
+        if size < 8:
+            break
+        i += size
+    if moov is None:
+        raise ValueError(f'{mp4.name}: no moov box')
+    j = moov.find(b'avcC')
+    if j >= 0:
+        prof, compat, level = moov[j + 5], moov[j + 6], moov[j + 7]
+        return f'avc1.{prof:02X}{compat:02X}{level:02X}'
+    j = moov.find(b'hvcC')
+    if j >= 0:
+        entry = 'hvc1' if b'hvc1' in moov[:j] else 'hev1'
+        b = moov[j + 5]
+        space, tier, prof = b >> 6, (b >> 5) & 1, b & 31
+        compat = int(f'{int.from_bytes(moov[j + 6:j + 10], "big"):032b}'[::-1], 2)
+        cons = moov[j + 10:j + 16].rstrip(b'\0')
+        level = moov[j + 16]
+        s = f'{entry}.{"" if space == 0 else "ABC"[space - 1]}{prof}.{compat:X}.{"LH"[tier]}{level}'
+        return s + ''.join(f'.{c:X}' for c in cons)
+    raise ValueError(f'{mp4.name}: no avcC or hvcC box')
+
+
+def duration_s(mp4: Path) -> float:
+    r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(mp4)],
+                       capture_output=True, text=True, check=True)
+    return float(r.stdout.strip())
+
+
+def bundle(page: Path, out: Path) -> Path:
+    """Everything a device run needs, and nothing it does not: no
+    headless artefacts, no earlier results."""
+    path = out / 'volume-spike-devices.zip'
+    keep = ['index.html', 'march.html', 'serve.py', 'layout.json', 'runs.json', 'README.txt']
+    layouts = json.loads((page / 'layout.json').read_text())
+    for L in layouts.values():
+        keep += [L['video'], L['video'].replace('.mp4', '.webm'), *L['png']]
+    (page / 'README.txt').write_text(BUNDLE_README)
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
+        for name in dict.fromkeys(keep):
+            if (page / name).exists():
+                z.write(page / name, f'volume-spike-devices/{name}')
+    return path
+
+
+BUNDLE_README = """Volume march: device runs (Phase 0 of docs/VOLUMETRIC_DATA_PLAN.md)
+
+1. Unzip this folder on a computer on the same network as the devices.
+2. In the folder, run:   python3 serve.py
+   (Python 3, nothing else. It prints an address like http://192.168.1.20:8792/)
+3. On each device (desktop Chrome, the iPhone in Safari, the Quest 3's
+   browser), open that address, type a device name, press "Run all",
+   and leave the device alone, plugged in, until the page comes back
+   (about five minutes). Each run gives up after three minutes and moves on.
+4. Each run's numbers land in results/ next to serve.py and are
+   summarised in the terminal. Send the results/ folder back.
+
+If your computer's firewall asks, allow Python to accept incoming
+connections. The server answers anyone on your network while it runs;
+stop it with Ctrl+C when you are done.
+"""
+
 
 
 def vp9_copies(page: Path) -> None:
@@ -204,9 +250,9 @@ def vp9_copies(page: Path) -> None:
     video path. Straight from the decoded Y'CbCr, so the range handling
     is untouched; a second lossy generation the headers must survive."""
     for key in ('ctrl4k_g8', 'native8k_g8'):
-        mp4 = page / PLANS[key][1]
+        mp4 = page / Path(PLANS[key][1]).name
         webm = mp4.with_suffix('.webm')
-        if not mp4.exists() or webm.exists():
+        if not mp4.exists() or (webm.exists() and webm.stat().st_mtime >= mp4.stat().st_mtime):
             continue
         subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(mp4),
                         '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
@@ -225,7 +271,10 @@ def headless(page: Path) -> None:
 
 def main(args, out: Path) -> None:
     page = build(out)
+    if getattr(args, 'bundle', False):
+        path = bundle(page, out)
+        print(f'  {path} ({path.stat().st_size / 1e6:.0f} MB): unzip, then `python3 serve.py` in the folder')
     if getattr(args, 'serve', False):
-        serve(page, 8792)
+        devserver.serve(page)
     elif getattr(args, 'headless', False):
         headless(page)

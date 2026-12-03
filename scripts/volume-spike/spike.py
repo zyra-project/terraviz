@@ -14,6 +14,7 @@ Node and Playwright, and the full matrix about 8 GB of memory):
     python3 scripts/volume-spike/spike.py page       # bundle the march page
     python3 scripts/volume-spike/spike.py page --serve      # ...and serve it to devices
     python3 scripts/volume-spike/spike.py page --headless   # ...or check it in Chromium
+    python3 scripts/volume-spike/spike.py page --bundle     # ...or zip it for devices
 
 Every stage caches under `scripts/volume-spike/.cache/` (or `--cache`),
 and results land in `scripts/volume-spike/out/`. Both are gitignored:
@@ -151,6 +152,34 @@ def cmd_atlas(args) -> None:
         tmp = results_path.with_name(results_path.name + '.tmp')
         tmp.write_text(json.dumps(done + stale, indent=1))
         tmp.replace(results_path)
+    if not args.only:
+        device_encodes(out, stacks, regrid, to_y, vmax, zmin, zmax)
+
+
+def device_encodes(out: Path, stacks, regrid, to_y, vmax, zmin, zmax) -> None:
+    """The device bundle's 8K streams: the matrix's production-cadence
+    encodes again at `MAIN_TIER_8K_CAP_KBPS`, so they signal level 6.0
+    Main tier rather than High. The device run asks whether a device
+    decodes 8K HEVC at all, and a hardware decoder may refuse High tier
+    without trying. Measured like the matrix, so the copy can be checked
+    against it; resumable the same way."""
+    dev = out / 'device'
+    dev.mkdir(exist_ok=True)
+    path = dev / 'results.json'
+    done = [d for d in (json.loads(path.read_text()) if path.exists() else [])
+            if d.get('schema') == atlas.RESULT_SCHEMA]
+    names = {d['name'] for d in done}
+    for plan, key in ((atlas.near8k(8), False), (atlas.native8k(), False), (atlas.native8k(), True)):
+        if f'{plan.name}_p3{"_key" if key else ""}' in names:
+            continue
+        r = atlas.run(plan, rasters(plan, regrid, stacks, vmax, zmin, zmax), to_y, 3, key, dev,
+                      steady_from=len(stacks) // 2, crf=18, reuse=True, cap_kbps=atlas.MAIN_TIER_8K_CAP_KBPS)
+        print('device ', end='')
+        print_result(r)
+        done.append(atlas.result_json(r))
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_text(json.dumps(done, indent=1))
+        tmp.replace(path)
 
 
 def measure_gray_to_y(cache: Path) -> np.ndarray:
@@ -194,6 +223,7 @@ def main() -> None:
     ap.add_argument('--only', nargs='*', help='run only matrix entries whose name contains one of these')
     ap.add_argument('--serve', action='store_true', help='page: serve out/page/ on the LAN for devices')
     ap.add_argument('--headless', action='store_true', help='page: functional check in Playwright Chromium')
+    ap.add_argument('--bundle', action='store_true', help='page: zip the page and its server for devices')
     args = ap.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
     if args.stage == 'levels':

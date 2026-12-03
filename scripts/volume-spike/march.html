@@ -34,10 +34,15 @@
  *   seek=1                                     (video) also time seeks to a timestep
  *   copy=webm                                  (video) the plan's VP9 copy instead of its MP4
  *   rate=1                                     (video) playback rate, for a slow software decoder
+ *   device=quest3                              a name for the device, carried into the result
+ *   auto=0                                     run k of runs.json; go on to the next when done
+ *   timeout=180                                seconds before a run that has not finished gives up
  *
- * The page writes its findings to window.__marchResult and to the HUD,
- * with a button that copies them, because a headset and a phone have no
- * console to read.
+ * The page writes its findings to window.__marchResult and the HUD, and
+ * POSTs them to `result` on the server that served it (`serve.py`),
+ * because a headset and a phone have no console to read and, over
+ * plain HTTP on a LAN, no clipboard either. If the POST fails, the HUD
+ * shows the JSON to copy by hand.
  */
 const Q = new URLSearchParams(location.search)
 const PLAN = Q.get('plan') || 'near8k_g8'
@@ -47,18 +52,38 @@ const SECONDS = Number(Q.get('seconds') || 3)
 const SCALE = Number(Q.get('scale') || 1)
 const EXAG = Number(Q.get('exag') || 40)
 const DENSITY = Number(Q.get('density') || 0.02)
+const DEVICE = Q.get('device') || ''
+const AUTO = Q.get('auto')
+const TIMEOUT_S = Number(Q.get('timeout') || 180)
 const R_KM = 6371
 
 const hud = document.getElementById('hud')
 const canvas = document.getElementById('c')
-const result = { plan: PLAN, src: SRC, ua: navigator.userAgent, steps: [], video: null, errors: [] }
+const result = { plan: PLAN, src: SRC, device: DEVICE, query: location.search, ua: navigator.userAgent,
+                 dpr: window.devicePixelRatio || 1, startedAt: new Date().toISOString(),
+                 steps: [], video: null, errors: [] }
 window.__marchResult = null
+let activeVideo = null
 function log(s) { hud.textContent = s }
 
 async function main() {
   const layouts = await (await fetch('layout.json')).json()
   if (!Object.hasOwn(layouts, PLAN)) throw new Error(`no plan ${PLAN} in layout.json`)
   const L = layouts[PLAN]
+  // Can this browser decode the plan's stream at all, before trying?
+  // canPlayType answers for the codec string; decodingInfo also weighs
+  // the frame size, which is the 8K question.
+  if (L.codecs) {
+    const type = `video/mp4; codecs="${L.codecs}"`
+    result.media = { codecs: L.codecs, canPlayType: document.createElement('video').canPlayType(type) }
+    if (navigator.mediaCapabilities) {
+      try {
+        const info = await navigator.mediaCapabilities.decodingInfo({ type: 'file', video: {
+          contentType: type, width: L.frame.width, height: L.frame.height, bitrate: L.bitrate || 10e6, framerate: 30 } })
+        result.media.decodingInfo = { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient }
+      } catch (e) { result.media.decodingInfo = String(e && e.message || e) }
+    }
+  }
   const dpr = (window.devicePixelRatio || 1) * SCALE
   canvas.width = Math.round(canvas.clientWidth * dpr)
   canvas.height = Math.round(canvas.clientHeight * dpr)
@@ -372,11 +397,13 @@ void main() {
     }
   } else {
     video = await startVideo(L)
+    activeVideo = video
   }
 
   async function startVideo(L) {
     const v = document.createElement('video')
     v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous'
+    v.addEventListener('error', () => result.errors.push(`video error ${v.error && v.error.code}: ${v.error && v.error.message}`))
     // The source is always one the layout names, never a URL from the
     // address: `copy=webm` picks the plan's VP9 copy beside its MP4.
     v.src = Q.get('copy') === 'webm' ? L.video.replace(/\.mp4$/, '.webm') : L.video
@@ -449,6 +476,7 @@ void main() {
     // Chromium decodes 8K VP9 in software); a device run leaves it at 1.
     v.playbackRate = Number(Q.get('rate') || 1)
     await v.play()
+    stats.size = [v.videoWidth, v.videoHeight]
     await new Promise(r => setTimeout(r, 1500))
     return v
   }
@@ -511,19 +539,7 @@ void main() {
   if (video && Q.get('seek') === '1') await timeSeeks(video, L)
   draw(STEPS[STEPS.length - 1] || 64, 0)
   render()
-  if (video) video.stopRecording()
-  if (result.video) {
-    const v = result.video
-    Object.assign(v, { uploadMedianMs: median(v.uploadMs), uploadP95Ms: p95(v.uploadMs),
-                       copyMedianMs: median(v.copyMs), copyP95Ms: p95(v.copyMs),
-                       copyMaxMs: v.copyMs.length ? Math.max(...v.copyMs) : null })
-    v.uploadMs = undefined; v.copyMs = undefined
-  }
-  window.__marchResult = result
-  const btn = document.createElement('button')
-  btn.textContent = 'Copy results'
-  btn.onclick = () => navigator.clipboard.writeText(JSON.stringify(result, null, 1))
-  hud.appendChild(btn)
+  await report()
 
   // Seek to a timestep, timed until that timestep is assembled and on
   // the array (every frame of it, copy finished), the same end point for
@@ -556,10 +572,79 @@ void main() {
   }
 }
 
+// Summarise, hand the result over, and (in a run-all) go on. Called once,
+// from whichever comes first: the run finishing, failing, or timing out.
+let reported = false
+async function report() {
+  if (reported) return
+  reported = true
+  if (activeVideo) activeVideo.stopRecording()
+  const v = result.video
+  if (v && Array.isArray(v.uploadMs)) {
+    const sorted = a => [...a].sort((x, y) => x - y)
+    const at = (a, q) => a.length ? sorted(a)[Math.floor(a.length * q)] : null
+    Object.assign(v, { uploadMedianMs: at(v.uploadMs, 0.5), uploadP95Ms: at(v.uploadMs, 0.95),
+                       copyMedianMs: at(v.copyMs, 0.5), copyP95Ms: at(v.copyMs, 0.95),
+                       copyMaxMs: v.copyMs.length ? Math.max(...v.copyMs) : null,
+                       seekMedianMs: at(v.seekMs, 0.5) })
+    v.uploadMs = undefined; v.copyMs = undefined
+  }
+  result.finishedAt = new Date().toISOString()
+  window.__marchResult = result
+  const body = JSON.stringify(result, null, 1)
+  const note = document.createElement('div')
+  note.style.marginTop = '0.6em'
+  hud.appendChild(note)
+  let saved = null
+  try {
+    const r = await fetch('result', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+    if (r.ok) saved = (await r.json()).saved
+  } catch {}
+  if (saved) {
+    note.textContent = `Saved on the server as ${saved}.`
+  } else {
+    // Not served by serve.py (or it is gone): hand the JSON over by hand.
+    note.textContent = 'Not saved on a server. Copy this and send it on:'
+    const ta = document.createElement('textarea')
+    ta.value = body; ta.readOnly = true; ta.rows = 10
+    ta.style.cssText = 'display:block;width:100%;margin-top:0.4em;font:11px monospace'
+    hud.appendChild(ta)
+    if (navigator.clipboard && window.isSecureContext) {
+      const btn = document.createElement('button')
+      btn.textContent = 'Copy results'
+      btn.onclick = () => navigator.clipboard.writeText(body)
+      hud.appendChild(btn)
+    }
+  }
+  if (AUTO !== null && saved) await next(Number(AUTO))
+}
+
+// A run-all goes on to the next run after a pause, so each run starts on
+// a fresh page (its own GPU memory) with the device not still busy.
+async function next(k) {
+  const runs = await (await fetch('runs.json')).json()
+  const dev = `device=${encodeURIComponent(DEVICE)}`
+  const to = k + 1 < runs.length ? `march.html?${runs[k + 1].query}&${dev}&auto=${k + 1}` : `index.html?done=1&${dev}`
+  const line = document.createElement('div')
+  hud.appendChild(line)
+  for (let s = 5; s > 0; s--) {
+    line.textContent = k + 1 < runs.length ? `Next run (${k + 2} of ${runs.length}) in ${s} s` : `All runs done; back in ${s} s`
+    await new Promise(r => setTimeout(r, 1000))
+  }
+  location.href = to
+}
+
+setTimeout(() => {
+  if (reported) return
+  result.errors.push(`run did not finish in ${TIMEOUT_S} s`)
+  log(`error: ${result.errors.join('; ')}`)
+  report()
+}, TIMEOUT_S * 1000)
+
 main().catch(e => {
   result.errors.push(String(e && e.message || e))
   log(`error: ${result.errors.join('; ')}`)
-  window.__marchResult = result
+  report()
 })
 </script>
 </body>

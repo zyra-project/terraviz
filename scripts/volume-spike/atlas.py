@@ -228,9 +228,17 @@ def build_frames(plan: Plan, levels: list[np.ndarray], elev: np.ndarray, step: i
 
 # --- encode / decode ------------------------------------------------------
 
-def encode_args(plan: Plan, out: Path, input_fps: int, key_per_step: bool, crf: int = 18) -> list[str]:
+# A rate cap whose VBV buffer (twice it) fits level 6.0 Main tier's
+# 60 Mb CPB, the signalling any 8K30 HEVC decoder has to accept. The
+# matrix scales the 4K cap by pixel count to 100 Mbps, which makes x265
+# signal High tier although no encode here comes near the cap.
+MAIN_TIER_8K_CAP_KBPS = 30_000
+
+
+def encode_args(plan: Plan, out: Path, input_fps: int, key_per_step: bool, crf: int = 18,
+                cap_kbps: int | None = None) -> list[str]:
     w, h = plan.frame
-    cap = 25_000 * (w * h) // (4096 * 2048)
+    cap = cap_kbps or 25_000 * (w * h) // (4096 * 2048)
     args = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
             '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{w}x{h}', '-framerate', str(input_fps), '-i', '-',
             '-vf', f'scale={w}:{h}:flags=neighbor']
@@ -413,7 +421,7 @@ def expand_lut() -> np.ndarray:
 
 def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.ndarray,
         playback_fps: int, key_per_step: bool, out_dir: Path, steady_from: int,
-        crf: int = 18, reuse: bool = False) -> Result:
+        crf: int = 18, reuse: bool = False, cap_kbps: int | None = None) -> Result:
     """Encode `steps` (each: level code rasters, elevation raster) and
     measure every timestep's first and last copy. Timesteps before
     `steady_from` are reported separately from those after, since the
@@ -437,7 +445,8 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
     # the 8K frames), ffmpeg sees its input end and writes a valid, short
     # file, which a later run would otherwise reuse.
     part = path.with_name(path.name + '.part')
-    enc = (subprocess.Popen(encode_args(plan, part, playback_fps * f, key_per_step, crf), stdin=subprocess.PIPE)
+    enc = (subprocess.Popen(encode_args(plan, part, playback_fps * f, key_per_step, crf, cap_kbps),
+                            stdin=subprocess.PIPE)
            if encode else None)
     sources: list[list[np.ndarray]] = []
     for step, (levels, elev) in enumerate(steps):

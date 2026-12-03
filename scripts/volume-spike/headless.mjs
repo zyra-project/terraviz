@@ -70,8 +70,9 @@ for (const plan of Object.keys(layouts)) {
     `  (${r.renderer}, MAX_TEXTURE_SIZE ${r.maxTexture})`)
 }
 // The video path (upload per presented frame, header reads, two-frame
-// assembly, seeks) through a VP9 copy, since this Chromium decodes
-// neither H.264 nor HEVC. The copy is a second lossy generation; the
+// assembly, seeks) through a VP9 copy, since this Chromium has no HEVC
+// decoder (it plays the 4K control's H.264, which goes the same way for
+// a like-for-like check). The copy is a second lossy generation; the
 // header blocks are what has to survive it.
 for (const plan of Object.keys(layouts)) {
   const webm = layouts[plan].video.replace(/\.mp4$/, '.webm')
