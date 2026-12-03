@@ -9,14 +9,19 @@
  * the identical march for the ray under the pointer and cannot disagree
  * with what is drawn. The GLSL lands with its first renderer (Phase 2);
  * it transcribes this module, the split `equirectRtt.ts` and
- * `datasetProbe.ts` already have. The march follows Phase 0's spike
- * shader (`scripts/volume-spike/march.html`).
+ * `datasetProbe.ts` already have. The march's integration follows
+ * Phase 0's spike shader (`scripts/volume-spike/march.html`); its
+ * frame does not.
  *
  * Units: positions are in Earth radii in `equirectRtt`'s frame (y up
  * through the North Pole, longitude 0 on +x, 90°E on +z), so the volume
- * and the multi-monitor output share one convention. Heights are metres
- * above ground; the displayed height is the true one times the
- * exaggeration `e`, so the shell's top sits at `1 + e · top / R`.
+ * and the multi-monitor output share one convention. The spike's
+ * `latLon` is `atan(n.x, n.z)`, longitude 0 on +z: transcribing it in
+ * place of `directionToLatLon` would put the box a quarter turn away and
+ * mirrored, and the meridian planes in `longitudeBound` hold only in
+ * this frame. Heights are metres above ground; the displayed height is
+ * the true one times the exaggeration `e`, so the shell's top sits at
+ * `1 + e · top / R`.
  *
  * What this does not do yet, by the plan's phasing: lift the floor by
  * terrain (Phase 2), skip empty columns (Phase 6), or light anything
@@ -26,8 +31,9 @@
 
 import { isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
 import {
+  boxWidthDeg,
   fieldTexelInFrame,
-  fractionalLevel,
+  levelFromLut,
   nearestLevel,
   rasterRect,
   volumeTopM,
@@ -41,6 +47,13 @@ export const EARTH_RADIUS_M = 6_371_000
 
 /** Transmittance below which the march stops: nothing behind shows. */
 export const MARCH_MIN_TRANSMITTANCE = 0.01
+
+/** How far inside the ground sphere, in Earth radii (about 6 mm), a
+ *  camera still counts as standing on it. A point placed on the surface
+ *  lands a rounding error either side of radius 1, and which side must
+ *  not decide whether a ray looking down sees the ground or the far
+ *  side of the planet. */
+export const GROUND_TOLERANCE = 1e-9
 
 /**
  * One timestep's levels, texel by texel in field orientation: `col`
@@ -64,6 +77,9 @@ export interface MarchVolume {
   scale: ColorScale
   /** 256 RGBA entries, `buildColorScaleLut` or a display transform of it. */
   lut: Uint8Array
+  /** `buildLevelLut(layout)`: the height-to-level table the shader
+   *  reads, read here the same way (`levelFromLut`). */
+  levelLut: Float32Array
 }
 
 export interface MarchOptions {
@@ -123,11 +139,6 @@ export function raySphere(o: Vec3, d: Vec3, r: number): [number, number] | null 
 /** Radius of the shell's top at an exaggeration, in Earth radii. */
 export function shellTopRadius(layout: VolumeLayout, exaggeration: number): number {
   return 1 + (exaggeration * volumeTopM(layout)) / EARTH_RADIUS_M
-}
-
-function boxWidthDeg(box: VolumeBox): number {
-  const w = box.e - box.w
-  return w > 0 ? Math.min(w, 360) : w + 360
 }
 
 /** Box UV for a point, image space, or `null` outside the box. */
@@ -223,7 +234,10 @@ function longitudeBound(o: Vec3, d: Vec3, box: VolumeBox): Intervals {
  * The part of a unit ray the march walks: inside the shell, in front of
  * the camera and the ground, and within the box's wedge. The camera can
  * be inside the shell (a low view at a high exaggeration, a head in the
- * smoke in VR), so the march starts at `max(0, entry)`. The box clip
+ * smoke in VR), so the march starts at `max(0, entry)`. A camera on the
+ * ground, to within `GROUND_TOLERANCE`, sees nothing below its horizon
+ * and the volume at or above it; one inside the Earth sees out through
+ * it, from where the ray leaves the ground. The box clip
  * returns the hull of the ray's in-box part, which can be two pieces
  * where a ray leaves a latitude band and re-enters it; the per-sample
  * test still drops what lies between. `null` when nothing is left.
@@ -240,9 +254,15 @@ export function marchSpan(
   let t0 = Math.max(0, outer[0])
   let t1 = outer[1]
   const ground = raySphere(o, d, 1)
-  if (ground) {
-    if (ground[0] > 0) t1 = Math.min(t1, ground[0])
-    else if (ground[1] > 0) t0 = Math.max(t0, ground[1])
+  if (ground && ground[1] > 0) {
+    if (dot(o, o) >= (1 - GROUND_TOLERANCE) ** 2) {
+      // On or above the ground, which hides everything past it.
+      if (dot(o, d) < 0) t1 = Math.min(t1, Math.max(0, ground[0]))
+    } else {
+      // Inside the Earth: the globe is drawn from outside only, so a
+      // camera there (a head inside a VR globe) sees out through it.
+      t0 = Math.max(t0, ground[1])
+    }
   }
   if (!(t1 > t0)) return null
   let set: Intervals = [[t0, t1]]
@@ -303,8 +323,10 @@ function nearestTexel(tx: VolumeTexels, u: number, v: number): { col: number; ro
 
 /**
  * The code the display draws at a point, and the fraction of it that is
- * data. Three paths, as §Interpolation sets them out:
- * - **voxels**: the nearest level's nearest texel, unblended;
+ * data, from the fractional level the table gives (`levelFromLut`).
+ * Three paths, as §Interpolation sets them out:
+ * - **voxels**: the nearest level's nearest texel, unblended, the level
+ *   `ceil(level - 0.5)` so a tie goes down as `nearestLevel`'s does;
  * - **no no-data band** (`dataMinLuma` 0, smoke's case, where absence
  *   is zero): bilinear within each level, linear between the two levels
  *   either side;
@@ -316,16 +338,14 @@ function nearestTexel(tx: VolumeTexels, u: number, v: number): { col: number; ro
 export function displayCode(
   volume: MarchVolume,
   level: number,
-  heightM: number,
   u: number,
   v: number,
   voxels = false,
-): { code: number; present: number } | null {
+): { code: number; present: number } {
   const tx = volume.texels
   const lo = volume.scale.dataMinLuma ?? 0
   if (voxels) {
-    const k = nearestLevel(volume.layout, heightM)
-    if (k === null) return null
+    const k = Math.min(Math.max(Math.ceil(level - 0.5), 0), tx.levels - 1)
     const { col, row } = nearestTexel(tx, u, v)
     const code = tx.fetch(k, col, row)
     return { code, present: code >= lo ? 1 : 0 }
@@ -396,10 +416,10 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     const { lat, lon } = directionToLatLon(n)
     const uv = boxUv(volume.layout.box, lat, lon)
     if (!uv) continue
-    const level = fractionalLevel(volume.layout, heightM)
+    const level = levelFromLut(volume.layout, volume.levelLut, heightM)
     if (level === null) continue
-    const s = displayCode(volume, level, heightM, uv.u, uv.v, opts.voxels)
-    if (!s || s.present === 0) continue
+    const s = displayCode(volume, level, uv.u, uv.v, opts.voxels)
+    if (s.present === 0) continue
     const k = Math.min(255, Math.max(0, Math.round(s.code))) * 4
     const opacity = (volume.lut[k + 3] / 255) * s.present
     if (opacity === 0) continue

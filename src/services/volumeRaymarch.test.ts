@@ -11,12 +11,18 @@
  */
 import { describe, expect, it } from 'vitest'
 import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
-import { fieldTexelInFrame, parseVolumeLayout, rasterRect, type VolumeBox, type VolumeLayout } from '../types/volume-layout'
+import {
+  buildLevelLut,
+  fieldTexelInFrame,
+  parseVolumeLayout,
+  rasterRect,
+  type VolumeBox,
+  type VolumeLayout,
+} from '../types/volume-layout'
 import { directionToLatLon, latLonToDirection, type Vec3 } from '../output/equirectRtt'
 import {
   boxUv,
   displayCode,
-  EARTH_RADIUS_M,
   frameTexels,
   marchRay,
   marchSpan,
@@ -60,7 +66,8 @@ function texels(fetch: VolumeTexels['fetch'], width = 64, height = 32): VolumeTe
 }
 
 function volume(tx: VolumeTexels, scale: ColorScale = SCALE): MarchVolume {
-  return { layout: layout(), texels: tx, scale, lut: buildColorScaleLut(scale) }
+  const l = layout()
+  return { layout: l, texels: tx, scale, lut: buildColorScaleLut(scale), levelLut: buildLevelLut(l) }
 }
 
 const scaleBy = (v: Vec3, k: number): Vec3 => ({ x: v.x * k, y: v.y * k, z: v.z * k })
@@ -106,6 +113,31 @@ describe('geometry', () => {
     const span = marchSpan(o, d, layout(), 40)!
     expect(span.t1).toBeCloseTo(0.5, 9)
     expect(span.t0).toBeCloseTo(1.5 - shellTopRadius(layout(), 40), 9)
+  })
+
+  it('lets a camera on the ground see up but not down, whichever side of it rounding lands', () => {
+    const n = latLonToDirection(37, -97)
+    const rad = Math.PI / 180
+    // East at -97°, tilted a little above the horizon.
+    const east = { x: -Math.sin(-97 * rad), y: 0, z: Math.cos(-97 * rad) }
+    const up = { x: east.x + 0.01 * n.x, y: east.y + 0.01 * n.y, z: east.z + 0.01 * n.z }
+    for (const k of [1, 1 - 1e-15, 1 + 1e-15, 1 - 1e-12]) {
+      const o = scaleBy(n, k)
+      // Looking down from the surface used to march the far side of the
+      // planet. Now it sees nothing, or the nanometres above the ground.
+      const down = marchSpan(o, neg(n), layout(), 40)
+      expect(down === null || down.t1 < 1e-12).toBe(true)
+      const span = marchSpan(o, up, layout(), 40)
+      expect(span).not.toBeNull()
+      expect(span!.t0).toBe(0)
+    }
+  })
+
+  it('lets a camera inside the Earth see out through it', () => {
+    const n = latLonToDirection(37, -97)
+    const span = marchSpan(scaleBy(n, 0.5), n, layout(), 40)!
+    expect(span.t0).toBeCloseTo(0.5, 12)
+    expect(span.t1).toBeCloseTo(shellTopRadius(layout(), 40) - 0.5, 12)
   })
 
   // The clip against brute force: every in-box point of the shell along
@@ -175,14 +207,25 @@ describe('sampling', () => {
     const v = volume(texels((level, col) => 20 + 10 * level + 2 * col))
     // Level 2.25 at u where x = u·64 - 0.5 = 10.25: 20 + 22.5 + 20.5.
     const u = 10.75 / 64
-    expect(displayCode(v, 2.25, 0, u, 0.5)?.code).toBeCloseTo(63, 9)
-    expect(displayCode(v, 2.25, 0, u, 0.5)?.present).toBe(1)
+    expect(displayCode(v, 2.25, u, 0.5).code).toBeCloseTo(63, 9)
+    expect(displayCode(v, 2.25, u, 0.5).present).toBe(1)
   })
 
-  it('shows voxels unblended on request', () => {
+  it('reads v north to south on every path', () => {
+    // Row 0 is the box's north edge, so v = 0.25 is a quarter of the way
+    // south: y = 0.25·32 - 0.5 = 7.5. A flipped V reads 23.5.
+    const byRow = texels((_l, _c, row) => 20 + row)
+    expect(displayCode(volume(byRow), 0, 0.5, 0.25).code).toBeCloseTo(27.5, 9)
+    expect(displayCode(volume(byRow), 0, 0.5, 0.25, true).code).toBe(28)
+    const banded: ColorScale = { ...SCALE, transparentRange: undefined, dataMinLuma: 16 }
+    expect(displayCode(volume(byRow, banded), 0, 0.5, 0.25).code).toBeCloseTo(27.5, 9)
+  })
+
+  it('shows voxels unblended on request, ties going to the lower level', () => {
     const v = volume(texels((level, col) => 20 + 10 * level + 2 * col))
-    // 400 m is nearest level 3 (500 m); u in column 10.
-    expect(displayCode(v, 2.6, 400, 10.75 / 64, 0.5, true)).toEqual({ code: 70, present: 1 })
+    // Level 2.6 is nearest level 3; u in column 10.
+    expect(displayCode(v, 2.6, 10.75 / 64, 0.5, true)).toEqual({ code: 70, present: 1 })
+    expect(displayCode(v, 2.5, 10.75 / 64, 0.5, true)).toEqual({ code: 60, present: 1 })
   })
 
   it('drops no-data taps and renormalises where a band is declared', () => {
@@ -190,11 +233,11 @@ describe('sampling', () => {
     // Columns below 10 are no data; the rest read 100.
     const v = volume(texels((_level, col) => (col < 10 ? 0 : 100)), scale)
     // x = 9.5: half the taps are column 9 (absent), half column 10.
-    const s = displayCode(v, 3, 0, 10 / 64, 0.5)!
+    const s = displayCode(v, 3, 10 / 64, 0.5)
     expect(s.code).toBeCloseTo(100, 9)
     expect(s.present).toBeCloseTo(0.5, 9)
     // The plain path would have blended in the absent zeros.
-    expect(displayCode(volume(texels((_l, col) => (col < 10 ? 0 : 100))), 3, 0, 10 / 64, 0.5)!.code).toBeCloseTo(50, 9)
+    expect(displayCode(volume(texels((_l, col) => (col < 10 ? 0 : 100))), 3, 10 / 64, 0.5).code).toBeCloseTo(50, 9)
   })
 
   it('reads levels straight from frames, transposed tiles included', () => {
@@ -286,6 +329,23 @@ describe('the march', () => {
     expect(readVoxel(v, { ...r.pick!, heightM: 0 })!.value).toBeNull()
   })
 
+  it('picks smoke where it is in the box, north being row 0', () => {
+    // Smoke only in the box's northern half, at 2 km.
+    const v = volume(texels((level, _col, row) => (level === 6 && row < 16 ? 220 : 0)))
+    const look = (lat: number) => {
+      const { o, d } = overhead(lat, -97, 0.3)
+      return marchRay(o, d, v, { exaggeration: 40, densityPerKm: 0.05, steps: 512 })
+    }
+    // 45.3°N is 7.7/32 of the way south from 53°N: row 7.
+    const north = look(45.3)
+    expect(north.alpha).toBeGreaterThan(0)
+    expect(north.pick!.v).toBeCloseTo(7.7 / 32, 9)
+    const at = readVoxel(v, north.pick!)!
+    expect([at.level, at.col, at.row, at.code]).toEqual([6, 32, 7, 220])
+    // The mirror image, 7.7/32 north of 21°N, is clear.
+    expect(look(28.7).alpha).toBe(0)
+  })
+
   it('works in metres of true height', () => {
     // A camera exactly at the shell's top over the box: the first sample
     // is half a step below 12 km of true height.
@@ -295,6 +355,6 @@ describe('the march', () => {
     const v = volume(texels(level => (level === 14 ? 255 : 0)))
     const r = marchRay(scaleBy(n, top), neg(n), v, { exaggeration: 10, densityPerKm: 1, steps: 1200 })
     expect(r.pick!.heightM).toBeGreaterThan(12000 - (12000 / 1200))
-    expect((top - 1) * EARTH_RADIUS_M).toBeCloseTo(120000, 3)
+    expect(r.pick!.heightM).toBeLessThanOrEqual(12000)
   })
 })

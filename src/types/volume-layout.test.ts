@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  boxWidthDeg,
   buildLevelLut,
   codedTileValue,
   decodeVolumeHeader,
@@ -20,6 +21,7 @@ import {
   fractionalLevel,
   isCompleteTimestep,
   layoutMatchesBox,
+  levelFromLut,
   levelsInFrame,
   nearestLevel,
   parseVolumeLayout,
@@ -93,6 +95,23 @@ function withPressure(): Record<string, unknown> {
   }
 }
 
+/** Native at two frames with pressure in the last slot of each: the
+ *  plan's "+ pressure (18 slots), F = 2" row. */
+function nativeWithPressure(): Record<string, unknown> {
+  return {
+    ...native8k(),
+    pressure: {
+      surface: { at: { frame: 0, slot: 8 }, vmin: 600, vmax: 1050 },
+      ratio: {
+        at: { frame: 1, slot: 8 },
+        subGrid: { cols: 4, rows: 4 },
+        ranges: HEIGHTS.map((h): [number, number] =>
+          h === 0 ? [1, 1] : [Math.exp(-h / 7000) - 0.03, Math.exp(-h / 9000) + 0.01]),
+      },
+    },
+  }
+}
+
 function parsed(raw: Record<string, unknown>): VolumeLayout {
   const l = parseVolumeLayout(raw)
   if (!l) throw new Error('fixture did not parse')
@@ -150,6 +169,22 @@ describe('parseVolumeLayout: the measured plans', () => {
   it('accepts a box across the antimeridian and one a whole turn wide', () => {
     expect(parseVolumeLayout(edit(near8k(), r => { r.box = { n: 10, s: -10, w: 170, e: -170 } }))).not.toBeNull()
     expect(parseVolumeLayout(edit(near8k(), r => { r.box = { n: 90, s: -90, w: -180, e: 180 } }))).not.toBeNull()
+    expect(boxWidthDeg({ n: 10, s: -10, w: 170, e: -170 })).toBe(20)
+    expect(boxWidthDeg({ n: 90, s: -90, w: -180, e: 180 })).toBe(360)
+  })
+
+  it('carries pressure at native resolution, sub-tiles rounded down to the CTU grid', () => {
+    // 2624×1216 is 41×19 CTUs, so no grid of sub-tiles divides it.
+    const l = parsed(nativeWithPressure())
+    const p = l.pressure!
+    expect(p).toBeDefined()
+    // Slot 8 is at (5248, 2432); level 5 is sub-tile (1, 1) of 640×256.
+    expect(ratioSubTileRect(l, p, 5)).toEqual({ frame: 1, x: 5248 + 640 + 8, y: 2432 + 256 + 8, width: 624, height: 240 })
+    expect(ratioSubTileSize(l, p)).toEqual({ width: 624, height: 240 })
+    // The last sub-tile ends inside its slot.
+    const last = ratioSubTileRect(l, p, 14)
+    expect(last.x + last.width + 8).toBeLessThanOrEqual(5248 + 2624)
+    expect(last.y + last.height + 8).toBeLessThanOrEqual(2432 + 1216)
   })
 
   it('drops a header on a one-frame layout rather than refusing it', () => {
@@ -166,6 +201,8 @@ describe('parseVolumeLayout: refusals', () => {
     ['a box with no height', edit(near8k(), r => { r.box.s = 53 })],
     ['a box past a pole', edit(near8k(), r => { r.box.n = 91 })],
     ['a box with no width', edit(near8k(), r => { r.box.e = -134 })],
+    ['a box whose corners are a whole turn apart the wrong way', edit(near8k(), r => { r.box = { n: 10, s: -10, w: 180, e: -180 } })],
+    ['a box whose corners are more than a turn apart the wrong way', edit(near8k(), r => { r.box = { n: 10, s: -10, w: 300, e: -300 } })],
     ['a box wider than a turn', edit(near8k(), r => { r.box = { n: 10, s: -10, w: -180, e: 200 } })],
     ['a box corner that is not a number', edit(near8k(), r => { r.box.w = '-134' })],
     ['an unmeasured frame shape of the same pixel count', edit(near8k(), r => { r.frame = { width: 6144, height: 5632 } })],
@@ -231,8 +268,11 @@ describe('parseVolumeLayout: optional blocks cost only themselves', () => {
     ['a ratio of zero', r => { r.pressure.ratio.ranges[5] = [0, 0.5] }],
     ['an inverted ratio range', r => { r.pressure.ratio.ranges[5] = [0.6, 0.5] }],
     ['a sub-grid too small for the levels', r => { r.pressure.ratio.subGrid = { cols: 4, rows: 3 } }],
-    ['sub-tiles off the 64-texel grid', r => { r.pressure.ratio.subGrid = { cols: 1, rows: 32 } }],
-    ['a sub-grid that does not divide the pitch', r => { r.pressure.ratio.subGrid = { cols: 3, rows: 5 } }],
+    ['sub-tiles smaller than a CTU', r => { r.pressure.ratio.subGrid = { cols: 1, rows: 32 } }],
+    ['sub-tiles with no room inside their gutters', r => {
+      r.tile = { width: 1984, height: 960, gutter: 32, pitch: { width: 2048, height: 1024 } }
+      r.pressure.ratio.subGrid = { cols: 1, rows: 16 }
+    }],
     ['a surface pressure range that is not positive', r => { r.pressure.surface.vmin = -5 }],
     ['no ratio block', r => { delete r.pressure.ratio }],
     ['a ratio slot past the grid', r => { r.pressure.ratio.at.slot = 16 }],
@@ -244,6 +284,12 @@ describe('parseVolumeLayout: optional blocks cost only themselves', () => {
       expect(l.levels).toHaveLength(13)
     })
   }
+
+  it('rounds a sub-grid that does not divide the pitch down to the CTU grid', () => {
+    const l = parsed(edit(withPressure(), r => { r.pressure.ratio.subGrid = { cols: 3, rows: 5 } }))
+    // 2048 / 3 rounds to 640 and 1024 / 5 to 192; level 12 is sub-tile (0, 4).
+    expect(ratioSubTileRect(l, l.pressure!, 12)).toEqual({ frame: 0, x: 6144 + 8, y: 3072 + 4 * 192 + 8, width: 624, height: 176 })
+  })
 
   it('refuses pressure claiming a level\'s slot, though pressure alone is optional', () => {
     expect(parseVolumeLayout(edit(withPressure(), r => { r.pressure.ratio.at.slot = 12 }))).toBeNull()
@@ -344,13 +390,33 @@ describe('heights', () => {
     expect(nearestLevel(l, 13000)).toBeNull()
   })
 
-  it('builds the shader\'s table from the same lookup', () => {
+  it('reads the shader\'s table as the shader does', () => {
     const lut = buildLevelLut(l, 1024)
     expect(lut).toHaveLength(1024)
     expect(lut[0]).toBe(0)
     expect(lut[1023]).toBe(14)
-    const k = Math.round((9000 / 12000) * 1023)
-    expect(lut[k]).toBeCloseTo(fractionalLevel(l, (k / 1023) * 12000)!, 5)
+    // Away from a level height the read is the exact lookup.
+    expect(levelFromLut(l, lut, 50)).toBeCloseTo(0.5, 5)
+    expect(levelFromLut(l, lut, 9000)).toBeCloseTo(12.5, 5)
+    expect(levelFromLut(l, lut, 12000)).toBeCloseTo(14, 5)
+    // Within an entry of one, off by a quarter of an entry times the
+    // change in slope: (1/100 - 1/150) · 11.7 m / 4, under 0.01 of a level.
+    expect(Math.abs(levelFromLut(l, lut, 100)! - 1)).toBeLessThan(0.01)
+    expect(levelFromLut(l, lut, -0.01)).toBeNull()
+    expect(levelFromLut(l, lut, 12000.01)).toBeNull()
+    expect(levelFromLut(l, lut, Number.NaN)).toBeNull()
+  })
+
+  it('puts the table\'s floor at the lowest level exactly, not an entry away', () => {
+    const raised = parsed(edit(near8k(), r => {
+      r.levels = r.levels.slice(1).map((lv: any, i: number) => ({ ...lv, at: { frame: 0, slot: i } }))
+      r.surfaceTile.at.slot = 14
+    }))
+    const lut = buildLevelLut(raised, 1024)
+    // 11.6 m an entry: a sentinel below 100 m would have moved the edge.
+    expect(levelFromLut(raised, lut, 99.9)).toBeNull()
+    expect(levelFromLut(raised, lut, 100)).toBe(0)
+    expect(levelFromLut(raised, lut, 175)).toBeCloseTo(0.5, 4)
   })
 })
 
@@ -406,6 +472,24 @@ describe('headers', () => {
     expect(decodeVolumeHeader(readVolumeHeaderBits(plane, stride, header))).toEqual({ step: 4321, frame: 1 })
   })
 
+  it('reads each block\'s interior, not its rim', () => {
+    // Weak blocks just either side of mid-grey, ringed 4 px deep by the
+    // opposite extreme: a whole-block mean reads every bit backwards.
+    const header = { x: 0, y: 0, blocks: 24 }
+    const stride = 24 * 64
+    const plane = new Uint8Array(stride * 64)
+    const bits = encodeVolumeHeader(1234, 2)
+    for (let y = 0; y < 64; y++) {
+      for (let b = 0; b < 24; b++) {
+        for (let x = 0; x < 64; x++) {
+          const rim = x < 4 || x > 59 || y < 4 || y > 59
+          plane[y * stride + b * 64 + x] = bits[b] ? (rim ? 0 : 150) : (rim ? 255 : 105)
+        }
+      }
+    }
+    expect(decodeVolumeHeader(readVolumeHeaderBits(plane, stride, header))).toEqual({ step: 1234, frame: 2 })
+  })
+
   it('assembles a timestep only from its own frames, in order', () => {
     const l = parsed(native8k())
     expect(isCompleteTimestep(l, [{ step: 9, frame: 0 }, { step: 9, frame: 1 }])).toBe(true)
@@ -443,6 +527,24 @@ describe('values and pressure', () => {
     expect(Math.abs(linear - exact(850, 9000))).toBeGreaterThan(1)
   })
 
+  // A troposphere with a lapse rate: ln p curves in height, so only the
+  // right bracket reproduces the interpolation. Each expectation names
+  // its bracket by hand rather than searching for it.
+  const lapse = (ps: number, h: number) => ps * (1 - (0.0065 * h) / 288.15) ** 5.2559
+  const lnLerp = (a: number, b: number, f: number) => Math.exp(Math.log(a) * (1 - f) + Math.log(b) * f)
+
+  it('interpolates between the levels either side, and is exact at a level', () => {
+    const l = parsed(withPressure())
+    const ps = 850
+    const ratios = P_HEIGHTS.map(h => lapse(ps, h) / ps)
+    for (const h of [250, 500, 3000, 12000]) expect(pressureAtHeight(l, h, ps, ratios)).toBeCloseTo(lapse(ps, h), 6)
+    const cases: Array<[number, number, number]> = [[125, 0, 250], [777, 500, 1000], [2500, 2000, 3000], [11000, 10000, 12000]]
+    for (const [h, lo, hi] of cases) {
+      const expected = lnLerp(lapse(ps, lo), lapse(ps, hi), (h - lo) / (hi - lo))
+      expect(pressureAtHeight(l, h, ps, ratios)).toBeCloseTo(expected, 6)
+    }
+  })
+
   it('uses the ground below the lowest level', () => {
     const l = parsed(edit(withPressure(), r => {
       r.levels = r.levels.slice(1).map((lv: any, i: number) => ({ ...lv, at: { frame: 0, slot: i } }))
@@ -452,6 +554,10 @@ describe('values and pressure', () => {
     const ratios = P_HEIGHTS.slice(1).map(h => Math.exp(-h / H))
     expect(pressureAtHeight(l, 0, 900, ratios)).toBeCloseTo(900, 9)
     expect(pressureAtHeight(l, 100, 900, ratios)).toBeCloseTo(exact(900, 100), 6)
+    // With curvature, the ground and the lowest level bracket it; the
+    // two lowest levels extrapolated down land 0.09 hPa away.
+    const curved = P_HEIGHTS.slice(1).map(h => lapse(900, h) / 900)
+    expect(pressureAtHeight(l, 100, 900, curved)).toBeCloseTo(lnLerp(900, lapse(900, 250), 100 / 250), 6)
   })
 
   it('says nothing outside the volume or from nonsense inputs', () => {

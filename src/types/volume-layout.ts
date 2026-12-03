@@ -117,6 +117,15 @@ export interface VolumeBox {
   e: number
 }
 
+/** A box's width in degrees, east of `w` to `e`, across the
+ *  antimeridian when `e < w`. The rule `datasetProbe.lonSpanDegrees`
+ *  follows for every box the parse accepts, and the one the march clips
+ *  by. Zero or negative means no box (`{ w: 180, e: -180 }`, say). */
+export function boxWidthDeg(box: VolumeBox): number {
+  const w = box.e - box.w
+  return w > 0 ? w : w + 360
+}
+
 /** Where a tile lives: which frame of the timestep, and which grid
  *  position in that frame, row-major from the top left. */
 export interface SlotRef {
@@ -164,7 +173,9 @@ export interface VolumePressure {
   surface: VolumeCodedTile
   /** `p / p_s` at each level's height, one sub-tile per level in one
    *  slot, row-major from the slot's top left, each spanning the whole
-   *  box at `1 / subGrid` of the tile's resolution. */
+   *  box at about `1 / subGrid` of the tile's resolution: the sub-pitch
+   *  is the pitch split by the grid and rounded down to 64 texels
+   *  (`ratioSubTileRect`). */
   ratio: {
     at: SlotRef
     subGrid: { cols: number; rows: number }
@@ -407,9 +418,11 @@ function parseBox(raw: unknown): VolumeBox | null {
   const { n, s, w, e } = raw
   if (!isFiniteNumber(n) || !isFiniteNumber(s) || !isFiniteNumber(w) || !isFiniteNumber(e)) return null
   if (!(s >= -90 && n <= 90 && n > s)) return null
-  // A box is at most one turn wide, and never none: w == e would read
-  // as a whole turn here and divide by zero elsewhere.
-  if (Math.abs(w) > 360 || Math.abs(e) > 360 || w === e || e - w > 360) return null
+  if (Math.abs(w) > 360 || Math.abs(e) > 360) return null
+  // A box is at most one turn wide, and never none. w == e is refused
+  // outright: it could mean either, and readers disagree about which.
+  const width = boxWidthDeg({ n, s, w, e })
+  if (w === e || !(width > 0) || width > 360) return null
   return { n, s, w, e }
 }
 
@@ -441,15 +454,14 @@ function parsePressure(
   const range = parseRange(surfaceRaw)
   if (!range || !(range.vmin > 0)) return null
 
-  const subGrid = parseSize(ratioRaw.subGrid, 'cols', 'rows')
-  if (!subGrid || subGrid.cols * subGrid.rows < layout.levels.length) return null
-  // Sub-tiles are tiles: whole, 64-aligned pitches with the same gutter.
-  const { pitch, gutter } = layout.tile
-  if (pitch.width % subGrid.cols !== 0 || pitch.height % subGrid.rows !== 0) return null
-  const subW = pitch.width / subGrid.cols
-  const subH = pitch.height / subGrid.rows
-  if (subW % TILE_PITCH_ALIGN !== 0 || subH % TILE_PITCH_ALIGN !== 0) return null
-  if (subW - 2 * gutter <= 0 || subH - 2 * gutter <= 0) return null
+  const size = parseSize(ratioRaw.subGrid, 'cols', 'rows')
+  if (!size) return null
+  const subGrid = { cols: size.cols, rows: size.rows }
+  if (subGrid.cols * subGrid.rows < layout.levels.length) return null
+  // Sub-tiles are tiles: 64-aligned pitches with the same gutter.
+  const sub = ratioSubPitch(layout, subGrid)
+  const { gutter } = layout.tile
+  if (sub.width - 2 * gutter <= 0 || sub.height - 2 * gutter <= 0) return null
 
   const rawRanges = ratioRaw.ranges
   if (!Array.isArray(rawRanges) || rawRanges.length !== layout.levels.length) return null
@@ -463,7 +475,7 @@ function parsePressure(
   }
   return {
     surface: { at: surfaceAt, ...range },
-    ratio: { at: ratioAt, subGrid: { cols: subGrid.cols, rows: subGrid.rows }, ranges },
+    ratio: { at: ratioAt, subGrid, ranges },
   }
 }
 
@@ -537,11 +549,32 @@ export function fieldTexelInFrame(
   return layout.tile.transposed ? { x: rect.x + row, y: rect.y + col } : { x: rect.x + col, y: rect.y + row }
 }
 
+/**
+ * A pressure-ratio sub-tile's pitch: the slot's pitch split by the
+ * sub-grid and rounded down to the 64-texel grid, so every sub-tile
+ * starts on a CTU as a tile does. Sub-tiles pack from the slot's top
+ * left and whatever the rounding leaves at its right and bottom is
+ * unused. Rounding rather than requiring an exact split is what lets
+ * a native pitch carry pressure: 2624×1216 is 41×19 CTUs, both prime,
+ * so no grid of more than one sub-tile divides it, while 4×4 rounded
+ * is 640×256. Where the split is exact (near-native's 2048×1024 by
+ * 4×4) the two agree, and so does the spike's `pitch // 4`.
+ */
+function ratioSubPitch(layout: VolumeLayout, subGrid: { cols: number; rows: number }): { width: number; height: number } {
+  const { pitch } = layout.tile
+  const A = TILE_PITCH_ALIGN
+  return {
+    width: Math.floor(pitch.width / subGrid.cols / A) * A,
+    height: Math.floor(pitch.height / subGrid.rows / A) * A,
+  }
+}
+
 /** Field size of a pressure-ratio sub-tile, east-west by north-south. */
 export function ratioSubTileSize(layout: VolumeLayout, pressure: VolumePressure): { width: number; height: number } {
-  const { pitch, gutter, transposed } = layout.tile
-  const w = pitch.width / pressure.ratio.subGrid.cols - 2 * gutter
-  const h = pitch.height / pressure.ratio.subGrid.rows - 2 * gutter
+  const { gutter, transposed } = layout.tile
+  const sub = ratioSubPitch(layout, pressure.ratio.subGrid)
+  const w = sub.width - 2 * gutter
+  const h = sub.height - 2 * gutter
   return transposed ? { width: h, height: w } : { width: w, height: h }
 }
 
@@ -550,14 +583,13 @@ export function ratioSubTileRect(layout: VolumeLayout, pressure: VolumePressure,
   const { at, subGrid } = pressure.ratio
   const o = slotOrigin(layout, at.slot)
   const { gutter } = layout.tile
-  const subW = layout.tile.pitch.width / subGrid.cols
-  const subH = layout.tile.pitch.height / subGrid.rows
+  const sub = ratioSubPitch(layout, subGrid)
   return {
     frame: at.frame,
-    x: o.x + (level % subGrid.cols) * subW + gutter,
-    y: o.y + Math.floor(level / subGrid.cols) * subH + gutter,
-    width: subW - 2 * gutter,
-    height: subH - 2 * gutter,
+    x: o.x + (level % subGrid.cols) * sub.width + gutter,
+    y: o.y + Math.floor(level / subGrid.cols) * sub.height + gutter,
+    width: sub.width - 2 * gutter,
+    height: sub.height - 2 * gutter,
   }
 }
 
@@ -603,17 +635,48 @@ export function nearestLevel(layout: VolumeLayout, heightM: number): number | nu
 }
 
 /**
- * The height-to-level table the shader samples with `texelFetch`:
- * `size` entries over `[0, top]`, entry `k` the fractional level at
- * height `k / (size - 1) · top`, and -1 where `fractionalLevel` is
- * `null`. The shader rounds a height to the nearest entry, so 1024
- * entries put a 12 km top within 6 m of the exact level.
+ * The height-to-level table the shader reads: `size` entries spanning
+ * the lowest level to the top, entry `k` the fractional level at
+ * `bottom + k / (size - 1) · (top - bottom)`. Uploaded as R32F.
+ *
+ * The march reads it through `levelFromLut`, never `fractionalLevel`,
+ * so the CPU's march (the picker's) and the GPU's agree sample for
+ * sample. The table has no entries outside the volume: below the
+ * lowest level and above the top are decided by comparing the height
+ * itself, a sentinel interpolated across would move that edge by up to
+ * an entry.
  */
 export function buildLevelLut(layout: VolumeLayout, size = 1024): Float32Array {
   const lut = new Float32Array(size)
+  const bottom = layout.levels[0].heightM
   const top = volumeTopM(layout)
-  for (let k = 0; k < size; k++) lut[k] = fractionalLevel(layout, (k / (size - 1)) * top) ?? -1
+  for (let k = 0; k < size; k++) {
+    lut[k] = fractionalLevel(layout, k === size - 1 ? top : bottom + (k / (size - 1)) * (top - bottom)) ?? 0
+  }
   return lut
+}
+
+/**
+ * The fractional level at a height, read from `buildLevelLut`'s table
+ * as the shader reads it: `null` outside `[bottom, top]`, otherwise the
+ * two entries either side fetched with `texelFetch` and mixed. Not the
+ * sampler's LINEAR filter, which on R32F needs `OES_texture_float_linear`,
+ * an extension many mobile GPUs lack, and which interpolates at 8 bits
+ * of weight on some of those that have it.
+ *
+ * Exact between level heights, since the lookup is linear there; within
+ * an entry of a level height it is off by at most the change in slope
+ * times a quarter of an entry, about 0.01 of a level at the spike's
+ * 100 m lowest spacing with 1024 entries over 12 km.
+ */
+export function levelFromLut(layout: VolumeLayout, lut: Float32Array, heightM: number): number | null {
+  const bottom = layout.levels[0].heightM
+  const top = volumeTopM(layout)
+  if (!(heightM >= bottom && heightM <= top)) return null
+  const x = ((heightM - bottom) / (top - bottom)) * (lut.length - 1)
+  const i = Math.min(Math.floor(x), lut.length - 2)
+  const f = x - i
+  return lut[i] * (1 - f) + lut[i + 1] * f
 }
 
 // --- headers ---------------------------------------------------------------
@@ -655,6 +718,14 @@ export function decodeVolumeHeader(bits: ArrayLike<number>): { step: number; fra
  * `stride` bytes a row, image space): each block's interior mean
  * against mid-grey. Blocks are whole CTUs of black or white, so the
  * mean of the interior is far from the threshold at any setting.
+ *
+ * The plane is **full-range** luma, as a browser hands it over after
+ * drawing the frame (the `glLumaSampler` path), with mid-grey at 127.5.
+ * Raw limited-range Y (a WebCodecs `VideoFrame.copyTo`, or the spike's
+ * `atlas.py`, which reads ffmpeg's output and thresholds at 125.5) puts
+ * black at 16 and white at 235; whole-block means still land far from
+ * either threshold, but a reader of raw Y should expand it first rather
+ * than rely on that.
  */
 export function readVolumeHeaderBits(plane: ArrayLike<number>, stride: number, header: VolumeHeader): number[] {
   const bits: number[] = []
