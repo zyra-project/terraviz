@@ -1209,7 +1209,9 @@ The encode is the repo's (`buildFfmpegArgs` for a data-encoded
 rendition: `flags=neighbor`, `main`, `yuv420p`, `-preset slow`,
 `-crf 18`, `-r 30`, a 180-frame GOP, no scene cuts), HEVC swapped in as
 `encode-geotiff-sequence.ts` does it, the cap scaled by pixel count
-(100 Mbps at 8192×4096). Frames are held as production holds them: at
+(100 Mbps at 8192×4096; never reached, but it changes the stream's
+signalled tier, §Still owed on devices). Frames are held as production
+holds them: at
 `playback_fps` 3 each timestep is ten copies at 30 fps. Decoding is
 ffmpeg's; H.264 and HEVC decoding are bit-exact by specification, so its
 Y plane is what any conforming browser decoder produces, and the
@@ -1435,9 +1437,11 @@ near-surface record that repeats a level, and record `held`.
 renderer is SwiftShader, so its timings say nothing about a device):
 every plan loads from its decoded frames and draws the same volume, the
 native plan assembled from its two frames. The video path ran through VP9
-copies, since that Chromium decodes neither H.264 nor HEVC. On the 4K
-control it assembled 18 timesteps in playback with none skipped, and all
-five seeks landed. (An earlier version of this paragraph said 54
+copies, since that Chromium has no HEVC decoder (it plays the control's
+H.264, which went the same way for a like-for-like check; an earlier
+version of this paragraph said it played neither). On the 4K control it
+assembled 17–18 timesteps in playback, across runs, with none skipped,
+and all five seeks landed. (An earlier version of this paragraph said 54
 timesteps with none *dropped*: the 54 counted completions during the
 seek pass, and a one-frame timestep cannot be dropped, only skipped
 whole, which the page now counts.) On the
@@ -1447,9 +1451,33 @@ frames, none dropped or skipped, no bad header. Seeks on the two-frame
 stream were not timed there; the per-timestep-keyframe encode is in the
 page as `native8k_g8_key` for the devices to time them.
 
-`python3 scripts/volume-spike/spike.py page --serve` on a machine the
-devices can reach serves the page with byte ranges (Safari needs them)
-and prints a URL per plan. The numbers the gate needs:
+**The device bundle.** `python3 scripts/volume-spike/spike.py page
+--bundle` zips the page, its seven runs and its server into
+`out/volume-spike-devices.zip` (23 MB), which needs nothing but
+Python 3: unzip it on a machine the devices can reach, run
+`python3 serve.py`, open the address it prints on each device, name the
+device and press **Run all**. Each run posts its result back to the
+server, since over plain HTTP on a LAN the browser withholds the
+clipboard and a headset has no other way to hand numbers over; each
+gives up after three minutes and moves on. The flow was checked end to
+end in headless Chromium against the unzipped bundle: seven results
+saved, the H.264 stream played, and the three HEVC runs failed cleanly
+with the browser's own error and the probe's answer recorded.
+
+The bundle's 8K streams are the matrix's production-cadence encodes
+again at a 30 Mbps cap: identical to them but for two bytes, the tier
+flag. With the buffer at twice the cap, the matrix's 100 Mbps overflows
+level 6.0 Main tier's 60 Mb buffer, and x265 signals **High tier**
+(`hvc1.1.6.H180.90`) for a stream that never comes near the cap. The
+8192×4096 HEVC variant that decoded on all seven devices in
+[`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
+§Phase 0b was uncapped, which x265 signals Main tier (`L180`), and the
+copies match it. (Its 7200×3600 clip at a 77 Mbps ceiling signals High
+tier, reproduced from its settings, and Windows Chrome, iOS Safari and
+the Quest 3 played it, so High tier is probably not a refusal on these
+devices; Main tier keeps it from being a question.)
+
+The numbers the gate needs:
 
 - **Frame time** at 32, 48, 64 and 128 steps (`src=png` times the march
   alone): desktop Chrome against 128, the iPhone against 48, the Quest 3
@@ -1460,8 +1488,11 @@ and prints a URL per plan. The numbers the gate needs:
   skipped outright on a loaded Quest, bad headers.
 - **Seek to timestep**, timed to the target's assembly, with and without
   per-timestep keyframes (`native8k_g8_key` against `native8k_g8`).
-- **Whether each device decodes 8192×4096 HEVC at all**, which is
-  `DATA_ENCODED_RESOLUTION_PLAN.md`'s question and gates both 8K plans.
+- **Whether the volume's own 8K streams play.** No longer the open
+  question it was: `DATA_ENCODED_RESOLUTION_PLAN.md` §Phase 0b found
+  8192×4096 HEVC decoding on all seven browser/device pairs it tried,
+  the iPhone and the Quest 3 among them. Each run also records the
+  browser's own answer (`canPlayType`, `decodingInfo`) before it tries.
 - **Your head in the smoke** in VR (Part 5): how the near plane's clip
   looks, which waits on Phase 3's VR path rather than this page.
 
