@@ -736,6 +736,21 @@ export class MapRenderer implements GlobeRenderer {
     // Add skybox as a separate 3d layer (renders after all 2d layers)
     this.map!.addLayer(this.earthLayer.skyboxLayer as unknown as maplibregl.LayerSpecification)
 
+    // Dev server only: `?volumeFixture` puts a synthetic smoke volume
+    // over the globe (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md) and tilts
+    // the camera over it. The branch is dead in a production build, so
+    // the fixture module and its import are dropped from the bundle.
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('volumeFixture')) {
+      const layer = this.earthLayer
+      void import('./volumeFixture').then(({ buildVolumeFixture }) => {
+        if (this.earthLayer !== layer) return
+        const fixture = buildVolumeFixture()
+        layer.setVolume({ layout: fixture.layout, scale: fixture.scale })
+        layer.addVolumeFrame(fixture.plane)
+        this.map?.jumpTo({ center: [-100, 37], zoom: 3.2, pitch: 55 })
+      })
+    }
+
     // Re-apply the viewing transform before the buffered dataset, so
     // the LUT is already correct on the layer's first build rather
     // than being rebuilt a frame later — otherwise a globe restored

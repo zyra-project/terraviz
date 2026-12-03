@@ -226,10 +226,13 @@ const DRAW_CAPS = ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_
 
 /**
  * Saves the GL state the assembly changes and returns its restore. Kept
- * to what this module touches: bindings, pixel-store parameters, and
- * the fixed-function state a draw depends on.
+ * to what this module touches: texture unit 0's 2D and array bindings,
+ * the active unit, framebuffers, pixel buffers and pixel-store
+ * parameters, and with `forDraw` the program, vertex array, viewport,
+ * colour mask and the fixed-function switches a draw depends on. Shared
+ * with `volumePass`, whose uploads run outside MapLibre's render.
  */
-function saveState(gl: WebGL2RenderingContext, forDraw: boolean): () => void {
+export function saveVolumeGlState(gl: WebGL2RenderingContext, forDraw: boolean): () => void {
   const active = gl.getParameter(gl.ACTIVE_TEXTURE) as number
   gl.activeTexture(gl.TEXTURE0 + UNIT)
   const tex2d = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null
@@ -358,7 +361,7 @@ export class VolumeAtlas {
     const headerTexels = layout.header ? layout.header.blocks * VOLUME_HEADER_BLOCK * VOLUME_HEADER_BLOCK : 0
     this.headerRgba = new Uint8Array(headerTexels * 4)
     this.headerPlane = new Uint8Array(headerTexels)
-    const restore = saveState(gl, false)
+    const restore = saveVolumeGlState(gl, false)
     const made: Array<() => void> = []
     const own = <T>(x: T | null, free: (x: T) => void): T => {
       if (!x) throw new Error('volume: could not create a GL object')
@@ -466,7 +469,7 @@ export class VolumeAtlas {
     const { gl, layout } = this
     if (gl.isContextLost()) return { kind: 'skip', reason: 'context-lost' }
     this.sinceShown++
-    const restore = saveState(gl, this.transpose !== null)
+    const restore = saveVolumeGlState(gl, this.transpose !== null)
     try {
       const plane = isLumaPlane(source) ? this.checkPlane(source) : null
       let decision: AssemblyDecision

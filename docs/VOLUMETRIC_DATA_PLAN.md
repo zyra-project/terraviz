@@ -1218,6 +1218,24 @@ from `computeCameraWorldPosFromMatrix`, one ray per fragment from the
 interpolated shell position, and premultiplied output blended
 `ONE, ONE_MINUS_SRC_ALPHA` over whatever the globe already drew.
 
+**As built (Phase 2c, `volumePass.ts`): one triangle over the screen,
+not the shell mesh.** The march intersects the shell analytically, so
+the mesh would only have put fragments on the screen, and it would have
+done that badly in two places: a shell's back faces lie beyond the
+globe, where MapLibre's far plane may clip them, and a tessellated
+sphere's chords cut inside the true sphere at the limb, so the volume's
+silhouette would have followed the mesh. A pixel the shell misses costs
+one ray–sphere test. Each pixel's ray comes from MapLibre's matrix in
+double precision rather than from `computeCameraWorldPosFromMatrix`'s
+single-precision ray convergence: the camera is the point the matrix
+sends to infinity, `inv · (0, 0, 1, 0)`, and a pixel's direction is
+affine in its normalised device coordinates, so three vectors carry
+every ray. That is the parity page's camera with its basis read off the
+matrix, so the shader runs the arithmetic the parity harness checked.
+MapLibre's globe puts longitude 0 on +z and 90°E on +x, the march's
+frame the other way round, and the pass swaps them. The pass module is
+imported on the first volume, not at start-up.
+
 - **What sits underneath.** Today a dataset replaces the Earth (the
   render function returns before every Earth effect). A volume
   dataset is not a surface dataset, so the Earth stays: imagery,
@@ -1372,7 +1390,7 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass in `earthTileLayer` over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4). Seen so far only on SwiftShader, which is minutes a frame at desktop size; above MapLibre's globe-to-Mercator transition it is unchecked, and the floor is not yet lifted by terrain | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
 | **5 — readout and analysis** | CPU picking, vertical profile, curtain, volume stats | |
@@ -1803,6 +1821,16 @@ near-surface choice is detected, not assumed.
   skipped without throwing. Seventeen faults each fail it. The
   march's check samples arrays built from `frameTexels`, so the two
   compose into frames-to-pixels without a third harness.
+- **The pass's rays**, Phase 2c (`volumePass.test.ts`): the camera and
+  the ray through a projected point are recovered from centred,
+  off-centre and inside-the-Earth perspective matrices to 1e-9, an
+  orthographic matrix has no camera, and the axis swap takes MapLibre's
+  globe onto `latLonToDirection`. The fixture is read back through
+  `frameTexels` (`volumeFixture.test.ts`). On the globe it has been
+  looked at, not measured: in headless Chromium on SwiftShader, overhead
+  and tilted, the plume stands where it was built (rising over central
+  California, drifting east and a little north to the Great Lakes),
+  which a swapped or mirrored frame would not.
 - **Pipeline:** per-level MAE within one code through the full
   encode/decode **and** a bounded tail: the share of data texels more
   than one code off, and the worst texel, at the dataset's own
