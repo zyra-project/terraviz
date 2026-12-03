@@ -26,6 +26,7 @@ at the surface, over terrain, which is what a volume is for.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -108,16 +109,24 @@ def cmd_atlas(args) -> None:
         return f'{m[0].name}_p{m[1]}{"_key" if m[2] else ""}' + (f'_crf{m[3]}' if m[3] != 18 else '')
     if args.only:
         matrix = [m for m in matrix if any(o in label(m) for o in args.only)]
-    results = []
+    # Resumable: entries already in the results file are kept and
+    # skipped, so a run killed partway (memory is shared and an 8K
+    # encode is large) loses only the entry it was on.
+    results_path = out / ('results.json' if not args.only else 'results-partial.json')
+    done = json.loads(results_path.read_text()) if results_path.exists() else []
+    names = {d['name'] for d in done}
     cache_rasters: dict[str, list] = {}
-    for plan, fps, key, crf in matrix:
+    for m in matrix:
+        plan, fps, key, crf = m
+        if label(m) in names:
+            continue
         if plan.name not in cache_rasters:
             cache_rasters = {plan.name: rasters(plan, regrid, stacks, vmax, zmin, zmax)}
         r = atlas.run(plan, cache_rasters[plan.name], to_y, fps, key, out,
                       steady_from=len(stacks) // 2, crf=crf)
-        results.append(r)
         print_result(r)
-        atlas.save(results, out / ('results.json' if not args.only else 'results-partial.json'))
+        done.append(atlas.result_json(r))
+        results_path.write_text(json.dumps(done, indent=1))
 
 
 def measure_gray_to_y(cache: Path) -> np.ndarray:

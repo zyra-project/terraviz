@@ -286,7 +286,11 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
 
 def main(cache: Path, out_dir: Path, date: str, cycle: int) -> None:
     out_dir.mkdir(exist_ok=True)
-    results = {'hypsometric': [run_hypsometric(cache, date, cycle, fhr) for fhr in (1, 6)]}
+    path = out_dir / 'pressure.json'
+    results = json.loads(path.read_text()) if path.exists() else {}
+    if 'hypsometric' not in results:
+        results['hypsometric'] = [run_hypsometric(cache, date, cycle, fhr) for fhr in (1, 6)]
+        path.write_text(json.dumps(results, indent=1))
     for h in results['hypsometric']:
         print(f"f{h['fhr']:02d} hypsometric (2 m anchor) vs HRRR HGT, by level:")
         for name in ('hypsometric_2m', 'hypsometric_no2m', 'plain_temperature', 'standard_atmosphere'):
@@ -300,4 +304,4 @@ def main(cache: Path, out_dir: Path, date: str, cycle: int) -> None:
         for a, b in zip(c['after_codec'], c['no_codec']):
             print(f"  {a['height_m']:>6} m  codec mean {a['mean_abs_hPa']:.2f} p99 {a['p99_hPa']:.2f} "
                   f"max {a['max_hPa']:.2f} hPa   (no codec: mean {b['mean_abs_hPa']:.2f} max {b['max_hPa']:.2f})")
-    (out_dir / 'pressure.json').write_text(json.dumps(results, indent=1))
+    path.write_text(json.dumps(results, indent=1))
