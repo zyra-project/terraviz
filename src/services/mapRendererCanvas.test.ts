@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * What the globe's canvas tells a screen reader. Driven through
+ * `describeCanvas` with a stand-in map, following
+ * `mapRendererStyleDeadline.test.ts`: `init` needs a real MapLibre and
+ * a WebGL context, and the point here is the attributes.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { MapRenderer } from './mapRenderer'
+
+type Internals = {
+  map: unknown
+  projection: string
+  canvasId: string
+  describeCanvas(container: HTMLElement): void
+}
+
+function described(projection: 'globe' | 'mercator') {
+  const r = new MapRenderer()
+  const inner = r as unknown as Internals
+  const canvas = document.createElement('canvas')
+  // MapLibre's own markup, which the renderer replaces.
+  canvas.setAttribute('role', 'region')
+  canvas.setAttribute('aria-label', 'Map')
+  inner.map = { getCanvas: () => canvas }
+  inner.projection = projection
+  inner.canvasId = 'globe-canvas-1'
+  const container = document.createElement('div')
+  container.appendChild(canvas)
+  document.body.appendChild(container)
+  inner.describeCanvas(container)
+  return { r, canvas, container }
+}
+
+describe('the globe canvas', () => {
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it('hands its keys to the map, says what it is, and how to drive it', () => {
+    const { canvas } = described('globe')
+    // Not a picture: a screen reader would keep the arrow keys.
+    expect(canvas.getAttribute('role')).toBe('application')
+    expect(canvas.getAttribute('aria-roledescription')).toBe('3D globe')
+    expect(canvas.getAttribute('aria-label')).toBe('Earth')
+    expect(canvas.id).toBe('globe-canvas-1')
+    const hint = document.getElementById(canvas.getAttribute('aria-describedby')!)
+    expect(hint?.classList.contains('sr-only')).toBe(true)
+    expect(hint?.textContent).toMatch(/^Arrow keys move the globe/)
+  })
+
+  it('words the catalog\'s flat map as a map', () => {
+    const { canvas } = described('mercator')
+    expect(canvas.getAttribute('aria-roledescription')).toBe('map')
+    expect(canvas.getAttribute('aria-label')).toBe('World map')
+    const hint = document.getElementById(canvas.getAttribute('aria-describedby')!)
+    expect(hint?.textContent).toMatch(/^Arrow keys move the map/)
+  })
+
+  it('takes a name from whoever knows what the panel shows', () => {
+    const { r, canvas } = described('globe')
+    r.setCanvasDescription('Panel 2 of 4: Clouds')
+    expect(canvas.getAttribute('aria-label')).toBe('Panel 2 of 4: Clouds')
+  })
+
+  it('takes its key hint away with it', () => {
+    const { r, container } = described('globe')
+    ;(r as unknown as Internals).map = null
+    r.dispose()
+    expect(container.querySelector('.sr-only')).toBeNull()
+  })
+})

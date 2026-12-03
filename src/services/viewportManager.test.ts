@@ -73,6 +73,9 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
      *  is what let the whole `onContextLost` bridge go uncovered:
      *  deleting the manager's wiring left the suite green. */
     onContextLost: (() => void) | null = null
+    /** The canvas name the manager last set. */
+    description = ''
+    setCanvasDescription(text: string) { this.description = text }
     init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void }) {
       this.onContextLost = options?.onContextLost ?? null
     }
@@ -104,7 +107,8 @@ vi.mock('./mapRenderer', () => ({
 // Imports after mocks
 // ---------------------------------------------------------------------------
 
-import { ViewportManager, clampLayoutToPanelBudget } from './viewportManager'
+import { ViewportManager, clampLayoutToPanelBudget, globeLabel } from './viewportManager'
+import { until } from '../test-utils'
 import { setActiveMapRenderer } from './mapRenderer'
 
 // ---------------------------------------------------------------------------
@@ -416,6 +420,8 @@ describe('ViewportManager primary indicator', () => {
     expect(indicators).toHaveLength(4)
     expect(indicators[0].textContent).toBe('1')
     expect(indicators[3].textContent).toBe('4')
+    expect(indicators[1].getAttribute('aria-label')).toBe('Switch to panel 2')
+    expect(indicators[1].getAttribute('title')).toBe('Panel 2')
     vm.dispose()
   })
 
@@ -564,7 +570,36 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     // The date has to survive into the rendered text — the whole point
     // is telling the viewer which moment this panel is on instead.
     expect(notices[0].textContent).toContain('Mar 2, 2026')
-    expect(notices[0].getAttribute('role')).toBe('status')
+    vm.dispose()
+  })
+
+  it('reads a notice out once, through the page\'s live region, named by panel', async () => {
+    // A region created with its text already in it is not announced,
+    // and the notice is created the moment it is needed, so it is not
+    // a live region itself.
+    document.body.innerHTML = '<div id="a11y-announcer" aria-live="polite"></div>'
+    const live = document.getElementById('a11y-announcer')!
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    expect(grid.querySelector('.panel-time-notice')!.hasAttribute('role')).toBe(false)
+    await until(() => live.textContent !== '', 'the announcement')
+    expect(live.textContent).toBe('Panel 2: Showing Mar 2, 2026')
+
+    // A later check moving the date on is the same notice. Frame
+    // callbacks run in order, so one queued after it would come back
+    // only after an announcement it queued had landed.
+    live.textContent = ''
+    vm.setPanelTimeNotice(1, 'Mar 3, 2026')
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(live.textContent).toBe('')
+
+    // A different notice is new.
+    vm.setPanelStreamNotice(1, true)
+    await until(() => live.textContent !== '', 'the second announcement')
+    expect(live.textContent).toBe('Panel 2: Stopped updating')
     vm.dispose()
   })
 
@@ -624,7 +659,9 @@ describe('ViewportManager.setPanelLegend', () => {
     expect(legend).toHaveLength(1)
     const img = legend[0].querySelector('img') as HTMLImageElement
     expect(img.src).toBe('https://example.com/legend.png')
-    expect((legend[0] as HTMLButtonElement).getAttribute('aria-label')).toContain('Chlorophyll')
+    expect((legend[0] as HTMLButtonElement).getAttribute('aria-label')).toBe('Enlarge the legend for Chlorophyll')
+    // The button carries the name; the picture would only repeat it.
+    expect(img.alt).toBe('')
     vm.dispose()
   })
 
@@ -991,6 +1028,72 @@ describe('ViewportManager display notices', () => {
     const vm = new ViewportManager()
     vm.init(grid, '1')
     expect(() => vm.markPanelDisplayLost(3)).not.toThrow()
+    vm.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Globe names
+// ---------------------------------------------------------------------------
+
+describe('globeLabel', () => {
+  it('names one globe by what it shows', () => {
+    expect(globeLabel({ surface: null, volume: null }, 0, 1)).toBe('Earth')
+    expect(globeLabel({ surface: 'Sea Surface Temperature', volume: null }, 0, 1))
+      .toBe('Sea Surface Temperature')
+  })
+
+  it('says a 3D layer is there, over Earth or a dataset', () => {
+    expect(globeLabel({ surface: null, volume: 'Smoke' }, 0, 1)).toBe('Earth, with Smoke in 3D')
+    expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 0, 1)).toBe('Clouds, with Smoke in 3D')
+  })
+
+  it('numbers a globe when there are several', () => {
+    expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 1, 4))
+      .toBe('Panel 2 of 4: Clouds, with Smoke in 3D')
+  })
+})
+
+describe('ViewportManager globe names', () => {
+  it('names every globe, and numbers them again when the count changes', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    const first = vm.getRendererAt(0) as unknown as FakeMapRendererInstance
+    expect(first.description).toBe('Earth')
+
+    vm.setPanelSubject(0, { surface: 'Clouds', volume: null })
+    expect(first.description).toBe('Clouds')
+
+    vm.setLayout('2h')
+    const second = vm.getRendererAt(1) as unknown as FakeMapRendererInstance
+    expect(first.description).toBe('Panel 1 of 2: Clouds')
+    expect(second.description).toBe('Panel 2 of 2: Earth')
+
+    vm.setLayout('1')
+    expect(first.description).toBe('Clouds')
+    vm.dispose()
+  })
+
+  it('is inert for a slot that does not exist', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    expect(() => vm.setPanelSubject(3, { surface: 'Clouds', volume: null })).not.toThrow()
+    vm.dispose()
+  })
+})
+
+describe('ViewportManager loading overlay', () => {
+  it('says it is loading in the page\'s language, or the caller\'s message', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    vm.setPanelLoading(0, true)
+    const label = grid.querySelector('.panel-loading-label')!
+    expect(label.textContent).toBe('Loading\u2026')
+    vm.setPanelLoading(0, true, 'Fetching frames')
+    expect(label.textContent).toBe('Fetching frames')
     vm.dispose()
   })
 })

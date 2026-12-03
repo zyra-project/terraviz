@@ -39,6 +39,7 @@ import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
 import { t } from '../i18n'
+import { announcePolite } from '../ui/domUtils'
 import { maxVideoPanels } from '../utils/deviceCapability'
 
 /** Map the internal ViewLayout string into the bucket the analytics
@@ -124,6 +125,29 @@ export interface ViewportManagerCallbacks {
   getLayerIdForSlot?(slot: number): string | null
 }
 
+/** What one panel shows, for its accessible name. Titles, not ids:
+ *  `null` is the bare Earth, or no 3D layer. */
+export interface PanelSubject {
+  surface: string | null
+  volume: string | null
+}
+
+/**
+ * A globe's accessible name: what it shows, the 3D layer above it if
+ * there is one, and which panel it is when there are several. The key
+ * hint and the role description are read after it, so the name says
+ * only what differs between globes.
+ */
+export function globeLabel(subject: PanelSubject, index: number, count: number): string {
+  const surface = subject.surface || t('viewport.globe.earth')
+  const shown = subject.volume
+    ? t('viewport.globe.withVolume', { surface, volume: subject.volume })
+    : surface
+  return count > 1
+    ? t('viewport.globe.panel', { index: index + 1, count, subject: shown })
+    : shown
+}
+
 /** One panel in the grid. */
 interface Viewport {
   index: number
@@ -143,6 +167,11 @@ interface Viewport {
   /** True once this panel's WebGL context has been lost. Never unset
    *  while there is no repair — see `markPanelDisplayLost`. */
   displayLost: boolean
+  /** Which notice was last read aloud, so a date moving on within the
+   *  same notice is not announced again. */
+  announcedNotice: 'displayLost' | 'streamFailed' | 'timeMismatch' | null
+  /** What the panel shows, for the canvas's accessible name. */
+  subject: PanelSubject
   /** Floating per-panel colorbar for data-encoded datasets. Replaced
    *  wholesale rather than mutated, because a display change alters the
    *  gradient, the ticks and the accessible name together. */
@@ -187,6 +216,7 @@ export class ViewportManager {
     }
     this.refreshActiveRenderer()
     this.refreshPrimaryStyling()
+    this.renderGlobeLabels()
   }
 
   /**
@@ -246,6 +276,8 @@ export class ViewportManager {
     }
     this.refreshActiveRenderer()
     this.refreshPrimaryStyling()
+    // "Panel 2 of 4" is wrong on every panel once the count changes.
+    this.renderGlobeLabels()
     this.resizeAll()
 
     emit({
@@ -348,6 +380,25 @@ export class ViewportManager {
   }
 
   /**
+   * Say what a panel shows, for its globe's accessible name. Called on
+   * every legend refresh; an unchanged name is not rewritten, so a
+   * screen reader on the globe is not made to read it again.
+   */
+  setPanelSubject(slot: number, subject: PanelSubject): void {
+    const vp = this.viewports[slot]
+    if (!vp) return
+    vp.subject = { surface: subject.surface, volume: subject.volume }
+    vp.renderer.setCanvasDescription(globeLabel(vp.subject, slot, this.viewports.length))
+  }
+
+  /** Name every globe again, after the count or the subjects change. */
+  private renderGlobeLabels(): void {
+    for (const vp of this.viewports) {
+      vp.renderer.setCanvasDescription(globeLabel(vp.subject, vp.index, this.viewports.length))
+    }
+  }
+
+  /**
    * Mount, update, or clear the "not on the labelled date" notice.
    *
    * The multi-globe layout shows one time label for every panel, derived
@@ -424,30 +475,48 @@ export class ViewportManager {
     // Ordered by how much of the panel each explains. A dead context
     // takes the whole globe with it, so it outranks a dead stream,
     // which in turn outranks a frame that is merely behind the label.
-    const text = vp.displayLost
-      ? t('viewport.panel.displayLost')
+    const kind = vp.displayLost
+      ? 'displayLost'
       : vp.streamFailed
-        ? t('viewport.panel.streamFailed')
+        ? 'streamFailed'
         : vp.noticeDate
-          ? t('viewport.panel.timeMismatch', { date: vp.noticeDate })
+          ? 'timeMismatch'
+          : null
+    const text = kind === 'displayLost'
+      ? t('viewport.panel.displayLost')
+      : kind === 'streamFailed'
+        ? t('viewport.panel.streamFailed')
+        : kind === 'timeMismatch'
+          ? t('viewport.panel.timeMismatch', { date: vp.noticeDate ?? '' })
           : null
 
     if (!text) {
       if (vp.timeNotice) vp.timeNotice.classList.add('hidden')
+      vp.announcedNotice = null
       return
     }
 
     if (!vp.timeNotice) {
       const el = document.createElement('div')
       el.className = 'panel-time-notice'
-      // Assertive would interrupt; this is a correction to something
-      // already on screen, not an alert.
-      el.setAttribute('role', 'status')
       vp.container.appendChild(el)
       vp.timeNotice = el
     }
     if (vp.timeNotice.textContent !== text) vp.timeNotice.textContent = text
     vp.timeNotice.classList.remove('hidden')
+
+    // Spoken through the page's own live region rather than by making
+    // the notice one: a region created with its text already in it is
+    // not announced, and this one is created the moment it is needed.
+    // Polite, since it corrects something already on screen. Once per
+    // kind of notice, so a later check moving the date on is not read
+    // out again, and named by panel when there are several.
+    if (vp.announcedNotice !== kind) {
+      vp.announcedNotice = kind
+      announcePolite(this.viewports.length > 1
+        ? t('viewport.panel.notice', { index: slot + 1, notice: text })
+        : text)
+    }
   }
 
   /**
@@ -481,7 +550,8 @@ export class ViewportManager {
       btn.type = 'button'
       btn.className = 'panel-legend'
       const img = document.createElement('img')
-      img.alt = 'Dataset legend'
+      // The button carries the name; the picture adds nothing to it.
+      img.alt = ''
       btn.appendChild(img)
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation()
@@ -496,13 +566,11 @@ export class ViewportManager {
     if (img && img.src !== legendLink) {
       img.src = legendLink
     }
-    if (options.title) {
-      vp.legend.title = `${options.title} — tap to enlarge`
-      vp.legend.setAttribute('aria-label', `${options.title} legend — tap to enlarge`)
-    } else {
-      vp.legend.title = 'Dataset legend — tap to enlarge'
-      vp.legend.setAttribute('aria-label', 'Dataset legend — tap to enlarge')
-    }
+    const name = options.title
+      ? t('viewport.legend.enlarge', { title: options.title })
+      : t('viewport.legend.enlargeUntitled')
+    vp.legend.title = name
+    vp.legend.setAttribute('aria-label', name)
     // Stash the current click handler on the element so the single
     // stable click listener above can dispatch to the latest one.
     ;(vp.legend as HTMLButtonElement & { _onClick?: () => void })._onClick = options.onClick
@@ -547,15 +615,16 @@ export class ViewportManager {
     if (!overlay) {
       overlay = document.createElement('div')
       overlay.className = 'panel-loading hidden'
-      overlay.innerHTML = `
-        <div class="panel-loading-spinner"></div>
-        <span class="panel-loading-label">Loading\u2026</span>
-      `
+      const spinner = document.createElement('div')
+      spinner.className = 'panel-loading-spinner'
+      const text = document.createElement('span')
+      text.className = 'panel-loading-label'
+      overlay.append(spinner, text)
       vp.container.appendChild(overlay)
     }
 
     const label = overlay.querySelector('.panel-loading-label')
-    if (label) label.textContent = message || 'Loading\u2026'
+    if (label) label.textContent = message || t('viewport.panel.loading')
 
     overlay.classList.toggle('hidden', !isLoading)
   }
@@ -633,8 +702,8 @@ export class ViewportManager {
     indicator.type = 'button'
     indicator.className = 'viewport-indicator'
     indicator.textContent = String(index + 1)
-    indicator.title = `Panel ${index + 1}`
-    indicator.setAttribute('aria-label', `Switch to panel ${index + 1}`)
+    indicator.title = t('viewport.panel.indicator', { index: index + 1 })
+    indicator.setAttribute('aria-label', t('viewport.panel.switchTo', { index: index + 1 }))
     indicator.addEventListener('click', (ev) => {
       ev.stopPropagation()
       this.promoteToPrimary(index)
@@ -662,7 +731,13 @@ export class ViewportManager {
     const onMove = () => this.syncCameras(index)
     renderer.getMap()?.on('move', onMove)
 
-    this.viewports.push({ index, container, renderer, indicator, legend: null, colorbar: null, timeNotice: null, noticeDate: null, streamFailed: false, displayLost: false, onMove })
+    this.viewports.push({
+      index, container, renderer, indicator,
+      legend: null, colorbar: null, timeNotice: null, noticeDate: null,
+      streamFailed: false, displayLost: false, announcedNotice: null,
+      subject: { surface: null, volume: null },
+      onMove,
+    })
   }
 
   private destroyViewport(vp: Viewport): void {

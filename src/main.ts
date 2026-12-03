@@ -1090,7 +1090,7 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
+      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -2082,7 +2082,22 @@ class InteractiveSphere {
    * - Layout changed (panels added/removed)
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
+  /**
+   * Name every globe for a screen reader by what its panel shows: the
+   * dataset, the 3D layer over it, and which panel it is. Every panel,
+   * not only the primary, since a tour fills the others too.
+   */
+  private refreshGlobeLabels(): void {
+    for (let slot = 0; slot < this.panelStates.length; slot++) {
+      this.viewports.setPanelSubject(slot, {
+        surface: this.panelStates[slot]?.dataset?.title ?? null,
+        volume: this.panelVolumes.get(slot)?.title ?? null,
+      })
+    }
+  }
+
   private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
+    if (!options.volumeViewOnly) this.refreshGlobeLabels()
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
@@ -3242,7 +3257,7 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
+      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -3358,14 +3373,14 @@ class InteractiveSphere {
       this.writeDatasetUrl(newDataset.id, 'replace')
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
-      this.renderer?.setCanvasDescription(`3D globe showing ${newDataset.title}`)
+      this.refreshGlobeLabels()
     } else {
       const infoPanel = document.getElementById('info-panel')
       if (infoPanel) infoPanel.classList.add('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
-      this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
+      this.refreshGlobeLabels()
     }
     // Legend placement depends on primary (single-view uses the
     // info panel's thumbnail for the primary; multi-view always
@@ -4334,7 +4349,7 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
+      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -4439,7 +4454,7 @@ class InteractiveSphere {
       isMobile: this.isMobile,
       onOpenChat: this.browseOpenChat(),
     })
-    this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
+    this.refreshGlobeLabels()
     notifyDatasetChanged(null)
     setHelpActiveDataset(null)
   }

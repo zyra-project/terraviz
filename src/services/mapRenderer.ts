@@ -44,6 +44,7 @@ import {
 } from './datasetProbe'
 import { getSunPosition } from '../utils/time'
 import { logger } from '../utils/logger'
+import { t } from '../i18n'
 import { isMobile } from '../utils/deviceCapability'
 import { preloadLowZoomTiles } from './tilePreloader'
 import { emitCameraSettled, emit, reportError } from '../analytics'
@@ -383,6 +384,8 @@ export class MapRenderer implements GlobeRenderer {
    *  canvas per pointer event would allocate on every mouse move. */
   private container: HTMLElement | null = null
   private canvasId: string = 'globe-canvas'
+  /** The key hint the canvas's `aria-describedby` points at. */
+  private keyHint: HTMLElement | null = null
   /** Projection requested at init time. Stays `'globe'` for the
    *  main app; the catalog Map view (§6.9) opts into `'mercator'`.
    *  Reported via `getProjection()` so analytics / debug surfaces
@@ -632,11 +635,7 @@ export class MapRenderer implements GlobeRenderer {
       }
     })
 
-    // Accessibility
-    const canvas = this.map.getCanvas()
-    canvas.setAttribute('role', 'img')
-    canvas.setAttribute('aria-label', 'Interactive 3D globe visualization')
-    canvas.id = this.canvasId
+    this.describeCanvas(container)
 
     // Add earth tile layer (2d — renders below labels), then skybox layer
     // (3d — renders after everything, uses depth test for stars behind globe).
@@ -1023,6 +1022,8 @@ export class MapRenderer implements GlobeRenderer {
     if (!this.map) return null
     const marker = new maplibregl.Marker({ color: '#4da6ff' })
       .setLngLat([lng, lat])
+    // MapLibre's default name is its own untranslated "Map marker".
+    marker.getElement().setAttribute('aria-label', label || t('viewport.marker.label'))
     if (label) {
       const popupContent = document.createElement('div')
       popupContent.style.cssText = 'color:#fff;background:rgba(13,13,18,0.92);padding:6px 10px;border-radius:6px;font:13px/1.4 system-ui,sans-serif;white-space:nowrap;'
@@ -1427,7 +1428,11 @@ export class MapRenderer implements GlobeRenderer {
     const p = this.transectPoints[index]
     const marker = new maplibregl.Marker({ color: '#ffd166', draggable: true })
       .setLngLat([p.lon, p.lat])
-      .addTo(this.map)
+    marker.getElement().setAttribute(
+      'aria-label',
+      t(index === 0 ? 'viewport.marker.transectStart' : 'viewport.marker.transectEnd'),
+    )
+    marker.addTo(this.map)
     marker.on('drag', () => {
       const at = marker.getLngLat()
       this.transectPoints[index] = { lat: at.lat, lon: at.lng }
@@ -1549,9 +1554,42 @@ export class MapRenderer implements GlobeRenderer {
 
   // --- Canvas description ---
 
-  /** Update the canvas ARIA label. */
+  /**
+   * Make the canvas say what it is and how to drive it.
+   *
+   * MapLibre makes the canvas focusable and gives it the arrow keys
+   * (move), plus and minus (zoom) and Shift with the arrows (turn,
+   * tilt). It was marked `role="img"`, a picture, so a screen reader
+   * kept those keys for itself and said nothing about them:
+   * `application` hands them to the map, the role description says
+   * what it is, and the key hint is read after the name. The name is
+   * the panel's own, set through `setCanvasDescription` by whoever
+   * knows what the panel shows (`viewportManager`). The catalog's flat
+   * map gets the same, worded as a map.
+   */
+  private describeCanvas(container: HTMLElement): void {
+    if (!this.map) return
+    const canvas = this.map.getCanvas()
+    const flat = this.projection === 'mercator'
+    canvas.id = this.canvasId
+    canvas.setAttribute('role', 'application')
+    canvas.setAttribute('aria-roledescription', t(flat ? 'viewport.map.roleDescription' : 'viewport.globe.roleDescription'))
+    canvas.setAttribute('aria-label', t(flat ? 'viewport.map.label' : 'viewport.globe.earth'))
+    const keys = document.createElement('p')
+    keys.id = `${this.canvasId}-keys`
+    keys.className = 'sr-only'
+    keys.textContent = t(flat ? 'viewport.map.keyHint' : 'viewport.globe.keyHint')
+    container.appendChild(keys)
+    canvas.setAttribute('aria-describedby', keys.id)
+    this.keyHint = keys
+  }
+
+  /** The canvas's accessible name, read before its role description
+   *  and key hint. Unchanged text is not rewritten, so a caller can
+   *  set it on every refresh without a screen reader re-reading it. */
   setCanvasDescription(text: string): void {
-    this.map?.getCanvas().setAttribute('aria-label', text)
+    const canvas = this.map?.getCanvas()
+    if (canvas && canvas.getAttribute('aria-label') !== text) canvas.setAttribute('aria-label', text)
   }
 
   // --- Dataset overlays (Spike B) ---
@@ -1985,6 +2023,8 @@ export class MapRenderer implements GlobeRenderer {
    */
   dispose(): void {
     this.stopAutoRotate()
+    this.keyHint?.remove()
+    this.keyHint = null
     // A panel can be torn down (a 4→1 layout change) before the style
     // ever settles, and a pending deadline would then build layers on a
     // removed map.
