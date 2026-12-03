@@ -192,7 +192,7 @@ def codec_string(mp4: Path) -> str:
     if j >= 0:
         # The sample entry ahead of the box names it: avc1 keeps its
         # parameter sets in avcC, avc3 carries them in the stream.
-        entry = 'avc1' if b'avc1' in moov[:j] else 'avc3'
+        entry = 'avc1' if moov.rfind(b'avc1', 0, j) > moov.rfind(b'avc3', 0, j) else 'avc3'
         prof, compat, level = moov[j + 5], moov[j + 6], moov[j + 7]
         return f'{entry}.{prof:02X}{compat:02X}{level:02X}'
     j = moov.find(b'hvcC')
@@ -241,10 +241,18 @@ BUNDLE_README = """Volume march: device runs (Phase 0 of docs/VOLUMETRIC_DATA_PL
    (about five minutes). Each run gives up after three minutes and moves on.
 
    Keep the screen on throughout: a locked or sleeping screen stops the
-   run, and its result is marked as interrupted. On the iPhone, set
-   Settings > Display & Brightness > Auto-Lock to Never first (and back
-   afterwards). Keep the Quest on your head, or it sleeps when you take
-   it off. Make sure the desktop will not sleep either.
+   run, and its result is marked as interrupted.
+   - iPhone: turn Low Power Mode off first (it slows the phone, locks
+     the screen after 30 s and can stop the video playing), then set
+     Settings > Display & Brightness > Auto-Lock to Never. Put both back
+     afterwards.
+   - Quest: keep it on your head, or it sleeps when you take it off.
+   - Desktop: keep the browser tab in front and uncovered, with the
+     display on. A covered or minimised window counts as hidden, so do
+     not bring this terminal over it while it runs.
+
+   If the page crashes or reloads during a run, let it reload (or reload
+   it yourself): it records that run as crashed and moves on.
 4. Each run's numbers land in results/ next to serve.py and are
    summarised in the terminal. Send the results/ folder back.
 

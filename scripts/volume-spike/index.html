@@ -32,9 +32,13 @@ the stream, and sends its numbers to the machine serving this page. Nothing leav
 <p><small>Takes about five minutes. Plug the device in, close other tabs, and leave it alone until
 this page comes back. Each run gives up after three minutes and moves on.</small></p>
 <p><small>Keep the screen on for the whole run: a locked or sleeping screen stops it, and the result
-records that it was interrupted. On an iPhone set Settings, Display &amp; Brightness, Auto-Lock to Never
-first (and back afterwards). Keep a Quest on your head, or it sleeps when you take it off. Make sure a
-desktop or laptop will not sleep.</small></p>
+records that it was interrupted. On an iPhone, turn Low Power Mode off first (it slows the phone, locks
+the screen after 30 seconds and can stop the video playing), then set Settings, Display &amp; Brightness,
+Auto-Lock to Never (and both back afterwards). Keep a Quest on your head, or it sleeps when you take it
+off. On a desktop or laptop, keep this tab in front and uncovered with the display on: a covered or
+minimised window counts as hidden, and so does running the terminal over it.</small></p>
+<p><small>If the page crashes or reloads during a run, let it reload (or reload it yourself): it
+records that run as crashed and moves on to the next.</small></p>
 <p><small>Single runs:</small></p>
 <div id="runs"></div>
 <script>
@@ -68,12 +72,15 @@ fetch('runs.json').then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); r
 function check() {
   if (/[A-Za-z0-9]/.test(device())) {
     try { localStorage.setItem('march-device', device()) } catch {}
+    // A run started from here is a fresh one, even if it ran before in
+    // this tab: clear march.html's crash mark.
+    try { sessionStorage.removeItem('march-run') } catch {}
     input.removeAttribute('aria-invalid')
     hint.hidden = true
     return true
   }
   hint.hidden = false
-  hint.textContent = 'Name the device first, with at least one letter or number (for example quest3).'
+  hint.textContent = 'Name the device first, with at least one A-Z letter or digit (for example quest3).'
   input.setAttribute('aria-invalid', 'true')
   input.setAttribute('aria-describedby', 'hint')
   input.focus()

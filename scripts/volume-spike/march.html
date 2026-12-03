@@ -63,6 +63,12 @@ const result = { plan: PLAN, src: SRC, device: DEVICE, query: location.search, u
                  dpr: window.devicePixelRatio || 1, startedAt: new Date().toISOString(),
                  steps: [], video: null, errors: [] }
 window.__marchResult = null
+// Names the run on the server, so a POST retried after its answer was
+// lost is saved once. randomUUID needs a secure context; this does not.
+result.runId = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('')
+// performance.now() stops while an Apple device sleeps; the wall clock
+// does not. The difference between them, at the end, is the sleep.
+const clock0 = { perf: performance.now(), wall: Date.now() }
 let activeVideo = null
 let reported = false
 function log(s) { if (!reported) hud.textContent = s }
@@ -71,7 +77,7 @@ function log(s) { if (!reported) hud.textContent = s }
 // result that was interrupted says so rather than reading as slow.
 result.visibility = [{ type: 'load', state: document.visibilityState, atMs: Math.round(performance.now()) }]
 const noteVisibility = e => result.visibility.push({ type: e.type, state: document.visibilityState,
-                                                     atMs: Math.round(performance.now()) })
+                                                     atMs: Math.round(performance.now()), wallMs: Date.now() })
 document.addEventListener('visibilitychange', noteVisibility)
 window.addEventListener('pagehide', noteVisibility)
 
@@ -409,6 +415,7 @@ void main() {
   } else {
     video = await startVideo(L)
     activeVideo = video
+    if (reported) { video.stopRecording(); return }
   }
 
   async function startVideo(L) {
@@ -501,6 +508,9 @@ void main() {
     const until = performance.now() + SECONDS * 1000
     await new Promise(resolve => {
       const frame = now => {
+        // A run that has reported (timed out, lost its context) stops
+        // drawing, so it does not compete with its own POST.
+        if (reported) { resolve(); return }
         if (last !== null) intervals.push(now - last)
         last = now
         azimuth += 0.5
@@ -544,9 +554,11 @@ void main() {
   }
 
   for (const s of STEPS) {
+    if (reported) return
     render()
     result.steps.push(await timeSteps(s))
   }
+  if (reported) return
   if (video && Q.get('seek') === '1') await timeSeeks(video, L)
   draw(STEPS[STEPS.length - 1] || 64, 0)
   render()
@@ -563,6 +575,7 @@ void main() {
     const keys = ['steps', 'presented', 'dropped', 'skipped', 'badHeader', 'droppedByMetadata']
     const before = Object.fromEntries(keys.map(k => [k, stats[k]]))
     for (const k of [7, 2, 10, 4, 9]) {
+      if (reported) break
       const t0 = performance.now()
       stats.lastStep = null
       v.resetAssembly()
@@ -592,6 +605,10 @@ async function report() {
   if (result.visibility.some(e => e.state === 'hidden')) {
     result.errors.push('the page was hidden during the run (screen lock, app switch or headset removed); its timings are not reliable')
   }
+  result.clockDriftMs = Math.round((Date.now() - clock0.wall) - (performance.now() - clock0.perf))
+  if (result.clockDriftMs > 2000) {
+    result.errors.push(`the wall clock ran ${Math.round(result.clockDriftMs / 1000)} s ahead of the page's: the device slept during the run`)
+  }
   const v = result.video
   if (v && Array.isArray(v.uploadMs)) {
     const sorted = a => [...a].sort((x, y) => x - y)
@@ -616,18 +633,32 @@ async function report() {
     note.textContent = attempt === 1 ? 'Sending results to the server…' : `Sending results to the server (try ${attempt} of 3)…`
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), 10000)
+    let refused = false
     try {
       const r = await fetch('result', { method: 'POST', headers: { 'content-type': 'application/json' }, body,
                                         signal: abort.signal })
       if (r.ok) saved = (await r.json()).saved
-      else if (r.status < 500) break  // the server refused it; asking again will not change that
-    } catch {}
-    clearTimeout(timer)
+      else refused = r.status < 500  // the server refused it; asking again will not change that
+    } catch {
+    } finally {
+      clearTimeout(timer)
+    }
+    if (refused) break
     if (!saved && attempt < 3) await new Promise(r => setTimeout(r, 2000))
+  }
+  // Problems the HUD's own lines may not show (log() is quiet once a
+  // run has reported), so the person at the device knows to repeat it.
+  if (result.errors.length) {
+    const warn = document.createElement('div')
+    warn.style.cssText = 'margin-top:0.4em;color:#ffb3a7'
+    warn.textContent = 'Problems: ' + result.errors.join('; ')
+    hud.appendChild(warn)
   }
   if (saved) {
     note.textContent = `Saved on the server as ${saved}.`
+    setMarker({ query: location.search, state: 'reported' })
   } else {
+    setMarker(null)  // nothing was saved, so a reload should run it again
     // Not served by serve.py (or it is gone): hand the JSON over by hand.
     note.textContent = 'Not saved on a server. Copy this and send it on:'
     const ta = document.createElement('textarea')
@@ -674,18 +705,58 @@ async function next(k) {
   location.href = to
 }
 
-setTimeout(() => {
-  if (reported) return
-  result.errors.push(`run did not finish in ${TIMEOUT_S} s`)
+// A run that crashes the tab (8K on a phone is the likely case) never
+// reports, and Safari reloads it, often into the same crash. So a run
+// marks itself started in sessionStorage, which survives the reload, and
+// a page that finds its own run marked started records the crash and
+// moves on instead of running it again. index.html clears the mark when
+// a person starts runs, so running one again on purpose still works.
+const RUN_KEY = 'march-run'
+function getMarker() { try { return JSON.parse(sessionStorage.getItem(RUN_KEY) || 'null') } catch { return null } }
+function setMarker(m) {
+  try { if (m) sessionStorage.setItem(RUN_KEY, JSON.stringify(m)); else sessionStorage.removeItem(RUN_KEY) } catch {}
+}
+const prior = getMarker()
+if (prior && prior.query === location.search && prior.state === 'started') {
+  result.crashed = true
+  result.errors.push('the last attempt at this run ended without reporting: the page crashed or was reloaded')
   log(`error: ${result.errors.join('; ')}`)
   report()
-}, TIMEOUT_S * 1000)
-
-main().catch(e => {
-  result.errors.push(String(e && e.message || e))
-  log(`error: ${result.errors.join('; ')}`)
-  report()
-})
+} else if (prior && prior.query === location.search && prior.state === 'reported') {
+  // Saved already (the page went away during the countdown): go on.
+  log('This run is already saved on the server. Start it from the first page to run it again.')
+  reported = true
+  if (AUTO !== null) next(Number(AUTO))
+} else {
+  setMarker({ query: location.search, state: 'started' })
+  // Tell the server a run has started, so a run that dies without a
+  // word still shows in its terminal. Not saved as a result.
+  fetch('result', { method: 'POST', headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ phase: 'start', device: DEVICE, plan: PLAN, src: SRC, runId: result.runId }) })
+    .catch(() => {})
+  // Under 8K memory pressure a phone or headset may drop the GL context
+  // rather than the page. Drawing then costs nothing and the frame
+  // times would read as fast, so the run stops and says why.
+  canvas.addEventListener('webglcontextlost', e => {
+    e.preventDefault()
+    if (reported) return
+    result.errors.push('the WebGL context was lost (GPU reset or out of memory); this run has no real timings')
+    log(`error: ${result.errors.join('; ')}`)
+    report()
+  })
+  setTimeout(() => {
+    if (reported) return
+    result.errors.push(`run did not finish in ${TIMEOUT_S} s`)
+    log(`error: ${result.errors.join('; ')}`)
+    report()
+  }, TIMEOUT_S * 1000)
+  main().catch(e => {
+    if (reported) return
+    result.errors.push(String(e && e.message || e))
+    log(`error: ${result.errors.join('; ')}`)
+    report()
+  })
+}
 </script>
 </body>
 </html>

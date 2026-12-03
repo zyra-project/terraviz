@@ -16,10 +16,15 @@ Two jobs:
   HTTP on a LAN the browser withholds the clipboard, so the page
   cannot hand its results to a person any other way. Each lands as a
   JSON file in `results/` next to this script, named by device, plan
-  and time, and a one-line summary is printed here.
+  and the run's own id (so a retried POST is saved once), and a
+  one-line summary is printed here. A run also says when it starts,
+  which is printed and not saved, so a run that crashes its tab shows
+  as started and never finished.
 
 It listens on every interface of the machine it runs on, which is the
-point; run it on a network you trust, and stop it with Ctrl+C.
+point; run it on a network you trust, and stop it with Ctrl+C. It
+serves only the files that were in its folder when it started, so the
+results arriving there are not readable by anyone else on the network.
 """
 
 from __future__ import annotations
@@ -40,6 +45,12 @@ def safe_name(s: object, limit: int = 40) -> str:
     return re.sub(r'[^A-Za-z0-9_-]+', '-', str(s or ''))[:limit].strip('-') or 'unnamed'
 
 
+def printable(s: str) -> str:
+    """Page-supplied text with control characters replaced, so nothing a
+    client sends can drive the terminal."""
+    return re.sub(r'[\x00-\x1f\x7f-\x9f]', '?', s)
+
+
 def summary(r: dict) -> str:
     """One line a person can read as runs arrive."""
     bits = [f"{r.get('device') or '?'}", f"{r.get('plan')}", f"{r.get('src')}"]
@@ -58,21 +69,25 @@ def summary(r: dict) -> str:
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    """Static files (confined to the served folder by the base class's
-    path translation), single byte ranges, and `POST /result`."""
+    """The folder's own files, single byte ranges, and `POST /result`."""
 
+    root: Path = Path('.')
     results: Path = Path('results')
+    # The files in the folder when the server started. Anything else,
+    # results/ above all, is not served: a name check rather than a path
+    # comparison, which a case-insensitive disk or a symlink would defeat.
+    allowed: frozenset[str] = frozenset()
 
     def send_head(self):
         path = Path(self.translate_path(self.path))
-        # Results are for whoever runs this, not for everyone on the LAN.
-        if path == self.results or self.results in path.parents:
+        if path != self.root and (path.parent != self.root or path.name not in self.allowed):
             self.send_error(404)
             return None
         rng = self.headers.get('Range')
         if not rng or not path.is_file():
             return super().send_head()
-        m = re.match(r'bytes=(\d*)-(\d*)$', rng)
+        # Bounded digits: a range nobody's file reaches is ignored, not parsed.
+        m = re.match(r'bytes=(\d{0,18})-(\d{0,18})$', rng)
         if not m or not (m.group(1) or m.group(2)):
             return super().send_head()
         if m.group(1) and m.group(2) and int(m.group(2)) < int(m.group(1)):
@@ -130,30 +145,43 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         raw = self.rfile.read(n)
         try:
-            r = json.loads(raw)
+            # UTF-8 only, so every saved file reads the same way anywhere.
+            r = json.loads(raw.decode('utf-8'))
             if not isinstance(r, dict):
                 raise ValueError('not an object')
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
             self.send_error(400)
             return
+        if r.get('phase') == 'start':
+            self.answer({'started': True})
+            print(printable(f"  started {r.get('device') or '?'} {r.get('plan')} {r.get('src')}"), flush=True)
+            return
         self.results.mkdir(exist_ok=True)
-        stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-        name = '_'.join([safe_name(r.get('device')), safe_name(r.get('plan')), safe_name(r.get('src')), stamp])
+        run = safe_name(r.get('runId'), 24) if r.get('runId') else datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        name = '_'.join([safe_name(r.get('device')), safe_name(r.get('plan')), safe_name(r.get('src')), run])
         path = self.results / f'{name}.json'
-        # The page's own bytes, as sent: nothing here re-serialises them.
-        path.write_bytes(raw)
+        repeat = path.exists()
+        if not repeat:
+            # The page's own bytes, as sent: nothing here re-serialises them.
+            path.write_bytes(raw)
         # Answer before printing, so nothing about the summary can make a
         # saved run look failed to the page (which would stop a run-all).
-        body = json.dumps({'saved': path.name}).encode()
+        self.answer({'saved': path.name})
+        if repeat:
+            print(f'  {path.name} again (a retry); kept the first', flush=True)
+            return
+        try:
+            print(f'  saved {path.name}\n    {printable(summary(r))}', flush=True)
+        except Exception as e:  # a result shaped unexpectedly is still saved
+            print(f'  saved {path.name} (no summary: {printable(str(e))})', flush=True)
+
+    def answer(self, obj: dict) -> None:
+        body = json.dumps(obj).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        try:
-            print(f'  saved {path.name}\n    {summary(r)}', flush=True)
-        except Exception as e:  # a result shaped unexpectedly is still saved
-            print(f'  saved {path.name} (no summary: {e})', flush=True)
 
     def log_message(self, fmt, *args):
         # Range requests from a playing video are many and uninteresting.
@@ -186,7 +214,9 @@ def serve(folder: Path, port: int = 8792) -> None:
     folder = folder.resolve()
 
     class Bound(Handler):
+        root = folder
         results = folder / 'results'
+        allowed = frozenset(p.name for p in folder.iterdir() if p.is_file())
 
         def __init__(self, *a, **k):
             super().__init__(*a, directory=str(folder), **k)
