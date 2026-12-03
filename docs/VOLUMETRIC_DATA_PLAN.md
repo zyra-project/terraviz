@@ -1,6 +1,8 @@
 # Volumetric data: packed vertical levels, raymarched on the globe
 
-**Status: draft for review; Phase 1 built.** Nothing renders yet. This plan proposes
+**Status: draft for review; Phase 1 built, Phase 2 built to 2d.** A
+volume draws on the globe only over a synthetic fixture behind the dev
+server; no volume dataset can be published yet. This plan proposes
 carrying a 3D gridded field (smoke first) as a stack of vertical
 levels packed into **one data-encoded video frame**, putting it back
 together in the browser as a **spherical shell**, and **raymarching**
