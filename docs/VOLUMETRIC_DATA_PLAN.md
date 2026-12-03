@@ -7,14 +7,19 @@ together in the browser as a **spherical shell**, and **raymarching**
 that shell, with a vertical exaggeration the viewer can change while
 it plays. It covers both the flat-screen globe, tilted, and VR/AR.
 The maintainer settled the plan's open questions on 3 December 2026
-([§Decisions taken](#decisions-taken)). The engineering choices under
-§Proposed still wait on review and on Phase 0's measurements.
+([§Decisions taken](#decisions-taken)). Phase 0's offline half reported
+the same day ([§Phase 0 results](#phase-0-results)): seams and pressure
+pass, and the value error's tail is a CRF choice left for review. The
+engineering choices under §Proposed still wait on review and on Phase
+0's device timing.
 
 **Last reviewed:** 2026-12-03 (first draft, from desk reading of the
 render paths plus HRRR native- and pressure-level inventories, the RRFS
 retrospective inventory and a GEFS-Aerosols listing read off the open
-buckets; open questions settled the same day).
-**Revisit when:** the Phase 0 spike reports; a first 3D source other
+buckets; open questions settled the same day; Phase 0's offline
+measurements folded in the same day).
+**Revisit when:** Phase 0's device runs report (desktop Chrome, an
+iPhone, a Quest 3); a first 3D source other
 than HRRR is chosen, RRFS above all, which is to replace HRRR once its
 3D smoke can be fetched from CI; the HEVC 8192×4096 rung
 ([`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
@@ -122,7 +127,10 @@ re-encode.
   Over CONUS on HEVC 8K that is 2048×1024 tiles, within about 25% of
   HRRR's 3 km. The format and client are still built for several
   frames per timestep. Phase 0's `F = 2` measurements decide whether a
-  later dataset, or a republish of this one, goes native.
+  later dataset, or a republish of this one, goes native. Offline,
+  native costs about a fifth more bitrate at equal error; the device
+  cost of its second frame is still owed
+  ([§Phase 0 results](#phase-0-results)).
 - **Vertical exaggeration is live and client-side.** A uniform, not a
   publish setting.
 
@@ -254,8 +262,11 @@ data to zero costs bits and rings into the data. A replicated edge is
 continuous, so the codec spends nothing there and the loop filters
 smear copies of the edge into the gutter, not the neighbour into the
 data. 512, 1024 and 2048 are all multiples of 64, so the shipped
-frame sizes tile cleanly. The gutter width is a guess until Phase 0
-measures seam bleed against it.
+frame sizes tile cleanly. Phase 0 measured the gutter against 0, 4
+and 16 px: at 8 px seam texels are no worse than the rest on HEVC or
+H.264, and without one H.264 carries errors of tens of codes across a
+seam ([§Seam bleed against gutter
+width](#seam-bleed-against-gutter-width)).
 
 ### The codec: HEVC at 8192×4096
 
@@ -372,7 +383,9 @@ a frame. And **near-native at one frame is within about 25% of native
 everywhere in the box** (worst at the southern edge, finer than native
 in the north). The first dataset takes near-native (§Decisions
 taken). Whether that last 25% is worth a second frame per timestep is
-what Phase 0's `F = 2` measurements decide.
+what Phase 0's `F = 2` measurements decide: about 1.2× the bitrate at
+equal error offline, with the device half owed
+([§Phase 0 results](#phase-0-results)).
 
 **A native-grid option, later.** Equirect at native spacing costs
 about 60% more texels than the model's own grid here (3.0 MP against
@@ -390,9 +403,13 @@ later option, not v1.
 
 ### When one frame isn't enough: several frames per timestep
 
-A timestep can span `F` consecutive frames. The stream runs at
-exactly `F` times the companion's frame rate, so the two have the
-**same duration**. Every clock in the app agrees about where a
+A timestep can span `F` consecutive frames. Both streams are 30 fps
+with the **same duration**: the transcode holds each companion frame
+`30 / playback_fps` copies and each volume frame
+`30 / (playback_fps × F)`, so `playback_fps × F` must divide 30, which
+caps `playback_fps` at 15 for `F = 2`
+([§Frames per timestep, at 30 fps](#frames-per-timestep-at-30-fps)).
+Every clock in the app agrees about where a
 timestep starts: the date mapping, tours' `setTime`, and the
 multi-monitor outputs steering the companion by position ratio.
 `videoTimeToDate` and the time label quantise to timesteps, not
@@ -440,11 +457,16 @@ headers disagree.
 **Seeking and keyframes.** A seek lands on a frame. With a keyframe on
 frame 0 of every timestep, any timestep decodes from its own start,
 at the cost of more keyframes than a free-running encode would choose.
-Phase 0 measures the bitrate of both.
+Phase 0 measured both: a keyframe per timestep doubles the steady
+bitrate and costs about 1.6× at equal error, and x265 makes a forced
+frame a keyframe only with `-forced-idr 1` ([§Native resolution at two
+frames per timestep](#native-resolution-at-two-frames-per-timestep)).
 
-**The cost of `F`, honestly.** Decode and upload both run at `F` times
-the timestep rate. Hourly model data shown at 4–8 timesteps a second
-is 8–16 decoded 8K frames a second at `F = 2`, well inside what
+**The cost of `F`, honestly.** The decoder runs at 30 fps whatever `F`
+is, since held copies are coded as near-empty frames. What grows with
+`F` is the distinct frames to copy into the array, `playback_fps × F` a
+second if the client skips held copies by their media time: 6–10 8K
+frames a second at `F = 2` for 3–5 timesteps a second, well inside what
 hardware HEVC decoders do, but it has to be measured on a Quest. Above
 `F ≈ 4` the reference-buffer limit bites, memory doubles again, and
 the right answer is probably not video at all: a compressed per-timestep
@@ -527,8 +549,14 @@ The client computes `p = p_s · r_k` at each level and interpolates
 **ln p linearly in height** between levels. Pressure is close to
 exponential in height, so ln p is close to linear and p is not.
 
-**Expected accuracy, to be measured in Phase 0.** Per-level ranges
-are what make 8 bits enough. At 6 km above ground `r` only spans about
+**Accuracy, measured in Phase 0** ([§Carried
+pressure](#carried-pressure)): a mean under 1 hPa and a 99th percentile
+under 4 hPa at every height to 12 km. The worst columns, about 13 hPa,
+are steep terrain, where the quarter-resolution ratio is smoothed
+across a peak. Both tiles have to be **dilated into no-data** before
+encoding, as a gutter is into the margin, or a linear sample near the
+domain's edge blends in the far end of a ratio's range. The reasoning
+that predicted it: per-level ranges are what make 8 bits enough. At 6 km above ground `r` only spans about
 0.43–0.49 between a cold column and a hot one, so a code is a small
 fraction of a hPa. Surface pressure over CONUS (~600–1040 hPa) is
 ~1.7 hPa per code. With a code of compression error on each, and some
@@ -695,7 +723,7 @@ prints, so it gets three tiers and an explicit refusal:
 | Method | Needs | Error | Use |
 |---|---|---|---|
 | **The model's own geopotential height** on the same levels | `HGT` per level | The model's own: the heights its dynamics used | **Default** |
-| **Hypsometric integration** up from the surface | `PRES:surface`, `HGT:surface`, `TMP` and `SPFH` per level | Expected metres to tens of metres; measured in Phase 0 | When `HGT` is not published |
+| **Hypsometric integration** up from the surface | `PRES:surface`, `HGT:surface`, `TMP` and `SPFH` per level | RMS 0.5–16 m by level against HRRR's `HGT`, 95th percentile within 25 m (Phase 0) | When `HGT` is not published |
 | **A standard atmosphere** (US Standard Atmosphere 1976) | Nothing | Hundreds of metres aloft | **Refused by default.** Opt-in, recorded as `heightSource: 'standard-atmosphere'`, and the UI calls the heights approximate |
 
 The standard atmosphere is the conversion everyone reaches for, and
@@ -744,10 +772,11 @@ geopotential height and goes through the geometric correction above.
 **Measured, not assumed.** HRRR's `wrfprs` publishes the inputs and
 the answer side by side: 40 isobaric levels from 1013.2 to 50 hPa,
 each with `HGT`, `TMP` and `SPFH`, plus `PRES:surface` and
-`HGT:surface` (2026-12-01 00z f01 inventory). Phase 0 integrates
-heights from temperature and humidity and compares them, column by
-column, with HRRR's own `HGT`. That gives the fallback's real error
-before anything depends on it, with no smoke involved.
+`HGT:surface` (2026-12-01 00z f01 inventory). Phase 0 integrated
+heights from temperature and humidity and compared them, column by
+column, with HRRR's own `HGT`: RMS 0.5–16 m by level, 95th percentile
+within 25 m, growing with height
+([§Pressure to height](#pressure-to-height)).
 
 **Underground levels.** A pressure level higher than the surface
 pressure is underground: 1000, 925 and 850 hPa beneath the Rockies.
@@ -757,10 +786,14 @@ below `HGT:surface`) and never interpolated from. That leaves a gap
 between the ground and the first real level above it, up to one level
 spacing (25 hPa in HRRR's file, a couple of hundred metres). It is
 filled by interpolating up from a near-surface field when the model
-has one (HRRR's `MASSDEN:8 m above ground`). Otherwise the lowest real
-level is held down to the ground. The sidecar's `nearSurface` records
-which, because a reader studying surface smoke needs to know whether
-the bottom of the volume was measured or held.
+has one. Otherwise the lowest real level is held down to the ground.
+The sidecar's `nearSurface` records which, because a reader studying
+surface smoke needs to know whether the bottom of the volume was
+measured or held. HRRR's `MASSDEN:8 m above ground` looks like such a
+field and is not: Phase 0 found it equal to hybrid level 1 to GRIB
+packing precision in every hour, so a planner checks a near-surface
+record against the levels and records `held` when it repeats one
+([§A finding about HRRR's near-surface smoke](#a-finding-about-hrrrs-near-surface-smoke)).
 
 **Hybrid levels** are the same problem one step earlier: each level's
 pressure is `a_k + b_k · p_s`, and HRRR's `wrfnat` publishes it
@@ -816,15 +849,24 @@ it with three changes, none specific to volumes in kind:
   Phase 1 settles on (fMP4 HLS or progressive MP4). The bitrate cap
   has to scale with the pixel count; that plan measured a 25 Mbps cap
   corrupting values at 8K.
-- **A frame rate of `F` times the companion's** when a timestep spans
-  `F` frames, so both streams have the same duration.
-- **Keyframes on frame 0 of every timestep** when `F > 1`, if Phase 0
-  finds the bitrate cost acceptable.
+- **An input rate of `playback_fps × F`** when a timestep spans `F`
+  frames, still written at 30 fps, so each frame is held
+  `30 / (playback_fps × F)` copies and both streams have the same
+  duration. The planner refuses a combination that does not divide 30:
+  above 30 the output drops frames, which for a volume drops levels.
+- **Keyframes on frame 0 of every timestep** when `F > 1`, if their
+  cost is accepted: Phase 0 measured about 1.6× the bitrate at equal
+  error. With x265 they need `-forced-idr 1`, or each forced frame is an
+  I-frame that is not a seek point.
 
 Value fidelity tracks bits per pixel, and an atlas has more edges than
-one field (tile seams, sixteen sets of plume boundaries). Smoke is
-sparse, which helps a lot, but the per-level error at the chosen
-bitrate is a Phase 0 measurement.
+one field (tile seams, sixteen sets of plume boundaries). Phase 0
+measured it ([§Value error](#value-error)): at CRF 18 the atlas's
+tail matches today's 2D encode's, a sixth of smoke texels more than a
+code off; CRF 6 brings that to one in ninety at under a fifth of the 8K
+cap, and the cap never binds. The CRF also has to be chosen at the
+dataset's own `playback_fps`, since fewer held copies give a timestep's
+frame fewer bits.
 
 ---
 
@@ -1023,8 +1065,9 @@ A `THREE.Mesh` shell with the shared GLSL in a `ShaderMaterial`
   want a **fly-to-region** on load (scale and turn the globe so the
   bbox faces the viewer), or nobody finds them.
 - **Your head in the smoke** is a normal case, not an edge case. The
-  back-face start handles it. The near plane still clips, and Phase 0
-  should check how that looks.
+  back-face start handles it. The near plane still clips, and how that
+  looks is owed with Phase 3's VR path (the march page has no headset
+  view).
 - **No terrain in VR**, so the floor is the sphere and above-ground
   heights sit on it correctly. If VR terrain displacement is built
   later, it lifts the floor the same way the 2D path does.
@@ -1110,7 +1153,7 @@ once the readout exists.
 
 | Phase | What | Gate |
 |---|---|---|
-| **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building |
+| **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
@@ -1121,6 +1164,311 @@ once the readout exists.
 Phase 0 comes first for the same reason the luma range check came
 first upstream: it is cheap, and a seam-bleed or frame-time failure
 is total rather than partial.
+
+## Phase 0 results
+
+**Status: offline half measured, 3 December 2026; device timing owed.**
+The encodes, the round trips and the pressure checks ran in a Linux
+container (4 cores, 15 GB, ffmpeg 6.1 with libx264 and libx265). The
+march page that times desktop Chrome, an iPhone and a Quest 3 is built
+and checked in headless Chromium, but a cloud container is not on a
+network those devices can reach, so the gate's frame-time half is still
+open (§Still owed). The spike is
+[`scripts/volume-spike/`](../scripts/volume-spike/spike.py); every
+number below is in its `out/results.json` and `out/pressure.json`.
+
+### The case
+
+HRRR's 15z run on 7 June 2023, forecast hours 1–12: the Canadian
+wildfire smoke over the Northeast, aloft and at the surface, over
+terrain. `MASSDEN` and `HGT` on 50 native levels, fetched by byte range
+from `noaa-hrrr-bdp-pds` (~150 MB an hour), are put on the plan's
+fifteen heights above ground with HRRR's own geopotential height (the
+default tier, through the latitude-dependent geometric correction).
+`vmax` is the 99.9th percentile across every level and hour,
+3.35×10⁻⁷ kg m⁻³ (335 µg m⁻³, so a code is 1.31 µg m⁻³); `vmin` is 0.
+Each level is regridded nearest-neighbour onto its tile raster, step 4
+of [§A value-exact packing step](#a-value-exact-packing-step). "Smoke texels" are those at or above the palette's
+transparent range (code 12): 2.8% of all level texels; 83% are exactly
+zero.
+
+Four packings, each with the elevation tile:
+
+| Plan | Frame | Codec | Grid | Level raster | Frames a timestep |
+|---|---|---|---|---|---|
+| near-native | 8192×4096 | HEVC | 4×4, pitch 2048×1024 | 2032×1008 at an 8 px gutter (~3.3 km) | 1 |
+| native | 8192×4096 | HEVC | 3×3, pitch 2624×1216 | 2563×1186 (HRRR's 3 km) | 2, with header |
+| control | 4096×2048 | H.264 | 4×4, pitch 1024×512 | 1008×496 at 8 px | 1 |
+| today's 2D | 4096×2048 | H.264 | one level as the whole frame | 4096×2048 | 1 |
+
+The encode is the repo's (`buildFfmpegArgs` for a data-encoded
+rendition: `flags=neighbor`, `main`, `yuv420p`, `-preset slow`,
+`-crf 18`, `-r 30`, a 180-frame GOP, no scene cuts), HEVC swapped in as
+`encode-geotiff-sequence.ts` does it, the cap scaled by pixel count
+(100 Mbps at 8192×4096). Frames are held as production holds them: at
+`playback_fps` 3 each timestep is ten copies at 30 fps. Decoding is
+ffmpeg's; H.264 and HEVC decoding are bit-exact by specification, so its
+Y plane is what any conforming browser decoder produces, and the
+browser's limited-to-full expansion is applied after it. Errors are in
+8-bit codes on the first copy of each timestep over the second half of
+the run, after the rate buffer has settled. Bitrates are the steady
+window's, from the packets: a 12-timestep clip's single opening keyframe
+is 6–16% of its bytes, and a production GOP is 180 frames.
+
+ffmpeg's gray-to-Y′CbCr conversion squeezes 0–255 into 16–235 and the
+browser expands it back, so 36 of the 256 codes come back one off before
+the codec touches anything
+([`DATA_ANALYSIS_PLAN.md`](DATA_ANALYSIS_PLAN.md) §The transport
+lattice). Every error below includes that lattice; "within one code" is
+this transport's floor, not zero.
+
+### Seam bleed against gutter width
+
+The real case is a poor seam test: the bbox's edges are outside HRRR's
+domain, so no smoke touches a seam. A second box (31–47°N, 100–66°W)
+fills every tile edge with data. Seam texels are those within 4 px of a
+tile edge that has another tile or the frame's margin across it (the
+picture boundary has no neighbour and is left out):
+
+| Gutter | 8K HEVC seam MAE | worst | 4K H.264 seam MAE | worst |
+|---|---|---|---|---|
+| 0 px | 0.72 | 12 | 1.15 | 56 |
+| 4 px | 0.65 | 12 | 1.10 | 24 |
+| 8 px | 0.62 | 12 | 1.04 | 16 |
+| 16 px | 0.63 | 8 | 1.10 | 50 |
+| all smoke texels, for comparison (8 px) | 0.69 | 17 | 1.06 | 63 |
+
+Without a gutter, seam texels are about 4% worse than smoke texels as a
+whole on HEVC and 10% worse on H.264, and H.264 carries a 56-code texel
+across a seam. At 8 px they are no worse than the rest on either codec. The
+gutter costs nothing measurable in bitrate. The design's 64-aligned
+pitch and 8 px replicated gutter stand; seam bleed does not sink it.
+
+### Value error
+
+At the repo's CRF 18, smoke texels on every level:
+
+| Plan | MAE | > 1 code | worst | Steady bitrate |
+|---|---|---|---|---|
+| near-native 8K HEVC | 0.79 | 16.9% | 58 (76 µg m⁻³) | 4.9 Mbps |
+| native 8K HEVC, `F = 2` | 1.05 | 24.8% | 29 | 4.0 Mbps |
+| control 4K H.264 | 1.34 | 34.2% | 62 | 2.2 Mbps |
+| **today's 2D**, one level, 4K H.264 | 0.93 | 21.3% | 64 | 2.1 Mbps |
+
+Per level, near-native's MAE runs 0.68–0.92 on the levels that carry
+smoke; the elevation tile is 0.27 codes (4 m). Three things follow.
+
+- **The plan's gate (per-level MAE within one code) passes for
+  near-native, and is the wrong gate.** One smoke texel in six is more
+  than a code off, and the worst are tens of codes, on the plume edges
+  that nearest-neighbour regridding makes sharp. Across all texels,
+  smoke or none, the MAE is 0.07, which is why a mean hides this.
+- **The volume is no worse than what ships.** The same level encoded the
+  way a 2D data-encoded dataset is encoded today has the larger tail
+  (21% and 64 codes). The tail is CRF 18's, not the atlas's.
+- **The cap never binds.** Every 8K encode in the matrix sits between 4
+  and 33 Mbps against a 100 Mbps cap, so CRF alone sets the quality, and
+  the 4K-against-8K rows compare two codecs at one CRF, which is not one
+  quality target (`encode-geotiff-sequence.ts` says the same).
+
+CRF sets the tail directly (near-native, steady window):
+
+| CRF | MAE | > 1 code | worst | Steady bitrate |
+|---|---|---|---|---|
+| 18 | 0.79 | 16.9% | 58 | 4.9 Mbps |
+| 12 | 0.46 | 5.9% | 22 | 8.9 Mbps |
+| 6 | 0.18 | 1.1% | 6 | 17.7 Mbps |
+
+At CRF 6 the codec's own error (before the lattice) is more than one Y′
+step for one smoke texel in 46,000; nearly all that remains is the
+lattice. That is 18% of the 8K cap.
+
+**Cadence matters as much as CRF.** At 15 timesteps a second (two held
+copies, or one at `F = 2`) the same CRF 18 gives near-native 1.21 codes
+and 29% over one, native 1.27 and 31% with a 112-code worst texel, the
+control 2.16 and 49%. The likely reason is x265's and x264's lookahead
+giving more bits to a frame that many later frames copy: ten held copies
+earn a timestep's first frame a lower quantiser than two do. Whatever
+the mechanism, a CRF chosen at one `playback_fps` does not hold at
+another, and the per-dataset planner has to measure at the dataset's own
+cadence. (The 15-a-second clips are 0.8 s, so their bitrates are
+indicative only.)
+
+### Native resolution at two frames per timestep
+
+At equal error (interpolated in log bitrate between CRFs), native costs
+about **1.2× near-native's bitrate** (5.9 against 4.9 Mbps at
+near-native's CRF 18 error; 11.1 against 8.9 Mbps at its CRF 12 error),
+for 1.48× the texels per level: HRRR's own 3 km against ~3.3 km. Its
+cost is not bits but the second decoded and uploaded 8K frame per
+timestep, which is the device question below. The decoder runs at
+30 fps whatever `F` is (held copies are coded as near-empty frames);
+what grows with `F` is the distinct frames to copy into the array,
+`playback_fps × F` a second, if the client skips held copies by their
+media time. The march page copies every presented frame, the worst
+case.
+
+**Headers survive.** 0 bad of 528 header reads (every copy of every
+frame, across the six native encodes at CRF 6–18, 3 and 15 timesteps a
+second, with and without keyframes), and again after a second lossy
+generation through VP9 in headless Chromium. The four-bit check passes
+one corruption in sixteen; the format should spend more of the strip on
+it.
+
+**A keyframe on every timestep roughly doubles the steady bitrate**
+(8.3 against 4.0 Mbps for native at 3 a second; 33 against 15 at 15 a
+second). It also lowers the error (1.05 → 0.86 codes), so at equal
+error the cost is about 1.6×. A production stream without them carries
+one keyframe per 180 frames (~0.2 Mbps here). **x265 needs
+`-forced-idr 1`** for `-force_key_frames` to make keyframes: without it
+each forced frame is a non-IRAP I-frame and every seek still decodes
+from the GOP's start. Nothing in the repo forces keyframes today, so
+nothing shipped is affected; Phase 4's transcode will need it if it
+keeps keyframes per timestep.
+
+### Frames per timestep, at 30 fps
+
+The plan said the stream runs at `F` times the companion's frame rate.
+The transcode does not work that way: it reads frames at
+`-framerate playback_fps` and always writes 30 fps, holding each frame
+`30 / playback_fps` copies. With `F` frames per timestep the volume's
+input rate is `playback_fps × F`, each frame is held
+`30 / (playback_fps × F)` copies, and both streams stay at 30 fps with
+the same duration. Two consequences. `playback_fps × F` must divide 30,
+or the hold rounds and timesteps drift against the companion; and above
+30 the `-r 30` output **drops** frames, which for a volume means dropped
+levels. The planner has to refuse such a combination, not only the
+client. At `F = 2` that caps `playback_fps` at 15.
+
+### Pressure to height
+
+Hypsometric integration up from the surface, against HRRR's own `HGT`
+on its 40 isobaric levels, 1.9 million columns, forecast hours 1 and 6
+(f06 shown; f01 within a few metres, except where noted):
+
+| Method | Bias by level | RMS | 95th percentile | Worst column |
+|---|---|---|---|---|
+| Virtual temperature, 2 m anchor | +0.1 m (1013 hPa) to +15 m (50 hPa) | 0.5–16 m | ≤ 25 m | 53 m (66 m at f01) |
+| Same, anchored on the first level above ground | the same to under a metre | | | 52 m |
+| Plain temperature (no moisture) | +0.3 m to −12 m (400 hPa) | 0.5–15 m | ≤ 26 m | 49 m |
+| US Standard Atmosphere 1976 | +13 m to −337 m (200 hPa) | 29–373 m | ≤ 575 m | 686 m |
+
+The fallback tier is metres to tens of metres, as the plan expected, and
+growing with height as an integration does. The 2 m anchor buys almost
+nothing over the first level's own temperature. Leaving out moisture
+changes where the error sits more than how large it is (−12 m at
+400 hPa instead of +15 m at 50 hPa); the virtual-temperature form stays
+the one to build, and the top's residual is a question for whoever
+builds the tier, not a reason to drop it. The standard atmosphere's
+hundreds of metres confirm refusing it unless opted into.
+
+### Carried pressure
+
+Thirteen heights, 0–12 km, packed the way §Pressure describes: surface
+pressure in slot 14 of the near-native layout, and each height's ratio
+`r = p / p_s` in a 4×4 grid of 496×240 sub-tiles in slot 15, a quarter of
+the level raster's resolution, each on its own range. The client's
+reconstruction (`p = p_s · r`, `r` sampled bilinearly) was compared with
+HRRR's own pressure at the same heights (its native levels, ln p linear
+in height), forecast hours 1–6 at CRF 18, over in-domain texels at least
+two sub-texels (8 px) from the domain edge:
+
+| Height | Mean | 99th percentile | Worst | Without the codec: mean, worst |
+|---|---|---|---|---|
+| 0 m | 0.96 hPa | 3.9 hPa | 10.9 hPa | 0.38, 0.8 hPa |
+| 1 km | 0.87 | 3.6 | 10.2 | 0.37, 4.3 |
+| 3 km | 0.75 | 3.3 | 10.5 | 0.38, 9.3 |
+| 6 km | 0.60 | 3.2 | 12.7 | 0.36, 12.0 |
+| 8 km | 0.53 | 3.3 | 13.6 | 0.35, 13.1 |
+| 12 km | 0.35 | 2.4 | 11.1 | 0.25, 10.5 |
+
+- **"A few hPa" holds for the bulk**: a mean under 1 hPa and a 99th
+  percentile under 4 hPa at every height, against tens of hPa for the
+  standard atmosphere. Near the ground the codec dominates: surface
+  pressure spans 628–1020 hPa, 1.54 hPa a code, and its worst texel is
+  about seven codes off.
+- **The worst columns are terrain, and not the codec.** All six worst
+  sit on Mount Rainier's summit or in a deep valley in southern British
+  Columbia, and the no-codec maxima are the same size: a quarter-resolution
+  ratio sampled bilinearly across a peak mixes a column with neighbours
+  whose surfaces are a kilometre or more higher or lower. 13 hPa at 8 km is about 260 m of
+  height. Fronts do not appear. Over steep terrain the readout should
+  either carry the ratio at full resolution (more slots) or say that
+  pressure there is approximate.
+- **Pressure tiles have to be dilated into no-data.** Outside HRRR's
+  domain the fields are no-data, which encodes as code 0, and code 0 in a
+  ratio tile decodes as that height's lowest ratio. Undilated, a bilinear
+  sample takes weight from outside the domain in 0.84% of in-domain
+  texels (counted from the grid geometry, not measured), and at the
+  upper heights a half-weighted lowest ratio is of order 10 hPa: the
+  domain's edge would own the worst list. Filled with the nearest valid
+  value before encoding, the band along
+  the domain edge is no worse than the core (mean 0.19–0.71 hPa, worst
+  6.6 hPa). The planner rule: any tile the client samples linearly is
+  dilated into no-data, as a gutter is into the margin.
+
+### A finding about HRRR's near-surface smoke
+
+`MASSDEN:8 m above ground` is hybrid level 1 again: equal in every hour
+fetched to within GRIB packing precision (at most 1.6×10⁻¹⁰ kg m⁻³, an
+eighth of a code), while level 1 sits 10–11 m above ground (1st–99th
+percentile). So for HRRR `nearSurface: 'field'` is `held` in effect: the
+0 m level is level 1 carried down. The planner should notice a
+near-surface record that repeats a level, and record `held`.
+
+### Still owed on devices
+
+**What headless Chromium showed** (`spike.py page --headless`; its
+renderer is SwiftShader, so its timings say nothing about a device):
+every plan loads from its decoded frames and draws the same volume, the
+native plan assembled from its two frames. The video path ran through VP9
+copies, since that Chromium decodes neither H.264 nor HEVC. On the 4K
+control it assembled 54 timesteps with none dropped, and all five seeks
+landed. On the native plan's two-frame stream it played at a sixteenth
+of real time (software cannot decode 8K faster) and assembled 9
+timesteps from both frames, none dropped, no bad header. Seeks on the
+two-frame stream were not timed there.
+
+`python3 scripts/volume-spike/spike.py page --serve` on a machine the
+devices can reach serves the page with byte ranges (Safari needs them)
+and prints a URL per plan. The numbers the gate needs:
+
+- **Frame time** at 32, 48, 64 and 128 steps (`src=png` times the march
+  alone): desktop Chrome against 128, the iPhone against 48, the Quest 3
+  against 64, in stereo for the Quest once Phase 3 exists.
+- **Upload and assembly** with `src=video`: upload-and-copy time per
+  presented frame, timesteps dropped by assembly (a timestep superseded
+  before every frame arrived) on a loaded Quest, bad headers.
+- **Seek to timestep**, timed to the target's assembly, with and without
+  per-timestep keyframes.
+- **Whether each device decodes 8192×4096 HEVC at all**, which is
+  `DATA_ENCODED_RESOLUTION_PLAN.md`'s question and gates both 8K plans.
+- **Your head in the smoke** in VR (Part 5): how the near plane's clip
+  looks, which waits on Phase 3's VR path rather than this page.
+
+### What this changes, and what is for review
+
+Made in this revision: the 8 px gutter is measured rather than guessed
+(§Seams); both streams run at 30 fps with held copies, and
+`playback_fps × F` divides 30 (§When one frame isn't enough, §Transport);
+per-timestep keyframes need `forced-idr` and cost about 1.6× at equal
+error; the pipeline's criterion gains a tail term and a cadence
+(§Verification); pressure tiles are dilated into no-data, and the
+fallback tier's accuracy is measured (§Pressure, Part 2); the
+near-surface choice is detected, not assumed.
+
+**For review:**
+
+- **Which CRF a volume uses.** CRF 18 matches what 2D ships and leaves
+  one smoke texel in six more than a code off; CRF 6 leaves one in ninety
+  at under a fifth of the 8K cap. Holding a volume to a stricter tail than
+  2D is a choice about the readout, not about seams or bits, and it
+  would raise the question for 2D too.
+- **Native or near-native.** Native's cost in bits is about a fifth, for
+  HRRR's own grid against ~3.3 km. Its real cost is the second frame on a
+  device, which the device runs answer.
+- **Full-resolution ratio tiles** for pressure over steep terrain, or a
+  readout that says pressure is approximate there.
 
 ## Verification
 
@@ -1140,8 +1488,11 @@ is total rather than partial.
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels.
 - **Pipeline:** per-level MAE within one code through the full
-  encode/decode, and seam error reported separately from interior
-  error.
+  encode/decode **and** a bounded tail: the share of data texels more
+  than one code off, and the worst texel, at the dataset's own
+  `playback_fps` (Phase 0 found a mean of 0.79 hiding 17% over one code
+  and a 58-code worst texel). Seam error reported separately from
+  interior error, over edges with a neighbour across them.
 - **Pressure to height:** the geopotential-to-geometric conversion
   against published table values at the equator, 45° and the poles;
   hypsometric heights against HRRR's own `HGT`, error reported by level;
@@ -1150,7 +1501,8 @@ is total rather than partial.
   recorded in `heightSource` when it is.
 - **Pressure in the readout:** carried pressure against the model's
   own after encode/decode, reported in hPa by level, with the worst
-  columns (fronts, steep terrain) listed separately from the mean.
+  columns (fronts, steep terrain) listed separately from the mean, and
+  texels near the domain's edge reported apart from the rest.
 - **Planner:** the worked HRRR example reproduced exactly (pitch,
   slots, `F`); every plan it emits accepted by the parser; a frame
   shape outside the measured list never chosen; a plan over the `F`
