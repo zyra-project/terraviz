@@ -2201,7 +2201,7 @@
   "volume.colorbar.surface": "Surface: {title}",
   "volume.colorbar.volume": "3D: {title}",
   "volume.controls.close": "Close 3D view controls",
-  "volume.controls.exaggeration.hint": "Stretches heights (×1 is true scale), not the data. Layers thin as they stretch, so stretching does not make the view look more solid.",
+  "volume.controls.exaggeration.hint": "Stretches heights (×1 is true scale), not the data. Stretched layers are drawn more see-through, so they look no more solid than at true scale.",
   "volume.controls.exaggeration.label": "Vertical exaggeration",
   "volume.controls.exaggeration.valueText.one": "True scale, {factor}",
   "volume.controls.exaggeration.valueText.other": "{factor} times true scale",

@@ -1203,9 +1203,11 @@ is its displayed length divided by `e`:
 Δs = Δs_displayed / e
 ```
 
-A layer stretched `e` times is drawn `e` times thinner, so a ray at
-any slant through it sees the same opacity at any stretch: for a thin
-layer crossed at 42°, 0.326 at 1×, 10× and 40×, and 0.325 at 200×
+A layer stretched `e` times is drawn `e` times thinner, so no line
+of sight through a stretched volume is more opaque than the same line
+of sight at true scale. For a layer wide enough that the ray leaves
+through its top or bottom, it is exactly as opaque: a thin layer
+crossed at 42° reads 0.326 at 1×, 10× and 40×, and 0.325 at 200×
 (the mirror's test pins it). Straight down nothing changed. The first
 version held that too, by dividing only the *vertical* component back
 by `e` and counting the horizontal at full length, so exaggeration
@@ -1215,6 +1217,23 @@ way sideways inside it, and all of that counted, so the 50× plume
 tilted at 50° drew nearly opaque where at 1× it was faint. A slider
 that makes smoke look denser as it makes it taller claims more smoke
 than there is, and now it cannot, from any angle.
+
+**The price is that a narrow feature seen at a slant draws fainter
+than at true scale** (found in review of this change). A ray at `θ`
+from vertical through a feature `W` wide and `h` deep counts
+`min(h / cos θ, W / sin θ)` of path at 1× and
+`min(h / cos θ, W / (e · sin θ))` stretched: the depth term is kept,
+but the stretched ray leaves through the feature's side after a
+displayed path that counts `1/e` of itself. So the rule is exact for
+features wider than `e · h · tan θ`, about 715 km for a 12 km deep
+plume at 50× and 50°, and below that it under-draws: a 100 km wide
+plume at the opening view counts 2.6 km of path against 18.7 km at 1×,
+about seven times fainter. Under-drawing is the error this rule
+chooses over the one it replaced, because a stretched picture has no
+true counterpart to match at every angle, and fainter than the data
+is the side that makes no claim. Straight down, and for widespread
+smoke, it is exact. Whether the UI should say so, and where, is for
+the Phase 2 review.
 
 One part of the stretch is not thinned: shells are stretched about
 the Earth's centre, so the horizontal spread at height grows by

@@ -425,9 +425,12 @@ export function sampleOpacity(volume: Pick<MarchVolume, 'layout' | 'scale' | 'lu
  * **Exaggeration thins as it stretches.** A volume drawn `e` times
  * taller is drawn `e` times thinner: extinction is per kilometre of
  * true height, and a displayed step of length `ds` counts as `ds / e`,
- * whatever its direction. So a layer seen at a given angle looks the
- * same at any exaggeration, as the true field looks at that angle, and
- * straight down a column is as opaque at 1× as at 100×. Counting only
+ * whatever its direction. So no line of sight is more opaque than at
+ * true scale: a layer wide enough that a ray leaves through its top or
+ * bottom looks the same at any exaggeration, and straight down a
+ * column is as opaque at 1× as at 100×, while a feature narrower than
+ * `e · h · tan θ` seen at a slant is left through its side and draws
+ * fainter (the plan's Part 3, Integration). Counting only
  * the step's radial part as stretched (the first build) kept the
  * straight-down column true and nothing else: at the 50° a volume opens
  * at, a stretched layer was crossed about 38 times as far as at 1× and
