@@ -4,12 +4,12 @@
 /**
  * Tests for the volume atlas's pure half: which tiles a frame carries
  * into which layers, and the rules that decide when a timestep is
- * whole. The GL half is checked against `frameTexels` on SwiftShader by
- * `scripts/volume-parity --assembly`, since a unit test cannot run a
- * copy.
+ * whole, and the size a picture uploads at. The GL half is checked
+ * against `frameTexels` on SwiftShader by `scripts/volume-parity/assembly.ts`,
+ * since a unit test cannot run a copy.
  */
 import { describe, expect, it } from 'vitest'
-import { createVolumeAssembly, frameCopies } from './volumeAtlas'
+import { createVolumeAssembly, frameCopies, frameSourceSize } from './volumeAtlas'
 import { fieldTexelInFrame, parseVolumeLayout, type VolumeLayout } from '../types/volume-layout'
 
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
@@ -154,5 +154,31 @@ describe('createVolumeAssembly', () => {
     a.offer({ step: 3, frame: 1 })
     a.reset()
     expect(a.offer({ step: 3, frame: 0 })).toMatchObject({ kind: 'copy', step: 3 })
+  })
+})
+
+describe('frameSourceSize', () => {
+  it("measures a video by its decoded size, not its element's", () => {
+    const video = document.createElement('video')
+    video.width = 640
+    video.height = 320
+    Object.defineProperty(video, 'videoWidth', { value: 4096 })
+    Object.defineProperty(video, 'videoHeight', { value: 2048 })
+    expect(frameSourceSize(video)).toEqual({ width: 4096, height: 2048 })
+  })
+
+  it('measures an image by its natural size', () => {
+    const image = document.createElement('img')
+    image.width = 10
+    Object.defineProperty(image, 'naturalWidth', { value: 8192 })
+    Object.defineProperty(image, 'naturalHeight', { value: 4096 })
+    expect(frameSourceSize(image)).toEqual({ width: 8192, height: 4096 })
+  })
+
+  it('measures a canvas by its own size', () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2048
+    canvas.height = 1024
+    expect(frameSourceSize(canvas)).toEqual({ width: 2048, height: 1024 })
   })
 })

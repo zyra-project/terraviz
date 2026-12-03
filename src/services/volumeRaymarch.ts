@@ -63,8 +63,8 @@ export const MARCH_MIN_TRANSMITTANCE = 0.01
  *  the very camera the tolerance is for. */
 export const GROUND_TOLERANCE = 1e-6
 
-/** How far outside its set the shader's hull admits an endpoint, as a
- *  share of `t` (at least 1): a few float32 ulps, for an endpoint a
+/** How far outside its own set the shader's hull admits an endpoint, as
+ *  a share of `t` (at least 1): a few float32 ulps, for an endpoint a
  *  compiler recomputed where it is tested (`VOLUME_MARCH_GLSL`). */
 export const VOLUME_HULL_TOLERANCE = 1e-6
 
@@ -623,12 +623,15 @@ export function volumeUniforms(
  * it: latitude is `atan(y, |xz|)` rather than `asin(y)`, which cannot
  * tell the last 0.02° from the pole; the longitude of a point on the
  * polar axis is 0, as `atan2(0, 0)` is in TypeScript and GLSL leaves
- * undefined; and the hull's membership test admits `VOLUME_HULL_TOLERANCE`
- * of `t` (at least 1), because GLSL has no `precise` and a compiler may
- * recompute an endpoint differently where it is tested. Losing the only
- * left end would empty the hull; admitting one a few ulps outside its
- * set moves the march's ends by as much, and each sample's box test
- * still decides what is drawn.
+ * undefined; and the hull's membership test admits an endpoint
+ * `VOLUME_HULL_TOLERANCE` of `t` (at least 1) outside the set it was
+ * computed from and outside the span, because GLSL has no `precise` and
+ * a compiler may recompute an endpoint differently where it is tested.
+ * Losing the only left end would empty the hull. Against every other
+ * bound the test is exact, as the mirror's is: given to them all, the
+ * slack let a grazing ray keep a candidate the mirror drops, which
+ * moved the march's end by up to 3.5 of 32 steps in review. The span's
+ * slack costs nothing, since the hull is clamped to the span after.
  */
 export const VOLUME_MARCH_GLSL = /* glsl */ `
 uniform highp sampler2DArray uVolume;
@@ -714,15 +717,16 @@ VolumeSet volumeQuadGE(float A, float B, float C) {
   return VolumeSet(vec4(r1, r2, 0.0, 0.0), 1);
 }
 
-bool volumeIn(VolumeSet s, float t) {
-  float tol = VOLUME_HULL_TOLERANCE * max(1.0, abs(t));
+bool volumeIn(VolumeSet s, float t, float tol) {
   return (s.n > 0 && t >= s.iv.x - tol && t <= s.iv.y + tol) || (s.n > 1 && t >= s.iv.z - tol && t <= s.iv.w + tol);
 }
 
-bool volumeInBound(VolumeBound k, float t) {
+// tolA and tolB are the slack t gets from each of the bound's sets:
+// nonzero only for the set t was computed from.
+bool volumeInBound(VolumeBound k, float t, float tolA, float tolB) {
   if (!k.on) return true;
-  bool a = volumeIn(k.a, t);
-  bool b = volumeIn(k.b, t);
+  bool a = volumeIn(k.a, t, tolA);
+  bool b = volumeIn(k.b, t, tolB);
   return k.either ? (a || b) : (a && b);
 }
 
@@ -747,22 +751,27 @@ VolumeBound volumeLongitudeBound(vec3 o, vec3 d) {
   return VolumeBound(eastOfW, westOfE, uVolumeClip.w != 0, true);
 }
 
-// Widen the hull to c when every bound and the span contain it.
-void volumeConsider(float c, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
+// Widen the hull to c when every bound and the span contain it. c was
+// computed from one of them, own: 0 the span, 1 to 6 s.a, s.b, n.a,
+// n.b, l.a and l.b; only that set and the span give it slack.
+void volumeConsider(float c, int own, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
   float tol = VOLUME_HULL_TOLERANCE * max(1.0, abs(c));
-  if (c >= span.x - tol && c <= span.y + tol && volumeInBound(s, c) && volumeInBound(n, c) && volumeInBound(l, c)) {
+  if (c >= span.x - tol && c <= span.y + tol
+      && volumeInBound(s, c, own == 1 ? tol : 0.0, own == 2 ? tol : 0.0)
+      && volumeInBound(n, c, own == 3 ? tol : 0.0, own == 4 ? tol : 0.0)
+      && volumeInBound(l, c, own == 5 ? tol : 0.0, own == 6 ? tol : 0.0)) {
     hull = vec2(min(hull.x, c), max(hull.y, c));
   }
 }
 
-void volumeConsiderSet(VolumeSet k, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
+void volumeConsiderSet(VolumeSet k, int own, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
   if (k.n > 0) {
-    volumeConsider(k.iv.x, span, s, n, l, hull);
-    volumeConsider(k.iv.y, span, s, n, l, hull);
+    volumeConsider(k.iv.x, own, span, s, n, l, hull);
+    volumeConsider(k.iv.y, own, span, s, n, l, hull);
   }
   if (k.n > 1) {
-    volumeConsider(k.iv.z, span, s, n, l, hull);
-    volumeConsider(k.iv.w, span, s, n, l, hull);
+    volumeConsider(k.iv.z, own, span, s, n, l, hull);
+    volumeConsider(k.iv.w, own, span, s, n, l, hull);
   }
 }
 
@@ -789,14 +798,14 @@ bool volumeMarchSpan(vec3 o, vec3 d, out vec2 result) {
   if (uVolumeClip.y != 0) n = volumeLatitudeBound(o, d, uVolumeLatSin.y, -1.0);
   if (uVolumeClip.z != 0) l = volumeLongitudeBound(o, d);
   vec2 hull = vec2(VOLUME_INF, -VOLUME_INF);
-  volumeConsider(t0, span, s, n, l, hull);
-  volumeConsider(t1, span, s, n, l, hull);
-  volumeConsiderSet(s.a, span, s, n, l, hull);
-  volumeConsiderSet(s.b, span, s, n, l, hull);
-  volumeConsiderSet(n.a, span, s, n, l, hull);
-  volumeConsiderSet(n.b, span, s, n, l, hull);
-  volumeConsiderSet(l.a, span, s, n, l, hull);
-  volumeConsiderSet(l.b, span, s, n, l, hull);
+  volumeConsider(t0, 0, span, s, n, l, hull);
+  volumeConsider(t1, 0, span, s, n, l, hull);
+  volumeConsiderSet(s.a, 1, span, s, n, l, hull);
+  volumeConsiderSet(s.b, 2, span, s, n, l, hull);
+  volumeConsiderSet(n.a, 3, span, s, n, l, hull);
+  volumeConsiderSet(n.b, 4, span, s, n, l, hull);
+  volumeConsiderSet(l.a, 5, span, s, n, l, hull);
+  volumeConsiderSet(l.b, 6, span, s, n, l, hull);
   hull = vec2(max(hull.x, span.x), min(hull.y, span.y));
   if (!(hull.y > hull.x)) return false;
   result = hull;

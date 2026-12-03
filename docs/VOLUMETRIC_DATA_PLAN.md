@@ -505,7 +505,13 @@ the frame's unused margin for a small header: the timestep index, the
 frame index and a check value, written in 64×64 blocks of black or
 white that no compression setting will confuse. The client reads it
 from the frame it just copied and refuses to assemble frames whose
-headers disagree.
+headers disagree. The check is four bits, the complement of the other
+nibbles' sum, so it catches any one misread block and passes one
+garbled header in sixteen. A header that passes tears a timestep only
+if it names the very frame the fill expects next. Any other either
+starts a fill that the following frames abandon or is refused as out
+of order.
+Phase 0 read 528 headers through the encode without one misread.
 
 **Seeking and keyframes.** A seek lands on a frame. With a keyframe on
 frame 0 of every timestep, any timestep decodes from its own start,
@@ -1692,7 +1698,13 @@ The numbers the gate needs:
 - **Upload and assembly** with `src=video`: upload time per presented
   frame and array-copy time per distinct frame, timesteps dropped by
   assembly (a timestep superseded before every frame arrived) and
-  skipped outright on a loaded Quest, bad headers.
+  skipped outright on a loaded Quest, bad headers. With `F > 1`, also
+  the header readback's GPU wait, paid on every offered frame, and the
+  longest run of frames with no timestep completed (`VolumeAtlas`'s
+  `framesSinceShown`): a device whose frame callbacks keep landing on
+  the same frame of every timestep completes none, and the volume stops
+  without an error, so Phase 2c needs the threshold at which it says
+  the volume is not keeping up.
 - **Seek to timestep**, timed to the target's assembly, with and without
   per-timestep keyframes (`native8k_g8_key` against `native8k_g8`).
 - **Whether the volume's own 8K streams play.** No longer the open
@@ -1775,15 +1787,20 @@ near-surface choice is detected, not assumed.
   (`scripts/volume-parity/assembly.ts`, in the same npm script): the
   real `volumeAtlas.ts`, bundled into headless Chromium, is fed frames
   of noise (gutters and margins included, so a copy one texel off
-  cannot pass by luck) from luma planes, a canvas and `ImageData`, for
-  one frame a timestep, two with headers, and transposed tiles. After
-  every frame each layer must equal `frameTexels` byte for byte, the
-  decision must equal the pure rules fed the true headers (a header
-  misread on the GPU shows there), and the GL state, set beforehand to
-  values nobody would choose, must come back unchanged. The two-frame
-  sequence includes an out-of-order frame, a held copy carrying a
-  different picture, a half-filled timestep that must not show, a
-  dropped frame 0 and a corrupt header. Nine faults each fail it. The
+  cannot pass by luck) from luma planes (one strided), a canvas,
+  `ImageData` and `VideoFrame`s, for one frame a timestep, two with
+  headers, and transposed tiles. After every frame each layer must
+  equal `frameTexels` byte for byte, the decision must equal the pure
+  rules fed the true headers (a header misread on the GPU shows there),
+  and the GL state, set beforehand to values nobody would choose
+  (separate read and draw framebuffers, every capability flipped, a
+  texture on each of eight units), must come back unchanged, after the
+  constructor as after each frame. The two-frame sequence includes an
+  out-of-order frame, a held copy carrying a different picture, a
+  half-filled timestep that must not show, a dropped frame 0 and a
+  corrupt header; a narrow or short frame in mid-timestep must throw
+  with nothing assembled, and a frame offered on a lost context must be
+  skipped without throwing. Seventeen faults each fail it. The
   march's check samples arrays built from `frameTexels`, so the two
   compose into frames-to-pixels without a third harness.
 - **Pipeline:** per-level MAE within one code through the full

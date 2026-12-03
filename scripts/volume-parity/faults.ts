@@ -113,8 +113,48 @@ export const ATLAS_FAULTS: AtlasFault[] = [
   },
   {
     name: 'the filling array shown',
-    find: 'this.hasShown ? this.arrays[1 - this.filling] : null',
-    replace: 'this.hasShown ? this.arrays[this.filling] : null',
+    find: 'this.arrays[1 - this.filling] : null',
+    replace: 'this.arrays[this.filling] : null',
+  },
+  {
+    name: 'a plane\'s stride ignored on upload',
+    find: 'this.unpackDefaults(source.stride === width ? 0 : source.stride)',
+    replace: 'this.unpackDefaults(0)',
+  },
+  {
+    name: 'a plane\'s header read at its width',
+    find: 'readVolumeHeaderBits(plane.data, plane.stride, header)',
+    replace: 'readVolumeHeaderBits(plane.data, plane.width, header)',
+  },
+  {
+    name: 'a picture\'s size not checked',
+    find: 'if (size.width !== width || size.height !== height) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'a short plane not checked',
+    find: 'if (plane.data.length < stride * (height - 1) + width)',
+    replace: 'if (false)',
+  },
+  {
+    name: 'a VideoFrame measured by its width',
+    find: 'if (typeof VideoFrame !== \'undefined\' && source instanceof VideoFrame) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'a lost context assembled',
+    find: "if (gl.isContextLost()) return { kind: 'skip', reason: 'context-lost' }",
+    replace: '',
+  },
+  {
+    name: 'the draw framebuffer put back as the read one',
+    find: 'gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, drawFb)',
+    replace: 'gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, readFb)',
+  },
+  {
+    name: 'rasterizer discard left on for the draw',
+    find: "'DITHER', 'RASTERIZER_DISCARD'] as const",
+    replace: "'DITHER'] as const",
   },
   {
     name: 'ImageData taken for a plane',

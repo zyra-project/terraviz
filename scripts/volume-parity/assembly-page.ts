@@ -7,11 +7,13 @@
  * Also imported by the Node half, which builds the same frames from the
  * same `framePlane` to work out what the layers should hold.
  *
- * Every offer is made with the GL state set to values nobody would
- * choose (a pixel-unpack buffer bound, `UNPACK_FLIP_Y` on, another
- * texture unit active, a framebuffer, program and vertex array of the
- * page's own), and the state is compared after, since the atlas runs in
- * a context MapLibre owns and caches the state of.
+ * The atlas is built and every offer made with the GL state set to
+ * values nobody would choose (a pixel-unpack buffer bound, `UNPACK_FLIP_Y`
+ * on, another texture unit active, different read and draw framebuffers,
+ * a program and vertex array of the page's own, every capability the
+ * other way from its default, a texture of the page's on each of the
+ * first eight units), and the state is compared after, since the atlas
+ * runs in a context MapLibre owns and caches the state of.
  */
 import { VolumeAtlas, type AssemblyDecision } from '../../src/services/volumeAtlas'
 import {
@@ -28,15 +30,25 @@ export interface FrameHeader {
   corrupt?: boolean
 }
 
+/**
+ * A frame offered. `broken` offers one the atlas must refuse by
+ * throwing, with nothing assembled and the state put back: a picture or
+ * plane a pixel narrower than the layout, or a plane a byte short.
+ * `loseContext` loses the context just before the offer.
+ */
 export interface Offer {
   seed: number
   header: FrameHeader | null
+  broken?: 'narrow' | 'short'
+  loseContext?: boolean
 }
 
 export interface Scenario {
   name: string
   layout: unknown
-  source: 'plane' | 'canvas' | 'imagedata'
+  source: 'plane' | 'canvas' | 'imagedata' | 'videoframe'
+  /** A plane's row stride, when it is not the frame's width. */
+  stride?: number
   offers: Offer[]
 }
 
@@ -46,6 +58,7 @@ export interface OfferResult {
   glError: number
   stateDiffs: string[]
   step: number | null
+  sinceShown: number
   /** Every layer's texels, level after level, row 0 north; `null` before
    *  the first timestep is shown. Base64. */
   layers: string | null
@@ -53,6 +66,8 @@ export interface OfferResult {
 
 export interface ScenarioResult {
   constructError: string | null
+  /** State the constructor left changed. */
+  constructDiffs: string[]
   offers: OfferResult[]
   params: Record<string, number>
   /** The level table as uploaded, float32, base64. */
@@ -105,10 +120,17 @@ function rgbaOf(plane: Uint8Array): Uint8ClampedArray<ArrayBuffer> {
   return rgba
 }
 
+/** The units the sentinel state binds and the snapshot reads. */
+const UNITS = [0, 1, 2, 3, 4, 5, 6, 7]
+
+/** Every capability, each set the other way from its default. */
+const CAPS = { BLEND: true, DEPTH_TEST: true, STENCIL_TEST: true, SCISSOR_TEST: true, CULL_FACE: true, DITHER: false, RASTERIZER_DISCARD: true, POLYGON_OFFSET_FILL: true, SAMPLE_ALPHA_TO_COVERAGE: true, SAMPLE_COVERAGE: true } as const
+
 interface Sentinels {
   textures: WebGLTexture[]
   arrays: WebGLTexture[]
-  fb: WebGLFramebuffer
+  readFb: WebGLFramebuffer
+  drawFb: WebGLFramebuffer
   program: WebGLProgram
   vao: WebGLVertexArrayObject
   pack: WebGLBuffer
@@ -128,11 +150,16 @@ function sentinels(gl: WebGL2RenderingContext): Sentinels {
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 1, 1, 1)
     return t
   }
-  const textures = [tex2d(), tex2d()]
-  const arrays = [tex2dArray(), tex2dArray()]
-  const fb = gl.createFramebuffer()!
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex2d(), 0)
+  const textures = UNITS.map(tex2d)
+  const arrays = UNITS.map(tex2dArray)
+  const framebuffer = () => {
+    const fb = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex2d(), 0)
+    return fb
+  }
+  const readFb = framebuffer()
+  const drawFb = framebuffer()
   const shader = (type: number, src: string) => {
     const s = gl.createShader(type)!
     gl.shaderSource(s, src)
@@ -154,17 +181,18 @@ function sentinels(gl: WebGL2RenderingContext): Sentinels {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
     return b
   }
-  return { textures, arrays, fb, program, vao, pack: buffer(), unpack: buffer() }
+  return { textures, arrays, readFb, drawFb, program, vao, pack: buffer(), unpack: buffer() }
 }
 
 /** State nobody would leave for the atlas to inherit. */
 function setSentinelState(gl: WebGL2RenderingContext, s: Sentinels): void {
-  for (const unit of [0, 5]) {
+  for (const unit of UNITS) {
     gl.activeTexture(gl.TEXTURE0 + unit)
-    gl.bindTexture(gl.TEXTURE_2D, s.textures[unit ? 1 : 0])
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, s.arrays[unit ? 1 : 0])
+    gl.bindTexture(gl.TEXTURE_2D, s.textures[unit])
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, s.arrays[unit])
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, s.fb)
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.readFb)
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.drawFb)
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, s.pack)
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, s.unpack)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2)
@@ -182,10 +210,11 @@ function setSentinelState(gl: WebGL2RenderingContext, s: Sentinels): void {
   gl.bindVertexArray(s.vao)
   gl.viewport(1, 2, 3, 4)
   gl.colorMask(true, false, true, false)
-  gl.enable(gl.BLEND)
-  gl.enable(gl.SCISSOR_TEST)
-  gl.enable(gl.CULL_FACE)
-  gl.disable(gl.DITHER)
+  for (const [cap, on] of Object.entries(CAPS)) {
+    const c = gl[cap as keyof typeof CAPS]
+    if (on) gl.enable(c)
+    else gl.disable(c)
+  }
   gl.activeTexture(gl.TEXTURE5)
 }
 
@@ -193,7 +222,7 @@ function snapshot(gl: WebGL2RenderingContext): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   const active = gl.getParameter(gl.ACTIVE_TEXTURE)
   out.ACTIVE_TEXTURE = active
-  for (const unit of [0, 5]) {
+  for (const unit of UNITS) {
     gl.activeTexture(gl.TEXTURE0 + unit)
     out[`TEXTURE_BINDING_2D@${unit}`] = gl.getParameter(gl.TEXTURE_BINDING_2D)
     out[`TEXTURE_BINDING_2D_ARRAY@${unit}`] = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY)
@@ -221,9 +250,7 @@ function snapshot(gl: WebGL2RenderingContext): Record<string, unknown> {
     'COLOR_WRITEMASK',
   ] as const
   for (const n of names) out[n] = gl.getParameter(gl[n])
-  for (const n of ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_FACE', 'DITHER', 'RASTERIZER_DISCARD'] as const) {
-    out[n] = gl.isEnabled(gl[n])
-  }
+  for (const n of Object.keys(CAPS) as Array<keyof typeof CAPS>) out[n] = gl.isEnabled(gl[n])
   return out
 }
 
@@ -272,44 +299,86 @@ function readLut(gl: WebGL2RenderingContext, atlas: VolumeAtlas): Float32Array {
   return lut
 }
 
+/** The plane laid out at `stride`, the padding filled with a value no
+ *  frame texel is checked against. */
+function strided(plane: Uint8Array, width: number, height: number, stride: number): Uint8Array {
+  const out = new Uint8Array(stride * height).fill(0xa5)
+  for (let y = 0; y < height; y++) out.set(plane.subarray(y * width, (y + 1) * width), y * stride)
+  return out
+}
+
+function pictureOf(plane: Uint8Array, width: number, height: number): HTMLCanvasElement {
+  const c = document.createElement('canvas')
+  c.width = width
+  c.height = height
+  c.getContext('2d')!.putImageData(new ImageData(rgbaOf(plane), width, height), 0, 0)
+  return c
+}
+
+type Source = Parameters<VolumeAtlas['addFrame']>[0]
+
+/** The offer's frame as the scenario's kind of source, and its release. */
+function sourceFor(s: Scenario, layout: VolumeLayout, offer: Offer): { source: Source; release(): void } {
+  const full = framePlane(layout, offer.seed, offer.header)
+  const height = layout.frame.height
+  const width = layout.frame.width - (offer.broken === 'narrow' ? 1 : 0)
+  // A narrower frame is the full one with its last column cut off.
+  const plane = width === layout.frame.width ? full : full.filter((_, i) => i % layout.frame.width < width)
+  const none = { release() {} }
+  if (s.source === 'plane') {
+    const stride = s.stride ?? width
+    let data = stride === width ? plane : strided(plane, width, height, stride)
+    if (offer.broken === 'short') data = data.subarray(0, data.length - 1)
+    return { source: { data, width, height, ...(s.stride ? { stride } : {}) }, ...none }
+  }
+  if (s.source === 'imagedata') return { source: new ImageData(rgbaOf(plane), width, height), ...none }
+  const canvas = pictureOf(plane, width, height)
+  if (s.source === 'canvas') return { source: canvas, ...none }
+  const frame = new VideoFrame(canvas, { timestamp: 0 })
+  return { source: frame, release: () => frame.close() }
+}
+
 export function runScenario(s: Scenario): ScenarioResult {
+  const empty = { offers: [], constructDiffs: [], params: {}, lut: null }
   const layout = parseVolumeLayout(s.layout)
-  if (!layout) return { constructError: 'layout did not parse', offers: [], params: {}, lut: null }
+  if (!layout) return { ...empty, constructError: 'layout did not parse' }
   const canvas = document.createElement('canvas')
   const gl = canvas.getContext('webgl2')
-  if (!gl) return { constructError: 'no WebGL2', offers: [], params: {}, lut: null }
-  if (!gl.getExtension('EXT_color_buffer_float')) {
-    return { constructError: 'no EXT_color_buffer_float', offers: [], params: {}, lut: null }
-  }
+  if (!gl) return { ...empty, constructError: 'no WebGL2' }
+  if (!gl.getExtension('EXT_color_buffer_float')) return { ...empty, constructError: 'no EXT_color_buffer_float' }
   const sent = sentinels(gl)
   let atlas: VolumeAtlas
+  setSentinelState(gl, sent)
+  const beforeConstruct = snapshot(gl)
   try {
-    setSentinelState(gl, sent)
     atlas = new VolumeAtlas(gl, layout)
   } catch (e) {
-    return { constructError: String(e), offers: [], params: {}, lut: null }
+    return { ...empty, constructError: String(e) }
+  }
+  const afterConstruct = snapshot(gl)
+  const constructDiffs = Object.keys(beforeConstruct).filter(k => !sameValue(beforeConstruct[k], afterConstruct[k]))
+  // Read while the context is whole: a scenario may lose it.
+  let params: Record<string, number> = {}
+  let lut: string | null = null
+  const readTables = () => {
+    params = {}
+    const texture = atlas.texture
+    if (texture) {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture)
+      for (const p of ['TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER', 'TEXTURE_WRAP_S', 'TEXTURE_WRAP_T'] as const) {
+        params[p] = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl[p]) as number
+      }
+    }
+    lut = base64(new Uint8Array(readLut(gl, atlas).buffer))
   }
   const results: OfferResult[] = []
   for (const offer of s.offers) {
-    const plane = framePlane(layout, offer.seed, offer.header)
-    let source: Parameters<VolumeAtlas['addFrame']>[0]
-    if (s.source === 'plane') {
-      source = { data: plane, width: layout.frame.width, height: layout.frame.height }
-    } else {
-      const image = new ImageData(rgbaOf(plane), layout.frame.width, layout.frame.height)
-      if (s.source === 'imagedata') {
-        source = image
-      } else {
-        const c = document.createElement('canvas')
-        c.width = layout.frame.width
-        c.height = layout.frame.height
-        c.getContext('2d')!.putImageData(image, 0, 0)
-        source = c
-      }
-    }
+    const { source, release } = sourceFor(s, layout, offer)
+    if (offer.loseContext) readTables()
     setSentinelState(gl, sent)
     gl.getError()
     const before = snapshot(gl)
+    if (offer.loseContext) gl.getExtension('WEBGL_lose_context')!.loseContext()
     let decision: AssemblyDecision | null = null
     let error: string | null = null
     try {
@@ -317,22 +386,15 @@ export function runScenario(s: Scenario): ScenarioResult {
     } catch (e) {
       error = String(e)
     }
+    release()
     const glError = gl.getError()
     const after = snapshot(gl)
     const stateDiffs = Object.keys(before).filter(k => !sameValue(before[k], after[k]))
     const texture = atlas.texture
-    const layers = texture ? base64(readLayers(gl, layout, texture)) : null
-    results.push({ decision, error, glError, stateDiffs, step: atlas.step, layers })
+    const layers = texture && !gl.isContextLost() ? base64(readLayers(gl, layout, texture)) : null
+    results.push({ decision, error, glError, stateDiffs, step: atlas.step, sinceShown: atlas.framesSinceShown, layers })
   }
-  const params: Record<string, number> = {}
-  const texture = atlas.texture
-  if (texture) {
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture)
-    for (const p of ['TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER', 'TEXTURE_WRAP_S', 'TEXTURE_WRAP_T'] as const) {
-      params[p] = gl.getTexParameter(gl.TEXTURE_2D_ARRAY, gl[p]) as number
-    }
-  }
-  const lut = base64(new Uint8Array(readLut(gl, atlas).buffer))
+  if (!gl.isContextLost()) readTables()
   atlas.dispose()
-  return { constructError: null, offers: results, params, lut }
+  return { constructError: null, constructDiffs, offers: results, params, lut }
 }

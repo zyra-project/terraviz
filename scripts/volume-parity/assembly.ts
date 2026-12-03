@@ -16,9 +16,13 @@
  *   which is how a header misread on the GPU shows;
  * - every layer of the array shown, byte for byte, against
  *   `frameTexels` over the frames of the timestep that should be shown;
- * - no GL error, and every piece of GL state put back as it was.
- * And once per scenario, the array's filtering and wrapping and the
- * level table as uploaded.
+ * - no GL error, and every piece of GL state put back as it was, by the
+ *   constructor as well as by each offer.
+ * Frames come as luma planes (one strided), canvases, `ImageData` and
+ * `VideoFrame`s. A frame of the wrong size or a short plane must throw
+ * with nothing assembled and the state put back, and an offer on a lost
+ * context must be skipped without throwing. And once per scenario, the
+ * array's filtering and wrapping and the level table as uploaded.
  *
  * Then the faults, as `index.ts` does them: substitutions in the
  * module's source, each found exactly once, each needing to fail some
@@ -112,13 +116,68 @@ const SCENARIOS: Scenario[] = [
       { seed: 21, header: h(1, 1) },
     ],
   },
+  {
+    // The header is read on the CPU for a plane, so this is the one that
+    // holds the stride to both the upload and the header read.
+    name: 'two frames, strided plane',
+    layout: TWO_FRAMES,
+    source: 'plane',
+    stride: 4096 + 72,
+    offers: [
+      { seed: 30, header: h(2, 0) },
+      { seed: 31, header: h(2, 1) },
+      { seed: 32, header: h(3, 0) },
+    ],
+  },
+  {
+    name: 'two frames, VideoFrame',
+    layout: TWO_FRAMES,
+    source: 'videoframe',
+    offers: [
+      { seed: 40, header: h(4, 0) },
+      { seed: 41, header: h(4, 1) },
+    ],
+  },
+  {
+    // Refused frames in the middle of a timestep: the one around them
+    // must complete as though they were never offered.
+    name: 'refused frames, plane',
+    layout: TWO_FRAMES,
+    source: 'plane',
+    offers: [
+      { seed: 50, header: h(9, 0) },
+      { seed: 51, header: h(9, 1), broken: 'narrow' },
+      { seed: 52, header: h(9, 1), broken: 'short' },
+      { seed: 53, header: h(9, 1) },
+    ],
+  },
+  {
+    name: 'refused frames, transposed canvas',
+    layout: TRANSPOSED,
+    source: 'canvas',
+    offers: [
+      { seed: 60, header: null },
+      { seed: 61, header: null, broken: 'narrow' },
+    ],
+  },
+  {
+    name: 'a lost context',
+    layout: ONE_FRAME,
+    source: 'plane',
+    offers: [
+      { seed: 70, header: null },
+      { seed: 71, header: null, loseContext: true },
+    ],
+  },
 ]
 
 // --- what should happen ----------------------------------------------------------
 
 interface Expected {
   decision: unknown
+  throws: boolean
   step: number | null
+  sinceShown: number
   layers: Uint8Array | null
 }
 
@@ -128,14 +187,25 @@ function expectedFor(s: Scenario): Expected[] {
   const filling: Array<{ seed: number; header: FrameHeader | null } | null> = Array(layout.framesPerStep).fill(null)
   let shown: typeof filling | null = null
   let step: number | null = null
+  let sinceShown = 0
   return s.offers.map(offer => {
     const readable = offer.header && !offer.header.corrupt ? { step: offer.header.step, frame: offer.header.frame } : null
-    const decision = assembly.offer(layout.header ? readable : null)
-    if (decision.kind === 'copy') {
-      filling[decision.frame] = offer
-      if (decision.completes) {
-        shown = filling.slice()
-        step = decision.step
+    let decision: unknown = null
+    if (offer.loseContext) {
+      decision = { kind: 'skip', reason: 'context-lost' }
+    } else {
+      sinceShown++
+      if (!offer.broken) {
+        const d = assembly.offer(layout.header ? readable : null)
+        decision = d
+        if (d.kind === 'copy') {
+          filling[d.frame] = offer
+          if (d.completes) {
+            shown = filling.slice()
+            step = d.step
+            sinceShown = 0
+          }
+        }
       }
     }
     let layers: Uint8Array | null = null
@@ -151,7 +221,7 @@ function expectedFor(s: Scenario): Expected[] {
         }
       }
     }
-    return { decision, step, layers }
+    return { decision, throws: Boolean(offer.broken), step, sinceShown, layers }
   })
 }
 
@@ -162,17 +232,23 @@ const GL_CLAMP_TO_EDGE = 0x812f
 function check(s: Scenario, r: ScenarioResult, expected: Expected[]): string[] {
   if (r.constructError) return [`construct: ${r.constructError}`]
   const problems: string[] = []
+  if (r.constructDiffs.length) problems.push(`construct: GL state not restored (${r.constructDiffs.join(', ')})`)
   const layout = parseVolumeLayout(s.layout) as VolumeLayout
   r.offers.forEach((o, i) => {
     const e = expected[i]
+    const offer = s.offers[i]
     const at = `offer ${i + 1}`
-    if (o.error) problems.push(`${at}: threw ${o.error}`)
-    if (o.glError) problems.push(`${at}: GL error 0x${o.glError.toString(16)}`)
-    if (o.stateDiffs.length) problems.push(`${at}: GL state not restored (${o.stateDiffs.join(', ')})`)
+    if (e.throws && !o.error) problems.push(`${at}: accepted a ${offer.broken} frame`)
+    if (!e.throws && o.error) problems.push(`${at}: threw ${o.error}`)
     if (JSON.stringify(o.decision) !== JSON.stringify(e.decision)) {
       problems.push(`${at}: decided ${JSON.stringify(o.decision)}, expected ${JSON.stringify(e.decision)}`)
     }
     if (o.step !== e.step) problems.push(`${at}: shows step ${o.step}, expected ${e.step}`)
+    if (o.sinceShown !== e.sinceShown) problems.push(`${at}: ${o.sinceShown} frames since one was shown, expected ${e.sinceShown}`)
+    // A lost context answers no query, so there is nothing more to read.
+    if (offer.loseContext) return
+    if (o.glError) problems.push(`${at}: GL error 0x${o.glError.toString(16)}`)
+    if (o.stateDiffs.length) problems.push(`${at}: GL state not restored (${o.stateDiffs.join(', ')})`)
     if (!e.layers || !o.layers) {
       if (e.layers !== null || o.layers !== null) problems.push(`${at}: shows ${o.layers ? 'a timestep' : 'nothing'}`)
       return
@@ -264,7 +340,7 @@ async function main(): Promise<number> {
     SCENARIOS.forEach((s, i) => {
       const problems = check(s, results[i], expected[i])
       if (problems.length) failures++
-      console.log(`  ${s.name.padEnd(28)} ${problems.length ? 'FAIL' : 'pass'}`)
+      console.log(`  ${s.name.padEnd(34)} ${problems.length ? 'FAIL' : 'pass'}`)
       for (const p of problems.slice(0, 6)) console.log(`      ${p}`)
     })
 
@@ -274,7 +350,7 @@ async function main(): Promise<number> {
       const caught = SCENARIOS.map((s, i) => ({ s, problems: check(s, r[i], expected[i]) })).filter(x => x.problems.length)
       if (!caught.length) failures++
       console.log(
-        `  ${fault.name.padEnd(34)} ${caught.length ? `caught by ${caught.length} scenario(s); e.g. "${caught[0].s.name}": ${caught[0].problems[0]}` : 'MISSED'}`,
+        `  ${fault.name.padEnd(46)} ${caught.length ? `caught by ${caught.length} scenario(s); e.g. "${caught[0].s.name}": ${caught[0].problems[0]}` : 'MISSED'}`,
       )
     }
   } finally {

@@ -33,9 +33,11 @@
  * this path's. If a browser turns out to take a slow route for a video
  * into `R8`, an `RGBA` frame texture (the `glLumaSampler` upload,
  * measured correct everywhere) is the fallback, at four times the
- * frame's memory. The header is read back with `readPixels`, which
- * waits for the GPU; on `F > 1` that is one stall a copied frame, the
- * second thing to time on a device.
+ * frame's memory. On `F > 1` a picture's header is read back with
+ * `readPixels` before the decision, so every offered frame pays for its
+ * upload and one wait for the GPU, held copies included: the second
+ * thing to time on a device. A luma plane's header is read on the CPU,
+ * and a plane the assembly skips is not uploaded.
  *
  * The decisions are pure and tested on their own; the GL class runs them
  * and saves and restores every piece of GL state it touches, because it
@@ -87,6 +89,9 @@ export type AssemblySkip =
   /** Not the frame the timestep in progress needs next: the one in
    *  progress is abandoned, and assembly waits for a frame 0. */
   | 'out-of-order'
+  /** The WebGL context is lost: nothing was uploaded or copied. Not
+   *  one of the assembly's rules; `VolumeAtlas` reports it. */
+  | 'context-lost'
 
 export type AssemblyDecision =
   | {
@@ -152,11 +157,18 @@ export function createVolumeAssembly(layout: VolumeLayout): VolumeAssembly {
 
 // --- the GL side ---------------------------------------------------------------
 
-/** A luma plane's bytes: image space, one byte a texel, rows packed. */
+/**
+ * A luma plane: image space, one byte a texel, row `y` starting at
+ * `y * stride` (`stride` defaults to `width`). **Full-range** luma, as
+ * a browser hands a frame over after drawing it and as `frameTexels`
+ * and the header reader expect: a WebCodecs `VideoFrame.copyTo` of the
+ * Y plane is limited range (16 to 235) and must be expanded first.
+ */
 export interface LumaPlane {
   data: Uint8Array
   width: number
   height: number
+  stride?: number
 }
 
 /** A decoded frame: anything WebGL uploads, or a luma plane. */
@@ -170,7 +182,7 @@ function isLumaPlane(source: VolumeFrameSource): source is LumaPlane {
 
 /** The size a picture uploads at: a video's decoded size, not its
  *  element's, and a bitmap's or canvas's own. */
-function sourceSize(source: TexImageSource): { width: number; height: number } {
+export function frameSourceSize(source: TexImageSource): { width: number; height: number } {
   if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
     return { width: source.videoWidth, height: source.videoHeight }
   }
@@ -189,6 +201,9 @@ void main() {
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`
 
+// The code is written a quarter step above itself, so a driver that
+// truncates float to 8 bits lands on it as surely as one that rounds
+// (ES 3.0 prefers rounding and does not require it).
 const TRANSPOSE_FRAGMENT = `#version 300 es
 precision highp float;
 precision highp int;
@@ -197,12 +212,17 @@ uniform ivec2 uOrigin;
 out vec4 fragColor;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  fragColor = vec4(texelFetch(uFrame, uOrigin + p.yx, 0).r, 0.0, 0.0, 1.0);
+  float code = floor(texelFetch(uFrame, uOrigin + p.yx, 0).r * 255.0 + 0.5);
+  fragColor = vec4((code + 0.25) / 255.0, 0.0, 0.0, 1.0);
 }`
 
 /** The texture unit the assembly binds its own textures on. Any unit
  *  works, since the binding is restored afterwards. */
 const UNIT = 0
+
+/** The fixed-function switches a draw depends on, all turned off for the
+ *  transposing draw and put back after. */
+const DRAW_CAPS = ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_FACE', 'DITHER', 'RASTERIZER_DISCARD'] as const
 
 /**
  * Saves the GL state the assembly changes and returns its restore. Kept
@@ -237,7 +257,7 @@ function saveState(gl: WebGL2RenderingContext, forDraw: boolean): () => void {
     const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null
     const viewport = gl.getParameter(gl.VIEWPORT) as Int32Array
     const colorMask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[]
-    const caps = [gl.BLEND, gl.DEPTH_TEST, gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.DITHER, gl.RASTERIZER_DISCARD]
+    const caps = DRAW_CAPS.map(c => gl[c])
     const enabled = caps.map(c => gl.isEnabled(c))
     restoreDraw = () => {
       caps.forEach((c, i) => (enabled[i] ? gl.enable(c) : gl.disable(c)))
@@ -273,9 +293,11 @@ function texture2d(gl: WebGL2RenderingContext, internal: number, width: number, 
 }
 
 function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram {
+  const shaders: WebGLShader[] = []
   const shader = (type: number, src: string) => {
     const s = gl.createShader(type)
     if (!s) throw new Error('volume: could not create a shader')
+    shaders.push(s)
     gl.shaderSource(s, src)
     gl.compileShader(s)
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`volume: ${gl.getShaderInfoLog(s) ?? 'compile failed'}`)
@@ -283,36 +305,45 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string): 
   }
   const p = gl.createProgram()
   if (!p) throw new Error('volume: could not create a program')
-  const vs = shader(gl.VERTEX_SHADER, vertex)
-  const fs = shader(gl.FRAGMENT_SHADER, fragment)
-  gl.attachShader(p, vs)
-  gl.attachShader(p, fs)
-  gl.linkProgram(p)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`volume: ${gl.getProgramInfoLog(p) ?? 'link failed'}`)
-  return p
+  try {
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, vertex))
+    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fragment))
+    gl.linkProgram(p)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`volume: ${gl.getProgramInfoLog(p) ?? 'link failed'}`)
+    return p
+  } catch (e) {
+    gl.deleteProgram(p)
+    throw e
+  } finally {
+    for (const s of shaders) gl.deleteShader(s)
+  }
 }
 
 /**
  * The textures one volume dataset needs on a WebGL2 context: the frame
  * a picture is uploaded into, the two level arrays, and the
  * height-to-level table. `R8` frame and layers keep 8K at 32 MiB a
- * frame's worth, a quarter of RGBA.
+ * frame's worth, a quarter of RGBA; at native 8K with `F = 2` the three
+ * come to about 255 MB, which a phone can refuse. The constructor then
+ * throws (`gl.OUT_OF_MEMORY`), so its owner falls back to the 2D
+ * companion rather than drawing an empty volume.
  */
 export class VolumeAtlas {
   private readonly frameTex: WebGLTexture
   private readonly frameFb: WebGLFramebuffer
   private readonly layerFb: WebGLFramebuffer
-  private arrays: [WebGLTexture, WebGLTexture]
+  private readonly arrays: [WebGLTexture, WebGLTexture]
   private filling = 1
   private hasShown = false
   private shownStep: number | null = null
-  private transposeProgram: WebGLProgram | null = null
-  private transposeOrigin: WebGLUniformLocation | null = null
-  private vao: WebGLVertexArrayObject | null = null
+  private sinceShown = 0
+  private disposed = false
+  private readonly transpose: { program: WebGLProgram; origin: WebGLUniformLocation | null; vao: WebGLVertexArrayObject } | null
   private readonly assembly: VolumeAssembly
   private readonly copies: TileCopy[][]
+  /** The header strip as read back, and its luma: allocated once. */
+  private readonly headerRgba: Uint8Array
+  private readonly headerPlane: Uint8Array
   /** `buildLevelLut`'s table as an N × 1 `R32F` texture (`uVolumeLevelLut`). */
   readonly levelLut: WebGLTexture
   readonly levelLutSize: number
@@ -321,28 +352,42 @@ export class VolumeAtlas {
     private readonly gl: WebGL2RenderingContext,
     readonly layout: VolumeLayout,
   ) {
+    if (gl.isContextLost()) throw new Error('volume: the WebGL context is lost')
     this.assembly = createVolumeAssembly(layout)
     this.copies = Array.from({ length: layout.framesPerStep }, (_, j) => frameCopies(layout, j))
+    const headerTexels = layout.header ? layout.header.blocks * VOLUME_HEADER_BLOCK * VOLUME_HEADER_BLOCK : 0
+    this.headerRgba = new Uint8Array(headerTexels * 4)
+    this.headerPlane = new Uint8Array(headerTexels)
     const restore = saveState(gl, false)
-    const made: Array<WebGLTexture | WebGLFramebuffer> = []
-    const own = <T extends WebGLTexture | WebGLFramebuffer>(x: T | null): T => {
+    const made: Array<() => void> = []
+    const own = <T>(x: T | null, free: (x: T) => void): T => {
       if (!x) throw new Error('volume: could not create a GL object')
-      made.push(x)
+      made.push(() => free(x))
       return x
     }
+    const freeTexture = (t: WebGLTexture) => gl.deleteTexture(t)
+    const freeFramebuffer = (f: WebGLFramebuffer) => gl.deleteFramebuffer(f)
+    // Errors left by whoever ran before are not this constructor's to
+    // report, and would be read below as its own.
+    while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost()) {
+      /* drain */
+    }
     try {
-      this.frameTex = own(texture2d(gl, gl.R8, layout.frame.width, layout.frame.height))
-      this.frameFb = own(gl.createFramebuffer())
-      this.layerFb = own(gl.createFramebuffer())
+      this.frameTex = own(texture2d(gl, gl.R8, layout.frame.width, layout.frame.height), freeTexture)
+      this.frameFb = own(gl.createFramebuffer(), freeFramebuffer)
+      this.layerFb = own(gl.createFramebuffer(), freeFramebuffer)
+      this.arrays = [own(this.levelArray(), freeTexture), own(this.levelArray(), freeTexture)]
+      const lut = buildLevelLut(layout)
+      this.levelLutSize = lut.length
+      this.levelLut = own(texture2d(gl, gl.R32F, lut.length, 1), freeTexture)
+      const error = gl.getError()
+      if (error === gl.OUT_OF_MEMORY) throw new Error('volume: the GPU could not allocate the volume (OUT_OF_MEMORY)')
+      if (error !== gl.NO_ERROR) throw new Error(`volume: GL error 0x${error.toString(16)} allocating the volume`)
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.frameFb)
       gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.frameTex, 0)
       if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         throw new Error('volume: the frame texture cannot be read as a framebuffer')
       }
-      this.arrays = [own(this.levelArray()), own(this.levelArray())]
-      const lut = buildLevelLut(layout)
-      this.levelLutSize = lut.length
-      this.levelLut = own(texture2d(gl, gl.R32F, lut.length, 1))
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
@@ -350,21 +395,28 @@ export class VolumeAtlas {
       gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0)
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, lut.length, 1, gl.RED, gl.FLOAT, lut)
-    } catch (e) {
-      for (const x of made) {
-        if (x instanceof WebGLFramebuffer) gl.deleteFramebuffer(x)
-        else gl.deleteTexture(x)
+      // Compiled here rather than at the first transposed frame, so a
+      // failure is the construction's and not a frame the assembly has
+      // already counted as copied.
+      if (layout.tile.transposed) {
+        const program = own(compile(gl, TRANSPOSE_VERTEX, TRANSPOSE_FRAGMENT), p => gl.deleteProgram(p))
+        const vao = own(gl.createVertexArray(), v => gl.deleteVertexArray(v))
+        this.transpose = { program, origin: gl.getUniformLocation(program, 'uOrigin'), vao }
+      } else {
+        this.transpose = null
       }
+    } catch (e) {
+      for (const free of made) free()
       throw e
     } finally {
       restore()
     }
   }
 
-  private levelArray(): WebGLTexture {
+  private levelArray(): WebGLTexture | null {
     const { gl, layout } = this
     const t = gl.createTexture()
-    if (!t) throw new Error('volume: could not create a texture')
+    if (!t) return null
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t)
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, layout.tile.width, layout.tile.height, layout.levels.length)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
@@ -375,9 +427,9 @@ export class VolumeAtlas {
   }
 
   /** The array the march samples (`uVolume`): the last complete
-   *  timestep, or `null` before the first. */
+   *  timestep, or `null` before the first and after `dispose`. */
   get texture(): WebGLTexture | null {
-    return this.hasShown ? this.arrays[1 - this.filling] : null
+    return this.hasShown && !this.disposed ? this.arrays[1 - this.filling] : null
   }
 
   /** The timestep shown, `null` for a single-frame layout or before the first. */
@@ -386,22 +438,52 @@ export class VolumeAtlas {
   }
 
   /**
+   * Frames offered since a timestep was last shown. On `F > 1` a device
+   * whose frame callbacks keep missing the same frame of every timestep
+   * (one landing on frame 0 each time, never on frame 1) completes
+   * none, and the volume stops advancing without an error: a caller
+   * that sees this grow past a few timesteps' worth says the volume is
+   * not keeping up rather than leaving it frozen.
+   */
+  get framesSinceShown(): number {
+    return this.sinceShown
+  }
+
+  /**
    * Upload one decoded frame and assemble it. Returns what was done, so
    * a caller can count skips: a held copy is routine, an out-of-order
-   * frame on a loaded device is the measurement the plan asks for.
+   * frame on a loaded device is the measurement the plan asks for. On a
+   * lost context it does nothing and says so. A frame of the wrong size
+   * or a short plane throws, with the GL state put back.
+   *
+   * On `F > 1` the header is read before the decision, so every offered
+   * frame pays for its upload and, for a picture, a `readPixels` that
+   * waits for the GPU; a luma plane's header is read on the CPU first,
+   * and a skipped plane is not uploaded at all.
    */
   addFrame(source: VolumeFrameSource): AssemblyDecision {
+    if (this.disposed) throw new Error('volume: addFrame after dispose')
     const { gl, layout } = this
-    const restore = saveState(gl, layout.tile.transposed === true)
+    if (gl.isContextLost()) return { kind: 'skip', reason: 'context-lost' }
+    this.sinceShown++
+    const restore = saveState(gl, this.transpose !== null)
     try {
-      this.upload(source)
-      const decision = this.assembly.offer(layout.header ? this.readHeader() : null)
+      const plane = isLumaPlane(source) ? this.checkPlane(source) : null
+      let decision: AssemblyDecision
+      if (plane) {
+        decision = this.assembly.offer(layout.header ? this.headerFromPlane(plane) : null)
+        if (decision.kind === 'copy') this.upload(plane)
+      } else {
+        this.upload(source as TexImageSource)
+        decision = this.assembly.offer(layout.header ? this.readHeader() : null)
+      }
       if (decision.kind === 'copy') {
         this.copyFrame(decision.frame)
         if (decision.completes) {
           this.filling = 1 - this.filling
           this.hasShown = true
           this.shownStep = decision.step
+          this.sinceShown = 0
         }
       }
       return decision
@@ -410,17 +492,37 @@ export class VolumeAtlas {
     }
   }
 
-  /** Forget the timestep in progress, as after a seek; what is shown stays. */
+  /**
+   * Forget the timestep in progress; what is shown stays. Call it on a
+   * seek and whenever the frames start coming from somewhere else (a
+   * new element or dataset), since the assembly otherwise waits for the
+   * previous source's next frame.
+   */
   reset(): void {
     this.assembly.reset()
   }
 
-  private upload(source: VolumeFrameSource): void {
-    const { gl, layout } = this
-    const { width, height } = layout.frame
+  private checkPlane(plane: LumaPlane): Required<LumaPlane> {
+    const { width, height } = this.layout.frame
+    if (plane.width !== width || plane.height !== height) {
+      throw new RangeError(`volume: a ${plane.width}x${plane.height} frame for a ${width}x${height} layout`)
+    }
+    const stride = plane.stride ?? width
+    if (!Number.isInteger(stride) || stride < width) throw new RangeError(`volume: a luma plane's stride of ${stride}`)
+    if (plane.data.length < stride * (height - 1) + width) throw new RangeError('volume: a luma plane shorter than its frame')
+    return { data: plane.data, width, height, stride }
+  }
+
+  private headerFromPlane(plane: Required<LumaPlane>): { step: number; frame: number } | null {
+    const header = this.layout.header
+    return header ? decodeVolumeHeader(readVolumeHeaderBits(plane.data, plane.stride, header)) : null
+  }
+
+  private unpackDefaults(rowLength: number): void {
+    const { gl } = this
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, rowLength)
     gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0)
     gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0)
     // Row 0 of the picture is texel row 0, the box's north edge; no
@@ -429,19 +531,25 @@ export class VolumeAtlas {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
     gl.bindTexture(gl.TEXTURE_2D, this.frameTex)
-    const size = isLumaPlane(source) ? source : sourceSize(source)
+  }
+
+  private upload(source: TexImageSource | Required<LumaPlane>): void {
+    const { gl, layout } = this
+    const { width, height } = layout.frame
+    if (isLumaPlane(source)) {
+      this.unpackDefaults(source.stride === width ? 0 : source.stride)
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, source.data)
+      return
+    }
     // A picture of another size would upload a corner of itself, or
     // fail with a GL error nobody reads: a stream at a rendition the
     // layout was not written for is refused here instead.
+    const size = frameSourceSize(source)
     if (size.width !== width || size.height !== height) {
       throw new RangeError(`volume: a ${size.width}x${size.height} frame for a ${width}x${height} layout`)
     }
-    if (isLumaPlane(source)) {
-      if (source.data.length < width * height) throw new RangeError('volume: a luma plane shorter than its frame')
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, source.data)
-    } else {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, source)
-    }
+    this.unpackDefaults(0)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, source)
   }
 
   private readHeader(): { step: number; frame: number } | null {
@@ -450,16 +558,15 @@ export class VolumeAtlas {
     if (!header) return null
     const w = header.blocks * VOLUME_HEADER_BLOCK
     const h = VOLUME_HEADER_BLOCK
-    const rgba = new Uint8Array(w * h * 4)
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
     gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
     gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
     gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
     gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.frameFb)
-    gl.readPixels(header.x, header.y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba)
-    const plane = new Uint8Array(w * h)
-    for (let i = 0; i < plane.length; i++) plane[i] = rgba[i * 4]
+    gl.readPixels(header.x, header.y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.headerRgba)
+    const plane = this.headerPlane
+    for (let i = 0; i < plane.length; i++) plane[i] = this.headerRgba[i * 4]
     return decodeVolumeHeader(readVolumeHeaderBits(plane, w, { x: 0, y: 0, blocks: header.blocks }))
   }
 
@@ -479,35 +586,35 @@ export class VolumeAtlas {
 
   private drawTransposed(target: WebGLTexture, c: TileCopy): void {
     const { gl } = this
-    if (!this.transposeProgram) {
-      this.transposeProgram = compile(gl, TRANSPOSE_VERTEX, TRANSPOSE_FRAGMENT)
-      this.transposeOrigin = gl.getUniformLocation(this.transposeProgram, 'uOrigin')
-      this.vao = gl.createVertexArray()
-    }
+    const t = this.transpose
+    if (!t) throw new Error('volume: a transposed tile in a layout built without the transpose')
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.layerFb)
     gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, 0, c.level)
-    for (const cap of [gl.BLEND, gl.DEPTH_TEST, gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.DITHER, gl.RASTERIZER_DISCARD]) {
-      gl.disable(cap)
-    }
+    for (const cap of DRAW_CAPS) gl.disable(gl[cap])
     gl.colorMask(true, true, true, true)
     // The layer is the field: stored height across, stored width down.
     gl.viewport(0, 0, c.height, c.width)
-    gl.useProgram(this.transposeProgram)
-    gl.uniform2i(this.transposeOrigin, c.x, c.y)
+    gl.useProgram(t.program)
+    gl.uniform2i(t.origin, c.x, c.y)
     // The layer being drawn must not also be bound for sampling, even on
     // a target the program does not read.
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null)
     gl.bindTexture(gl.TEXTURE_2D, this.frameTex)
-    gl.bindVertexArray(this.vao)
+    gl.bindVertexArray(t.vao)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 
+  /** Free everything; `texture` reads `null` after and `addFrame` throws. */
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
     const { gl } = this
     for (const t of [this.frameTex, ...this.arrays, this.levelLut]) gl.deleteTexture(t)
     gl.deleteFramebuffer(this.frameFb)
     gl.deleteFramebuffer(this.layerFb)
-    if (this.transposeProgram) gl.deleteProgram(this.transposeProgram)
-    if (this.vao) gl.deleteVertexArray(this.vao)
+    if (this.transpose) {
+      gl.deleteProgram(this.transpose.program)
+      gl.deleteVertexArray(this.transpose.vao)
+    }
   }
 }
