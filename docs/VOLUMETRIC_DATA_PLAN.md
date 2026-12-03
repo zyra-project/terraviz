@@ -6,19 +6,22 @@ levels packed into **one data-encoded video frame**, putting it back
 together in the browser as a **spherical shell**, and **raymarching**
 that shell, with a vertical exaggeration the viewer can change while
 it plays. It covers both the flat-screen globe, tilted, and VR/AR.
-Several decisions are proposed rather than taken. They are collected
-under [§Open questions](#open-questions).
+The maintainer settled the plan's open questions on 3 December 2026
+([§Decisions taken](#decisions-taken)). The engineering choices under
+§Proposed still wait on review and on Phase 0's measurements.
 
 **Last reviewed:** 2026-12-03 (first draft, from desk reading of the
-render paths plus HRRR native- and pressure-level inventories and a
-GEFS-Aerosols listing read off the open buckets).
+render paths plus HRRR native- and pressure-level inventories, the RRFS
+retrospective inventory and a GEFS-Aerosols listing read off the open
+buckets; open questions settled the same day).
 **Revisit when:** the Phase 0 spike reports; a first 3D source other
-than HRRR is chosen; the HEVC 8192×4096 rung
+than HRRR is chosen, RRFS above all, which is to replace HRRR once its
+3D smoke can be fetched from CI; the HEVC 8192×4096 rung
 ([`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
 Phase 1) lands, since the volume's target frame depends on it; a
 frame shape beyond 8192×4096 and 4096×2048 is measured across the
 matrix, since the packing planner may only use measured shapes; VR
-terrain displacement is built; any decision under §Open questions
+terrain displacement is built; any decision under §Decisions taken
 changes.
 
 Companion to [`DATA_ENCODED_VIDEO_PLAN.md`](DATA_ENCODED_VIDEO_PLAN.md),
@@ -55,6 +58,11 @@ matter here, because TerraViz does none of them today:
   all**: `photorealEarth.ts` draws a smooth sphere. The video is
   therefore not TerraViz's VR view, and matching its terrain is
   separate work (§Non-goals).
+
+The video comes from a commercial product built on TerraViz. None of
+its code or format is available to this project, and none is assumed.
+It is a picture of the goal, and the design here is independent (the
+maintainer's answer, 3 December 2026).
 
 ### What already exists to build on
 
@@ -118,19 +126,43 @@ re-encode.
 - **Vertical exaggeration is live and client-side.** A uniform, not a
   publish setting.
 
+The rest were settled by the maintainer on 3 December 2026, answering
+§Open questions:
+
+- **The first dataset is HRRR 3D smoke; RRFS replaces it when it
+  can.** RRFS was the first choice, but its open bucket holds only
+  2023 retrospective runs, and their smoke is all 2D (§Part 2). HRRR
+  has the same 3 km grid over a similar domain, so Phase 0 and the
+  first publish run on HRRR. The switch to RRFS comes once its 3D
+  smoke can be fetched from CI.
+- **The default look is "data".** Palette-coloured, so values stay
+  legible and the palette can be changed. The lit "natural" look comes
+  later (§Part 3).
+- **VR shows the volume on the globe**, with a fly to the region on
+  load. No tabletop: the flat screen and VR share one geometry
+  (§Part 5).
+- **The 2D companion is the column total** (mass per area, e.g.
+  `mg m-2`). It is a standard product with readable units, published
+  by HRRR and RRFS alike (§Part 1, The wire).
+- **Heights are stored above ground**, with a static surface-elevation
+  tile. The readout gives heights both above ground and above sea
+  level (§Part 1).
+- **Pressure in the readout is optional per dataset.** It costs two of
+  sixteen slots, and the publisher decides whether it is worth them
+  (§Part 1).
+- **The standard atmosphere is refused unless the publisher opts in**,
+  and heights placed by it are labelled approximate on every surface
+  (§Part 2).
+
 ## Proposed (pending confirmation)
 
 | Decision | Proposal | Section |
 |---|---|---|
-| First dataset | HRRR 3D smoke (`MASSDEN` on 50 native levels, CONUS, 3 km) | §Part 2 |
 | Frame and codec | **HEVC at 8192×4096**, riding the delivery work `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 already scopes | §Part 1 |
 | Packing | Luma tiles in a grid, gutters, tile pitch a multiple of 64, tile size planned per dataset | §Part 1 |
 | More than one frame per timestep | Allowed up to about 4; levels **interleaved** across frames, so each frame alone is a complete, coarser volume | §Part 1 |
-| Vertical coordinate | Fixed heights **above ground**, plus a static surface-elevation tile | §Part 1 |
-| Pressure and hybrid sources | Converted with the model's own geopotential height; hypsometric integration when that is missing; standard atmosphere refused by default | §Part 2 |
-| Pressure in the readout | Optional: surface pressure plus per-level pressure ratios carried in two atlas slots | §Part 1 |
-| Back-compat on the wire | `dataLink` stays a correct **2D** data-luma companion; the atlas rides an additive `volume` field | §Part 1 |
-| Default look | Palette-coloured emission/absorption ("data"); a lit "natural" mode later | §Part 3 |
+| Pressure and hybrid sources | Converted with the model's own geopotential height; hypsometric integration when that is missing | §Part 2 |
+| Back-compat on the wire | `dataLink` stays a correct **2D** data-luma companion (the column total); the atlas rides an additive `volume` field | §Part 1 |
 | Interpolation | Smooth for display, exact for readout | §Part 3 |
 | Picking | A CPU mirror of the march, never MapLibre's surface unproject | §Part 6 |
 
@@ -487,7 +519,7 @@ elevation slot:
 
 | Slot | Contents | Resolution | Range |
 |---|---|---|---|
-| Surface elevation | metres, static | full | already proposed: the floor heightfield |
+| Surface elevation | metres, static | full | already carried: the floor heightfield |
 | Surface pressure | hPa | full | dataset-wide min/max |
 | Pressure ratio | `p / p_s` at each target height, one 256×128 sub-tile per level, 4×4 in one slot | 1/16 (~26 km over CONUS) | **per level**, from the dataset |
 
@@ -590,8 +622,8 @@ contract exists to prevent.
 
 So the proposal is graceful degradation by construction:
 
-- **`dataLink` stays a correct 2D data-luma dataset**, the vertically
-  integrated column, or another collapse (§Open questions). Every
+- **`dataLink` stays a correct 2D data-luma dataset**: the vertically
+  integrated column, the total mass per area (§Decisions taken). Every
   existing reader, peer and surface shows it correctly with no change.
 - **The atlas travels in a new, optional `volume` object** (manifest
   link, `VolumeLayout`, its own `ColorScale`). Readers that don't know
@@ -636,8 +668,19 @@ Read off the open bucket for the 2026-12-01 00z cycle (`noaa-hrrr-bdp-pds`,
 HRRR's pressure-level file (`wrfprs`) does **not** carry smoke in 3D:
 its only `MASSDEN` record is the 8 m one. So HRRR smoke takes the
 hybrid-level path below. GEFS-Aerosols on NODD has no 3D product at
-all, only `a2d`. RRFS was not checked for this draft, and the skill's
-`.idx` recipe is how to check.
+all, only `a2d`.
+
+RRFS was the maintainer's first choice. Checked on 3 December 2026,
+its open bucket (`noaa-rrfs-pds`) holds only 2023 retrospective runs
+(`retro_output_final/`), and only pressure-level files (`prslev`, for
+CONUS, Alaska, Hawaii and Puerto Rico). Their smoke is all 2D:
+`MASSDEN` at `8 m above ground`, `COLMD` for the column and `AOTK` for
+optical depth. There are no native-level files, and no smoke record
+sits on a pressure level. Real-time RRFS is not on the bucket.
+NOMADS, NOAA's own download server, returned empty directory listings
+from the drafting environment. So HRRR goes first, and RRFS replaces
+it once its 3D smoke can be fetched from CI (§Decisions taken). The
+skill's `.idx` recipe is how to re-check.
 
 ### Pressure and hybrid levels: converting to height accurately
 
@@ -1125,31 +1168,27 @@ is total rather than partial.
 
 ## Open questions
 
-1. **What made the reference video?** It has terrain in AR, which
-   TerraViz's VR doesn't, so it looks like another tool or a
-   prototype. If there is code or a packed dataset behind it (its level
-   count, layout and source), Phase 0 should start from that.
-2. **First dataset.** HRRR 3D smoke is proposed: open, regional, 3 km,
-   and confirmed on the bucket. RRFS or a global field instead?
-   Regional vs global changes the resolution table a lot.
-3. **Default look.** Palette-coloured "data" (proposed: values stay
-   legible, repalettable) or the lit "natural" smoke the video shows?
-4. **VR presentation.** On the globe with fly-to-region (proposed), or
-   a flat regional tabletop like the video? A tabletop is a different
-   geometry (a cap or a plane, not a shell) and would add a second set
-   of maths to the shared core.
-5. **The 2D companion.** Column integral (proposed: a standard product
-   with readable units), near-surface concentration, or column
-   maximum (closest to how the volume looks from above)?
+None are open. All nine were settled on 3 December 2026 and are
+recorded under §Decisions taken; the list stays here as the record of
+what was asked.
+
+1. ~~**What made the reference video?**~~ **Decided 2026-12-03:** a
+   commercial product built on TerraViz. None of its code or format is
+   available, and the design is independent (§The reference).
+2. ~~**First dataset.**~~ **Decided 2026-12-03:** HRRR 3D smoke first.
+   RRFS was preferred, but its open data carries no 3D smoke; it
+   replaces HRRR once it does (§Part 2).
+3. ~~**Default look.**~~ **Decided 2026-12-03:** "data",
+   palette-coloured; "natural" later.
+4. ~~**VR presentation.**~~ **Decided 2026-12-03:** on the globe, with
+   fly-to-region. No tabletop.
+5. ~~**The 2D companion.**~~ **Decided 2026-12-03:** the column total.
 6. ~~**Native, or near-native in one frame?**~~ **Decided 2026-12-03:**
    near-native first, native measured in Phase 0 (§Decisions taken).
-7. **Above-ground datum.** Proposed for the reasons in §Part 1. Is
-   there a science use that needs heights above sea level?
-8. **Is pressure in the readout worth two of sixteen slots?** Proposed
-   as optional per dataset (§Part 1). Or should it be always on, or
-   always off with pressure only in the charts?
-9. **The standard atmosphere, refused by default.** Proposed: a source
-   that publishes neither height nor temperature on its levels is
-   refused unless the publisher opts in, and the heights are labelled
-   approximate everywhere. Is there a source you have in mind that
-   would only work through it?
+7. ~~**Above-ground datum.**~~ **Decided 2026-12-03:** heights above
+   ground, plus the surface-elevation tile.
+8. ~~**Is pressure in the readout worth two of sixteen slots?**~~
+   **Decided 2026-12-03:** optional per dataset.
+9. ~~**The standard atmosphere, refused by default.**~~ **Decided
+   2026-12-03:** refused unless the publisher opts in, with heights
+   labelled approximate everywhere.
