@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * Tests for the volume atlas sidecar.
+ *
+ * The fixtures are the plans Phase 0 encoded and measured
+ * (`scripts/volume-spike/atlas.py`): near-native 8K at one frame a
+ * timestep, native 8K at two with a header, and near-native with the
+ * pressure slots. Most cases pin the parser's refusals, since a layout
+ * it half-understands would draw levels in the wrong place.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  buildLevelLut,
+  codedTileValue,
+  decodeVolumeHeader,
+  encodeVolumeHeader,
+  fieldTexelInFrame,
+  fractionalLevel,
+  isCompleteTimestep,
+  levelsInFrame,
+  nearestLevel,
+  parseVolumeLayout,
+  pressureAtHeight,
+  ratioSubTileRect,
+  ratioSubTileSize,
+  ratioValue,
+  rasterRect,
+  readVolumeHeaderBits,
+  slotOrigin,
+  VOLUME_HEADER_BITS,
+  VOLUME_LAYOUT_MAX_CHARS,
+  type VolumeLayout,
+} from './volume-layout'
+
+const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
+
+/** near8k_g8: 4×4 slots of 2048×1024, 15 levels and elevation in one frame. */
+function near8k(): Record<string, unknown> {
+  return {
+    frame: { width: 8192, height: 4096 },
+    framesPerStep: 1,
+    grid: { cols: 4, rows: 4 },
+    tile: { width: 2032, height: 1008, gutter: 8, pitch: { width: 2048, height: 1024 } },
+    projection: 'equirect',
+    levels: HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+    verticalDatum: 'agl',
+    heightSource: 'model-geopotential',
+    nearSurface: 'field',
+    surfaceTile: { at: { frame: 0, slot: 15 }, vmin: -100, vmax: 4000 },
+    defaultExaggeration: 40,
+  }
+}
+
+/** native8k_g8: 3×3 slots of the native 2563×1186 raster at pitch
+ *  2624×1216, levels interleaved across two frames, elevation in the
+ *  lighter frame, the header in the bottom strip. */
+function native8k(): Record<string, unknown> {
+  const levels = HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: i % 2, slot: Math.floor(i / 2) } }))
+  return {
+    ...near8k(),
+    framesPerStep: 2,
+    grid: { cols: 3, rows: 3 },
+    tile: { width: 2563, height: 1186, gutter: 8, pitch: { width: 2624, height: 1216 } },
+    levels,
+    surfaceTile: { at: { frame: 1, slot: 7 }, vmin: -100, vmax: 4000 },
+    header: { x: 0, y: 3712, blocks: 24 },
+  }
+}
+
+const P_HEIGHTS = [0, 250, 500, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
+
+/** The carried-pressure plan: 13 levels, elevation, surface pressure,
+ *  and the ratio sub-tiles 4×4 in the last slot. */
+function withPressure(): Record<string, unknown> {
+  return {
+    ...near8k(),
+    levels: P_HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+    surfaceTile: { at: { frame: 0, slot: 13 }, vmin: -100, vmax: 4000 },
+    pressure: {
+      surface: { at: { frame: 0, slot: 14 }, vmin: 600, vmax: 1050 },
+      ratio: {
+        at: { frame: 0, slot: 15 },
+        subGrid: { cols: 4, rows: 4 },
+        ranges: P_HEIGHTS.map((h): [number, number] =>
+          h === 0 ? [1, 1] : [Math.exp(-h / 7000) - 0.03, Math.exp(-h / 9000) + 0.01]),
+      },
+    },
+  }
+}
+
+function parsed(raw: Record<string, unknown>): VolumeLayout {
+  const l = parseVolumeLayout(raw)
+  if (!l) throw new Error('fixture did not parse')
+  return l
+}
+
+function edit(raw: Record<string, unknown>, f: (r: any) => void): Record<string, unknown> {
+  const copy = JSON.parse(JSON.stringify(raw))
+  f(copy)
+  return copy
+}
+
+describe('parseVolumeLayout: the measured plans', () => {
+  it('parses near-native at one frame a timestep', () => {
+    const l = parsed(near8k())
+    expect(l.framesPerStep).toBe(1)
+    expect(l.levels).toHaveLength(15)
+    expect(l.surfaceTile).toEqual({ at: { frame: 0, slot: 15 }, vmin: -100, vmax: 4000 })
+    expect(l.header).toBeUndefined()
+    expect(l.defaultExaggeration).toBe(40)
+  })
+
+  it('parses native at two frames with a header', () => {
+    const l = parsed(native8k())
+    expect(l.framesPerStep).toBe(2)
+    expect(l.header).toEqual({ x: 0, y: 3712, blocks: 24 })
+  })
+
+  it('parses the pressure plan, keeping every range', () => {
+    const l = parsed(withPressure())
+    expect(l.pressure?.ratio.ranges).toHaveLength(13)
+    expect(l.pressure?.surface).toEqual({ at: { frame: 0, slot: 14 }, vmin: 600, vmax: 1050 })
+  })
+
+  it('accepts the JSON string D1 stores, and round-trips', () => {
+    const l = parsed(withPressure())
+    expect(parseVolumeLayout(JSON.stringify(l))).toEqual(l)
+    expect(parseVolumeLayout(l)).toEqual(l)
+  })
+
+  it('ignores unknown keys, so an additive field does not stop an older reader', () => {
+    expect(parseVolumeLayout(edit(near8k(), r => { r.somethingLater = { a: 1 } }))).not.toBeNull()
+  })
+
+  it('drops a header on a one-frame layout rather than refusing it', () => {
+    const l = parsed(edit(near8k(), r => { r.header = { x: 0, y: 3968, blocks: 24 } }))
+    expect(l.header).toBeUndefined()
+  })
+})
+
+describe('parseVolumeLayout: refusals', () => {
+  const refused: Array<[string, Record<string, unknown> | string]> = [
+    ['an unmeasured frame shape of the same pixel count', edit(near8k(), r => { r.frame = { width: 6144, height: 5632 } })],
+    ['a pitch off the 64-texel grid', edit(native8k(), r => { r.tile.pitch.width = 2600 })],
+    ['a gutter narrower than measured', edit(near8k(), r => { r.tile.gutter = 4; r.tile.width = 2040; r.tile.height = 1016 })],
+    ['a raster and gutters wider than the pitch', edit(near8k(), r => { r.tile.width = 2040 })],
+    ['a grid wider than the frame', edit(near8k(), r => { r.grid.cols = 5 })],
+    ['levels not ascending', edit(near8k(), r => { r.levels[3].heightM = 250 })],
+    ['a negative height', edit(near8k(), r => { r.levels[0].heightM = -10 })],
+    ['a level in the wrong frame of the interleave', edit(native8k(), r => { r.levels[2].at = { frame: 1, slot: 5 } })],
+    ['two levels in one slot', edit(near8k(), r => { r.levels[4].at.slot = 3 })],
+    ['a slot past the grid', edit(near8k(), r => { r.levels[14].at.slot = 16 })],
+    ['a frame past the timestep', edit(near8k(), r => { r.levels[0].at.frame = 1 })],
+    ['the elevation tile in a level\'s slot', edit(near8k(), r => { r.surfaceTile.at.slot = 2 })],
+    ['several frames with no header', edit(native8k(), r => { delete r.header })],
+    ['a header across a tile', edit(native8k(), r => { r.header.y = 3584 })],
+    ['a header off the block grid', edit(native8k(), r => { r.header.x = 32 })],
+    ['a header past the frame', edit(native8k(), r => { r.header.x = 6720 })],
+    ['a header of another width', edit(native8k(), r => { r.header.blocks = 16 })],
+    ['more frames a timestep than the ceiling', edit(near8k(), r => {
+      r.framesPerStep = 5
+      r.levels.forEach((lv: any, i: number) => { lv.at = { frame: i % 5, slot: Math.floor(i / 5) } })
+      r.surfaceTile.at = { frame: 0, slot: 3 }
+      r.header = { x: 0, y: 3072, blocks: 24 }
+    })],
+    ['one level', edit(near8k(), r => { r.levels = r.levels.slice(0, 1); delete r.surfaceTile })],
+    ['a projection other than equirect', edit(near8k(), r => { r.projection = 'lambert' })],
+    ['heights above sea level', edit(near8k(), r => { r.verticalDatum = 'msl' })],
+    ['an unknown height source', edit(near8k(), r => { r.heightSource = 'guessed' })],
+    ['a fractional dimension', edit(near8k(), r => { r.tile.width = 2031.5 })],
+    ['a transposed flag that is not a boolean', edit(near8k(), r => { r.tile.transposed = 'yes' })],
+    ['malformed JSON', '{"frame":'],
+    ['an oversize string', ' '.repeat(VOLUME_LAYOUT_MAX_CHARS + 1)],
+  ]
+  for (const [what, raw] of refused) {
+    it(`refuses ${what}`, () => {
+      expect(parseVolumeLayout(raw)).toBeNull()
+    })
+  }
+
+  it('refuses things that are not layouts at all', () => {
+    for (const v of [null, undefined, 42, 'text', [], [near8k()]]) expect(parseVolumeLayout(v)).toBeNull()
+  })
+})
+
+describe('parseVolumeLayout: optional blocks cost only themselves', () => {
+  it('drops a surface tile with no range and keeps the volume', () => {
+    const l = parsed(edit(near8k(), r => { r.surfaceTile.vmax = -100 }))
+    expect(l.surfaceTile).toBeUndefined()
+    expect(l.levels).toHaveLength(15)
+  })
+
+  it('still counts a dropped block\'s slot: a bad surface tile on a level is refused', () => {
+    expect(parseVolumeLayout(edit(near8k(), r => { r.surfaceTile = { at: { frame: 0, slot: 1 }, vmin: 5, vmax: 1 } }))).toBeNull()
+  })
+
+  const droppedPressure: Array<[string, (r: any) => void]> = [
+    ['a ratio range per level short by one', r => { r.pressure.ratio.ranges.pop() }],
+    ['a ratio above one', r => { r.pressure.ratio.ranges[5] = [0.5, 1.2] }],
+    ['a ratio of zero', r => { r.pressure.ratio.ranges[5] = [0, 0.5] }],
+    ['an inverted ratio range', r => { r.pressure.ratio.ranges[5] = [0.6, 0.5] }],
+    ['a sub-grid too small for the levels', r => { r.pressure.ratio.subGrid = { cols: 4, rows: 3 } }],
+    ['sub-tiles off the 64-texel grid', r => { r.pressure.ratio.subGrid = { cols: 1, rows: 32 } }],
+    ['a sub-grid that does not divide the pitch', r => { r.pressure.ratio.subGrid = { cols: 3, rows: 5 } }],
+    ['a surface pressure range that is not positive', r => { r.pressure.surface.vmin = -5 }],
+    ['no ratio block', r => { delete r.pressure.ratio }],
+    ['a ratio slot past the grid', r => { r.pressure.ratio.at.slot = 16 }],
+  ]
+  for (const [what, f] of droppedPressure) {
+    it(`drops pressure for ${what}, keeping the volume`, () => {
+      const l = parsed(edit(withPressure(), f))
+      expect(l.pressure).toBeUndefined()
+      expect(l.levels).toHaveLength(13)
+    })
+  }
+
+  it('refuses pressure claiming a level\'s slot, though pressure alone is optional', () => {
+    expect(parseVolumeLayout(edit(withPressure(), r => { r.pressure.ratio.at.slot = 12 }))).toBeNull()
+  })
+
+  it('drops a default exaggeration that is not positive', () => {
+    expect(parsed(edit(near8k(), r => { r.defaultExaggeration = 0 })).defaultExaggeration).toBeUndefined()
+  })
+
+  it('drops an unknown near-surface rule', () => {
+    expect(parsed(edit(near8k(), r => { r.nearSurface = 'extrapolated' })).nearSurface).toBeUndefined()
+  })
+})
+
+describe('addressing', () => {
+  it('places slots row-major from the top left, in frame texels', () => {
+    const l = parsed(native8k())
+    expect(slotOrigin(l, 0)).toEqual({ x: 0, y: 0 })
+    expect(slotOrigin(l, 4)).toEqual({ x: 2624, y: 1216 })
+    expect(rasterRect(l, { frame: 1, slot: 5 })).toEqual({ frame: 1, x: 2 * 2624 + 8, y: 1216 + 8, width: 2563, height: 1186 })
+  })
+
+  it('interleaves levels across frames', () => {
+    const l = parsed(native8k())
+    expect(levelsInFrame(l, 0)).toEqual([0, 2, 4, 6, 8, 10, 12, 14])
+    expect(levelsInFrame(l, 1)).toEqual([1, 3, 5, 7, 9, 11, 13])
+  })
+
+  it('stores a transposed tile on its side', () => {
+    // A tall box on the 4K frame: 448 wide and 960 tall, stored 960 wide.
+    const raw = {
+      frame: { width: 4096, height: 2048 },
+      framesPerStep: 1,
+      grid: { cols: 4, rows: 4 },
+      tile: { width: 448, height: 960, gutter: 8, pitch: { width: 1024, height: 512 }, transposed: true },
+      projection: 'equirect',
+      levels: [0, 500, 1000].map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+      verticalDatum: 'agl',
+      heightSource: 'hypsometric',
+    }
+    const l = parsed(raw)
+    const rect = rasterRect(l, { frame: 0, slot: 1 })
+    expect(rect).toEqual({ frame: 0, x: 1032, y: 8, width: 960, height: 448 })
+    // Field column 3 (east), row 10 (south) is stored at x + row, y + col.
+    expect(fieldTexelInFrame(l, rect, 3, 10)).toEqual({ x: 1042, y: 11 })
+    // The same tile unflipped would not fit its pitch.
+    expect(parseVolumeLayout({ ...raw, tile: { ...raw.tile, transposed: false } })).toBeNull()
+  })
+
+  it('places ratio sub-tiles where the spike packed them', () => {
+    const l = parsed(withPressure())
+    const p = l.pressure!
+    // Slot 15 is at (6144, 3072); level 5 is sub-tile (1, 1) of 512×256.
+    expect(ratioSubTileRect(l, p, 5)).toEqual({ frame: 0, x: 6144 + 512 + 8, y: 3072 + 256 + 8, width: 496, height: 240 })
+    expect(ratioSubTileSize(l, p)).toEqual({ width: 496, height: 240 })
+  })
+})
+
+describe('heights', () => {
+  const l = parsed(near8k())
+
+  it('interpolates linearly in height between unevenly spaced levels', () => {
+    expect(fractionalLevel(l, 0)).toBe(0)
+    expect(fractionalLevel(l, 50)).toBeCloseTo(0.5)
+    expect(fractionalLevel(l, 175)).toBeCloseTo(1.5)
+    expect(fractionalLevel(l, 9000)).toBeCloseTo(12.5)
+    expect(fractionalLevel(l, 12000)).toBe(14)
+  })
+
+  it('says nothing below ground or above the top', () => {
+    expect(fractionalLevel(l, -1)).toBeNull()
+    expect(fractionalLevel(l, 12000.5)).toBeNull()
+    expect(fractionalLevel(l, Number.NaN)).toBeNull()
+  })
+
+  it('holds the lowest level to the ground only when the layout says so', () => {
+    const raised = (near: string | undefined) => parsed(edit(near8k(), r => {
+      r.levels = r.levels.slice(1).map((lv: any, i: number) => ({ ...lv, at: { frame: 0, slot: i } }))
+      r.surfaceTile.at.slot = 14
+      if (near) r.nearSurface = near; else delete r.nearSurface
+    }))
+    expect(fractionalLevel(raised(undefined), 50)).toBeNull()
+    expect(fractionalLevel(raised('held'), 50)).toBe(0)
+    expect(fractionalLevel(raised('held'), 100)).toBe(0)
+  })
+
+  it('reports the nearest measured level for the readout, ties going down', () => {
+    expect(nearestLevel(l, 60)).toBe(1)
+    expect(nearestLevel(l, 50)).toBe(0)
+    expect(nearestLevel(l, 11999)).toBe(14)
+    expect(nearestLevel(l, 13000)).toBeNull()
+  })
+
+  it('builds the shader\'s table from the same lookup', () => {
+    const lut = buildLevelLut(l, 1024)
+    expect(lut).toHaveLength(1024)
+    expect(lut[0]).toBe(0)
+    expect(lut[1023]).toBe(14)
+    const k = Math.round((9000 / 12000) * 1023)
+    expect(lut[k]).toBeCloseTo(fractionalLevel(l, (k / 1023) * 12000)!, 5)
+  })
+})
+
+describe('headers', () => {
+  it('writes the spike\'s bits exactly', () => {
+    // From scripts/volume-spike/atlas.py header_bits(step, sub), LSB first.
+    const spike: Array<[number, number, string]> = [
+      [7, 1, '111000000000000010001110'],
+      [0, 0, '000000000000000000001111'],
+      [65535, 15, '111111111111111111110010'],
+      [1234, 3, '010010110010000011001001'],
+    ]
+    for (const [step, frame, bits] of spike) expect(encodeVolumeHeader(step, frame).join('')).toBe(bits)
+  })
+
+  it('round-trips every frame index and a spread of timesteps', () => {
+    for (const step of [0, 1, 17, 255, 4096, 65535]) {
+      for (let frame = 0; frame < 16; frame++) {
+        expect(decodeVolumeHeader(encodeVolumeHeader(step, frame))).toEqual({ step, frame })
+      }
+    }
+  })
+
+  it('refuses a header whose check disagrees', () => {
+    const bits = encodeVolumeHeader(300, 1)
+    for (let b = 0; b < VOLUME_HEADER_BITS; b++) {
+      const flipped = [...bits]
+      flipped[b] ^= 1
+      // One flipped bit anywhere changes the check or the word it checks.
+      expect(decodeVolumeHeader(flipped)).toBeNull()
+    }
+    expect(decodeVolumeHeader(bits.slice(1))).toBeNull()
+    expect(decodeVolumeHeader(bits.map(b => b * 2))).toBeNull()
+  })
+
+  it('reads blocks back through codec noise and deblocking at their edges', () => {
+    const header = { x: 64, y: 64, blocks: 24 }
+    const stride = 64 + 24 * 64 + 64
+    const plane = new Uint8Array(stride * 192)
+    const bits = encodeVolumeHeader(4321, 1)
+    let seed = 1
+    const noise = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed % 81) - 40 }
+    for (let y = 64; y < 128; y++) {
+      for (let b = 0; b < 24; b++) {
+        for (let x = 0; x < 64; x++) {
+          const edge = x < 4 || x > 59 || y < 68 || y > 123
+          const base = bits[b] ? 235 : 20
+          // The rim smeared towards mid-grey, the interior noisy.
+          plane[y * stride + 64 + b * 64 + x] = edge ? 128 : Math.max(0, Math.min(255, base + noise()))
+        }
+      }
+    }
+    expect(decodeVolumeHeader(readVolumeHeaderBits(plane, stride, header))).toEqual({ step: 4321, frame: 1 })
+  })
+
+  it('assembles a timestep only from its own frames, in order', () => {
+    const l = parsed(native8k())
+    expect(isCompleteTimestep(l, [{ step: 9, frame: 0 }, { step: 9, frame: 1 }])).toBe(true)
+    // A dropped callback: the second frame belongs to the next timestep.
+    expect(isCompleteTimestep(l, [{ step: 9, frame: 1 }, { step: 10, frame: 0 }])).toBe(false)
+    expect(isCompleteTimestep(l, [{ step: 9, frame: 0 }, { step: 10, frame: 1 }])).toBe(false)
+    expect(isCompleteTimestep(l, [{ step: 9, frame: 0 }, null])).toBe(false)
+    expect(isCompleteTimestep(l, [{ step: 9, frame: 0 }])).toBe(false)
+  })
+})
+
+describe('values and pressure', () => {
+  it('maps coded tiles over their full range', () => {
+    expect(codedTileValue(0, { vmin: -100, vmax: 4000 })).toBe(-100)
+    expect(codedTileValue(255, { vmin: -100, vmax: 4000 })).toBe(4000)
+    const p = parsed(withPressure()).pressure!
+    expect(ratioValue(0, p, 0)).toBe(1)
+    expect(ratioValue(255, p, 0)).toBe(1)
+    expect(ratioValue(255, p, 4)).toBeCloseTo(p.ratio.ranges[4][1])
+  })
+
+  // An isothermal atmosphere is exactly exponential in height, so ln p
+  // is exactly linear and the reconstruction must reproduce it.
+  const H = 8000
+  const exact = (ps: number, h: number) => ps * Math.exp(-h / H)
+
+  it('interpolates ln p in height, exact for an exponential atmosphere', () => {
+    const l = parsed(withPressure())
+    const ratios = P_HEIGHTS.map(h => Math.exp(-h / H))
+    for (const h of [0, 125, 777, 2500, 7000, 11000, 12000]) {
+      expect(pressureAtHeight(l, h, 850, ratios)).toBeCloseTo(exact(850, h), 6)
+    }
+    // Linear in p would be off by tens of hPa across the 2 km gap at 9 km.
+    const linear = (exact(850, 8000) + exact(850, 10000)) / 2
+    expect(Math.abs(linear - exact(850, 9000))).toBeGreaterThan(1)
+  })
+
+  it('uses the ground below the lowest level', () => {
+    const l = parsed(edit(withPressure(), r => {
+      r.levels = r.levels.slice(1).map((lv: any, i: number) => ({ ...lv, at: { frame: 0, slot: i } }))
+      r.surfaceTile.at.slot = 12
+      r.pressure.ratio.ranges = r.pressure.ratio.ranges.slice(1)
+    }))
+    const ratios = P_HEIGHTS.slice(1).map(h => Math.exp(-h / H))
+    expect(pressureAtHeight(l, 0, 900, ratios)).toBeCloseTo(900, 9)
+    expect(pressureAtHeight(l, 100, 900, ratios)).toBeCloseTo(exact(900, 100), 6)
+  })
+
+  it('says nothing outside the volume or from nonsense inputs', () => {
+    const l = parsed(withPressure())
+    const ratios = P_HEIGHTS.map(h => Math.exp(-h / H))
+    expect(pressureAtHeight(l, -5, 850, ratios)).toBeNull()
+    expect(pressureAtHeight(l, 12001, 850, ratios)).toBeNull()
+    expect(pressureAtHeight(l, 100, 0, ratios)).toBeNull()
+    expect(pressureAtHeight(l, 100, 850, ratios.slice(1))).toBeNull()
+    expect(pressureAtHeight(l, 300, 850, ratios.map((r, i) => (i === 2 ? 0 : r)))).toBeNull()
+  })
+})
