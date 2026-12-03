@@ -203,6 +203,7 @@ describe('parseVolumeLayout: refusals', () => {
     ['no version', edit(near8k(), r => { delete r.version })],
     ['a version this reader does not know', edit(near8k(), r => { r.version = 2 })],
     ['an extinction rule this reader does not know', edit(near8k(), r => { r.extinction = 'emission' })],
+    ['an extinction rule written as null rather than left out', edit(near8k(), r => { r.extinction = null })],
     ['no box', edit(near8k(), r => { delete r.box })],
     ['a box with no height', edit(near8k(), r => { r.box.s = 53 })],
     ['a box past a pole', edit(near8k(), r => { r.box.n = 91 })],

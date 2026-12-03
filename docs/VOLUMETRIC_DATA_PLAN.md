@@ -764,11 +764,14 @@ that ignores unknown keys would ignore one added later. Version 1
 fixes the header at 24 blocks of the spike's bits.
 
 `extinction` joined version 1 in Phase 2, before any volume could be
-published. By the rule above it is borderline: a reader that skipped
-it would draw an intensive field's opacity from its value, which is a
-wrong picture though not a wrong number (the readout does not read
-it). Adding it now, while every reader is this one, costs nothing;
-after publication a field like it would need that judgement made.
+published. Had it come after publication it would bump the version: a
+reader that skipped it would read the palette's alpha as a gate where
+the producer meant it as the opacity, and would pick a different
+sample under the pointer, since the readout reports the sample that
+contributed most. It also changed what absence means (the palette's
+alpha before, the value now). It joins version 1 only because no
+layout has been published, so it is part of version 1's first
+definition rather than a change to it (found in federation review).
 
 **Why the layout carries its box.** The tiles span a box, and the row
 has one. They can disagree in two ways:
@@ -829,8 +832,12 @@ reaches the wire.
 **How the discriminators are typed on the wire: decided by the
 maintainer, 3 December 2026, as option one.** A reader that meets a
 kind it does not know shows the companion, so `projection`,
-`verticalDatum` and `heightSource` cross the wire as strings and the
-parser is the closed gate. Breaking changes ship as a `schema_version`
+`verticalDatum`, `heightSource`, `nearSurface` and `extinction` cross
+the wire as strings and the parser is the closed gate. `version`
+crosses as a number, not the constant 1, so a version-2 layout makes a
+validating reader show the companion rather than reject the row (the
+last three found in the federation review of `extinction`, the first
+two missed by the Phase 1 one). Breaking changes ship as a `schema_version`
 bump with matching `/schema/v2/` files, and the protocol documents now
 state that one rule. The question as it was put:
 - *The conflict.* `docs/protocol/README.md` calls a new enum value an
@@ -862,6 +869,9 @@ state that one rule. The question as it was put:
 - Never throw: a throw holds the whole row at peers.
 - Make the link absolute like `dataLink`.
 - Enforce the 16 KB layout cap at write time as well as on read.
+- Omit an absent optional field, never write `null`: the parser
+  refuses `extinction: null` as it refuses `transposed: null`, so a
+  serializer writing `null` for absent would refuse every such layout.
 - Add a migration in the 0042 style.
 - Regenerate the three schemas, write a CHANGELOG entry, and move the
   snapshot key.
@@ -897,6 +907,12 @@ state that one rule. The question as it was put:
   protocol document, not only this draft and the code: units, the
   coded-tile mapping, orientation, interleave, collisions, header
   placement and bits, and the rules above.
+- `extinction` in that document: absent means `value`, an unknown
+  value is refused, and `value` is linear in the code above the
+  volume `ColorScale`'s `dataMinLuma` (in proportion to `value − vmin`,
+  which is the value itself only when `vmin` is 0), zero where the
+  palette's alpha is 0. Its meaning therefore moves if `ColorScale`
+  ever changes how luma maps to value.
 - `CLAUDE.md`'s Federation Reviewer row should name
   `src/types/volume-layout.ts` once `WireDataset` reaches it.
 
@@ -1178,7 +1194,9 @@ the Phase 2d review found that the first version of each let the
 picture claim more than the data holds.
 
 **Opacity follows the value.** A step stops light in proportion to
-the decoded value's share of the scale above its cut:
+the decoded value's share of the scale above its cut, which is in
+proportion to `value − vmin` (the value itself for a scale that starts
+at 0, as a concentration's does):
 
 ```
 amount = clamp((code − lo) / (255 − lo), 0, 1)   // lo = dataMinLuma, else 0
