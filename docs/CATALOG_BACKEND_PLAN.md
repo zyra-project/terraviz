@@ -770,8 +770,10 @@ keeping them straight matters because they answer different
 questions and bump on different schedules:
 
 - **URL prefix** (`/api/v1/`, `/api/v2/`) — the *shape* of the
-  request/response envelope. Bumped only for breaking changes
-  that can't be expressed additively.
+  request/response envelope. Bumped only for a change to routes or
+  envelopes that a client pinned to the old prefix could not be
+  served at all; a change to the content inside is a
+  `schema_version` bump instead.
 - **Payload `schema_version`** — the *content* shape inside an
   envelope (e.g., what fields a `Dataset` carries). Bumped when
   fields are added with required semantics, when existing fields
@@ -835,9 +837,17 @@ flavours exist:
   [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md));
   the public read API stays compatible by serving older
   clients a default for the new field.
-- **Breaking.** A field changes meaning or disappears. This is
-  what triggers a URL bump above; we do not change shape
-  silently within a URL version.
+- **Breaking.** A field changes meaning, is retyped or
+  disappears, or a closed `enum` gains a value. This bumps
+  `schema_version` and publishes that version's JSON Schemas at
+  `/schema/vN/` beside the earlier ones, with a migration note in
+  `docs/protocol/CHANGELOG.md` (the maintainer's rule of
+  3 December 2026, stated the same way in
+  [`docs/protocol/README.md`](protocol/README.md) §Versioning and
+  [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md)
+  §Protocol versioning). It does not by itself bump the URL
+  prefix. We never change a shape silently: within a URL version,
+  every such change is a `schema_version` bump.
 
 The well-known document advertises the highest supported
 `schema_version` for each role

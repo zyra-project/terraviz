@@ -415,8 +415,8 @@ specifies how change propagates without coordinated upgrades.
 
 | Field | What it means | Bumped when |
 |---|---|---|
-| URL prefix `/api/v1/...` | Major protocol version. New URL prefix means none of the old shapes apply. | A breaking change that can't be expressed additively. |
-| `schema_version` in payload | Content shape of `Dataset` / `Tour`. | Adding a field that older subscribers can ignore = no bump. Changing semantics or removing a field = bump. |
+| URL prefix `/api/v1/...` | Major protocol version. New URL prefix means none of the old shapes apply. | A change to routes or envelopes that a peer pinned to the old prefix could not be served at all. A body that changes with it bumps `schema_version` too. |
+| `schema_version` in payload | Content shape of `Dataset` / `Tour`. Its JSON Schemas are published at `/schema/v{schema_version}/`. | Adding a field that older subscribers can ignore = no bump. Changing semantics, removing or retyping a field, or adding a value to a closed `enum` = bump. |
 | `protocol_capabilities[]` in well-known | Optional features (e.g., `webhook-push`, `tile-resolution`, `vectorize-search`). | A peer advertises a new capability; subscribers opt in. |
 
 ### Negotiation
@@ -466,11 +466,22 @@ Additive changes within a major version are the common case:
 - Remove a field — bump `schema_version` *and* keep the field
   populated for one prior version cycle so subscribers have time
   to read at the new version.
+- Add a value to a field the schema closes with an `enum` — bump
+  `schema_version`. A subscriber validating against the published
+  schema rejects a value outside the list, so it is not additive.
+  A field meant to grow is typed as a `string` on the wire instead,
+  and the subscriber's own parser refuses a value it does not know
+  ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
 
-Every `schema_version` bump ships with a row in
+Every `schema_version` bump publishes that version's JSON Schemas at
+`/schema/vN/`, leaving the earlier versions' in place for subscribers
+pinned to them, and ships with a row in
 `docs/protocol/CHANGELOG.md` describing the change in
 human-readable terms. Peer operators subscribe to that file
-through git history.
+through git history. This is the one rule the maintainer set on
+3 December 2026; the protocol README and
+[`CATALOG_BACKEND_PLAN.md`](CATALOG_BACKEND_PLAN.md) §Versioning &
+deprecation state it the same way.
 
 ### Protocol conformance test
 

@@ -193,8 +193,9 @@ the items left for review, also on 3 December 2026:
   gate: it refuses a value it does not know, and the dataset falls back
   (§The wire).
 - **A breaking change ships as one rule: a `schema_version` bump with
-  matching schema files at `/schema/v2/`.** The two protocol documents
-  are reconciled to say so.
+  matching schema files at `/schema/v2/`.** The protocol README, the
+  federation protocol and the backend plan's versioning section, which
+  had described it three ways, now state it once.
 - **The engineering choices below are confirmed.** They were proposals
   until this review; Phase 1 is built on them.
 
@@ -807,8 +808,8 @@ maintainer, 3 December 2026, as option one.** A reader that meets a
 kind it does not know shows the companion, so `projection`,
 `verticalDatum` and `heightSource` cross the wire as strings and the
 parser is the closed gate. Breaking changes ship as a `schema_version`
-bump with matching `/schema/v2/` files, and the two protocol documents
-are reconciled to say so. The question as it was put:
+bump with matching `/schema/v2/` files, and the protocol documents now
+state that one rule. The question as it was put:
 - *The conflict.* `docs/protocol/README.md` calls a new enum value an
   additive change, but the schema generator publishes TypeScript
   literal unions as closed `const`/`enum`. A validating reader

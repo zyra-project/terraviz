@@ -127,14 +127,33 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
 
 ## Versioning
 
-- **`v1`** is the current major. The path (`/schema/v1/`) and each
-  `$id` carry the version.
-- **Additive changes** (new optional field, new enum value) ship
-  under `v1` without a path bump; note them in
-  [`CHANGELOG.md`](CHANGELOG.md).
-- **Breaking changes** (rename/remove a field, change a type or an
-  existing value's meaning) mint `/schema/v2/` and a CHANGELOG entry
-  with a migration note.
+One rule, set by the maintainer on 3 December 2026, and stated the
+same way in [`CATALOG_FEDERATION_PROTOCOL.md`](../CATALOG_FEDERATION_PROTOCOL.md)
+§Protocol versioning and [`CATALOG_BACKEND_PLAN.md`](../CATALOG_BACKEND_PLAN.md)
+§Versioning & deprecation, which had described it differently:
+
+- **The schema path follows the payload's `schema_version`.**
+  `/schema/v1/` and each `$id` under it describe `schema_version` 1,
+  the only version served today.
+- **Additive changes** ship under the current version with no bump: a
+  new optional field, or a new value for a field these schemas leave an
+  open `string`. Note them in [`CHANGELOG.md`](CHANGELOG.md).
+- **A change an existing reader cannot take** bumps `schema_version`
+  and publishes that version's schemas at `/schema/v2/` (then `v3`, and
+  so on), with a CHANGELOG entry and a migration note. The earlier
+  version's files stay where they are for readers pinned to it. That
+  covers a field renamed, removed or retyped, a value whose meaning
+  changes, and **a new value for a field the schema closes with `enum`
+  or `const`**: the generator publishes a TypeScript literal union as a
+  closed list, and a validating reader rejects any value outside it,
+  so such a value is a break however small it looks. A field meant to
+  grow (a kind, a mode, a datum) is typed as a `string` on the wire
+  instead, with the reader's own parser refusing a value it does not
+  know.
+- **A new URL prefix** (`/api/v2/`) is rarer: for a change to routes
+  or envelopes that a client pinned to `/api/v1/` could not be served
+  at all. A body that changes with it bumps `schema_version` too, so
+  its schemas follow the rule above.
 
 ## The federation feed
 
