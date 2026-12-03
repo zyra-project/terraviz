@@ -1407,17 +1407,18 @@ two sub-texels (8 px) from the domain edge:
   pressure there is approximate.
 - **Pressure tiles have to be dilated into no-data.** Outside HRRR's
   domain the fields are no-data, which encodes as code 0, and code 0 in a
-  ratio tile decodes as that height's lowest ratio. 13,059 in-domain
-  texels (0.87%) take part of their bilinear sample from a sub-texel
-  outside the domain. A control run left those tiles undilated and
-  changed nothing else: there, those texels err by a mean of 3–11 hPa
+  ratio tile decodes as that height's lowest ratio. 12,679 in-domain
+  texels (0.84%) give part of their bilinear sample's weight to a
+  sub-texel outside the domain. A control run left those tiles undilated
+  and changed nothing else: there, those texels err by a mean of 3–12 hPa
   between 1 and 12 km and by up to 50 hPa at 8 km, about a kilometre of
   height, so the domain's edge owns the worst list. Filled with the
   nearest valid value before encoding, the same texels err by a mean of
-  0.19–0.69 hPa and at most 5.6 hPa, no worse than the core, and the
-  core's numbers barely move between the two runs. The planner rule: any
-  tile the client samples linearly is dilated into no-data, as a gutter
-  is into the margin.
+  0.20–0.69 hPa and at most 5.6 hPa, no worse than the core. The core's
+  means are the same in both runs; its maxima move by under 1 hPa, the
+  codec answering the fill rather than the fill itself. The planner rule:
+  any tile the client samples linearly is dilated into no-data, as a
+  gutter is into the margin.
 
 ### A finding about HRRR's near-surface smoke
 
@@ -1435,10 +1436,11 @@ renderer is SwiftShader, so its timings say nothing about a device):
 every plan loads from its decoded frames and draws the same volume, the
 native plan assembled from its two frames. The video path ran through VP9
 copies, since that Chromium decodes neither H.264 nor HEVC. On the 4K
-control it assembled 54 timesteps with none skipped, and all five seeks
-landed. (An earlier version of this paragraph said none were
-*dropped*, which a one-frame timestep cannot be; skipping a whole
-timestep is how it loses one, and the page now counts that.) On the
+control it assembled 18 timesteps in playback with none skipped, and all
+five seeks landed. (An earlier version of this paragraph said 54
+timesteps with none *dropped*: the 54 counted completions during the
+seek pass, and a one-frame timestep cannot be dropped, only skipped
+whole, which the page now counts.) On the
 native plan's two-frame stream it played at a sixteenth of real time
 (software cannot decode 8K faster) and assembled 9 timesteps from both
 frames, none dropped or skipped, no bad header. Seeks on the two-frame
