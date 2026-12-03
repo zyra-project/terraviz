@@ -1178,7 +1178,7 @@ Proposed:
 - **A sidecar that declares a no-data band (`dataMinLuma > 0`) takes
   an absence-aware path.** Eight `texelFetch`es per step, codes below
   the band dropped, weights renormalised over the samples that are
-  present, alpha scaled by the present fraction. Four times the taps,
+  present, opacity scaled by the present fraction. Four times the taps,
   paid only where a separate no-data code exists.
 - **The readout never interpolates** (§Part 6). It reports the nearest
   voxel's exact code, so what the globe *says* is always a measured
@@ -1254,9 +1254,11 @@ is its displayed length divided by `e`:
 Δs = Δs_displayed / e
 ```
 
-A layer stretched `e` times is drawn `e` times thinner, so no line
-of sight through a stretched volume is more opaque than the same line
-of sight at true scale. For a layer wide enough that the ray leaves
+A layer stretched `e` times is drawn `e` times thinner, so a line of
+sight through a stretched volume is never more opaque than the true
+field seen at the same angle. (Not the same camera ray: one passing
+just above the true volume's top at 1× crosses the stretched one at
+50×.) For a layer wide enough that the ray leaves
 through its top or bottom, it is exactly as opaque: a thin layer
 crossed at 42° reads 0.326 at 1×, 10× and 40×, and 0.325 at 200×
 (the mirror's test pins it). Straight down nothing changed. The first
@@ -2000,14 +2002,14 @@ near-surface choice is detected, not assumed.
   compare every pixel with the mirror's prediction, and confirm that
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels. **Built in Phase 2a**
-  (`scripts/volume-parity`, `npm run check:volume-parity`): eighteen
+  (`scripts/volume-parity`, `npm run check:volume-parity`): nineteen
   cases on SwiftShader, among them a 1× overhead view, a grazing limb,
   a camera inside the shell, one on the ground and one inside the
   Earth, a box across the antimeridian, a wedge wider than a half turn,
   a cap to the pole, the whole globe, voxels, the no-data path, a
   layout drawn with `extinction: 'palette'`, a scale hiding everything
-  below code 96, and a camera four radii out at 1×. The median pixel
-  agrees exactly and the worst within 3 eight-bit steps, but for the
+  below code 96 (smooth and as voxels), and a camera four radii out at
+  1×. The median pixel agrees exactly and the worst within 3 eight-bit steps, but for the
   far camera, where 7 pixels at the shell's edge reach 5; the pass bar
   is a p99 of 1 step and at most 0.1% of pixels over 4. The plan's
   three faults and thirteen more (a flipped V, the spike's longitude,

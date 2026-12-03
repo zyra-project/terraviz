@@ -216,6 +216,14 @@ const CASES: Case[] = [
     jitter: 'hash',
   },
   {
+    name: 'a wide transparent band, as voxels',
+    box: CONUS,
+    cut: true,
+    opts: { exaggeration: 60, densityPerKm: 0.1, steps: 128, voxels: true },
+    camera: lookAt(at(22, -90, 1.25), at(36, -100, 1), 52, ASPECT),
+    jitter: 'hash',
+  },
+  {
     name: 'oblique, fixed jitter',
     box: CONUS,
     opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
@@ -735,7 +743,7 @@ async function main(): Promise<number> {
       if (failing === 0) failures++
       const share = best ? ((100 * best.r.outliers) / Math.max(1, best.r.covered)).toFixed(1) : '0'
       console.log(
-        `  ${fault.name.padEnd(32)} ${failing ? `caught by ${failing} case(s)` : 'MISSED'}; worst: ` +
+        `  ${fault.name.padEnd(36)} ${failing ? `caught by ${failing} case(s)` : 'MISSED'}; worst: ` +
           `${best?.r.outliers ?? 0} pixels over ${PASS.outlierSteps} steps (${share}%) in "${best?.name}"`,
       )
     }

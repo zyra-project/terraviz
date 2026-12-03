@@ -306,9 +306,9 @@ interface Claim {
  * layout is refused when its frame is not a measured shape, its tiles
  * do not fit the frame, its pitch is not aligned or its gutter is
  * narrower than measured, its levels are not ascending or not
- * interleaved, two tiles claim one slot, or it spans several frames
+ * interleaved, two tiles claim one slot, it spans several frames
  * with no header (or a header that overlaps a tile or is not on whole
- * blocks).
+ * blocks), or its `extinction` is one this reader does not know.
  *
  * An optional block that does not parse is dropped and the volume
  * kept: `pressure` costs the readout its hPa, and `surfaceTile` costs

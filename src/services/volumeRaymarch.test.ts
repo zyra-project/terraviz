@@ -37,6 +37,7 @@ import {
   volumeUniforms,
   type MarchVolume,
   type VolumeTexels,
+  sampleOpacity,
   volumeScaleProblem,
 } from './volumeRaymarch'
 
@@ -291,7 +292,32 @@ describe('sampling', () => {
 
 describe('the march', () => {
   const lut = buildColorScaleLut(SCALE)
-  const opacityAt = (code: number) => lut[code * 4 + 3] / 255
+
+  it('takes a sample’s opacity from its value, or from the palette for an intensive field', () => {
+    const value = { layout: layout(), scale: SCALE }
+    const palette = { layout: { ...layout(), extinction: 'palette' as const }, scale: SCALE }
+    const banded = { layout: layout(), scale: { ...SCALE, transparentRange: 0, dataMinLuma: 16 } }
+    // [volume, code, present, alpha, expected]
+    const cases: Array<[typeof value, number, number, number, number]> = [
+      [value, 200, 1, 0.8, 200 / 255],
+      [value, 255, 1, 1, 1],
+      [value, 0, 1, 0, 0],
+      // The gate: a value under a transparent band stops no light.
+      [value, 11.4, 1, 0, 0],
+      [value, 11.6, 1, 0.05, 11.6 / 255],
+      // Absence-aware: the present fraction scales it.
+      [value, 200, 0.25, 0.8, (0.25 * 200) / 255],
+      // From the bottom of the scale where a no-data band is declared.
+      [banded, 16, 1, 0.1, 0],
+      [banded, 135.5, 1, 0.5, 0.5],
+      [palette, 200, 1, 0.8, 0.8],
+      [palette, 200, 0.5, 0.8, 0.4],
+      [palette, 0, 1, 0, 0],
+    ]
+    for (const [vol, code, present, alpha, expected] of cases) {
+      expect(sampleOpacity(vol, code, present, alpha)).toBeCloseTo(expected, 12)
+    }
+  })
 
   it('keeps a column seen straight down as opaque at 1× as at 40×', () => {
     const v = volume(texels(() => 200))
@@ -324,7 +350,24 @@ describe('the march', () => {
     // across 100 km of displayed layer starts to tell. Counting only the
     // radial step as stretched, as the first build did, the 40× layer
     // was crossed tens of times as far and read nearly opaque.
-    for (const e of [1, 10, 40, 200]) expect(at(e)).toBeCloseTo(1 - Math.exp(-tau), 2)
+    for (const e of [1, 10, 40, 50, 200]) expect(at(e)).toBeCloseTo(1 - Math.exp(-tau), 2)
+  })
+
+  it('draws a narrow feature seen at a slant fainter when stretched, never more opaque', () => {
+    // A north-south wall two texels (about 230 km) across, from the
+    // ground to the top. At 1× the ray from the thinning test leaves
+    // through its top; stretched, it crosses it sideways, a path that
+    // counts 1/e of itself: the error the rule chooses over claiming
+    // more than the data holds.
+    const v = volume(texels((_level, col) => (col === 31 || col === 32 ? 200 : 0)))
+    const target = latLonToDirection(37, -97)
+    const o = scaleBy(latLonToDirection(37, -100), 1.05)
+    const d = { x: target.x - o.x, y: target.y - o.y, z: target.z - o.z }
+    const at = (e: number) => marchRay(o, d, v, { exaggeration: e, densityPerKm: 0.1, steps: 1024 }).alpha
+    const one = at(1)
+    expect(one).toBeGreaterThan(0.5)
+    for (const e of [10, 50, 200]) expect(at(e)).toBeLessThan(one)
+    expect(at(50)).toBeLessThan(one / 3)
   })
 
   it('stops light in proportion to the value, and leaves the transparent band clear', () => {
@@ -421,12 +464,14 @@ describe('the march', () => {
 
 describe('the scale an opacity rule needs', () => {
   it('holds a value volume to a scale from 0, and leaves a palette volume alone', () => {
-    expect(volumeScaleProblem({}, { vmin: 0 })).toBeNull()
-    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: 0 })).toBeNull()
-    // A temperature that left out extinction: 'palette', and an anomaly.
-    expect(volumeScaleProblem({}, { vmin: 200 })).toMatch(/scale from 0/)
-    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: -5 })).toMatch(/scale from 0/)
-    expect(volumeScaleProblem({ extinction: 'palette' }, { vmin: 200 })).toBeNull()
+    expect(volumeScaleProblem({}, { vmin: 0, vmax: 100 })).toBeNull()
+    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: 0, vmax: 100 })).toBeNull()
+    // A temperature that left out extinction: 'palette', an anomaly, and
+    // an inverted scale, which would draw its smallest values most opaque.
+    expect(volumeScaleProblem({}, { vmin: 200, vmax: 320 })).toMatch(/scale from 0/)
+    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: -5, vmax: 5 })).toMatch(/scale from 0/)
+    expect(volumeScaleProblem({}, { vmin: 0, vmax: -10 })).toMatch(/rising from 0/)
+    expect(volumeScaleProblem({ extinction: 'palette' }, { vmin: 200, vmax: 320 })).toBeNull()
   })
 })
 

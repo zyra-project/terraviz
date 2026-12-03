@@ -354,7 +354,7 @@ function nearestTexel(tx: VolumeTexels, u: number, v: number): { col: number; ro
  *   either side;
  * - **a no-data band**: the same eight taps, those below the band
  *   dropped and the weights renormalised over the rest, with the
- *   present fraction scaling the alpha, so absence is never blended
+ *   present fraction scaling the opacity, so absence is never blended
  *   into a value nobody measured.
  */
 export function displayCode(
@@ -423,14 +423,24 @@ export function displayCode(
  * values clear, each a plausible picture and a wrong one. So the volume
  * is refused and its owner shows the 2D companion.
  */
-export function volumeScaleProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'vmin'>): string | null {
-  if (layout.extinction === 'palette' || scale.vmin === 0) return null
-  return `a volume whose opacity follows its value needs a scale from 0, not ${scale.vmin}; an intensive field says extinction: 'palette'`
+export function volumeScaleProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'vmin' | 'vmax'>): string | null {
+  if (layout.extinction === 'palette') return null
+  if (scale.vmin !== 0) {
+    return `a volume whose opacity follows its value needs a scale from 0, not ${scale.vmin}; an intensive field says extinction: 'palette'`
+  }
+  // An inverted scale would draw its smallest values the most opaque.
+  if (!(scale.vmax > 0)) return `a volume whose opacity follows its value needs a scale rising from 0, not to ${scale.vmax}`
+  return null
 }
 
-export function sampleOpacity(volume: Pick<MarchVolume, 'layout' | 'scale' | 'lut'>, code: number, present: number): number {
-  const k = Math.min(255, Math.max(0, Math.round(code))) * 4
-  const alpha = volume.lut[k + 3] / 255
+export function sampleOpacity(
+  volume: Pick<MarchVolume, 'layout' | 'scale'>,
+  code: number,
+  present: number,
+  /** The palette's alpha at the sample's nearest code, 0 to 1, read once
+   *  by the caller as the shader reads it once. */
+  alpha: number,
+): number {
   if (volume.layout.extinction === 'palette') return alpha * present
   const lo = volume.scale.dataMinLuma ?? 0
   const amount = alpha > 0 ? Math.min(1, Math.max(0, (code - lo) / (255 - lo))) : 0
@@ -443,20 +453,20 @@ export function sampleOpacity(volume: Pick<MarchVolume, 'layout' | 'scale' | 'lu
  *
  * **Exaggeration thins as it stretches.** A volume drawn `e` times
  * taller is drawn `e` times thinner: extinction is per kilometre of
- * true height, and a displayed step of length `ds` counts as `ds / e`,
- * whatever its direction. So no line of sight is more opaque than at
- * true scale: a layer wide enough that a ray leaves through its top or
- * bottom looks the same at any exaggeration, and straight down a
- * column is as opaque at 1× as at 100×, while a feature narrower than
- * `e · h · tan θ` seen at a slant is left through its side and draws
- * fainter (the plan's Part 3, Integration). Counting only
- * the step's radial part as stretched (the first build) kept the
- * straight-down column true and nothing else: at the 50° a volume opens
- * at, a stretched layer was crossed about 38 times as far as at 1× and
- * read as a wall, more smoke than there is. The shells' sideways
- * spread, `(1 + e·h/R) / (1 + h/R)`, is not thinned (9% at 12 km and
- * 50×), so a layer high in a strongly stretched volume is drawn over a
- * little more ground than it covers.
+ * true height, and a displayed step of length `ds` counts as
+ * `ds / e`, whatever its direction. So a line of sight is never more opaque
+ * than the true field seen at the same angle: a layer wide enough
+ * that a ray leaves through its top or bottom looks the same at any
+ * exaggeration, and straight down a column is as opaque at 1× as at
+ * 100×, while a feature narrower than `e · h · tan θ` seen at a slant
+ * is left through its side and draws fainter (the plan's Part 3,
+ * Integration). Counting only the step's radial part as stretched
+ * (the first build) kept the straight-down column true and nothing
+ * else: at the 50° a volume opens at, a stretched layer was crossed
+ * about 38 times as far as at 1× and read as a wall, more smoke than
+ * there is. The shells' sideways spread, `(1 + e·h/R) / (1 + h/R)`,
+ * is not thinned (9% at 12 km and 50×), so a layer high in a strongly
+ * stretched volume is drawn over a little more ground than it covers.
  */
 export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opts: MarchOptions): MarchResult {
   const len = Math.hypot(direction.x, direction.y, direction.z)
@@ -486,7 +496,7 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     const s = displayCode(volume, level, uv.u, uv.v, opts.voxels)
     if (s.present === 0) continue
     const k = Math.min(255, Math.max(0, Math.round(s.code))) * 4
-    const opacity = sampleOpacity(volume, s.code, s.present)
+    const opacity = sampleOpacity(volume, s.code, s.present, volume.lut[k + 3] / 255)
     if (opacity === 0) continue
     const dsKm = (dt * EARTH_RADIUS_M) / (1000 * e)
     const a = 1 - Math.exp(-opts.densityPerKm * opacity * dsKm)
