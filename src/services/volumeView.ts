@@ -37,13 +37,24 @@ export const DEFAULT_VOLUME_VIEW: Readonly<VolumeView> = Object.freeze({
   voxels: false,
 })
 
+/** Two significant figures: the precision the disclosure chip can
+ *  honestly print, and so the precision the globe is given. Float noise
+ *  (`0.30000000000000004`) is repaired on the way out. */
+export function twoFigures(x: number): number {
+  if (!(x > 0) || !Number.isFinite(x)) return x
+  const p = 10 ** (Math.floor(Math.log10(x)) - 1)
+  return Number((Math.round(x / p) * p).toPrecision(12))
+}
+
 /** The view a volume opens at: the default, at the sidecar's
  *  `defaultExaggeration` where it gives one, held to the range a viewer
- *  can choose (the sidecar allows more than this renderer draws). */
+ *  can choose (the sidecar allows more than this renderer draws) and
+ *  rounded as the slider rounds, so a sidecar's 125 is drawn at the 130
+ *  the chip prints rather than printed as 130 and drawn at 125. */
 export function volumeViewFor(layout: Pick<VolumeLayout, 'defaultExaggeration'>): VolumeView {
   const asked = layout.defaultExaggeration ?? DEFAULT_VOLUME_VIEW.exaggeration
   const { min, max } = VOLUME_EXAGGERATION_RANGE
-  return { ...DEFAULT_VOLUME_VIEW, exaggeration: Math.min(max, Math.max(min, asked)) }
+  return { ...DEFAULT_VOLUME_VIEW, exaggeration: twoFigures(Math.min(max, Math.max(min, asked))) }
 }
 
 /** Why the pass would refuse a view, or `null` for one it draws. */

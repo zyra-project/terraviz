@@ -45,7 +45,7 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, openVolumeControls, renderVolumeLegend } from './ui/volumeControlsUI'
+import { closeVolumeControls, openVolumeControls, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
@@ -456,6 +456,10 @@ class InteractiveSphere {
   /** Each volume panel's chip, the element focus returns to when the
    *  3D view controls close; rebuilt with the legends. */
   private volumeChips = new Map<number, HTMLElement>()
+  /** The panel the open 3D view controls belong to: they act on its
+   *  renderer, so they close when it goes. */
+  private volumeControlsSlot: number | null = null
+
 
   /**
    * Which slot's dataset the info panel currently displays.
@@ -1029,8 +1033,9 @@ class InteractiveSphere {
     const view = showing ? { ...showing.view } : { ...initialView }
     this.panelVolumes.set(slot, { spec, title, initialView, view })
     renderer.setVolume(spec, view)
-    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
+    // Disclosure first, so the chip never depends on the camera.
     this.refreshPanelLegends()
+    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
     return renderer
   }
 
@@ -1044,17 +1049,19 @@ class InteractiveSphere {
     const volume = this.panelVolumes.get(slot)
     const renderer = this.viewports.getRendererAt(slot)
     if (!volume || !renderer) return
+    this.volumeControlsSlot = slot
     openVolumeControls({
       view: volume.view,
       baseDensityPerKm: volume.initialView.densityPerKm,
       initialView: volume.initialView,
       tilted: () => renderer.isTilted(),
+      onTiltChange: (listener) => renderer.onTiltChange(listener),
       onChange: (view) => {
         for (const [s, v] of this.panelVolumes) {
           v.view = { ...view }
           this.viewports.getRendererAt(s)?.setVolumeView(view)
         }
-        this.refreshPanelLegends()
+        this.refreshPanelLegends({ volumeViewOnly: true })
       },
       onTilt: (tilted) => renderer.setTilted(tilted),
       returnFocus: () => this.volumeChips.get(slot) ?? null,
@@ -2075,7 +2082,7 @@ class InteractiveSphere {
    * - Layout changed (panels added/removed)
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
-  private refreshPanelLegends(): void {
+  private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
@@ -2117,27 +2124,44 @@ class InteractiveSphere {
         const bars = document.createElement('div')
         bars.className = 'panel-volume-bars'
         if (legendOn) {
-          bars.appendChild(renderColorbar({ scale: volume.spec.scale, display: DEFAULT_DISPLAY, title: volume.title }))
+          bars.appendChild(renderVolumeBar(
+            'volume',
+            volume.title,
+            renderColorbar({ scale: volume.spec.scale, display: DEFAULT_DISPLAY, title: volume.title }),
+          ))
           if (scale && dataset) {
-            bars.appendChild(renderColorbar({
-              scale,
-              display: this.colorScaleDisplay,
-              title: dataset.title,
-              onOpen: () => this.openColorbarControls(scale),
-            }))
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderColorbar({
+                scale,
+                display: this.colorScaleDisplay,
+                title: dataset.title,
+                onOpen: () => this.openColorbarControls(scale),
+              }),
+            ))
             anyColorbar = true
           }
         }
         const legend = renderVolumeLegend({
           view: volume.view,
           baseDensityPerKm: volume.initialView.densityPerKm,
+          heights: volumeHeights(volume.spec.layout),
           onOpen: () => this.openVolumeControlsFor(slot),
           colorbar: bars.childElementCount ? bars : null,
         })
         const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
         if (chip) this.volumeChips.set(slot, chip)
-        this.viewports.setPanelLegend(slot, null)
         this.viewports.setPanelColorbar(slot, legend)
+        // A picture dataset under the volume keeps its legend image.
+        if (showFloating && legendLink && dataset && !scale) {
+          this.viewports.setPanelLegend(slot, legendLink, {
+            title: dataset.title,
+            onClick: () => this.openLegendModal(legendLink, dataset.title),
+          })
+        } else {
+          this.viewports.setPanelLegend(slot, null)
+        }
         continue
       }
       this.volumeChips.delete(slot)
@@ -2169,7 +2193,14 @@ class InteractiveSphere {
     // unloaded or swapped for a picture — so an open controls popover
     // is adjusting the colours of nothing, and an open Analyze panel is
     // showing statistics for a frame that is no longer displayed.
-    if (this.panelVolumes.size === 0) closeVolumeControls()
+    if (this.volumeControlsSlot !== null && !this.panelVolumes.has(this.volumeControlsSlot)) {
+      this.volumeControlsSlot = null
+      closeVolumeControls()
+    }
+    // A 3D setting changes the chips and nothing under them, and an
+    // Analyze panel opened with the legend off would otherwise close on
+    // every tick of a slider.
+    if (options.volumeViewOnly) return
     if (!anyColorbar) {
       closeDisplayControls()
       closeAnalyzeUI()
@@ -3223,6 +3254,10 @@ class InteractiveSphere {
       for (let i = newCount; i < oldCount; i++) {
         this.panelVolumes.delete(i)
         this.volumeChips.delete(i)
+        if (this.volumeControlsSlot === i) {
+          this.volumeControlsSlot = null
+          closeVolumeControls()
+        }
         const panel = this.panelStates[i]
         if (!panel) continue
         this.cancelSiblingSeekUpload(i)

@@ -111,15 +111,23 @@ const MIN_ZOOM = 0.5
 const MAX_ZOOM = 8
 
 /** The pitch a volume is seen at (docs/VOLUMETRIC_DATA_PLAN.md Part 4),
- *  and the pitch from which the viewer counts as having tilted already. */
+ *  and the pitch from which the viewer counts as having tilted already.
+ *  MapLibre's own camera moves honour `prefers-reduced-motion`, so the
+ *  eases below jump for a viewer who asks. */
 const VOLUME_PITCH_DEG = 50
 const VOLUME_TILTED_FROM_DEG = 10
+/** How far to zoom out from MapLibre's fit, which its globe projection
+ *  computes as if the camera were not tilted: at 50° the near corners of
+ *  a CONUS box landed 69 px outside a 1280 px canvas, and this brought
+ *  them in. */
+const VOLUME_PITCH_ZOOM_MARGIN = 0.25
+/** A box at least this wide or tall is framed by tilting alone: MapLibre
+ *  fits a hemisphere-sized box by zooming *in* on its middle, since the
+ *  globe's own far side does not constrain the fit. */
+const VOLUME_WHOLE_GLOBE_DEG = { width: 180, height: 90 }
 
-/** A camera ease's length, or none for a viewer who asks for reduced motion. */
-function cameraEaseMs(ms: number): number {
-  const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  return reduce ? 0 : ms
-}
+/** MapLibre's atmosphere glow: full at low zoom, gone by zoom 7. */
+const SKY_GLOW = ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] as const
 // Approximate conversion: Three.js camera.z [1.15, 3.6] → MapLibre zoom [8, 0.5]
 // altitude (km) → zoom: Earth radius ≈ 6371 km, each zoom level halves the view
 const EARTH_RADIUS_KM = 6371
@@ -319,14 +327,7 @@ function createGlobeStyle(projection: MapRendererProjection = 'globe'): StyleSpe
       },
     ],
     sky: {
-      'atmosphere-blend': [
-        'interpolate',
-        ['linear'],
-        ['zoom'],
-        0, 1,
-        5, 1,
-        7, 0,
-      ],
+      'atmosphere-blend': SKY_GLOW as unknown as number,
     },
     // Initialize light to current sun position so there's no flash of
     // incorrect lighting before the earth tile layer's onAdd fires.
@@ -769,8 +770,10 @@ export class MapRenderer implements GlobeRenderer {
       this.earthLayer.setVolume(this.volume.spec)
       if (this.pendingVolumeFrame) this.earthLayer.addVolumeFrame(this.pendingVolumeFrame)
       this.pendingVolumeFrame = null
-      this.applySkyGlow()
     }
+    // Unconditionally: a volume, or a dataset that hid the Earth's
+    // effects, set before the style parsed had its `setSky` swallowed.
+    this.applySkyGlow()
 
     // Re-apply the viewing transform before the buffered dataset, so
     // the LUT is already correct on the layer's first build rather
@@ -1708,9 +1711,7 @@ export class MapRenderer implements GlobeRenderer {
     const on = this.earthEffectsShown && !this.volume
     try {
       this.map?.setSky({
-        'atmosphere-blend': on
-          ? (['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] as any)
-          : 0,
+        'atmosphere-blend': on ? (SKY_GLOW as unknown as number) : 0,
       })
     } catch { /* noop */ }
   }
@@ -1754,24 +1755,97 @@ export class MapRenderer implements GlobeRenderer {
     return (this.map?.getPitch() ?? 0) >= VOLUME_TILTED_FROM_DEG
   }
 
+  /** Call `listener` whenever the camera comes to rest, by gesture, ease
+   *  or a sibling panel's lockstep, so a control showing the tilt can
+   *  stay current; returns an unsubscribe. `moveend` rather than
+   *  `pitchend`, which a lockstep `jumpTo` does not fire. */
+  onTiltChange(listener: () => void): () => void {
+    const map = this.map
+    if (!map) return () => {}
+    map.on('moveend', listener)
+    return () => map.off('moveend', listener)
+  }
+
   /** Ease between flat and the pitch a volume is seen at, keeping the
    *  rest of the camera (MapLibre's tilt gestures are not discoverable). */
   setTilted(tilted: boolean): void {
-    this.map?.easeTo({ pitch: tilted ? VOLUME_PITCH_DEG : 0, duration: cameraEaseMs(1200) })
+    this.easeVolumeCamera({ pitch: tilted ? VOLUME_PITCH_DEG : 0, duration: 1200 })
   }
 
   /**
-   * Bring a volume into view: its box framed at about 50° pitch, unless
-   * the viewer has already tilted, who is then left where they are.
-   * `box` is the layout's (`w > e` crosses the antimeridian).
+   * Bring a volume into view. Flat, the camera eases to its box at about
+   * 50° pitch. A viewer who has already tilted keeps their pitch, and the
+   * camera moves only if the box's middle is not on screen, so a second
+   * volume elsewhere on the globe is still found. A box a hemisphere wide
+   * or tall is framed by tilting alone. `box` is the layout's (`w > e`
+   * crosses the antimeridian).
    */
   frameVolume(box: { n: number; s: number; w: number; e: number }): void {
     const map = this.map
-    if (!map || this.isTilted()) return
+    if (!map) return
+    const tilted = this.isTilted()
+    const width = box.e > box.w ? box.e - box.w : box.e + 360 - box.w
+    const wholeGlobe = width >= VOLUME_WHOLE_GLOBE_DEG.width || box.n - box.s >= VOLUME_WHOLE_GLOBE_DEG.height
+    const fit = wholeGlobe || (tilted && this.boxCentreOnScreen(box, width)) ? null : this.fitBox(box)
+    if (tilted && !fit) return
+    this.easeVolumeCamera({ ...fit, pitch: tilted ? map.getPitch() : VOLUME_PITCH_DEG, duration: 2500 })
+  }
+
+  /** The camera that fits `box` at the current bearing, zoomed out for
+   *  the tilt, or `null` where the panel is too small to fit anything:
+   *  MapLibre's globe fit throws rather than returning nothing there. */
+  private fitBox(box: { n: number; s: number; w: number; e: number }): { center: maplibregl.LngLatLike; zoom: number } | null {
+    const map = this.map!
+    const el = map.getContainer()
+    const padding = Math.min(40, el.clientWidth / 8, el.clientHeight / 8)
+    if (el.clientWidth - 2 * padding < 16 || el.clientHeight - 2 * padding < 16) return null
     const east = box.w > box.e ? box.e + 360 : box.e
-    const camera = map.cameraForBounds([[box.w, box.s], [east, box.n]], { padding: 40 })
-    if (!camera?.center || camera.zoom === undefined) return
-    map.easeTo({ center: camera.center, zoom: camera.zoom, pitch: VOLUME_PITCH_DEG, duration: cameraEaseMs(2500) })
+    let camera: ReturnType<MaplibreMap['cameraForBounds']>
+    try {
+      camera = map.cameraForBounds([[box.w, box.s], [east, box.n]], { padding, bearing: map.getBearing() })
+    } catch {
+      return null
+    }
+    if (!camera?.center || camera.zoom === undefined) return null
+    return { center: camera.center, zoom: camera.zoom - VOLUME_PITCH_ZOOM_MARGIN }
+  }
+
+  /** Whether the middle of `box` is on this side of the globe and inside
+   *  the panel. */
+  private boxCentreOnScreen(box: { n: number; s: number; w: number }, width: number): boolean {
+    const map = this.map!
+    const lat = (box.n + box.s) / 2
+    const lon = box.w + width / 2
+    const c = map.getCenter()
+    const rad = Math.PI / 180
+    const cosAngle =
+      Math.sin(lat * rad) * Math.sin(c.lat * rad) + Math.cos(lat * rad) * Math.cos(c.lat * rad) * Math.cos((lon - c.lng) * rad)
+    if (cosAngle < Math.cos(70 * rad)) return false
+    const p = map.project([lon > 180 ? lon - 360 : lon, lat])
+    const el = map.getContainer()
+    return p.x >= 0 && p.x <= el.clientWidth && p.y >= 0 && p.y <= el.clientHeight
+  }
+
+  /**
+   * A volume's camera move, kept from auto-rotation: its 10 s tick eases
+   * the centre alone, which would stop this move partway and leave the
+   * pitch there (and the 10° rule would then read it as the viewer's).
+   * The tick is held until the move ends and rotation picks up from
+   * there; a drag during it stops rotation as any drag does.
+   */
+  private easeVolumeCamera(options: maplibregl.EaseToOptions): void {
+    const map = this.map
+    if (!map) return
+    if (this.autoRotating && this.autoRotateInterval !== null) {
+      clearInterval(this.autoRotateInterval)
+      this.autoRotateInterval = null
+      // Ends the rotation's ease now, so its `moveend` is not taken for ours.
+      map.stop()
+      map.once('moveend', () => {
+        if (this.autoRotating && this.map === map && this.autoRotateInterval === null) this.startAutoRotate()
+      })
+    }
+    map.easeTo(options)
   }
 
   /** Clear sun override — reverts to real-time sun position.
@@ -1930,6 +2004,10 @@ export class MapRenderer implements GlobeRenderer {
     // is enough: probeValueAt returns early without it.
     this.probeSource = null
     this.probeOptions = null
+    // A held frame (a `VideoFrame`, a plane) would otherwise stay
+    // reachable for as long as anything holds this renderer.
+    this.volume = null
+    this.pendingVolumeFrame = null
     if (this.map) {
       this.map.remove()
       this.map = null

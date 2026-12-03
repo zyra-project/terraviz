@@ -1200,10 +1200,15 @@ comes only if Phase 0 says the plain march misses budget.
 ### Looks
 
 - **"Data" (default).** Emission/absorption straight from the
-  palette. No lighting. Colours mean values, so the colorbar applies,
-  and the existing palette swap, contrast stretch and threshold
-  (`colorScaleDisplay.ts`) work unchanged because they rebuild the
-  LUT.
+  palette. No lighting. The palette swap, contrast stretch and
+  threshold (`colorScaleDisplay.ts`) work unchanged because they
+  rebuild the LUT. A sample's colour means its value, but a **pixel's
+  does not**: it blends every sample along its line of sight and the
+  ground behind, so on review (2d) a pixel read against the bar came
+  out at about 0.6 of the largest value its ray crossed, and over
+  ocean nearer 0.5. The volume's bar is therefore captioned as the
+  colour of one sample, and values come from the readout, which ships
+  before a volume dataset can be published (§Phases).
 - **"Natural" (later).** Grey-white albedo, single scattering from the
   real sun direction (both renderers already compute it), with a few
   shadow steps or a density-gradient normal. This is what the video
@@ -1307,24 +1312,38 @@ that is not there.
   are instant. New strings go through `t()`. Accessibility routes
   through the **Section 508 Accessibility Specialist** (sliders need
   value text, not only position). **As built (2d,
-  `volumeControlsUI.ts`):** a popover in the colorbar's corner, opened
-  from the chip below as the colorbar opens the colour controls (the
-  two replace each other). Exaggeration and **opacity** (a gain of
-  0.1× to 10× on the volume's own extinction, see Part 3) are
+  `volumeControlsUI.ts`):** a popover opened from the chip as the
+  colorbar opens the colour controls (the two replace each other),
+  placed above the chip so the chip and the Tools bar stay in sight,
+  and closed when focus moves on to another control (not to the
+  globe, which a tilt drag focuses). Exaggeration and **opacity** (a
+  gain of 0.1× to 10× on the volume's own extinction, see Part 3) are
   logarithmic, so a factor of two costs the same travel anywhere, and
   both are rounded to two significant figures before they reach the
-  globe, so the chip prints the number the shader draws with; their
-  value text reads "50 times". Then show voxels, the tilt toggle, and
-  a reset to the view the volume opened at. A change applies to every
-  panel showing a volume, as the layout's camera lockstep does.
+  globe, as a sidecar's `defaultExaggeration` is, so the chip prints
+  the number the shader draws with; their value text reads "50 times
+  true scale", and an arrow key moves on to the next value that reads
+  differently. Then **Show grid cells** (the voxels mode, named for the
+  public), the tilt toggle, whose pressed state follows the globe
+  rather than its last press, and **Reset 3D settings**, which
+  restores the view the volume opened at and not the tilt. A change
+  applies to every panel showing a volume, as the layout's camera
+  lockstep does.
 - **Disclosure.** Whenever the volume is visible at anything but 1×,
   the screen says so: a persistent "Vertical ×40" chip. Exaggeration
   is to a 3D view what colour limits are to a 2D one, and a
-  screenshot without it misleads. **As built (2d):** the chip shows
-  at 1× too ("Vertical ×1" is a fact worth stating, and a chip that
-  vanished at one setting would read as a missing legend), adds
-  "Opacity ×2" whenever the opacity is not the volume's own, and stays
-  on screen when the Legend toggle hides the colorbars beside it.
+  screenshot without it misleads. **As built (2d):** the chip reads
+  "Heights ×50 · 0–12 km", the factor and the span it applies to,
+  since a factor alone leaves no way to recover a real height, with
+  "above ground" in its description (a hover and a screen reader get
+  it; the chip has no room). It shows at 1× too (a fact worth
+  stating, and a chip that vanished at one setting would read as a
+  missing legend), adds "Opacity ×2" whenever the opacity is not the
+  volume's own, and stays on screen when the Legend toggle hides the
+  colorbars beside it. Those bars are named on screen ("3D: …",
+  "Surface: …"), since two can stack under one chip, and the volume's
+  carries the line-of-sight caption (§Looks). Canvas-only captures
+  (Orbit's view of the globe) do not carry the chip; see Phase 4.
 - **Multi-globe layouts** work without special cases: each panel's
   layer draws its own volume from its own single decoder, the same
   cost as any video dataset.
@@ -1446,7 +1465,7 @@ once the readout exists.
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
-| **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
+| **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
 | **5 — readout and analysis** | CPU picking, vertical profile, curtain, volume stats | |
 | **6 — performance and looks** | Occupancy skipping and half-res if Phase 0 needs them; the "natural" lit mode | |
 
@@ -1943,9 +1962,10 @@ near-surface choice is detected, not assumed.
   byte-identically to today.
 - **Gates:** `npm run type-check`, `npm run test`, and a visual-report
   `Scene` for the tilted volume with the globe masked. Built as
-  `volume-controls` (2d): the fixture tilted under a masked globe,
-  with the chip and the opened controls, which are what the scene can
-  see once the globe is masked.
+  `volume-controls` (2d): the fixture, framed with camera moves
+  jumping (reduced motion, so the load's framing cancels no tile
+  requests), the chip and its bars shown over the report's hidden
+  globe in the full shot, and the opened controls as the crop.
 
 ## Open questions
 

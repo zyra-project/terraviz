@@ -122,6 +122,10 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
     ? t('colorbar.ariaWithTitle', { title, min: lo, max: hi })
     : t('colorbar.aria', { min: lo, max: hi })
   el.setAttribute('aria-label', onOpen ? t('colorbar.ariaAdjust', { name }) : name)
+  // A bare <div> is generic, and ARIA forbids naming one: screen readers
+  // drop the label and read the ticks as a run of digits. As an image the
+  // name is the bar's text alternative.
+  if (!onOpen) el.setAttribute('role', 'img')
   if (onOpen) {
     el.title = t('colorbar.tapToAdjust')
     el.addEventListener('click', (ev) => {

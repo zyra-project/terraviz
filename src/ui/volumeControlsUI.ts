@@ -8,47 +8,52 @@
  * **The chip is disclosure first.** Exaggeration is to a 3D view what
  * colour limits are to a 2D one, and a screenshot without it misleads,
  * so while a volume is visible the chip stays on screen whatever the
- * Legend toggle says, reading "Vertical ×50", and "Opacity ×2" beside it
- * whenever the opacity is not the volume's own. It is also the button
- * that opens the controls, the way the colorbar opens the colour ones.
+ * Legend toggle says. It reads "Heights ×50 · 0–12 km": the factor and
+ * the span it applies to, since a factor alone gives a reader nothing
+ * to recover a real height from. "Opacity ×2" joins it whenever the
+ * opacity is not the volume's own. Its description says the heights are
+ * above ground. It is also the button that opens the controls, the way
+ * the colorbar opens the colour ones, and it toggles them.
  *
  * **Opacity, not "density".** The plan names the extinction gain
- * "density"; on screen that reads as more smoke, which is the claim the
- * march's true-length integration exists to avoid (exaggeration changes
- * the shape, not the amount). The gain changes how the smoke is drawn,
- * not what was measured, and its label says so.
+ * "density"; on screen that reads as more of the field, a claim about
+ * the data. The gain changes how it is drawn, and its label says so.
  *
  * Both sliders are logarithmic: a factor of two costs the same travel at
  * 2× as at 100×. Values are rounded to two significant figures before
- * they reach the globe, so the number the chip shows is the number the
- * shader draws with. Every control writes through at once, as the colour
- * controls do: each is one uniform.
+ * they reach the globe (`twoFigures`, which `volumeViewFor` applies to
+ * a sidecar's default too), so the number the chip shows is the number
+ * the shader draws with. An arrow key moves to the next value that
+ * rounds differently, so no press is silent. Every control writes
+ * through at once, as the colour controls do: each is one uniform.
+ *
+ * The popover is a non-modal dialog, opened above the chip so the chip
+ * and the Tools bar stay in sight. It closes when focus leaves it for
+ * another control, so a keyboard user who tabs on does not travel the
+ * page with it standing over what they reach; focus moving to
+ * the globe keeps it open, so a drag to tilt does not close what is
+ * being adjusted. Escape closes it only from inside, so it does not
+ * take the key from another panel.
  */
 
-import { t } from '../i18n'
+import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
-import { VOLUME_EXAGGERATION_RANGE, type VolumeView } from '../services/volumeView'
+import type { VolumeLayout } from '../types/volume-layout'
+import { VOLUME_EXAGGERATION_RANGE, twoFigures, type VolumeView } from '../services/volumeView'
 import { closeDisplayControls } from './colorbarUI'
+import { announcePolite } from './domUtils'
 
 /** The opacity gain a viewer can choose, on the extinction the volume
  *  opened with: a tenth to ten times. */
 export const VOLUME_OPACITY_RANGE = Object.freeze({ min: 0.1, max: 10 })
 
-/** Two significant figures: the precision a chip can honestly print, and
- *  so the precision the globe is given. */
-function twoFigures(x: number): number {
-  if (!(x > 0)) return x
-  const p = 10 ** (Math.floor(Math.log10(x)) - 1)
-  return Math.round(x / p) * p
-}
-
-/** Repair the float noise `twoFigures` leaves (`0.30000000000000004`). */
-const clean = (x: number) => Number(x.toPrecision(12))
+/** A slider's travel per step; positions are kept on this grid. */
+const STEP = 0.005
 
 function logAt(range: { min: number; max: number }, position: number): number {
   const p = Math.min(1, Math.max(0, position))
   const raw = range.min * (range.max / range.min) ** p
-  return clean(Math.min(range.max, Math.max(range.min, twoFigures(raw))))
+  return Math.min(range.max, Math.max(range.min, twoFigures(raw)))
 }
 
 function positionOf(range: { min: number; max: number }, value: number): number {
@@ -67,46 +72,119 @@ export const opacityPosition = (gain: number) => positionOf(VOLUME_OPACITY_RANGE
 
 /** A view's opacity gain on the extinction its volume opened with. */
 export function opacityGain(view: VolumeView, baseDensityPerKm: number): number {
-  return baseDensityPerKm > 0 ? clean(twoFigures(view.densityPerKm / baseDensityPerKm)) : 1
+  return baseDensityPerKm > 0 ? twoFigures(view.densityPerKm / baseDensityPerKm) : 1
+}
+
+/**
+ * The slider position an arrow key should land on: the browser's own
+ * step, carried on in the same direction until the value rounds to
+ * something new, so a press at the low end of a log slider is never
+ * silent. The direction comes from where the browser put the slider,
+ * which keeps right-to-left pages and vertical keys the browser's.
+ */
+export function nextDistinctPosition(valueAt: (p: number) => number, from: number, to: number): number {
+  const dir = Math.sign(to - from)
+  const before = valueAt(from)
+  let p = to
+  while (dir !== 0 && valueAt(p) === before && p > 0 && p < 1) {
+    p = Math.min(1, Math.max(0, Math.round((p + dir * STEP) / STEP) * STEP))
+  }
+  return p
 }
 
 const factor = (x: number) => formatNumber(x, { maximumSignificantDigits: 2 })
+const km = (m: number) => formatNumber(m / 1000, { maximumFractionDigits: 1 })
 
-/** The chip's visible words: always the exaggeration, and the opacity
- *  when it is not the volume's own. */
-export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number): string {
-  const vertical = t('volume.chip.vertical', { factor: factor(view.exaggeration) })
+/** The heights a volume spans, above ground. */
+export interface VolumeHeights {
+  bottomM: number
+  topM: number
+}
+
+export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeights {
+  const lv = layout.levels
+  return { bottomM: lv[0]?.heightM ?? 0, topM: lv[lv.length - 1]?.heightM ?? 0 }
+}
+
+/** The chip's visible words: the exaggeration and the span it applies
+ *  to, and the opacity when it is not the volume's own. */
+export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights): string {
+  const main = t('volume.chip.heights', {
+    factor: factor(view.exaggeration),
+    bottom: km(heights.bottomM),
+    top: km(heights.topM),
+  })
   const gain = opacityGain(view, baseDensityPerKm)
-  if (gain === 1) return vertical
-  return t('volume.chip.both', { vertical, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
+  if (gain === 1) return main
+  return t('volume.chip.both', { heights: main, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
+}
+
+/** The chip's description: what the factor applies to, in words, with
+ *  the datum the visible text leaves out for room. */
+export function volumeChipDescription(view: VolumeView, heights: VolumeHeights): string {
+  return plural(
+    view.exaggeration,
+    { one: 'volume.chip.description.one', other: 'volume.chip.description.other' },
+    { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) },
+  )
 }
 
 export interface VolumeChipOptions {
   view: VolumeView
   /** The extinction the volume opened with: opacity is a gain on it. */
   baseDensityPerKm: number
+  heights: VolumeHeights
   /** Opens the controls. Omit to render a chip that only discloses. */
   onOpen?: () => void
 }
 
-/** The disclosure chip, a button when it can open the controls. */
+/** The disclosure chip, a button that toggles the controls when it can
+ *  open them. */
 export function renderVolumeChip(options: VolumeChipOptions): HTMLElement {
-  const { view, baseDensityPerKm, onOpen } = options
+  const { view, baseDensityPerKm, heights, onOpen } = options
   const el = document.createElement(onOpen ? 'button' : 'div')
   el.className = 'panel-volume-chip'
-  const label = volumeChipLabel(view, baseDensityPerKm)
+  const label = volumeChipLabel(view, baseDensityPerKm, heights)
   el.textContent = label
+  // A description rather than more name: hovering shows it, and a screen
+  // reader reads it after the name without repeating either.
+  el.title = volumeChipDescription(view, heights)
   if (el instanceof HTMLButtonElement) {
     el.type = 'button'
     // The visible words lead the name, so a voice user can say them.
     el.setAttribute('aria-label', t('volume.chip.ariaAdjust', { label }))
-    el.title = t('volume.chip.tapToAdjust')
+    el.setAttribute('aria-haspopup', 'dialog')
+    el.setAttribute('aria-expanded', String(isVolumeControlsOpen()))
     el.addEventListener('click', (ev) => {
       ev.stopPropagation()
-      onOpen?.()
+      if (isVolumeControlsOpen()) closeVolumeControls()
+      else onOpen?.()
     })
   }
   return el
+}
+
+/**
+ * One colorbar under the chip, named on screen, since the volume's and a
+ * surface dataset's can stack there. The volume's is captioned: a pixel
+ * blends the colours along its line of sight and the ground behind, so
+ * it cannot be read against the bar as a 2D one can. The name sits
+ * outside the bar so a bar that is a button keeps its own name.
+ */
+export function renderVolumeBar(kind: 'volume' | 'surface', title: string, colorbar: HTMLElement): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.className = 'panel-volume-bar'
+  const name = document.createElement('span')
+  name.className = 'panel-volume-bar-label'
+  name.textContent = kind === 'volume' ? t('volume.colorbar.volume', { title }) : t('volume.colorbar.surface', { title })
+  wrap.append(name, colorbar)
+  if (kind === 'volume') {
+    const note = document.createElement('p')
+    note.className = 'panel-volume-bar-caption'
+    note.textContent = t('volume.colorbar.blends')
+    wrap.appendChild(note)
+  }
+  return wrap
 }
 
 export interface VolumeLegendOptions extends VolumeChipOptions {
@@ -134,6 +212,10 @@ export interface VolumeControlsOptions {
   initialView: VolumeView
   /** Whether the globe is tilted now. */
   tilted: () => boolean
+  /** Calls the listener whenever the globe's tilt settles, by gesture,
+   *  ease or anything else, and returns an unsubscribe; the toggle keeps
+   *  its pressed state current with it while the controls are open. */
+  onTiltChange?: (listener: () => void) => () => void
   onChange: (view: VolumeView) => void
   /** Ease the globe flat or tilted. */
   onTilt: (tilted: boolean) => void
@@ -144,26 +226,45 @@ export interface VolumeControlsOptions {
 
 let openPopover: HTMLElement | null = null
 let focusOnClose: (() => HTMLElement | null) | undefined
+let stopTiltWatch: (() => void) | undefined
 
-/** Close the 3D view controls, if open. Safe to call unconditionally. */
-export function closeVolumeControls(): void {
+export function isVolumeControlsOpen(): boolean {
+  return openPopover !== null
+}
+
+/** Every chip says whether the controls are open: there is one per
+ *  panel showing a volume, and any of them closes them. */
+function syncChipsExpanded(): void {
+  for (const chip of document.querySelectorAll('button.panel-volume-chip')) {
+    chip.setAttribute('aria-expanded', String(openPopover !== null))
+  }
+}
+
+/** Close the 3D view controls, if open. Safe to call unconditionally.
+ *  Focus goes back to the chip only if it was inside the controls, and
+ *  not when the controls close because focus moved on. */
+export function closeVolumeControls(options: { restoreFocus?: boolean } = {}): void {
   if (!openPopover) return
-  const hadFocus = openPopover.contains(document.activeElement)
+  const hadFocus = options.restoreFocus !== false && openPopover.contains(document.activeElement)
   openPopover.remove()
   openPopover = null
   document.removeEventListener('keydown', onEscape, true)
+  stopTiltWatch?.()
+  stopTiltWatch = undefined
+  syncChipsExpanded()
   if (hadFocus) focusOnClose?.()?.focus()
   focusOnClose = undefined
 }
 
 function onEscape(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape') {
-    ev.stopPropagation()
-    closeVolumeControls()
-  }
+  if (ev.key !== 'Escape' || !openPopover || !openPopover.contains(ev.target as Node)) return
+  ev.stopPropagation()
+  closeVolumeControls()
 }
 
 let nextId = 0
+
+const ARROW_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 
 /** A log slider: a native range from 0 to 1, so it is keyboard-operable
  *  and announced for free, with the factor as its value text. */
@@ -172,7 +273,10 @@ function factorSlider(opts: {
   hint: string
   position: number
   value: number
+  valueAt: (position: number) => number
+  valueText: (value: number) => string
   onInput: (position: number) => number
+  disabled?: boolean
 }): HTMLElement {
   const id = `volume-control-${nextId++}`
   const group = document.createElement('div')
@@ -193,8 +297,9 @@ function factorSlider(opts: {
   input.id = id
   input.min = '0'
   input.max = '1'
-  input.step = '0.005'
+  input.step = String(STEP)
   input.value = String(opts.position)
+  input.disabled = !!opts.disabled
   input.className = 'colorbar-controls-slider'
   const hint = document.createElement('p')
   hint.className = 'volume-controls-hint'
@@ -204,20 +309,54 @@ function factorSlider(opts: {
 
   const show = (value: number) => {
     readout.textContent = t('volume.controls.factor', { factor: factor(value) })
-    input.setAttribute('aria-valuetext', t('volume.controls.factorValueText', { factor: factor(value) }))
+    input.setAttribute('aria-valuetext', opts.valueText(value))
   }
   show(opts.value)
-  input.addEventListener('input', () => show(opts.onInput(Number(input.value))))
+  // Where an arrow key started, so the input it causes can carry on to
+  // the next distinct value. Cleared after the task, so a key that moved
+  // nothing (at an end) cannot leave it set for a later drag.
+  let arrowFrom: number | null = null
+  input.addEventListener('keydown', (ev) => {
+    if (!ARROW_KEYS.has(ev.key)) return
+    arrowFrom = Number(input.value)
+    setTimeout(() => { arrowFrom = null }, 0)
+  })
+  input.addEventListener('input', () => {
+    let p = Number(input.value)
+    if (arrowFrom !== null) {
+      p = nextDistinctPosition(opts.valueAt, arrowFrom, p)
+      input.value = String(p)
+      arrowFrom = null
+    }
+    show(opts.onInput(p))
+  })
   group.append(head, input, hint)
   return group
 }
 
+/** The least room above the chip worth opening into; below it the
+ *  controls take the colour controls' corner. */
+const MIN_ROOM_ABOVE_PX = 240
+
 /**
- * Open the 3D view controls: exaggeration, opacity, show voxels and a
- * tilted-view toggle (MapLibre's tilt gestures are not discoverable),
- * with a reset to the view the volume opened at. A non-modal dialog, as
- * the colour controls are, and it replaces them: both sit in the same
- * corner.
+ * Open the controls just above the chip rather than in the corner the
+ * colour controls use, which covers the chip and the Tools bar, so
+ * neither sits hidden under them while they are open.
+ */
+function placeAbove(root: HTMLElement, chip: HTMLElement | null): void {
+  if (!chip?.isConnected) return
+  const top = chip.getBoundingClientRect().top
+  const gap = 8
+  if (top - 2 * gap < MIN_ROOM_ABOVE_PX) return
+  root.style.insetBlockEnd = `${Math.round(window.innerHeight - top + gap)}px`
+  root.style.maxBlockSize = `${Math.round(top - 2 * gap)}px`
+}
+
+/**
+ * Open the 3D view controls: exaggeration, opacity, show grid cells and
+ * a tilted-view toggle (MapLibre's tilt gestures are not discoverable),
+ * with a reset to the settings the volume opened with. They replace the
+ * colour controls, which sit in the same corner.
  */
 export function openVolumeControls(options: VolumeControlsOptions): HTMLElement {
   closeVolumeControls()
@@ -242,7 +381,7 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
   close.className = 'colorbar-controls-close'
   close.setAttribute('aria-label', t('volume.controls.close'))
   close.textContent = '×' // i18n-exempt: a glyph, not a word
-  close.addEventListener('click', closeVolumeControls)
+  close.addEventListener('click', () => closeVolumeControls())
   header.append(heading, close)
   root.appendChild(header)
 
@@ -266,6 +405,10 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
         hint: t('volume.controls.exaggeration.hint'),
         position: exaggerationPosition(view.exaggeration),
         value: view.exaggeration,
+        valueAt: exaggerationAt,
+        valueText: (e) => plural(e,
+          { one: 'volume.controls.exaggeration.valueText.one', other: 'volume.controls.exaggeration.valueText.other' },
+          { factor: factor(e) }),
         onInput: (p) => {
           const e = exaggerationAt(p)
           apply({ ...view, exaggeration: e })
@@ -279,16 +422,23 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
       hint: t('volume.controls.opacity.hint'),
       position: opacityPosition(gain),
       value: gain,
+      valueAt: opacityAt,
+      valueText: (g) => plural(g,
+        { one: 'volume.controls.opacity.valueText.one', other: 'volume.controls.opacity.valueText.other' },
+        { factor: factor(g) }),
+      // A gain on nothing changes nothing, so a volume that opened clear
+      // offers no slider that would pretend to.
+      disabled: !(baseDensityPerKm > 0),
       onInput: (p) => {
         const g = opacityAt(p)
-        apply({ ...view, densityPerKm: clean(baseDensityPerKm * g) })
+        apply({ ...view, densityPerKm: Number((baseDensityPerKm * g).toPrecision(12)) })
         return g
       },
     })
   }
   root.append(exaggerationGroup, opacityGroup)
 
-  // --- show voxels ---
+  // --- show grid cells ---
   const voxelsId = `volume-control-${nextId++}`
   const voxelsGroup = document.createElement('div')
   voxelsGroup.className = 'colorbar-controls-group volume-controls-check'
@@ -319,14 +469,17 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
   tilt.type = 'button'
   tilt.className = 'volume-controls-toggle'
   tilt.textContent = t('volume.controls.tilt.label')
-  tilt.setAttribute('aria-pressed', String(options.tilted()))
+  const showTilt = () => tilt.setAttribute('aria-pressed', String(options.tilted()))
+  showTilt()
   const tiltHint = document.createElement('p')
   tiltHint.className = 'volume-controls-hint'
   tiltHint.id = `volume-control-${nextId++}-hint`
   tiltHint.textContent = t('volume.controls.tilt.hint')
   tilt.setAttribute('aria-describedby', tiltHint.id)
   tilt.addEventListener('click', () => {
-    const next = tilt.getAttribute('aria-pressed') !== 'true'
+    // From the globe, not the button: a gesture or an ease still running
+    // may have moved it since the button last said.
+    const next = !options.tilted()
     tilt.setAttribute('aria-pressed', String(next))
     options.onTilt(next)
   })
@@ -353,13 +506,26 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
     // Reset disabled itself, so focus would fall to the page.
     heading.tabIndex = -1
     heading.focus()
+    announcePolite(t('volume.controls.resetDone', { factor: factor(initialView.exaggeration) }))
   })
   root.appendChild(resetBtn)
 
+  root.addEventListener('focusout', (ev) => {
+    const to = ev.relatedTarget
+    if (!(to instanceof Element) || root.contains(to)) return
+    // The globe keeps them open (a drag to tilt focuses its canvas), and
+    // a chip toggles them itself.
+    if (to.closest('.maplibregl-canvas-container, .panel-volume-chip')) return
+    closeVolumeControls({ restoreFocus: false })
+  })
+
   document.body.appendChild(root)
+  placeAbove(root, options.returnFocus?.() ?? null)
   openPopover = root
   focusOnClose = options.returnFocus
+  stopTiltWatch = options.onTiltChange?.(showTilt)
   document.addEventListener('keydown', onEscape, true)
+  syncChipsExpanded()
   // Into the dialog, so a keyboard user lands on what they opened.
   exaggerationGroup.querySelector('input')?.focus()
   return root

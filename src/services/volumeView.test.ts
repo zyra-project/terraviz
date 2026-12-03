@@ -2,8 +2,8 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, expect, it } from 'vitest'
-import { VOLUME_MARCH_GLSL, VOLUME_MAX_STEPS as MARCH_MAX_STEPS } from './volumeRaymarch'
-import { DEFAULT_VOLUME_VIEW, VOLUME_EXAGGERATION_RANGE, VOLUME_MAX_STEPS, volumeViewFor, volumeViewProblem } from './volumeView'
+import { VOLUME_MARCH_GLSL } from './volumeRaymarch'
+import { DEFAULT_VOLUME_VIEW, VOLUME_EXAGGERATION_RANGE, VOLUME_MAX_STEPS, twoFigures, volumeViewFor, volumeViewProblem } from './volumeView'
 
 describe('volumeViewProblem', () => {
   it('takes the default view', () => {
@@ -30,7 +30,6 @@ describe('volumeViewProblem', () => {
   })
 
   it("is the shader's own loop bound", () => {
-    expect(MARCH_MAX_STEPS).toBe(VOLUME_MAX_STEPS)
     expect(VOLUME_MARCH_GLSL).toContain(`const int VOLUME_MAX_STEPS = ${VOLUME_MAX_STEPS};`)
   })
 })
@@ -43,9 +42,26 @@ describe('volumeViewFor', () => {
     expect(volumeViewFor({ defaultExaggeration: 0.5 }).exaggeration).toBe(VOLUME_EXAGGERATION_RANGE.min)
   })
 
+  it('rounds as the slider does, so the chip prints what is drawn', () => {
+    expect(volumeViewFor({ defaultExaggeration: 125 }).exaggeration).toBe(130)
+    expect(volumeViewFor({ defaultExaggeration: 37.5 }).exaggeration).toBe(38)
+    expect(volumeViewFor({ defaultExaggeration: 1.25 }).exaggeration).toBe(1.3)
+  })
+
   it('returns a view of its own, not the frozen default', () => {
     const v = volumeViewFor({})
     v.exaggeration = 3
     expect(DEFAULT_VOLUME_VIEW.exaggeration).toBe(50)
+  })
+})
+
+describe('twoFigures', () => {
+  it('keeps two significant figures, without float noise', () => {
+    expect(twoFigures(0.30000000000000004)).toBe(0.3)
+    expect(twoFigures(0.123)).toBe(0.12)
+    expect(twoFigures(1)).toBe(1)
+    expect(twoFigures(199.6)).toBe(200)
+    expect(twoFigures(0)).toBe(0)
+    expect(twoFigures(Number.NaN)).toBeNaN()
   })
 })
