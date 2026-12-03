@@ -923,13 +923,20 @@ class InteractiveSphere {
       this.setError(error instanceof Error ? error.message : 'Unknown error')
     }
 
-    // A boot that failed before `initChat` still owes the Orbit and
-    // hero decisions: the deep links below can open the panel, show
-    // the trigger or reveal the browse panel. Idempotent when the
-    // try block already applied them.
+    // A boot that failed before `initChat` still owes the Orbit, hero
+    // and feedback decisions: the deep links below can open the panel,
+    // show the trigger or reveal the browse panel, and the Help panel
+    // is wired before the catalog load that failed — the moment a
+    // visitor most wants to report a bug is the one a node with
+    // feedback off must not offer a form for. Idempotent when the try
+    // block already applied them.
     const settledFeatures = await nodeFeatures.settle()
     setHeroEnabled(settledFeatures.hero)
     if (!settledFeatures.orbit) setOrbitAvailable(false)
+    if (!settledFeatures.feedback) {
+      setHelpFeedbackEnabled(false)
+      setRatingsEnabled(false)
+    }
 
     // Phase 5: listen for deep links unconditionally so the app can
     // load a dataset when opened from an external URL at any time,

@@ -29,6 +29,7 @@ import { logger } from '../utils/logger'
 import { emit } from '../analytics'
 import { t, tAttr, tHtml, type MessageKey } from '../i18n'
 import { sanitizeGuideHtml } from './sanitizeHtml'
+import { announcePolite } from './domUtils'
 
 const IS_TAURI = !!(window as any).__TAURI__
 const MESSAGE_MAX = 2000
@@ -78,10 +79,14 @@ function labelTriggers(): void {
  * when the node profile read settles (`main.ts`), so a change reaches
  * an open page on its next load.
  *
- * The panel can be opened before that answer lands. A form already
- * built is then removed, and if it was showing, the Guide tab takes
- * over and focus moves to it, so a keyboard user is not left on an
- * element that no longer exists.
+ * The panel can be opened before that answer lands: it is wired
+ * before the catalog loads, and the loading screen does not make the
+ * page behind it inert. A form already built is then removed; if it
+ * was showing, the Guide tab takes over and the change is announced,
+ * since what the visitor typed is gone and a lone "Guide" tab says
+ * nothing about why. Focus on the tab or the form moves to the Guide
+ * tab, so a keyboard user is not left on an element that no longer
+ * exists.
  */
 export function setFeedbackEnabled(enabled: boolean): void {
   feedbackEnabled = enabled
@@ -91,15 +96,21 @@ export function setFeedbackEnabled(enabled: boolean): void {
   const active = document.activeElement
   const focusLost = !enabled && !!active
     && (!!feedbackTab?.contains(active) || !!feedbackPanel?.contains(active))
+  const formWasShowing = !enabled && isOpen && currentTab === 'feedback'
   feedbackTab?.classList.toggle('hidden', !enabled)
   labelTriggers()
-  if (enabled) return
+  if (enabled) {
+    // The form is built on open; an open panel builds it now.
+    if (isOpen) renderPanelBody()
+    return
+  }
   if (feedbackPanel) {
     feedbackPanel.innerHTML = ''
     delete feedbackPanel.dataset.rendered
   }
   if (currentTab === 'feedback') selectTab('guide')
   if (focusLost) document.getElementById('help-tab-guide')?.focus()
+  if (formWasShowing) announcePolite(t('help.feedback.unavailable'))
 }
 
 /** Whether the current viewport is a portrait phone (matches the CSS breakpoint). */
@@ -359,6 +370,11 @@ function wireFeedbackForm(): void {
       status.textContent = t('help.feedback.status.sending')
       status.className = 'help-form-status'
 
+      // The node's answer can land while the screenshot is captured:
+      // the form is gone then, and so is the visitor's consent to send
+      // to a node that discards it.
+      if (!feedbackEnabled) return
+
       const result = await submitGeneralFeedback(payload)
 
       emit({
@@ -541,4 +557,9 @@ export function initHelpUI(): void {
   // Focus trap — paired with aria-modal="true" on #help-panel so
   // keyboard focus can't escape the dialog while it's open.
   document.addEventListener('keydown', onTrapFocus, { signal })
+  // Markup rebuilt after the switch (a re-init) gets the same state.
+  if (!feedbackEnabled) {
+    document.getElementById('help-tab-feedback')?.classList.add('hidden')
+    labelTriggers()
+  }
 }

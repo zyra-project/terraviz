@@ -139,21 +139,31 @@ let ratingsEnabled = true
  *
  * `main.ts` sets this before `initChatUI`, so normally no reply has
  * been drawn yet. Ratings drawn earlier are removed, along with an
- * open follow-up sheet, and focus on one of them moves to the chat
- * input rather than dropping to the page.
+ * open follow-up sheet, and focus on one of them moves to the nearest
+ * control still there rather than dropping to the page. A rating
+ * already on its way goes, but opens no follow-up sheet.
  */
 export function setRatingsEnabled(enabled: boolean): void {
   ratingsEnabled = enabled
   if (enabled) return
   const active = document.activeElement
   const drawn = document.querySelectorAll<HTMLElement>('.chat-feedback-btn, #chat-feedback-expansion')
-  const focusLost = !!active && Array.from(drawn).some(el => el.contains(active))
+  const lostFrom = active ? Array.from(drawn).find(el => el.contains(active)) : undefined
+  // Nearest first: the speak button left in the same reply's row.
+  const sameRowSpeak = lostFrom?.closest('.chat-feedback')?.querySelector<HTMLElement>('.chat-speak-btn')
   dismissFeedbackExpansion()
   document.querySelectorAll('.chat-feedback-btn').forEach(btn => btn.remove())
   document.querySelectorAll('.chat-feedback').forEach(row => {
     if (!row.querySelector('button')) row.remove()
   })
-  if (focusLost) document.getElementById('chat-input')?.focus()
+  if (!lostFrom) return
+  // The chat input is disabled while a reply is written, and focus()
+  // on it then does nothing, so each candidate is checked.
+  for (const el of [sameRowSpeak, document.getElementById('chat-input'), document.getElementById('chat-close')]) {
+    if (!el) continue
+    el.focus()
+    if (document.activeElement === el) return
+  }
 }
 
 /** Phase 1f/I — held across initChatUI calls so a re-init (test
@@ -2588,6 +2598,11 @@ async function submitInlineRating(messageId: string, rating: FeedbackRating, btn
         })
       }
     }
+    // The node's answer can land while the rating is in flight. Ask for
+    // nothing more then, and claim nothing: the follow-up sheet would
+    // collect what the node discards, and on a phone it would open
+    // over a chat whose rating buttons are already gone.
+    if (!ratingsEnabled) return
     callbacks?.announce(t('chat.announce.feedbackSubmitted'))
     // Show optional expansion for richer feedback
     showFeedbackExpansion(messageId, rating, btn)
@@ -2708,7 +2723,7 @@ function wireExpansionEvents(expansion: HTMLElement, messageId: string, rating: 
 
 /** Collect tags and comment from expansion, submit update to server. */
 async function submitFeedbackUpdate(expansion: HTMLElement, messageId: string, rating: FeedbackRating): Promise<void> {
-  if (!ratingsEnabled) return
+  if (!ratingsEnabled) { dismissFeedbackExpansion(); return }
   const tags: string[] = []
   expansion.querySelectorAll<HTMLElement>('.chat-feedback-tag[aria-pressed="true"]').forEach(tag => {
     if (tag.dataset.tag) tags.push(tag.dataset.tag)
