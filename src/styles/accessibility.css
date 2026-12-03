@@ -54,6 +54,18 @@
     box-shadow: none;
 }
 
+/* And a dark band inside it, so the ring still stands out over cloud,
+   ice or snow, where the accent alone is about 2.6:1. On the map's
+   own box rather than the canvas, because an inset shadow is painted
+   under a canvas's pixels and never shows. */
+.maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border: 2px solid rgb(0 0 0 / 0.6);
+    pointer-events: none;
+}
+
 .transport-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

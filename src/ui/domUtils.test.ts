@@ -38,6 +38,15 @@ describe('announcePolite', () => {
     expect(lines(live)).toEqual(['Panel 4 is now active'])
   })
 
+  it('keeps the last four lines when a hidden tab has queued more', async () => {
+    // A hidden tab runs no frames, so everything said behind it waits
+    // for the same one. Four is the most one check across the largest
+    // layout has to say.
+    for (let i = 1; i <= 6; i++) announcePolite(`Message ${i}`)
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['Message 3', 'Message 4', 'Message 5', 'Message 6'])
+  })
+
   it('does nothing where the page has no live region', () => {
     document.body.innerHTML = ''
     expect(() => announcePolite('anything')).not.toThrow()

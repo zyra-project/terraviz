@@ -394,6 +394,7 @@ export class MapRenderer implements GlobeRenderer {
   private projection: MapRendererProjection = 'globe'
   private autoRotateInterval: number | null = null
   private autoRotating = false
+  private onAutoRotateStopped: (() => void) | null = null
   private rotationRate = 1.0 // 1.0 = default (30° per 10s)
   private earthLayer: EarthTileLayerControl | null = null
   /** The volume on this globe and how it is drawn, kept here as well as
@@ -477,6 +478,10 @@ export class MapRenderer implements GlobeRenderer {
        * that.
        */
       onContextLost?: () => void
+      /** Called when a person's move stops auto-rotate, so a control
+       *  showing it on can say it is off: the Tools menu's button stayed
+       *  pressed, and its next press turned rotation back on. */
+      onAutoRotateStopped?: () => void
       /** MapLibre projection. Defaults to `'globe'` for the main
        *  3D globe; the §6.9 catalog Map view passes `'mercator'`
        *  for a flat world map. */
@@ -487,6 +492,7 @@ export class MapRenderer implements GlobeRenderer {
     this.canvasId = options?.canvasId ?? 'globe-canvas'
     this.slotIndex = options?.slotIndex ?? 0
     this.getLayerId = options?.getLayerId ?? null
+    this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     this.projection = options?.projection ?? 'globe'
 
     // Inject dark popup styles (idempotent — skips if already present)
@@ -1017,7 +1023,9 @@ export class MapRenderer implements GlobeRenderer {
     if (!this.map) return null
     const marker = new maplibregl.Marker({ color: '#4da6ff' })
       .setLngLat([lng, lat])
-    // MapLibre's default name is its own untranslated "Map marker".
+    // Named by its label. An unlabelled marker gets the same word
+    // MapLibre would give it through the map's `locale`, set here so
+    // the name does not depend on that option reaching this map.
     marker.getElement().setAttribute('aria-label', label || t('viewport.marker.label'))
     if (label) {
       const popupContent = document.createElement('div')
@@ -1119,6 +1127,7 @@ export class MapRenderer implements GlobeRenderer {
     if (this.autoRotating) {
       this.autoRotating = false
       this.stopAutoRotate()
+      this.onAutoRotateStopped?.()
     }
   }
 
@@ -1138,6 +1147,7 @@ export class MapRenderer implements GlobeRenderer {
     if (!e.originalEvent || !this.autoRotating) return
     this.autoRotating = false
     this.stopAutoRotate({ cancelEase: false })
+    this.onAutoRotateStopped?.()
   }
 
   private startAutoRotate(): void {
@@ -1473,6 +1483,12 @@ export class MapRenderer implements GlobeRenderer {
     const el = marker.getElement()
     el.setAttribute('aria-label', t(index === 0 ? 'viewport.marker.transectStart' : 'viewport.marker.transectEnd'))
     el.setAttribute('aria-describedby', `${this.canvasId}-pin-keys`)
+    // MapLibre makes a draggable marker a button, and a screen reader
+    // in browse mode keeps the arrow keys on a button, so the hint's
+    // arrows moved the reading cursor and not the point. An application
+    // is handed its keys. Set before `addTo`, so MapLibre keeps it.
+    el.setAttribute('role', 'application')
+    el.setAttribute('aria-roledescription', t('viewport.marker.roleDescription'))
     marker.addTo(this.map)
     marker.on('drag', () => {
       const at = marker.getLngLat()

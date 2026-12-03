@@ -73,11 +73,14 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
      *  is what let the whole `onContextLost` bridge go uncovered:
      *  deleting the manager's wiring left the suite green. */
     onContextLost: (() => void) | null = null
+    /** The auto-rotate callback the manager wired in, likewise. */
+    onAutoRotateStopped: (() => void) | null = null
     /** The canvas name the manager last set. */
     description = ''
     setCanvasDescription(text: string) { this.description = text }
-    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void }) {
+    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void }) {
       this.onContextLost = options?.onContextLost ?? null
+      this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     }
     getMap(): FakeMap { return this._map }
     dispose() {}
@@ -351,6 +354,16 @@ describe('ViewportManager.promoteToPrimary', () => {
 // ---------------------------------------------------------------------------
 
 describe('ViewportManager callbacks', () => {
+  it('passes on a stop of auto-rotate from any panel', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    const onAutoRotateStopped = vi.fn()
+    vm.init(grid, '2h', { onAutoRotateStopped })
+    ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onAutoRotateStopped?.()
+    expect(onAutoRotateStopped).toHaveBeenCalledOnce()
+    vm.dispose()
+  })
+
   it('fires onLayoutChange when panel count grows', () => {
     const grid = makeGrid()
     const vm = new ViewportManager()
@@ -666,6 +679,35 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     vm.setOutOfRange(1, false)
     expect(panel.classList.contains('out-of-range')).toBe(false)
     expect(notice.classList.contains('hidden')).toBe(true)
+    vm.dispose()
+  })
+
+  it('reads a panel out of range once when playback pauses, and again after it leaves and returns', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '2h')
+    // Not out of range: nothing to read, since nothing says so on screen.
+    vm.sayOutOfRange(1)
+    expect(announcePolite).not.toHaveBeenCalled()
+
+    vm.setOutOfRange(1, true)
+    vm.sayOutOfRange(1)
+    vm.sayOutOfRange(1)
+    expect(announcePolite.mock.calls).toEqual([
+      ['Panel 2: No data for the date on the time label. Showing the nearest date it has.'],
+    ])
+
+    // Played back into range and out again, then paused: read again.
+    vm.setOutOfRange(1, false)
+    vm.setOutOfRange(1, true)
+    vm.sayOutOfRange(1)
+    expect(announcePolite).toHaveBeenCalledTimes(2)
+
+    // A failure outranks it on screen, so it is not what is read.
+    announcePolite.mockClear()
+    vm.setPanelStreamNotice(1, true)
+    announcePolite.mockClear()
+    vm.sayOutOfRange(1)
+    expect(announcePolite).not.toHaveBeenCalled()
     vm.dispose()
   })
 

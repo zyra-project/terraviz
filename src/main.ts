@@ -524,6 +524,7 @@ class InteractiveSphere {
         onLayoutChange: (newCount, oldCount) => this.onViewportLayoutChange(newCount, oldCount),
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
+        onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -2549,9 +2550,9 @@ class InteractiveSphere {
     logger.error('[App] Error:', error)
   }
 
-  /** Push a message to the ARIA live region for screen reader announcements. */
-  /** Through the shared helper, so an announcement made here and one
-   *  made by a panel in the same frame are both read. */
+  /** Say something through the page's live region, by the shared
+   *  helper, so an announcement made here and one made by a panel in
+   *  the same frame are both read. */
   private announce(message: string): void {
     announcePolite(message)
   }
@@ -3965,11 +3966,14 @@ class InteractiveSphere {
         snapIntervalMs: snapMs,
       })
 
-      // `uncovered` is left alone deliberately — the out-of-range
-      // treatment already explains that panel, and saying it twice in
-      // two different vocabularies is worse than saying it once.
+      // `uncovered` gets no time notice — the out-of-range treatment
+      // already explains that panel, and saying it twice in two
+      // different vocabularies is worse than saying it once. Its notice
+      // is read here instead: it comes and goes too often to read while
+      // an animation plays, and this pause is when someone is checking.
       if (verdict.alignment !== 'off') {
         this.setSiblingTimeNotice(i, null)
+        if (verdict.alignment === 'uncovered') this.viewports.sayOutOfRange(i)
         continue
       }
 

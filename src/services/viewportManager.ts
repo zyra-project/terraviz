@@ -123,6 +123,11 @@ export interface ViewportManagerCallbacks {
    * absent → MapRenderer reports null layer_id.
    */
   getLayerIdForSlot?(slot: number): string | null
+  /**
+   * A person's move stopped auto-rotate on some panel's globe, so a
+   * control showing it on should say it is off.
+   */
+  onAutoRotateStopped?(): void
 }
 
 /** What one panel shows, for its accessible name. Titles, not ids:
@@ -153,9 +158,10 @@ type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch'
 
 /**
  * What each notice says on screen, and what is read aloud (`null`: not
- * read). Out of range is shown and not read: it comes and goes as an
- * animation plays, where the time mismatch is checked only when
- * playback is paused and settled, when someone is listening. A table
+ * read when it appears). Out of range is not read as it appears: it
+ * comes and goes as an animation plays. It is read by `sayOutOfRange`,
+ * from the check made when playback is paused and settled, the same
+ * check that finds a time mismatch, when someone is listening. A table
  * rather than two chains of conditions, so a kind added to the union
  * cannot be left without either.
  */
@@ -414,6 +420,20 @@ export class ViewportManager {
   }
 
   /**
+   * Read a panel's out-of-range notice aloud, once while it stays out
+   * of range. Called from the paused-and-settled check, so a panel
+   * with no data for the labelled date is not the one condition a
+   * screen reader is never told, while one merely on another date is.
+   * Nothing is read unless the notice on screen is the out-of-range
+   * one.
+   */
+  sayOutOfRange(slot: number): void {
+    const vp = this.viewports[slot]
+    if (!vp?.outOfRange || vp.displayLost || vp.streamFailed) return
+    this.speakNotice(slot, t('viewport.panel.outOfRangeSpoken'))
+  }
+
+  /**
    * Say what a panel shows, for its globe's accessible name. Called on
    * every legend refresh; an unchanged name is not rewritten, so a
    * screen reader on the globe is not made to read it again.
@@ -544,12 +564,17 @@ export class ViewportManager {
     // text, so the same notice found by a later check is not read
     // again, and named by panel when there are several. Several panels
     // in one pass are read together (`announcePolite` gathers a frame).
-    if (spoken !== null && vp.announcedNotice !== spoken) {
-      vp.announcedNotice = spoken
-      announcePolite(this.viewports.length > 1
-        ? t('viewport.panel.notice', { index: slot + 1, notice: spoken })
-        : spoken)
-    }
+    if (spoken !== null) this.speakNotice(slot, spoken)
+  }
+
+  /** Read a notice once per text, named by panel when there are several. */
+  private speakNotice(slot: number, spoken: string): void {
+    const vp = this.viewports[slot]
+    if (!vp || vp.announcedNotice === spoken) return
+    vp.announcedNotice = spoken
+    announcePolite(this.viewports.length > 1
+      ? t('viewport.panel.notice', { index: slot + 1, notice: spoken })
+      : spoken)
   }
 
   /**
@@ -729,6 +754,7 @@ export class ViewportManager {
       // The notice is DOM, not WebGL, so it still draws over a dead
       // canvas — which is the whole reason it can report this at all.
       onContextLost: () => this.markPanelDisplayLost(index),
+      onAutoRotateStopped: () => this.callbacks.onAutoRotateStopped?.(),
     })
 
     // Primary-indicator pill: shown on every panel, numbered 1-based.

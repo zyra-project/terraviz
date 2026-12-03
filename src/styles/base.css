@@ -91,11 +91,15 @@ canvas {
 }
 /* A panel whose dataset doesn't cover the primary's current
    real-world date. The panel still renders the nearest frame
-   (first or last, whichever is closer) but dims the content. Its
+   (first or last, whichever is closer) but dims the globe. Its
    "No data for current time" ribbon is the panel notice below
    (`viewportManager.renderPanelNotice`), translated, where it was
-   once English generated content here. */
-.map-viewport.out-of-range > .maplibregl-map {
+   once English generated content here. The dim is on the canvas's
+   container, which holds the globe and its markers and not the
+   notice: the panel itself is MapLibre's `.maplibregl-map`, so the
+   child selector this rule once used matched nothing and no panel
+   was ever dimmed. */
+.map-viewport.out-of-range > .maplibregl-canvas-container {
     opacity: 0.55;
     transition: opacity 0.2s;
 }

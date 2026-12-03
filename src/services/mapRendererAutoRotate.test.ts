@@ -41,15 +41,19 @@ function startRotating() {
     stop: vi.fn(),
   }
   const r = new MapRenderer()
-  const inner = r as unknown as { map: unknown; autoRotating: boolean; onMoveEnd: () => void }
+  const inner = r as unknown as {
+    map: unknown; autoRotating: boolean; onMoveEnd: () => void; onAutoRotateStopped: (() => void) | null
+  }
   inner.map = map
+  const stopped = vi.fn()
+  inner.onAutoRotateStopped = stopped
   // The settle handler `init` registers, on the stand-in.
   map.on('moveend', inner.onMoveEnd)
   expect(r.toggleAutoRotate()).toBe(true)
   const fire = (type: string, e: { originalEvent?: unknown } = {}) => {
     for (const fn of [...(listeners.get(type) ?? [])]) fn(e)
   }
-  return { map, fire, rotating: () => inner.autoRotating, listeners }
+  return { map, fire, rotating: () => inner.autoRotating, listeners, stopped }
 }
 
 beforeEach(() => {
@@ -60,10 +64,11 @@ afterEach(() => vi.useRealTimers())
 
 describe('auto-rotate', () => {
   it('keeps turning through its own eases, which carry no event, and reports none of them', () => {
-    const { fire, rotating, map } = startRotating()
+    const { fire, rotating, map, stopped } = startRotating()
     fire('movestart')
     fire('moveend')
     expect(rotating()).toBe(true)
+    expect(stopped).not.toHaveBeenCalled()
     expect(emitCameraSettled).not.toHaveBeenCalled()
     vi.advanceTimersByTime(10_000)
     expect(map.easeTo).toHaveBeenCalledTimes(2)
@@ -74,10 +79,12 @@ describe('auto-rotate', () => {
     ['the wheel', () => new WheelEvent('wheel', { deltaY: -4 })],
   ] as const) {
     it(`stops for ${what}, leaves the gesture alone, and reports its settle once`, () => {
-      const { fire, rotating, map, listeners } = startRotating()
+      const { fire, rotating, map, listeners, stopped } = startRotating()
       const stops = map.stop.mock.calls.length
       fire('movestart', { originalEvent: originalEvent() })
       expect(rotating()).toBe(false)
+      // So the Tools menu's button stops saying it is on.
+      expect(stopped).toHaveBeenCalledOnce()
       // MapLibre has ended the rotation's ease already; stopping the
       // map from inside its own gesture would cancel the gesture.
       expect(map.stop).toHaveBeenCalledTimes(stops)
@@ -91,10 +98,11 @@ describe('auto-rotate', () => {
   }
 
   it('still stops for a press, cancelling the ease it interrupts', () => {
-    const { fire, rotating, map } = startRotating()
+    const { fire, rotating, map, stopped } = startRotating()
     const stops = map.stop.mock.calls.length
     fire('mousedown')
     expect(rotating()).toBe(false)
+    expect(stopped).toHaveBeenCalledOnce()
     expect(map.stop.mock.calls.length).toBeGreaterThan(stops)
   })
 })

@@ -59,7 +59,10 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
  * worth making twice ("link stale", again, about a different output).
  *
  * Announcements made in the same frame are read together, each its
- * own line, and a repeat within the frame is read once.
+ * own line, and a repeat within the frame is read once. At most the
+ * last `MAX_ANNOUNCEMENT_LINES` are kept, since a hidden tab runs no
+ * frames and a tour left playing behind it would otherwise queue
+ * everything it said for the moment the tab comes back.
  *
  * Absence of the region is not an error. `src/orbit.html` carries one
  * and so does the SPA, but a module mounted into some other document
@@ -75,7 +78,9 @@ export function announcePolite(message: string): void {
   // test, a remount) never inherits a frame that will not come.
   const waiting = pendingAnnouncements.get(live)
   if (waiting) {
-    if (!waiting.includes(message)) waiting.push(message)
+    if (waiting.includes(message)) return
+    waiting.push(message)
+    if (waiting.length > MAX_ANNOUNCEMENT_LINES) waiting.shift()
     return
   }
   pendingAnnouncements.set(live, [message])
@@ -95,3 +100,7 @@ export function announcePolite(message: string): void {
 
 /** Messages waiting for the next frame, per live region. */
 const pendingAnnouncements = new WeakMap<HTMLElement, string[]>()
+
+/** One line per globe in the largest layout, which is the most one
+ *  check can have to say at once. */
+const MAX_ANNOUNCEMENT_LINES = 4
