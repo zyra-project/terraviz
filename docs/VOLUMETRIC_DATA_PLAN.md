@@ -387,6 +387,10 @@ gutters). Native spacing at the box's southern edge needs a
 | Native, equirect | 4096×2048 H.264 | 1 | F = 16: not viable | — |
 | 1024×512 tiles (6.5 × 7.2 km) | 4096×2048 H.264 | 16 | F = 1 | F = 2 |
 
+Native's pressure ratio rounds its sub-tiles down to the CTU grid,
+640×256 with a 624×240 raster: its 2624×1216 pitch is 41×19 CTUs, both
+prime, so no grid of more than one sub-tile divides it exactly.
+
 Two things fall out. **Native resolution over CONUS is only
 reachable in HEVC.** On H.264 at 4096×2048 one native tile barely fits
 a frame. And **near-native at one frame is within about 25% of native
@@ -519,7 +523,13 @@ Levels may be **unevenly spaced**: dense near the ground, where smoke
 lives, sparse aloft. For example, fifteen of them: 0, 0.1, 0.25, 0.5,
 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12 km. The sidecar lists the heights. The
 shader turns a height into a fractional level through a small table,
-the same for every frame.
+the same for every frame: 1024 R32F entries from the lowest level to
+the top, read as two `texelFetch`es and a mix (R32F filtering needs an
+extension many mobile GPUs lack). The CPU march reads the same table
+the same way (`levelFromLut`), so the picker and the picture agree; a
+height below the lowest level or above the top is refused by comparing
+it, not by a sentinel entry that interpolation would smear by an
+entry.
 
 ### Pressure, for the readout (optional)
 
@@ -553,7 +563,7 @@ elevation slot:
 |---|---|---|---|
 | Surface elevation | metres, static | full | already carried: the floor heightfield |
 | Surface pressure | hPa | full | dataset-wide min/max |
-| Pressure ratio | `p / p_s` at each target height, one 256×128 sub-tile per level, 4×4 in one slot | 1/16 (~26 km over CONUS) | **per level**, from the dataset |
+| Pressure ratio | `p / p_s` at each target height, one sub-tile per level, 4×4 in one slot (512×256 at near-native, a 496×240 raster) | 1/4 per axis (~14 km over CONUS at near-native) | **per level**, from the dataset |
 
 The client computes `p = p_s · r_k` at each level and interpolates
 **ln p linearly in height** between levels. Pressure is close to
@@ -636,9 +646,10 @@ interface VolumeLayout {
     surface: { at: SlotRef; vmin: number; vmax: number }   // hPa
     ratio: {
       at: SlotRef
-      /** Sub-tiles per slot, row-major from the slot's top left. Each
-       *  sub-pitch (pitch / subGrid) must be whole and a multiple of 64,
-       *  with the tile's gutter inside it. */
+      /** Sub-tiles per slot, row-major from the slot's top left. The
+       *  sub-pitch is pitch / subGrid rounded down to a multiple of 64,
+       *  with the tile's gutter inside it; what the rounding leaves at
+       *  the slot's right and bottom is unused. */
       subGrid: { cols: number; rows: number }
       /** [min, max] of p / p_s per level, same order as `levels`. */
       ranges: Array<[number, number]>
@@ -658,7 +669,8 @@ Parsed fail-closed, like `parseColorScale`. A layout returns `null`,
 and the dataset falls back to its 2D companion, in any of these cases:
 - its `version` is absent or not one this reader knows;
 - its `box` is malformed (not finite, `n <= s`, no width, or more than
-  a turn);
+  a turn; `w == e` is refused as ambiguous, and `{ w: 180, e: -180 }`
+  has no width);
 - its frame is not a measured shape;
 - its tiles don't fit the frame;
 - its levels aren't ascending or aren't interleaved;
@@ -1306,7 +1318,7 @@ once the readout exists.
 | Phase | What | Gate |
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
-| **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type |
+| **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
