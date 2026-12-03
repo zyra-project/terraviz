@@ -23,6 +23,11 @@
  * the true one times the exaggeration `e`, so the shell's top sits at
  * `1 + e · top / R`.
  *
+ * The GLSL is at the end (`VOLUME_MARCH_GLSL`), a transcription of the
+ * functions above, held to them on real WebGL by
+ * `scripts/volume-parity`. Where float32 forces a choice the mirror
+ * makes the same one (`GROUND_TOLERANCE`).
+ *
  * What this does not do yet, by the plan's phasing: lift the floor by
  * terrain (Phase 2), skip empty columns (Phase 6), or light anything
  * (the "natural" look, later). It draws the "data" look: palette
@@ -48,12 +53,15 @@ export const EARTH_RADIUS_M = 6_371_000
 /** Transmittance below which the march stops: nothing behind shows. */
 export const MARCH_MIN_TRANSMITTANCE = 0.01
 
-/** How far inside the ground sphere, in Earth radii (about 6 mm), a
+/** How far inside the ground sphere, in Earth radii (about 6 m), a
  *  camera still counts as standing on it. A point placed on the surface
  *  lands a rounding error either side of radius 1, and which side must
  *  not decide whether a ray looking down sees the ground or the far
- *  side of the planet. */
-export const GROUND_TOLERANCE = 1e-9
+ *  side of the planet. Sized for the shader's float32, whose rounding
+ *  near 1 is about 6e-8: a tolerance under that (it was 1e-9) squares
+ *  to exactly 1 on the GPU, which then disagrees with this mirror for
+ *  the very camera the tolerance is for. */
+export const GROUND_TOLERANCE = 1e-6
 
 /**
  * One timestep's levels, texel by texel in field orientation: `col`
@@ -89,7 +97,8 @@ export interface MarchOptions {
   /** Samples across the clipped span. */
   steps: number
   /** Offset of the samples within their steps, in [0, 1). The shader
-   *  hashes the pixel to hide banding; the picker uses the middle. */
+   *  hashes the pixel (`pixelJitter`) to hide banding; the picker uses
+   *  the middle. */
   jitter?: number
   /** Nearest sampling in both directions ("show voxels"). */
   voxels?: boolean
@@ -458,3 +467,402 @@ export function readVoxel(
   const value = isTransparentLuma(code, volume.scale) ? null : lumaToValue(code, volume.scale)
   return { level, col, row, code, value }
 }
+
+// --- the GLSL ------------------------------------------------------------------
+
+/** The most steps a ray takes: the shader's loop bound. */
+export const VOLUME_MAX_STEPS = 512
+
+/** A number as a GLSL float literal, which needs its decimal point. */
+const glslFloat = (x: number): string => (Number.isInteger(x) ? `${x}.0` : String(x))
+
+/**
+ * The march's jitter for a pixel: interleaved gradient noise over
+ * `gl_FragCoord` (the pixel's centre, `x + 0.5`, counted from the
+ * bottom), so neighbouring pixels sample at offsets that cancel to the
+ * eye instead of banding. The shader's `volumeJitter` is this line.
+ */
+export function pixelJitter(fragX: number, fragY: number): number {
+  const fract = (x: number) => x - Math.floor(x)
+  return fract(52.9829189 * fract(0.06711056 * fragX + 0.00583715 * fragY))
+}
+
+/**
+ * The uniforms `VOLUME_MARCH_GLSL` declares, by name, with their GLSL
+ * types; `volumeUniforms` fills them. Everything that can be worked out
+ * once per volume in double precision is, so the GPU's float32 starts
+ * from the mirror's numbers rounded, not recomputed.
+ */
+export const VOLUME_UNIFORM_TYPES = {
+  /** south, north, west, width, in degrees. */
+  uVolumeBox: 'vec4',
+  /** sin(south), sin(north): the latitude cones. */
+  uVolumeLatSin: 'vec2',
+  /** The west and east meridian planes' normals, (x, z) each. */
+  uVolumeMeridians: 'vec4',
+  /** Clip to the south bound, the north bound, the meridians; the
+   *  wedge is wider than a half turn (a union, not an intersection). */
+  uVolumeClip: 'ivec4',
+  /** The lowest and the top level's heights, metres above ground. */
+  uVolumeHeights: 'vec2',
+  /** `dataMinLuma`, 0 where absence is zero. */
+  uVolumeNoData: 'float',
+  uVolumeExaggeration: 'float',
+  /** Extinction per kilometre of true path at palette alpha 1. */
+  uVolumeDensity: 'float',
+  uVolumeSteps: 'int',
+  uVolumeVoxels: 'bool',
+} as const
+
+export type VolumeUniformName = keyof typeof VOLUME_UNIFORM_TYPES
+export type VolumeUniforms = {
+  [K in VolumeUniformName]: (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec4' | 'ivec4'
+    ? [number, number, number, number]
+    : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec2'
+      ? [number, number]
+      : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'bool'
+        ? boolean
+        : number
+}
+
+/**
+ * The textures the GLSL samples, and how each must be set up. The
+ * shader reads their sizes with `textureSize`, so there is no uniform
+ * for a size to disagree with.
+ * - `uVolume`: one layer per level in the layout's order, `R8`, `LINEAR`
+ *   min and mag with no mipmaps, `CLAMP_TO_EDGE`; a layer is the field
+ *   (`VolumeTexels`), its row 0 the box's north edge at t = 0, uploaded
+ *   without `UNPACK_FLIP_Y`.
+ * - `uVolumeLut`: the palette, 256 × 1 `RGBA8`, read with `texelFetch`.
+ * - `uVolumeLevelLut`: `buildLevelLut`'s table, N × 1 `R32F`, read with
+ *   `texelFetch` (`levelFromLut`).
+ */
+export const VOLUME_SAMPLER_TYPES = {
+  uVolume: 'sampler2DArray',
+  uVolumeLut: 'sampler2D',
+  uVolumeLevelLut: 'sampler2D',
+} as const
+
+/** The uniform values for a volume and a set of march options. */
+export function volumeUniforms(
+  volume: Pick<MarchVolume, 'layout' | 'scale'>,
+  opts: Omit<MarchOptions, 'jitter'>,
+): VolumeUniforms {
+  if (!Number.isInteger(opts.steps) || opts.steps < 1 || opts.steps > VOLUME_MAX_STEPS) {
+    throw new RangeError(`steps must be a whole number from 1 to ${VOLUME_MAX_STEPS}`)
+  }
+  const { box } = volume.layout
+  const width = boxWidthDeg(box)
+  const rad = Math.PI / 180
+  return {
+    uVolumeBox: [box.s, box.n, box.w, width],
+    uVolumeLatSin: [Math.sin(box.s * rad), Math.sin(box.n * rad)],
+    uVolumeMeridians: [-Math.sin(box.w * rad), Math.cos(box.w * rad), -Math.sin(box.e * rad), Math.cos(box.e * rad)],
+    uVolumeClip: [box.s > -90 ? 1 : 0, box.n < 90 ? 1 : 0, width < 360 ? 1 : 0, width > 180 ? 1 : 0],
+    uVolumeHeights: [volume.layout.levels[0].heightM, volumeTopM(volume.layout)],
+    uVolumeNoData: volume.scale.dataMinLuma ?? 0,
+    uVolumeExaggeration: opts.exaggeration,
+    uVolumeDensity: opts.densityPerKm,
+    uVolumeSteps: opts.steps,
+    uVolumeVoxels: opts.voxels === true,
+  }
+}
+
+/**
+ * The march as GLSL 3.00: uniforms and functions, no `main`, for a pass
+ * to include after its `precision highp float; precision highp int;`.
+ * `volumeMarch(origin, direction, jitter)` returns colour already
+ * weighted by its alpha, and alpha, in the mirror's frame; a pass on
+ * MapLibre's globe converts its positions first.
+ *
+ * A transcription of the functions above, kept in their order and
+ * under their names, with one change of method. `marchSpan`'s box clip
+ * is interval algebra over lists, which GLSL has no use for: here each
+ * bound is held as two sets of at most two intervals and a rule for
+ * combining them (both, or either), and the hull is the least and the
+ * greatest endpoint that every bound contains. The result is the same
+ * set's hull, since its ends are always some bound's endpoints, and
+ * each endpoint is tested against the very number it was computed as.
+ *
+ * Within a level the smooth path samples with the sampler's `LINEAR`,
+ * as the spike did, where the mirror computes the same bilinear weights
+ * exactly; GPUs hold those weights to 8 bits or so, which the parity
+ * harness measures rather than assumes away. The voxel and no-data
+ * paths read texels and are exact.
+ */
+export const VOLUME_MARCH_GLSL = /* glsl */ `
+uniform highp sampler2DArray uVolume;
+uniform highp sampler2D uVolumeLut;
+uniform highp sampler2D uVolumeLevelLut;
+uniform vec4 uVolumeBox;
+uniform vec2 uVolumeLatSin;
+uniform vec4 uVolumeMeridians;
+uniform ivec4 uVolumeClip;
+uniform vec2 uVolumeHeights;
+uniform float uVolumeNoData;
+uniform float uVolumeExaggeration;
+uniform float uVolumeDensity;
+uniform int uVolumeSteps;
+uniform bool uVolumeVoxels;
+
+const float VOLUME_EARTH_RADIUS_M = ${glslFloat(EARTH_RADIUS_M)};
+const float VOLUME_MIN_TRANSMITTANCE = ${glslFloat(MARCH_MIN_TRANSMITTANCE)};
+const float VOLUME_GROUND_R2 = ${glslFloat((1 - GROUND_TOLERANCE) ** 2)};
+const int VOLUME_MAX_STEPS = ${VOLUME_MAX_STEPS};
+const float VOLUME_INF = 1.0e30;
+
+float volumeJitter(vec2 fragCoord) {
+  return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+}
+
+bool volumeRaySphere(vec3 o, vec3 d, float r, out vec2 t) {
+  float b = dot(o, d);
+  float c = dot(o, o) - r * r;
+  float h = b * b - c;
+  if (h < 0.0) return false;
+  float s = sqrt(h);
+  t = vec2(-b - s, -b + s);
+  return true;
+}
+
+float volumeShellTop() {
+  return 1.0 + uVolumeExaggeration * uVolumeHeights.y / VOLUME_EARTH_RADIUS_M;
+}
+
+bool volumeBoxUv(float lat, float lon, out vec2 uv) {
+  float s = uVolumeBox.x;
+  float n = uVolumeBox.y;
+  float width = uVolumeBox.w;
+  if (!(lat >= s && lat <= n)) return false;
+  float du = mod(lon - uVolumeBox.z, 360.0);
+  if (du > width) return false;
+  uv = vec2(du / width, (n - lat) / (n - s));
+  return true;
+}
+
+// A set of t: the closed intervals (x, y) and (z, w), the first n used.
+struct VolumeSet { vec4 iv; int n; };
+// A bound: two sets, kept where both (or either) contain t; off is everywhere.
+struct VolumeBound { VolumeSet a; VolumeSet b; bool either; bool on; };
+
+VolumeSet volumeAll() { return VolumeSet(vec4(-VOLUME_INF, VOLUME_INF, 0.0, 0.0), 1); }
+VolumeSet volumeNone() { return VolumeSet(vec4(0.0), 0); }
+VolumeBound volumeOff() { return VolumeBound(volumeNone(), volumeNone(), false, false); }
+
+// Where a + b t >= 0.
+VolumeSet volumeLinearGE(float a, float b) {
+  if (b > 0.0) return VolumeSet(vec4(-a / b, VOLUME_INF, 0.0, 0.0), 1);
+  if (b < 0.0) return VolumeSet(vec4(-VOLUME_INF, -a / b, 0.0, 0.0), 1);
+  if (a >= 0.0) return volumeAll();
+  return volumeNone();
+}
+
+// Where A t^2 + B t + C >= 0.
+VolumeSet volumeQuadGE(float A, float B, float C) {
+  if (A == 0.0) return volumeLinearGE(C, B);
+  float disc = B * B - 4.0 * A * C;
+  if (disc < 0.0) {
+    if (A > 0.0) return volumeAll();
+    return volumeNone();
+  }
+  float q = -0.5 * (B + (B >= 0.0 ? 1.0 : -1.0) * sqrt(disc));
+  float r1 = q / A;
+  float r2 = q != 0.0 ? C / q : r1;
+  if (r1 > r2) { float s = r1; r1 = r2; r2 = s; }
+  if (A > 0.0) return VolumeSet(vec4(-VOLUME_INF, r1, r2, VOLUME_INF), 2);
+  return VolumeSet(vec4(r1, r2, 0.0, 0.0), 1);
+}
+
+bool volumeIn(VolumeSet s, float t) {
+  return (s.n > 0 && t >= s.iv.x && t <= s.iv.y) || (s.n > 1 && t >= s.iv.z && t <= s.iv.w);
+}
+
+bool volumeInBound(VolumeBound k, float t) {
+  if (!k.on) return true;
+  bool a = volumeIn(k.a, t);
+  bool b = volumeIn(k.b, t);
+  return k.either ? (a || b) : (a && b);
+}
+
+VolumeBound volumeLatitudeBound(vec3 o, vec3 d, float sinLat, float sgn) {
+  float k = sgn * sinLat;
+  float oy = sgn * o.y;
+  float dy = sgn * d.y;
+  float k2 = k * k;
+  float A = dy * dy - k2 * dot(d, d);
+  float B = 2.0 * (oy * dy - k2 * dot(o, d));
+  float C = oy * oy - k2 * dot(o, o);
+  VolumeSet above = volumeLinearGE(oy, dy);
+  if (k >= 0.0) return VolumeBound(above, volumeQuadGE(A, B, C), false, true);
+  return VolumeBound(above, volumeQuadGE(-A, -B, -C), true, true);
+}
+
+VolumeBound volumeLongitudeBound(vec3 o, vec3 d) {
+  vec3 nw = vec3(uVolumeMeridians.x, 0.0, uVolumeMeridians.y);
+  vec3 ne = vec3(uVolumeMeridians.z, 0.0, uVolumeMeridians.w);
+  VolumeSet eastOfW = volumeLinearGE(dot(o, nw), dot(d, nw));
+  VolumeSet westOfE = volumeLinearGE(-dot(o, ne), -dot(d, ne));
+  return VolumeBound(eastOfW, westOfE, uVolumeClip.w != 0, true);
+}
+
+// Widen the hull to c when every bound and the span contain it.
+void volumeConsider(float c, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
+  if (c >= span.x && c <= span.y && volumeInBound(s, c) && volumeInBound(n, c) && volumeInBound(l, c)) {
+    hull = vec2(min(hull.x, c), max(hull.y, c));
+  }
+}
+
+void volumeConsiderSet(VolumeSet k, vec2 span, VolumeBound s, VolumeBound n, VolumeBound l, inout vec2 hull) {
+  if (k.n > 0) {
+    volumeConsider(k.iv.x, span, s, n, l, hull);
+    volumeConsider(k.iv.y, span, s, n, l, hull);
+  }
+  if (k.n > 1) {
+    volumeConsider(k.iv.z, span, s, n, l, hull);
+    volumeConsider(k.iv.w, span, s, n, l, hull);
+  }
+}
+
+bool volumeMarchSpan(vec3 o, vec3 d, out vec2 result) {
+  vec2 outer;
+  if (!volumeRaySphere(o, d, volumeShellTop(), outer)) return false;
+  float t0 = max(0.0, outer.x);
+  float t1 = outer.y;
+  vec2 ground;
+  if (volumeRaySphere(o, d, 1.0, ground) && ground.y > 0.0) {
+    if (dot(o, o) >= VOLUME_GROUND_R2) {
+      if (dot(o, d) < 0.0) t1 = min(t1, max(0.0, ground.x));
+    } else {
+      t0 = max(t0, ground.y);
+    }
+  }
+  if (!(t1 > t0)) return false;
+  vec2 span = vec2(t0, t1);
+  // WebGL refuses ?: on structures, so each bound is chosen with an if.
+  VolumeBound s = volumeOff();
+  VolumeBound n = volumeOff();
+  VolumeBound l = volumeOff();
+  if (uVolumeClip.x != 0) s = volumeLatitudeBound(o, d, uVolumeLatSin.x, 1.0);
+  if (uVolumeClip.y != 0) n = volumeLatitudeBound(o, d, uVolumeLatSin.y, -1.0);
+  if (uVolumeClip.z != 0) l = volumeLongitudeBound(o, d);
+  vec2 hull = vec2(VOLUME_INF, -VOLUME_INF);
+  volumeConsider(t0, span, s, n, l, hull);
+  volumeConsider(t1, span, s, n, l, hull);
+  volumeConsiderSet(s.a, span, s, n, l, hull);
+  volumeConsiderSet(s.b, span, s, n, l, hull);
+  volumeConsiderSet(n.a, span, s, n, l, hull);
+  volumeConsiderSet(n.b, span, s, n, l, hull);
+  volumeConsiderSet(l.a, span, s, n, l, hull);
+  volumeConsiderSet(l.b, span, s, n, l, hull);
+  if (!(hull.y > hull.x)) return false;
+  result = hull;
+  return true;
+}
+
+// levelFromLut: two texelFetches and a mix.
+bool volumeLevel(float heightM, out float level) {
+  float bottom = uVolumeHeights.x;
+  float top = uVolumeHeights.y;
+  if (!(heightM >= bottom && heightM <= top)) return false;
+  int size = textureSize(uVolumeLevelLut, 0).x;
+  float x = (heightM - bottom) / (top - bottom) * float(size - 1);
+  int i = min(int(floor(x)), size - 2);
+  float f = x - float(i);
+  float a = texelFetch(uVolumeLevelLut, ivec2(i, 0), 0).r;
+  float b = texelFetch(uVolumeLevelLut, ivec2(i + 1, 0), 0).r;
+  level = a * (1.0 - f) + b * f;
+  return true;
+}
+
+float volumeTexel(int level, int col, int row) {
+  return floor(texelFetch(uVolume, ivec3(col, row, level), 0).r * 255.0 + 0.5);
+}
+
+void volumeTap(int level, int col, int row, float w, float lo, inout float sum, inout float weight) {
+  float c = volumeTexel(level, col, row);
+  if (c >= lo) {
+    sum += c * w;
+    weight += w;
+  }
+}
+
+// displayCode: (code, present).
+vec2 volumeDisplayCode(float level, vec2 uv) {
+  ivec3 size = textureSize(uVolume, 0);
+  float lo = uVolumeNoData;
+  if (uVolumeVoxels) {
+    int k = clamp(int(ceil(level - 0.5)), 0, size.z - 1);
+    int col = clamp(int(floor(uv.x * float(size.x))), 0, size.x - 1);
+    int row = clamp(int(floor(uv.y * float(size.y))), 0, size.y - 1);
+    float code = volumeTexel(k, col, row);
+    return vec2(code, code >= lo ? 1.0 : 0.0);
+  }
+  int l0 = int(floor(level));
+  int l1 = min(l0 + 1, size.z - 1);
+  float wl = level - float(l0);
+  if (lo == 0.0) {
+    // The layer coordinate is not filtered, so the two levels are mixed here.
+    float c0 = texture(uVolume, vec3(uv, float(l0))).r * 255.0;
+    float c1 = texture(uVolume, vec3(uv, float(l1))).r * 255.0;
+    return vec2(c0 * (1.0 - wl) + c1 * wl, 1.0);
+  }
+  float x = clamp(uv.x * float(size.x) - 0.5, 0.0, float(size.x - 1));
+  float y = clamp(uv.y * float(size.y) - 0.5, 0.0, float(size.y - 1));
+  int x0 = int(floor(x));
+  int y0 = int(floor(y));
+  int x1 = min(x0 + 1, size.x - 1);
+  int y1 = min(y0 + 1, size.y - 1);
+  float fx = x - float(x0);
+  float fy = y - float(y0);
+  float sum = 0.0;
+  float weight = 0.0;
+  for (int j = 0; j < 2; j++) {
+    int k = j == 0 ? l0 : l1;
+    float wk = j == 0 ? 1.0 - wl : wl;
+    volumeTap(k, x0, y0, (1.0 - fx) * (1.0 - fy) * wk, lo, sum, weight);
+    volumeTap(k, x1, y0, fx * (1.0 - fy) * wk, lo, sum, weight);
+    volumeTap(k, x0, y1, (1.0 - fx) * fy * wk, lo, sum, weight);
+    volumeTap(k, x1, y1, fx * fy * wk, lo, sum, weight);
+  }
+  return weight > 0.0 ? vec2(sum / weight, weight) : vec2(0.0);
+}
+
+// marchRay: premultiplied colour and alpha.
+vec4 volumeMarch(vec3 origin, vec3 direction, float jitter) {
+  vec3 d = normalize(direction);
+  vec4 acc = vec4(0.0);
+  float e = uVolumeExaggeration;
+  vec2 span;
+  if (!(e > 0.0) || uVolumeSteps < 1 || !volumeMarchSpan(origin, d, span)) return acc;
+  float top = uVolumeHeights.y;
+  float dt = (span.y - span.x) / float(uVolumeSteps);
+  for (int i = 0; i < VOLUME_MAX_STEPS; i++) {
+    if (i >= uVolumeSteps || 1.0 - acc.a < VOLUME_MIN_TRANSMITTANCE) break;
+    float t = span.x + (float(i) + jitter) * dt;
+    vec3 x = origin + d * t;
+    float r = length(x);
+    float heightM = (r - 1.0) * VOLUME_EARTH_RADIUS_M / e;
+    if (heightM < 0.0 || heightM > top) continue;
+    vec3 n = x / r;
+    float lat = degrees(asin(clamp(n.y, -1.0, 1.0)));
+    float lon = degrees(atan(n.z, n.x));
+    vec2 uv;
+    if (!volumeBoxUv(lat, lon, uv)) continue;
+    float level;
+    if (!volumeLevel(heightM, level)) continue;
+    vec2 s = volumeDisplayCode(level, uv);
+    if (s.y == 0.0) continue;
+    vec4 col = texelFetch(uVolumeLut, ivec2(clamp(int(floor(s.x + 0.5)), 0, 255), 0), 0);
+    float opacity = col.a * s.y;
+    if (opacity == 0.0) continue;
+    float cosA = dot(d, n);
+    float radial = dt * cosA;
+    float tangential = dt * sqrt(max(0.0, 1.0 - cosA * cosA)) * (1.0 + heightM / VOLUME_EARTH_RADIUS_M) / r;
+    float dsKm = length(vec2(tangential, radial / e)) * VOLUME_EARTH_RADIUS_M / 1000.0;
+    float a = 1.0 - exp(-uVolumeDensity * opacity * dsKm);
+    float w = (1.0 - acc.a) * a;
+    acc += vec4(w * col.rgb, w);
+  }
+  return acc;
+}
+`

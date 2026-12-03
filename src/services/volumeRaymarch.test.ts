@@ -26,9 +26,15 @@ import {
   frameTexels,
   marchRay,
   marchSpan,
+  pixelJitter,
   raySphere,
   readVoxel,
   shellTopRadius,
+  VOLUME_MARCH_GLSL,
+  VOLUME_MAX_STEPS,
+  VOLUME_SAMPLER_TYPES,
+  VOLUME_UNIFORM_TYPES,
+  volumeUniforms,
   type MarchVolume,
   type VolumeTexels,
 } from './volumeRaymarch'
@@ -356,5 +362,69 @@ describe('the march', () => {
     const r = marchRay(scaleBy(n, top), neg(n), v, { exaggeration: 10, densityPerKm: 1, steps: 1200 })
     expect(r.pick!.heightM).toBeGreaterThan(12000 - (12000 / 1200))
     expect(r.pick!.heightM).toBeLessThanOrEqual(12000)
+  })
+})
+
+describe('the GLSL', () => {
+  it('declares exactly the uniforms and samplers the tables name', () => {
+    const declared = [...VOLUME_MARCH_GLSL.matchAll(/^uniform (?:highp )?(\w+) (\w+);$/gm)]
+      .map(m => [m[2], m[1]] as const)
+    expect(Object.fromEntries(declared)).toEqual({ ...VOLUME_UNIFORM_TYPES, ...VOLUME_SAMPLER_TYPES })
+  })
+
+  it('carries the mirror\'s constants', () => {
+    expect(VOLUME_MARCH_GLSL).toContain('const float VOLUME_EARTH_RADIUS_M = 6371000.0;')
+    expect(VOLUME_MARCH_GLSL).toContain('const float VOLUME_MIN_TRANSMITTANCE = 0.01;')
+    expect(VOLUME_MARCH_GLSL).toContain(`const int VOLUME_MAX_STEPS = ${VOLUME_MAX_STEPS};`)
+    // A ground radius float32 can tell from 1, with room for a camera's rounding.
+    const r2 = Number(/VOLUME_GROUND_R2 = ([\d.]+);/.exec(VOLUME_MARCH_GLSL)![1])
+    expect(Math.fround(r2)).toBeLessThan(1 - 1e-6)
+  })
+
+  it('packs a box into the uniforms the clip reads', () => {
+    const u = volumeUniforms(volume(texels(() => 0)), { exaggeration: 40, densityPerKm: 0.5, steps: 96 })
+    expect(u.uVolumeBox).toEqual([21, 53, -134, 74])
+    expect(u.uVolumeLatSin[0]).toBeCloseTo(Math.sin((21 * Math.PI) / 180), 12)
+    expect(u.uVolumeLatSin[1]).toBeCloseTo(Math.sin((53 * Math.PI) / 180), 12)
+    // A meridian's normal is perpendicular to its own direction.
+    const w = latLonToDirection(0, -134)
+    expect(w.x * u.uVolumeMeridians[0] + w.z * u.uVolumeMeridians[1]).toBeCloseTo(0, 12)
+    const e = latLonToDirection(0, -60)
+    expect(e.x * u.uVolumeMeridians[2] + e.z * u.uVolumeMeridians[3]).toBeCloseTo(0, 12)
+    expect(u.uVolumeClip).toEqual([1, 1, 1, 0])
+    expect(u.uVolumeHeights).toEqual([0, 12000])
+    expect(u.uVolumeNoData).toBe(0)
+    expect(u.uVolumeVoxels).toBe(false)
+  })
+
+  it('clips a wide wedge as a union and a whole globe not at all', () => {
+    const wide = { ...volume(texels(() => 0)), layout: layout({ n: 80, s: -80, w: -170, e: 100 }) }
+    expect(volumeUniforms(wide, { exaggeration: 1, densityPerKm: 1, steps: 1 }).uVolumeClip).toEqual([1, 1, 1, 1])
+    const globe = { ...volume(texels(() => 0)), layout: layout({ n: 90, s: -90, w: 0, e: 360 }) }
+    // Wider than a half turn, but with the meridian clip off that says nothing.
+    expect(volumeUniforms(globe, { exaggeration: 1, densityPerKm: 1, steps: 1 }).uVolumeClip).toEqual([0, 0, 0, 1])
+  })
+
+  it('refuses a step count the shader cannot take', () => {
+    const v = volume(texels(() => 0))
+    for (const steps of [0, 1.5, VOLUME_MAX_STEPS + 1]) {
+      expect(() => volumeUniforms(v, { exaggeration: 1, densityPerKm: 1, steps })).toThrow(RangeError)
+    }
+    expect(volumeUniforms(v, { exaggeration: 1, densityPerKm: 1, steps: VOLUME_MAX_STEPS }).uVolumeSteps).toBe(VOLUME_MAX_STEPS)
+  })
+
+  it('jitters every pixel within its step', () => {
+    let lo = 1
+    let hi = 0
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 64; x++) {
+        const j = pixelJitter(x + 0.5, y + 0.5)
+        lo = Math.min(lo, j)
+        hi = Math.max(hi, j)
+      }
+    }
+    expect(lo).toBeGreaterThanOrEqual(0)
+    expect(hi).toBeLessThan(1)
+    expect(hi - lo).toBeGreaterThan(0.9)
   })
 })
