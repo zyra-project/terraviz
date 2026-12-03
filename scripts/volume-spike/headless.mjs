@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * Functional check of the march page in Playwright's Chromium: every
+ * plan loads, assembles and draws, and the page reports a result.
+ * Timings here come from a software rasterizer and mean nothing about a
+ * device; the device runs are `spike.py page --serve`.
+ *
+ *   node scripts/volume-spike/headless.mjs scripts/volume-spike/out/page
+ */
+import { createServer } from 'node:http'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+
+const require = createRequire(import.meta.url)
+const { chromium } = require('playwright')
+const root = resolve(process.argv[2])
+const layouts = JSON.parse(readFileSync(join(root, 'layout.json'), 'utf8'))
+const TYPES = { '.html': 'text/html', '.json': 'application/json', '.png': 'image/png', '.mp4': 'video/mp4' }
+
+const server = createServer((req, res) => {
+  const file = join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname))
+  try {
+    statSync(file)
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' })
+    res.end(readFileSync(file))
+  } catch {
+    res.writeHead(404).end()
+  }
+})
+await new Promise(r => server.listen(0, '127.0.0.1', r))
+const port = server.address().port
+
+const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
+const page = await browser.newPage({ viewport: { width: 640, height: 400 } })
+const out = {}
+let failed = false
+for (const plan of Object.keys(layouts)) {
+  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=png&steps=32,64&seconds=1`)
+  await page.waitForFunction(() => window.__marchResult !== null, null, { timeout: 180_000 })
+  const r = await page.evaluate(() => window.__marchResult)
+  await page.screenshot({ path: join(root, `headless_${plan}.png`) })
+  out[plan] = r
+  if (r.errors.length) failed = true
+  console.log(`${plan}: ${r.errors.length ? 'ERROR ' + r.errors.join('; ') : 'ok'}  ` +
+    r.steps.map(s => `steps ${s.steps}: ${s.intervalMedianMs?.toFixed(0)} ms/frame`).join(', ') +
+    `  (${r.renderer}, MAX_TEXTURE_SIZE ${r.maxTexture})`)
+}
+// The video path (upload per presented frame, header reads, two-frame
+// assembly, seeks) through a VP9 copy, since this Chromium decodes
+// neither H.264 nor HEVC. The copy is a second lossy generation; the
+// header blocks are what has to survive it.
+for (const plan of Object.keys(layouts)) {
+  const webm = layouts[plan].video.replace(/\.mp4$/, '.webm')
+  try { statSync(join(root, webm)) } catch { continue }
+  await page.goto(`http://127.0.0.1:${port}/march.html?plan=${plan}&src=video&file=${webm}&steps=32&seconds=4&seek=1`)
+  await page.waitForFunction(() => window.__marchResult !== null, null, { timeout: 180_000 })
+  const r = await page.evaluate(() => window.__marchResult)
+  out[`${plan}_video`] = r
+  if (r.errors.length) failed = true
+  const v = r.video || {}
+  console.log(`${plan} video (${webm}): ${r.errors.length ? 'ERROR ' + r.errors.join('; ') : 'ok'}  presented ${v.presented}, ` +
+    `timesteps ${v.steps}, torn ${v.torn}, dropped ${v.droppedByMetadata}, seeks ${JSON.stringify((v.seekMs || []).map(Math.round))}`)
+}
+writeFileSync(join(root, 'headless.json'), JSON.stringify(out, null, 1))
+await browser.close()
+server.close()
+process.exit(failed ? 1 : 0)

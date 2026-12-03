@@ -1,0 +1,500 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volume march check</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #05070d; color: #e6edf3; font: 13px/1.4 system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud { position: fixed; inset-block-start: 8px; inset-inline-start: 8px; max-width: min(560px, calc(100vw - 32px));
+         background: rgba(5, 7, 13, 0.82); padding: 8px 10px; border-radius: 6px; white-space: pre-wrap;
+         font: 12px/1.35 ui-monospace, monospace; }
+  #hud button { margin-block-start: 6px; font: inherit; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud" role="status" aria-live="polite">loading…</div>
+<script>
+'use strict'
+/*
+ * Phase 0 march check for docs/VOLUMETRIC_DATA_PLAN.md.
+ *
+ * Query parameters:
+ *   plan=near8k_g8 | native8k_g8 | ctrl4k_g8   which atlas (layout.json key)
+ *   src=png | video                            decoded PNG frame, or the stream itself
+ *   steps=32,48,64,128                         step counts to time, in order
+ *   seconds=3                                  seconds per step count
+ *   scale=1                                    canvas pixels per CSS pixel x devicePixelRatio
+ *   exag=40  density=0.02                      vertical exaggeration, opacity per km
+ *   seek=1                                     (video) also time seeks to a timestep
+ *   file=name.webm                             (video) another encoding of the same atlas
+ *
+ * The page writes its findings to window.__marchResult and to the HUD,
+ * with a button that copies them, because a headset and a phone have no
+ * console to read.
+ */
+const Q = new URLSearchParams(location.search)
+const PLAN = Q.get('plan') || 'near8k_g8'
+const SRC = Q.get('src') || 'png'
+const STEPS = (Q.get('steps') || '32,48,64,128').split(',').map(Number).filter(n => n > 0)
+const SECONDS = Number(Q.get('seconds') || 3)
+const SCALE = Number(Q.get('scale') || 1)
+const EXAG = Number(Q.get('exag') || 40)
+const DENSITY = Number(Q.get('density') || 0.02)
+const R_KM = 6371
+
+const hud = document.getElementById('hud')
+const canvas = document.getElementById('c')
+const result = { plan: PLAN, src: SRC, ua: navigator.userAgent, steps: [], video: null, errors: [] }
+window.__marchResult = null
+function log(s) { hud.textContent = s }
+
+async function main() {
+  const layouts = await (await fetch('layout.json')).json()
+  const L = layouts[PLAN]
+  if (!L) throw new Error(`no plan ${PLAN} in layout.json`)
+  const dpr = (window.devicePixelRatio || 1) * SCALE
+  canvas.width = Math.round(canvas.clientWidth * dpr)
+  canvas.height = Math.round(canvas.clientHeight * dpr)
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' })
+  if (!gl) throw new Error('no WebGL2')
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info')
+  result.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+  result.maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+  result.maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)
+  result.canvas = [canvas.width, canvas.height]
+  const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+
+  // --- textures -----------------------------------------------------------
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+  const atlasTex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, atlasTex)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, L.frame.width, L.frame.height)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  const readFb = gl.createFramebuffer()
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFb)
+  gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, atlasTex, 0)
+  if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('R8 read framebuffer incomplete')
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+
+  // Two arrays, so a timestep is shown only once every frame of it has
+  // been copied (the plan's double buffer). Layers: levels, then elevation.
+  const layers = L.levels.length + 1
+  const arrays = [0, 1].map(() => {
+    const t = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t)
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, L.raster.width, L.raster.height, layers)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    return t
+  })
+  let front = 0
+
+  function slotOrigin(slot) {
+    const c = slot % L.grid.cols, r = Math.floor(slot / L.grid.cols)
+    return [c * L.pitch.width + L.gutter, r * L.pitch.height + L.gutter]
+  }
+  /** Copy the tiles of sub-frame `sub` out of the atlas texture into
+   *  the back array. Gutters are left behind: clamp-to-edge does their
+   *  job inside the array. */
+  function copyTiles(sub, target) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFb)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, arrays[target])
+    const copy = (slot, layer) => {
+      const [x, y] = slotOrigin(slot)
+      gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, x, y, L.raster.width, L.raster.height)
+    }
+    L.levels.forEach((lv, i) => { if (lv.at.frame === sub) copy(lv.at.slot, i) })
+    if (L.surfaceTile.at.frame === sub) copy(L.surfaceTile.at.slot, L.levels.length)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+  }
+  function upload(source) {
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, L.frame.width, L.frame.height, gl.RED, gl.UNSIGNED_BYTE, source)
+  }
+  const headerBuf = L.header ? new Uint8Array(L.header.blocks * 64 * 4) : null
+  function readHeader() {
+    // One row through the middle of the header blocks.
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFb)
+    gl.readPixels(L.header.x, L.header.y + 32, L.header.blocks * 64, 1, gl.RGBA, gl.UNSIGNED_BYTE, headerBuf)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+    let word = 0
+    for (let b = 0; b < L.header.blocks; b++) {
+      let s = 0
+      for (let x = 16; x < 48; x++) s += headerBuf[(b * 64 + x) * 4]
+      if (s / 32 > 127.5) word |= 1 << b
+    }
+    const step = word & 0xffff, sub = (word >>> 16) & 0xf, check = (word >>> 20) & 0xf
+    const n = (step & 0xf) + ((step >> 4) & 0xf) + ((step >> 8) & 0xf) + ((step >> 12) & 0xf) + sub
+    return { step, sub, ok: ((~n) & 0xf) === check }
+  }
+
+  // Palette LUT, built the way buildColorScaleLut builds it.
+  const lut = new Uint8Array(256 * 4)
+  const stops = L.palette.stops
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255
+    let s = 0
+    while (s < stops.length - 2 && stops[s + 1].t < t) s++
+    const a = stops[s], b = stops[s + 1], f = Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t || 1)))
+    for (let c = 0; c < 4; c++) lut[i * 4 + c] = Math.round(a.rgba[c] + (b.rgba[c] - a.rgba[c]) * f)
+    if (t < L.palette.transparentRange) lut[i * 4 + 3] = 0
+  }
+  const lutTex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, lutTex)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+
+  // Height (fraction of the top) -> fractional level, through the
+  // sidecar's uneven height table.
+  const H = L.levels.map(l => l.heightM / 1000)
+  const topKm = H[H.length - 1]
+  const levelLut = new Float32Array(1024)
+  for (let i = 0; i < 1024; i++) {
+    const h = i / 1023 * topKm
+    let k = 0
+    while (k < H.length - 2 && H[k + 1] < h) k++
+    levelLut[i] = k + Math.min(1, Math.max(0, (h - H[k]) / (H[k + 1] - H[k])))
+  }
+  const levelTex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, levelTex)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 1024, 1, 0, gl.RED, gl.FLOAT, levelLut)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+
+  // --- the march ----------------------------------------------------------
+  const vs = `#version 300 es
+in vec2 aPos; out vec2 vNdc;
+void main() { vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }`
+  const fs = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+uniform sampler2DArray uVol;
+uniform sampler2D uLut;
+uniform sampler2D uLevel;
+uniform mat4 uInvViewProj;
+uniform vec3 uCam;
+uniform vec4 uBox;       // south, north, west, east, radians
+uniform vec2 uHalfTexel; // half a texel of the raster, in UV
+uniform float uExag, uTopKm, uDensity, uLevels;
+uniform int uSteps;
+in vec2 vNdc; out vec4 outColor;
+const float R_KM = ${R_KM.toFixed(1)};
+
+vec2 hit(vec3 o, vec3 d, float r) {
+  float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c;
+  if (h < 0.0) return vec2(1e9, -1e9);
+  h = sqrt(h);
+  return vec2(-b - h, -b + h);
+}
+vec2 latLon(vec3 n) { return vec2(asin(clamp(n.y, -1.0, 1.0)), atan(n.x, n.z)); }
+bool inBox(vec2 ll) { return ll.x >= uBox.x && ll.x <= uBox.y && ll.y >= uBox.z && ll.y <= uBox.w; }
+vec2 boxUv(vec2 ll) {
+  vec2 uv = vec2((ll.y - uBox.z) / (uBox.w - uBox.z), (uBox.y - ll.x) / (uBox.y - uBox.x));
+  return clamp(uv, uHalfTexel, 1.0 - uHalfTexel);
+}
+
+void main() {
+  vec4 p = uInvViewProj * vec4(vNdc, 1.0, 1.0);
+  vec3 dir = normalize(p.xyz / p.w - uCam);
+  vec2 ground = hit(uCam, dir, 1.0);
+  vec3 base = vec3(0.02, 0.03, 0.06);
+  if (ground.x > 0.0) {
+    vec3 n = normalize(uCam + dir * ground.x);
+    vec2 ll = latLon(n);
+    float lambert = 0.35 + 0.65 * max(dot(n, normalize(uCam)), 0.0);
+    vec3 earth = vec3(0.05, 0.08, 0.14);
+    if (inBox(ll)) {
+      float z = texture(uVol, vec3(boxUv(ll), uLevels)).r;  // elevation layer
+      earth = mix(vec3(0.10, 0.13, 0.11), vec3(0.55, 0.50, 0.42), z);
+    }
+    vec2 g = abs(fract(degrees(ll) / 10.0 + 0.5) - 0.5);
+    earth += 0.04 * step(min(g.x, g.y), 0.01);
+    base = earth * lambert;
+  }
+  float top = 1.0 + uTopKm * uExag / R_KM;
+  vec2 shell = hit(uCam, dir, top);
+  float t0 = max(shell.x, 0.0);
+  float t1 = ground.x > 0.0 ? min(shell.y, ground.x) : shell.y;
+  if (shell.x > shell.y || t1 <= t0) { outColor = vec4(base, 1.0); return; }
+  float dt = (t1 - t0) / float(uSteps);
+  float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  vec3 acc = vec3(0.0);
+  float alpha = 0.0;
+  for (int i = 0; i < 512; i++) {
+    if (i >= uSteps || alpha > 0.99) break;
+    vec3 x = uCam + dir * (t0 + (float(i) + jitter) * dt);
+    float r = length(x);
+    vec3 n = x / r;
+    float hKm = (r - 1.0) * R_KM / uExag;   // true height
+    vec2 ll = latLon(n);
+    if (hKm < 0.0 || hKm > uTopKm || !inBox(ll)) continue;
+    vec2 uv = boxUv(ll);
+    float fl = texelFetch(uLevel, ivec2(int(hKm / uTopKm * 1023.0 + 0.5), 0), 0).r;
+    float l0 = floor(fl);
+    float c0 = texture(uVol, vec3(uv, l0)).r;
+    float c1 = texture(uVol, vec3(uv, min(l0 + 1.0, uLevels - 1.0))).r;
+    float code = mix(c0, c1, fl - l0);
+    vec4 col = texelFetch(uLut, ivec2(int(code * 255.0 + 0.5), 0), 0);
+    // Physical distance: the vertical part of the step undone by the
+    // exaggeration, so exaggeration changes geometry and not opacity.
+    float radial = dt * dot(dir, n);
+    float tangential = dt * sqrt(max(0.0, 1.0 - dot(dir, n) * dot(dir, n)));
+    float dsKm = sqrt(tangential * tangential + (radial / uExag) * (radial / uExag)) * R_KM;
+    float a = 1.0 - exp(-uDensity * col.a * dsKm);
+    acc += (1.0 - alpha) * a * col.rgb;
+    alpha += (1.0 - alpha) * a;
+  }
+  outColor = vec4(acc + (1.0 - alpha) * base, 1.0);
+}`
+  function compile(type, src) {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, src)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+    return s
+  }
+  const prog = gl.createProgram()
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs))
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs))
+  gl.linkProgram(prog)
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+  gl.useProgram(prog)
+  const buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  const loc = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(loc)
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
+  const U = n => gl.getUniformLocation(prog, n)
+  const rad = d => d * Math.PI / 180
+  gl.uniform1i(U('uVol'), 0)
+  gl.uniform1i(U('uLut'), 1)
+  gl.uniform1i(U('uLevel'), 2)
+  gl.uniform4f(U('uBox'), rad(L.bbox.south), rad(L.bbox.north), rad(L.bbox.west), rad(L.bbox.east))
+  gl.uniform2f(U('uHalfTexel'), 0.5 / L.raster.width, 0.5 / L.raster.height)
+  gl.uniform1f(U('uExag'), EXAG)
+  gl.uniform1f(U('uTopKm'), topKm)
+  gl.uniform1f(U('uDensity'), DENSITY)
+  gl.uniform1f(U('uLevels'), L.levels.length)
+  gl.viewport(0, 0, canvas.width, canvas.height)
+
+  // Camera: over the box's middle, pitched to about 50 degrees from
+  // straight down, orbiting slowly so the march sees every angle.
+  const centre = [(L.bbox.south + L.bbox.north) / 2, (L.bbox.west + L.bbox.east) / 2]
+  function dirOf(lat, lon) {
+    const a = rad(lat), o = rad(lon)
+    return [Math.cos(a) * Math.sin(o), Math.sin(a), Math.cos(a) * Math.cos(o)]
+  }
+  const sub = (a, b) => a.map((v, i) => v - b[i])
+  const add = (a, b) => a.map((v, i) => v + b[i])
+  const mul = (a, s) => a.map(v => v * s)
+  const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0)
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+  const norm = a => mul(a, 1 / Math.hypot(...a))
+  function camera(azimuthDeg) {
+    const up = dirOf(...centre)
+    const north = norm(sub([0, 1, 0], mul(up, up[1])))
+    const east = cross(north, up)
+    const az = rad(azimuthDeg), tilt = rad(50), dist = 0.75
+    const back = add(mul(north, -Math.cos(az)), mul(east, -Math.sin(az)))
+    const eye = add(up, mul(add(mul(up, Math.cos(tilt)), mul(back, Math.sin(tilt))), dist))
+    const target = mul(up, 1.02)
+    const f = norm(sub(target, eye)), s = norm(cross(f, up)), u = cross(s, f)
+    const view = [s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0,
+                  -dot(s, eye), -dot(u, eye), dot(f, eye), 1]
+    const aspect = canvas.width / canvas.height, fov = rad(45), near = 0.01, far = 10
+    const k = 1 / Math.tan(fov / 2)
+    const proj = [k / aspect, 0, 0, 0, 0, k, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]
+    return { eye, inv: invert(mulMat(proj, view)) }
+  }
+  function mulMat(a, b) {
+    const o = new Array(16).fill(0)
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]
+    return o
+  }
+  function invert(m) {
+    const inv = new Array(16), [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = m
+    inv[0] = a5 * a10 * a15 - a5 * a11 * a14 - a9 * a6 * a15 + a9 * a7 * a14 + a13 * a6 * a11 - a13 * a7 * a10
+    inv[4] = -a4 * a10 * a15 + a4 * a11 * a14 + a8 * a6 * a15 - a8 * a7 * a14 - a12 * a6 * a11 + a12 * a7 * a10
+    inv[8] = a4 * a9 * a15 - a4 * a11 * a13 - a8 * a5 * a15 + a8 * a7 * a13 + a12 * a5 * a11 - a12 * a7 * a9
+    inv[12] = -a4 * a9 * a14 + a4 * a10 * a13 + a8 * a5 * a14 - a8 * a6 * a13 - a12 * a5 * a10 + a12 * a6 * a9
+    inv[1] = -a1 * a10 * a15 + a1 * a11 * a14 + a9 * a2 * a15 - a9 * a3 * a14 - a13 * a2 * a11 + a13 * a3 * a10
+    inv[5] = a0 * a10 * a15 - a0 * a11 * a14 - a8 * a2 * a15 + a8 * a3 * a14 + a12 * a2 * a11 - a12 * a3 * a10
+    inv[9] = -a0 * a9 * a15 + a0 * a11 * a13 + a8 * a1 * a15 - a8 * a3 * a13 - a12 * a1 * a11 + a12 * a3 * a9
+    inv[13] = a0 * a9 * a14 - a0 * a10 * a13 - a8 * a1 * a14 + a8 * a2 * a13 + a12 * a1 * a10 - a12 * a2 * a9
+    inv[2] = a1 * a6 * a15 - a1 * a7 * a14 - a5 * a2 * a15 + a5 * a3 * a14 + a13 * a2 * a7 - a13 * a3 * a6
+    inv[6] = -a0 * a6 * a15 + a0 * a7 * a14 + a4 * a2 * a15 - a4 * a3 * a14 - a12 * a2 * a7 + a12 * a3 * a6
+    inv[10] = a0 * a5 * a15 - a0 * a7 * a13 - a4 * a1 * a15 + a4 * a3 * a13 + a12 * a1 * a7 - a12 * a3 * a5
+    inv[14] = -a0 * a5 * a14 + a0 * a6 * a13 + a4 * a1 * a14 - a4 * a2 * a13 - a12 * a1 * a6 + a12 * a2 * a5
+    inv[3] = -a1 * a6 * a11 + a1 * a7 * a10 + a5 * a2 * a11 - a5 * a3 * a10 - a9 * a2 * a7 + a9 * a3 * a6
+    inv[7] = a0 * a6 * a11 - a0 * a7 * a10 - a4 * a2 * a11 + a4 * a3 * a10 + a8 * a2 * a7 - a8 * a3 * a6
+    inv[11] = -a0 * a5 * a11 + a0 * a7 * a9 + a4 * a1 * a11 - a4 * a3 * a9 - a8 * a1 * a7 + a8 * a3 * a5
+    inv[15] = a0 * a5 * a10 - a0 * a6 * a9 - a4 * a1 * a10 + a4 * a2 * a9 + a8 * a1 * a6 - a8 * a2 * a5
+    const det = a0 * inv[0] + a1 * inv[4] + a2 * inv[8] + a3 * inv[12]
+    return inv.map(v => v / det)
+  }
+
+  function draw(steps, azimuth) {
+    const cam = camera(azimuth)
+    gl.uniformMatrix4fv(U('uInvViewProj'), false, cam.inv)
+    gl.uniform3fv(U('uCam'), cam.eye)
+    gl.uniform1i(U('uSteps'), steps)
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, arrays[front])
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lutTex)
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, levelTex)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
+
+  // --- the source ---------------------------------------------------------
+  let video = null
+  if (SRC === 'png') {
+    for (let f = 0; f < L.framesPerStep; f++) {
+      const img = new Image()
+      img.src = L.png[f]
+      await img.decode()
+      upload(img)
+      copyTiles(f, 0)
+    }
+  } else {
+    video = await startVideo(L)
+  }
+
+  async function startVideo(L) {
+    const v = document.createElement('video')
+    v.muted = true; v.loop = true; v.playsInline = true; v.crossOrigin = 'anonymous'
+    v.src = Q.get('file') || L.video
+    const stats = { presented: 0, droppedByMetadata: 0, steps: 0, torn: 0, uploadMs: [], seekMs: [] }
+    result.video = stats
+    let lastPresented = null, pending = new Map(), back = 1
+    const onFrame = (now, meta) => {
+      const t0 = performance.now()
+      upload(v)
+      let sub = 0, step = -1, ok = true
+      if (L.header) ({ step, sub, ok } = readHeader())
+      if (!ok) stats.torn++
+      else {
+        copyTiles(sub, back)
+        pending.set(sub, step)
+        const steps = [...pending.values()]
+        if (pending.size === L.framesPerStep && steps.every(s => s === steps[0])) {
+          front = back; back = 1 - back; pending.clear(); stats.steps++
+          stats.lastStep = steps[0]
+        } else if (steps.some(s => s !== steps[0])) {
+          // A frame from another timestep arrived before this one was
+          // complete: drop what we have rather than mix timesteps.
+          stats.torn++
+          pending = new Map([[sub, step]])
+        }
+      }
+      gl.finish()
+      stats.uploadMs.push(performance.now() - t0)
+      stats.presented++
+      if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
+      lastPresented = meta.presentedFrames
+      v.requestVideoFrameCallback(onFrame)
+    }
+    if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
+    v.requestVideoFrameCallback(onFrame)
+    await v.play()
+    await new Promise(r => setTimeout(r, 1500))
+    return v
+  }
+
+  // --- timing -------------------------------------------------------------
+  const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null }
+  const p95 = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length * 0.95)] : null }
+  async function timeSteps(steps) {
+    const intervals = [], finishMs = [], gpuMs = [], queries = []
+    let last = null, azimuth = 0
+    const until = performance.now() + SECONDS * 1000
+    await new Promise(resolve => {
+      const frame = now => {
+        if (last !== null) intervals.push(now - last)
+        last = now
+        azimuth += 0.5
+        let q = null
+        if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
+        const t0 = performance.now()
+        draw(steps, azimuth)
+        if (timer) { gl.endQuery(timer.TIME_ELAPSED_EXT); queries.push(q) }
+        if (intervals.length % 10 === 5) { gl.finish(); finishMs.push(performance.now() - t0) }
+        for (let i = queries.length - 1; i >= 0; i--) {
+          const qq = queries[i]
+          if (gl.getQueryParameter(qq, gl.QUERY_RESULT_AVAILABLE)) {
+            if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) gpuMs.push(gl.getQueryParameter(qq, gl.QUERY_RESULT) / 1e6)
+            gl.deleteQuery(qq); queries.splice(i, 1)
+          }
+        }
+        if (now < until) requestAnimationFrame(frame); else resolve()
+      }
+      requestAnimationFrame(frame)
+    })
+    return { steps, frames: intervals.length, intervalMedianMs: median(intervals), intervalP95Ms: p95(intervals),
+             finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length }
+  }
+  function render() {
+    const lines = [`plan ${PLAN}  src ${SRC}  canvas ${result.canvas.join('x')}  exag ${EXAG}`,
+                   `gpu ${result.renderer}`, `MAX_TEXTURE_SIZE ${result.maxTexture}  layers ${result.maxLayers}`]
+    for (const s of result.steps) {
+      lines.push(`steps ${String(s.steps).padStart(3)}: frame ${s.intervalMedianMs?.toFixed(1)} ms (p95 ${s.intervalP95Ms?.toFixed(1)})`
+        + `  draw+finish ${s.finishMedianMs?.toFixed(1) ?? '—'} ms  gpu ${s.gpuMedianMs?.toFixed(2) ?? '—'} ms`)
+    }
+    if (result.video) {
+      const v = result.video
+      lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, torn ${v.torn}, dropped (metadata) ${v.droppedByMetadata},`
+        + ` upload+copy median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms`)
+      if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
+    }
+    for (const e of result.errors) lines.push(`error: ${e}`)
+    log(lines.join('\n'))
+  }
+
+  for (const s of STEPS) {
+    render()
+    result.steps.push(await timeSteps(s))
+  }
+  if (video && Q.get('seek') === '1') await timeSeeks(video, L)
+  draw(STEPS[STEPS.length - 1] || 64, 0)
+  render()
+  if (result.video) { result.video.uploadMedianMs = median(result.video.uploadMs); result.video.uploadMs = undefined }
+  window.__marchResult = result
+  const btn = document.createElement('button')
+  btn.textContent = 'Copy results'
+  btn.onclick = () => navigator.clipboard.writeText(JSON.stringify(result, null, 1))
+  hud.appendChild(btn)
+
+  async function timeSeeks(v, L) {
+    const stepSeconds = L.framesPerStep * L.holdCopies / 30
+    for (const k of [7, 2, 10, 4, 9]) {
+      const t0 = performance.now()
+      const want = k
+      v.currentTime = k * stepSeconds + 0.001
+      await new Promise(resolve => {
+        const check = () => (result.video.lastStep === want || !L.header) ? resolve() : setTimeout(check, 5)
+        v.addEventListener('seeked', () => setTimeout(check, 0), { once: true })
+      })
+      result.video.seekMs.push(performance.now() - t0)
+    }
+  }
+}
+
+main().catch(e => {
+  result.errors.push(String(e && e.message || e))
+  log(`error: ${result.errors.join('; ')}`)
+  window.__marchResult = result
+})
+</script>
+</body>
+</html>
