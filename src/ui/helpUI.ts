@@ -75,7 +75,9 @@ function labelTriggers(): void {
 /**
  * Apply the node's `feedback` feature switch. Off hides the Feedback
  * tab and removes its form, so nothing can be typed into it or sent;
- * the Guide tab stays as the panel's only tab. Set once per page load,
+ * the Guide tab stays as the panel's only tab, without its bullet on
+ * rating Orbit's replies, since `chatUI` drops those buttons under the
+ * same switch. Set once per page load,
  * when the node profile read settles (`main.ts`), so a change reaches
  * an open page on its next load.
  *
@@ -98,6 +100,9 @@ export function setFeedbackEnabled(enabled: boolean): void {
     && (!!feedbackTab?.contains(active) || !!feedbackPanel?.contains(active))
   const formWasShowing = !enabled && isOpen && currentTab === 'feedback'
   feedbackTab?.classList.toggle('hidden', !enabled)
+  // A guide rendered before the answer landed carries the bullet.
+  document.querySelectorAll('.help-guide-ratings')
+    .forEach(li => li.classList.toggle('hidden', !enabled))
   labelTriggers()
   if (enabled) {
     // The form is built on open; an open panel builds it now.
@@ -148,10 +153,29 @@ function renderGuideHtml(): string {
   // guide renders on first open, which can precede boot's answer.
   return sectionKeys
     .map((key) => {
-      const cls = key === 'help.guide.section.orbit' ? 'help-guide-section help-guide-section-orbit' : 'help-guide-section'
-      return `<section class="${cls}">${sanitizeGuideHtml(t(key))}</section>`
+      if (key !== 'help.guide.section.orbit') {
+        return `<section class="help-guide-section">${sanitizeGuideHtml(t(key))}</section>`
+      }
+      const body = withRatingsBullet(sanitizeGuideHtml(t(key)))
+      return `<section class="help-guide-section help-guide-section-orbit">${body}</section>`
     })
     .join('\n')
+}
+
+/** Add the bullet about rating Orbit's replies to the end of the Orbit
+ *  section's list. It is a string of its own because a node can turn
+ *  ratings off (its `feedback` switch) while Orbit stays on, and inside
+ *  the section's one HTML blob it could not be hidden alone. Rendered
+ *  hidden rather than left out, so `setFeedbackEnabled` can bring it
+ *  back without rebuilding the guide. Plain text, escaped by `tHtml`.
+ *  A translation whose blob has no list gets one of its own. */
+function withRatingsBullet(orbitHtml: string): string {
+  const cls = feedbackEnabled ? 'help-guide-ratings' : 'help-guide-ratings hidden'
+  const item = `<li class="${cls}">${tHtml('help.guide.section.orbit.ratings')}</li>`
+  const end = orbitHtml.lastIndexOf('</ul>')
+  return end === -1
+    ? `${orbitHtml}<ul>${item}</ul>`
+    : orbitHtml.slice(0, end) + item + orbitHtml.slice(end)
 }
 
 /** Build the feedback tab HTML (form). Translator content arrives

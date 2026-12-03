@@ -109,6 +109,18 @@ describe('helpUI', () => {
       expect(guide.innerHTML).toContain('Talking to Orbit')
     })
 
+    it("ends the Orbit section's list with the bullet on rating replies", () => {
+      openHelp()
+      const items = document.querySelectorAll('.help-guide-section-orbit ul > li')
+      const last = items[items.length - 1]
+      expect(items.length).toBeGreaterThan(1)
+      expect(last.classList.contains('help-guide-ratings')).toBe(true)
+      expect(last.classList.contains('hidden')).toBe(false)
+      expect(last.textContent).toBe("Use the thumbs-up / thumbs-down buttons under each reply to rate Orbit's answers.")
+      // One list, so a screen reader counts the bullet with the others.
+      expect(document.querySelectorAll('.help-guide-section-orbit ul')).toHaveLength(1)
+    })
+
     it('traps Tab focus inside the dialog', () => {
       openHelp()
       // Switch to the feedback tab so there are multiple focusable
@@ -195,6 +207,24 @@ describe('helpUI', () => {
       expect(isHidden('help-tabpanel-guide')).toBe(false)
       expect(document.getElementById('help-feedback-form')).toBeNull()
       expect(document.activeElement).toBe(document.getElementById('help-tab-guide'))
+    })
+
+    it("renders the guide with the bullet on rating Orbit's replies hidden", () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      const bullet = document.querySelector('.help-guide-section-orbit .help-guide-ratings')!
+      expect(document.getElementById('help-tabpanel-guide')!.innerHTML).toContain('Talking to Orbit')
+      expect(bullet.classList.contains('hidden')).toBe(true)
+    })
+
+    it('hides that bullet in a guide rendered before the switch, and brings it back', () => {
+      openHelp()
+      const bullet = document.querySelector('.help-guide-section-orbit .help-guide-ratings')!
+      expect(bullet.classList.contains('hidden')).toBe(false)
+      setFeedbackEnabled(false)
+      expect(bullet.classList.contains('hidden')).toBe(true)
+      setFeedbackEnabled(true)
+      expect(bullet.classList.contains('hidden')).toBe(false)
     })
 
     it('leaves arrow keys on the lone Guide tab alone', () => {
