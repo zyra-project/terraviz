@@ -98,9 +98,11 @@ export interface MarchVolume {
 
 export interface MarchOptions {
   exaggeration: number
-  /** Extinction per kilometre of true height (a displayed kilometre is
-   *  `1 / exaggeration` of one) at full opacity: the top of the scale
-   *  for a `value` volume, palette alpha 1 for a `palette` one. */
+  /** Extinction per kilometre of path at full opacity (the top of the
+   *  scale for a `value` volume, palette alpha 1 for a `palette` one),
+   *  a displayed kilometre counting as `1 / exaggeration` of one in
+   *  every direction. A drawing choice, set per scale top
+   *  (`DEFAULT_VOLUME_VIEW`). */
   densityPerKm: number
   /** Samples across the clipped span. */
   steps: number
@@ -404,11 +406,28 @@ export function displayCode(
 /**
  * How opaque a sample is, before the step length: its share of full
  * extinction. A `value` volume (an amount, the default) takes the
- * value above the bottom of its scale, `(code - lo) / (255 - lo)`, and
- * the palette's alpha only as a gate, so the transparent band and a
- * threshold stay clear; a `palette` volume takes the palette's alpha.
- * Either way the present fraction scales it, so absence adds nothing.
+ * value above the bottom of its scale, `(code - lo) / (255 - lo)`, which
+ * is `(value - vmin) / (vmax - vmin)` and so in proportion to the amount
+ * only because `volumeScaleProblem` holds `vmin` to 0; the palette's
+ * alpha is only a gate, so its transparent band stays clear. A
+ * `palette` volume takes the palette's alpha. Either way the present
+ * fraction scales it, so absence adds nothing. A value above `vmax` is
+ * coded 255, so extinction stops growing at the top of the scale.
  */
+/**
+ * Why a layout and its scale cannot be drawn together, or `null`. A
+ * `value` volume's opacity follows `value - vmin`, which is the amount
+ * only when the scale starts at 0: a temperature that left out
+ * `extinction: 'palette'` (`vmin` near 200 K) would draw warm air
+ * opaque and cold air clear, and a signed anomaly its most negative
+ * values clear, each a plausible picture and a wrong one. So the volume
+ * is refused and its owner shows the 2D companion.
+ */
+export function volumeScaleProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'vmin'>): string | null {
+  if (layout.extinction === 'palette' || scale.vmin === 0) return null
+  return `a volume whose opacity follows its value needs a scale from 0, not ${scale.vmin}; an intensive field says extinction: 'palette'`
+}
+
 export function sampleOpacity(volume: Pick<MarchVolume, 'layout' | 'scale' | 'lut'>, code: number, present: number): number {
   const k = Math.min(255, Math.max(0, Math.round(code))) * 4
   const alpha = volume.lut[k + 3] / 255

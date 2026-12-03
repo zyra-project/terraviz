@@ -37,6 +37,7 @@ import {
   volumeUniforms,
   type MarchVolume,
   type VolumeTexels,
+  volumeScaleProblem,
 } from './volumeRaymarch'
 
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
@@ -415,6 +416,17 @@ describe('the march', () => {
     const r = marchRay(scaleBy(n, top), neg(n), v, { exaggeration: 10, densityPerKm: 1, steps: 1200 })
     expect(r.pick!.heightM).toBeGreaterThan(12000 - (12000 / 1200))
     expect(r.pick!.heightM).toBeLessThanOrEqual(12000)
+  })
+})
+
+describe('the scale an opacity rule needs', () => {
+  it('holds a value volume to a scale from 0, and leaves a palette volume alone', () => {
+    expect(volumeScaleProblem({}, { vmin: 0 })).toBeNull()
+    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: 0 })).toBeNull()
+    // A temperature that left out extinction: 'palette', and an anomaly.
+    expect(volumeScaleProblem({}, { vmin: 200 })).toMatch(/scale from 0/)
+    expect(volumeScaleProblem({ extinction: 'value' }, { vmin: -5 })).toMatch(/scale from 0/)
+    expect(volumeScaleProblem({ extinction: 'palette' }, { vmin: 200 })).toBeNull()
   })
 })
 

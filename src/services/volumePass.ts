@@ -48,7 +48,7 @@
 import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, type ColorScale } from '../types/color-scale'
 import type { VolumeLayout } from '../types/volume-layout'
 import { saveVolumeGlState, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
-import { VOLUME_MARCH_GLSL, VOLUME_SAMPLER_TYPES, VOLUME_UNIFORM_TYPES, volumeUniforms } from './volumeRaymarch'
+import { VOLUME_MARCH_GLSL, VOLUME_SAMPLER_TYPES, VOLUME_UNIFORM_TYPES, volumeScaleProblem, volumeUniforms } from './volumeRaymarch'
 import { DEFAULT_VOLUME_VIEW, volumeViewProblem, type VolumeView } from './volumeView'
 
 export type Vec3 = [number, number, number]
@@ -261,7 +261,8 @@ export class VolumePass {
     }
   }
 
-  /** Why the volume is not drawn, when it cannot be: the atlas or the
+  /** Why the volume is not drawn, when it cannot be: its scale does not
+   *  fit its opacity rule (`volumeScaleProblem`), or the atlas or the
    *  palette could not be built (a lost context, the GPU out of memory). */
   get failure(): string | null {
     return this.failed
@@ -273,6 +274,11 @@ export class VolumePass {
     this.spec = spec
     this.failed = null
     if (!spec) return
+    const refused = volumeScaleProblem(spec.layout, spec.scale)
+    if (refused) {
+      this.failed = refused
+      return
+    }
     const { gl } = this
     try {
       this.atlas = new VolumeAtlas(gl, spec.layout)

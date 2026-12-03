@@ -38,7 +38,7 @@
 
 import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
-import type { VolumeLayout } from '../types/volume-layout'
+import type { VolumeExtinction, VolumeLayout } from '../types/volume-layout'
 import { VOLUME_EXAGGERATION_RANGE, twoFigures, type VolumeView } from '../services/volumeView'
 import { closeDisplayControls } from './colorbarUI'
 import { announcePolite } from './domUtils'
@@ -185,7 +185,12 @@ export function renderVolumeChip(options: VolumeChipOptions): HTMLElement {
  * it cannot be read against the bar as a 2D one can. The name sits
  * outside the bar so a bar that is a button keeps its own name.
  */
-export function renderVolumeBar(kind: 'volume' | 'surface', title: string, colorbar: HTMLElement): HTMLElement {
+export function renderVolumeBar(
+  kind: 'volume' | 'surface',
+  title: string,
+  colorbar: HTMLElement,
+  extinction: VolumeExtinction = 'value',
+): HTMLElement {
   const wrap = document.createElement('div')
   wrap.className = 'panel-volume-bar'
   const name = document.createElement('span')
@@ -193,10 +198,17 @@ export function renderVolumeBar(kind: 'volume' | 'surface', title: string, color
   name.textContent = kind === 'volume' ? t('volume.colorbar.volume', { title }) : t('volume.colorbar.surface', { title })
   wrap.append(name, colorbar)
   if (kind === 'volume') {
-    const note = document.createElement('p')
-    note.className = 'panel-volume-bar-caption'
-    note.textContent = t('volume.colorbar.blends')
-    wrap.appendChild(note)
+    // What the bar's colours mean for how solid the volume looks, then
+    // why a pixel need not match the bar.
+    for (const text of [
+      extinction === 'palette' ? t('volume.colorbar.opacityPalette') : t('volume.colorbar.opacityValue'),
+      t('volume.colorbar.blends'),
+    ]) {
+      const note = document.createElement('p')
+      note.className = 'panel-volume-bar-caption'
+      note.textContent = text
+      wrap.appendChild(note)
+    }
   }
   return wrap
 }

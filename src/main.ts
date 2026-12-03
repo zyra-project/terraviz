@@ -2124,10 +2124,19 @@ class InteractiveSphere {
         const bars = document.createElement('div')
         bars.className = 'panel-volume-bars'
         if (legendOn) {
+          const extinction = volume.spec.layout.extinction ?? 'value'
           bars.appendChild(renderVolumeBar(
             'volume',
             volume.title,
-            renderColorbar({ scale: volume.spec.scale, display: DEFAULT_DISPLAY, title: volume.title }),
+            renderColorbar({
+              scale: volume.spec.scale,
+              display: DEFAULT_DISPLAY,
+              title: volume.title,
+              // The palette's alpha is only a gate when opacity follows
+              // the value, so the bar shows its colours solid.
+              opaque: extinction !== 'palette',
+            }),
+            extinction,
           ))
           if (scale && dataset) {
             bars.appendChild(renderVolumeBar(

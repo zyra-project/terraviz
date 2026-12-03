@@ -65,6 +65,14 @@ export interface ColorbarOptions {
   title?: string
   /** Opens the controls. Omit to render a non-interactive bar. */
   onOpen?: () => void
+  /**
+   * Draw every colour the palette shows at full opacity, leaving only
+   * its hidden band clear. For a volume whose opacity follows its value,
+   * where the palette's alpha only gates: drawn as translucency, a ramp
+   * that is solid from a fifth of the way up would say everything above
+   * that is equally solid, which the volume no longer draws.
+   */
+  opaque?: boolean
 }
 
 /**
@@ -76,7 +84,7 @@ export interface ColorbarOptions {
  * drift apart.
  */
 export function renderColorbar(options: ColorbarOptions): HTMLElement {
-  const { scale, display, title, onOpen } = options
+  const { scale, display, title, onOpen, opaque } = options
   const el = document.createElement(onOpen ? 'button' : 'div')
   el.className = 'panel-colorbar'
   if (el instanceof HTMLButtonElement) el.type = 'button'
@@ -84,7 +92,10 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
   const gradient = document.createElement('div')
   gradient.className = 'panel-colorbar-gradient'
   const stops = displayGradientStops(scale, display, 32)
-    .map((s) => `${css(s.rgba)} ${(s.position * 100).toFixed(1)}%`)
+    .map((s) => {
+      const rgba: [number, number, number, number] = opaque ? [s.rgba[0], s.rgba[1], s.rgba[2], s.rgba[3] > 0 ? 255 : 0] : s.rgba
+      return `${css(rgba)} ${(s.position * 100).toFixed(1)}%`
+    })
     .join(', ')
   // Only the ramp is supplied here; the stylesheet composes it over the
   // checkerboard and owns the layer sizes. Assigning `backgroundImage`

@@ -235,13 +235,19 @@ export interface VolumeLayout {
 }
 
 /**
- * What makes a sample opaque. `value`, for an amount (a concentration, a
- * mass density): extinction in proportion to the value above the bottom
- * of its scale, the palette's colour for colour only and its alpha only
- * to keep the transparent band clear, so twice the smoke stops twice
- * the light. `palette`, for a field that is not an amount (a
- * temperature, a wind speed), where "twice as much" means nothing: the
- * palette's own alpha, a drawing choice the producer made.
+ * What makes a sample opaque. `value`, for an amount per volume of air
+ * (a concentration in µg m⁻³, a mass density): extinction in proportion
+ * to the value above the bottom of its scale, which is the value itself
+ * because the reader refuses such a scale unless it starts at 0
+ * (`volumeScaleProblem`), so twice the smoke has twice the optical
+ * depth. The palette gives colour only, its alpha only keeping the
+ * transparent band clear. A mixing ratio (µg kg⁻¹) is not per volume of
+ * air and would over-draw smoke aloft by the fall in air density,
+ * about 2× at 6 km and 4× at 12 km, so a producer converts it first.
+ * `palette`, for a field that is not an amount (a temperature, a wind
+ * speed), where "twice as much" means nothing: the palette's own alpha,
+ * a drawing choice the producer made, which should leave a transparent
+ * band at the bottom of the scale or the whole box draws as fog.
  */
 export type VolumeExtinction = 'value' | 'palette'
 

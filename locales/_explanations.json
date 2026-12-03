@@ -382,7 +382,7 @@
   "volume.chip.description.one": "The chip's hover text and screen-reader description, for an exaggeration your language's plural rule calls 'one'. Heights are above the ground, not above sea level. {bottom} and {top} are kilometres; {factor} is the exaggeration and may be a decimal.",
   "volume.chip.description.other": "As volume.chip.description.one, for every other exaggeration. {factor} arrives formatted and may be a decimal such as 1.5.",
   "volume.controls.exaggeration.label": "The cartography and geology term for stretching heights; use your language's term (e.g. German 'Überhöhung'), not a word meaning 'overstatement'.",
-  "volume.controls.exaggeration.hint": "Must not imply that stretching adds or removes data. A stretched layer is drawn more see-through in step with the stretch, so no line of sight through it looks more solid than at true scale (a narrow feature seen from the side can look fainter). Use the same words for 'see-through' and 'solid' as volume.controls.opacity.hint.",
+  "volume.controls.exaggeration.hint": "Must not imply that stretching adds or removes data. A stretched layer is drawn more see-through in step with the stretch, so no line of sight through it looks more solid than at true scale, and the last clause says the one place it differs: a narrow plume seen from the side looks fainter than at true scale. Use the same words for 'see-through' and 'solid' as volume.controls.opacity.hint.",
   "volume.controls.exaggeration.valueText.one": "What a screen reader announces for the exaggeration slider's value, for a {factor} your language's plural rule calls 'one' (in English, exactly 1, which is true scale). {factor} may be a decimal in languages whose 'one' covers decimals; keep it.",
   "volume.controls.exaggeration.valueText.other": "The same, for every other value, e.g. '50 times true scale'.",
   "volume.controls.opacity.hint": "Must not imply the data changes: only the drawing does.",
@@ -392,6 +392,8 @@
   "volume.controls.tilt.hint": "Ctrl is the keyboard key; the gestures are the map's own.",
   "volume.colorbar.volume": "Visible name over the colorbar of a 3D volume, e.g. '3D: Smoke'. {title} is the dataset's title. Two colorbars can stack, one for the 3D volume and one for the flat map under it.",
   "volume.colorbar.legendImage": "Screen-reader name of a button showing a dataset's legend picture under a 3D volume; pressing it opens the legend full size. {title} is the dataset's title.",
+  "volume.colorbar.opacityValue": "Caption under the colour bar of a 3D volume whose field is an amount (e.g. smoke): the bar's colours show the value, and how opaque the volume looks depends on how much of it the eye looks through. Must not say colour shows the amount along the line of sight.",
+  "volume.colorbar.opacityPalette": "Caption under the colour bar of a 3D volume whose field is not an amount (e.g. temperature), where the bar's transparency sets how see-through the volume is drawn. Say plainly that this is a drawing choice, not more of anything.",
   "volume.colorbar.surface": "Visible name over the colorbar of the flat dataset under a 3D volume, e.g. 'Surface: Temperature'. {title} is the dataset's title.",
   "volume.colorbar.blends": "Caption under a 3D volume's colorbar. A pixel of a 3D view mixes the colours of every layer it looks through and the ground behind, so its colour cannot be read off the bar the way a flat map's can. Keep that warning; it is why the caption exists."
 }

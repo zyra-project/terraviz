@@ -52,6 +52,21 @@ describe('renderColorbar', () => {
     expect(gradient.style.backgroundImage).toBe('')
   })
 
+  it('draws an opaque bar solid wherever the palette shows a colour, and its hidden band clear', () => {
+    const ramp = (opaque: boolean) =>
+      (renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY, opaque }).querySelector('.panel-colorbar-gradient') as HTMLElement)
+        .style.getPropertyValue('--colorbar-ramp')
+    const alphas = (text: string) => [...text.matchAll(/rgba\([^)]*, ([0-9.]+)\)/g)].map(m => Number(m[1]))
+    const translucent = alphas(ramp(false))
+    const solid = alphas(ramp(true))
+    expect(translucent.some(a => a > 0 && a < 1)).toBe(true)
+    expect(solid.every(a => a === 0 || a === 1)).toBe(true)
+    // The transparent band stays clear, and the rest is solid.
+    expect(solid[0]).toBe(0)
+    expect(solid[solid.length - 1]).toBe(1)
+    expect(solid.filter(a => a === 0).length).toBe(translucent.filter(a => a === 0).length)
+  })
+
   it('renders as a button only when it can be opened', () => {
     expect(renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY }).tagName).toBe('DIV')
     const interactive = renderColorbar({

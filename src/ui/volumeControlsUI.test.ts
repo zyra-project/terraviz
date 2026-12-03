@@ -127,7 +127,13 @@ describe('the chip', () => {
   it('names each bar on screen, and captions the volume’s', () => {
     const volume = renderVolumeBar('volume', 'Smoke', document.createElement('div'))
     expect(volume.querySelector('.panel-volume-bar-label')?.textContent).toBe('3D: Smoke')
-    expect(volume.querySelector('.panel-volume-bar-caption')?.textContent).toContain('blend')
+    const captions = [...volume.querySelectorAll('.panel-volume-bar-caption')].map(p => p.textContent)
+    // What opacity means under the volume's rule, then why a pixel need
+    // not match the bar.
+    expect(captions[0]).toContain('lies along each line of sight')
+    expect(captions[1]).toContain('blend')
+    const intensive = renderVolumeBar('volume', 'Temperature', document.createElement('div'), 'palette')
+    expect(intensive.querySelector('.panel-volume-bar-caption')?.textContent).toContain('drawing choice')
     const surface = renderVolumeBar('surface', 'Temperature', document.createElement('button'))
     expect(surface.querySelector('.panel-volume-bar-label')?.textContent).toBe('Surface: Temperature')
     expect(surface.querySelector('.panel-volume-bar-caption')).toBeNull()

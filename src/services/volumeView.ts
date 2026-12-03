@@ -28,13 +28,16 @@ export type VolumeView = Omit<MarchOptions, 'jitter'>
 export const VOLUME_EXAGGERATION_RANGE = Object.freeze({ min: 1, max: 200 })
 
 /** Until a sidecar or the controls say otherwise: 50×, and an extinction
- *  of 0.4 per kilometre of true height at the top of the scale. That is
- *  of the order of real smoke where a scale tops out near 100 µg m⁻³
- *  (a mass extinction of about 4 m² g⁻¹), and on the dev fixture's
- *  opening view (50° tilt, 50×) it reads a median opacity of 0.37 with
- *  the plume's core at 0.78 and nothing saturated. It was 0.1 under the
- *  first integration, which crossed a tilted layer tens of times too
- *  far and needed a quarter of the extinction to stay readable. */
+ *  of 0.4 per kilometre of path at the top of the scale. **A drawing
+ *  choice tuned on the dev fixture**, whose opening view (50° tilt, 50×)
+ *  then reads a median opacity of 0.37 with the plume's core at 0.78
+ *  and nothing saturated; it is not a physical constant. It is set per
+ *  scale top, so one concentration draws at different opacities in two
+ *  volumes whose scales end in different places (real smoke at 4 m² g⁻¹
+ *  would be 0.4 per km only where the scale ends at 100 µg m⁻³, the
+ *  fixture's; HRRR's 335 would want 1.34). Readability on a real atlas
+ *  is still to be checked. Under the first integration it was 0.1, on
+ *  a different basis: opacity came from the palette's alpha. */
 export const DEFAULT_VOLUME_VIEW: Readonly<VolumeView> = Object.freeze({
   exaggeration: 50,
   densityPerKm: 0.4,

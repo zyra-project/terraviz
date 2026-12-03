@@ -869,6 +869,9 @@ state that one rule. The question as it was put:
 - Never throw: a throw holds the whole row at peers.
 - Make the link absolute like `dataLink`.
 - Enforce the 16 KB layout cap at write time as well as on read.
+- Refuse a `value` volume whose scale does not start at 0, or whose
+  units are mass per mass (a mixing ratio), at publish time as the
+  client does at draw time (§Part 3, Integration).
 - Omit an absent optional field, never write `null`: the parser
   refuses `extinction: null` as it refuses `transposed: null`, so a
   serializer writing `null` for absent would refuse every such layout.
@@ -1214,6 +1217,36 @@ more of the value is not more of anything along a line of sight, and
 its sidecar says so with `extinction: 'palette'`, which keeps the
 palette's alpha as the opacity.
 
+What the rule needs, from the Phase 2 review (Scientific Visualization
+Reviewer):
+- **A scale from 0.** Opacity follows `value − vmin`, which is the
+  amount only when `vmin` is 0. A temperature that left out
+  `extinction: 'palette'` (`vmin` near 200 K) would draw warm air
+  opaque and cold air clear, and a signed anomaly its most negative
+  values clear: plausible pictures, and wrong ones. So the client
+  refuses a `value` volume whose scale does not start at 0
+  (`volumeScaleProblem`; `VolumePass` reports it as its `failure`),
+  and Phase 4 makes the same check at publish time.
+- **An amount per volume of air.** A concentration in µg m⁻³ is; a
+  mixing ratio in µg kg⁻¹ is not, and would over-draw smoke aloft by
+  the fall in air density, about 2× at 6 km and 4× at 12 km. The
+  producer converts it (Part 2), and the publish check should refuse a
+  mass-per-mass unit for a `value` volume.
+- **What it does not do.** A value above `vmax` is coded 255, so
+  extinction stops growing at the top of the scale and a plume's core
+  above the p99.9 cut draws no darker for having more. The palette's
+  alpha is a binary gate, so a palette's gradual fade-in counts as the
+  full amount from its first non-zero step; and a wide transparent
+  band gives a hard step in opacity where it ends, an honest picture
+  that reads as a skin at that level.
+- **The legend says so.** The volume's colorbar draws its colours
+  solid wherever the palette shows one (drawn as the palette's
+  translucency, a smoke ramp solid from a fifth of the way up would
+  say everything above that is equally solid), with a caption: colour
+  shows the value, and how solid the layer looks follows how much of
+  it lies along each line of sight. A `palette` volume keeps the
+  translucent bar, captioned as a drawing choice.
+
 **Exaggeration thins as it stretches.** A step's length in kilometres
 is its displayed length divided by `e`:
 
@@ -1250,20 +1283,40 @@ about seven times fainter. Under-drawing is the error this rule
 chooses over the one it replaced, because a stretched picture has no
 true counterpart to match at every angle, and fainter than the data
 is the side that makes no claim. Straight down, and for widespread
-smoke, it is exact. Whether the UI should say so, and where, is for
-the Phase 2 review.
+smoke, it is exact. The Phase 2 review (Scientific Visualization
+Reviewer) ruled that the screen should say so, and the exaggeration
+hint does, in one clause: "from the side, a narrow plume looks
+fainter".
 
 One part of the stretch is not thinned: shells are stretched about
 the Earth's centre, so the horizontal spread at height grows by
-`(1 + e·h/R) / (1 + h/R)`, 9% at 12 km and 50×. It is left alone,
-because correcting it would bend the geometry the readout picks
-through, and it is small beside the vertical.
+`(1 + e·h/R) / (1 + h/R)`: at 12 km, 9% at 50×, 19% at 100× and 37%
+at 200× (1.89 times the area); at 4 km, 3% at 50× and 12% at 200×.
+Along any one ray this still counts less path than at true scale, so
+the claim above holds per line of sight. What it costs is the
+**footprint**: a high layer is drawn over a little more ground than it
+covers, so a pixel at its edge can show smoke over ground that is
+clear at 1×. The step length could be corrected (the first build did,
+scaling the sideways step to the true radius), but the footprint
+cannot be without bending the geometry the readout picks through, and
+at the default, boundary-layer smoke spreads by 3% or less, so it is
+left alone and disclosed here.
 
 `DEFAULT_VOLUME_VIEW.densityPerKm` is 0.4 per kilometre at the top of
-the scale. On the fixture at 50× tilted to 50° the median drawn pixel
-is 0.37 and the plume's core 0.78, with nothing saturated. For real
-smoke that is what a scale topping out at 100 µg m⁻³ gives with a
-mass extinction near 4 m² g⁻¹, which is a fair middle for smoke.
+the scale: **a drawing choice tuned on the fixture**, not a physical
+constant. On the fixture at 50× tilted to 50° the median drawn pixel
+is 0.37 and the plume's core 0.78, with nothing saturated. It is set
+per scale top, so one concentration draws at different opacities in
+two volumes whose scales end in different places, side by side in a
+two-globe layout included, and no legend says so. Real smoke at a
+mass extinction near 4 m² g⁻¹ (a fair middle for dry smoke at 550 nm)
+gives 0.4 per km at the top only of a scale ending at 100 µg m⁻³, the
+fixture's; HRRR's case ends at 335, where it would want 1.34. Deriving
+the default from the data (mass extinction × `vmax` for a mass
+concentration) would make opacity comparable across datasets and is
+the alternative; either way readability on a real atlas is owed
+before Phase 4, since HRRR's codes are nothing like the fixture's (83%
+of its texels are zero).
 
 An **Opacity** control (a gain on extinction, disclosed like the
 exaggeration) is the knob for the rest. Phase 2d built it as
@@ -1292,16 +1345,19 @@ comes only if Phase 0 says the plain march misses budget.
 
 ### Looks
 
-- **"Data" (default).** Emission/absorption straight from the
-  palette. No lighting. The palette swap, contrast stretch and
-  threshold (`colorScaleDisplay.ts`) work unchanged because they
-  rebuild the LUT. A sample's colour means its value, but a **pixel's
-  does not**: it blends every sample along its line of sight and the
-  ground behind, so on review (2d) a pixel read against the bar came
-  out at about 0.6 of the largest value its ray crossed, and over
-  ocean nearer 0.5. The volume's bar is therefore captioned as the
-  colour of one sample, and values come from the readout, which ships
-  before a volume dataset can be published (§Phases).
+- **"Data" (default).** Colour from the palette, opacity from the
+  value (§Integration). No lighting. The volume's palette is its
+  scale's own: the colour controls' palette swap, stretch and
+  threshold reach a surface dataset under it, never the volume, whose
+  LUT is built from its `ColorScale` alone. A sample's colour means
+  its value, but a **pixel's does not**: it blends every sample along
+  its line of sight and the ground behind, so on review (2d), when
+  opacity still came from the palette, a pixel read against the bar
+  came out at about 0.6 of the largest value its ray crossed, and over
+  ocean nearer 0.5 (not re-measured since opacity follows the value,
+  which weights the larger values more). The volume's bar is therefore
+  captioned, and values come from the readout, which ships before a
+  volume dataset can be published (§Phases).
 - **"Natural" (later).** Grey-white albedo, single scattering from the
   real sun direction (both renderers already compute it), with a few
   shadow steps or a density-gradient normal. This is what the video
@@ -1401,7 +1457,8 @@ that is not there.
   motion.
 - **Controls.** Beside the colorbar: **exaggeration** (log slider
   1×–200×, starting at the sidecar's `defaultExaggeration`),
-  **density**, **show voxels**, **3D view**. All are uniforms, so all
+  **opacity** (built as that rather than density, below), **show
+  voxels**, **3D view**. All are uniforms, so all
   are instant. New strings go through `t()`. Accessibility routes
   through the **Section 508 Accessibility Specialist** (sliders need
   value text, not only position). **As built (2d,
@@ -1472,7 +1529,7 @@ A `THREE.Mesh` shell with the shared GLSL in a `ShaderMaterial`
 - **No terrain in VR**, so the floor is the sphere and above-ground
   heights sit on it correctly. If VR terrain displacement is built
   later, it lifts the floor the same way the 2D path does.
-- **Controls.** Exaggeration and density on the VR HUD (`vrHud.ts`)
+- **Controls.** Exaggeration and opacity on the VR HUD (`vrHud.ts`)
   as stepped buttons, plus the thumbstick when the pointer is over the
   volume.
 - **Budget.** Quest 3, stereo, 72–90 Hz: step cap, early exit, bbox
