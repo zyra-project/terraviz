@@ -10,9 +10,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { VOLUME_MARCH_GLSL } from '../../src/services/volumeRaymarch'
-import { applyFault, ATLAS_FAULTS, GLSL_FAULTS } from './faults'
+import { applyFault, ATLAS_FAULTS, GLSL_FAULTS, PASS_FAULTS } from './faults'
 
 const atlasSource = readFileSync(join(__dirname, '..', '..', 'src', 'services', 'volumeAtlas.ts'), 'utf8')
+const passSource = readFileSync(join(__dirname, '..', '..', 'src', 'services', 'volumePass.ts'), 'utf8')
 
 describe('volume parity faults', () => {
   it.each(GLSL_FAULTS.filter(f => f.find).map(f => [f.name, f] as const))('finds its GLSL once: %s', (_, fault) => {
@@ -21,6 +22,10 @@ describe('volume parity faults', () => {
 
   it.each(ATLAS_FAULTS.map(f => [f.name, f] as const))('finds its atlas source once: %s', (_, fault) => {
     expect(applyFault(atlasSource, fault, 'volumeAtlas.ts')).not.toBe(atlasSource)
+  })
+
+  it.each(PASS_FAULTS.map(f => [f.name, f] as const))('finds its pass source once: %s', (_, fault) => {
+    expect(applyFault(passSource, fault, 'volumePass.ts')).not.toBe(passSource)
   })
 
   it('refuses a fault whose text is missing or repeated', () => {

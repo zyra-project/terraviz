@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The globe layer's handling of a volume (`setVolume`, `addVolumeFrame`,
+ * `setVolumeView` and the volume layer), with the pass replaced by a
+ * recorder: what is held before the pass exists, what a refused view
+ * costs, what happens after the layer is removed, and when the volume
+ * layer draws. The pass's own drawing is held to its mirror on WebGL by
+ * `scripts/volume-parity/pass.ts`.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { until } from '../test-utils'
+
+const fake = vi.hoisted(() => ({
+  log: [] as string[],
+  failConstruction: false,
+  drawn: [] as ArrayLike<number>[],
+}))
+
+vi.mock('./volumePass', () => {
+  const name = (x: unknown) => (x as { name?: string } | null)?.name ?? 'none'
+  class VolumePass {
+    spec: unknown = null
+    failure: string | null = null
+    constructor() {
+      if (fake.failConstruction) throw new Error('the WebGL context is lost')
+      fake.log.push('construct')
+    }
+    setView(v: { steps: number }) {
+      fake.log.push(`setView ${v.steps}`)
+    }
+    setVolume(s: unknown) {
+      this.spec = s
+      fake.log.push(`setVolume ${name(s)}`)
+    }
+    addFrame(f: unknown) {
+      if ((f as { closed?: boolean }).closed) throw new TypeError('the frame is closed')
+      fake.log.push(`addFrame ${name(f)} into ${name(this.spec)}`)
+      return { kind: 'copy', completes: true }
+    }
+    draw(matrix: ArrayLike<number>) {
+      fake.drawn.push(matrix)
+      return true
+    }
+    dispose() {
+      fake.log.push('dispose')
+    }
+  }
+  const volumeViewProblem = (v: { steps: number }) => (Number.isInteger(v.steps) && v.steps >= 1 ? null : 'steps')
+  return { VolumePass, volumeViewProblem }
+})
+
+import { createEarthTileLayer } from './earthTileLayer'
+import { logger } from '../utils/logger'
+
+/** A context that answers every call, enough for the layer's `onAdd`. */
+function fakeGl(): WebGL2RenderingContext {
+  return new Proxy(
+    {},
+    {
+      get(_t, p) {
+        if (p === 'getShaderParameter' || p === 'getProgramParameter') return () => true
+        if (p === 'isContextLost') return () => false
+        if (p === 'getParameter' || p === 'getError') return () => 0
+        if (p === 'getExtension') return () => null
+        if (typeof p === 'string' && /^[A-Z_0-9]+$/.test(p)) return 1
+        return () => ({})
+      },
+    },
+  ) as WebGL2RenderingContext
+}
+
+const fakeMap = new Proxy({}, { get: (_t, p) => (p === 'getCenter' ? () => ({ lat: 0, lng: 0 }) : () => undefined) }) as never
+
+type Layer = { onAdd(map: never, gl: WebGL2RenderingContext): void; onRemove(map: never, gl: WebGL2RenderingContext): void }
+type Drawable = { render(gl: WebGL2RenderingContext, args: unknown): void }
+
+const A = { name: 'A' } as never
+const B = { name: 'B' } as never
+const frame = (name: string, closed = false) => ({ name, closed }) as never
+const view = (steps: number) => ({ exaggeration: 50, densityPerKm: 0.1, steps, voxels: false })
+
+/** A layer added to a context, with its volume module loaded. */
+async function added(ctl = createEarthTileLayer(), gl = fakeGl()) {
+  ;(ctl.layer as unknown as Layer).onAdd(fakeMap, gl)
+  return { ctl, gl }
+}
+
+describe('earthTileLayer volume', () => {
+  beforeEach(() => {
+    fake.log.length = 0
+    fake.drawn.length = 0
+    fake.failConstruction = false
+  })
+
+  it('holds the latest frame until the pass exists, then offers it into the volume', async () => {
+    const ctl = createEarthTileLayer()
+    ctl.setVolume(A)
+    expect(ctl.addVolumeFrame(frame('f1'))).toEqual({ kind: 'held' })
+    expect(ctl.addVolumeFrame(frame('f2'))).toEqual({ kind: 'held' })
+    await added(ctl)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    expect(fake.log).toEqual(['construct', 'setVolume A', 'addFrame f2 into A'])
+    expect(ctl.addVolumeFrame(frame('f3'))).toEqual({ kind: 'copy', completes: true })
+  })
+
+  it('offers nothing and holds nothing with no volume set', async () => {
+    const ctl = createEarthTileLayer()
+    expect(ctl.addVolumeFrame(frame('f1'))).toBeNull()
+  })
+
+  it('drops a view the pass refuses, set before its module loaded, and shows the volume anyway', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const ctl = createEarthTileLayer()
+    ctl.setVolumeView(view(0))
+    ctl.setVolume(A)
+    await added(ctl)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    expect(fake.log).toEqual(['construct', 'setVolume A'])
+    expect(warn).toHaveBeenCalledWith('[EarthTileLayer] volume view refused:', 'steps')
+    warn.mockRestore()
+  })
+
+  it('ignores a refused view once loaded, keeping the last, and later volumes still show', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { ctl } = await added()
+    ctl.setVolumeView(view(32))
+    ctl.setVolume(A)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    ctl.setVolumeView(view(0))
+    ctl.setVolume(B)
+    expect(fake.log).toEqual(['construct', 'setView 32', 'setVolume A', 'setView 32', 'setVolume B'])
+    warn.mockRestore()
+  })
+
+  it('builds nothing after the layer is removed', async () => {
+    const { ctl, gl } = await added()
+    ctl.setVolume(A)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    ;(ctl.layer as unknown as Layer).onRemove(fakeMap, gl)
+    ctl.setVolume(B)
+    expect(ctl.addVolumeFrame(frame('f1'))).toBeNull()
+    expect(fake.log).toEqual(['construct', 'setVolume A', 'dispose'])
+    ;(ctl.volumeLayer as unknown as Drawable).render(gl, { defaultProjectionData: { projectionTransition: 1 }, modelViewProjectionMatrix: [] })
+    expect(fake.drawn).toHaveLength(0)
+  })
+
+  it('holds no frames for a pass that could not be built, and tries again on the next volume', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    fake.failConstruction = true
+    const { ctl } = await added()
+    ctl.setVolume(A)
+    await until(() => warn.mock.calls.some(c => c[0] === '[EarthTileLayer] volume pass unavailable:'), 'the failed build')
+    expect(ctl.addVolumeFrame(frame('f1'))).toBeNull()
+    fake.failConstruction = false
+    ctl.setVolume(B)
+    expect(fake.log).toEqual(['construct', 'setVolume B'])
+    warn.mockRestore()
+  })
+
+  it('logs a held frame whose source went away rather than throwing', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const ctl = createEarthTileLayer()
+    ctl.setVolume(A)
+    ctl.addVolumeFrame(frame('closed', true))
+    await added(ctl)
+    await until(() => warn.mock.calls.some(c => c[0] === '[EarthTileLayer] volume frame not assembled:'), 'the logged frame')
+    expect(fake.log).toEqual(['construct', 'setVolume A'])
+    expect(ctl.addVolumeFrame(frame('f2'))).toEqual({ kind: 'copy', completes: true })
+    warn.mockRestore()
+  })
+
+  it("draws with the globe's double matrix, and not once the Mercator transition starts", async () => {
+    const { ctl, gl } = await added()
+    ctl.setVolume(A)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    const layer = ctl.volumeLayer as unknown as Drawable
+    const double = Float64Array.from({ length: 16 }, (_, i) => i)
+    layer.render(gl, { defaultProjectionData: { projectionTransition: 0.5, mainMatrix: new Float32Array(16) }, modelViewProjectionMatrix: double })
+    expect(fake.drawn).toHaveLength(0)
+    layer.render(gl, { defaultProjectionData: { projectionTransition: 1, mainMatrix: new Float32Array(16) }, modelViewProjectionMatrix: double })
+    expect(fake.drawn).toEqual([double])
+  })
+})

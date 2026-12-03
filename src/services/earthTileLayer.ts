@@ -1277,6 +1277,9 @@ export interface EarthTileLayerControl {
   captureLayer: CustomLayerInterface
   /** Skybox layer (3d — renders after everything, uses depth test for stars). */
   skyboxLayer: CustomLayerInterface
+  /** The 3D volume's layer (3d — add it after the skybox, so the stars
+   *  cannot paint over a column rising past the limb). */
+  volumeLayer: CustomLayerInterface
   /** Resolves when all textures (night lights, specular, clouds) have loaded. */
   ready: Promise<void>
   /** Update sun direction. Called by MapRenderer.enableSunLighting(). */
@@ -1318,19 +1321,31 @@ export interface EarthTileLayerControl {
   /** Remove the current dataset overlay (image or video). */
   clearDatasetTexture(): void
   /**
-   * Show a 3D volume over the globe, or none (`volumePass.ts`). Drawn
-   * after the surface and clouds and before the atmosphere, over the
-   * Earth or a surface dataset alike. The pass is loaded and built on
-   * the first call, not at start-up: its shader is long, and most
-   * sessions never show a volume.
+   * Show a 3D volume over the globe, or none (`volumePass.ts`). Drawn by
+   * `volumeLayer`, over the Earth or a surface dataset alike. The pass is
+   * loaded and built on the first call, not at start-up: its shader is
+   * long, and most sessions never show a volume.
    */
   setVolume(volume: VolumeSpec | null): void
-  /** Offer the volume's atlas one decoded frame; `null` with no volume.
-   *  Safe outside a render: the atlas puts back the GL state it touches. */
-  addVolumeFrame(source: VolumeFrameSource): AssemblyDecision | null
-  /** Exaggeration, density, steps and voxels for the volume. */
+  /**
+   * Offer the volume's atlas one decoded frame. Safe outside a render:
+   * the atlas puts back the GL state it touches. `null` when no volume is
+   * shown (none set, or its pass or atlas could not be built), and
+   * `held` while the pass is still being built (before `onAdd`, or while
+   * its module loads): only the latest held frame is kept, and it is
+   * offered once the pass exists, so its source must stay valid until
+   * then (a `VideoFrame` closed sooner is logged and skipped).
+   */
+  addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult
+  /** Exaggeration, density, steps and voxels for the volume. A view the
+   *  pass refuses (`volumeViewProblem`) is logged and ignored, keeping
+   *  the last one it accepted; before the pass's module has loaded it is
+   *  checked when the module arrives. */
   setVolumeView(view: VolumeView): void
 }
+
+/** What `addVolumeFrame` did with a frame. */
+export type VolumeFrameResult = AssemblyDecision | { kind: 'held' } | null
 
 /**
  * Create a MapLibre CustomLayerInterface that composites day/night shading,
@@ -1400,50 +1415,72 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   /** The 3D volume: its module is imported and the pass built on the
    *  first `setVolume`, since its shader is long and most sessions never
    *  show one. What is asked for before then (or before `onAdd`) is held
-   *  and applied when both have happened. */
+   *  and applied when both have happened; nothing is built after
+   *  `onRemove`. */
   let volumePass: VolumePass | null = null
-  let volumePassClass: typeof VolumePass | null = null
+  let volumeModule: typeof import('./volumePass') | null = null
   let volumeModuleLoading = false
+  /** The module would not load or the pass would not build: frames are
+   *  not held for it. Cleared by the next `setVolume`, which tries again. */
+  let volumeUnavailable = false
   let volumeSpec: VolumeSpec | null = null
   let volumeView: VolumeView | null = null
   let volumePendingFrame: VolumeFrameSource | null = null
+  /** Whether the pass would take `view`; a refusal is logged. Before the
+   *  module has loaded nothing can be checked, and the view is checked
+   *  when it arrives. */
+  const acceptVolumeView = (view: VolumeView): boolean => {
+    const problem = volumeModule?.volumeViewProblem(view)
+    if (problem) logger.warn('[EarthTileLayer] volume view refused:', problem)
+    return !problem
+  }
   /** Build the pass and hand it what is held, when there is a context,
    *  the module and a volume to show. A pass that fails to build or load
    *  is logged and the volume not drawn; the globe carries on. */
   const applyVolume = () => {
-    if (!glRef) return
+    if (!glRef || disposed) return
     if (!volumePass && volumeSpec) {
-      if (!volumePassClass) {
+      if (!volumeModule) {
         if (volumeModuleLoading) return
         volumeModuleLoading = true
         import('./volumePass').then(
           m => {
             volumeModuleLoading = false
-            volumePassClass = m.VolumePass
-            if (disposed) return
+            volumeModule = m
+            if (volumeView && !acceptVolumeView(volumeView)) volumeView = null
             applyVolume()
             mapRef?.triggerRepaint()
           },
           e => {
             volumeModuleLoading = false
+            volumeUnavailable = true
+            volumePendingFrame = null
             logger.warn('[EarthTileLayer] volume pass did not load:', e)
           },
         )
         return
       }
       try {
-        volumePass = new volumePassClass(glRef)
+        volumePass = new volumeModule.VolumePass(glRef)
       } catch (e) {
+        volumeUnavailable = true
+        volumePendingFrame = null
         logger.warn('[EarthTileLayer] volume pass unavailable:', e)
         return
       }
     }
     if (!volumePass) return
-    if (volumeView) volumePass.setView(volumeView)
-    volumePass.setVolume(volumeSpec)
-    if (volumePass.failure) logger.warn('[EarthTileLayer] volume not shown:', volumePass.failure)
-    if (volumePendingFrame && volumeSpec) volumePass.addFrame(volumePendingFrame)
-    volumePendingFrame = null
+    try {
+      if (volumeView) volumePass.setView(volumeView)
+      volumePass.setVolume(volumeSpec)
+      if (volumePass.failure) logger.warn('[EarthTileLayer] volume not shown:', volumePass.failure)
+      else if (volumePendingFrame && volumeSpec) volumePass.addFrame(volumePendingFrame)
+    } catch (e) {
+      // A held frame whose source went away (a closed VideoFrame), say.
+      logger.warn('[EarthTileLayer] volume frame not assembled:', e)
+    } finally {
+      volumePendingFrame = null
+    }
   }
 
   // Unsubscribe handle for shader-settings change events (§7.2).
@@ -2006,10 +2043,6 @@ export function createEarthTileLayer(): EarthTileLayerControl {
         // rather than a styling choice.
         gl2.drawElements(gl2.TRIANGLES, indexCount, gl2.UNSIGNED_SHORT, 0)
 
-        // A volume over a surface dataset: the surface is drawn, so it
-        // goes on top.
-        volumePass?.draw(matrix)
-
         // Restore GL state and return — no earth effects when dataset is active
         gl2.bindVertexArray(null)
         gl2.enable(gl2.DEPTH_TEST)
@@ -2018,7 +2051,6 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       }
 
       if (!darken || !visible) {
-        volumePass?.draw(matrix)
         gl2.bindVertexArray(null)
         gl2.enable(gl2.DEPTH_TEST)
         gl2.disable(gl2.CULL_FACE)
@@ -2193,15 +2225,6 @@ export function createEarthTileLayer(): EarthTileLayerControl {
         gl2.uniform1i(clouds.cloudTexLoc, 0)
 
         gl2.drawElements(gl2.TRIANGLES, indexCount, gl2.UNSIGNED_SHORT, 0)
-      }
-
-      // --- The volume: over the surface and its clouds, under the
-      // atmosphere, which then tints distant smoke as it tints distant
-      // ground. It binds its own program and vertex array and turns
-      // culling off, so the sphere's are put back for pass 5.
-      if (volumePass?.draw(matrix)) {
-        gl2.bindVertexArray(vao)
-        gl2.enable(gl2.CULL_FACE)
       }
 
       // --- Pass 5: Additive blend — atmospheric scattering halo ---
@@ -2404,6 +2427,31 @@ export function createEarthTileLayer(): EarthTileLayerControl {
     },
   }
 
+  // The volume's layer, after the skybox. The stars are opaque and drawn
+  // wherever the globe left the depth buffer at 1, and a volume writes no
+  // depth, so a volume drawn inside the earth tile layer (as it first
+  // was) lost every part of a column rising past the limb to them. The
+  // pass is built on the shared context by the earth tile layer.
+  const volumeLayerDef: CustomLayerInterface = {
+    id: 'earth-volume-layer',
+    type: 'custom',
+    renderingMode: '3d',
+
+    onAdd() { /* the pass is built and disposed by earth-tile-layer */ },
+
+    render(_gl, args) {
+      if (!volumePass || disposed) return
+      // Once MapLibre starts its globe-to-Mercator transition the matrix
+      // stops being the globe's alone, and past it is Mercator's. This
+      // app's zoom limit stops short of it.
+      if (args.defaultProjectionData.projectionTransition < 1) return
+      // The double copy of the globe's matrix; `mainMatrix` is float32.
+      volumePass.draw(args.modelViewProjectionMatrix)
+    },
+
+    onRemove() { /* cleanup handled by earth-tile-layer */ },
+  }
+
   // Capture layer — renders between Black Marble and Blue Marble in the
   // MapLibre layer stack. Copies the framebuffer (containing rendered Black
   // Marble tiles) to captureTex for use in the lights pass.
@@ -2445,6 +2493,7 @@ export function createEarthTileLayer(): EarthTileLayerControl {
     layer,
     captureLayer: captureLayerDef,
     skyboxLayer: skyboxLayerDef,
+    volumeLayer: volumeLayerDef,
     ready: readyPromise,
     setSunPosition(lat: number, lng: number) {
       sunOverride = { lat, lng }
@@ -2561,23 +2610,27 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       mapRef?.triggerRepaint()
     },
     setVolume(volume) {
+      if (disposed) return
       volumeSpec = volume
       volumePendingFrame = null
+      volumeUnavailable = false
       if (volume || volumePass) applyVolume()
       mapRef?.triggerRepaint()
     },
     addVolumeFrame(source) {
-      if (!volumeSpec) return null
+      if (!volumeSpec || disposed) return null
       if (!volumePass) {
-        // Before `onAdd`: hold the latest, which `applyVolume` offers.
+        if (volumeUnavailable) return null
+        // Before `onAdd` or the module: hold the latest, which `applyVolume` offers.
         volumePendingFrame = source
-        return null
+        return { kind: 'held' }
       }
       const decision = volumePass.addFrame(source)
       if (decision?.kind === 'copy' && decision.completes) mapRef?.triggerRepaint()
       return decision
     },
     setVolumeView(view) {
+      if (!acceptVolumeView(view)) return
       volumeView = { ...view }
       volumePass?.setView(volumeView)
       mapRef?.triggerRepaint()

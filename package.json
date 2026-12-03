@@ -64,7 +64,7 @@
     "db:dump-schema": "tsx scripts/dump-catalog-schema.ts",
     "gen:node-key": "tsx scripts/gen-node-key.ts",
     "check:luma-range": "npx tsx scripts/luma-range-check",
-    "check:volume-parity": "npx tsx scripts/volume-parity && npx tsx scripts/volume-parity/assembly.ts",
+    "check:volume-parity": "npx tsx scripts/volume-parity && npx tsx scripts/volume-parity/assembly.ts && npx tsx scripts/volume-parity/pass.ts",
     "export:dataset-video": "python3 scripts/export-dataset-video/export_dataset_video.py",
     "check:pages-bindings": "tsx scripts/check-pages-bindings.ts",
     "setup": "tsx scripts/setup-node.ts",

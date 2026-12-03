@@ -9,7 +9,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import { latLonToDirection } from '../output/equirectRtt'
-import { invert4, pixelRays, toMarchFrame, type Vec3 } from './volumePass'
+import { DEFAULT_VOLUME_VIEW, invert4, pixelRays, toMarchFrame, volumeViewProblem, type Vec3 } from './volumePass'
+import { VOLUME_MAX_STEPS } from './volumeRaymarch'
 
 type Mat4 = number[]
 
@@ -48,13 +49,17 @@ function project(m: Mat4, p: Vec3): [number, number] {
 }
 
 describe('pixelRays', () => {
-  const cases: Array<[string, Vec3, Vec3, number, number]> = [
-    ['a camera over North America', [-0.9, 1.1, 1.6], [0, 0, 0], 0, 0],
-    ['an off-centre projection close to the ground', [0.2, 0.75, 0.66], [0.15, 0.7, 0.68], 0.3, -0.2],
-    ['a camera inside the Earth', [0.1, 0.2, 0.3], [0.5, 0.5, 0.5], 0, 0],
+  const cases: Array<[string, Vec3, Vec3, number, number, number]> = [
+    ['a camera over North America', [-0.9, 1.1, 1.6], [0, 0, 0], 0, 0, 0],
+    ['an off-centre projection close to the ground', [0.2, 0.75, 0.66], [0.15, 0.7, 0.68], 0.3, -0.2, 0],
+    ['a camera inside the Earth', [0.1, 0.2, 0.3], [0.5, 0.5, 0.5], 0, 0, 0],
+    // w taking a share of x: the near plane no longer divides by a
+    // constant, so dividing near-plane points through bends the rays.
+    ['a keystoned projection', [-0.9, 1.1, 1.6], [0, 0, 0], 0.1, 0, 0.3],
   ]
-  it.each(cases)('finds the camera and the ray through every point: %s', (_, eye, target, sx, sy) => {
-    const m = mul(perspective(0.6, 1.7, 1e-3, 10, sx, sy), lookAt(eye, target, [0, 1, 0]))
+  it.each(cases)('finds the camera and the ray through every point: %s', (_, eye, target, sx, sy, keystone) => {
+    const k: Mat4 = [1, 0, 0, keystone, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    const m = mul(k, mul(perspective(0.6, 1.7, 1e-3, 10, sx, sy), lookAt(eye, target, [0, 1, 0])))
     const rays = pixelRays(m)
     expect(rays).not.toBeNull()
     const r = rays!
@@ -101,5 +106,29 @@ describe('toMarchFrame', () => {
       expect(got[1]).toBeCloseTo(want.y, 12)
       expect(got[2]).toBeCloseTo(want.z, 12)
     }
+  })
+})
+
+describe('volumeViewProblem', () => {
+  it('takes the default view', () => {
+    expect(volumeViewProblem(DEFAULT_VOLUME_VIEW)).toBeNull()
+    expect(Object.isFrozen(DEFAULT_VOLUME_VIEW)).toBe(true)
+  })
+
+  it.each([
+    ['no exaggeration', { exaggeration: 0 }],
+    ['a NaN exaggeration', { exaggeration: Number.NaN }],
+    ['a negative density', { densityPerKm: -0.1 }],
+    ['an infinite density', { densityPerKm: Number.POSITIVE_INFINITY }],
+    ['no steps', { steps: 0 }],
+    ['fractional steps', { steps: 1.5 }],
+    ['more steps than the loop allows', { steps: VOLUME_MAX_STEPS + 1 }],
+    ['voxels that are not a boolean', { voxels: 1 as unknown as boolean }],
+  ])('refuses %s', (_, change) => {
+    expect(volumeViewProblem({ ...DEFAULT_VOLUME_VIEW, ...change })).not.toBeNull()
+  })
+
+  it("takes clear air and the loop's limit", () => {
+    expect(volumeViewProblem({ ...DEFAULT_VOLUME_VIEW, densityPerKm: 0, steps: VOLUME_MAX_STEPS })).toBeNull()
   })
 })

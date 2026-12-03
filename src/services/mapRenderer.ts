@@ -719,7 +719,7 @@ export class MapRenderer implements GlobeRenderer {
 
     this.earthLayer = createEarthTileLayer()
 
-    // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox]
+    // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
     this.map!.addLayer(
       this.earthLayer.captureLayer as unknown as maplibregl.LayerSpecification,
@@ -735,20 +735,32 @@ export class MapRenderer implements GlobeRenderer {
 
     // Add skybox as a separate 3d layer (renders after all 2d layers)
     this.map!.addLayer(this.earthLayer.skyboxLayer as unknown as maplibregl.LayerSpecification)
+    // The volume after the stars, which would otherwise paint over any of
+    // it that rises past the limb, and after the labels, since whatever on
+    // the ground a column covers on screen lies behind it.
+    this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
 
     // Dev server only: `?volumeFixture` puts a synthetic smoke volume
     // over the globe (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md) and tilts
-    // the camera over it. The branch is dead in a production build, so
-    // the fixture module and its import are dropped from the bundle.
-    if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('volumeFixture')) {
+    // the camera over it; `?volumeFixture=limb` instead puts it on the
+    // northern limb, where its columns rise against the stars. The branch
+    // is dead in a production build, so the fixture module and its import
+    // are dropped from the bundle.
+    const fixtureView = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('volumeFixture') : null
+    if (import.meta.env.DEV && fixtureView !== null) {
       const layer = this.earthLayer
-      void import('./volumeFixture').then(({ buildVolumeFixture }) => {
-        if (this.earthLayer !== layer) return
-        const fixture = buildVolumeFixture()
-        layer.setVolume({ layout: fixture.layout, scale: fixture.scale })
-        layer.addVolumeFrame(fixture.plane)
-        this.map?.jumpTo({ center: [-100, 37], zoom: 3.2, pitch: 55 })
-      })
+      void import('./volumeFixture').then(
+        ({ buildVolumeFixture }) => {
+          if (!this.map || this.earthLayer !== layer) return
+          const fixture = buildVolumeFixture()
+          layer.setVolume({ layout: fixture.layout, scale: fixture.scale })
+          layer.addVolumeFrame(fixture.plane)
+          this.map.jumpTo(
+            fixtureView === 'limb' ? { center: [-100, -45], zoom: 0.8, pitch: 0 } : { center: [-100, 37], zoom: 3.2, pitch: 55 },
+          )
+        },
+        e => logger.warn('[MapRenderer] volume fixture did not load:', e),
+      )
     }
 
     // Re-apply the viewing transform before the buffered dataset, so

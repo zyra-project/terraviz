@@ -42,7 +42,11 @@
  * The decisions are pure and tested on their own; the GL class runs them
  * and saves and restores every piece of GL state it touches, because it
  * runs in a context MapLibre owns and caches the state of. It does not
- * survive a lost context: its owner builds a new one on restore.
+ * survive a lost context: `addFrame` then returns a `context-lost` skip,
+ * and only a new atlas, built once the context is back, draws again.
+ * Nothing builds one yet: the globe's layer does not come back from a
+ * lost context at all (its own textures are held the same way), so a
+ * restore is that layer's to solve first.
  */
 
 import {

@@ -4,7 +4,7 @@
 /**
  * The deliberate faults the volume checks must catch: substitutions in
  * the march's GLSL (`index.ts`) and in the atlas's source
- * (`assembly.ts`). Each `find` must occur exactly once in its target,
+ * (`assembly.ts`) and the pass's (`pass.ts`). Each `find` must occur exactly once in its target,
  * and `faults.test.ts` holds that in the unit suite, so a fault whose
  * text moved fails in CI rather than only when someone runs a browser
  * job that takes minutes.
@@ -160,6 +160,46 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     name: 'ImageData taken for a plane',
     find: "return 'data' in source && (source as { data: unknown }).data instanceof Uint8Array",
     replace: "return 'data' in source",
+  },
+]
+
+export interface PassFault {
+  name: string
+  /** Text the substitution replaces in `volumePass.ts`, which must occur exactly once. */
+  find: string
+  replace: string
+}
+
+export const PASS_FAULTS: PassFault[] = [
+  {
+    name: 'a ray vector left in MapLibre\'s frame',
+    find: "gl.uniform3fv(loc('uVolumeRayX'), toMarchFrame(rays.dx))",
+    replace: "gl.uniform3fv(loc('uVolumeRayX'), rays.dx)",
+  },
+  {
+    name: 'the camera left in MapLibre\'s frame',
+    find: "gl.uniform3fv(loc('uVolumeEye'), toMarchFrame(rays.eye))",
+    replace: "gl.uniform3fv(loc('uVolumeEye'), rays.eye)",
+  },
+  {
+    name: 'palette and level table on each other\'s units',
+    find: 'bind(UNITS.uVolumeLut, gl.TEXTURE_2D, lut)\n    bind(UNITS.uVolumeLevelLut, gl.TEXTURE_2D, atlas.levelLut)',
+    replace: 'bind(UNITS.uVolumeLevelLut, gl.TEXTURE_2D, lut)\n    bind(UNITS.uVolumeLut, gl.TEXTURE_2D, atlas.levelLut)',
+  },
+  {
+    name: 'the state it draws in inherited',
+    find: 'for (const cap of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) gl.disable(cap)',
+    replace: '',
+  },
+  {
+    name: 'the blend equation inherited',
+    find: 'gl.blendEquation(gl.FUNC_ADD)',
+    replace: '',
+  },
+  {
+    name: 'premultiplied colour blended by its alpha again',
+    find: 'gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)',
+    replace: 'gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)',
   },
 ]
 
