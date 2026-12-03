@@ -781,10 +781,13 @@ versioned surface, and the contract is pinned in `docs/protocol/` the
 way STAC's is (§8). A tile has no version marker inside its data, so
 a breaking change to the service is a change to its route
 (`docs/protocol/README.md` §Versioning). Which route is open, for the
-service's own review: a version segment of its own (the routes
-already carry WMTS's `1.0.0`, and the exhibit reads' `/api/exhibit/v2/`
-is the precedent) costs one service's routes, while the node's whole
-`/api/v2/` prefix brings its retirement window with it.
+service's own review: a version segment of its own (the exhibit
+reads' `/api/exhibit/v2/` is the precedent) costs one service's
+routes, while the node's whole `/api/v2/` prefix brings its retirement
+window with it. A segment of its own sits beside the routes' `1.0.0`,
+never in place of it: that is OGC WMTS's version in its RESTful URL
+pattern, and bumping it would claim a WMTS version that does not
+exist.
 
 ### 5.3 Time
 

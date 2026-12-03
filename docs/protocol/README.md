@@ -183,9 +183,9 @@ theirs; the rest is how they apply.
   to `main` separately from the Pages deploy, and a restamp that lands
   first sends the rows out in their old form while the cursor passes
   them (nothing is misread, but they stay stale until a full resync).
-  The records it does not touch keep their version. It stays at `/api/v1/`. The new version's schemas are
-  published at `/schema/vN/` beside the earlier ones, with a CHANGELOG
-  entry and a migration note.
+  The records it does not touch keep their version. It stays at
+  `/api/v1/`. The new version's schemas are published at `/schema/vN/`
+  beside the earlier ones, with a CHANGELOG entry and a migration note.
 - **A reader reads each record by its own version.** A record above
   the version a reader knows is skipped and the rest of the response
   kept (the maintainer's decision); for a dataset fetched on its own,
