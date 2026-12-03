@@ -384,8 +384,8 @@ export class MapRenderer implements GlobeRenderer {
    *  canvas per pointer event would allocate on every mouse move. */
   private container: HTMLElement | null = null
   private canvasId: string = 'globe-canvas'
-  /** The key hint the canvas's `aria-describedby` points at. */
-  private keyHint: HTMLElement | null = null
+  /** The key hints the canvas and the transect's ends point at. */
+  private keyHints: HTMLElement[] = []
   /** Projection requested at init time. Stays `'globe'` for the
    *  main app; the catalog Map view (§6.9) opts into `'mercator'`.
    *  Reported via `getProjection()` so analytics / debug surfaces
@@ -537,7 +537,23 @@ export class MapRenderer implements GlobeRenderer {
       canvasContextAttributes: { preserveDrawingBuffer: true },
       maxPitch: 85,
       maxTileCacheSize: isMobile() ? 750 : 2000,
+      // MapLibre's own words for what it labels itself, in the page's
+      // language. A locale change reloads the page, so once is enough.
+      locale: {
+        'Marker.Title': t('viewport.marker.label'),
+        'Popup.Close': t('viewport.popup.close'),
+      },
     })
+
+    // The catalog's flat coverage map has no use for turning or
+    // tilting, and a region drawn on a turned or tilted map is not the
+    // rectangle the user saw. Off, its key hint is the whole story.
+    if (this.projection === 'mercator') {
+      this.map.dragRotate.disable()
+      this.map.keyboard.disableRotation()
+      this.map.touchZoomRotate.disableRotation()
+      this.map.touchPitch.disable()
+    }
 
     // Double-click/double-tap resets to default view instead of zoom in
     this.map.doubleClickZoom.disable()
@@ -581,8 +597,9 @@ export class MapRenderer implements GlobeRenderer {
       // completion is a `moveend`. Those are globe spin, not
       // attention — emitting them paints a spurious latitude-wide
       // band of bins across the spatial heatmap. User interaction
-      // clears `autoRotating` (mousedown/touchstart) before any
-      // real move, so genuine settles still emit.
+      // clears `autoRotating` (mousedown/touchstart, and a move that
+      // carries its event: the keyboard, the wheel) before any real
+      // move settles, so genuine settles still emit.
       if (this.autoRotating) return
       const center = this.map.getCenter()
       emitCameraSettled({
@@ -1028,7 +1045,9 @@ export class MapRenderer implements GlobeRenderer {
       const popupContent = document.createElement('div')
       popupContent.style.cssText = 'color:#fff;background:rgba(13,13,18,0.92);padding:6px 10px;border-radius:6px;font:13px/1.4 system-ui,sans-serif;white-space:nowrap;'
       popupContent.textContent = label
-      marker.setPopup(new maplibregl.Popup({ offset: 25, className: 'sos-popup' }).setDOMContent(popupContent))
+      // Opened by itself below, so it must not take focus: Orbit and
+      // tours place these while someone may be typing in the chat.
+      marker.setPopup(new maplibregl.Popup({ offset: 25, className: 'sos-popup', focusAfterOpen: false }).setDOMContent(popupContent))
     }
     marker.addTo(this.map)
     // Auto-open popup so label is immediately visible
@@ -1100,6 +1119,14 @@ export class MapRenderer implements GlobeRenderer {
     }
   }
 
+  /** A move a person started: the keyboard and the wheel, which fire no
+   *  mousedown, carry the event that caused them. Auto-rotate's own
+   *  eases carry none. Without this an arrow key moved the globe and
+   *  the next tick spun it on, and the move was never reported. */
+  private stopOnUserMove = (e: { originalEvent?: unknown }) => {
+    if (e.originalEvent) this.stopOnInteraction()
+  }
+
   private startAutoRotate(): void {
     this.stopAutoRotate()
     // Shift the center longitude to rotate around the polar axis (west-to-east).
@@ -1120,6 +1147,7 @@ export class MapRenderer implements GlobeRenderer {
     // Stop auto-rotate on user interaction
     this.map?.on('mousedown', this.stopOnInteraction)
     this.map?.on('touchstart', this.stopOnInteraction)
+    this.map?.on('movestart', this.stopOnUserMove)
   }
 
   private stopAutoRotate(): void {
@@ -1129,6 +1157,7 @@ export class MapRenderer implements GlobeRenderer {
     }
     this.map?.off('mousedown', this.stopOnInteraction)
     this.map?.off('touchstart', this.stopOnInteraction)
+    this.map?.off('movestart', this.stopOnUserMove)
     this.map?.stop() // cancel any in-flight easeTo
   }
 
@@ -1428,10 +1457,9 @@ export class MapRenderer implements GlobeRenderer {
     const p = this.transectPoints[index]
     const marker = new maplibregl.Marker({ color: '#ffd166', draggable: true })
       .setLngLat([p.lon, p.lat])
-    marker.getElement().setAttribute(
-      'aria-label',
-      t(index === 0 ? 'viewport.marker.transectStart' : 'viewport.marker.transectEnd'),
-    )
+    const el = marker.getElement()
+    el.setAttribute('aria-label', t(index === 0 ? 'viewport.marker.transectStart' : 'viewport.marker.transectEnd'))
+    el.setAttribute('aria-describedby', `${this.canvasId}-pin-keys`)
     marker.addTo(this.map)
     marker.on('drag', () => {
       const at = marker.getLngLat()
@@ -1566,6 +1594,13 @@ export class MapRenderer implements GlobeRenderer {
    * the panel's own, set through `setCanvasDescription` by whoever
    * knows what the panel shows (`viewportManager`). The catalog's flat
    * map gets the same, worded as a map.
+   *
+   * The role stays on the canvas, which has no children: on the
+   * container it would swallow the markers and popups beside it.
+   * The hints are `hidden`, which `aria-describedby` still reads,
+   * so browse mode does not read them again as stray paragraphs.
+   * The transect's ends get theirs here too: MapLibre moves a
+   * draggable marker with the arrow keys, and says nothing of it.
    */
   private describeCanvas(container: HTMLElement): void {
     if (!this.map) return
@@ -1575,13 +1610,20 @@ export class MapRenderer implements GlobeRenderer {
     canvas.setAttribute('role', 'application')
     canvas.setAttribute('aria-roledescription', t(flat ? 'viewport.map.roleDescription' : 'viewport.globe.roleDescription'))
     canvas.setAttribute('aria-label', t(flat ? 'viewport.map.label' : 'viewport.globe.earth'))
-    const keys = document.createElement('p')
-    keys.id = `${this.canvasId}-keys`
-    keys.className = 'sr-only'
-    keys.textContent = t(flat ? 'viewport.map.keyHint' : 'viewport.globe.keyHint')
-    container.appendChild(keys)
-    canvas.setAttribute('aria-describedby', keys.id)
-    this.keyHint = keys
+    const hint = (id: string, text: string): HTMLElement => {
+      const el = document.createElement('p')
+      el.id = id
+      el.hidden = true
+      el.textContent = text
+      container.appendChild(el)
+      this.keyHints.push(el)
+      return el
+    }
+    canvas.setAttribute(
+      'aria-describedby',
+      hint(`${this.canvasId}-keys`, t(flat ? 'viewport.map.keyHint' : 'viewport.globe.keyHint')).id,
+    )
+    if (!flat) hint(`${this.canvasId}-pin-keys`, t('viewport.marker.moveHint'))
   }
 
   /** The canvas's accessible name, read before its role description
@@ -2023,8 +2065,8 @@ export class MapRenderer implements GlobeRenderer {
    */
   dispose(): void {
     this.stopAutoRotate()
-    this.keyHint?.remove()
-    this.keyHint = null
+    for (const el of this.keyHints) el.remove()
+    this.keyHints = []
     // A panel can be torn down (a 4→1 layout change) before the style
     // ever settles, and a pending deadline would then build layers on a
     // removed map.

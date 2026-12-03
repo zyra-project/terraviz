@@ -91,29 +91,10 @@ canvas {
 }
 /* A panel whose dataset doesn't cover the primary's current
    real-world date. The panel still renders the nearest frame
-   (first or last, whichever is closer) but dims the content
-   and shows a "No data for current time" ribbon so the user
-   knows the frozen frame isn't in sync. */
-.map-viewport.out-of-range::after {
-    content: "No data for current time";
-    position: absolute;
-    top: calc(0.5rem * var(--ui-scale));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 4;
-    padding: calc(0.25rem * var(--ui-scale)) calc(0.6rem * var(--ui-scale));
-    font-size: calc(0.65rem * var(--ui-scale));
-    font-weight: 500;
-    letter-spacing: 0.03em;
-    color: var(--color-warning);
-    background: rgba(13, 13, 18, 0.85);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-    border: 1px solid rgba(255, 204, 102, 0.35);
-    border-radius: calc(12px * var(--ui-scale));
-    white-space: nowrap;
-    pointer-events: none;
-}
+   (first or last, whichever is closer) but dims the content. Its
+   "No data for current time" ribbon is the panel notice below
+   (`viewportManager.renderPanelNotice`), translated, where it was
+   once English generated content here. */
 .map-viewport.out-of-range > .maplibregl-map {
     opacity: 0.55;
     transition: opacity 0.2s;

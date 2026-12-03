@@ -58,6 +58,9 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
  * silently dropped — which is exactly the shape of an announcement
  * worth making twice ("link stale", again, about a different output).
  *
+ * Announcements made in the same frame are read together, each its
+ * own line, and a repeat within the frame is read once.
+ *
  * Absence of the region is not an error. `src/orbit.html` carries one
  * and so does the SPA, but a module mounted into some other document
  * should cost its caller nothing.
@@ -65,8 +68,30 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
 export function announcePolite(message: string): void {
   const live = document.getElementById('a11y-announcer')
   if (!live) return
+  // Several announcements in one frame are read together. The region
+  // is atomic and each write replaced the last, so three globes
+  // drifting off the time label in one pass were read as the third
+  // alone. Kept per region, so a document rebuilt with a new one (a
+  // test, a remount) never inherits a frame that will not come.
+  const waiting = pendingAnnouncements.get(live)
+  if (waiting) {
+    if (!waiting.includes(message)) waiting.push(message)
+    return
+  }
+  pendingAnnouncements.set(live, [message])
   live.textContent = ''
   requestAnimationFrame(() => {
-    live.textContent = message
+    const messages = pendingAnnouncements.get(live) ?? [message]
+    pendingAnnouncements.delete(live)
+    // One block each, so a screen reader pauses between them without
+    // this joining sentences in any one language's punctuation.
+    live.replaceChildren(...messages.map((text) => {
+      const line = document.createElement('p')
+      line.textContent = text
+      return line
+    }))
   })
 }
+
+/** Messages waiting for the next frame, per live region. */
+const pendingAnnouncements = new WeakMap<HTMLElement, string[]>()

@@ -8,9 +8,9 @@
  * No dataset param = just the default Earth globe
  */
 
-import { httpUrlOrNull } from './ui/domUtils'
+import { announcePolite, httpUrlOrNull } from './ui/domUtils'
 import { MapRenderer } from './services/mapRenderer'
-import { ViewportManager, type ViewLayout } from './services/viewportManager'
+import { ViewportManager, activePanelAnnouncement, type ViewLayout } from './services/viewportManager'
 
 // CSS entry point — all component styles imported in dependency order.
 // Vite bundles these into a single <link> in the production build.
@@ -1090,7 +1090,6 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -1347,7 +1346,7 @@ class InteractiveSphere {
     // the whole async body in try/finally so the overlay always
     // clears on the slot we pinned — even if the load throws and
     // even if the user promotes a different panel mid-flight.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     try {
       if (dataset.format === 'tour/json') {
@@ -1583,7 +1582,7 @@ class InteractiveSphere {
 
     // Per-panel loading indicator so the user sees "Loading…" on the
     // target globe instead of a confusing Blue Marble intermediate.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     // The previous dataset in this slot (if any) is about to be
     // superseded by the tour's next step — emit its unload first.
@@ -2071,18 +2070,6 @@ class InteractiveSphere {
   }
 
   /**
-   * Rebuild the floating per-panel legends from the current
-   * panelStates array + view prefs. Called after any change that
-   * affects whether legends should be visible or which dataset each
-   * panel is showing:
-   *
-   * - Legend toggle flipped
-   * - Info panel toggle flipped (legend may move in/out of the info panel)
-   * - A dataset loaded/unloaded in any panel
-   * - Layout changed (panels added/removed)
-   * - Primary changed (floating legend vs info-panel thumbnail split)
-   */
-  /**
    * Name every globe for a screen reader by what its panel shows: the
    * dataset, the 3D layer over it, and which panel it is. Every panel,
    * not only the primary, since a tour fills the others too.
@@ -2096,6 +2083,18 @@ class InteractiveSphere {
     }
   }
 
+  /**
+   * Rebuild the floating per-panel legends from the current
+   * panelStates array + view prefs. Called after any change that
+   * affects whether legends should be visible or which dataset each
+   * panel is showing:
+   *
+   * - Legend toggle flipped
+   * - Info panel toggle flipped (legend may move in/out of the info panel)
+   * - A dataset loaded/unloaded in any panel
+   * - Layout changed (panels added/removed)
+   * - Primary changed (floating legend vs info-panel thumbnail split)
+   */
   private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
     if (!options.volumeViewOnly) this.refreshGlobeLabels()
     const legendOn = this.viewPrefs.legendVisible
@@ -2551,12 +2550,10 @@ class InteractiveSphere {
   }
 
   /** Push a message to the ARIA live region for screen reader announcements. */
+  /** Through the shared helper, so an announcement made here and one
+   *  made by a panel in the same frame are both read. */
   private announce(message: string): void {
-    const el = document.getElementById('a11y-announcer')
-    if (el) {
-      el.textContent = ''
-      requestAnimationFrame(() => { el.textContent = message })
-    }
+    announcePolite(message)
   }
 
   /**
@@ -3257,7 +3254,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -3373,14 +3369,12 @@ class InteractiveSphere {
       this.writeDatasetUrl(newDataset.id, 'replace')
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
-      this.refreshGlobeLabels()
     } else {
       const infoPanel = document.getElementById('info-panel')
       if (infoPanel) infoPanel.classList.add('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
-      this.refreshGlobeLabels()
     }
     // Legend placement depends on primary (single-view uses the
     // info panel's thumbnail for the primary; multi-view always
@@ -3417,7 +3411,7 @@ class InteractiveSphere {
         this.showTimeLabel(false)
       }
     }
-    this.announce(newDataset ? `Active panel: ${newDataset.title}` : `Panel ${newIndex + 1} active`)
+    this.announce(activePanelAnnouncement(newIndex, newDataset?.title ?? null))
 
     // Promotion changes which dataset the primary is showing without
     // any load or unload, so an output driven only by those two would
@@ -4349,7 +4343,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.refreshGlobeLabels()
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -4454,7 +4447,6 @@ class InteractiveSphere {
       isMobile: this.isMobile,
       onOpenChat: this.browseOpenChat(),
     })
-    this.refreshGlobeLabels()
     notifyDatasetChanged(null)
     setHelpActiveDataset(null)
   }

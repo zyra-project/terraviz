@@ -44,6 +44,16 @@
     box-shadow: 0 0 8px var(--accent-o40);
 }
 
+/* A map canvas fills a container that clips its overflow, so the
+   ring above, drawn outside, was cut off entirely and a focused globe
+   showed nothing. Drawn inside instead, and thicker than the active
+   panel's 1px outline so the two cannot be mistaken. */
+.maplibregl-canvas:focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: -3px;
+    box-shadow: none;
+}
+
 .transport-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

@@ -148,6 +148,36 @@ export function globeLabel(subject: PanelSubject, index: number, count: number):
     : shown
 }
 
+/** The notices a panel can show, most explanatory first. */
+type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch'
+
+/**
+ * What each notice says on screen, and what is read aloud (`null`: not
+ * read). Out of range is shown and not read: it comes and goes as an
+ * animation plays, where the time mismatch is checked only when
+ * playback is paused and settled, when someone is listening. A table
+ * rather than two chains of conditions, so a kind added to the union
+ * cannot be left without either.
+ */
+const NOTICE_TEXT = {
+  displayLost: () => ({ shown: t('viewport.panel.displayLost'), spoken: t('viewport.panel.displayLost') }),
+  streamFailed: () => ({ shown: t('viewport.panel.streamFailed'), spoken: t('viewport.panel.streamFailed') }),
+  outOfRange: () => ({ shown: t('viewport.panel.outOfRange'), spoken: null }),
+  timeMismatch: (date: string) => ({
+    shown: t('viewport.panel.timeMismatch', { date }),
+    // On screen it sits beside the time label it contradicts; spoken,
+    // "Showing <date>" would sound like ordinary status.
+    spoken: t('viewport.panel.timeMismatchSpoken', { date }),
+  }),
+} satisfies Record<NoticeKind, (date: string) => { shown: string; spoken: string | null }>
+
+/** What a screen reader hears when a panel becomes the active one. */
+export function activePanelAnnouncement(index: number, title: string | null): string {
+  return title
+    ? t('viewport.panel.nowActiveShowing', { index: index + 1, title })
+    : t('viewport.panel.nowActive', { index: index + 1 })
+}
+
 /** One panel in the grid. */
 interface Viewport {
   index: number
@@ -167,9 +197,11 @@ interface Viewport {
   /** True once this panel's WebGL context has been lost. Never unset
    *  while there is no repair — see `markPanelDisplayLost`. */
   displayLost: boolean
-  /** Which notice was last read aloud, so a date moving on within the
-   *  same notice is not announced again. */
-  announcedNotice: 'displayLost' | 'streamFailed' | 'timeMismatch' | null
+  /** True while this panel's dataset does not cover the labelled date. */
+  outOfRange: boolean
+  /** The notice text last read aloud, so the same notice found again
+   *  by a later check is not read twice. */
+  announcedNotice: string | null
   /** What the panel shows, for the canvas's accessible name. */
   subject: PanelSubject
   /** Floating per-panel colorbar for data-encoded datasets. Replaced
@@ -375,8 +407,10 @@ export class ViewportManager {
    */
   setOutOfRange(slot: number, isOutOfRange: boolean): void {
     const vp = this.viewports[slot]
-    if (!vp) return
+    if (!vp || vp.outOfRange === isOutOfRange) return
+    vp.outOfRange = isOutOfRange
     vp.container.classList.toggle('out-of-range', isOutOfRange)
+    this.renderPanelNotice(slot)
   }
 
   /**
@@ -475,26 +509,24 @@ export class ViewportManager {
     // Ordered by how much of the panel each explains. A dead context
     // takes the whole globe with it, so it outranks a dead stream,
     // which in turn outranks a frame that is merely behind the label.
-    const kind = vp.displayLost
+    // Out of range and a time mismatch never stack (see
+    // `setPanelTimeNotice`).
+    const kind: NoticeKind | null = vp.displayLost
       ? 'displayLost'
       : vp.streamFailed
         ? 'streamFailed'
-        : vp.noticeDate
-          ? 'timeMismatch'
-          : null
-    const text = kind === 'displayLost'
-      ? t('viewport.panel.displayLost')
-      : kind === 'streamFailed'
-        ? t('viewport.panel.streamFailed')
-        : kind === 'timeMismatch'
-          ? t('viewport.panel.timeMismatch', { date: vp.noticeDate ?? '' })
-          : null
+        : vp.outOfRange
+          ? 'outOfRange'
+          : vp.noticeDate
+            ? 'timeMismatch'
+            : null
 
-    if (!text) {
+    if (!kind) {
       if (vp.timeNotice) vp.timeNotice.classList.add('hidden')
       vp.announcedNotice = null
       return
     }
+    const { shown, spoken } = NOTICE_TEXT[kind](vp.noticeDate ?? '')
 
     if (!vp.timeNotice) {
       const el = document.createElement('div')
@@ -502,20 +534,21 @@ export class ViewportManager {
       vp.container.appendChild(el)
       vp.timeNotice = el
     }
-    if (vp.timeNotice.textContent !== text) vp.timeNotice.textContent = text
+    if (vp.timeNotice.textContent !== shown) vp.timeNotice.textContent = shown
     vp.timeNotice.classList.remove('hidden')
 
     // Spoken through the page's own live region rather than by making
     // the notice one: a region created with its text already in it is
     // not announced, and this one is created the moment it is needed.
     // Polite, since it corrects something already on screen. Once per
-    // kind of notice, so a later check moving the date on is not read
-    // out again, and named by panel when there are several.
-    if (vp.announcedNotice !== kind) {
-      vp.announcedNotice = kind
+    // text, so the same notice found by a later check is not read
+    // again, and named by panel when there are several. Several panels
+    // in one pass are read together (`announcePolite` gathers a frame).
+    if (spoken !== null && vp.announcedNotice !== spoken) {
+      vp.announcedNotice = spoken
       announcePolite(this.viewports.length > 1
-        ? t('viewport.panel.notice', { index: slot + 1, notice: text })
-        : text)
+        ? t('viewport.panel.notice', { index: slot + 1, notice: spoken })
+        : spoken)
     }
   }
 
@@ -604,10 +637,11 @@ export class ViewportManager {
    * Show or hide a loading overlay on a specific panel. The overlay
    * is lazily created on first use and toggled via a `.hidden` class
    * thereafter. When `isLoading` is true, the panel shows a centered
-   * spinner + optional message and the globe content dims behind it.
+   * spinner and "Loading <title>…" (or "Loading…" with no title),
+   * and the globe content dims behind it.
    * When false, the overlay is hidden and the panel is fully visible.
    */
-  setPanelLoading(slot: number, isLoading: boolean, message?: string): void {
+  setPanelLoading(slot: number, isLoading: boolean, title?: string): void {
     const vp = this.viewports[slot]
     if (!vp) return
 
@@ -624,7 +658,11 @@ export class ViewportManager {
     }
 
     const label = overlay.querySelector('.panel-loading-label')
-    if (label) label.textContent = message || t('viewport.panel.loading')
+    if (label) {
+      label.textContent = title
+        ? t('viewport.panel.loadingDataset', { title })
+        : t('viewport.panel.loading')
+    }
 
     overlay.classList.toggle('hidden', !isLoading)
   }
@@ -702,8 +740,12 @@ export class ViewportManager {
     indicator.type = 'button'
     indicator.className = 'viewport-indicator'
     indicator.textContent = String(index + 1)
-    indicator.title = t('viewport.panel.indicator', { index: index + 1 })
-    indicator.setAttribute('aria-label', t('viewport.panel.switchTo', { index: index + 1 }))
+    // Named for what pressing it does; which panel is active now is
+    // `aria-current` (`refreshPrimaryStyling`), since "pressed" on a
+    // command that has already happened reads as nonsense.
+    const makeActive = t('viewport.panel.makeActive', { index: index + 1 })
+    indicator.title = makeActive
+    indicator.setAttribute('aria-label', makeActive)
     indicator.addEventListener('click', (ev) => {
       ev.stopPropagation()
       this.promoteToPrimary(index)
@@ -734,7 +776,7 @@ export class ViewportManager {
     this.viewports.push({
       index, container, renderer, indicator,
       legend: null, colorbar: null, timeNotice: null, noticeDate: null,
-      streamFailed: false, displayLost: false, announcedNotice: null,
+      streamFailed: false, displayLost: false, outOfRange: false, announcedNotice: null,
       subject: { surface: null, volume: null },
       onMove,
     })
@@ -796,7 +838,8 @@ export class ViewportManager {
       const isPrimary = vp.index === this.primaryIndex
       vp.container.classList.toggle('is-primary', isPrimary)
       vp.indicator.classList.toggle('is-primary', isPrimary)
-      vp.indicator.setAttribute('aria-pressed', String(isPrimary))
+      if (isPrimary) vp.indicator.setAttribute('aria-current', 'true')
+      else vp.indicator.removeAttribute('aria-current')
       vp.indicator.style.display = singleView ? 'none' : ''
     }
   }

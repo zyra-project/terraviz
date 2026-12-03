@@ -41,20 +41,27 @@ describe('the globe canvas', () => {
     const { canvas } = described('globe')
     // Not a picture: a screen reader would keep the arrow keys.
     expect(canvas.getAttribute('role')).toBe('application')
-    expect(canvas.getAttribute('aria-roledescription')).toBe('3D globe')
+    expect(canvas.getAttribute('aria-roledescription')).toBe('globe')
     expect(canvas.getAttribute('aria-label')).toBe('Earth')
     expect(canvas.id).toBe('globe-canvas-1')
     const hint = document.getElementById(canvas.getAttribute('aria-describedby')!)
-    expect(hint?.classList.contains('sr-only')).toBe(true)
-    expect(hint?.textContent).toMatch(/^Arrow keys move the globe/)
+    // Hidden, which a description still reads, so browse mode does not
+    // read it again as a stray paragraph after every globe.
+    expect(hint?.hidden).toBe(true)
+    expect(hint?.textContent).toMatch(/^Arrow keys rotate the globe/)
+    // The transect's draggable ends point at a hint of their own.
+    expect(document.getElementById('globe-canvas-1-pin-keys')?.textContent)
+      .toMatch(/^Arrow keys move this end of the line/)
   })
 
   it('words the catalog\'s flat map as a map', () => {
     const { canvas } = described('mercator')
     expect(canvas.getAttribute('aria-roledescription')).toBe('map')
-    expect(canvas.getAttribute('aria-label')).toBe('World map')
+    expect(canvas.getAttribute('aria-label')).toBe('Dataset coverage')
     const hint = document.getElementById(canvas.getAttribute('aria-describedby')!)
     expect(hint?.textContent).toMatch(/^Arrow keys move the map/)
+    // No transect is drawn on it.
+    expect(document.getElementById('globe-canvas-1-pin-keys')).toBeNull()
   })
 
   it('takes a name from whoever knows what the panel shows', () => {
@@ -63,10 +70,11 @@ describe('the globe canvas', () => {
     expect(canvas.getAttribute('aria-label')).toBe('Panel 2 of 4: Clouds')
   })
 
-  it('takes its key hint away with it', () => {
+  it('takes its key hints away with it', () => {
     const { r, container } = described('globe')
+    expect(container.querySelectorAll('p[hidden]')).toHaveLength(2)
     ;(r as unknown as Internals).map = null
     r.dispose()
-    expect(container.querySelector('.sr-only')).toBeNull()
+    expect(container.querySelectorAll('p[hidden]')).toHaveLength(0)
   })
 })
