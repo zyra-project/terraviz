@@ -485,9 +485,11 @@ frames. Two things follow:
 
 **Assembly.** The client catches every decoded frame with
 `requestVideoFrameCallback` (current Chromium, WebKit and Gecko;
-`datasetLoader.ts` already feature-detects it). It copies each frame
-into its layer of a single-channel `TEXTURE_2D_ARRAY` (R8: 32 MiB a
-layer at 8K, a quarter of keeping RGBA), and swaps a timestep onto the
+`datasetLoader.ts` already feature-detects it). It copies each level's
+tile out of the frame into that level's layer of a single-channel
+`TEXTURE_2D_ARRAY`, in field orientation with row 0 north (R8, so a
+frame's worth of levels costs what one R8 frame does, 32 MiB at 8K, a
+quarter of keeping RGBA), and swaps a timestep onto the
 screen only when it is complete and consistent. Two sets of layers
 are kept, one shown and one filling, so `F = 2` at 8K holds about
 128 MiB of layers. **The shader always samples the array**, with
@@ -1364,7 +1366,7 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
 | **5 — readout and analysis** | CPU picking, vertical profile, curtain, volume stats | |
@@ -1759,6 +1761,21 @@ near-surface choice is detected, not assumed.
   1e-9 squares to exactly 1 in float32, so the mirror's tolerance is
   now 1e-6 (about 6 m). The bar is SwiftShader's; a GPU that holds
   bilinear weights to 8 bits would need a looser one, measured there.
+- **Assembly against the texels the march reads**, built in Phase 2b
+  (`scripts/volume-parity/assembly.ts`, in the same npm script): the
+  real `volumeAtlas.ts`, bundled into headless Chromium, is fed frames
+  of noise (gutters and margins included, so a copy one texel off
+  cannot pass by luck) from luma planes, a canvas and `ImageData`, for
+  one frame a timestep, two with headers, and transposed tiles. After
+  every frame each layer must equal `frameTexels` byte for byte, the
+  decision must equal the pure rules fed the true headers (a header
+  misread on the GPU shows there), and the GL state, set beforehand to
+  values nobody would choose, must come back unchanged. The two-frame
+  sequence includes an out-of-order frame, a held copy carrying a
+  different picture, a half-filled timestep that must not show, a
+  dropped frame 0 and a corrupt header. Nine faults each fail it. The
+  march's check samples arrays built from `frameTexels`, so the two
+  compose into frames-to-pixels without a third harness.
 - **Pipeline:** per-level MAE within one code through the full
   encode/decode **and** a bounded tail: the share of data texels more
   than one code off, and the worst texel, at the dataset's own
