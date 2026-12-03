@@ -19,6 +19,7 @@ import {
   fieldTexelInFrame,
   fractionalLevel,
   isCompleteTimestep,
+  layoutMatchesBox,
   levelsInFrame,
   nearestLevel,
   parseVolumeLayout,
@@ -39,6 +40,8 @@ const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 600
 /** near8k_g8: 4×4 slots of 2048×1024, 15 levels and elevation in one frame. */
 function near8k(): Record<string, unknown> {
   return {
+    version: 1,
+    box: { n: 53, s: 21, w: -134, e: -60 },
     frame: { width: 8192, height: 4096 },
     framesPerStep: 1,
     grid: { cols: 4, rows: 4 },
@@ -134,6 +137,21 @@ describe('parseVolumeLayout: the measured plans', () => {
     expect(parseVolumeLayout(edit(near8k(), r => { r.somethingLater = { a: 1 } }))).not.toBeNull()
   })
 
+  it('carries its box, and shows the volume only on a row with that box', () => {
+    const l = parsed(near8k())
+    expect(l.box).toEqual({ n: 53, s: 21, w: -134, e: -60 })
+    expect(layoutMatchesBox(l, { n: 53, s: 21, w: -134, e: -60 })).toBe(true)
+    // An absent box, which readers default to the globe, and an edited one.
+    expect(layoutMatchesBox(l, undefined)).toBe(false)
+    expect(layoutMatchesBox(l, null)).toBe(false)
+    expect(layoutMatchesBox(l, { n: 53, s: 21, w: -134, e: -61 })).toBe(false)
+  })
+
+  it('accepts a box across the antimeridian and one a whole turn wide', () => {
+    expect(parseVolumeLayout(edit(near8k(), r => { r.box = { n: 10, s: -10, w: 170, e: -170 } }))).not.toBeNull()
+    expect(parseVolumeLayout(edit(near8k(), r => { r.box = { n: 90, s: -90, w: -180, e: 180 } }))).not.toBeNull()
+  })
+
   it('drops a header on a one-frame layout rather than refusing it', () => {
     const l = parsed(edit(near8k(), r => { r.header = { x: 0, y: 3968, blocks: 24 } }))
     expect(l.header).toBeUndefined()
@@ -142,6 +160,14 @@ describe('parseVolumeLayout: the measured plans', () => {
 
 describe('parseVolumeLayout: refusals', () => {
   const refused: Array<[string, Record<string, unknown> | string]> = [
+    ['no version', edit(near8k(), r => { delete r.version })],
+    ['a version this reader does not know', edit(near8k(), r => { r.version = 2 })],
+    ['no box', edit(near8k(), r => { delete r.box })],
+    ['a box with no height', edit(near8k(), r => { r.box.s = 53 })],
+    ['a box past a pole', edit(near8k(), r => { r.box.n = 91 })],
+    ['a box with no width', edit(near8k(), r => { r.box.e = -134 })],
+    ['a box wider than a turn', edit(near8k(), r => { r.box = { n: 10, s: -10, w: -180, e: 200 } })],
+    ['a box corner that is not a number', edit(near8k(), r => { r.box.w = '-134' })],
     ['an unmeasured frame shape of the same pixel count', edit(near8k(), r => { r.frame = { width: 6144, height: 5632 } })],
     ['a pitch off the 64-texel grid', edit(native8k(), r => { r.tile.pitch.width = 2600 })],
     ['a gutter narrower than measured', edit(near8k(), r => { r.tile.gutter = 4; r.tile.width = 2040; r.tile.height = 1016 })],
@@ -173,6 +199,9 @@ describe('parseVolumeLayout: refusals', () => {
     ['a transposed flag that is not a boolean', edit(near8k(), r => { r.tile.transposed = 'yes' })],
     ['malformed JSON', '{"frame":'],
     ['an oversize string', ' '.repeat(VOLUME_LAYOUT_MAX_CHARS + 1)],
+    ['an oversize object, held to the same cap as a string', edit(near8k(), r => {
+      r.padding = 'x'.repeat(VOLUME_LAYOUT_MAX_CHARS)
+    })],
   ]
   for (const [what, raw] of refused) {
     it(`refuses ${what}`, () => {
@@ -220,8 +249,9 @@ describe('parseVolumeLayout: optional blocks cost only themselves', () => {
     expect(parseVolumeLayout(edit(withPressure(), r => { r.pressure.ratio.at.slot = 12 }))).toBeNull()
   })
 
-  it('drops a default exaggeration that is not positive', () => {
+  it('drops a default exaggeration that is not positive or not plausible', () => {
     expect(parsed(edit(near8k(), r => { r.defaultExaggeration = 0 })).defaultExaggeration).toBeUndefined()
+    expect(parsed(edit(near8k(), r => { r.defaultExaggeration = 1e12 })).defaultExaggeration).toBeUndefined()
   })
 
   it('drops an unknown near-surface rule', () => {
@@ -246,6 +276,8 @@ describe('addressing', () => {
   it('stores a transposed tile on its side', () => {
     // A tall box on the 4K frame: 448 wide and 960 tall, stored 960 wide.
     const raw = {
+      version: 1,
+      box: { n: 49, s: 25, w: -125, e: -114 },
       frame: { width: 4096, height: 2048 },
       framesPerStep: 1,
       grid: { cols: 4, rows: 4 },
@@ -290,15 +322,19 @@ describe('heights', () => {
     expect(fractionalLevel(l, Number.NaN)).toBeNull()
   })
 
-  it('holds the lowest level to the ground only when the layout says so', () => {
+  it('says nothing below the lowest level, whatever nearSurface records', () => {
+    // nearSurface is provenance: the pipeline fills to the ground when
+    // it can, and a level above 0 m is a statement that nothing lower is known.
     const raised = (near: string | undefined) => parsed(edit(near8k(), r => {
       r.levels = r.levels.slice(1).map((lv: any, i: number) => ({ ...lv, at: { frame: 0, slot: i } }))
       r.surfaceTile.at.slot = 14
       if (near) r.nearSurface = near; else delete r.nearSurface
     }))
-    expect(fractionalLevel(raised(undefined), 50)).toBeNull()
-    expect(fractionalLevel(raised('held'), 50)).toBe(0)
-    expect(fractionalLevel(raised('held'), 100)).toBe(0)
+    for (const near of [undefined, 'held', 'field']) {
+      expect(fractionalLevel(raised(near), 50)).toBeNull()
+      expect(fractionalLevel(raised(near), 100)).toBe(0)
+    }
+    expect(raised('held').nearSurface).toBe('held')
   })
 
   it('reports the nearest measured level for the readout, ties going down', () => {

@@ -11,7 +11,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
-import { fieldTexelInFrame, parseVolumeLayout, rasterRect, type VolumeLayout } from '../types/volume-layout'
+import { fieldTexelInFrame, parseVolumeLayout, rasterRect, type VolumeBox, type VolumeLayout } from '../types/volume-layout'
 import { directionToLatLon, latLonToDirection, type Vec3 } from '../output/equirectRtt'
 import {
   boxUv,
@@ -24,15 +24,16 @@ import {
   readVoxel,
   shellTopRadius,
   type MarchVolume,
-  type VolumeBox,
   type VolumeTexels,
 } from './volumeRaymarch'
 
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
 const CONUS: VolumeBox = { n: 53, s: 21, w: -134, e: -60 }
 
-function layout(): VolumeLayout {
+function layout(box: VolumeBox = CONUS): VolumeLayout {
   const l = parseVolumeLayout({
+    version: 1,
+    box,
     frame: { width: 8192, height: 4096 },
     framesPerStep: 1,
     grid: { cols: 4, rows: 4 },
@@ -58,8 +59,8 @@ function texels(fetch: VolumeTexels['fetch'], width = 64, height = 32): VolumeTe
   return { width, height, levels: HEIGHTS.length, fetch }
 }
 
-function volume(tx: VolumeTexels, scale: ColorScale = SCALE, box: VolumeBox = CONUS): MarchVolume {
-  return { layout: layout(), box, texels: tx, scale, lut: buildColorScaleLut(scale) }
+function volume(tx: VolumeTexels, scale: ColorScale = SCALE): MarchVolume {
+  return { layout: layout(), texels: tx, scale, lut: buildColorScaleLut(scale) }
 }
 
 const scaleBy = (v: Vec3, k: number): Vec3 => ({ x: v.x * k, y: v.y * k, z: v.z * k })
@@ -93,16 +94,16 @@ describe('geometry', () => {
   })
 
   it('starts at the camera when the camera is inside the shell', () => {
-    const l = layout()
+    const l = layout({ n: 90, s: -90, w: 0, e: 360 })
     const top = shellTopRadius(l, 40)
     const o = scaleBy(latLonToDirection(37, -97), (1 + top) / 2)
-    const span = marchSpan(o, latLonToDirection(0, 0), l, { n: 90, s: -90, w: 0, e: 360 }, 40)
+    const span = marchSpan(o, latLonToDirection(0, 0), l, 40)
     expect(span?.t0).toBe(0)
   })
 
   it('stops at the ground in front of the camera', () => {
     const { o, d } = overhead(37, -97, 0.5)
-    const span = marchSpan(o, d, layout(), CONUS, 40)!
+    const span = marchSpan(o, d, layout(), 40)!
     expect(span.t1).toBeCloseTo(0.5, 9)
     expect(span.t0).toBeCloseTo(1.5 - shellTopRadius(layout(), 40), 9)
   })
@@ -119,7 +120,7 @@ describe('geometry', () => {
   ]
   for (const [what, box] of boxes) {
     it(`clips to a box ${what}, matching brute force`, () => {
-      const l = layout()
+      const l = layout(box)
       const e = 40
       const top = shellTopRadius(l, e)
       let seed = 7
@@ -151,7 +152,7 @@ describe('geometry', () => {
           const { lat, lon } = directionToLatLon(p)
           if (boxUv(box, lat, lon)) { lo = Math.min(lo, t); hi = Math.max(hi, t) }
         }
-        const span = marchSpan(o, d, l, box, e)
+        const span = marchSpan(o, d, l, e)
         if (lo === Infinity) {
           // Nothing found by sampling: a span may still hold a sliver thinner than a step.
           if (span) expect(span.t1 - span.t0).toBeLessThan(2 * step)
@@ -198,6 +199,8 @@ describe('sampling', () => {
 
   it('reads levels straight from frames, transposed tiles included', () => {
     const l = parseVolumeLayout({
+      version: 1,
+      box: { n: 49, s: 25, w: -125, e: -114 },
       frame: { width: 4096, height: 2048 },
       framesPerStep: 1,
       grid: { cols: 4, rows: 4 },

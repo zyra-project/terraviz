@@ -22,13 +22,42 @@
  * first column its west edge, the same image-space V that
  * `datasetProbe.latLonToTexelUv` uses.
  *
+ * **The layout carries its own box** and its own orientation, so a
+ * volume ignores the row's `lonOrigin` and `isFlippedInY`: tile row 0
+ * is always `box.n`, column 0 always `box.w`. A reader refuses the
+ * volume when the row's `boundingBox` is absent or differs from
+ * `box`, since a publisher can edit the box after the atlas was packed
+ * and a defaulted whole-globe box would stretch a regional atlas over
+ * the planet. Volumes are Earth's (`EARTH_RADIUS_M` in the march); a
+ * reader refuses one on a row with `celestialBody` set.
+ *
+ * **Versioned, because ignoring unknown keys is not enough.** A later
+ * field an older reader can ignore without misreading anything is
+ * added at the same `version`. Anything that changes how existing
+ * fields are read (slot order, the interleave, the header's bits, a
+ * no-data band on coded tiles, a projection's parameters) bumps it,
+ * and an older parser then refuses the layout and shows the 2D
+ * companion instead of drawing levels in the wrong place. The marker
+ * has to exist from the first published layout: a parser that ignores
+ * unknown keys would ignore one added later.
+ *
  * Pure and dependency-free, like `color-scale.ts`: the publisher API,
  * the renderers, the CPU picker and tests all import it.
  */
 
-/** Length cap on the stored JSON, `COLOR_SCALE_MAX_CHARS`'s size: a
- *  layout of 64 levels with pressure serialises to a few kilobytes. */
+/** The layout format this parser reads. See the module docstring for
+ *  what bumps it. */
+export const VOLUME_LAYOUT_VERSION = 1
+
+/** Length cap on the JSON, `COLOR_SCALE_MAX_CHARS`'s size, applied to a
+ *  stored string and to a wire object alike, so a layout cannot parse
+ *  from the wire and fail once re-read from storage. A layout of 64
+ *  levels with pressure serialises to a few kilobytes. */
 export const VOLUME_LAYOUT_MAX_CHARS = 16_384
+
+/** The largest `defaultExaggeration` kept: 12 km at 1000× is a shell
+ *  twice Earth's radius. A renderer still clamps to its own range. */
+export const MAX_DEFAULT_EXAGGERATION = 1000
 
 /**
  * The frame shapes a layout may use: only those decoded on every
@@ -67,7 +96,8 @@ export const MAX_FRAMES_PER_STEP = 4
 export const VOLUME_HEADER_BLOCK = 64
 
 /** Header width in blocks: 16 bits of timestep, 4 of frame within the
- *  timestep, 4 of check. The spike's format (`scripts/volume-spike/atlas.py`). */
+ *  timestep, 4 of check. The spike's format (`scripts/volume-spike/atlas.py`),
+ *  and version 1's: a different bit layout bumps `VOLUME_LAYOUT_VERSION`. */
 export const VOLUME_HEADER_BITS = 24
 
 /** Texels ignored at each block's edge when reading it, so deblocking
@@ -77,6 +107,15 @@ export const VOLUME_HEADER_INSET = 8
 /** `p / p_s` above the ground cannot exceed 1; a thousandth of slack
  *  admits a producer's float noise at the surface level. */
 export const MAX_PRESSURE_RATIO = 1.001
+
+/** The box the tiles span, degrees, the shape `Dataset.boundingBox`
+ *  has: `-90 <= s < n <= 90`, and `e < w` crosses the antimeridian. */
+export interface VolumeBox {
+  n: number
+  s: number
+  w: number
+  e: number
+}
 
 /** Where a tile lives: which frame of the timestep, and which grid
  *  position in that frame, row-major from the top left. */
@@ -144,6 +183,10 @@ export interface VolumeHeader {
 }
 
 export interface VolumeLayout {
+  /** `VOLUME_LAYOUT_VERSION`; any other value is refused. */
+  version: 1
+  /** The box every tile spans. Must equal the row's `boundingBox`. */
+  box: VolumeBox
   /** One of `MEASURED_FRAME_SHAPES`. */
   frame: { width: number; height: number }
   /** Frames per timestep, 1 to `MAX_FRAMES_PER_STEP`. */
@@ -157,9 +200,12 @@ export interface VolumeLayout {
   levels: VolumeLevel[]
   verticalDatum: 'agl'
   heightSource: VolumeHeightSource
-  /** Below the lowest level: `held` holds it down to the ground; `field`
-   *  says the lowest level came from a near-surface field. Absent, the
-   *  volume says nothing below its lowest level. */
+  /** Provenance, for the readout: how the pipeline filled the gap
+   *  between the ground and the first real source level before
+   *  interpolating onto the target heights (§Part 2), from a
+   *  near-surface `field` or by holding the lowest real level down
+   *  (`held`). It changes no lookup: the client draws nothing below the
+   *  lowest level it is sent. */
   nearSurface?: 'field' | 'held'
   /** Static surface elevation, metres above sea level. */
   surfaceTile?: VolumeCodedTile
@@ -231,10 +277,12 @@ interface Claim {
  * blocks).
  *
  * An optional block that does not parse is dropped and the volume
- * kept: `pressure` costs the readout its hPa, `surfaceTile` costs the
- * terrain lift and heights above sea level, and neither makes a drawn
- * value wrong. The same distinction `parseColorScale` draws between
- * `transparentRange` and `dataMinLuma`. A dropped block's slot still
+ * kept: `pressure` costs the readout its hPa, and `surfaceTile` costs
+ * heights above sea level and the terrain lift. Neither makes a value
+ * wrong, the distinction `parseColorScale` draws between
+ * `transparentRange` and `dataMinLuma`; without the lift, though, a
+ * renderer drawing displaced terrain would put the volume's floor at
+ * sea level, so it should not draw one over terrain. A dropped block's slot still
  * counts for collisions, though: two claims on one slot mean the
  * producer was confused about which tile is which, and that implicates
  * the levels too.
@@ -252,8 +300,18 @@ export function parseVolumeLayout(input: unknown): VolumeLayout | null {
     } catch {
       return null
     }
+  } else {
+    try {
+      const text = JSON.stringify(raw)
+      if (text === undefined || text.length > VOLUME_LAYOUT_MAX_CHARS) return null
+    } catch {
+      return null  // a cycle, or a BigInt: not a layout either way
+    }
   }
   if (!isObject(raw)) return null
+  if (raw.version !== VOLUME_LAYOUT_VERSION) return null
+  const box = parseBox(raw.box)
+  if (!box) return null
 
   // Frame, grid and tile geometry.
   const frame = parseSize(raw.frame, 'width', 'height')
@@ -297,6 +355,8 @@ export function parseVolumeLayout(input: unknown): VolumeLayout | null {
   const claims: Claim[] = levels.map((lv, i) => ({ at: lv.at, what: `level ${i}` }))
 
   const layout: VolumeLayout = {
+    version: VOLUME_LAYOUT_VERSION,
+    box,
     frame: { width: frame.width, height: frame.height },
     framesPerStep: F,
     grid: { cols: grid.cols, rows: grid.rows },
@@ -338,8 +398,29 @@ export function parseVolumeLayout(input: unknown): VolumeLayout | null {
   }
 
   const ex = raw.defaultExaggeration
-  if (isFiniteNumber(ex) && ex > 0) layout.defaultExaggeration = ex
+  if (isFiniteNumber(ex) && ex > 0 && ex <= MAX_DEFAULT_EXAGGERATION) layout.defaultExaggeration = ex
   return layout
+}
+
+function parseBox(raw: unknown): VolumeBox | null {
+  if (!isObject(raw)) return null
+  const { n, s, w, e } = raw
+  if (!isFiniteNumber(n) || !isFiniteNumber(s) || !isFiniteNumber(w) || !isFiniteNumber(e)) return null
+  if (!(s >= -90 && n <= 90 && n > s)) return null
+  // A box is at most one turn wide, and never none: w == e would read
+  // as a whole turn here and divide by zero elsewhere.
+  if (Math.abs(w) > 360 || Math.abs(e) > 360 || w === e || e - w > 360) return null
+  return { n, s, w, e }
+}
+
+/**
+ * Whether a row's `boundingBox` is the one the atlas was packed over.
+ * A reader shows the volume only when it is: an absent box (which
+ * readers default to the whole globe) or an edited one would put every
+ * tile in the wrong place.
+ */
+export function layoutMatchesBox(layout: VolumeLayout, box: VolumeBox | null | undefined): boolean {
+  return !!box && box.n === layout.box.n && box.s === layout.box.s && box.w === layout.box.w && box.e === layout.box.e
 }
 
 function parsePressure(
@@ -490,14 +571,14 @@ export function volumeTopM(layout: VolumeLayout): number {
 /**
  * Fractional level index at a height above ground: `i + f` between
  * levels `i` and `i + 1`, linear in height, since levels may be
- * unevenly spaced. `null` where the volume says nothing: below ground,
- * above its top, and below its lowest level unless `nearSurface` is
- * `held`, which holds the lowest level down to the ground.
+ * unevenly spaced. `null` where the volume says nothing: below its
+ * lowest level (the pipeline fills to the ground when it can, so a
+ * lowest level above 0 m is the producer's statement that nothing
+ * below it is known) and above its top.
  */
 export function fractionalLevel(layout: VolumeLayout, heightM: number): number | null {
   const lv = layout.levels
-  if (!Number.isFinite(heightM) || heightM < 0 || heightM > lv[lv.length - 1].heightM) return null
-  if (heightM < lv[0].heightM) return layout.nearSurface === 'held' ? 0 : null
+  if (!Number.isFinite(heightM) || heightM < lv[0].heightM || heightM > lv[lv.length - 1].heightM) return null
   let lo = 0
   let hi = lv.length - 1
   while (hi - lo > 1) {

@@ -31,6 +31,7 @@ import {
   nearestLevel,
   rasterRect,
   volumeTopM,
+  type VolumeBox,
   type VolumeLayout,
 } from '../types/volume-layout'
 import { directionToLatLon, type Vec3 } from '../output/equirectRtt'
@@ -40,15 +41,6 @@ export const EARTH_RADIUS_M = 6_371_000
 
 /** Transmittance below which the march stops: nothing behind shows. */
 export const MARCH_MIN_TRANSMITTANCE = 0.01
-
-/** The dataset's bounding box, degrees, the shape `Dataset.boundingBox`
- *  has. `e < w` crosses the antimeridian. */
-export interface VolumeBox {
-  n: number
-  s: number
-  w: number
-  e: number
-}
 
 /**
  * One timestep's levels, texel by texel in field orientation: `col`
@@ -63,10 +55,10 @@ export interface VolumeTexels {
   fetch(level: number, col: number, row: number): number
 }
 
-/** Everything the march reads, fixed for a timestep. */
+/** Everything the march reads, fixed for a timestep. The box is the
+ *  layout's own, which a reader has checked against the row's. */
 export interface MarchVolume {
   layout: VolumeLayout
-  box: VolumeBox
   texels: VolumeTexels
   /** The dataset's scale: only its no-data band is read here. */
   scale: ColorScale
@@ -240,9 +232,9 @@ export function marchSpan(
   o: Vec3,
   d: Vec3,
   layout: VolumeLayout,
-  box: VolumeBox,
   exaggeration: number,
 ): { t0: number; t1: number } | null {
+  const { box } = layout
   const outer = raySphere(o, d, shellTopRadius(layout, exaggeration))
   if (!outer) return null
   let t0 = Math.max(0, outer[0])
@@ -386,7 +378,7 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
   const d = { x: direction.x / len, y: direction.y / len, z: direction.z / len }
   const result: MarchResult = { rgb: [0, 0, 0], alpha: 0, stepsTaken: 0, pick: null }
   const e = opts.exaggeration
-  const span = marchSpan(origin, d, volume.layout, volume.box, e)
+  const span = marchSpan(origin, d, volume.layout, e)
   if (!span || !(e > 0) || opts.steps < 1) return result
   const top = volumeTopM(volume.layout)
   const dt = (span.t1 - span.t0) / opts.steps
@@ -402,7 +394,7 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     if (heightM < 0 || heightM > top) continue
     const n = { x: x.x / r, y: x.y / r, z: x.z / r }
     const { lat, lon } = directionToLatLon(n)
-    const uv = boxUv(volume.box, lat, lon)
+    const uv = boxUv(volume.layout.box, lat, lon)
     if (!uv) continue
     const level = fractionalLevel(volume.layout, heightM)
     if (level === null) continue
