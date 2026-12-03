@@ -109,6 +109,12 @@ re-encode.
   resolution.** Tile size follows the dataset's bounding box and grid
   spacing, and a timestep may span more than one frame when one frame
   can't hold it (§Part 1).
+- **The first dataset publishes near-native, one frame per timestep;
+  Phase 0 measures native.** The maintainer's decision, 3 December 2026.
+  Over CONUS on HEVC 8K that is 2048×1024 tiles, within about 25% of
+  HRRR's 3 km. The format and client are still built for several
+  frames per timestep. Phase 0's `F = 2` measurements decide whether a
+  later dataset, or a republish of this one, goes native.
 - **Vertical exaggeration is live and client-side.** A uniform, not a
   publish setting.
 
@@ -332,8 +338,9 @@ Two things fall out. **Native resolution over CONUS is only
 reachable in HEVC.** On H.264 at 4096×2048 one native tile barely fits
 a frame. And **near-native at one frame is within about 25% of native
 everywhere in the box** (worst at the southern edge, finer than native
-in the north). Whether that last 25% is worth a second frame per
-timestep is a judgement call (§Open questions).
+in the north). The first dataset takes near-native (§Decisions
+taken). Whether that last 25% is worth a second frame per timestep is
+what Phase 0's `F = 2` measurements decide.
 
 **A native-grid option, later.** Equirect at native spacing costs
 about 60% more texels than the model's own grid here (3.0 MP against
@@ -1134,12 +1141,8 @@ is total rather than partial.
 5. **The 2D companion.** Column integral (proposed: a standard product
    with readable units), near-surface concentration, or column
    maximum (closest to how the volume looks from above)?
-6. **Native, or near-native in one frame?** Over CONUS on HEVC 8K,
-   near-native (within ~25% of 3 km, one frame per timestep) against
-   exact native (two frames per timestep, with the assembly machinery
-   that brings). Proposed: build the format for both, publish the
-   first dataset near-native, and decide on native once Phase 0 has
-   measured what the second frame costs.
+6. ~~**Native, or near-native in one frame?**~~ **Decided 2026-12-03:**
+   near-native first, native measured in Phase 0 (§Decisions taken).
 7. **Above-ground datum.** Proposed for the reasons in §Part 1. Is
    there a science use that needs heights above sea level?
 8. **Is pressure in the readout worth two of sixteen slots?** Proposed
