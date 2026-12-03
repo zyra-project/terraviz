@@ -22,7 +22,7 @@ vi.mock('../services/screenshotService', () => ({
 }))
 
 // Import after mocks are set up
-import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled } from './helpUI'
+import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled, withRatingsBullet } from './helpUI'
 
 function setupDom(): void {
   document.body.innerHTML = `
@@ -116,7 +116,8 @@ describe('helpUI', () => {
       expect(items.length).toBeGreaterThan(1)
       expect(last.classList.contains('help-guide-ratings')).toBe(true)
       expect(last.classList.contains('hidden')).toBe(false)
-      expect(last.textContent).toBe("Use the thumbs-up / thumbs-down buttons under each reply to rate Orbit's answers.")
+      // Named as a screen reader announces the buttons, not only by shape.
+      expect(last.textContent).toContain('Good response and Bad response buttons')
       // One list, so a screen reader counts the bullet with the others.
       expect(document.querySelectorAll('.help-guide-section-orbit ul')).toHaveLength(1)
     })
@@ -477,5 +478,30 @@ describe('helpUI', () => {
         vi.useRealTimers()
       }
     })
+  })
+})
+
+describe('withRatingsBullet: where a translation puts the ratings bullet', () => {
+  const bullet = 'Rate it'
+
+  it('joins the last list, so the guide keeps one list', () => {
+    expect(withRatingsBullet('<h3>O</h3><ul><li>a</li></ul>', bullet, true))
+      .toBe('<h3>O</h3><ul><li>a</li><li class="help-guide-ratings">Rate it</li></ul>')
+  })
+
+  it('joins a numbered list rather than starting a second one', () => {
+    expect(withRatingsBullet('<ol><li>a</li></ol>', bullet, true))
+      .toBe('<ol><li>a</li><li class="help-guide-ratings">Rate it</li></ol>')
+  })
+
+  it('gives a blob with no list one of its own, hidden as a whole', () => {
+    // Hiding only the item would leave an empty list for a screen reader.
+    expect(withRatingsBullet('<p>Orbit</p>', bullet, false))
+      .toBe('<p>Orbit</p><ul class="help-guide-ratings hidden"><li>Rate it</li></ul>')
+  })
+
+  it('leaves an empty section empty', () => {
+    expect(withRatingsBullet('', bullet, true)).toBe('')
+    expect(withRatingsBullet('  ', bullet, true)).toBe('  ')
   })
 })

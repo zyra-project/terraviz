@@ -156,26 +156,37 @@ function renderGuideHtml(): string {
       if (key !== 'help.guide.section.orbit') {
         return `<section class="help-guide-section">${sanitizeGuideHtml(t(key))}</section>`
       }
-      const body = withRatingsBullet(sanitizeGuideHtml(t(key)))
+      const body = withRatingsBullet(
+        sanitizeGuideHtml(t(key)),
+        tHtml('help.guide.section.orbit.ratings'),
+        feedbackEnabled,
+      )
       return `<section class="help-guide-section help-guide-section-orbit">${body}</section>`
     })
     .join('\n')
 }
 
-/** Add the bullet about rating Orbit's replies to the end of the Orbit
- *  section's list. It is a string of its own because a node can turn
- *  ratings off (its `feedback` switch) while Orbit stays on, and inside
- *  the section's one HTML blob it could not be hidden alone. Rendered
- *  hidden rather than left out, so `setFeedbackEnabled` can bring it
- *  back without rebuilding the guide. Plain text, escaped by `tHtml`.
- *  A translation whose blob has no list gets one of its own. */
-function withRatingsBullet(orbitHtml: string): string {
-  const cls = feedbackEnabled ? 'help-guide-ratings' : 'help-guide-ratings hidden'
-  const item = `<li class="${cls}">${tHtml('help.guide.section.orbit.ratings')}</li>`
-  const end = orbitHtml.lastIndexOf('</ul>')
-  return end === -1
-    ? `${orbitHtml}<ul>${item}</ul>`
-    : orbitHtml.slice(0, end) + item + orbitHtml.slice(end)
+/** Add the bullet about rating Orbit's replies (`bulletHtml`, already
+ *  escaped) to the end of the Orbit section's list. It is a string of
+ *  its own because a node can turn feedback off, which removes the
+ *  rating buttons, while Orbit stays on, and inside the section's one
+ *  HTML blob it could not be hidden alone. Rendered hidden rather than
+ *  left out, so `setFeedbackEnabled` can bring it back without
+ *  rebuilding the guide: it finds the bullet by `help-guide-ratings`.
+ *
+ *  Exported because the paths a translation can take are where the
+ *  wrong answers are. The last list wins, numbered or not, so the
+ *  bullet joins it rather than starting a second list. A blob with no
+ *  list gets one of its own, and the class goes on that list, since a
+ *  list whose only item is hidden is still a list to a screen reader
+ *  ("list, 0 items"). An empty blob, a locale that has the key but no
+ *  text, stays empty rather than showing a lone English bullet. */
+export function withRatingsBullet(orbitHtml: string, bulletHtml: string, shown: boolean): string {
+  if (!orbitHtml.trim()) return orbitHtml
+  const cls = shown ? 'help-guide-ratings' : 'help-guide-ratings hidden'
+  const end = Math.max(orbitHtml.lastIndexOf('</ul>'), orbitHtml.lastIndexOf('</ol>'))
+  if (end === -1) return `${orbitHtml}<ul class="${cls}"><li>${bulletHtml}</li></ul>`
+  return orbitHtml.slice(0, end) + `<li class="${cls}">${bulletHtml}</li>` + orbitHtml.slice(end)
 }
 
 /** Build the feedback tab HTML (form). Translator content arrives
