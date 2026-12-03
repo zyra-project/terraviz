@@ -140,6 +140,16 @@ describe('playbackShortcutFor', () => {
     expect(playbackShortcutFor(key(' ', canvas))).toBe('toggle')
   })
 
+  // The ends of the Analyze line are applications so a screen reader
+  // hands them the arrows; MapLibre takes those, and the rest of their
+  // keys must not start the video under the profile being read.
+  it('leaves every key to a movable point on the globe, though the globe is an application too', () => {
+    const globe = el('<canvas class="maplibregl-canvas" role="application" tabindex="0"></canvas>')
+    const point = el('<div class="maplibregl-marker" role="application" tabindex="0"></div>')
+    for (const k of [' ', ...NAV_KEYS]) expect(playbackShortcutFor(key(k, point))).toBeNull()
+    expect(playbackShortcutFor(key(' ', globe))).toBe('toggle')
+  })
+
   // Alt+Left is the browser's Back; Ctrl, Meta and Shift combinations belong
   // to the browser or the system.
   it.each(['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const)('leaves a key held with %s alone', (modifier) => {
