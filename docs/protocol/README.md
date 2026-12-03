@@ -77,6 +77,15 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   response against v1 must not reject a payload that carries a newer,
   unknown field. Strict `additionalProperties: false` would make
   every additive field a breaking change for existing consumers.
+- **A field added without a bump is optional in the published schema**,
+  even if this node always sends it. That is the same rule from the
+  other side: the schema is regenerated in place and the generator
+  turns a non-optional TypeScript field into a `required` entry, so a
+  field marked required would make every record from a node built
+  before it an invalid version-1 record, and a reader validating each
+  record against its version's schema would reject it. Type it
+  optional on the wire (`foo?:`) and let the reader's own code cope
+  with its absence.
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.
   Field *semantics* live in
@@ -153,8 +162,9 @@ theirs; the rest is how they apply.
   it misreads nothing by. That is a new field that changes how no
   other field is read, or a new value for a field these schemas leave
   an open `string`, where readers refuse a value they do not know
-  rather than map it to a meaning they do. Whether the schema marks
-  the field required is not the test. Note them in
+  rather than map it to a meaning they do. Such a field is published
+  as optional (§Design choices), even if this node always sends it,
+  or a new reader would reject an older node's records. Note them in
   [`CHANGELOG.md`](CHANGELOG.md).
 - **A change an existing reader cannot take** bumps the version. That
   covers a field renamed, removed or retyped, a value whose meaning
@@ -168,14 +178,18 @@ theirs; the rest is how they apply.
   own parser refusing a value it does not know.
 - **How a bump ships.** The records the change touches get the new
   version, and their `updated_at` moves with it, so a peer syncing
-  with `?since=` sees them. The records it does not touch keep their
-  version. It stays at `/api/v1/`. The new version's schemas are
+  with `?since=` sees them. That restamp lands after the deploy whose
+  serializer emits the new version: CI applies D1 migrations on a push
+  to `main` separately from the Pages deploy, and a restamp that lands
+  first sends the rows out in their old form while the cursor passes
+  them (nothing is misread, but they stay stale until a full resync).
+  The records it does not touch keep their version. It stays at `/api/v1/`. The new version's schemas are
   published at `/schema/vN/` beside the earlier ones, with a CHANGELOG
   entry and a migration note.
 - **A reader reads each record by its own version.** A record above
   the version a reader knows is skipped and the rest of the response
-  kept; a dataset fetched on its own at an unknown version is shown as
-  unavailable (the maintainer's decision). A record at an earlier
+  kept (the maintainer's decision); for a dataset fetched on its own,
+  that means it is shown as unavailable. A record at an earlier
   version is read by that version's rules, so a version-2 reader of a
   peer still serving version 1 does not give its fields version-2
   meanings. Check `schemaVersion` before validating a record, and
@@ -186,8 +200,13 @@ theirs; the rest is how they apply.
   decision). A row a subscriber already holds that arrives above its
   version is treated as `held` (§The federation feed): its copy stays
   unchanged and its sweep keeps it, so a peer shows the last version it
-  could read until it is updated. A skipped row it has no copy of adds
-  nothing.
+  could read until it is updated. Updating is not enough on its own:
+  its cursor has already passed the skipped rows, which reach it again
+  only through a later edit or a full sync, so an upgraded subscriber
+  runs one full sync. A skipped row it has no copy of adds nothing.
+  It follows that a bumped row can be taken down from a peer that has
+  not upgraded only by retracting it, whose tombstone it reads: an
+  edit to the row never reaches it.
 - **Only readers built for this rule skip, so the first bump waits for
   them.** None in use today does (below): a peer on today's code
   refuses the whole page and stalls there, never receiving the
@@ -196,7 +215,8 @@ theirs; the rest is how they apply.
   until the skip rule is in use in the apps, the WordPress plugin and
   the peers we know about: gated on evidence, not on a date (the
   maintainer's decision). A bump before then breaks every reader built
-  before it.
+  before it, and readers nobody knows about stay broken after it:
+  `/schema/v1/` is public, and a plugin install may never update.
 - **One version per record.** A bump is a cutover for the records it
   touches: nothing serves one record at two versions, and a reader
   cannot ask for the old shape. The earlier version's schema files
@@ -240,7 +260,8 @@ the code does not yet do all of it:
   its desktop build (`dataService`), the output page (`webDataset`),
   the CLI and the WordPress plugin do not check `schemaVersion` at
   all. A CHANGELOG entry should announce the skip rule when peers
-  can run it.
+  can run it, with the one full sync an upgraded subscriber needs and
+  the advice to take a bumped dataset down by retracting it.
 - **Unmarked surfaces.** The well-known document has no version marker
   of its own. Tours have no published schema. The search and featured
   reads return dataset projections with no marker at either level.

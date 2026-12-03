@@ -464,8 +464,11 @@ maintenance cost.
 Additive changes within a major version are the common case:
 
 - Add a column / field older subscribers can ignore without
-  misreading anything — same version, and they ignore it. Whether
-  the schema marks it required is not the test.
+  misreading anything — same version, and they ignore it. The
+  published schema marks it optional even if every record carries
+  it, so a newer subscriber validating an older peer's records does
+  not reject them ([`protocol/README.md`](protocol/README.md)
+  §Design choices).
 - Add one they would misread by ignoring — bump the records it
   touches. Older subscribers skip those (logged, not crashed) and
   keep their copies.

@@ -785,8 +785,9 @@ questions and bump on different schedules:
   misread: a field renamed, retyped, removed or changed in meaning,
   a field that changes how another is read, or a value added to a
   closed `enum`; **not bumped** for anything a reader ignoring it
-  misreads nothing by, required in the schema or not. The rule is [`docs/protocol/README.md`](protocol/README.md)
-  §Versioning.
+  misreads nothing by, which is published as an optional field so a
+  newer reader still accepts an older node's records. The rule is
+  [`docs/protocol/README.md`](protocol/README.md) §Versioning.
 
 The federation protocol layers on a third axis,
 `protocol_version`, which is documented in

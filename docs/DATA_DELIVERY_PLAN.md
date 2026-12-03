@@ -777,10 +777,14 @@ dimensions.
   outside the dataset's span stays a 404.
 
 Living under `/api/v1/` puts the service inside the node's existing
-versioned surface: a breaking change is a `/v2/`, since a tile has no
-version marker inside its data and so any break there is a change to
-the route (`docs/protocol/README.md` §Versioning), and the contract is
-pinned in `docs/protocol/` the way STAC's is (§8).
+versioned surface, and the contract is pinned in `docs/protocol/` the
+way STAC's is (§8). A tile has no version marker inside its data, so
+a breaking change to the service is a change to its route
+(`docs/protocol/README.md` §Versioning). Which route is open, for the
+service's own review: a version segment of its own (the routes
+already carry WMTS's `1.0.0`, and the exhibit reads' `/api/exhibit/v2/`
+is the precedent) costs one service's routes, while the node's whole
+`/api/v2/` prefix brings its retirement window with it.
 
 ### 5.3 Time
 
