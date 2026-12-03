@@ -65,18 +65,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def send_head(self):
         path = Path(self.translate_path(self.path))
+        # Results are for whoever runs this, not for everyone on the LAN.
+        if path == self.results or self.results in path.parents:
+            self.send_error(404)
+            return None
         rng = self.headers.get('Range')
         if not rng or not path.is_file():
             return super().send_head()
         m = re.match(r'bytes=(\d*)-(\d*)$', rng)
         if not m or not (m.group(1) or m.group(2)):
             return super().send_head()
+        if m.group(1) and m.group(2) and int(m.group(2)) < int(m.group(1)):
+            return super().send_head()  # invalid range: ignored, as RFC 9110 says
         size = path.stat().st_size
         start = int(m.group(1)) if m.group(1) else max(0, size - int(m.group(2)))
         end = int(m.group(2)) if m.group(1) and m.group(2) else size - 1
         end = min(end, size - 1)
         if start > end:
-            self.send_error(416)
+            self.send_response(416)
+            self.send_header('Content-Range', f'bytes */{size}')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
             return None
         fh = open(path, 'rb')
         fh.seek(start)
@@ -104,6 +113,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
     def do_POST(self):
         if self.path.split('?')[0] != '/result':
             self.send_error(404)
@@ -115,25 +128,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not 0 < n <= MAX_RESULT_BYTES:
             self.send_error(413 if n > MAX_RESULT_BYTES else 411)
             return
+        raw = self.rfile.read(n)
         try:
-            r = json.loads(self.rfile.read(n))
+            r = json.loads(raw)
             if not isinstance(r, dict):
                 raise ValueError('not an object')
-        except ValueError:
+        except (ValueError, RecursionError):
             self.send_error(400)
             return
         self.results.mkdir(exist_ok=True)
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         name = '_'.join([safe_name(r.get('device')), safe_name(r.get('plan')), safe_name(r.get('src')), stamp])
         path = self.results / f'{name}.json'
-        path.write_text(json.dumps(r, indent=1))
-        print(f'  saved {path.name}\n    {summary(r)}', flush=True)
+        # The page's own bytes, as sent: nothing here re-serialises them.
+        path.write_bytes(raw)
+        # Answer before printing, so nothing about the summary can make a
+        # saved run look failed to the page (which would stop a run-all).
         body = json.dumps({'saved': path.name}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        try:
+            print(f'  saved {path.name}\n    {summary(r)}', flush=True)
+        except Exception as e:  # a result shaped unexpectedly is still saved
+            print(f'  saved {path.name} (no summary: {e})', flush=True)
 
     def log_message(self, fmt, *args):
         # Range requests from a playing video are many and uninteresting.
@@ -157,7 +177,7 @@ class Server(http.server.ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         # A video element drops range requests it no longer needs (a seek,
         # the page moving on to the next run); that is not a fault.
-        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+        if isinstance(sys.exc_info()[1], ConnectionError):  # reset, aborted (Windows), broken pipe
             return
         super().handle_error(request, client_address)
 

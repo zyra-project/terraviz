@@ -121,7 +121,9 @@ def build(out: Path) -> Path:
             print(f'  {key}: {mp4} missing; run `spike.py atlas` first')
             continue
         mp4 = src.name
-        shutil.copy(src, page / mp4)
+        # copy2 keeps the encode's mtime, which is what tells vp9_copies
+        # whether its VP9 copy is older than the stream it was made from.
+        shutil.copy2(src, page / mp4)
         hold = 30 // (PLAYBACK_FPS * plan.frames_per_step)
         wanted = {(SHOWN_STEP * plan.frames_per_step + j) * hold: j for j in range(plan.frames_per_step)}
         png = [''] * plan.frames_per_step
@@ -188,8 +190,11 @@ def codec_string(mp4: Path) -> str:
         raise ValueError(f'{mp4.name}: no moov box')
     j = moov.find(b'avcC')
     if j >= 0:
+        # The sample entry ahead of the box names it: avc1 keeps its
+        # parameter sets in avcC, avc3 carries them in the stream.
+        entry = 'avc1' if b'avc1' in moov[:j] else 'avc3'
         prof, compat, level = moov[j + 5], moov[j + 6], moov[j + 7]
-        return f'avc1.{prof:02X}{compat:02X}{level:02X}'
+        return f'{entry}.{prof:02X}{compat:02X}{level:02X}'
     j = moov.find(b'hvcC')
     if j >= 0:
         entry = 'hvc1' if b'hvc1' in moov[:j] else 'hev1'
@@ -211,12 +216,12 @@ def duration_s(mp4: Path) -> float:
 
 def bundle(page: Path, out: Path) -> Path:
     """Everything a device run needs, and nothing it does not: no
-    headless artefacts, no earlier results."""
+    headless artefacts (the VP9 copies), no earlier results."""
     path = out / 'volume-spike-devices.zip'
     keep = ['index.html', 'march.html', 'serve.py', 'layout.json', 'runs.json', 'README.txt']
     layouts = json.loads((page / 'layout.json').read_text())
     for L in layouts.values():
-        keep += [L['video'], L['video'].replace('.mp4', '.webm'), *L['png']]
+        keep += [L['video'], *L['png']]
     (page / 'README.txt').write_text(BUNDLE_README)
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
         for name in dict.fromkeys(keep):
@@ -234,6 +239,12 @@ BUNDLE_README = """Volume march: device runs (Phase 0 of docs/VOLUMETRIC_DATA_PL
    browser), open that address, type a device name, press "Run all",
    and leave the device alone, plugged in, until the page comes back
    (about five minutes). Each run gives up after three minutes and moves on.
+
+   Keep the screen on throughout: a locked or sleeping screen stops the
+   run, and its result is marked as interrupted. On the iPhone, set
+   Settings > Display & Brightness > Auto-Lock to Never first (and back
+   afterwards). Keep the Quest on your head, or it sleeps when you take
+   it off. Make sure the desktop will not sleep either.
 4. Each run's numbers land in results/ next to serve.py and are
    summarised in the terminal. Send the results/ folder back.
 

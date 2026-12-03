@@ -64,7 +64,16 @@ const result = { plan: PLAN, src: SRC, device: DEVICE, query: location.search, u
                  steps: [], video: null, errors: [] }
 window.__marchResult = null
 let activeVideo = null
-function log(s) { hud.textContent = s }
+let reported = false
+function log(s) { if (!reported) hud.textContent = s }
+// A device that sleeps or switches app mid-run stops rAF and the video,
+// and the numbers either side of it are not one run's. Record it, so a
+// result that was interrupted says so rather than reading as slow.
+result.visibility = [{ type: 'load', state: document.visibilityState, atMs: Math.round(performance.now()) }]
+const noteVisibility = e => result.visibility.push({ type: e.type, state: document.visibilityState,
+                                                     atMs: Math.round(performance.now()) })
+document.addEventListener('visibilitychange', noteVisibility)
+window.addEventListener('pagehide', noteVisibility)
 
 async function main() {
   const layouts = await (await fetch('layout.json')).json()
@@ -82,6 +91,8 @@ async function main() {
           contentType: type, width: L.frame.width, height: L.frame.height, bitrate: L.bitrate || 10e6, framerate: 30 } })
         result.media.decodingInfo = { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient }
       } catch (e) { result.media.decodingInfo = String(e && e.message || e) }
+    } else {
+      result.media.decodingInfo = 'unavailable'
     }
   }
   const dpr = (window.devicePixelRatio || 1) * SCALE
@@ -511,7 +522,7 @@ void main() {
       requestAnimationFrame(frame)
     })
     return { steps, frames: intervals.length, intervalMedianMs: median(intervals), intervalP95Ms: p95(intervals),
-             finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length }
+             intervalMaxMs: intervals.length ? Math.max(...intervals) : null, finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length }
   }
   function render() {
     const lines = [`plan ${PLAN}  src ${SRC}  canvas ${result.canvas.join('x')}  exag ${EXAG}`,
@@ -574,11 +585,13 @@ void main() {
 
 // Summarise, hand the result over, and (in a run-all) go on. Called once,
 // from whichever comes first: the run finishing, failing, or timing out.
-let reported = false
 async function report() {
   if (reported) return
   reported = true
   if (activeVideo) activeVideo.stopRecording()
+  if (result.visibility.some(e => e.state === 'hidden')) {
+    result.errors.push('the page was hidden during the run (screen lock, app switch or headset removed); its timings are not reliable')
+  }
   const v = result.video
   if (v && Array.isArray(v.uploadMs)) {
     const sorted = a => [...a].sort((x, y) => x - y)
@@ -595,11 +608,23 @@ async function report() {
   const note = document.createElement('div')
   note.style.marginTop = '0.6em'
   hud.appendChild(note)
+  // A phone on Wi-Fi drops a request now and then, and one lost POST
+  // would stop a run-all; a few tries, each bounded so a stalled one
+  // cannot hold the page.
   let saved = null
-  try {
-    const r = await fetch('result', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
-    if (r.ok) saved = (await r.json()).saved
-  } catch {}
+  for (let attempt = 1; attempt <= 3 && !saved; attempt++) {
+    note.textContent = attempt === 1 ? 'Sending results to the server…' : `Sending results to the server (try ${attempt} of 3)…`
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 10000)
+    try {
+      const r = await fetch('result', { method: 'POST', headers: { 'content-type': 'application/json' }, body,
+                                        signal: abort.signal })
+      if (r.ok) saved = (await r.json()).saved
+      else if (r.status < 500) break  // the server refused it; asking again will not change that
+    } catch {}
+    clearTimeout(timer)
+    if (!saved && attempt < 3) await new Promise(r => setTimeout(r, 2000))
+  }
   if (saved) {
     note.textContent = `Saved on the server as ${saved}.`
   } else {
@@ -622,7 +647,22 @@ async function report() {
 // A run-all goes on to the next run after a pause, so each run starts on
 // a fresh page (its own GPU memory) with the device not still busy.
 async function next(k) {
-  const runs = await (await fetch('runs.json')).json()
+  let runs
+  try {
+    const r = await fetch('runs.json')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    runs = await r.json()
+  } catch (e) {
+    const line = document.createElement('div')
+    line.textContent = `Could not load the list of runs (${e && e.message || e}). This run is saved; `
+    const a = document.createElement('a')
+    a.href = `index.html?device=${encodeURIComponent(DEVICE)}`
+    a.textContent = 'go back to the start page'
+    a.style.color = 'inherit'
+    line.appendChild(a)
+    hud.appendChild(line)
+    return
+  }
   const dev = `device=${encodeURIComponent(DEVICE)}`
   const to = k + 1 < runs.length ? `march.html?${runs[k + 1].query}&${dev}&auto=${k + 1}` : `index.html?done=1&${dev}`
   const line = document.createElement('div')
