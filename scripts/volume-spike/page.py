@@ -58,6 +58,9 @@ PALETTE = {
 PLANS = {
     'near8k_g8': (atlas.near8k(8), 'near8k_g8_p3.mp4'),
     'native8k_g8': (atlas.native8k(), 'native8k_g8_p3.mp4'),
+    # The same plan with a keyframe on every timestep, for seek timing
+    # with and without them.
+    'native8k_g8_key': (atlas.native8k(), 'native8k_g8_p3_key.mp4'),
     'ctrl4k_g8': (atlas.ctrl4k(8), 'ctrl4k_g8_p3.mp4'),
 }
 PLAYBACK_FPS = 3

@@ -70,6 +70,9 @@ TRANSPARENT_CODE = 12  # the smoke palette's transparentRange, 12/256
 # Distance from the raster edge, in texels, of the bands error is
 # reported in. Deblocking reaches 3 px each side of a block edge.
 SEAM_BAND = 4
+# Bumped when what a results entry measures changes; older entries are
+# measured again on resume.
+RESULT_SCHEMA = 2
 INTERIOR_FROM = 32
 
 
@@ -173,7 +176,10 @@ class Regridder:
 
 
 def to_codes(v: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
-    """The luma writer's mapping: fixed range, clipped, NaN to 0."""
+    """The luma writer's mapping: fixed range, clipped, NaN to 0. A range
+    of zero width (a ratio that is 1 everywhere) encodes as 0."""
+    if not vmax > vmin:
+        return np.zeros(np.shape(v), np.uint8)
     t = np.clip((v - vmin) / (vmax - vmin), 0, 1)
     return np.where(np.isfinite(v), np.rint(t * 255), 0).astype(np.uint8)
 
@@ -241,14 +247,18 @@ def encode_args(plan: Plan, out: Path, input_fps: int, key_per_step: bool, crf: 
         # libx265 takes a forced frame as an I-frame and makes it a
         # keyframe only when `keyint_min` frames have passed, unless
         # `forced-idr` is set: without it every forced frame here was a
-        # non-IRAP I-frame and a seek still decoded from frame 0.
+        # non-IRAP I-frame and a seek still decoded from frame 0. With it,
+        # under x265's default open GOP, the forced frames are CRA (random
+        # access, no leading pictures here), not IDR; `open-gop=0` would
+        # make them IDR if a segmenter insists.
         hold_step = 30 // input_fps * plan.frames_per_step
         args += ['-force_key_frames', f'expr:eq(mod(n,{hold_step}),0)']
         if plan.codec == 'hevc':
             args += ['-forced-idr', '1']
     if plan.codec == 'hevc':
         args += ['-x265-params', ':'.join(x265)]
-    args += ['-an', str(out)]
+    # The container is named, not inferred, so `out` can be a `.part`.
+    args += ['-an', '-f', 'mp4', str(out)]
     return args
 
 
@@ -277,11 +287,14 @@ def edge_distance(w: int, h: int) -> np.ndarray:
 
 
 def seam_distance(plan: Plan, slot: int) -> np.ndarray:
-    """Distance from each raster texel to the nearest edge of its tile
-    that has something on the other side: another tile, or the frame's
-    unused margin. An edge on the picture boundary has no neighbour to
-    bleed from, and counting it dilutes the seam bucket with texels
-    that cannot show seam bleed."""
+    """Distance from each raster texel to the nearest raster edge (the
+    gutter's inner side) whose tile has something on the other side:
+    another tile, or the frame's unused margin. An edge on the picture
+    boundary has no neighbour to bleed from, and counting it dilutes the
+    seam bucket with texels that cannot show seam bleed. In the 4x4 plans
+    every such neighbour is `gutter` px beyond the raster; in the native
+    plan the margin is further off on the right and bottom, so its seam
+    bucket is not comparable with theirs."""
     rw, rh = plan.raster
     x0, y0 = plan.slot_origin(slot)
     big = np.iinfo(np.int32).max
@@ -306,25 +319,37 @@ def packet_bitrate(path: Path, playback_fps: int, frames_per_step: int, steps: i
     The clip is short (12 timesteps), so its one opening keyframe is a
     large share of a whole-clip average, and a production GOP is 180
     frames. This reports the steady window's rate, which holds a keyframe
-    only where one was forced, and the opening keyframe's size, so a
-    production rate can be estimated as steady + key / 6 s."""
+    only where one was forced, and an estimate of a production stream's
+    rate: steady, plus what a GOP's opening timestep costs over a steady
+    one, once per 6 s. (Adding the keyframe's whole size instead
+    overstates for F = 1, where it replaces a large P-frame, and
+    understates for F = 2, where the second frame also loses its
+    reference at a GOP start.)"""
     r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                         'packet=pts_time,size,flags', '-of', 'csv=p=0', str(path)],
                        capture_output=True, text=True, check=True)
     hold = 30 // (playback_fps * frames_per_step)
-    first_steady = steady_from * frames_per_step * hold
-    steady_bytes, steady_keys, open_key = 0, 0, 0
+    per_step = frames_per_step * hold
+    first_steady = steady_from * per_step
+    steady_bytes, steady_keys, open_key, packets = 0, 0, 0, 0
+    step_bytes = [0] * steps
     for line in r.stdout.split():
         pts, size, flags = line.split(',')[:3]
         n = round(float(pts) * 30)
+        packets += 1
+        if 0 <= n // per_step < steps:
+            step_bytes[n // per_step] += int(size)
         if n == 0 and 'K' in flags:
             open_key = int(size)
         if n >= first_steady:
             steady_bytes += int(size)
             steady_keys += 'K' in flags
     seconds = (steps - steady_from) / playback_fps
-    return {'steady_mbps': steady_bytes * 8 / seconds / 1e6, 'steady_keyframes': steady_keys,
-            'open_key_bytes': open_key}
+    steady_mbps = steady_bytes * 8 / seconds / 1e6
+    steady_step = steady_bytes / (steps - steady_from)
+    return {'steady_mbps': steady_mbps, 'steady_keyframes': steady_keys, 'open_key_bytes': open_key,
+            'packets': packets,
+            'production_mbps_est': steady_mbps + max(0.0, step_bytes[0] - steady_step) * 8 / 6 / 1e6}
 
 
 @dataclass
@@ -357,7 +382,7 @@ class Result:
     crf: int = 18
     bytes: int = 0
     seconds: float = 0.0
-    encode_s: float = 0.0
+    encode_s: float | None = None
     header_frames: int = 0
     header_bad: int = 0
     reused: bool = False
@@ -397,7 +422,12 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
 
     t0 = time.time()
     encode = not (reuse and path.exists())
-    enc = (subprocess.Popen(encode_args(plan, path, playback_fps * f, key_per_step, crf), stdin=subprocess.PIPE)
+    # Written to a `.part` and renamed only once ffmpeg exits cleanly: if
+    # this process is killed mid-encode (memory is shared, and it holds
+    # the 8K frames), ffmpeg sees its input end and writes a valid, short
+    # file, which a later run would otherwise reuse.
+    part = path.with_name(path.name + '.part')
+    enc = (subprocess.Popen(encode_args(plan, part, playback_fps * f, key_per_step, crf), stdin=subprocess.PIPE)
            if encode else None)
     sources: list[list[np.ndarray]] = []
     for step, (levels, elev) in enumerate(steps):
@@ -410,11 +440,18 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
         enc.stdin.close()
         if enc.wait() != 0:
             raise RuntimeError(f'encode failed for {name}')
+        part.replace(path)
         res.encode_s = time.time() - t0
     res.reused = not encode
     res.bytes = path.stat().st_size
     res.seconds = len(steps) / playback_fps
     res.rate = packet_bitrate(path, playback_fps, f, len(steps), steady_from)
+    want = len(steps) * 30 // playback_fps
+    if res.rate['packets'] != want:
+        raise RuntimeError(f'{path.name}: {res.rate["packets"]} packets, expected {want}; delete it and rerun')
+    if key_per_step and res.rate['steady_keyframes'] != len(steps) - steady_from:
+        raise RuntimeError(f'{path.name}: {res.rate["steady_keyframes"]} keyframes in the steady window, '
+                           f'expected one per timestep; an encode from before forced-idr? delete it and rerun')
 
     expand = expand_lut()
     layout = plan.layout(len(steps[0][0]))
@@ -459,8 +496,8 @@ def run(plan: Plan, steps: list[tuple[list[np.ndarray], np.ndarray]], to_y: np.n
 
 
 def result_json(r: Result) -> dict:
-    return {'name': r.plan, 'playback_fps': r.playback_fps, 'key_per_step': r.key_per_step, 'crf': r.crf,
-            'bytes': r.bytes, 'mbps': r.bytes * 8 / r.seconds / 1e6, 'encode_s': round(r.encode_s, 1),
+    return {'schema': RESULT_SCHEMA, 'name': r.plan, 'playback_fps': r.playback_fps, 'key_per_step': r.key_per_step, 'crf': r.crf,
+            'bytes': r.bytes, 'mbps': r.bytes * 8 / r.seconds / 1e6, 'encode_s': None if r.encode_s is None else round(r.encode_s, 1),
             'reused': r.reused, **r.rate,
             'header': {'frames': r.header_frames, 'bad': r.header_bad},
             'buckets': {k: v.summary() for k, v in sorted(r.buckets.items())}}

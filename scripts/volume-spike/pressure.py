@@ -163,16 +163,24 @@ def pressure_on_heights(cache: Path, date: str, cycle: int, fhr: int, targets: l
     return out, ps
 
 
-def bilinear_resample(src: np.ndarray, w: int, h: int) -> np.ndarray:
-    """What LINEAR sampling of a low-resolution raster spanning the same
-    box returns at each texel centre of a `w x h` raster."""
-    sh, sw = src.shape
+def bilinear_footprint(sw: int, sh: int, w: int, h: int):
+    """The source texels LINEAR sampling reads at each texel centre of a
+    `w x h` raster spanning the same box as an `sw x sh` one, and the
+    weights: `x0, x1, fx` along a row, `y0, y1, fy` down a column."""
     x = (np.arange(w) + 0.5) * sw / w - 0.5
     y = (np.arange(h) + 0.5) * sh / h - 0.5
     x0 = np.clip(np.floor(x).astype(int), 0, sw - 1)
     y0 = np.clip(np.floor(y).astype(int), 0, sh - 1)
     x1, y1 = np.clip(x0 + 1, 0, sw - 1), np.clip(y0 + 1, 0, sh - 1)
     fx, fy = np.clip(x - x0, 0, 1)[None, :], np.clip(y - y0, 0, 1)[:, None]
+    return x0, x1, fx, y0, y1, fy
+
+
+def bilinear_resample(src: np.ndarray, w: int, h: int) -> np.ndarray:
+    """What LINEAR sampling of a low-resolution raster spanning the same
+    box returns at each texel centre of a `w x h` raster."""
+    sh, sw = src.shape
+    x0, x1, fx, y0, y1, fy = bilinear_footprint(sw, sh, w, h)
     a = src[y0][:, x0] * (1 - fx) + src[y0][:, x1] * fx
     b = src[y1][:, x0] * (1 - fx) + src[y1][:, x1] * fx
     return a * (1 - fy) + b * fy
@@ -196,7 +204,12 @@ def fill_nearest(a: np.ndarray) -> np.ndarray:
     return a[tuple(idx)]
 
 
-def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[int], crf: int) -> dict:
+def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[int], crf: int,
+                dilate: bool = True) -> dict:
+    """Pack pressure as the plan does, encode, decode, and compare the
+    client's reconstruction with HRRR's own. `dilate=False` is the
+    control: no-data left as code 0, to measure what dilation buys."""
+    fill = fill_nearest if dilate else (lambda a: a)
     plan = atlas.near8k(8)
     rw, rh = plan.raster
     sub_pitch = (plan.pitch[0] // 4, plan.pitch[1] // 4)
@@ -227,31 +240,38 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
                             (plan.gutter, pitch[0] - src.shape[1] - plan.gutter)), mode='edge')
 
     from scipy import ndimage
-    # In-domain texels within two ratio sub-texels of the domain edge are
-    # reported apart: what they measure is the dilation, not the codec.
-    edge_px = 2 * rw / sub_raster[0]
+    # The core is in-domain texels more than two ratio sub-texels from
+    # the domain's edge. `touched` is exactly the in-domain texels whose
+    # bilinear ratio sample reads a sub-texel outside the domain: what
+    # the dilation changes. The band between is reported too, the same
+    # population in the dilated run and the control.
+    edge_px = 2 * max(rw / sub_raster[0], rh / sub_raster[1])
     edge = inside & (ndimage.distance_transform_edt(inside) <= edge_px)
     core = inside & ~edge
+    outside_sub = rg.index(*sub_raster) < 0
+    x0, x1, _, y0, y1, _ = bilinear_footprint(sub_raster[0], sub_raster[1], rw, rh)
+    touched = inside & (outside_sub[y0][:, x0] | outside_sub[y0][:, x1]
+                        | outside_sub[y1][:, x0] | outside_sub[y1][:, x1])
     elev = atlas.to_codes(rg.apply(elev_m, rw, rh), -100, 4000)
     frames, sources = [], []
     for step in range(len(hours)):
         frame = np.zeros((plan.frame[1], plan.frame[0]), np.uint8)
         tiles = [atlas.to_codes(rg.apply(lv, rw, rh), 0.0, vmax) for lv in smoke[step]]
-        tiles += [elev, atlas.to_codes(fill_nearest(rg.apply(ps_all[step], rw, rh)), ps_lo, ps_hi)]
+        tiles += [elev, atlas.to_codes(fill(rg.apply(ps_all[step], rw, rh)), ps_lo, ps_hi)]
         for slot, tile in enumerate(tiles):
             x, y = plan.slot_origin(slot)
             frame[y:y + plan.pitch[1], x:x + plan.pitch[0]] = pad(tile, plan.pitch)
         x15, y15 = plan.slot_origin(15)
         sub_codes = []
         for i in range(len(PRESSURE_HEIGHTS_M)):
-            c = atlas.to_codes(fill_nearest(rg.apply(ratios[step][i], *sub_raster)), rlo[i], rhi[i])
+            c = atlas.to_codes(fill(rg.apply(ratios[step][i], *sub_raster)), rlo[i], rhi[i])
             sub_codes.append(c)
             sx, sy = x15 + (i % 4) * sub_pitch[0], y15 + (i // 4) * sub_pitch[1]
             frame[sy:sy + sub_pitch[1], sx:sx + sub_pitch[0]] = pad(c, sub_pitch)
         frames.append(frame)
         sources.append(sub_codes)
 
-    path = out_dir / f'pressure_near8k_g8_p3_crf{crf}.mp4'
+    path = out_dir / f'pressure_near8k_g8_p3_crf{crf}{"" if dilate else "_undilated"}.mp4'
     enc = subprocess.Popen(atlas.encode_args(plan, path, 3, False, crf), stdin=subprocess.PIPE)
     for fr in frames:
         enc.stdin.write(fr.tobytes())
@@ -264,6 +284,8 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
     per_level = {h: [] for h in PRESSURE_HEIGHTS_M}
     per_level_nocodec = {h: [] for h in PRESSURE_HEIGHTS_M}
     per_level_edge = {h: [] for h in PRESSURE_HEIGHTS_M}
+    per_level_touched = {h: [] for h in PRESSURE_HEIGHTS_M}
+    per_level_touched_nocodec = {h: [] for h in PRESSURE_HEIGHTS_M}
     worst, worst_edge = [], []
     surface_r = rg.apply(elev_m, rw, rh)
     lat_r = 53 - (np.arange(rh) + 0.5) * 32 / rh
@@ -289,6 +311,8 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
             per_level[hgt].append(e[core])
             per_level_nocodec[hgt].append(e0[core])
             per_level_edge[hgt].append(e[edge])
+            per_level_touched[hgt].append(e[touched])
+            per_level_touched_nocodec[hgt].append(e0[touched])
             for mask, into in ((core, worst), (edge, worst_edge)):
                 j = np.nanargmax(np.where(mask, np.abs(e), -1))
                 jy, jx = divmod(int(j), rw)
@@ -307,11 +331,15 @@ def run_carried(cache: Path, out_dir: Path, date: str, cycle: int, hours: list[i
 
     worst.sort(key=lambda w: -abs(w['err_hPa']))
     worst_edge.sort(key=lambda w: -abs(w['err_hPa']))
-    return {'crf': crf, 'bytes': path.stat().st_size, 'surface_range_hPa': [ps_lo / 100, ps_hi / 100],
+    return {'crf': crf, 'dilated': dilate, 'bytes': path.stat().st_size,
+            'surface_range_hPa': [ps_lo / 100, ps_hi / 100],
             'ratio_ranges': list(zip(PRESSURE_HEIGHTS_M, rlo, rhi)), 'sub_raster': sub_raster,
             'edge_band_px': edge_px, 'core_texels': int(core.sum()), 'edge_texels': int(edge.sum()),
+            'touched_texels': int(touched.sum()),
             'after_codec': stats(per_level), 'no_codec': stats(per_level_nocodec),
-            'edge_after_codec': stats(per_level_edge), 'worst': worst[:12], 'worst_edge': worst_edge[:6]}
+            'edge_after_codec': stats(per_level_edge), 'touched_after_codec': stats(per_level_touched),
+            'touched_no_codec': stats(per_level_touched_nocodec),
+            'worst': worst[:12], 'worst_edge': worst_edge[:6]}
 
 
 def main(cache: Path, out_dir: Path, date: str, cycle: int) -> None:
@@ -330,12 +358,16 @@ def main(cache: Path, out_dir: Path, date: str, cycle: int) -> None:
             print(f"  {name:<20} rms {min(r['rms_m'] for r in rows):6.1f}..{worst['rms_m']:6.1f} m"
                   f" (worst at {worst['hPa']:.0f} hPa)  worst p95 {worst95['p95_abs_m']:6.1f} m"
                   f" at {worst95['hPa']:.0f} hPa")
-    results['carried'] = [run_carried(cache, out_dir, date, cycle, list(range(1, 7)), crf) for crf in (18,)]
+    results['carried'] = [run_carried(cache, out_dir, date, cycle, list(range(1, 7)), 18, dilate)
+                          for dilate in (True, False)]
     for c in results['carried']:
-        print(f"carried pressure, CRF {c['crf']}: sub-raster {c['sub_raster']}")
+        print(f"carried pressure, CRF {c['crf']}, {'dilated' if c['dilated'] else 'UNDILATED control'}: "
+              f"sub-raster {c['sub_raster']}, {c['touched_texels']} texels read outside the domain")
         for a, b in zip(c['after_codec'], c['no_codec']):
             print(f"  {a['height_m']:>6} m  codec mean {a['mean_abs_hPa']:.2f} p99 {a['p99_hPa']:.2f} "
                   f"max {a['max_hPa']:.2f} hPa   (no codec: mean {b['mean_abs_hPa']:.2f} max {b['max_hPa']:.2f})")
-        for e in c['edge_after_codec']:
-            print(f"  {e['height_m']:>6} m  domain-edge band: mean {e['mean_abs_hPa']:.2f} max {e['max_hPa']:.2f} hPa")
+        for e, t, t0 in zip(c['edge_after_codec'], c['touched_after_codec'], c['touched_no_codec']):
+            print(f"  {e['height_m']:>6} m  edge band: mean {e['mean_abs_hPa']:.2f} max {e['max_hPa']:.2f}"
+                  f"   read-outside: mean {t['mean_abs_hPa']:.2f} p99 {t['p99_hPa']:.2f} max {t['max_hPa']:.2f}"
+                  f" (no codec max {t0['max_hPa']:.2f}) hPa")
     path.write_text(json.dumps(results, indent=1))

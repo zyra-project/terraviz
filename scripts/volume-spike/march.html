@@ -381,17 +381,27 @@ void main() {
     // address: `copy=webm` picks the plan's VP9 copy beside its MP4.
     v.src = Q.get('copy') === 'webm' ? L.video.replace(/\.mp4$/, '.webm') : L.video
     // steps: timesteps completed and swapped in. dropped: timesteps a
-    // later one superseded before every frame arrived (the "assembly
-    // drops a frame" number). badHeader: frames whose header failed its
-    // check. Copies of a frame already held are ignored, which at
-    // production cadence is most presented frames.
-    const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, badHeader: 0, uploadMs: [], seekMs: [] }
+    // later one superseded before every frame arrived. skipped: whole
+    // timesteps never seen between two completed ones, the only way an
+    // F = 1 stream loses one. badHeader: frames whose header failed its
+    // check. uploadMs: every presented frame's upload, which reading the
+    // header needs. copyMs: the copy into the array, made only for the
+    // first copy of each frame, since held copies are ignored.
+    const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, skipped: 0, badHeader: 0,
+                    uploadMs: [], copyMs: [], seekMs: [] }
     result.video = stats
     const F = L.framesPerStep
+    const clipSteps = () => Number.isFinite(v.duration) ? Math.round(v.duration * 30 / (F * L.holdCopies)) : 0
     let lastPresented = null, back = 1, assembling = null, have = new Set(), completed = null
     const onFrame = (now, meta) => {
+      // A frame from before a seek, delivered while it is under way, says
+      // nothing about the seek's target.
+      if (v.seeking) { lastPresented = meta.presentedFrames; v.requestVideoFrameCallback(onFrame); return }
       const t0 = performance.now()
       upload(v)
+      gl.finish()
+      const t1 = performance.now()
+      stats.uploadMs.push(t1 - t0)
       // Where the clock says this frame is; the header, when there is
       // one, is what assembly trusts.
       const seq = Math.floor(Math.round(meta.mediaTime * 30) / L.holdCopies)
@@ -405,17 +415,19 @@ void main() {
         }
         if (!have.has(sub)) {
           copyTiles(sub, back)
+          gl.finish()
+          stats.copyMs.push(performance.now() - t1)
           have.add(sub)
           if (have.size === F) {
             front = back; back = 1 - back
+            const n = clipSteps()
+            if (completed !== null && n) stats.skipped += (step - completed - 1 + n) % n
             completed = step; assembling = null; stats.steps++
             stats.lastStep = step
             stats.lastStepAt = performance.now()
           }
         }
       }
-      gl.finish()
-      stats.uploadMs.push(performance.now() - t0)
       stats.presented++
       if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
       lastPresented = meta.presentedFrames
@@ -477,7 +489,8 @@ void main() {
       const v = result.video
       lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, dropped timesteps ${v.dropped}, bad headers ${v.badHeader},`
         + ` dropped frames (metadata) ${v.droppedByMetadata},`
-        + ` upload+copy median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms`)
+        + ` skipped timesteps ${v.skipped}, upload median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms,`
+        + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
@@ -491,7 +504,13 @@ void main() {
   if (video && Q.get('seek') === '1') await timeSeeks(video, L)
   draw(STEPS[STEPS.length - 1] || 64, 0)
   render()
-  if (result.video) { result.video.uploadMedianMs = median(result.video.uploadMs); result.video.uploadMs = undefined }
+  if (result.video) {
+    const v = result.video
+    Object.assign(v, { uploadMedianMs: median(v.uploadMs), uploadP95Ms: p95(v.uploadMs),
+                       copyMedianMs: median(v.copyMs), copyP95Ms: p95(v.copyMs),
+                       copyMaxMs: v.copyMs.length ? Math.max(...v.copyMs) : null })
+    v.uploadMs = undefined; v.copyMs = undefined
+  }
   window.__marchResult = result
   const btn = document.createElement('button')
   btn.textContent = 'Copy results'
@@ -499,11 +518,14 @@ void main() {
   hud.appendChild(btn)
 
   // Seek to a timestep, timed until that timestep is assembled and on
-  // the array (every frame of it), the same end point for any F.
+  // the array (every frame of it, copy finished), the same end point for
+  // any F. What assembly counts during the seeks is kept apart, so the
+  // playback counts above stay playback's.
   async function timeSeeks(v, L) {
     const stepSeconds = L.framesPerStep * L.holdCopies / 30
     const stats = result.video
     stats.seekTimeouts = 0
+    const before = { dropped: stats.dropped, skipped: stats.skipped, badHeader: stats.badHeader }
     for (const k of [7, 2, 10, 4, 9]) {
       const t0 = performance.now()
       stats.lastStep = null
@@ -520,6 +542,8 @@ void main() {
       if (done) stats.seekMs.push(stats.lastStepAt - t0)
       else stats.seekTimeouts++
     }
+    stats.duringSeeks = Object.fromEntries(Object.entries(before).map(([k, n]) => [k, stats[k] - n]))
+    Object.assign(stats, before)
   }
 }
 

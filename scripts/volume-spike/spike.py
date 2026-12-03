@@ -5,7 +5,8 @@
 survive the video path, and what does it cost?
 
 Usage (from the repo root; needs ffmpeg with libx264 and libx265,
-numpy, and `pip install eccodes`):
+numpy, scipy, and `pip install eccodes`; the page check also needs
+Node and Playwright, and the full matrix about 8 GB of memory):
 
     python3 scripts/volume-spike/spike.py levels     # fetch HRRR, put on heights
     python3 scripts/volume-spike/spike.py atlas      # pack, encode, decode, measure
@@ -109,18 +110,22 @@ def cmd_atlas(args) -> None:
         return f'{m[0].name}_p{m[1]}{"_key" if m[2] else ""}' + (f'_crf{m[3]}' if m[3] != 18 else '')
     if args.only:
         matrix = [m for m in matrix if any(o in label(m) for o in args.only)]
-    # Resumable: entries already in the results file are kept and
-    # skipped, so a run killed partway (memory is shared and an 8K
-    # encode is large) loses only the entry it was on.
+    # Resumable: entries already in the results file, written by this
+    # version of the measurement (`schema`), are kept and skipped, so a
+    # run killed partway (memory is shared and an 8K encode is large)
+    # loses only the entry it was on. Entries from older code are
+    # measured again. An encode already on disk is measured, not redone;
+    # `atlas.run` refuses one that is short or, for a keyframe run, lacks
+    # its keyframes, and says to delete it.
     results_path = out / ('results.json' if not args.only else 'results-partial.json')
-    done = json.loads(results_path.read_text()) if results_path.exists() else []
+    old = json.loads(results_path.read_text()) if results_path.exists() else []
+    done = [d for d in old if d.get('schema') == atlas.RESULT_SCHEMA]
     names = {d['name'] for d in done}
-    # An encode already on disk is measured again, not redone: the
-    # measurement changed (seam mask, steady-window bitrate) and the
-    # arguments of a non-keyframe encode did not. A keyframe encode made
-    # before `forced-idr` must be deleted by hand.
-    prior_path = out / 'results-v1.json'
-    prior = {d['name']: d for d in json.loads(prior_path.read_text())} if prior_path.exists() else {}
+    # Encode times survive a re-measurement from any earlier file.
+    prior = {d['name']: d for d in old}
+    for extra in ('results-v2.json', 'results-v1.json'):
+        if (out / extra).exists():
+            prior.update({d['name']: d for d in json.loads((out / extra).read_text()) if d['name'] not in prior})
     cache_rasters: dict[str, list] = {}
     for m in matrix:
         plan, fps, key, crf = m
@@ -131,7 +136,7 @@ def cmd_atlas(args) -> None:
         r = atlas.run(plan, cache_rasters[plan.name], to_y, fps, key, out,
                       steady_from=len(stacks) // 2, crf=crf, reuse=True)
         if r.reused and label(m) in prior:
-            r.encode_s = prior[label(m)]['encode_s']
+            r.encode_s = prior[label(m)].get('encode_s')
         print_result(r)
         done.append(atlas.result_json(r))
         results_path.write_text(json.dumps(done, indent=1))
@@ -155,7 +160,7 @@ def measure_gray_to_y(cache: Path) -> np.ndarray:
 def print_result(r: atlas.Result) -> None:
     j = atlas.result_json(r)
     head = (f'{j["name"]:<28} {j["bytes"] / 1e6:7.2f} MB {j["mbps"]:6.1f} Mbps  steady {j["steady_mbps"]:5.1f} Mbps'
-            f'  enc {j["encode_s"]:.0f}s{" (reused)" if r.reused else ""}')
+            f'  enc {"?" if j["encode_s"] is None else f"{j['encode_s']:.0f}"}s{" (reused)" if r.reused else ""}')
     if r.header_frames:
         head += f'  header bad {r.header_bad}/{r.header_frames}'
     print(head)
