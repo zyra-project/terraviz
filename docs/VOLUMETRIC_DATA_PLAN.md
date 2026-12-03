@@ -555,7 +555,8 @@ under 4 hPa at every height to 12 km. The worst columns, about 13 hPa,
 are steep terrain, where the quarter-resolution ratio is smoothed
 across a peak. Both tiles have to be **dilated into no-data** before
 encoding, as a gutter is into the margin, or a linear sample near the
-domain's edge blends in the far end of a ratio's range. The reasoning
+domain's edge blends in the far end of a ratio's range (up to 50 hPa
+measured undilated, 5.6 hPa dilated). The reasoning
 that predicted it: per-level ranges are what make 8 bits enough. At 6 km above ground `r` only spans about
 0.43–0.49 between a cold column and a hot one, so a code is a small
 fraction of a hPa. Surface pressure over CONUS (~600–1040 hPa) is
@@ -857,7 +858,10 @@ it with three changes, none specific to volumes in kind:
 - **Keyframes on frame 0 of every timestep** when `F > 1`, if their
   cost is accepted: Phase 0 measured about 1.6× the bitrate at equal
   error. With x265 they need `-forced-idr 1`, or each forced frame is an
-  I-frame that is not a seek point.
+  I-frame that is not a seek point. With it, under x265's default open
+  GOP, they are CRA rather than IDR; in Phase 0's encodes no picture
+  led one, so a seek decodes from it as from an IDR, and `open-gop=0`
+  makes them IDR outright if a packager insists.
 
 Value fidelity tracks bits per pixel, and an atlas has more edges than
 one field (tile seams, sixteen sets of plume boundaries). Phase 0
@@ -1305,8 +1309,9 @@ timestep, which is the device question below. The decoder runs at
 30 fps whatever `F` is (held copies are coded as near-empty frames);
 what grows with `F` is the distinct frames to copy into the array,
 `playback_fps × F` a second, if the client skips held copies by their
-media time. The march page copies every presented frame, the worst
-case.
+media time. The march page uploads every presented frame, since reading
+the header needs it, copies only the first of each frame into the
+array, and times the two apart.
 
 **Headers survive.** 0 bad of 528 header reads (every copy of every
 frame, across the six native encodes at CRF 6–18, 3 and 15 timesteps a
@@ -1319,12 +1324,17 @@ it.
 (8.3 against 4.0 Mbps for native at 3 a second; 33 against 15 at 15 a
 second). It also lowers the error (1.05 → 0.86 codes), so at equal
 error the cost is about 1.6×. A production stream without them carries
-one keyframe per 180 frames (~0.2 Mbps here). **x265 needs
+one keyframe per 180 frames: spreading the clip's own opening keyframe
+over a GOP puts that at about 0.3 Mbps over the steady rate (4.3 against
+4.0 Mbps for native, 5.2 against 4.9 for near-native). **x265 needs
 `-forced-idr 1`** for `-force_key_frames` to make keyframes: without it
 each forced frame is a non-IRAP I-frame and every seek still decodes
-from the GOP's start. Nothing in the repo forces keyframes today, so
-nothing shipped is affected; Phase 4's transcode will need it if it
-keeps keyframes per timestep.
+from the GOP's start. With it, under x265's default open GOP, the forced
+frames are CRA rather than IDR; no picture led any of them here, so a
+seek decodes from one as from an IDR, and `open-gop=0` makes them IDR
+outright. Nothing in the repo forces keyframes today, so nothing
+shipped is affected; Phase 4's transcode will need it if it keeps
+keyframes per timestep.
 
 ### Frames per timestep, at 30 fps
 
@@ -1397,15 +1407,17 @@ two sub-texels (8 px) from the domain edge:
   pressure there is approximate.
 - **Pressure tiles have to be dilated into no-data.** Outside HRRR's
   domain the fields are no-data, which encodes as code 0, and code 0 in a
-  ratio tile decodes as that height's lowest ratio. Undilated, a bilinear
-  sample takes weight from outside the domain in 0.84% of in-domain
-  texels (counted from the grid geometry, not measured), and at the
-  upper heights a half-weighted lowest ratio is of order 10 hPa: the
-  domain's edge would own the worst list. Filled with the nearest valid
-  value before encoding, the band along
-  the domain edge is no worse than the core (mean 0.19–0.71 hPa, worst
-  6.6 hPa). The planner rule: any tile the client samples linearly is
-  dilated into no-data, as a gutter is into the margin.
+  ratio tile decodes as that height's lowest ratio. 13,059 in-domain
+  texels (0.87%) take part of their bilinear sample from a sub-texel
+  outside the domain. A control run left those tiles undilated and
+  changed nothing else: there, those texels err by a mean of 3–11 hPa
+  between 1 and 12 km and by up to 50 hPa at 8 km, about a kilometre of
+  height, so the domain's edge owns the worst list. Filled with the
+  nearest valid value before encoding, the same texels err by a mean of
+  0.19–0.69 hPa and at most 5.6 hPa, no worse than the core, and the
+  core's numbers barely move between the two runs. The planner rule: any
+  tile the client samples linearly is dilated into no-data, as a gutter
+  is into the margin.
 
 ### A finding about HRRR's near-surface smoke
 
@@ -1423,11 +1435,15 @@ renderer is SwiftShader, so its timings say nothing about a device):
 every plan loads from its decoded frames and draws the same volume, the
 native plan assembled from its two frames. The video path ran through VP9
 copies, since that Chromium decodes neither H.264 nor HEVC. On the 4K
-control it assembled 54 timesteps with none dropped, and all five seeks
-landed. On the native plan's two-frame stream it played at a sixteenth
-of real time (software cannot decode 8K faster) and assembled 9
-timesteps from both frames, none dropped, no bad header. Seeks on the
-two-frame stream were not timed there.
+control it assembled 54 timesteps with none skipped, and all five seeks
+landed. (An earlier version of this paragraph said none were
+*dropped*, which a one-frame timestep cannot be; skipping a whole
+timestep is how it loses one, and the page now counts that.) On the
+native plan's two-frame stream it played at a sixteenth of real time
+(software cannot decode 8K faster) and assembled 9 timesteps from both
+frames, none dropped or skipped, no bad header. Seeks on the two-frame
+stream were not timed there; the per-timestep-keyframe encode is in the
+page as `native8k_g8_key` for the devices to time them.
 
 `python3 scripts/volume-spike/spike.py page --serve` on a machine the
 devices can reach serves the page with byte ranges (Safari needs them)
@@ -1436,11 +1452,12 @@ and prints a URL per plan. The numbers the gate needs:
 - **Frame time** at 32, 48, 64 and 128 steps (`src=png` times the march
   alone): desktop Chrome against 128, the iPhone against 48, the Quest 3
   against 64, in stereo for the Quest once Phase 3 exists.
-- **Upload and assembly** with `src=video`: upload-and-copy time per
-  presented frame, timesteps dropped by assembly (a timestep superseded
-  before every frame arrived) on a loaded Quest, bad headers.
+- **Upload and assembly** with `src=video`: upload time per presented
+  frame and array-copy time per distinct frame, timesteps dropped by
+  assembly (a timestep superseded before every frame arrived) and
+  skipped outright on a loaded Quest, bad headers.
 - **Seek to timestep**, timed to the target's assembly, with and without
-  per-timestep keyframes.
+  per-timestep keyframes (`native8k_g8_key` against `native8k_g8`).
 - **Whether each device decodes 8192×4096 HEVC at all**, which is
   `DATA_ENCODED_RESOLUTION_PLAN.md`'s question and gates both 8K plans.
 - **Your head in the smoke** in VR (Part 5): how the near plane's clip
