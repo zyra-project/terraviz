@@ -225,20 +225,30 @@ of the field over the dataset's bounding box, in the same
 equirectangular lat/lon extent every other TerraViz overlay uses. The
 grid and tile size are planned per dataset (§Packing per dataset). In
 the simplest case, one frame per timestep, tiles are ordered row-major
-from the bottom-left, with level 0 the lowest:
+from the **top left**, with level 0 the lowest:
 
 ```
  ┌────────┬────────┬────────┬────────┐
- │ L12    │ L13    │ L14    │ L15    │   ← top of the volume
- ├────────┼────────┼────────┼────────┤
- │ L8     │ L9     │ L10    │ L11    │
+ │ L0     │ L1     │ L2     │ L3     │   ← ground (above-ground level 0)
  ├────────┼────────┼────────┼────────┤
  │ L4     │ L5     │ L6     │ L7     │
  ├────────┼────────┼────────┼────────┤
- │ L0     │ L1     │ L2     │ L3     │   ← ground (above-ground level 0)
+ │ L8     │ L9     │ L10    │ L11    │
+ ├────────┼────────┼────────┼────────┤
+ │ L12    │ L13    │ L14    │ L15    │   ← top of the volume
  └────────┴────────┴────────┴────────┘
    one 4096×2048 frame, 16 tiles of 1024×512
 ```
+
+Addresses are in **image space**: x right and y down from the frame's
+first decoded row. That is the order a producer writes rows and the
+order an unflipped `texSubImage2D` puts them in a texture, so a frame
+texel in the sidecar is a texture texel in the client. Within a tile
+the first row is the box's north edge, `datasetProbe`'s image-space V.
+An earlier draft numbered slots from the bottom left, a picture of the
+atmosphere. Phase 0's packer numbered them from the top, and Phase 1's
+type (`src/types/volume-layout.ts`) follows the packer, since a
+convention that disagreed with its own producer would be a bug waiting.
 
 One `ColorScale` applies to **every** level. The normalisation must
 be the same across levels for the same reason it must be the same
@@ -573,22 +583,29 @@ and the charts do (§Part 6).
 
 ### The sidecar
 
-The existing `ColorScale` plus a layout:
+The existing `ColorScale` plus a layout. Phase 1 built it as
+[`src/types/volume-layout.ts`](../src/types/volume-layout.ts), which is
+the source of truth; this sketch follows it:
 
 ```ts
 /** Where a tile lives: which frame of the timestep, and which grid
- *  position in that frame (row-major from the bottom-left). */
+ *  position in that frame (row-major from the top left). */
 interface SlotRef { frame: number; slot: number }
 
 interface VolumeLayout {
   /** Frame size in texels. Must be one of the measured shapes. */
   frame: { width: number; height: number }
-  /** Frames per timestep. 1 unless the plan could not fit in one. */
+  /** Frames per timestep, 1 to 4. 1 unless the plan could not fit in one. */
   framesPerStep: number
-  /** Tile grid per frame, and tile geometry in texels. Pitch must be
-   *  a multiple of 64; the parser refuses otherwise. */
+  /** Tile grid per frame, and tile geometry in texels. The raster is
+   *  the field without gutters; the pitch spaces the slots and must be
+   *  a multiple of 64 holding the raster plus both gutters (any spare
+   *  to its right and below). The gutter must be at least 8. A
+   *  transposed tile is stored on its side, the pitch in stored
+   *  orientation. */
   grid: { cols: number; rows: number }
-  tile: { width: number; height: number; gutter: number; transposed?: boolean }
+  tile: { width: number; height: number; gutter: number
+          pitch: { width: number; height: number }; transposed?: boolean }
   /** `equirect` only in v1. A native-grid projection would add its
    *  parameters here. */
   projection: 'equirect'
@@ -612,13 +629,18 @@ interface VolumeLayout {
     surface: { at: SlotRef; vmin: number; vmax: number }   // hPa
     ratio: {
       at: SlotRef
+      /** Sub-tiles per slot, row-major from the slot's top left. Each
+       *  sub-pitch (pitch / subGrid) must be whole and a multiple of 64,
+       *  with the tile's gutter inside it. */
       subGrid: { cols: number; rows: number }
       /** [min, max] of p / p_s per level, same order as `levels`. */
       ranges: Array<[number, number]>
     }
   }
-  /** Where each frame's self-identifying header sits. Required when
-   *  framesPerStep > 1, absent otherwise. */
+  /** Where each frame's self-identifying header sits: the top-left
+   *  corner of a strip of 24 blocks of 64×64 (16 bits of timestep, 4 of
+   *  frame, 4 of check), on whole blocks and clear of every tile.
+   *  Required when framesPerStep > 1, dropped otherwise. */
   header?: { x: number; y: number; blocks: number }
   /** Exaggeration a viewer starts at. The viewer can always change it. */
   defaultExaggeration?: number
@@ -626,16 +648,27 @@ interface VolumeLayout {
 ```
 
 Parsed fail-closed, like `parseColorScale`. A layout returns `null`,
-and the dataset falls back to its 2D companion, when its frame is not
-a measured shape, its tiles don't fit the frame, its levels aren't
-ascending or aren't interleaved, its pitch isn't aligned, its slots
-collide, or it spans several frames with no header. It never draws a
-volume from a half-understood layout. A malformed `pressure` block
-alone drops pressure from the readout and keeps the volume, the same
-distinction `parseColorScale` draws between a field that only costs a
-feature and one that would make every number wrong. `verticalDatum`
-and `projection` are enums of one so that `msl` and a native grid can
-be added later without overloading a field.
+and the dataset falls back to its 2D companion, in any of these cases:
+- its frame is not a measured shape;
+- its tiles don't fit the frame;
+- its levels aren't ascending or aren't interleaved;
+- its pitch isn't aligned, or its gutter is narrower than the 8 px
+  Phase 0 measured;
+- its slots collide;
+- it spans more than four frames;
+- it spans several frames with no header, or with a header that is not
+  on whole blocks or crosses a tile.
+
+It never draws a volume from a half-understood layout. A malformed
+`pressure` or `surfaceTile` block alone is dropped and the volume kept,
+the same distinction `parseColorScale` draws between a field that only
+costs a feature and one that would make every number wrong. A dropped
+block's slot still counts for collisions, since two claims on one slot
+mean the producer was confused about which tile is which.
+`verticalDatum` and `projection` are enums of one so that `msl` and a
+native grid can be added later without overloading a field. An unknown
+`heightSource` is refused, because the readout could not say whether
+its heights are approximate.
 
 ### The wire: why the atlas is not `dataLink`
 
