@@ -48,14 +48,8 @@
 import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, type ColorScale } from '../types/color-scale'
 import type { VolumeLayout } from '../types/volume-layout'
 import { saveVolumeGlState, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
-import {
-  VOLUME_MARCH_GLSL,
-  VOLUME_MAX_STEPS,
-  VOLUME_SAMPLER_TYPES,
-  VOLUME_UNIFORM_TYPES,
-  volumeUniforms,
-  type MarchOptions,
-} from './volumeRaymarch'
+import { VOLUME_MARCH_GLSL, VOLUME_SAMPLER_TYPES, VOLUME_UNIFORM_TYPES, volumeUniforms } from './volumeRaymarch'
+import { DEFAULT_VOLUME_VIEW, volumeViewProblem, type VolumeView } from './volumeView'
 
 export type Vec3 = [number, number, number]
 
@@ -163,25 +157,6 @@ export function toMarchFrame(v: Vec3): Vec3 {
   return [v[2], v[1], v[0]]
 }
 
-/** How the volume is drawn: the march's options, less the jitter, which
- *  the shader takes from the pixel. */
-export type VolumeView = Omit<MarchOptions, 'jitter'>
-
-/** Until a sidecar or the controls say otherwise (Phase 2d): 50×, and an
- *  extinction of 0.1 per kilometre at full palette alpha, a moderate
- *  smoke (visibility about 30 km). */
-export const DEFAULT_VOLUME_VIEW: Readonly<VolumeView> = Object.freeze({ exaggeration: 50, densityPerKm: 0.1, steps: 64, voxels: false })
-
-/** Why the pass would refuse a view, or `null` for one it draws. */
-export function volumeViewProblem(view: VolumeView): string | null {
-  if (!Number.isFinite(view.exaggeration) || view.exaggeration <= 0) return 'exaggeration must be a number above 0'
-  if (!Number.isFinite(view.densityPerKm) || view.densityPerKm < 0) return 'densityPerKm must be a number of 0 or more'
-  if (!Number.isInteger(view.steps) || view.steps < 1 || view.steps > VOLUME_MAX_STEPS) {
-    return `steps must be a whole number from 1 to ${VOLUME_MAX_STEPS}`
-  }
-  if (typeof view.voxels !== 'boolean') return 'voxels must be true or false'
-  return null
-}
 
 const VERTEX = `#version 300 es
 out vec2 vNdc;
@@ -263,7 +238,7 @@ export class VolumePass {
   private atlas: VolumeAtlas | null = null
   private lut: WebGLTexture | null = null
   private spec: VolumeSpec | null = null
-  private view: VolumeView = DEFAULT_VOLUME_VIEW
+  private view: VolumeView = { ...DEFAULT_VOLUME_VIEW }
   private failed: string | null = null
 
   constructor(private readonly gl: WebGL2RenderingContext) {

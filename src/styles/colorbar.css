@@ -278,3 +278,105 @@ button.panel-colorbar:focus-visible {
     transition: none;
   }
 }
+
+/* --- a volume's chip and bars (volumeControlsUI.ts) ---
+   The chip is disclosure ("Vertical ×50") as well as the button that
+   opens the 3D view controls, so it sits on top of the volume's
+   colorbar in the colorbar's corner and stays when the bar is toggled
+   off. The bars inside lose their own absolute placement. */
+
+.panel-volume {
+  position: absolute;
+  inset-inline-end: calc(0.5rem * var(--ui-scale));
+  bottom: calc(0.5rem * var(--ui-scale));
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.375rem;
+  pointer-events: none;
+}
+
+.map-viewport:last-child .panel-volume {
+  bottom: calc(6rem * var(--ui-scale));
+}
+
+.panel-volume > * {
+  pointer-events: auto;
+}
+
+.panel-volume-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.panel-volume .panel-colorbar {
+  position: static;
+}
+
+.panel-volume-chip {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: 999px;
+  background: var(--color-surface-glass, rgba(20, 24, 32, 0.72));
+  backdrop-filter: blur(12px);
+  color: var(--color-text, #f2f5f9);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.panel-volume-chip {
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+button.panel-volume-chip:hover,
+button.panel-volume-chip:focus-visible {
+  border-color: var(--color-accent, #4da3ff);
+}
+
+.volume-controls-hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  opacity: 0.75;
+}
+
+.volume-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.volume-controls-toggle {
+  align-self: flex-start;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-md, 0.5rem);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.volume-controls-toggle[aria-pressed='true'] {
+  border-color: var(--color-accent, #4da3ff);
+  background: var(--color-accent, #4da3ff);
+  color: #0b1220;
+}
+
+.volume-controls-toggle:focus-visible {
+  outline: 2px solid var(--color-accent, #4da3ff);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.panel-volume-chip {
+    transition: none;
+  }
+}

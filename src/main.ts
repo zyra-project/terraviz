@@ -45,6 +45,9 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
+import { closeVolumeControls, openVolumeControls, renderVolumeLegend } from './ui/volumeControlsUI'
+import type { VolumeSpec } from './services/volumePass'
+import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
   initAnalyzeUI,
   openAnalyzeUI,
@@ -224,6 +227,15 @@ const SIBLING_REPAIR_CONFIRM_MS = 120
  * Slot 0 is always the first panel; the primary index (which slot
  * drives the playback transport UI) lives inside ViewportManager.
  */
+/** A 3D volume shown on a panel, and how it is drawn. */
+interface PanelVolume {
+  spec: VolumeSpec
+  title: string
+  /** The view it opened at, which Reset returns to and opacity is measured from. */
+  initialView: VolumeView
+  view: VolumeView
+}
+
 interface PanelState {
   dataset: Dataset | null
   hlsService: HLSService | null
@@ -437,6 +449,13 @@ class InteractiveSphere {
    * a session, which is the span over which a viewer is comparing.
    */
   private colorScaleDisplay: ColorScaleDisplay = DEFAULT_DISPLAY
+  /** The 3D volume on each panel that shows one, by slot
+   *  (`docs/VOLUMETRIC_DATA_PLAN.md` Part 4). Only the dev fixture sets
+   *  one until a volume dataset can be published (Phase 3). */
+  private panelVolumes = new Map<number, PanelVolume>()
+  /** Each volume panel's chip, the element focus returns to when the
+   *  3D view controls close; rebuilt with the legends. */
+  private volumeChips = new Map<number, HTMLElement>()
 
   /**
    * Which slot's dataset the info panel currently displays.
@@ -960,6 +979,85 @@ class InteractiveSphere {
         this.runUrlLoadUiSync()
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
+    })
+
+    // Dev server only: `?volumeFixture` puts a synthetic smoke volume on
+    // the primary globe through the path a volume dataset will take
+    // (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md), and `?volumeFixture=limb`
+    // instead parks the camera so its columns rise past the northern
+    // limb, against the stars. Last in boot, so no boot-time camera move
+    // undoes the framing; dead in a production build, which therefore
+    // carries no fixture.
+    if (import.meta.env.DEV) {
+      const fixtureView = new URLSearchParams(window.location.search).get('volumeFixture')
+      if (fixtureView !== null) {
+        void import('./services/volumeFixture').then(({ buildVolumeFixture }) => {
+          const fixture = buildVolumeFixture()
+          const limb = fixtureView === 'limb'
+          const renderer = this.showVolume(
+            this.viewports.getPrimaryIndex(),
+            { layout: fixture.layout, scale: fixture.scale },
+            'Synthetic smoke (dev fixture)', // i18n-exempt: dev-server-only fixture
+            { frame: !limb },
+          )
+          renderer?.addVolumeFrame(fixture.plane)
+          // As a dataset load does, so the volume's corner is in view.
+          collapseBrowseUI()
+          if (limb) renderer?.getMap()?.jumpTo({ center: [-100, -45], zoom: 0.8, pitch: 0 })
+        }, (e) => logger.warn('[main] volume fixture did not load:', e))
+      }
+    }
+  }
+
+  /**
+   * Show a 3D volume on a panel, framed at about 50° pitch unless the
+   * viewer has already tilted (`MapRenderer.frameVolume`). It opens at
+   * its layout's view, or joins at the view on screen when another
+   * panel already shows a volume, since the controls change every
+   * volume at once (`openVolumeControlsFor`).
+   */
+  private showVolume(
+    slot: number,
+    spec: VolumeSpec,
+    title: string,
+    options: { frame?: boolean } = {},
+  ): MapRenderer | null {
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!renderer) return null
+    const initialView = volumeViewFor(spec.layout)
+    const showing = [...this.panelVolumes.entries()].find(([s]) => s !== slot)?.[1]
+    const view = showing ? { ...showing.view } : { ...initialView }
+    this.panelVolumes.set(slot, { spec, title, initialView, view })
+    renderer.setVolume(spec, view)
+    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
+    this.refreshPanelLegends()
+    return renderer
+  }
+
+  /**
+   * The 3D view controls for a panel's volume. A change goes to every
+   * panel showing a volume, as the colour controls' does to every
+   * globe: two volumes at different exaggerations side by side mislead.
+   * The tilt moves this panel's camera, which the others follow.
+   */
+  private openVolumeControlsFor(slot: number): void {
+    const volume = this.panelVolumes.get(slot)
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!volume || !renderer) return
+    openVolumeControls({
+      view: volume.view,
+      baseDensityPerKm: volume.initialView.densityPerKm,
+      initialView: volume.initialView,
+      tilted: () => renderer.isTilted(),
+      onChange: (view) => {
+        for (const [s, v] of this.panelVolumes) {
+          v.view = { ...view }
+          this.viewports.getRendererAt(s)?.setVolumeView(view)
+        }
+        this.refreshPanelLegends()
+      },
+      onTilt: (tilted) => renderer.setTilted(tilted),
+      returnFocus: () => this.volumeChips.get(slot) ?? null,
     })
   }
 
@@ -2010,6 +2108,40 @@ class InteractiveSphere {
         showFloating = false
       }
 
+      // A volume's chip is disclosure, so it stays whatever the Legend
+      // toggle says; its colorbar, and a surface dataset's under it,
+      // follow the toggle. The volume's bar is never interactive: the
+      // colour controls reach the surface's palette, not the volume's.
+      const volume = this.panelVolumes.get(slot)
+      if (volume) {
+        const bars = document.createElement('div')
+        bars.className = 'panel-volume-bars'
+        if (legendOn) {
+          bars.appendChild(renderColorbar({ scale: volume.spec.scale, display: DEFAULT_DISPLAY, title: volume.title }))
+          if (scale && dataset) {
+            bars.appendChild(renderColorbar({
+              scale,
+              display: this.colorScaleDisplay,
+              title: dataset.title,
+              onOpen: () => this.openColorbarControls(scale),
+            }))
+            anyColorbar = true
+          }
+        }
+        const legend = renderVolumeLegend({
+          view: volume.view,
+          baseDensityPerKm: volume.initialView.densityPerKm,
+          onOpen: () => this.openVolumeControlsFor(slot),
+          colorbar: bars.childElementCount ? bars : null,
+        })
+        const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
+        if (chip) this.volumeChips.set(slot, chip)
+        this.viewports.setPanelLegend(slot, null)
+        this.viewports.setPanelColorbar(slot, legend)
+        continue
+      }
+      this.volumeChips.delete(slot)
+
       if (showFloating && scale && dataset) {
         this.viewports.setPanelLegend(slot, null)
         this.viewports.setPanelColorbar(slot, renderColorbar({
@@ -2037,6 +2169,7 @@ class InteractiveSphere {
     // unloaded or swapped for a picture — so an open controls popover
     // is adjusting the colours of nothing, and an open Analyze panel is
     // showing statistics for a frame that is no longer displayed.
+    if (this.panelVolumes.size === 0) closeVolumeControls()
     if (!anyColorbar) {
       closeDisplayControls()
       closeAnalyzeUI()
@@ -2057,6 +2190,8 @@ class InteractiveSphere {
    * than not comparing them.
    */
   private openColorbarControls(scale: NonNullable<Dataset['colorScale']>): void {
+    // Both open in the same corner.
+    closeVolumeControls()
     openDisplayControls({
       scale,
       display: this.colorScaleDisplay,
@@ -3086,6 +3221,8 @@ class InteractiveSphere {
     if (newCount < oldCount) {
       // Tear down slots that are being removed
       for (let i = newCount; i < oldCount; i++) {
+        this.panelVolumes.delete(i)
+        this.volumeChips.delete(i)
         const panel = this.panelStates[i]
         if (!panel) continue
         this.cancelSiblingSeekUpload(i)

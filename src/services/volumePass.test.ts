@@ -9,8 +9,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { latLonToDirection } from '../output/equirectRtt'
-import { DEFAULT_VOLUME_VIEW, invert4, pixelRays, toMarchFrame, volumeViewProblem, type Vec3 } from './volumePass'
-import { VOLUME_MAX_STEPS } from './volumeRaymarch'
+import { invert4, pixelRays, toMarchFrame, type Vec3 } from './volumePass'
 
 type Mat4 = number[]
 
@@ -106,29 +105,5 @@ describe('toMarchFrame', () => {
       expect(got[1]).toBeCloseTo(want.y, 12)
       expect(got[2]).toBeCloseTo(want.z, 12)
     }
-  })
-})
-
-describe('volumeViewProblem', () => {
-  it('takes the default view', () => {
-    expect(volumeViewProblem(DEFAULT_VOLUME_VIEW)).toBeNull()
-    expect(Object.isFrozen(DEFAULT_VOLUME_VIEW)).toBe(true)
-  })
-
-  it.each([
-    ['no exaggeration', { exaggeration: 0 }],
-    ['a NaN exaggeration', { exaggeration: Number.NaN }],
-    ['a negative density', { densityPerKm: -0.1 }],
-    ['an infinite density', { densityPerKm: Number.POSITIVE_INFINITY }],
-    ['no steps', { steps: 0 }],
-    ['fractional steps', { steps: 1.5 }],
-    ['more steps than the loop allows', { steps: VOLUME_MAX_STEPS + 1 }],
-    ['voxels that are not a boolean', { voxels: 1 as unknown as boolean }],
-  ])('refuses %s', (_, change) => {
-    expect(volumeViewProblem({ ...DEFAULT_VOLUME_VIEW, ...change })).not.toBeNull()
-  })
-
-  it("takes clear air and the loop's limit", () => {
-    expect(volumeViewProblem({ ...DEFAULT_VOLUME_VIEW, densityPerKm: 0, steps: VOLUME_MAX_STEPS })).toBeNull()
   })
 })

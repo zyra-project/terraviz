@@ -55,7 +55,8 @@ import {
 import { computeTransmittanceLut } from './atmosphereLut'
 import { EARTH_ASSET_BASE } from '../config/endpoints'
 import type { AssemblyDecision, VolumeFrameSource } from './volumeAtlas'
-import type { VolumePass, VolumeSpec, VolumeView } from './volumePass'
+import type { VolumePass, VolumeSpec } from './volumePass'
+import { volumeViewProblem, type VolumeView } from './volumeView'
 
 // Pick step counts once at module load. The shader source is a
 // top-level constant in this file (compiled when the layer is
@@ -1338,9 +1339,8 @@ export interface EarthTileLayerControl {
    */
   addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult
   /** Exaggeration, density, steps and voxels for the volume. A view the
-   *  pass refuses (`volumeViewProblem`) is logged and ignored, keeping
-   *  the last one it accepted; before the pass's module has loaded it is
-   *  checked when the module arrives. */
+   *  pass would refuse (`volumeViewProblem`) is logged and ignored,
+   *  keeping the last one accepted. */
   setVolumeView(view: VolumeView): void
 }
 
@@ -1426,11 +1426,9 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   let volumeSpec: VolumeSpec | null = null
   let volumeView: VolumeView | null = null
   let volumePendingFrame: VolumeFrameSource | null = null
-  /** Whether the pass would take `view`; a refusal is logged. Before the
-   *  module has loaded nothing can be checked, and the view is checked
-   *  when it arrives. */
+  /** Whether the pass would take `view`; a refusal is logged. */
   const acceptVolumeView = (view: VolumeView): boolean => {
-    const problem = volumeModule?.volumeViewProblem(view)
+    const problem = volumeViewProblem(view)
     if (problem) logger.warn('[EarthTileLayer] volume view refused:', problem)
     return !problem
   }
@@ -1447,7 +1445,6 @@ export function createEarthTileLayer(): EarthTileLayerControl {
           m => {
             volumeModuleLoading = false
             volumeModule = m
-            if (volumeView && !acceptVolumeView(volumeView)) volumeView = null
             applyVolume()
             mapRef?.triggerRepaint()
           },

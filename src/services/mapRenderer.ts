@@ -19,6 +19,10 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, VisibilitySpecification } from 'maplibre-gl'
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
+import type { VolumeFrameResult } from './earthTileLayer'
+import type { VolumeFrameSource } from './volumeAtlas'
+import type { VolumeSpec } from './volumePass'
+import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
   Dataset,
@@ -105,6 +109,17 @@ const DEFAULT_ZOOM = 2.3
 // Zoom limits: ~0.5 shows the full globe, ~8 is the max detail for GIBS tiles
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 8
+
+/** The pitch a volume is seen at (docs/VOLUMETRIC_DATA_PLAN.md Part 4),
+ *  and the pitch from which the viewer counts as having tilted already. */
+const VOLUME_PITCH_DEG = 50
+const VOLUME_TILTED_FROM_DEG = 10
+
+/** A camera ease's length, or none for a viewer who asks for reduced motion. */
+function cameraEaseMs(ms: number): number {
+  const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  return reduce ? 0 : ms
+}
 // Approximate conversion: Three.js camera.z [1.15, 3.6] → MapLibre zoom [8, 0.5]
 // altitude (km) → zoom: Earth radius ≈ 6371 km, each zoom level halves the view
 const EARTH_RADIUS_KM = 6371
@@ -377,6 +392,14 @@ export class MapRenderer implements GlobeRenderer {
   private autoRotating = false
   private rotationRate = 1.0 // 1.0 = default (30° per 10s)
   private earthLayer: EarthTileLayerControl | null = null
+  /** The volume on this globe and how it is drawn, kept here as well as
+   *  in the layer so one set before the style loads is applied once the
+   *  layer exists. */
+  private volume: { spec: VolumeSpec; view: VolumeView } | null = null
+  private pendingVolumeFrame: VolumeFrameSource | null = null
+  /** Whether the Earth's own effects are showing (no surface dataset):
+   *  MapLibre's atmosphere glow follows them, and a volume. */
+  private earthEffectsShown = true
   private pendingTexture: HTMLCanvasElement | HTMLImageElement | null = null
   private pendingVideo: HTMLVideoElement | null = null
   /** Phase 3e: dataset overlay options buffered alongside the pending
@@ -740,27 +763,13 @@ export class MapRenderer implements GlobeRenderer {
     // the ground a column covers on screen lies behind it.
     this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
 
-    // Dev server only: `?volumeFixture` puts a synthetic smoke volume
-    // over the globe (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md) and tilts
-    // the camera over it; `?volumeFixture=limb` instead puts it on the
-    // northern limb, where its columns rise against the stars. The branch
-    // is dead in a production build, so the fixture module and its import
-    // are dropped from the bundle.
-    const fixtureView = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('volumeFixture') : null
-    if (import.meta.env.DEV && fixtureView !== null) {
-      const layer = this.earthLayer
-      void import('./volumeFixture').then(
-        ({ buildVolumeFixture }) => {
-          if (!this.map || this.earthLayer !== layer) return
-          const fixture = buildVolumeFixture()
-          layer.setVolume({ layout: fixture.layout, scale: fixture.scale })
-          layer.addVolumeFrame(fixture.plane)
-          this.map.jumpTo(
-            fixtureView === 'limb' ? { center: [-100, -45], zoom: 0.8, pitch: 0 } : { center: [-100, 37], zoom: 3.2, pitch: 55 },
-          )
-        },
-        e => logger.warn('[MapRenderer] volume fixture did not load:', e),
-      )
+    // A volume set before the layer existed.
+    if (this.volume) {
+      this.earthLayer.setVolumeView(this.volume.view)
+      this.earthLayer.setVolume(this.volume.spec)
+      if (this.pendingVolumeFrame) this.earthLayer.addVolumeFrame(this.pendingVolumeFrame)
+      this.pendingVolumeFrame = null
+      this.applySkyGlow()
     }
 
     // Re-apply the viewing transform before the buffered dataset, so
@@ -1304,6 +1313,7 @@ export class MapRenderer implements GlobeRenderer {
     const id = `contours-${++this.highlightCounter}`
     const sourceId = `${id}-source`
     this.map.addSource(sourceId, { type: 'geojson', data })
+    const before = this.groundOverlayBefore()
     this.map.addLayer({
       id: `${id}-halo`,
       type: 'line',
@@ -1312,7 +1322,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': 'rgba(0, 0, 0, 0.55)',
         'line-width': 3.5,
       },
-    })
+    }, before)
     this.map.addLayer({
       id: `${id}-line`,
       type: 'line',
@@ -1321,7 +1331,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': ['get', 'color'],
         'line-width': 1.5,
       },
-    })
+    }, before)
     this.contourId = id
   }
 
@@ -1515,9 +1525,23 @@ export class MapRenderer implements GlobeRenderer {
 
   // --- Custom layers (for Phase 1+) ---
 
-  /** Add a custom layer (e.g. day/night blend, clouds). */
+  /** Add a custom layer (e.g. day/night blend, clouds); with no
+   *  `beforeId`, below the volume, as every ground overlay goes. */
   addCustomLayer(layer: CustomLayerInterface, beforeId?: string): void {
-    this.map?.addLayer(layer as unknown as maplibregl.LayerSpecification, beforeId)
+    this.map?.addLayer(layer as unknown as maplibregl.LayerSpecification, beforeId ?? this.groundOverlayBefore())
+  }
+
+  /**
+   * Where a layer drawn on the ground goes: below the volume's layer,
+   * which is the last of the globe's. A volume writes no depth, so its
+   * layer is last for the stars' sake, and anything on the ground that a
+   * column covers on screen lies behind the column; added on top, a
+   * region outline or a contour would be drawn over smoke standing in
+   * front of it. `undefined` (the top) before the globe's layers exist.
+   */
+  private groundOverlayBefore(): string | undefined {
+    const id = this.earthLayer ? (this.earthLayer.volumeLayer as { id: string }).id : null
+    return id && this.map?.getLayer(id) ? id : undefined
   }
 
   // --- Canvas description ---
@@ -1653,7 +1677,8 @@ export class MapRenderer implements GlobeRenderer {
   removeNightLights(): void {
     this.earthLayer?.setVisible(false)
     // Also hide the atmosphere glow since it conflicts with dataset overlays
-    try { this.map?.setSky({ 'atmosphere-blend': 0 }) } catch { /* noop */ }
+    this.earthEffectsShown = false
+    this.applySkyGlow()
   }
 
   /** Update sun direction and re-show the earth tile layer + atmosphere. */
@@ -1667,14 +1692,86 @@ export class MapRenderer implements GlobeRenderer {
     try { this.map?.setLayoutProperty('blue-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
     try { this.map?.setLayoutProperty('black-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
     // Restore atmosphere glow (may have been hidden for dataset overlay)
+    this.earthEffectsShown = true
+    this.applySkyGlow()
+  }
+
+  /**
+   * MapLibre's atmosphere glow, shown only over the Earth's own effects
+   * and never with a volume. The glow draws after every layer and
+   * integrates its own 100 km shell, so over a volume it would wash the
+   * foot of each column rising past the limb and not the rest: the seam
+   * drawing the volume after the earth layer's atmosphere avoids. That
+   * layer's own halo stays, under the volume.
+   */
+  private applySkyGlow(): void {
+    const on = this.earthEffectsShown && !this.volume
     try {
       this.map?.setSky({
-        'atmosphere-blend': [
-          'interpolate', ['linear'], ['zoom'],
-          0, 1, 5, 1, 7, 0,
-        ] as any,
+        'atmosphere-blend': on
+          ? (['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] as any)
+          : 0,
       })
     } catch { /* noop */ }
+  }
+
+  // --- Volume (docs/VOLUMETRIC_DATA_PLAN.md Part 4) ---
+
+  /**
+   * Show a volume on this globe, or none, at `view` or the view its
+   * layout opens at (`volumeViewFor`). Held until the globe's layer
+   * exists, as a dataset is.
+   */
+  setVolume(spec: VolumeSpec | null, view?: VolumeView): void {
+    this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
+    this.pendingVolumeFrame = null
+    if (this.earthLayer) {
+      if (this.volume) this.earthLayer.setVolumeView(this.volume.view)
+      this.earthLayer.setVolume(spec)
+    }
+    this.applySkyGlow()
+  }
+
+  /** Offer the volume one decoded frame (`EarthTileLayerControl.addVolumeFrame`). */
+  addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult {
+    if (!this.volume) return null
+    if (!this.earthLayer) {
+      this.pendingVolumeFrame = source
+      return { kind: 'held' }
+    }
+    return this.earthLayer.addVolumeFrame(source)
+  }
+
+  /** How the volume is drawn; ignored with no volume. */
+  setVolumeView(view: VolumeView): void {
+    if (!this.volume) return
+    this.volume.view = { ...view }
+    this.earthLayer?.setVolumeView(view)
+  }
+
+  /** Whether the camera is tilted enough to show heights. */
+  isTilted(): boolean {
+    return (this.map?.getPitch() ?? 0) >= VOLUME_TILTED_FROM_DEG
+  }
+
+  /** Ease between flat and the pitch a volume is seen at, keeping the
+   *  rest of the camera (MapLibre's tilt gestures are not discoverable). */
+  setTilted(tilted: boolean): void {
+    this.map?.easeTo({ pitch: tilted ? VOLUME_PITCH_DEG : 0, duration: cameraEaseMs(1200) })
+  }
+
+  /**
+   * Bring a volume into view: its box framed at about 50° pitch, unless
+   * the viewer has already tilted, who is then left where they are.
+   * `box` is the layout's (`w > e` crosses the antimeridian).
+   */
+  frameVolume(box: { n: number; s: number; w: number; e: number }): void {
+    const map = this.map
+    if (!map || this.isTilted()) return
+    const east = box.w > box.e ? box.e + 360 : box.e
+    const camera = map.cameraForBounds([[box.w, box.s], [east, box.n]], { padding: 40 })
+    if (!camera?.center || camera.zoom === undefined) return
+    map.easeTo({ center: camera.center, zoom: camera.zoom, pitch: VOLUME_PITCH_DEG, duration: cameraEaseMs(2500) })
   }
 
   /** Clear sun override — reverts to real-time sun position.
@@ -1762,6 +1859,7 @@ export class MapRenderer implements GlobeRenderer {
     const id = `highlight-${++this.highlightCounter}`
     const sourceId = `${id}-source`
     this.map.addSource(sourceId, { type: 'geojson', data: geojson })
+    const before = this.groundOverlayBefore()
     this.map.addLayer({
       id: `${id}-fill`,
       type: 'fill',
@@ -1770,7 +1868,7 @@ export class MapRenderer implements GlobeRenderer {
         'fill-color': options?.color ?? 'rgba(77, 166, 255, 0.3)',
         'fill-opacity': options?.opacity ?? 0.3,
       },
-    })
+    }, before)
     this.map.addLayer({
       id: `${id}-outline`,
       type: 'line',
@@ -1779,7 +1877,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': options?.color ?? '#4da6ff',
         'line-width': 2,
       },
-    })
+    }, before)
     return id
   }
 

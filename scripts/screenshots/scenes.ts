@@ -502,6 +502,26 @@ export const scenes: Scene[] = [
   },
 
   {
+    name: 'volume-controls',
+    description:
+      'A 3D volume (the dev server\'s synthetic smoke fixture) with its "Vertical ×50" disclosure chip over the colorbar, and the 3D view controls opened from the chip: exaggeration, opacity, show voxels, tilted view',
+    fixtures: catalogReportFixtures(),
+    // The march runs on the WebGL globe, heavier than any other globe
+    // scene; the controls are captured as a crop.
+    skipWeblate: true,
+    crop: '.volume-controls',
+    async setup(page) {
+      // `?volumeFixture` exists only under the dev server, which is
+      // what the capture tools run against.
+      await gotoApp(page, '/?volumeFixture')
+      const chip = page.locator('.panel-volume-chip').first()
+      await chip.waitFor({ state: 'visible' })
+      await chip.click()
+      await page.locator('.volume-controls').waitFor({ state: 'visible' })
+    },
+  },
+
+  {
     name: 'analyze-panel',
     description:
       'Analyze panel for a data-encoded dataset — region picker, palette-coloured histogram, area-weighted statistics, coverage, the quantisation caveat, and a drawn transect with its value profile. NOT captured: the zonal profile (between the statistics and the transect) and the contour section (below it). Both fall outside the full shot and this scene\'s single crop — see the note on `crop` below',

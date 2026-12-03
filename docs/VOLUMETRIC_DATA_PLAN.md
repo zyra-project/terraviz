@@ -1173,7 +1173,10 @@ more smoke than there is. The cost: a horizontal ray through a
 500 km plume crosses 500 km of smoke, and side views saturate fast.
 That is physically honest and visually harsh. A **density** control
 (a gain on extinction, disclosed like the exaggeration) is the knob
-for it.
+for it. Phase 2d built it as **Opacity**, not density: the gain
+changes how strongly the smoke is drawn, not what was measured, and
+"density ×2" reads as twice the smoke, which is the claim the
+true-length integration above exists to avoid.
 
 Front-to-back accumulation with early exit at transmittance < 0.01. A
 per-pixel jittered start offset hides banding at low step counts.
@@ -1271,8 +1274,15 @@ that is not there.
   it, so labels and borders under the volume are right. Seen on
   SwiftShader with the fixture's `?volumeFixture=limb` view (the plume
   over the northern limb) and the tilted one (its top above the
-  horizon). MapLibre's own atmosphere glow still draws after every
-  layer, the volume included, as it does over the stars.
+  horizon). **As built in 2d, two consequences of drawing last.**
+  MapLibre's own atmosphere glow (`atmosphere-blend`) is turned off
+  while a volume shows: it draws after every layer over its own 100 km
+  shell, so it washed the foot of each column rising past the limb and
+  not the rest, the same seam the order above avoids; the globe
+  layer's own halo stays, under the volume. And ground overlays (a
+  region outline, contours, any custom layer added with no position)
+  go **under** the volume's layer, since an outline drawn on top
+  would cover smoke standing in front of it.
 - **Terrain.** With MapLibre terrain on, the shell floor lifts by the
   surface tile × 5, read from `mapRenderer` rather than restated. The
   custom layer does not read MapLibre's depth buffer, and does not
@@ -1286,16 +1296,35 @@ that is not there.
   has already tilted. A **3D view** toggle in the volume controls
   eases between flat and tilted, because MapLibre's tilt gestures
   (right-drag, Ctrl-drag, two-finger drag) are not discoverable.
+  **As built (2d):** "already tilted" is a pitch of 10° or more, the
+  toggle is labelled **Tilted view** (the panel itself is titled "3D
+  view") and its hint names the gestures, and both camera moves jump
+  rather than ease for a viewer whose browser asks for reduced
+  motion.
 - **Controls.** Beside the colorbar: **exaggeration** (log slider
   1×–200×, starting at the sidecar's `defaultExaggeration`),
   **density**, **show voxels**, **3D view**. All are uniforms, so all
   are instant. New strings go through `t()`. Accessibility routes
   through the **Section 508 Accessibility Specialist** (sliders need
-  value text, not only position).
+  value text, not only position). **As built (2d,
+  `volumeControlsUI.ts`):** a popover in the colorbar's corner, opened
+  from the chip below as the colorbar opens the colour controls (the
+  two replace each other). Exaggeration and **opacity** (a gain of
+  0.1× to 10× on the volume's own extinction, see Part 3) are
+  logarithmic, so a factor of two costs the same travel anywhere, and
+  both are rounded to two significant figures before they reach the
+  globe, so the chip prints the number the shader draws with; their
+  value text reads "50 times". Then show voxels, the tilt toggle, and
+  a reset to the view the volume opened at. A change applies to every
+  panel showing a volume, as the layout's camera lockstep does.
 - **Disclosure.** Whenever the volume is visible at anything but 1×,
   the screen says so: a persistent "Vertical ×40" chip. Exaggeration
   is to a 3D view what colour limits are to a 2D one, and a
-  screenshot without it misleads.
+  screenshot without it misleads. **As built (2d):** the chip shows
+  at 1× too ("Vertical ×1" is a fact worth stating, and a chip that
+  vanished at one setting would read as a missing legend), adds
+  "Opacity ×2" whenever the opacity is not the volume's own, and stays
+  on screen when the Legend toggle hides the colorbars beside it.
 - **Multi-globe layouts** work without special cases: each panel's
   layer draws its own volume from its own single decoder, the same
   cost as any video dataset.
@@ -1415,7 +1444,7 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here | Can run beside 2–3 once Phase 1 fixes the sidecar. Native resolution over CONUS waits on HEVC delivery |
 | **5 — readout and analysis** | CPU picking, vertical profile, curtain, volume stats | |
@@ -1913,7 +1942,10 @@ near-surface choice is detected, not assumed.
   feature shows the companion, and a row without `volume` renders
   byte-identically to today.
 - **Gates:** `npm run type-check`, `npm run test`, and a visual-report
-  `Scene` for the tilted volume with the globe masked.
+  `Scene` for the tilted volume with the globe masked. Built as
+  `volume-controls` (2d): the fixture tilted under a masked globe,
+  with the chip and the opened controls, which are what the scene can
+  see once the globe is masked.
 
 ## Open questions
 

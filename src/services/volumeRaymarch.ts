@@ -46,6 +46,7 @@ import {
   type VolumeLayout,
 } from '../types/volume-layout'
 import { directionToLatLon, type Vec3 } from '../output/equirectRtt'
+import { VOLUME_MAX_STEPS } from './volumeView'
 
 /** The radius the shell is built on, in metres. */
 export const EARTH_RADIUS_M = 6_371_000
@@ -480,8 +481,9 @@ export function readVoxel(
 
 // --- the GLSL ------------------------------------------------------------------
 
-/** The most steps a ray takes: the shader's loop bound. */
-export const VOLUME_MAX_STEPS = 512
+// The shader's loop bound lives with the view's rule (`volumeView`), which
+// the layer and the controls load without the march.
+export { VOLUME_MAX_STEPS }
 
 /** A number as a GLSL float literal, which needs its decimal point. */
 const glslFloat = (x: number): string => {

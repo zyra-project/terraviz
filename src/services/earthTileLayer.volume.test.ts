@@ -47,8 +47,7 @@ vi.mock('./volumePass', () => {
       fake.log.push('dispose')
     }
   }
-  const volumeViewProblem = (v: { steps: number }) => (Number.isInteger(v.steps) && v.steps >= 1 ? null : 'steps')
-  return { VolumePass, volumeViewProblem }
+  return { VolumePass }
 })
 
 import { createEarthTileLayer } from './earthTileLayer'
@@ -110,7 +109,7 @@ describe('earthTileLayer volume', () => {
     expect(ctl.addVolumeFrame(frame('f1'))).toBeNull()
   })
 
-  it('drops a view the pass refuses, set before its module loaded, and shows the volume anyway', async () => {
+  it('drops a view the pass would refuse, set before the pass exists, and shows the volume anyway', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const ctl = createEarthTileLayer()
     ctl.setVolumeView(view(0))
@@ -118,7 +117,7 @@ describe('earthTileLayer volume', () => {
     await added(ctl)
     await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
     expect(fake.log).toEqual(['construct', 'setVolume A'])
-    expect(warn).toHaveBeenCalledWith('[EarthTileLayer] volume view refused:', 'steps')
+    expect(warn).toHaveBeenCalledWith('[EarthTileLayer] volume view refused:', expect.stringContaining('steps'))
     warn.mockRestore()
   })
 

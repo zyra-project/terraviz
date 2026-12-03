@@ -11,7 +11,8 @@
  * Also imported by the Node half, which packs the same frame from the
  * same field to march it on the CPU.
  */
-import { DEFAULT_VOLUME_VIEW, VolumePass, type VolumeView } from '../../src/services/volumePass'
+import { VolumePass } from '../../src/services/volumePass'
+import { DEFAULT_VOLUME_VIEW, type VolumeView } from '../../src/services/volumeView'
 import type { ColorScale } from '../../src/types/color-scale'
 import { fieldTexelInFrame, parseVolumeLayout, rasterRect, type VolumeLayout } from '../../src/types/volume-layout'
 
