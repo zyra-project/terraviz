@@ -126,6 +126,36 @@ let pendingGlobeActions: ChatAction[] = []
 /** Tracks dataset load actions clicked per message (implicit positive feedback). */
 const actionClickMap = new Map<string, string[]>()
 
+/** False when this node's operator turned feedback off (Node profile →
+ *  Features): replies carry no thumbs-up / thumbs-down. */
+let ratingsEnabled = true
+
+/**
+ * Apply the node's `feedback` feature switch to Orbit's reply ratings.
+ * Off means a reply offers no rating at all: the server discards a
+ * rating sent while feedback is off, so the buttons would only thank
+ * the visitor for something nobody reads. The speak button shares the
+ * ratings' row and stays.
+ *
+ * `main.ts` sets this before `initChatUI`, so normally no reply has
+ * been drawn yet. Ratings drawn earlier are removed, along with an
+ * open follow-up sheet, and focus on one of them moves to the chat
+ * input rather than dropping to the page.
+ */
+export function setRatingsEnabled(enabled: boolean): void {
+  ratingsEnabled = enabled
+  if (enabled) return
+  const active = document.activeElement
+  const drawn = document.querySelectorAll<HTMLElement>('.chat-feedback-btn, #chat-feedback-expansion')
+  const focusLost = !!active && Array.from(drawn).some(el => el.contains(active))
+  dismissFeedbackExpansion()
+  document.querySelectorAll('.chat-feedback-btn').forEach(btn => btn.remove())
+  document.querySelectorAll('.chat-feedback').forEach(row => {
+    if (!row.querySelector('button')) row.remove()
+  })
+  if (focusLost) document.getElementById('chat-input')?.focus()
+}
+
 /** Phase 1f/I — held across initChatUI calls so a re-init (test
  * teardown / hot reload) releases the prior listener instead of
  * accumulating them. Production calls initChatUI exactly once at
@@ -1960,11 +1990,14 @@ function renderMessage(msg: ChatMessage): string {
   const speakBtnHtml = canSpeakReplies()
     ? `<button class="chat-speak-btn" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(speakLabel)}" title="${escapeAttr(speakLabel)}">&#x1F50A;&#xFE0E;</button>`
     : ''
-  const feedbackHtml = msg.role === 'docent' && msg.text
+  const ratingHtml = ratingsEnabled
+    ? `<button class="chat-feedback-btn" data-feedback="thumbs-up" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsUpLabel)}" aria-pressed="false" title="${escapeAttr(thumbsUpLabel)}">&#x1F44D;&#xFE0E;</button>
+         <button class="chat-feedback-btn" data-feedback="thumbs-down" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsDownLabel)}" aria-pressed="false" title="${escapeAttr(thumbsDownLabel)}">&#x1F44E;&#xFE0E;</button>`
+    : ''
+  const feedbackHtml = msg.role === 'docent' && msg.text && (speakBtnHtml || ratingHtml)
     ? `<div class="chat-feedback">
          ${speakBtnHtml}
-         <button class="chat-feedback-btn" data-feedback="thumbs-up" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsUpLabel)}" aria-pressed="false" title="${escapeAttr(thumbsUpLabel)}">&#x1F44D;&#xFE0E;</button>
-         <button class="chat-feedback-btn" data-feedback="thumbs-down" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsDownLabel)}" aria-pressed="false" title="${escapeAttr(thumbsDownLabel)}">&#x1F44E;&#xFE0E;</button>
+         ${ratingHtml}
        </div>`
     : ''
   return `<div class="chat-msg ${roleClass}" data-msg-id="${escapeAttr(msg.id)}">
@@ -2519,6 +2552,7 @@ function buildFeedbackPayload(messageId: string, rating: FeedbackRating): Feedba
 
 /** Submit a single-click inline rating to the server, then show expansion. */
 async function submitInlineRating(messageId: string, rating: FeedbackRating, btn: HTMLButtonElement): Promise<void> {
+  if (!ratingsEnabled) return
   const payload = buildFeedbackPayload(messageId, rating)
 
   try {
@@ -2674,6 +2708,7 @@ function wireExpansionEvents(expansion: HTMLElement, messageId: string, rating: 
 
 /** Collect tags and comment from expansion, submit update to server. */
 async function submitFeedbackUpdate(expansion: HTMLElement, messageId: string, rating: FeedbackRating): Promise<void> {
+  if (!ratingsEnabled) return
   const tags: string[] = []
   expansion.querySelectorAll<HTMLElement>('.chat-feedback-tag[aria-pressed="true"]').forEach(tag => {
     if (tag.dataset.tag) tags.push(tag.dataset.tag)

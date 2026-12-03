@@ -21,7 +21,7 @@ vi.mock('../services/screenshotService', () => ({
 }))
 
 // Import after mocks are set up
-import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset } from './helpUI'
+import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled } from './helpUI'
 
 function setupDom(): void {
   document.body.innerHTML = `
@@ -176,6 +176,81 @@ describe('helpUI', () => {
       guideTab.dispatchEvent(evt)
       expect(guideTab.getAttribute('aria-selected')).toBe('true')
       expect(evt.defaultPrevented).toBe(false)
+    })
+  })
+
+  describe('a node with feedback turned off (setFeedbackEnabled)', () => {
+    afterEach(() => setFeedbackEnabled(true))
+
+    const isHidden = (id: string) => document.getElementById(id)!.classList.contains('hidden')
+
+    it('opens on the Guide tab alone, with no form built', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      expect(isHidden('help-tab-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-guide')).toBe(false)
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+      expect(document.activeElement).toBe(document.getElementById('help-tab-guide'))
+    })
+
+    it('leaves arrow keys on the lone Guide tab alone', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      const guideTab = document.getElementById('help-tab-guide')!
+      const evt = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      guideTab.dispatchEvent(evt)
+      expect(guideTab.getAttribute('aria-selected')).toBe('true')
+      expect(evt.defaultPrevented).toBe(false)
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+    })
+
+    it('labels the trigger as Help alone, keys included', () => {
+      setFeedbackEnabled(false)
+      const trigger = document.getElementById('help-trigger')!
+      expect(trigger.getAttribute('aria-label')).toBe('Help')
+      expect(trigger.getAttribute('title')).toBe('Help')
+      expect(trigger.getAttribute('data-i18n-aria-label')).toBe('help.button.label')
+      expect(trigger.getAttribute('data-i18n-title')).toBe('help.button.label')
+    })
+
+    it('removes a form already showing and moves focus to the Guide tab', () => {
+      openHelp()
+      document.getElementById('help-tab-feedback')!.click()
+      const textarea = document.getElementById('help-feedback-message') as HTMLTextAreaElement
+      textarea.value = 'A report the node would discard'
+      textarea.focus()
+      expect(document.activeElement).toBe(textarea)
+
+      setFeedbackEnabled(false)
+
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+      expect(isHidden('help-tabpanel-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-guide')).toBe(false)
+      const guideTab = document.getElementById('help-tab-guide')!
+      expect(guideTab.getAttribute('aria-selected')).toBe('true')
+      expect(document.activeElement).toBe(guideTab)
+      expect(submitMock).not.toHaveBeenCalled()
+    })
+
+    it('leaves focus alone when it was not on the feedback tab or form', () => {
+      openHelp()
+      const closeBtn = document.getElementById('help-close')!
+      closeBtn.focus()
+      setFeedbackEnabled(false)
+      expect(document.activeElement).toBe(closeBtn)
+    })
+
+    it('restores the tab, the form and the label when switched back on', () => {
+      setFeedbackEnabled(false)
+      setFeedbackEnabled(true)
+      openHelp()
+      expect(isHidden('help-tab-feedback')).toBe(false)
+      document.getElementById('help-tab-feedback')!.click()
+      expect(document.getElementById('help-feedback-form')).toBeTruthy()
+      const trigger = document.getElementById('help-trigger')!
+      expect(trigger.getAttribute('aria-label')).toBe('Open help and feedback')
+      expect(trigger.getAttribute('data-i18n-aria-label')).toBe('help.trigger.aria')
     })
   })
 

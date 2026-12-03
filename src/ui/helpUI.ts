@@ -12,6 +12,13 @@
  * Two triggers share one open/close handler:
  *   - #help-trigger — floating top-right, hidden when browse is open
  *   - #help-trigger-browse — inside the browse overlay header
+ *
+ * A node whose operator turned the `feedback` feature off
+ * ({@link setFeedbackEnabled}) gets no Feedback tab and no form. The
+ * server already discards what that form sends while the feature is
+ * off, so the form left visible told visitors "Thanks! Your feedback
+ * was received." for a report nobody would read. The server keeps
+ * discarding, for a page that missed the switch.
  */
 
 import type { GeneralFeedbackKind, GeneralFeedbackPayload, FeedbackKind } from '../types'
@@ -31,12 +38,68 @@ type TabKey = 'guide' | 'feedback'
 
 let currentTab: TabKey = 'guide'
 let isOpen = false
+/** False when this node's operator turned feedback off (Node profile
+ *  → Features). Set once per page load from the node profile. */
+let feedbackEnabled = true
 let lastTrigger: HTMLElement | null = null
 let activeDatasetId: string | null = null
 
 /** Called by main.ts when a dataset loads so bug reports can include it. */
 export function setActiveDataset(id: string | null): void {
   activeDatasetId = id
+}
+
+/** The trigger labels, by whether the panel offers feedback. A label
+ *  promising a form that is not there sends a screen-reader user
+ *  looking for it. */
+const TRIGGER_KEYS = {
+  withFeedback: { title: 'help.trigger.title', aria: 'help.trigger.aria' },
+  guideOnly: { title: 'help.button.label', aria: 'help.button.label' },
+} as const satisfies Record<string, { title: MessageKey; aria: MessageKey }>
+
+/** Label both triggers. The `data-i18n-*` keys move too, so a later
+ *  `applyI18nAttributes` pass writes the same label back. */
+function labelTriggers(): void {
+  const keys = feedbackEnabled ? TRIGGER_KEYS.withFeedback : TRIGGER_KEYS.guideOnly
+  for (const id of ['help-trigger', 'help-trigger-browse']) {
+    const el = document.getElementById(id)
+    if (!el) continue
+    el.setAttribute('data-i18n-title', keys.title)
+    el.setAttribute('data-i18n-aria-label', keys.aria)
+    el.setAttribute('title', t(keys.title))
+    el.setAttribute('aria-label', t(keys.aria))
+  }
+}
+
+/**
+ * Apply the node's `feedback` feature switch. Off hides the Feedback
+ * tab and removes its form, so nothing can be typed into it or sent;
+ * the Guide tab stays as the panel's only tab. Set once per page load,
+ * when the node profile read settles (`main.ts`), so a change reaches
+ * an open page on its next load.
+ *
+ * The panel can be opened before that answer lands. A form already
+ * built is then removed, and if it was showing, the Guide tab takes
+ * over and focus moves to it, so a keyboard user is not left on an
+ * element that no longer exists.
+ */
+export function setFeedbackEnabled(enabled: boolean): void {
+  feedbackEnabled = enabled
+  const feedbackTab = document.getElementById('help-tab-feedback')
+  const feedbackPanel = document.getElementById('help-tabpanel-feedback')
+  // Read before anything is hidden: afterwards the focused element is gone.
+  const active = document.activeElement
+  const focusLost = !enabled && !!active
+    && (!!feedbackTab?.contains(active) || !!feedbackPanel?.contains(active))
+  feedbackTab?.classList.toggle('hidden', !enabled)
+  labelTriggers()
+  if (enabled) return
+  if (feedbackPanel) {
+    feedbackPanel.innerHTML = ''
+    delete feedbackPanel.dataset.rendered
+  }
+  if (currentTab === 'feedback') selectTab('guide')
+  if (focusLost) document.getElementById('help-tab-guide')?.focus()
 }
 
 /** Whether the current viewport is a portrait phone (matches the CSS breakpoint). */
@@ -143,15 +206,17 @@ function renderPanelBody(): void {
     guidePanel.innerHTML = renderGuideHtml()
     guidePanel.dataset.rendered = 'true'
   }
-  if (feedbackPanel && !feedbackPanel.dataset.rendered) {
+  if (feedbackEnabled && feedbackPanel && !feedbackPanel.dataset.rendered) {
     feedbackPanel.innerHTML = renderFeedbackHtml()
     feedbackPanel.dataset.rendered = 'true'
     wireFeedbackForm()
   }
 }
 
-/** Switch the active tab. */
+/** Switch the active tab. The Feedback tab is refused while the node
+ *  has feedback off. */
 function selectTab(key: TabKey): void {
+  if (key === 'feedback' && !feedbackEnabled) key = 'guide'
   currentTab = key
   const tabs = document.querySelectorAll<HTMLElement>('.help-tab')
   tabs.forEach(tab => {
@@ -330,6 +395,8 @@ function wireFeedbackForm(): void {
 function onTabKeyDown(e: KeyboardEvent): void {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
   if (e.altKey || e.ctrlKey || e.metaKey) return
+  // With feedback off the Guide tab is the only one: nothing to move to.
+  if (!feedbackEnabled) return
   e.preventDefault()
   const next: TabKey = currentTab === 'guide' ? 'feedback' : 'guide'
   selectTab(next)

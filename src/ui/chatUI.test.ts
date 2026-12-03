@@ -15,6 +15,7 @@ import {
   showChatTrigger,
   isOrbitAvailable,
   setOrbitAvailable,
+  setRatingsEnabled,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
 import { loadConfig } from '../services/docentService'
@@ -1358,6 +1359,78 @@ describe('feedback mechanism', () => {
     })
 
     fetchSpy.mockRestore()
+  })
+})
+
+describe('a node with feedback turned off (setRatingsEnabled)', () => {
+  afterEach(() => setRatingsEnabled(true))
+
+  const session = {
+    messages: [
+      { id: 'u1', role: 'user', text: 'hello', timestamp: 1 },
+      { id: 'd1', role: 'docent', text: 'Hi there!', timestamp: 2 },
+    ],
+  }
+
+  it('draws replies with no rating buttons and no empty rating row', () => {
+    setRatingsEnabled(false)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const docentMsg = document.querySelector('#chat-messages [data-msg-id="d1"]')!
+    expect(docentMsg.querySelector('.chat-msg-text')?.textContent).toContain('Hi there!')
+    expect(docentMsg.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // The row is shared with the speak button; it is drawn only to hold one.
+    docentMsg.querySelectorAll('.chat-feedback').forEach(row => {
+      expect(row.querySelector('button')).not.toBeNull()
+    })
+  })
+
+  it('takes away ratings already drawn, with their follow-up sheet, and rescues focus', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const thumbsUp = document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement
+    thumbsUp.click()
+    await vi.waitFor(() => {
+      expect(document.getElementById('chat-feedback-expansion')).not.toBeNull()
+    })
+    const tag = document.querySelector('.chat-feedback-tag') as HTMLElement
+    tag.focus()
+    expect(document.activeElement).toBe(tag)
+
+    setRatingsEnabled(false)
+
+    expect(document.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    await vi.waitFor(() => {
+      expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    })
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    // Only the first rating reached the server; nothing follows it.
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('leaves focus alone when it was not on a rating', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('draws ratings again once switched back on', () => {
+    setRatingsEnabled(false)
+    setRatingsEnabled(true)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    expect(document.querySelectorAll('[data-msg-id="d1"] .chat-feedback-btn')).toHaveLength(2)
   })
 })
 
