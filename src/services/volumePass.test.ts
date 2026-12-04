@@ -8,7 +8,7 @@
  * by, over a context that draws nothing. The draw itself needs WebGL;
  * the march it runs is held to its mirror by `scripts/volume-parity`.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { latLonToDirection } from '../output/equirectRtt'
 import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
 import { buildLevelLut, parseVolumeLayout, type VolumeBox, type VolumeLayout } from '../types/volume-layout'
@@ -27,6 +27,22 @@ import { footprintTexelCount, marchFootprint, marchRay, type TexelRect, type Vol
 import { DEFAULT_VOLUME_VIEW } from './volumeView'
 
 type Mat4 = number[]
+
+/** What the stand-in atlas's snapshot reads, per test. Building a real
+ *  atlas needs WebGL; `setVolume` runs as written around this one. */
+const atlasReads = vi.hoisted(() => ({ read: null as ((rects: never) => unknown) | null }))
+vi.mock('./volumeAtlas', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./volumeAtlas')>()
+  class VolumeAtlas {
+    texture = {}
+    levelLut = {}
+    readShown(rects: never) {
+      return atlasReads.read!(rects)
+    }
+    dispose() {}
+  }
+  return { ...real, VolumeAtlas }
+})
 
 /** Column-major product a · b. */
 function mul(a: Mat4, b: Mat4): Mat4 {
@@ -320,22 +336,31 @@ describe('the readout', () => {
   })
 
   describe("the pass's pick", () => {
-    /** A pass showing a volume over a context whose every call does
-     *  nothing, its atlas's snapshot a reader over `field`. */
+    /** A pass showing a volume, set by `setVolume`, over a context whose
+     *  every call does nothing, its atlas's snapshot a reader over `field`. */
     function passOver(l: VolumeLayout, field: (level: number, col: number, row: number) => number) {
       let lost = false
       const gl = new Proxy({}, {
-        get: (_, k) => (k === 'isContextLost' ? () => lost : typeof k === 'string' && /^[A-Z0-9_]+$/.test(k) ? 0 : () => null),
+        get: (_, k) => {
+          if (k === 'isContextLost') return () => lost
+          if (typeof k !== 'string') return undefined
+          if (/^[A-Z0-9_]+$/.test(k)) return 0
+          return k.startsWith('create') ? () => ({}) : () => null
+        },
       }) as WebGL2RenderingContext
       const { read, asked } = reader(l, field)
-      const atlas = { texture: {}, levelLut: {}, readShown: read, dispose: () => {} }
+      atlasReads.read = read as never
+      // The constructor compiles the march, which needs WebGL: its own
+      // fields are set as it sets them, and the rest is the class's.
       const pass = Object.create(VolumePass.prototype) as VolumePass
       Object.assign(pass, {
-        gl, program: {}, vao: {}, locations: new Map(), atlas, lut: {},
-        spec: { layout: l, scale: SCALE }, lutBytes: buildColorScaleLut(SCALE), levelLutValues: buildLevelLut(l),
+        gl, program: {}, vao: {}, locations: new Map(),
+        atlas: null, lut: null, spec: null, lutBytes: null, levelLutValues: null,
         view: { ...DEFAULT_VOLUME_VIEW }, failed: null, drawn: null,
       })
-      return { pass, asked, atlas, lose: () => { lost = true } }
+      pass.setVolume({ layout: l, scale: SCALE })
+      expect(pass.failure).toBeNull()
+      return { pass, asked, lose: () => { lost = true } }
     }
     /** MapLibre's matrix for a camera 0.3 radii over a place, looking at the centre of the Earth. */
     function overheadMatrix(lat: number, lon: number): Mat4 {
@@ -359,33 +384,38 @@ describe('the readout', () => {
 
     it('reads nothing once a frame draws no volume', () => {
       const { pass } = passOver(l, field)
-      pass.draw(m)
+      expect(pass.draw(m)).toBe(true)
+      expect(pass.pick(0, 0)).not.toBeNull()
       pass.skipFrame()
       expect(pass.pick(0, 0)).toBeNull()
       // Nor after a draw that drew nothing: a matrix with no camera.
-      pass.draw(m)
+      expect(pass.draw(m)).toBe(true)
+      expect(pass.pick(0, 0)).not.toBeNull()
       const ortho = mul([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.2, 0, 0, 0, -1, 1], lookAt([0, 0, 3], [0, 0, 0], [0, 1, 0]))
       expect(pass.draw(ortho)).toBe(false)
       expect(pass.pick(0, 0)).toBeNull()
     })
 
     it("does not read a new volume by the last one's frame", () => {
-      const { pass, atlas } = passOver(l, field)
-      pass.draw(m)
-      // The volume is replaced: released, and built again, not yet drawn.
-      const inner = pass as unknown as { release(): void } & Record<string, unknown>
-      const built = { atlas, lut: {}, spec: inner.spec, lutBytes: inner.lutBytes, levelLutValues: inner.levelLutValues }
-      inner.release()
-      Object.assign(pass, built)
+      const { pass } = passOver(l, field)
+      expect(pass.draw(m)).toBe(true)
+      expect(pass.pick(0, 0)).not.toBeNull()
+      pass.setVolume({ layout: l, scale: SCALE })
+      expect(pass.failure).toBeNull()
       expect(pass.pick(0, 0)).toBeNull()
+      // Until it is drawn.
+      expect(pass.draw(m)).toBe(true)
+      expect(pass.pick(0, 0)).not.toBeNull()
     })
 
     it('reads nothing on a lost context, where nothing shows', () => {
       const { pass, asked, lose } = passOver(l, field)
-      pass.draw(m)
+      expect(pass.draw(m)).toBe(true)
+      expect(pass.pick(0, 0)).not.toBeNull()
+      const reads = asked.length
       lose()
       expect(pass.pick(0, 0)).toBeNull()
-      expect(asked).toHaveLength(0)
+      expect(asked).toHaveLength(reads)
     })
   })
 })
