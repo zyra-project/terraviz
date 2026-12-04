@@ -126,6 +126,11 @@ export function runPassCase(job: PassJob): PassResult {
     gl.readPixels(0, 0, job.width, job.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
     // The readout reads back from the GPU: the canvas is read first, so a
     // readback that spoiled it would show above rather than hide here.
+    // The view changes after the draw, as a slider moved between frames
+    // does: the readout must answer for the frame on screen, so it uses
+    // the view that frame was drawn with and this one changes nothing.
+    const view = job.view ?? DEFAULT_VOLUME_VIEW
+    pass.setView({ ...view, exaggeration: view.exaggeration * 2, densityPerKm: view.densityPerKm * 3 })
     const picks = job.picks.map(([x, y]) => {
       const p = pass!.pick(x, y)
       if (p === 'unread') return 'unread'

@@ -261,6 +261,11 @@ export const PASS_FAULTS: PassFault[] = [
     find: 'heightM: layout.levels[voxel.level].heightM,',
     replace: 'heightM: r.pick.heightM,',
   },
+  {
+    name: 'the readout with the view set since the draw',
+    find: 'drawn.view, (rects)',
+    replace: 'this.view, (rects)',
+  },
 ]
 
 /** Apply a fault's substitution, refusing one whose text is not there exactly once. */

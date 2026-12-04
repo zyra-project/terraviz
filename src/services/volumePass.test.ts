@@ -16,12 +16,12 @@ import {
   pickVolumeRay,
   pixelRays,
   toMarchFrame,
-  VOLUME_PICK_MIN_ALPHA,
   volumePickSteps,
   type PixelRays,
   type Vec3,
 } from './volumePass'
-import { marchRay, type TexelRect, type VolumeTexels } from './volumeRaymarch'
+import { VOLUME_READ_MARGIN } from './volumeAtlas'
+import { footprintTexelCount, marchFootprint, marchRay, type TexelRect, type VolumeTexels } from './volumeRaymarch'
 import { DEFAULT_VOLUME_VIEW } from './volumeView'
 
 type Mat4 = number[]
@@ -229,8 +229,9 @@ describe('the readout', () => {
     const missed = reader(l, () => 200)
     expect(pickVolumeRay(away, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, missed.read)).toBeNull()
     expect(missed.asked).toHaveLength(0)
-    // A snapshot that could not be taken reads as nothing.
-    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, () => null)).toBeNull()
+    // A snapshot that could not be taken, over a volume on screen, is a
+    // value that could not be read, not the surface behind it.
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, () => null)).toBe('unread')
   })
 
   it('leaves a pixel the volume barely changes to the surface', () => {
@@ -245,14 +246,15 @@ describe('the readout', () => {
       return marchRay({ x: eye[0], y: eye[1], z: eye[2] }, { x: d[0], y: d[1], z: d[2] }, full,
         { ...view, steps: volumePickSteps(l, view.steps), jitter: 0.5 }).alpha
     }
-    // A drawn code whose pixel is under four 8-bit steps (one layer of
-    // 13 is about half a step), and the first over them.
+    // A code whose pixel is two to four 8-bit steps (one layer of 13 is
+    // about half a step), and the first at four or more: the threshold
+    // is four steps, not merely some threshold.
     let faint = -1
     let seen = -1
     for (let code = 13; code < 256; code++) {
-      const a = alphaFor(code)
-      if (a > 0 && a < VOLUME_PICK_MIN_ALPHA && faint < 0) faint = code
-      if (a >= VOLUME_PICK_MIN_ALPHA) {
+      const a = alphaFor(code) * 255
+      if (a >= 2 && a < 4 && faint < 0) faint = code
+      if (a >= 4) {
         seen = code
         break
       }
@@ -283,6 +285,27 @@ describe('the readout', () => {
     const big = reader(l, () => 200)
     expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, big.read)).toBe('unread')
     expect(big.asked).toHaveLength(0)
+  })
+
+  it('holds the readback to the cap with its margin counted', () => {
+    // Straight down: a few texels a level bare, a 33-texel square a
+    // level once widened by the readback's margin.
+    const l = layout()
+    const rays = overhead(37, -97, 0.3)
+    const [ex, ey, ez] = toMarchFrame(rays.eye)
+    const [dx, dy, dz] = toMarchFrame(rays.d0)
+    const opts = { ...DEFAULT_VOLUME_VIEW, steps: volumePickSteps(l, DEFAULT_VOLUME_VIEW.steps), jitter: 0.5 }
+    const rects = marchFootprint({ x: ex, y: ey, z: ez }, { x: dx, y: dy, z: dz }, volumeOf(l), opts)
+    const bare = footprintTexelCount(rects)
+    const widened = footprintTexelCount(rects, { margin: VOLUME_READ_MARGIN, width: l.tile.width, height: l.tile.height })
+    expect(widened).toBeGreaterThan(10 * bare)
+    const between = Math.floor((bare + widened) / 2)
+    const capped = reader(l, level => (level === 6 ? 220 : 0))
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, capped.read, between)).toBe('unread')
+    expect(capped.asked).toHaveLength(0)
+    const room = reader(l, level => (level === 6 ? 220 : 0))
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, room.read, widened)).not.toBe('unread')
+    expect(room.asked).toHaveLength(1)
   })
 
   it('says heights from a standard atmosphere are approximate', () => {

@@ -174,8 +174,10 @@ export function toMarchFrame(v: Vec3): Vec3 {
 
 /** The most texels the readout reads back for one ray, over every level
  *  and with the readback's margin (`VOLUME_READ_MARGIN`) counted: 4 MB
- *  read as RGBA. A ray grazing a level runs along it for a long way, and
- *  past this the readout says it cannot read there rather than stall. */
+ *  in one read as RGBA, kept as a quarter of that. The atlas keeps up to
+ *  eight reads a level until another timestep is shown, so what it holds
+ *  can be several times one read. Past this the readout says it cannot
+ *  read there rather than stall. */
 export const VOLUME_PICK_MAX_TEXELS = 1 << 20
 
 /** How opaque the readout's own march must find a pixel to report it:
@@ -200,13 +202,15 @@ export type VolumeReadout = VolumePick | 'unread' | null
 
 /**
  * How many samples the readout's march takes: never fewer than the
- * picture's, and enough that a step down through the column is at most
- * half the closest two levels' spacing. At the picture's 64 steps over
- * 12 km a step is 187.5 m, so the middle of the lowest one sits about
- * 94 m up and nearer the 100 m level than the ground's: no reading could
- * name the ground level, the densest layer of a smoke plume, while the
- * picture's jittered samples drew it at a quarter of pixels. More
- * samples cost microseconds and read the same footprint.
+ * picture's, and enough that, on a ray from the top of the column to the
+ * ground, a step is at most half the closest two levels' spacing in
+ * height (a ray that turns past the limb travels the height twice, so a
+ * full spacing at most). At the picture's 64 steps over 12 km a step is
+ * 187.5 m, so the middle of the lowest one sits about 94 m up and nearer
+ * the 100 m level than the ground's: no reading could name the ground
+ * level, the densest layer of a smoke plume, while the picture's
+ * jittered samples drew it at a quarter of pixels. More samples cost
+ * microseconds and read the same footprint.
  */
 export function volumePickSteps(layout: VolumeLayout, viewSteps: number): number {
   let gap = Infinity
@@ -223,8 +227,10 @@ export function volumePickSteps(layout: VolumeLayout, viewSteps: number): number
  * run for that pixel's ray, at the middle of each of `volumePickSteps`
  * steps, over what `marchFootprint` says it reads, fetched by `read`
  * (`VolumeAtlas.readShown`). The sample that contributed most names the
- * voxel, and the voxel's exact code is the reading (`readVoxel`). Pure,
- * but for `read`.
+ * voxel, and the voxel's exact code is the reading (`readVoxel`). A
+ * read that returns nothing is `'unread'`: the caller asks only while a
+ * volume is drawn. `maxTexels` is the cap, `VOLUME_PICK_MAX_TEXELS`
+ * but in tests. Pure, but for `read`.
  */
 export function pickVolumeRay(
   rays: PixelRays,
@@ -233,6 +239,7 @@ export function pickVolumeRay(
   volume: Omit<MarchVolume, 'texels'>,
   view: VolumeView,
   read: (rects: TexelRect[][]) => VolumeTexels | null,
+  maxTexels = VOLUME_PICK_MAX_TEXELS,
 ): VolumeReadout {
   // Outside the frame was never drawn: a touch that left the canvas
   // still reports a point.
@@ -245,9 +252,9 @@ export function pickVolumeRay(
   const rects = marchFootprint(origin, direction, volume, opts)
   if (footprintTexelCount(rects) === 0) return null
   const widen = { margin: VOLUME_READ_MARGIN, width: layout.tile.width, height: layout.tile.height }
-  if (footprintTexelCount(rects, widen) > VOLUME_PICK_MAX_TEXELS) return 'unread'
+  if (footprintTexelCount(rects, widen) > maxTexels) return 'unread'
   const texels = read(rects)
-  if (!texels) return null
+  if (!texels) return 'unread'
   const full = { ...volume, texels }
   const r = marchRay(origin, direction, full, opts)
   if (!r.pick || r.alpha < VOLUME_PICK_MIN_ALPHA) return null
@@ -539,6 +546,9 @@ export class VolumePass {
   pick(ndcX: number, ndcY: number): VolumeReadout {
     const { atlas, spec, drawn, lutBytes, levelLutValues: levelLut } = this
     if (!atlas || !spec || !drawn || !lutBytes || !levelLut || this.failed) return null
+    // A lost context shows nothing; on a live one a read that fails is a
+    // volume on screen the readout could not read.
+    if (this.gl.isContextLost()) return null
     const volume = { layout: spec.layout, scale: spec.scale, lut: lutBytes, levelLut }
     return pickVolumeRay(drawn.rays, ndcX, ndcY, volume, drawn.view, (rects) => atlas.readShown(rects))
   }

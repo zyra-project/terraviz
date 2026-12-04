@@ -699,6 +699,9 @@ export class VolumeAtlas {
         gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
         gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
         for (const { k, r } of wanted) {
+          // A read earlier in this call, widened by the margin, may
+          // already hold it (a stretch split by a skipped sample).
+          if (cached[k].some((b) => contains(b.rect, r))) continue
           const rect = {
             col0: Math.max(0, r.col0 - margin),
             row0: Math.max(0, r.row0 - margin),
