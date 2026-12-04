@@ -531,15 +531,16 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
  * screen (about one reading in a hundred on the fixture), or "0" where
  * the scale has no transparent band. Where no tap adds opacity (a
  * palette that hides codes above others it shows), the nearest is
- * reported. With `voxels` on, the nearest voxel is the one drawn.
+ * reported. With `voxels` on it is the grid cell drawn: the nearest
+ * texel of the level `displayCode` draws, read from the height table,
+ * which can differ from the level nearest the height where levels sit
+ * closer than one of its entries.
  */
 export function readVoxel(
   volume: MarchVolume,
   sample: Pick<VolumeSample, 'heightM' | 'level' | 'u' | 'v'>,
   voxels = false,
 ): { level: number; col: number; row: number; code: number; value: number | null } | null {
-  const level = nearestLevel(volume.layout, sample.heightM)
-  if (level === null) return null
   const tx = volume.texels
   const lo = volume.scale.dataMinLuma ?? 0
   const opacity = (code: number) => (code < lo ? 0 : sampleOpacity(volume, code, 1, volume.lut[code * 4 + 3] / 255))
@@ -549,8 +550,14 @@ export function readVoxel(
     return { level: k, col, row, code, value }
   }
   const { col, row } = nearestTexel(tx, sample.u, sample.v)
+  // Grid cells are drawn from the table's level (`displayCode`), which
+  // is not always the level nearest the height where levels sit closer
+  // than an entry of it.
+  if (voxels) return voxel(Math.min(Math.max(Math.ceil(sample.level - 0.5), 0), tx.levels - 1), col, row)
+  const level = nearestLevel(volume.layout, sample.heightM)
+  if (level === null) return null
   const nearest = voxel(level, col, row)
-  if (voxels || opacity(nearest.code) > 0) return nearest
+  if (opacity(nearest.code) > 0) return nearest
   const l0 = Math.min(Math.max(Math.floor(sample.level), 0), tx.levels - 1)
   const l1 = Math.min(l0 + 1, tx.levels - 1)
   const wl = sample.level - l0

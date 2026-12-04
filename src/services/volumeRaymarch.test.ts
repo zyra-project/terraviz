@@ -483,6 +483,37 @@ describe('the march', () => {
     expect([at.level, at.col, at.code]).toEqual([7, 33, 250])
   })
 
+  it("follows the palette's alpha for an intensive field", () => {
+    // `extinction: 'palette'`: the palette alone says what draws, the
+    // value nothing. A code it hides falls back to the smoke beside it.
+    const field = texels((level, col) => (level === 6 && col >= 33 ? 220 : 0))
+    const sample = { heightM: 2000, level: 6, u: 32.9 / 64, v: 16.5 / 32 }
+    const hidden = { ...volume(field), layout: { ...layout(), extinction: 'palette' as const } }
+    expect([readVoxel(hidden, sample)!.col, readVoxel(hidden, sample)!.code]).toEqual([33, 220])
+    // A code an opaque palette draws is reported though its value is
+    // the bottom of the scale: under this rule it shows.
+    const opaque: ColorScale = { ...SCALE, stops: [{ t: 0, rgba: [0, 0, 255, 255] }, { t: 1, rgba: [255, 0, 0, 255] }], transparentRange: undefined }
+    const drawn = { ...volume(field, opaque), layout: { ...layout(), extinction: 'palette' as const } }
+    const at = readVoxel(drawn, sample)!
+    expect([at.col, at.code, at.value]).toEqual([32, 0, 0])
+  })
+
+  it("reads a value volume's clear air at the bottom of its data as clear", () => {
+    // Codes below 16 are absent and 16 is the scale's bottom: clear air,
+    // which adds no opacity though an opaque palette draws a colour for
+    // it, so the smoke beside it is reported.
+    const scale: ColorScale = {
+      ...SCALE,
+      stops: [{ t: 0, rgba: [0, 0, 0, 255] }, { t: 1, rgba: [255, 128, 0, 255] }],
+      transparentRange: 0,
+      dataMinLuma: 16,
+    }
+    const v = volume(texels((level, col) => (level === 6 && col >= 33 ? 220 : 16)), scale)
+    const at = readVoxel(v, { heightM: 2000, level: 6, u: 32.9 / 64, v: 16.5 / 32 })!
+    expect([at.col, at.code]).toEqual([33, 220])
+    expect(at.value).toBeCloseTo(lumaToValue(220, scale), 9)
+  })
+
   it('picks smoke where it is in the box, north being row 0', () => {
     // Smoke only in the box's northern half, at 2 km.
     const v = volume(texels((level, _col, row) => (level === 6 && row < 16 ? 220 : 0)))
@@ -679,8 +710,13 @@ describe('the readout’s footprint', () => {
       },
     }
     const v: MarchVolume = { layout: tight, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut }
-    const at = readVoxel(v, { heightM: 5, level: levelFromLut(tight, levelLut, 5)!, ...boxUv(CONUS, 37, -97)! })!
+    const sample = { heightM: 5, level: levelFromLut(tight, levelLut, 5)!, ...boxUv(CONUS, 37, -97)! }
+    const at = readVoxel(v, sample)!
     expect(at.level).toBe(5)
+    // Grid cells are drawn from the table's level, and named by it.
+    const cell = readVoxel(v, sample, true)!
+    expect(cell.level).toBe(Math.ceil(sample.level - 0.5))
+    expect(cell.level).toBe(2)
     for (const [level, col, row] of seen) expect(inside(rects[level], col, row)).toBe(true)
   })
 
