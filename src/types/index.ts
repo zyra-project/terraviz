@@ -409,8 +409,15 @@ export interface GlobeRenderer {
   setVideoTexture(video: HTMLVideoElement, options?: DatasetOverlayOptions): VideoTextureHandle
   flyTo(lat: number, lon: number, altitude?: number): void | Promise<void>
   toggleAutoRotate(): boolean
+  /** `volume` is the voxel under the pointer over a 3D volume, `'unread'`
+   *  where one shows but could not be read (with `lat` / `lng` `NaN`), or
+   *  `null` for the surface: a `VolumeReadout`, which
+   *  `MapRenderer.setLatLngCallbacks` declares. It is `unknown` here
+   *  because `functions/` compiles this barrel, and naming the type would
+   *  bring the volume pass, and through `datasetProbe` the i18n runtime,
+   *  into that build. */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number) => void,
+    onUpdate: (lat: number, lng: number, volume?: unknown) => void,
     onClear: () => void,
   ): void
   setCanvasDescription(text: string): void

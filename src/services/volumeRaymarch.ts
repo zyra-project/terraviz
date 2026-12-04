@@ -343,6 +343,14 @@ function nearestTexel(tx: VolumeTexels, u: number, v: number): { col: number; ro
   }
 }
 
+/** The level a grid cell is drawn from with "show voxels" on: the
+ *  nearest by the height table, ties going down as the readout's do.
+ *  Shared by `displayCode` and `readVoxel`, so the readout names the
+ *  level drawn. */
+export function drawnLevel(level: number, levels: number): number {
+  return Math.min(Math.max(Math.ceil(level - 0.5), 0), levels - 1)
+}
+
 /**
  * The code the display draws at a point, and the fraction of it that is
  * data, from the fractional level the table gives (`levelFromLut`).
@@ -367,7 +375,7 @@ export function displayCode(
   const tx = volume.texels
   const lo = volume.scale.dataMinLuma ?? 0
   if (voxels) {
-    const k = Math.min(Math.max(Math.ceil(level - 0.5), 0), tx.levels - 1)
+    const k = drawnLevel(level, tx.levels)
     const { col, row } = nearestTexel(tx, u, v)
     const code = tx.fetch(k, col, row)
     return { code, present: code >= lo ? 1 : 0 }
@@ -514,21 +522,206 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
 }
 
 /**
- * What the readout reports for a sample: the nearest level's nearest
- * texel, its exact code, and its value, never an interpolation, so what
- * the globe *says* is a measured number even where what it *draws* is
- * smoothed. `value` is `null` in the transparent or no-data band.
+ * What the readout reports for a sample: a voxel's exact code and its
+ * value, never an interpolation, so what the globe *says* is a measured
+ * number even where what it *draws* is smoothed. `value` is `null` in
+ * the transparent or no-data band.
+ *
+ * The voxel is the nearest level's nearest texel, unless that one's
+ * code adds no opacity by the march's own rule (`sampleOpacity`: hidden
+ * by the palette, or at the bottom of a value volume's scale) and the
+ * sample was drawn smoothed (`voxels` off). Then it is the voxel, among
+ * the eight the sample blended (`displayCode`'s taps), that contributes
+ * most: its weight in the blend times its own opacity, so a dense
+ * neighbour outranks a barely drawn one. At a plume's edge the blend
+ * draws a sample from its neighbours while the nearest voxel holds
+ * clear air, and reporting that voxel put "No data" over smoke on
+ * screen (about one reading in a hundred on the fixture), or "0" where
+ * the scale has no transparent band. Where no tap adds opacity (a
+ * palette that hides codes above others it shows), the nearest is
+ * reported. With `voxels` on it is the grid cell drawn: the nearest
+ * texel of the level `displayCode` draws, read from the height table,
+ * which can differ from the level nearest the height where levels sit
+ * closer than one of its entries.
  */
 export function readVoxel(
   volume: MarchVolume,
-  sample: Pick<VolumeSample, 'heightM' | 'u' | 'v'>,
+  sample: Pick<VolumeSample, 'heightM' | 'level' | 'u' | 'v'>,
+  voxels = false,
 ): { level: number; col: number; row: number; code: number; value: number | null } | null {
+  const tx = volume.texels
+  const lo = volume.scale.dataMinLuma ?? 0
+  const opacity = (code: number) => (code < lo ? 0 : sampleOpacity(volume, code, 1, volume.lut[code * 4 + 3] / 255))
+  const voxel = (k: number, col: number, row: number) => {
+    const code = tx.fetch(k, col, row)
+    const value = isTransparentLuma(code, volume.scale) ? null : lumaToValue(code, volume.scale)
+    return { level: k, col, row, code, value }
+  }
+  const { col, row } = nearestTexel(tx, sample.u, sample.v)
+  // Grid cells are drawn from the table's level (`displayCode`), which
+  // is not always the level nearest the height where levels sit closer
+  // than an entry of it.
+  if (voxels) return voxel(drawnLevel(sample.level, tx.levels), col, row)
   const level = nearestLevel(volume.layout, sample.heightM)
   if (level === null) return null
-  const { col, row } = nearestTexel(volume.texels, sample.u, sample.v)
-  const code = volume.texels.fetch(level, col, row)
-  const value = isTransparentLuma(code, volume.scale) ? null : lumaToValue(code, volume.scale)
-  return { level, col, row, code, value }
+  const nearest = voxel(level, col, row)
+  if (opacity(nearest.code) > 0) return nearest
+  const l0 = Math.min(Math.max(Math.floor(sample.level), 0), tx.levels - 1)
+  const l1 = Math.min(l0 + 1, tx.levels - 1)
+  const wl = sample.level - l0
+  const x = Math.min(Math.max(sample.u * tx.width - 0.5, 0), tx.width - 1)
+  const y = Math.min(Math.max(sample.v * tx.height - 0.5, 0), tx.height - 1)
+  const x0 = Math.floor(x)
+  const y0 = Math.floor(y)
+  const x1 = Math.min(x0 + 1, tx.width - 1)
+  const y1 = Math.min(y0 + 1, tx.height - 1)
+  const fx = x - x0
+  const fy = y - y0
+  let best: { k: number; cx: number; cy: number } | null = null
+  let most = 0
+  for (const [k, wk] of [[l0, 1 - wl], [l1, wl]] as const) {
+    for (const [cx, cy, w] of [[x0, y0, (1 - fx) * (1 - fy)], [x1, y0, fx * (1 - fy)],
+                               [x0, y1, (1 - fx) * fy], [x1, y1, fx * fy]] as const) {
+      const shows = w * wk * opacity(tx.fetch(k, cx, cy))
+      if (shows > most) {
+        most = shows
+        best = { k, cx, cy }
+      }
+    }
+  }
+  return best ? voxel(best.k, best.cx, best.cy) : nearest
+}
+
+/** Where a texel's centre is, `lon` in [-180, 180): the place the
+ *  readout names for the voxel whose value it reports. */
+export function texelCentreLatLon(
+  box: VolumeBox,
+  width: number,
+  height: number,
+  col: number,
+  row: number,
+): { lat: number; lon: number } {
+  const lat = box.n - ((row + 0.5) / height) * (box.n - box.s)
+  const lon = box.w + ((col + 0.5) / width) * boxWidthDeg(box)
+  return { lat, lon: ((((lon + 180) % 360) + 360) % 360) - 180 }
+}
+
+/** A rectangle of one level's texels, bounds included. */
+export interface TexelRect {
+  col0: number
+  row0: number
+  col1: number
+  row1: number
+}
+
+/**
+ * Every texel `marchRay` and then `readVoxel` can read for one ray, as
+ * rectangles per level, none for a level the ray never reaches: the
+ * readout reads these back from the GPU (Part 6), never whole layers. It
+ * walks every one of the march's sample positions, which need no texels,
+ * and skips the early stop, which does: so it holds whatever the values
+ * turn out to be. Each sample adds the levels either side of its
+ * fractional level and the level nearest its height (they can differ by
+ * the table's rounding), and the 2 × 2 texels bilinear filtering reads,
+ * among which the nearest texel always lies, and among which `readVoxel`
+ * looks for a drawn voxel.
+ *
+ * **One rectangle per stretch of the ray that meets a level.** A slanted
+ * ray meets each level along a short part of itself, so its rectangles
+ * stay small where one over the whole ray would span all of its run.
+ * And a ray past the limb meets each level above its lowest point
+ * twice, going down and coming up, about 2·√(2R·e·Δh) apart (1,600 km
+ * at 50× for a level 1 km above it): one rectangle over both crossings
+ * of a diagonal ray read millions of texels and passed the readout's
+ * cap, where one per crossing reads a few hundred thousand. A stretch
+ * ends at a sample that does not meet the level; one that starts
+ * against the last rectangle extends it rather than starting another.
+ */
+export function marchFootprint(
+  origin: Vec3,
+  direction: Vec3,
+  volume: Pick<MarchVolume, 'layout' | 'levelLut'>,
+  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter'>,
+): TexelRect[][] {
+  const { layout } = volume
+  const rects: TexelRect[][] = layout.levels.map(() => [])
+  /** The last sample to meet each level. */
+  const met: number[] = layout.levels.map(() => -2)
+  const len = Math.hypot(direction.x, direction.y, direction.z)
+  const d = { x: direction.x / len, y: direction.y / len, z: direction.z / len }
+  const e = opts.exaggeration
+  const span = marchSpan(origin, d, layout, e)
+  if (!span || !(e > 0) || opts.steps < 1) return rects
+  const top = volumeTopM(layout)
+  const dt = (span.t1 - span.t0) / opts.steps
+  const jitter = opts.jitter ?? 0.5
+  const w = layout.tile.width
+  const h = layout.tile.height
+  const add = (i: number, k: number, c0: number, r0: number, c1: number, r1: number) => {
+    const runs = rects[k]
+    const r = runs[runs.length - 1]
+    // The same stretch, or a new one that starts against the last
+    // rectangle (within a texel), extends it.
+    const against = r && c0 <= r.col1 + 1 && c1 >= r.col0 - 1 && r0 <= r.row1 + 1 && r1 >= r.row0 - 1
+    if (r && (met[k] >= i - 1 || against)) {
+      r.col0 = Math.min(r.col0, c0)
+      r.row0 = Math.min(r.row0, r0)
+      r.col1 = Math.max(r.col1, c1)
+      r.row1 = Math.max(r.row1, r1)
+    } else {
+      runs.push({ col0: c0, row0: r0, col1: c1, row1: r1 })
+    }
+    met[k] = i
+  }
+  for (let i = 0; i < opts.steps; i++) {
+    const t = span.t0 + (i + jitter) * dt
+    const x = along(origin, d, t)
+    const r = Math.hypot(x.x, x.y, x.z)
+    const heightM = ((r - 1) * EARTH_RADIUS_M) / e
+    if (heightM < 0 || heightM > top) continue
+    const { lat, lon } = directionToLatLon({ x: x.x / r, y: x.y / r, z: x.z / r })
+    const uv = boxUv(layout.box, lat, lon)
+    if (!uv) continue
+    const level = levelFromLut(layout, volume.levelLut, heightM)
+    if (level === null) continue
+    // `displayCode`'s taps: x0 = floor(clamp(u · w − ½)) and the one east
+    // of it; the nearest texel, floor(u · w), is one of the two.
+    const c0 = Math.floor(Math.min(Math.max(uv.u * w - 0.5, 0), w - 1))
+    const r0 = Math.floor(Math.min(Math.max(uv.v * h - 0.5, 0), h - 1))
+    const c1 = Math.min(c0 + 1, w - 1)
+    const r1 = Math.min(r0 + 1, h - 1)
+    const l0 = Math.floor(level)
+    const l1 = Math.min(l0 + 1, layout.levels.length - 1)
+    add(i, l0, c0, r0, c1, r1)
+    add(i, l1, c0, r0, c1, r1)
+    const nearest = nearestLevel(layout, heightM)
+    if (nearest !== null) add(i, nearest, c0, r0, c1, r1)
+  }
+  return rects
+}
+
+/**
+ * How many texels a footprint covers, over every level: as given, or,
+ * with `widen`, as a read `margin` texels wider each side would cover
+ * on a level `width` × `height` (`VolumeAtlas.readShown`'s margin), the
+ * figure the readout's cap is held to.
+ */
+export function footprintTexelCount(
+  rects: ReadonlyArray<ReadonlyArray<TexelRect>>,
+  widen?: { margin: number; width: number; height: number },
+): number {
+  const m = widen?.margin ?? 0
+  let n = 0
+  for (const runs of rects) {
+    for (const r of runs) {
+      const c0 = Math.max(0, r.col0 - m)
+      const r0 = Math.max(0, r.row0 - m)
+      const c1 = widen ? Math.min(widen.width - 1, r.col1 + m) : r.col1
+      const r1 = widen ? Math.min(widen.height - 1, r.row1 + m) : r.row1
+      n += (c1 - c0 + 1) * (r1 - r0 + 1)
+    }
+  }
+  return n
 }
 
 // --- the GLSL ------------------------------------------------------------------

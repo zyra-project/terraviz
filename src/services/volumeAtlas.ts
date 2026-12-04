@@ -58,6 +58,7 @@ import {
   VOLUME_HEADER_BLOCK,
   type VolumeLayout,
 } from '../types/volume-layout'
+import type { TexelRect, VolumeTexels } from './volumeRaymarch'
 
 // --- the plan ------------------------------------------------------------------
 
@@ -326,6 +327,25 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string): 
   }
 }
 
+/** How many texels beyond what was asked a readback takes on each side,
+ *  so a pointer moving a little reads nothing new. */
+export const VOLUME_READ_MARGIN = 16
+
+/** How many readbacks a level keeps for the timestep shown, newest
+ *  first: a pointer moving about reads new places, and what it read a
+ *  while ago is dropped rather than kept for the timestep's life. */
+const READ_BACKS_PER_LEVEL = 8
+
+/** One level's texels as read back: `data` holds the rectangle's luma,
+ *  row by row from its north-west corner. */
+interface ReadBack {
+  rect: TexelRect
+  data: Uint8Array
+}
+
+const contains = (outer: TexelRect, inner: TexelRect) =>
+  inner.col0 >= outer.col0 && inner.col1 <= outer.col1 && inner.row0 >= outer.row0 && inner.row1 <= outer.row1
+
 /**
  * The textures one volume dataset needs on a WebGL2 context: the frame
  * a picture is uploaded into, the two level arrays, and the
@@ -344,6 +364,14 @@ export class VolumeAtlas {
   private hasShown = false
   private shownStep: number | null = null
   private sinceShown = 0
+  /** Counts the timesteps shown, so a readback knows what it was read from. */
+  private shownGeneration = 0
+  /** The readout's readbacks of the shown timestep, one per level
+   *  (`readShown`), and the framebuffer they are read through, made on
+   *  first use. */
+  private readBacks: { generation: number; levels: ReadBack[][] } | null = null
+  private readFb: WebGLFramebuffer | null = null
+  private readRgba = new Uint8Array(0)
   private disposed = false
   private readonly transpose: { program: WebGLProgram; origin: WebGLUniformLocation | null; vao: WebGLVertexArrayObject } | null
   private readonly assembly: VolumeAssembly
@@ -491,6 +519,7 @@ export class VolumeAtlas {
           this.hasShown = true
           this.shownStep = decision.step
           this.sinceShown = 0
+          this.shownGeneration++
         }
       }
       return decision
@@ -611,6 +640,118 @@ export class VolumeAtlas {
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 
+  /**
+   * The shown timestep's texels inside `rects` (any number per level, in
+   * level order), read back from the array the march samples: the
+   * readout's snapshot (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6), which
+   * reads only where a ray goes (`marchFootprint`) because whole layers
+   * are about half a gigabyte a timestep at native resolution. A
+   * rectangle is read only when it is not inside one already read for
+   * this timestep, and then `margin` texels wider each side, so a pointer
+   * moving a little reads nothing. Each costs one `readPixels`, which
+   * waits for the GPU: at one frame a timestep (`F = 1`) every frame of
+   * playback is a new timestep, so a pointer held over a playing volume
+   * reads again on every move.
+   *
+   * Fetching a texel outside what was read throws a `RangeError`: a
+   * footprint that missed one is a bug to surface, not a zero to report
+   * as a reading. `null` before the first timestep, after `dispose`, and
+   * on a lost context. The GL state it touches is put back.
+   */
+  readShown(rects: ReadonlyArray<ReadonlyArray<TexelRect>>, margin = VOLUME_READ_MARGIN): VolumeTexels | null {
+    const { gl, layout } = this
+    const shown = this.texture
+    if (!shown || gl.isContextLost()) {
+      this.readBacks = null
+      return null
+    }
+    const width = layout.tile.width
+    const height = layout.tile.height
+    const levelCount = layout.levels.length
+    if (rects.length !== levelCount) throw new RangeError(`volume: rectangles for ${rects.length} levels, not ${levelCount}`)
+    for (const r of rects.flat()) {
+      const ok = [r.col0, r.col1, r.row0, r.row1].every(Number.isInteger) &&
+        r.col0 >= 0 && r.col0 <= r.col1 && r.col1 < width && r.row0 >= 0 && r.row0 <= r.row1 && r.row1 < height
+      if (!ok) throw new RangeError(`volume: a readback rectangle ${JSON.stringify(r)} outside ${width}x${height}`)
+    }
+    if (!this.readBacks || this.readBacks.generation !== this.shownGeneration) {
+      this.readBacks = { generation: this.shownGeneration, levels: rects.map(() => []) }
+    }
+    const cached = this.readBacks.levels
+    // Trimmed before this read rather than after it, so a read that needs
+    // more than the limit on one level keeps all of them until the next.
+    for (const list of cached) list.length = Math.min(list.length, READ_BACKS_PER_LEVEL)
+    const wanted = rects.flatMap((runs, k) =>
+      runs.filter((r) => !cached[k].some((b) => contains(b.rect, r))).map((r) => ({ k, r })))
+    if (wanted.length > 0) {
+      const restore = saveVolumeGlState(gl, false)
+      let attached = false
+      try {
+        if (!this.readFb) {
+          const fb = gl.createFramebuffer()
+          if (!fb) return null
+          this.readFb = fb
+        }
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.readFb)
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+        gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
+        gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
+        gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
+        for (const { k, r } of wanted) {
+          // A read earlier in this call, widened by the margin, may
+          // already hold it (a stretch split by a skipped sample).
+          if (cached[k].some((b) => contains(b.rect, r))) continue
+          const rect = {
+            col0: Math.max(0, r.col0 - margin),
+            row0: Math.max(0, r.row0 - margin),
+            col1: Math.min(width - 1, r.col1 + margin),
+            row1: Math.min(height - 1, r.row1 + margin),
+          }
+          const w = rect.col1 - rect.col0 + 1
+          const h = rect.row1 - rect.row0 + 1
+          gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, shown, 0, k)
+          attached = true
+          if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            // A lost context fails here too, before the check below:
+            // nothing read this time can be kept.
+            this.readBacks = null
+            return null
+          }
+          if (this.readRgba.length < w * h * 4) this.readRgba = new Uint8Array(w * h * 4)
+          // The layer's row 0 is the box's north edge, uploaded first, so
+          // a texel's row is its y here: no flip.
+          gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.readRgba)
+          const data = new Uint8Array(w * h)
+          for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
+          cached[k].unshift({ rect, data })
+        }
+      } finally {
+        // Not left holding the array, which the next timestep fills.
+        if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
+        restore()
+      }
+      // A context lost mid-read leaves the buffers as they were: nothing
+      // read then is a reading.
+      if (gl.isContextLost()) {
+        this.readBacks = null
+        return null
+      }
+    }
+    const levels = cached.map((list) => list.slice())
+    return {
+      width,
+      height,
+      levels: levelCount,
+      fetch(level, col, row) {
+        const b = levels[level]?.find((x) =>
+          col >= x.rect.col0 && col <= x.rect.col1 && row >= x.rect.row0 && row <= x.rect.row1)
+        if (!b) throw new RangeError(`volume: texel (${level}, ${col}, ${row}) was not read back`)
+        return b.data[(row - b.rect.row0) * (b.rect.col1 - b.rect.col0 + 1) + (col - b.rect.col0)]
+      },
+    }
+  }
+
   /** Free everything; `texture` reads `null` after and `addFrame` throws. */
   dispose(): void {
     if (this.disposed) return
@@ -619,6 +760,8 @@ export class VolumeAtlas {
     for (const t of [this.frameTex, ...this.arrays, this.levelLut]) gl.deleteTexture(t)
     gl.deleteFramebuffer(this.frameFb)
     gl.deleteFramebuffer(this.layerFb)
+    if (this.readFb) gl.deleteFramebuffer(this.readFb)
+    this.readBacks = null
     if (this.transpose) {
       gl.deleteProgram(this.transpose.program)
       gl.deleteVertexArray(this.transpose.vao)

@@ -43,6 +43,13 @@ vi.mock('./volumePass', () => {
       fake.drawn.push(matrix)
       return true
     }
+    skipFrame() {
+      fake.log.push('skipFrame')
+    }
+    pick(x: number, y: number) {
+      fake.log.push(`pick ${x} ${y}`)
+      return { lat: 1, lon: 2 }
+    }
     dispose() {
       fake.log.push('dispose')
     }
@@ -178,7 +185,18 @@ describe('earthTileLayer volume', () => {
     const double = Float64Array.from({ length: 16 }, (_, i) => i)
     layer.render(gl, { defaultProjectionData: { projectionTransition: 0.5, mainMatrix: new Float32Array(16) }, modelViewProjectionMatrix: double })
     expect(fake.drawn).toHaveLength(0)
+    // A frame with no volume drawn is one the readout reads nothing from.
+    expect(fake.log).toContain('skipFrame')
     layer.render(gl, { defaultProjectionData: { projectionTransition: 1, mainMatrix: new Float32Array(16) }, modelViewProjectionMatrix: double })
     expect(fake.drawn).toEqual([double])
+  })
+
+  it('hands out the pass’s readout, and none before there is a pass', async () => {
+    const { ctl } = await added()
+    expect(ctl.pickVolume(0.25, -0.5)).toBeNull()
+    ctl.setVolume(A)
+    await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+    expect(ctl.pickVolume(0.25, -0.5)).toEqual({ lat: 1, lon: 2 })
+    expect(fake.log).toContain('pick 0.25 -0.5')
   })
 })

@@ -25,13 +25,29 @@ export interface PassJob {
   height: number
   /** The canvas's colour before the draw, 0 to 1. */
   background: [number, number, number]
+  /** Normalised device coordinates to ask the readout at after the draw. */
+  picks: Array<[number, number]>
 }
+
+/** What `VolumePass.pick` answered at one point with a voxel. */
+export interface PickOut {
+  lat: number
+  lon: number
+  heightM: number
+  value: number
+  noData: boolean
+}
+
+/** A voxel, `'unread'` where the readout could not say, `null` for nothing. */
+export type PickAnswer = PickOut | 'unread' | null
 
 export interface PassResult {
   error: string | null
   drawn: boolean
   /** The canvas, RGBA bytes, bottom row first. Base64. */
   pixels: string | null
+  /** The readout at each of the job's points, in order. */
+  picks: PickAnswer[]
 }
 
 /** A plume leaning east with height over a faint floor, with a ripple
@@ -72,12 +88,12 @@ function base64(bytes: Uint8Array): string {
 
 export function runPassCase(job: PassJob): PassResult {
   const layout = parseVolumeLayout(job.layout)
-  if (!layout) return { error: 'layout did not parse', drawn: false, pixels: null }
+  if (!layout) return { error: 'layout did not parse', drawn: false, pixels: null, picks: [] }
   const canvas = document.createElement('canvas')
   canvas.width = job.width
   canvas.height = job.height
   const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true })
-  if (!gl) return { error: 'no WebGL2', drawn: false, pixels: null }
+  if (!gl) return { error: 'no WebGL2', drawn: false, pixels: null, picks: [] }
   let pass: VolumePass | null = null
   try {
     gl.viewport(0, 0, job.width, job.height)
@@ -86,9 +102,9 @@ export function runPassCase(job: PassJob): PassResult {
     pass = new VolumePass(gl)
     pass.setView(job.view ?? DEFAULT_VOLUME_VIEW)
     pass.setVolume({ layout, scale: job.scale })
-    if (pass.failure) return { error: pass.failure, drawn: false, pixels: null }
+    if (pass.failure) return { error: pass.failure, drawn: false, pixels: null, picks: [] }
     const decision = pass.addFrame({ data: passFrame(layout), width: layout.frame.width, height: layout.frame.height })
-    if (decision?.kind !== 'copy') return { error: `frame not assembled: ${JSON.stringify(decision)}`, drawn: false, pixels: null }
+    if (decision?.kind !== 'copy') return { error: `frame not assembled: ${JSON.stringify(decision)}`, drawn: false, pixels: null, picks: [] }
     // State nobody would choose, each piece of which would spoil the
     // draw: the pass must set what it depends on rather than inherit it.
     gl.enable(gl.DEPTH_TEST)
@@ -108,10 +124,22 @@ export function runPassCase(job: PassJob): PassResult {
     const pixels = new Uint8Array(job.width * job.height * 4)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
     gl.readPixels(0, 0, job.width, job.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    // The readout reads back from the GPU: the canvas is read first, so a
+    // readback that spoiled it would show above rather than hide here.
+    // The view changes after the draw, as a slider moved between frames
+    // does: the readout must answer for the frame on screen, so it uses
+    // the view that frame was drawn with and this one changes nothing.
+    const view = job.view ?? DEFAULT_VOLUME_VIEW
+    pass.setView({ ...view, exaggeration: view.exaggeration * 2, densityPerKm: view.densityPerKm * 3 })
+    const picks = job.picks.map(([x, y]) => {
+      const p = pass!.pick(x, y)
+      if (p === 'unread') return 'unread'
+      return p ? { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData } : null
+    })
     const glError = gl.getError()
-    return { error: glError ? `GL error 0x${glError.toString(16)}` : null, drawn, pixels: base64(pixels) }
+    return { error: glError ? `GL error 0x${glError.toString(16)}` : null, drawn, pixels: base64(pixels), picks }
   } catch (e) {
-    return { error: String(e), drawn: false, pixels: null }
+    return { error: String(e), drawn: false, pixels: null, picks: [] }
   } finally {
     pass?.dispose()
   }

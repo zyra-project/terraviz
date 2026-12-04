@@ -16,6 +16,7 @@
  * runs in a context MapLibre owns and caches the state of.
  */
 import { VolumeAtlas, type AssemblyDecision } from '../../src/services/volumeAtlas'
+import type { TexelRect } from '../../src/services/volumeRaymarch'
 import {
   encodeVolumeHeader,
   parseVolumeLayout,
@@ -62,6 +63,19 @@ export interface OfferResult {
   /** Every layer's texels, level after level, row 0 north; `null` before
    *  the first timestep is shown. Base64. */
   layers: string | null
+  /** The readout's readback of the same timestep (`readShown`), held to
+   *  `layers` in the page; `null` where nothing is shown. */
+  readShown: ReadShownResult | null
+}
+
+export interface ReadShownResult {
+  /** Texels asked for that read other than `layers` holds, or threw. */
+  wrong: number
+  error: string | null
+  glError: number
+  stateDiffs: string[]
+  /** Whether a texel never read back threw rather than reading as one. */
+  outsideThrew: boolean
 }
 
 export interface ScenarioResult {
@@ -286,12 +300,95 @@ function readLayers(gl: WebGL2RenderingContext, layout: VolumeLayout, texture: W
   return out
 }
 
+/**
+ * `readShown` twice, each from the sentinel state, against the page's
+ * own read of every layer. The first asks the same rectangles every
+ * offer, so a readback kept across timesteps reads stale, and two apart
+ * on level 4, as a ray past the limb asks; the second asks inside them
+ * (served from what was read), the tile's far corner (where the margin
+ * is cut short) and one whole layer.
+ */
+function readShownCheck(
+  gl: WebGL2RenderingContext,
+  atlas: VolumeAtlas,
+  layout: VolumeLayout,
+  layers: Uint8Array,
+  sent: Sentinels,
+): ReadShownResult {
+  const { width: w, height: h } = layout.tile
+  const n = layout.levels.length
+  const at = (k: number, col: number, row: number) => layers[(k * h + row) * w + col]
+  const first: TexelRect[][] = Array.from({ length: n }, (_, k) => {
+    if (k % 2) return []
+    const col0 = (k * 7) % (w - 8)
+    const row0 = (k * 5) % (h - 6)
+    return [{ col0, row0, col1: col0 + 3, row1: row0 + 2 }]
+  })
+  if (n > 4) first[4].push({ col0: w - 6, row0: h - 5, col1: w - 4, row1: h - 3 })
+  const second: TexelRect[][] = first.map(runs =>
+    runs.length
+      ? runs.map(r => ({ col0: r.col0 + 1, row0: r.row0 + 1, col1: r.col1 - 1, row1: r.row1 - 1 }))
+      : [{ col0: w - 4, row0: h - 3, col1: w - 1, row1: h - 1 }],
+  )
+  second[1] = [{ col0: 0, row0: 0, col1: w - 1, row1: h - 1 }]
+  const result: ReadShownResult = { wrong: 0, error: null, glError: 0, stateDiffs: [], outsideThrew: false }
+  const diffs = new Set<string>()
+  for (const rects of [first, second]) {
+    setSentinelState(gl, sent)
+    gl.getError()
+    const before = snapshot(gl)
+    let tx: ReturnType<VolumeAtlas['readShown']> = null
+    try {
+      tx = atlas.readShown(rects)
+    } catch (e) {
+      result.error ??= String(e)
+    }
+    result.glError ||= gl.getError()
+    const after = snapshot(gl)
+    for (const k of Object.keys(before)) if (!sameValue(before[k], after[k])) diffs.add(k)
+    if (!tx) {
+      result.error ??= 'read nothing'
+      continue
+    }
+    rects.forEach((runs, k) => {
+      for (const r of runs) {
+        for (let row = r.row0; row <= r.row1; row++) {
+          for (let col = r.col0; col <= r.col1; col++) {
+            try {
+              if (tx!.fetch(k, col, row) !== at(k, col, row)) result.wrong++
+            } catch (e) {
+              result.wrong++
+              result.error ??= String(e)
+            }
+          }
+        }
+      }
+    })
+    if (rects === second) {
+      // Level 3 was asked for only at the far corner, so its north-west
+      // texel was never read.
+      try {
+        tx.fetch(3, 0, 0)
+      } catch {
+        result.outsideThrew = true
+      }
+    }
+  }
+  result.stateDiffs = [...diffs]
+  return result
+}
+
 function readLut(gl: WebGL2RenderingContext, atlas: VolumeAtlas): Float32Array {
   const fb = gl.createFramebuffer()
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb)
   gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, atlas.levelLut, 0)
   const rgba = new Float32Array(atlas.levelLutSize * 4)
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+  // Its own pack state: whatever ran last may have left the sentinel's.
+  gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
+  gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
+  gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
+  gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
   gl.readPixels(0, 0, atlas.levelLutSize, 1, gl.RGBA, gl.FLOAT, rgba)
   gl.deleteFramebuffer(fb)
   const lut = new Float32Array(atlas.levelLutSize)
@@ -391,8 +488,10 @@ export function runScenario(s: Scenario): ScenarioResult {
     const after = snapshot(gl)
     const stateDiffs = Object.keys(before).filter(k => !sameValue(before[k], after[k]))
     const texture = atlas.texture
-    const layers = texture && !gl.isContextLost() ? base64(readLayers(gl, layout, texture)) : null
-    results.push({ decision, error, glError, stateDiffs, step: atlas.step, sinceShown: atlas.framesSinceShown, layers })
+    const raw = texture && !gl.isContextLost() ? readLayers(gl, layout, texture) : null
+    const layers = raw ? base64(raw) : null
+    const readShown = raw ? readShownCheck(gl, atlas, layout, raw, sent) : null
+    results.push({ decision, error, glError, stateDiffs, step: atlas.step, sinceShown: atlas.framesSinceShown, layers, readShown })
   }
   if (!gl.isContextLost()) readTables()
   atlas.dispose()

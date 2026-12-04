@@ -19,6 +19,12 @@
  * `ONE, ONE_MINUS_SRC_ALPHA` does. The bar is the march's check's, in
  * 8-bit steps of the canvas.
  *
+ * After the draw, the readout (`VolumePass.pick`) is asked at a grid of
+ * points, and must name the same voxel, height and value as the march
+ * through the same point over `frameTexels` of the frame: exactly, since
+ * both run the same TypeScript and only the texels' route differs (read
+ * back from the GPU there, straight from the frame here).
+ *
  * Then the faults: substitutions in `volumePass.ts`, each found exactly
  * once (`faults.test.ts` holds that), each needing to fail some case.
  *
@@ -32,12 +38,12 @@ import { fileURLToPath } from 'node:url'
 import { build, type Plugin } from 'esbuild'
 import { chromium, type Page } from 'playwright'
 import { latLonToDirection } from '../../src/output/equirectRtt'
-import { pixelRays, toMarchFrame, type Vec3 as Tuple } from '../../src/services/volumePass'
+import { pickVolumeRay, pixelRays, toMarchFrame, type Vec3 as Tuple } from '../../src/services/volumePass'
 import type { VolumeView } from '../../src/services/volumeView'
 import { frameTexels, marchRay, pixelJitter, type MarchVolume } from '../../src/services/volumeRaymarch'
 import { buildColorScaleLut, type ColorScale } from '../../src/types/color-scale'
 import { buildLevelLut, parseVolumeLayout, type VolumeLayout } from '../../src/types/volume-layout'
-import { passFrame, type PassJob, type PassResult } from './pass-page'
+import { passFrame, type PassJob, type PassResult, type PickAnswer } from './pass-page'
 import { applyFault, PASS_FAULTS, type PassFault } from './faults'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -206,6 +212,47 @@ function compare(got: Uint8Array, want: { rgb: Float32Array; alpha: Float32Array
 const passes = (r: Comparison) =>
   r.covered > 0 && r.p99 <= PASS.p99 && r.outliers <= Math.max(2, PASS.outlierShare * r.covered)
 
+/** Where the readout is asked, a grid over most of the canvas. */
+const PICKS: Array<[number, number]> = []
+for (let j = 0; j < 7; j++) for (let i = 0; i < 9; i++) PICKS.push([-0.9 + (1.8 * i) / 8, -0.9 + (1.8 * j) / 6])
+
+/**
+ * What the readout should answer at each point: `pickVolumeRay`, the
+ * pure half of the pass's `pick`, run here from the case's matrix and
+ * view, over texels read from the frame itself rather than back from
+ * the GPU. So the page's answer is held to one that shares neither the
+ * readback nor the rays the pass kept from its draw, nor (under a fault)
+ * the page's copy of the pick. What the pick decides (which sample,
+ * which voxel, the threshold, the cap) is `volumePass.test.ts`'s.
+ */
+function expectedPicks(c: Case, volume: MarchVolume): PickAnswer[] {
+  const rays = pixelRays(c.matrix)!
+  return PICKS.map(([x, y]) => {
+    const p = pickVolumeRay(rays, x, y, volume, c.view, () => volume.texels)
+    if (p === 'unread' || p === null) return p
+    return { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData }
+  })
+}
+
+function pickProblems(got: PickAnswer[], want: PickAnswer[]): string[] {
+  const out: string[] = []
+  const say = (a: PickAnswer) => (a === 'unread' ? 'unread' : a ? 'a voxel' : 'nothing')
+  want.forEach((w, k) => {
+    const g = got[k] ?? null
+    const [x, y] = PICKS[k]
+    const where = `readout at (${x.toFixed(2)}, ${y.toFixed(2)})`
+    if (typeof w !== 'object' || typeof g !== 'object' || !w || !g) {
+      if (say(w) !== say(g)) out.push(`${where}: read ${say(g)}, expected ${say(w)}`)
+      return
+    }
+    const off = Math.max(Math.abs(g.lat - w.lat), Math.abs(g.lon - w.lon))
+    if (off > 1e-9 || g.heightM !== w.heightM || g.value !== w.value || g.noData !== w.noData) {
+      out.push(`${where}: ${JSON.stringify(g)}, expected ${JSON.stringify(w)}`)
+    }
+  })
+  return out
+}
+
 // --- the page ----------------------------------------------------------------------
 
 function faultPlugin(fault: PassFault | null): Plugin {
@@ -239,7 +286,7 @@ async function runAll(page: Page, code: string): Promise<PassResult[]> {
   await page.addScriptTag({ content: code })
   const results: PassResult[] = []
   for (const c of CASES) {
-    const job: PassJob = { layout: LAYOUT, scale: SMOKE, view: c.view, matrix: c.matrix, width: W, height: H, background: BACKGROUND }
+    const job: PassJob = { layout: LAYOUT, scale: SMOKE, view: c.view, matrix: c.matrix, width: W, height: H, background: BACKGROUND, picks: PICKS }
     results.push(
       await page.evaluate(
         j => (globalThis as unknown as { VolumePassCheck: { runPassCase(x: unknown): PassResult } }).VolumePassCheck.runPassCase(j),
@@ -250,18 +297,21 @@ async function runAll(page: Page, code: string): Promise<PassResult[]> {
   return results
 }
 
-function problemsOf(c: Case, r: PassResult, want: ReturnType<typeof expectedCanvas>): { problems: string[]; cmp: Comparison | null } {
+interface Expected {
+  canvas: ReturnType<typeof expectedCanvas>
+  picks: PickAnswer[]
+}
+
+function problemsOf(c: Case, r: PassResult, want: Expected): { problems: string[]; cmp: Comparison | null } {
   if (r.error) return { problems: [`error: ${r.error}`], cmp: null }
   if (!r.drawn || !r.pixels) return { problems: ['nothing drawn'], cmp: null }
   const got = new Uint8Array(Buffer.from(r.pixels, 'base64'))
-  const cmp = compare(got, want)
+  const cmp = compare(got, want.canvas)
+  const problems = pickProblems(r.picks, want.picks)
   if (!passes(cmp)) {
-    return {
-      problems: [`p99 ${cmp.p99.toFixed(2)}, max ${cmp.max.toFixed(1)}, ${cmp.outliers} of ${cmp.covered} pixels over ${PASS.outlierSteps} steps`],
-      cmp,
-    }
+    problems.unshift(`p99 ${cmp.p99.toFixed(2)}, max ${cmp.max.toFixed(1)}, ${cmp.outliers} of ${cmp.covered} pixels over ${PASS.outlierSteps} steps`)
   }
-  return { problems: [], cmp }
+  return { problems, cmp }
 }
 
 // --- main --------------------------------------------------------------------------
@@ -276,7 +326,10 @@ async function main(): Promise<number> {
     lut: buildColorScaleLut(SMOKE),
     levelLut: buildLevelLut(layout),
   }
-  const expected = CASES.map(c => expectedCanvas(c, volume))
+  const expected: Expected[] = CASES.map(c => ({ canvas: expectedCanvas(c, volume), picks: expectedPicks(c, volume) }))
+  const voxels = expected.reduce((n, e) => n + e.picks.filter(Boolean).length, 0)
+  // A grid that read nothing anywhere would check nothing.
+  if (voxels < 20) throw new Error(`only ${voxels} readout points meet the volume`)
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_PATH?.trim() || undefined
   const browser = await chromium.launch({ executablePath, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
   let failures = 0
@@ -284,7 +337,8 @@ async function main(): Promise<number> {
     const page = await browser.newPage()
     await page.addInitScript('globalThis.__name = (f) => f')
 
-    console.log(`Pass cases (${W}x${H}; canvas error in 8-bit steps over the pixels the volume covers)`)
+    console.log(`Pass cases (${W}x${H}; canvas error in 8-bit steps over the pixels the volume covers;`)
+    console.log(`the readout at ${PICKS.length} points a case, ${voxels} of them on the volume, against the frame's own texels)`)
     console.log('  case                        covered    p99    max  over 4  result')
     const results = await runAll(page, await bundle(null))
     CASES.forEach((c, i) => {

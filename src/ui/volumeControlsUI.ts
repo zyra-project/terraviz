@@ -40,6 +40,8 @@ import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 import type { VolumeExtinction, VolumeLayout } from '../types/volume-layout'
 import { VOLUME_EXAGGERATION_RANGE, twoFigures, type VolumeView } from '../services/volumeView'
+import { formatProbeReading } from '../services/datasetProbe'
+import type { VolumePick } from '../services/volumePass'
 import { closeDisplayControls } from './colorbarUI'
 import { announcePolite } from './domUtils'
 
@@ -104,6 +106,47 @@ export interface VolumeHeights {
 export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeights {
   const lv = layout.levels
   return { bottomM: lv[0]?.heightM ?? 0, topM: lv[lv.length - 1]?.heightM ?? 0 }
+}
+
+/**
+ * The pointer readout over a volume (`docs/VOLUMETRIC_DATA_PLAN.md`
+ * Part 6): the reported voxel's place (`coords`, already formatted),
+ * its level's height above ground, then its value as the 2D readout
+ * words one. The height is rounded to the metre before the unit is
+ * chosen, so 999.6 m reads 1 km rather than 1,000 m. Below a kilometre
+ * in metres, since the low levels are a hundred metres or so apart and
+ * a tenth of a kilometre would merge them; above it to two decimals, so
+ * a level at 1,250 m is named as itself. A level at the ground (one
+ * that rounds to 0 m) reads "near the ground", with no hedge, since the
+ * ground's own height is not in doubt; otherwise "about" when the
+ * heights came from a standard atmosphere rather than the model's own.
+ * A lowest level above the ground is named by its height like any
+ * other.
+ */
+export function formatVolumeReading(
+  pick: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'>,
+  coords: string,
+): string {
+  const m = Math.round(pick.heightM)
+  let level: string
+  if (m === 0) {
+    level = t('volume.readout.ground')
+  } else if (m < 1000) {
+    level = t(pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM', { height: formatNumber(m) })
+  } else {
+    const height = formatNumber(m / 1000, { maximumFractionDigits: 2 })
+    level = t(pick.approximate ? 'volume.readout.heightKmAbout' : 'volume.readout.heightKm', { height })
+  }
+  return t('volume.readout.reading', { coords, level, value: formatProbeReading(pick.reading) })
+}
+
+/**
+ * The readout where a volume is drawn but its value could not be read
+ * (`VolumeReadout`'s `'unread'`). Without coordinates: the surface
+ * point under the pointer is not where the smoke being pointed at is.
+ */
+export function formatVolumeUnread(): string {
+  return t('volume.readout.unavailable')
 }
 
 /** The chip's visible words: the exaggeration and the span it applies

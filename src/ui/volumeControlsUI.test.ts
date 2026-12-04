@@ -7,6 +7,8 @@ import { closeDisplayControls, openDisplayControls } from './colorbarUI'
 import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
 import {
   closeVolumeControls,
+  formatVolumeReading,
+  formatVolumeUnread,
   isVolumeControlsOpen,
   nextDistinctPosition,
   exaggerationAt,
@@ -380,5 +382,49 @@ describe('the controls', () => {
     open()
     expect(document.querySelectorAll('.colorbar-controls')).toHaveLength(1)
     expect(document.querySelector('.volume-controls')).not.toBeNull()
+  })
+})
+
+describe('the readout over a volume', () => {
+  const reading = { value: 42, units: 'ug m-3', noData: false, quantisationStep: 100 / 255 }
+  const at = 'here'
+  const read = (heightM: number, approximate = false) => formatVolumeReading({ heightM, approximate, reading }, at)
+
+  it('gives the place, the height above ground, then the value', () => {
+    expect(read(2500)).toBe('here · 2.5 km above ground · 42 ug m-3')
+    expect(read(12000)).toBe('here · 12 km above ground · 42 ug m-3')
+    // A tenth of a kilometre would make 250 m read as 300.
+    expect(read(250)).toBe('here · 250 m above ground · 42 ug m-3')
+  })
+
+  it('names a level above a kilometre as itself, not its neighbour', () => {
+    // One decimal would print 1.3 km for a level at 1,250 m.
+    expect(read(1250)).toBe('here · 1.25 km above ground · 42 ug m-3')
+  })
+
+  it('rounds before choosing the unit', () => {
+    // 999.6 m is 1 km, not "1,000 m".
+    expect(read(999.6)).toBe('here · 1 km above ground · 42 ug m-3')
+    expect(read(999.4)).toBe('here · 999 m above ground · 42 ug m-3')
+  })
+
+  it('says the lowest level is near the ground, without a hedge', () => {
+    expect(read(0)).toBe('here · near the ground · 42 ug m-3')
+    expect(read(0, true)).toBe('here · near the ground · 42 ug m-3')
+    expect(read(0.4)).toBe('here · near the ground · 42 ug m-3')
+  })
+
+  it('says a height from a standard atmosphere is approximate', () => {
+    expect(read(3100, true)).toBe('here · about 3.1 km above ground · 42 ug m-3')
+    expect(read(500, true)).toBe('here · about 500 m above ground · 42 ug m-3')
+  })
+
+  it('words a voxel in the no-data band as the 2D readout does', () => {
+    expect(formatVolumeReading({ heightM: 1000, approximate: false, reading: { ...reading, noData: true } }, at))
+      .toBe('here · 1 km above ground · No data')
+  })
+
+  it('says when a volume is drawn but could not be read, with no place', () => {
+    expect(formatVolumeUnread()).toBe('3D value not available here')
   })
 })

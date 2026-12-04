@@ -171,6 +171,36 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     find: "return 'data' in source && (source as { data: unknown }).data instanceof Uint8Array",
     replace: "return 'data' in source",
   },
+  {
+    name: 'readback kept across timesteps',
+    find: 'if (!this.readBacks || this.readBacks.generation !== this.shownGeneration) {',
+    replace: 'if (!this.readBacks) {',
+  },
+  {
+    name: 'readback rows counted from the bottom',
+    find: 'gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA',
+    replace: 'gl.readPixels(rect.col0, height - 1 - rect.row1, w, h, gl.RGBA',
+  },
+  {
+    name: 'readback from the array filling',
+    find: 'const shown = this.texture\n    if (!shown || gl.isContextLost()) {',
+    replace: 'const shown = this.hasShown && !this.disposed ? this.arrays[this.filling] : null\n    if (!shown || gl.isContextLost()) {',
+  },
+  {
+    name: 'readback a level off',
+    find: 'gl.COLOR_ATTACHMENT0, shown, 0, k)',
+    replace: 'gl.COLOR_ATTACHMENT0, shown, 0, Math.max(0, k - 1))',
+  },
+  {
+    name: 'readback row length off by one',
+    find: '* (b.rect.col1 - b.rect.col0 + 1) + (col - b.rect.col0)]',
+    replace: '* (b.rect.col1 - b.rect.col0) + (col - b.rect.col0)]',
+  },
+  {
+    name: 'readback state not restored',
+    find: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)\n        restore()',
+    replace: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)',
+  },
 ]
 
 export interface PassFault {
@@ -210,6 +240,31 @@ export const PASS_FAULTS: PassFault[] = [
     name: 'premultiplied colour blended by its alpha again',
     find: 'gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)',
     replace: 'gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)',
+  },
+  {
+    name: 'the readout\'s ray with y flipped',
+    find: 'rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]',
+    replace: 'rays.d0[i] + ndcX * rays.dx[i] - ndcY * rays.dy[i]',
+  },
+  {
+    name: 'the readout\'s camera left in MapLibre\'s frame',
+    find: 'const origin = at(toMarchFrame(rays.eye))',
+    replace: 'const origin = at(rays.eye)',
+  },
+  {
+    name: 'the readout naming the sample, not the voxel',
+    find: '...texelCentreLatLon(layout.box, texels.width, texels.height, voxel.col, voxel.row),',
+    replace: 'lat: r.pick.lat, lon: r.pick.lon,',
+  },
+  {
+    name: 'the readout giving the sample\'s height, not the level\'s',
+    find: 'heightM: layout.levels[voxel.level].heightM,',
+    replace: 'heightM: r.pick.heightM,',
+  },
+  {
+    name: 'the readout with the view set since the draw',
+    find: 'drawn.view, (rects)',
+    replace: 'this.view, (rects)',
   },
 ]
 
