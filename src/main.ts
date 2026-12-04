@@ -39,7 +39,7 @@ import { updateMapControlsPosition } from './ui/mapControlsUI'
 import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
-import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable } from './ui/chatUI'
+import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled } from './ui/chatUI'
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
@@ -57,7 +57,7 @@ import { registerAnalysisSource } from './services/docentAnalysisTools'
 import { buildHistogram } from './services/datasetStats'
 import { DEFAULT_DISPLAY, type ColorScaleDisplay } from './services/colorScaleDisplay'
 import { RENDER_ENCODING_DATA_LUMA } from './types/color-scale'
-import { initHelpUI, setActiveDataset as setHelpActiveDataset } from './ui/helpUI'
+import { initHelpUI, setActiveDataset as setHelpActiveDataset, setFeedbackEnabled as setHelpFeedbackEnabled } from './ui/helpUI'
 import { showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
 import {
   createFetchTransport,
@@ -723,9 +723,16 @@ class InteractiveSphere {
       // anything below can show the trigger or open the panel. The
       // "Right now" hero's switch is applied at the same point, for
       // the same reason: every path below may show the browse panel,
-      // which renders the hero.
+      // which renders the hero. So is `feedback`, which takes the
+      // Help panel's Feedback tab and Orbit's reply ratings away:
+      // the server discards both while it is off, and a form that
+      // thanks a visitor for a report nobody will read is worse than
+      // no form. Ratings are switched before the chat is built, so no
+      // reply is ever drawn with them.
       const features = await nodeFeatures.settle()
       setHeroEnabled(features.hero)
+      setHelpFeedbackEnabled(features.feedback)
+      setRatingsEnabled(features.feedback)
       this.initChat(features.orbit)
 
       // Tour-authoring dock — mounts only when the URL carries
@@ -916,13 +923,20 @@ class InteractiveSphere {
       this.setError(error instanceof Error ? error.message : 'Unknown error')
     }
 
-    // A boot that failed before `initChat` still owes the Orbit and
-    // hero decisions: the deep links below can open the panel, show
-    // the trigger or reveal the browse panel. Idempotent when the
-    // try block already applied them.
+    // A boot that failed before `initChat` still owes the Orbit, hero
+    // and feedback decisions: the deep links below can open the panel,
+    // show the trigger or reveal the browse panel, and the Help panel
+    // is wired before the catalog load that failed — the moment a
+    // visitor most wants to report a bug is the one a node with
+    // feedback off must not offer a form for. Idempotent when the try
+    // block already applied them.
     const settledFeatures = await nodeFeatures.settle()
     setHeroEnabled(settledFeatures.hero)
     if (!settledFeatures.orbit) setOrbitAvailable(false)
+    if (!settledFeatures.feedback) {
+      setHelpFeedbackEnabled(false)
+      setRatingsEnabled(false)
+    }
 
     // Phase 5: listen for deep links unconditionally so the app can
     // load a dataset when opened from an external URL at any time,

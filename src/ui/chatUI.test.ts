@@ -15,8 +15,10 @@ import {
   showChatTrigger,
   isOrbitAvailable,
   setOrbitAvailable,
+  setRatingsEnabled,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
+import { until } from '../test-utils'
 import { loadConfig } from '../services/docentService'
 import {
   clearDegraded,
@@ -1358,6 +1360,134 @@ describe('feedback mechanism', () => {
     })
 
     fetchSpy.mockRestore()
+  })
+})
+
+describe('a node with feedback turned off (setRatingsEnabled)', () => {
+  afterEach(() => setRatingsEnabled(true))
+
+  const session = {
+    messages: [
+      { id: 'u1', role: 'user', text: 'hello', timestamp: 1 },
+      { id: 'd1', role: 'docent', text: 'Hi there!', timestamp: 2 },
+    ],
+  }
+
+  it('draws replies with no rating buttons and no empty rating row', () => {
+    setRatingsEnabled(false)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const docentMsg = document.querySelector('#chat-messages [data-msg-id="d1"]')!
+    expect(docentMsg.querySelector('.chat-msg-text')?.textContent).toContain('Hi there!')
+    expect(docentMsg.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // The row is shared with the speak button; it is drawn only to hold one.
+    docentMsg.querySelectorAll('.chat-feedback').forEach(row => {
+      expect(row.querySelector('button')).not.toBeNull()
+    })
+  })
+
+  it('takes away ratings already drawn, with their follow-up sheet, and rescues focus', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const thumbsUp = document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement
+    thumbsUp.click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const tag = document.querySelector('.chat-feedback-tag') as HTMLElement
+    tag.focus()
+    expect(document.activeElement).toBe(tag)
+
+    setRatingsEnabled(false)
+
+    expect(document.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // Desktop: the inline sheet goes at once (a phone's slides away).
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+  })
+
+  it('opens no follow-up sheet for a rating still in flight when the switch lands', async () => {
+    // A phone, where the sheet is appended to the panel rather than the reply.
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 768px'),
+      media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList)
+    let okRead = false
+    const res = new Response(JSON.stringify({ ok: true }), { status: 200 })
+    Object.defineProperty(res, 'ok', { get: () => { okRead = true; return true } })
+    let answer: (r: Response) => void = () => {}
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(r => { answer = r }))
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    const cb = makeCallbacks()
+    initChatUI(cb)
+
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    setRatingsEnabled(false)
+    answer(res)
+
+    // Reading `ok` is the last await; everything after it is synchronous.
+    await until(() => okRead, 'the rating response to be read')
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(cb.announce).not.toHaveBeenCalledWith('Feedback submitted')
+  })
+
+  it("closes, and sends nothing from, a follow-up sheet whose Send is pressed after the switch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const sheet = document.getElementById('chat-feedback-expansion')!
+    ;(sheet.querySelector('.chat-feedback-comment') as HTMLTextAreaElement).value = 'More the node would discard'
+    const send = sheet.querySelector('.chat-feedback-send') as HTMLButtonElement
+    expect(fetchSpy).toHaveBeenCalledOnce()
+
+    setRatingsEnabled(false)
+    send.click()
+
+    // Without the switch, Send disables itself and posts synchronously.
+    expect(send.disabled).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('moves focus past a disabled chat input', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.disabled = true
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(document.getElementById('chat-close'))
+  })
+
+  it('leaves focus alone when it was not on a rating', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('draws ratings again once switched back on', () => {
+    setRatingsEnabled(false)
+    setRatingsEnabled(true)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    expect(document.querySelectorAll('[data-msg-id="d1"] .chat-feedback-btn')).toHaveLength(2)
   })
 })
 
