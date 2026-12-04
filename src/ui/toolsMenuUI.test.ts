@@ -762,6 +762,10 @@ describe('readToolsMenuOverlays', () => {
     ]) {
       syncToolsMenuState(state)
       expect(readToolsMenuOverlays()).toEqual(state)
+      // What is read is what assistive technology was told.
+      expect(document.getElementById('tools-menu-labels')!.getAttribute('aria-pressed')).toBe(String(state.labels))
+      expect(document.getElementById('tools-menu-borders')!.getAttribute('aria-pressed')).toBe(String(state.borders))
+      expect(document.getElementById('tools-menu-terrain')!.getAttribute('aria-pressed')).toBe(String(state.terrain))
     }
   })
 

@@ -3288,12 +3288,12 @@ class InteractiveSphere {
       // Seed the new viewports with the current toolbar state so
       // they visually match the primary's labels/borders/terrain.
       // We read state from the toolbar buttons rather than querying a
-      // renderer, and when the seed runs rather than now: it waits for
-      // the new globe's layers (`seedOverlays`, on its `load` or the
-      // deadline when `load` never comes), and a Tools press in that
-      // wait must not be undone by a reading taken before it.
+      // renderer. A new panel keeps it until its globe layers are
+      // built (on its `load`, or the deadline when `load` never
+      // comes), and a toggle reaching it before then replaces it.
+      const overlays = readToolsMenuOverlays()
       for (let i = oldCount; i < newCount; i++) {
-        this.viewports.getRendererAt(i)?.seedOverlays(readToolsMenuOverlays)
+        this.viewports.getRendererAt(i)?.setOverlays(overlays)
       }
     }
     // Layout change can affect whether a panel's legend is a

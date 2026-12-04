@@ -588,8 +588,8 @@ export function initToolsMenu(
   labelsBtn.addEventListener('click', () => {
     // Target state is derived from the button class, not from any
     // renderer's reported state — newly-created siblings may still
-    // be loading their style when the click fires. MapLibre queues
-    // layer operations internally until the style is ready.
+    // be loading their style when the click fires. A renderer still
+    // loading keeps the state until its globe layers are built.
     const next = !labelsBtn.classList.contains('active')
     for (const r of viewports.getAll()) r.toggleLabels?.(next)
     setButtonState(labelsBtn, next)
@@ -861,7 +861,7 @@ export function syncToolsMenuState(state: {
 
 /**
  * The labels, borders and terrain buttons' states: what a panel added
- * to a layout is seeded with (`MapRenderer.seedOverlays`), read off the
+ * to a layout is seeded with (`MapRenderer.setOverlays`), read off the
  * buttons as `syncToolsMenuState` and the click handlers write them. A
  * button that is not there reads as off.
  */

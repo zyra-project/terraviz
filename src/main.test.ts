@@ -41,7 +41,7 @@ vi.mock('./services/mapRenderer', () => ({
     addMarker: vi.fn(),
     clearMarkers: vi.fn(),
     toggleTerrain: vi.fn(),
-    seedOverlays: vi.fn(),
+    setOverlays: vi.fn(),
     getViewContext: vi.fn().mockReturnValue(null),
     highlightRegion: vi.fn(),
     dispose: vi.fn(),

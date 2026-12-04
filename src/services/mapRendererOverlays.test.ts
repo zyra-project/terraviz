@@ -2,21 +2,23 @@
 // Copyright 2026 The Zyra Project
 
 /**
- * The labels, borders and 3D terrain toggles, and the seed that gives a
- * panel added to a layout the primary's set of them (`seedOverlays`).
+ * The labels, borders and 3D terrain toggles, and a panel added to a
+ * layout taking the primary's set of them (`setOverlays`).
  *
  * The bug these pin: each toggle refused unless `isStyleLoaded()`, and
  * turning labels on makes that false (MapLibre marks the vector source
  * for reload), so the borders and terrain asked for after them in the
  * same tick were refused. A new panel with labels on came up with no
  * borders and no terrain. And the seed waited on `map.once('load')`,
- * which never fires when the vector tile host is unreachable.
+ * which never fires while a request for the vector tiles' TileJSON hangs.
+ *
+ * The rule now: before a globe's layers are built a toggle is only kept
+ * (so an overlay's tiles cannot hold up `load`), and after, it applies
+ * whenever the style is parsed.
  *
  * The renderer runs its real `init` against `FakeMap`, which follows
- * MapLibre 6.9.1's source on every rule the bug depends on, each cited
- * where it is modelled. Notably it fires `on` listeners before `once`
- * ones, as `Evented.fire` does, so the seed runs after the renderer's
- * own `load` handler, as it does in the app.
+ * MapLibre 6.9.1's source on every rule this depends on, each cited
+ * where it is modelled.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StyleSpecification } from 'maplibre-gl'
@@ -37,8 +39,12 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
     private sourceTypes = new Map<string, string>()
     /** `Style._updatedSources`: emptied by the next frame's `Style.update`. */
     readonly updatedSources = new Set<string>()
-    /** Sources whose tiles (or TileJSON) are not in: `TileManager.loaded()`. */
-    readonly loadingSources = new Set<string>()
+    /** Sources whose TileJSON request is still out. `TileManager.loaded()`
+     *  is false for them whether or not anything uses them. */
+    readonly pendingTileJson = new Set<string>()
+    /** Sources with tiles in flight, which hold `load` only while the
+     *  source is in use (`TileManager.loaded`, `used` / `usedForTerrain`). */
+    readonly tilesInFlight = new Set<string>()
     terrain: unknown = null
     /** What MapLibre would fire as an `ErrorEvent` (and, with no `error`
      *  listener, print with `console.error`). */
@@ -75,12 +81,22 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
     /** A frame's `Style.update`: queued reloads go out (the reloaded
      *  source's tiles are then in flight until `tilesIn`). */
     frame(): void {
-      for (const id of this.updatedSources) this.loadingSources.add(id)
+      for (const id of this.updatedSources) this.tilesInFlight.add(id)
       this.updatedSources.clear()
     }
 
     tilesIn(source: string): void {
-      this.loadingSources.delete(source)
+      this.tilesInFlight.delete(source)
+    }
+
+    /** A raster source is drawn by this style's visible base layers, a
+     *  vector one while any of its layers is visible, a DEM while terrain
+     *  uses it. */
+    private inUse(source: string): boolean {
+      const type = this.sourceTypes.get(source)
+      if (type === 'raster') return true
+      if (type === 'raster-dem') return (this.terrain as { source?: string } | null)?.source === source
+      return [...this.layers.values()].some((l) => l.source === source && l.layout.visibility === 'visible')
     }
 
     /** `Style._checkLoaded`. */
@@ -90,7 +106,8 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
 
     /** `Style.loaded()`. */
     isStyleLoaded(): boolean {
-      return this.parsed && this.updatedSources.size === 0 && this.loadingSources.size === 0
+      return this.parsed && this.updatedSources.size === 0 && this.pendingTileJson.size === 0 &&
+        ![...this.tilesInFlight].some((id) => this.inUse(id))
     }
 
     getLayer(id: string): FakeLayer | undefined {
@@ -131,6 +148,8 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
       if (spec && !this.sourceTypes.has(spec.source)) {
         throw new Error(`cannot load terrain, because there exists no source with ID: ${spec.source}`)
       }
+      // Terrain added: the DEM source reloads (`tileManager.reload()`).
+      if (spec && this.terrain === null) this.tilesInFlight.add(spec.source)
       this.terrain = spec
       return this
     }
@@ -268,76 +287,85 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('the overlay toggles', () => {
+describe('the overlay toggles, once the globe layers are built', () => {
   it('each apply whatever the one before changed in the same tick', () => {
     const { r, map } = newPanel()
     map.parse()
     map.render()
+    expect(earthLayers).toHaveLength(1)
 
     expect(r.toggleLabels(true)).toBe(true)
     // The trap is real in the fake: labels marked their source for reload.
     expect(map.isStyleLoaded()).toBe(false)
     expect(r.toggleBoundaries(true)).toBe(true)
     expect(r.toggleTerrain(true)).toBe(true)
-
-    const s = shown(map)
-    expect(s.labels).toBe(true)
-    expect(s.borders).toBe(true)
-    expect(s.terrain).toBe(true)
-    expect(s.sphere).toBe(5)
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
 
-  it('apply while a source never loads, as with the vector tile host unreachable', () => {
+  it('apply while a TileJSON request hangs and `load` never comes', () => {
     const { r, map } = newPanel()
     map.parse()
-    map.loadingSources.add('openmaptiles')
+    map.pendingTileJson.add('openmaptiles')
+    vi.advanceTimersByTime(8_000)
+    expect(earthLayers).toHaveLength(1)
 
     expect(r.toggleBoundaries(true)).toBe(true)
     expect(r.toggleLabels(true)).toBe(true)
     expect(r.toggleTerrain(true)).toBe(true)
-    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true })
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
+})
 
-  it('refuse before the style parses, touching nothing and raising no MapLibre errors', () => {
+describe('the overlay toggles, before the globe layers are built', () => {
+  it('are kept, not applied, even before the style parses, and MapLibre is not asked', () => {
     const { r, map } = newPanel()
     const setLayout = vi.spyOn(map, 'setLayoutProperty')
     const setTerrain = vi.spyOn(map, 'setTerrain')
 
-    expect(r.toggleLabels(true)).toBe(false)
-    expect(r.toggleBoundaries(true)).toBe(false)
-    expect(r.toggleLabels()).toBe(false)
-    expect(r.toggleTerrain(true)).toBe(false)
+    expect(r.toggleLabels(true)).toBe(true)
+    expect(r.toggleBoundaries(true)).toBe(true)
+    expect(r.toggleTerrain(true)).toBe(true)
+    map.parse()
     expect(setLayout).not.toHaveBeenCalled()
     expect(setTerrain).not.toHaveBeenCalled()
     expect(map.errors).toEqual([])
 
-    // Refused, not remembered: terrain is still off once the style parses.
-    map.parse()
-    expect(r.toggleTerrain()).toBe(true)
+    map.render()
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
-})
 
-describe('terrain turned on before the globe layers exist', () => {
-  it('reaches the earth layer when the layers are built', () => {
-    // `toggleTerrain` applies from the parse, a frame after construction,
-    // while the earth layer waits for `load`.
+  it('never hold up `load`, and with it the globe layers, for their own tiles', () => {
+    // Applied at once, labels would put the vector source in use and
+    // terrain the DEM, and `load` would wait for their tiles.
     const { r, map } = newPanel()
     map.parse()
-    map.loadingSources.add('blue-marble')
-    expect(r.toggleTerrain(true)).toBe(true)
-    expect(earthLayers).toHaveLength(0)
+    map.tilesInFlight.add('blue-marble')
+    r.setOverlays({ labels: true, borders: true, terrain: true })
+    map.render()
 
     map.tilesIn('blue-marble')
     map.render()
     expect(earthLayers).toHaveLength(1)
-    expect(shown(map).sphere).toBe(5)
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
+  })
+
+  it('keep the last word for each overlay, a flip included', () => {
+    const { r, map } = newPanel()
+    expect(r.toggleLabels()).toBe(true)
+    expect(r.toggleLabels()).toBe(false)
+    expect(r.toggleTerrain()).toBe(true)
+    r.toggleBoundaries(true)
+    r.toggleBoundaries(false)
+    map.parse()
+    map.render()
+    expect(shown(map)).toMatchObject({ labelsHidden: true, bordersHidden: true, terrain: true, sphere: 5 })
   })
 })
 
-describe('seedOverlays: a panel added to a layout', () => {
+describe('setOverlays: a panel added to a layout', () => {
   it.each(COMBINATIONS)('shows exactly %o when MapLibre loads', (want) => {
     const { r, map } = newPanel()
-    r.seedOverlays(() => want)
+    r.setOverlays(want)
     map.parse()
     map.render()
 
@@ -351,20 +379,16 @@ describe('seedOverlays: a panel added to a layout', () => {
     expect(map.errors).toEqual([])
   })
 
-  it.each(COMBINATIONS)('shows exactly %o when the vector tile host is unreachable', (want) => {
+  it.each(COMBINATIONS)('shows exactly %o when the vector tiles\' TileJSON request hangs', (want) => {
     const { r, map } = newPanel()
-    const read = vi.fn(() => want)
-    r.seedOverlays(read)
+    r.setOverlays(want)
     map.parse()
-    // The TileJSON never arrives, so `load` never fires.
-    map.loadingSources.add('openmaptiles')
+    map.pendingTileJson.add('openmaptiles')
     map.render()
     map.render()
-    expect(read).not.toHaveBeenCalled()
-    expect(shown(map)).toMatchObject({ labels: false, borders: false, terrain: false })
+    expect(earthLayers).toHaveLength(0)
 
     vi.advanceTimersByTime(8_000)
-    expect(read).toHaveBeenCalledOnce()
     const s = shown(map)
     expect(s.labels).toBe(want.labels)
     expect(s.borders).toBe(want.borders)
@@ -376,19 +400,16 @@ describe('seedOverlays: a panel added to a layout', () => {
     // MapLibre parses a style object on an animation frame; a hidden tab
     // gets none while its timers run, so the deadline can come first.
     // Built then, the first `addLayer` threw and used up the one build,
-    // and the seed ran against a style its toggles all refused.
+    // with every toggle refused against the unparsed style.
     const { r, map } = newPanel()
-    const read = vi.fn(() => want)
-    r.seedOverlays(read)
-    map.loadingSources.add('openmaptiles')
+    r.setOverlays(want)
+    map.pendingTileJson.add('openmaptiles')
 
     expect(() => vi.advanceTimersByTime(8_000)).not.toThrow()
-    expect(read).not.toHaveBeenCalled()
     expect(earthLayers).toHaveLength(0)
 
     map.parse()
     expect(earthLayers).toHaveLength(1)
-    expect(read).toHaveBeenCalledOnce()
     const s = shown(map)
     expect(s.labels).toBe(want.labels)
     expect(s.borders).toBe(want.borders)
@@ -396,9 +417,21 @@ describe('seedOverlays: a panel added to a layout', () => {
     expect(s.sphere).toBe(want.terrain ? 5 : 0)
   })
 
-  it('still runs when building the globe layers throws, and lets the error through', () => {
+  it('takes a toggle made while the panel loads over what it was given', () => {
+    // A Tools press, an Orbit action or a tour task reaching every panel.
     const { r, map } = newPanel()
-    r.seedOverlays(() => ({ labels: true, borders: true, terrain: true }))
+    r.setOverlays({ labels: true, borders: true, terrain: true })
+    map.parse()
+    r.toggleLabels(false)
+    r.toggleTerrain(false)
+
+    map.render()
+    expect(shown(map)).toMatchObject({ labelsHidden: true, borders: true, terrain: false, sphere: 0 })
+  })
+
+  it('is applied when building the globe layers throws, and the error still escapes', () => {
+    const { r, map } = newPanel()
+    r.setOverlays({ labels: true, borders: true, terrain: true })
     map.parse()
     map.failLayer = 'skybox'
 
@@ -406,74 +439,34 @@ describe('seedOverlays: a panel added to a layout', () => {
     expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
 
-  it('reads the toolbar when it runs, so a press while the panel loads is not undone', () => {
-    const { r, map } = newPanel()
-    const toolbar = { labels: true, borders: true, terrain: true }
-    r.seedOverlays(() => ({ ...toolbar }))
-    map.parse()
-    map.loadingSources.add('blue-marble')
-
-    // A Tools press turning labels off reaches the parsed panel...
-    toolbar.labels = false
-    r.toggleLabels(false)
-
-    // ...and the seed, at `load`, does not turn them back on.
-    map.tilesIn('blue-marble')
-    map.render()
-    expect(shown(map)).toMatchObject({ labelsHidden: true, borders: true, terrain: true })
-  })
-
-  it('runs after the globe layers are built, as a `load` listener of its own would', () => {
-    const { r, map } = newPanel()
-    let layersAtSeed = -1
-    r.seedOverlays(() => {
-      layersAtSeed = earthLayers.length
-      return { labels: false, borders: false, terrain: true }
-    })
-    map.parse()
-    map.render()
-    expect(layersAtSeed).toBe(1)
-  })
-
-  it('runs at once on a globe whose layers are built', () => {
+  it('is applied at once on a globe whose layers are built', () => {
     const { r, map } = newPanel()
     map.parse()
     map.render()
 
-    r.seedOverlays(() => ({ labels: true, borders: true, terrain: true }))
+    r.setOverlays({ labels: true, borders: true, terrain: true })
     expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
 
-  it('runs once, though the deadline comes after `load`', () => {
+  it('is applied once, though the deadline comes after `load`', () => {
     const { r, map } = newPanel()
-    const read = vi.fn(() => ({ labels: true, borders: false, terrain: false }))
-    r.seedOverlays(read)
+    r.setOverlays({ labels: true, borders: false, terrain: true })
     map.parse()
     map.render()
+    const setTerrain = vi.spyOn(map, 'setTerrain')
     vi.advanceTimersByTime(20_000)
-    expect(read).toHaveBeenCalledOnce()
+    expect(setTerrain).not.toHaveBeenCalled()
   })
 
-  it('keeps one seed that throws from stopping the next, or from escaping `load`', () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('is not applied to a panel disposed before its layers were built', () => {
+    // A 4→1 layout change can remove a panel while it loads.
     const { r, map } = newPanel()
-    r.seedOverlays(() => { throw new Error('toolbar gone') })
-    r.seedOverlays(() => ({ labels: true, borders: true, terrain: false }))
+    r.setOverlays({ labels: true, borders: true, terrain: true })
     map.parse()
-
-    expect(() => map.render()).not.toThrow()
-    expect(shown(map)).toMatchObject({ labels: true, borders: true })
-    expect(error).toHaveBeenCalled()
-  })
-
-  it('drops a waiting seed when the panel is disposed', () => {
-    // A 4→1 layout change can remove a panel before its layers exist.
-    const { r, map } = newPanel()
-    const read = vi.fn(() => ({ labels: true, borders: true, terrain: true }))
-    r.seedOverlays(read)
-    map.parse()
+    const setLayout = vi.spyOn(map, 'setLayoutProperty')
     r.dispose()
     vi.advanceTimersByTime(20_000)
-    expect(read).not.toHaveBeenCalled()
+    expect(setLayout).not.toHaveBeenCalled()
+    expect(earthLayers).toHaveLength(0)
   })
 })
