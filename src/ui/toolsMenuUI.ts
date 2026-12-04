@@ -607,12 +607,17 @@ export function initToolsMenu(
     // heard, and the button then reports what the primary does. Were
     // the two ever apart, flipping the primary's own state would stop
     // the spin for a press on a button offering to start it.
+    //
+    // `settings_changed` is sent only when the globe changed, as for
+    // the other toggles; the announcement says what it does either way,
+    // since the button changed.
     const primary = viewports.getPrimary()
     if (!primary) return
     const next = !autoRotateBtn.classList.contains('active')
+    const before = primary.isAutoRotating()
     const rotating = primary.toggleAutoRotate(next)
     setButtonState(autoRotateBtn, rotating)
-    emitSetting('auto_rotate', rotating ? 'on' : 'off')
+    if (rotating !== before) emitSetting('auto_rotate', rotating ? 'on' : 'off')
     announce?.(t(rotating ? 'tools.announce.autoRotate.on' : 'tools.announce.autoRotate.off'))
   })
 

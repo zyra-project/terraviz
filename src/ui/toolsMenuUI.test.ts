@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest'
 
 /**
  * Tests for the Tools menu UI — the gear-icon button + collapsible
@@ -35,13 +35,16 @@ interface FakeRenderer {
   toggleBoundaries: ReturnType<typeof vi.fn>
   toggleTerrain: ReturnType<typeof vi.fn>
   hasLostGraphics: ReturnType<typeof vi.fn>
-  toggleAutoRotate: ReturnType<typeof vi.fn>
-  isAutoRotating: ReturnType<typeof vi.fn>
+  toggleAutoRotate: Mock<(enabled?: boolean) => boolean>
+  isAutoRotating: Mock<() => boolean>
+  getRotationRate: Mock<() => number>
+  setRotationRate: Mock<(rate: number) => void>
   clearMarkers: ReturnType<typeof vi.fn>
   clearHighlights: ReturnType<typeof vi.fn>
 }
 
 function makeRenderer(): FakeRenderer {
+  let rotating = false
   return {
     // Each applies what it is asked, as a renderer whose style has
     // parsed does; the refusal tests override them.
@@ -49,8 +52,10 @@ function makeRenderer(): FakeRenderer {
     toggleBoundaries: vi.fn((v: boolean) => v),
     toggleTerrain: vi.fn((v: boolean) => v),
     hasLostGraphics: vi.fn(() => false),
-    toggleAutoRotate: vi.fn((v: boolean) => v),
-    isAutoRotating: vi.fn(() => false),
+    toggleAutoRotate: vi.fn((v?: boolean) => (rotating = v ?? !rotating)),
+    isAutoRotating: vi.fn(() => rotating),
+    getRotationRate: vi.fn(() => 1),
+    setRotationRate: vi.fn((rate: number) => { rotating = rate > 0 }),
     clearMarkers: vi.fn(),
     clearHighlights: vi.fn(),
   }
@@ -986,18 +991,49 @@ describe('toolsMenuUI — auto-rotate reports whether the primary spins', () => 
     expect(announce).toHaveBeenLastCalledWith('Auto-rotation disabled')
   })
 
-  it('turns it on, not off, when the globe already spun under a button saying off', () => {
+  it('turns it on, not off, when the globe already spun under a button saying off', async () => {
     // A flip of the primary's own state stopped the spin and announced
     // "disabled" for a press on a button offering to start it.
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
     const vm = makeViewports(1)
-    vm.renderers[0].toggleAutoRotate.mockImplementation(() => true)
+    vm.renderers[0].toggleAutoRotate(true)
     const announce = vi.fn()
     initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
 
     autoBtn().click()
-    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenCalledWith(true)
+    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenLastCalledWith(true)
     expect(autoBtn().getAttribute('aria-pressed')).toBe('true')
     expect(announce).toHaveBeenLastCalledWith('Auto-rotation enabled')
+    // The globe did not change, so no setting is reported as changed.
+    const events = () => emitterMod.__peek().filter(
+      (e) => e.event_type === 'settings_changed' && e.key === 'auto_rotate',
+    )
+    expect(events()).toHaveLength(0)
+    // The next press does change it, and is reported.
+    autoBtn().click()
+    expect(events()).toHaveLength(1)
+  })
+
+  it('emits settings_changed with key=auto_rotate and the state the globe took', async () => {
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+
+    autoBtn().click()
+    autoBtn().click()
+
+    const values = emitterMod.__peek().flatMap((e) =>
+      e.event_type === 'settings_changed' && e.key === 'auto_rotate' ? [e.value_class] : [],
+    )
+    expect(values).toEqual(['on', 'off'])
   })
 
   it('follows a change a tour made (syncAutoRotateButton)', () => {
@@ -1223,6 +1259,49 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       resetViewToggles(panels([p]))
       for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('true')
     })
+  })
+})
+
+describe('toolsMenuUI — changes made outside a press send no settings_changed', () => {
+  // `settings_changed` reports the visitor's own changes. A tour, Orbit,
+  // Home, a new panel and a promoted one change the toggles silently;
+  // putting `emitSetting` where the buttons are set would turn each of
+  // them into a visitor's row without failing any other test.
+  it('sends nothing for setViewToggle, seeding, promotion and Home, then one row for a press', async () => {
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
+
+    const vm = makeViewports(2)
+    initToolsMenu(vm as any)
+    const listeners: Array<() => void> = []
+    const seeded = {
+      ...makeRenderer(),
+      getMap: () => ({ once: (_type: string, fn: () => void) => listeners.push(fn) }),
+    }
+    const settings = () => emitterMod.__peek().filter((e) => e.event_type === 'settings_changed')
+
+    setViewToggle('labels', true, vm as any)
+    setViewToggle('borders', true, vm as any)
+    setViewToggle('terrain', true, vm as any)
+    seedPanelViewToggles(seeded as any)
+    for (const fn of listeners.splice(0)) fn()
+    vm.renderers[1].toggleAutoRotate(true)
+    vm.getPrimary.mockReturnValue(vm.renderers[0])
+    syncViewTogglesToPrimary(vm as any)
+    resetViewToggles(vm as any)
+    syncAutoRotateButton(true)
+
+    // Each path did its work, so the silence is not a no-op's.
+    expect(seeded.toggleLabels).toHaveBeenCalledWith(true)
+    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenCalledWith(false)
+    expect(settings()).toHaveLength(0)
+
+    // The positive anchor: a press on the same emitter is one row.
+    ;(document.getElementById('tools-menu-labels') as HTMLButtonElement).click()
+    expect(settings()).toHaveLength(1)
   })
 })
 

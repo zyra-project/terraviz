@@ -287,6 +287,20 @@ bursts, one row a frame while a window is dragged, up to the 30-a-
 minute budget: a run of rows from one session at one camera within a
 few seconds is most likely a resize, not attention held there.
 
+**Also from December 2026, a later change: auto-rotate turned off.**
+Turning auto-rotate off from the Tools menu cancels the spin's ease,
+which ends with a `moveend` where the spin happened to be, and that
+sent a row. It no longer does, and nor does the same stop made by Home
+or by making another panel active (which now moves the spin to that
+panel). Unlike the kinds above, these old rows can be picked out
+afterwards: each sits beside a `settings_changed` row with
+`key = 'auto_rotate'` and `value_class = 'off'` in the same session, a
+few milliseconds of `client_offset_ms` apart. One side effect runs the
+other way: Home now stops the spin it always said was off. Before, the
+globe kept spinning after Home, and a settle is not reported while it
+spins, so a tour or Orbit flight after Home went unreported until a
+person's move stopped the spin. Those settles are now reported.
+
 ### `map_click` (Tier A)
 
 | Position | Field |
@@ -324,6 +338,30 @@ few seconds is most likely a resize, not attention held there.
 | `blob5` | `key` |
 | `blob6` | `value_class` |
 | `double1` | `client_offset_ms` |
+
+**From December 2026: only changes the globe made.** A row is sent
+when the primary globe applied the change, with `value_class` the
+state it then shows, and a press that changed nothing sends none. Two
+kinds of row stop:
+
+- **`labels` and `borders`: presses the globe refused.** The globe
+  refused these whenever any map tile was still loading, which while
+  it auto-rotated was most of the time, yet each press sent the state
+  asked for. A refused press sent `on` with nothing drawn, and often
+  `off` on the next press, which had nothing to turn off. Rows from
+  before the change overcount both values, by an amount that cannot
+  be recovered. (`terrain` refused the same way and is corrected
+  alongside.)
+- **`auto_rotate`: presses on a button that disagreed with the globe.**
+  After Home, or after another panel was made active, the globe could
+  keep spinning under a button that said off; the next press stopped
+  it and sent `off` for a button that offered to turn it on. That
+  press now starts the spin, which was already running, and sends
+  nothing.
+
+Rows from tours, Orbit, Home and a new or newly active panel were
+never sent and still are not: this event reports the visitor's own
+changes.
 
 ### `browse_opened` / `browse_filter` (Tier A)
 
