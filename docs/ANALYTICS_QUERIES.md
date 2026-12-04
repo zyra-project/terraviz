@@ -297,14 +297,21 @@ stops did this before and no longer do:
   `value_class = 'off'` in the same session, a few milliseconds of
   `client_offset_ms` apart.
 - **A tour setting the rotation rate to 0**, on a
-  `setGlobeRotationRate` task or when a tour that set a rate ends. The
-  old row sits a few milliseconds after a `tour_task_fired` with
-  `task_type = 'setGlobeRotationRate'`, or after a `tour_ended`, in the
-  same session.
+  `setGlobeRotationRate` task or when a tour that set a rate ends. On
+  the task, the old row sits a few milliseconds after a
+  `tour_task_fired` with `task_type = 'setGlobeRotationRate'` in the
+  same session, and can be dropped to compare across the change: a
+  task waits for any flight before it, so that row is always the spin.
+  At the end, the old row sits a few milliseconds after a
+  `tour_ended`, but it is either the spin's stop (removed) or a flight
+  the stop cut short (moved, see the third bullet below), and nothing
+  in the row tells them apart. Dropping it undercounts the old side by
+  the flights; keeping it overcounts by the spins. Either way the error
+  is at most one row per `tour_ended` a person caused by stopping a
+  tour that had set a rate.
 
-Drop a `camera_settled` in either position to compare across the
-change. Home and making another panel active stop or move the spin
-too, but only from this change on, so they removed no rows.
+Home and making another panel active stop or move the spin too, but
+only from this change on, so they removed no rows.
 
 Three side effects move rows rather than remove them:
 

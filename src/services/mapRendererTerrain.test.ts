@@ -37,9 +37,11 @@ const NOT_PARSED = new Error('Style is not done loading.')
  *  loading, and a spec that fails validation changes nothing without
  *  throwing. */
 function fakeMap(opts: { parsed?: boolean; tilesLoading?: boolean } = {}) {
-  const state = { parsed: opts.parsed ?? true, invalid: false, terrain: null as unknown }
+  const state = { parsed: opts.parsed ?? true, invalid: false, lost: false, terrain: null as unknown }
   return {
     state,
+    // MapLibre drops the style on a lost context and keeps `terrain`.
+    get style() { return state.lost ? null : {} },
     // What the old guard read: false while any tile is still arriving.
     isStyleLoaded: vi.fn(() => !(opts.tilesLoading ?? false)),
     setTerrain: vi.fn((spec: unknown) => {
@@ -83,6 +85,18 @@ beforeEach(() => {
 })
 
 describe('toggleTerrain', () => {
+  it('reads terrain off while the context is lost, so Home and promotion turn the button off', () => {
+    // MapLibre keeps the terrain options through a loss but drops the
+    // style and draws nothing; labels and borders read off then too.
+    const map = fakeMap()
+    const r = rendererWith(map)
+    r.toggleTerrain(true)
+    map.state.lost = true
+    expect(r.isTerrainEnabled()).toBe(false)
+    expect(r.toggleTerrain(false)).toBe(false)
+    expect(console.warn).not.toHaveBeenCalled()
+  })
+
   it('turns terrain on in MapLibre and the earth layer together, and says so', () => {
     const map = fakeMap()
     const r = rendererWith(map)

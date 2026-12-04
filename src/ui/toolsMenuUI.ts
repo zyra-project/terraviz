@@ -961,13 +961,33 @@ function pressViewToggle(
   }
   toggle.choice = next
   // A sibling whose style has not parsed yet refuses too. It is a panel
-  // still being built, and it reads the choice when its style parses
-  // (`seedPanelViewToggles`), so it catches up.
+  // still being built, and is given the choice when its style parses.
   for (const panel of viewports.getAll()) {
-    if (panel !== primary) toggle.apply(panel, next)
+    if (panel !== primary) applyOrCatchUp(toggle, panel, next, viewports)
   }
   emitSetting(toggle.setting, drawn ? 'on' : 'off')
   announce?.(t(drawn ? toggle.on : toggle.off))
+}
+
+/**
+ * Apply a toggle to one panel and return what it draws. A panel that
+ * refused because its style has not parsed (one still being built,
+ * including those `ViewportManager.init` makes, which no layout change
+ * seeds) is given the choice when it parses, read then rather than
+ * now; and if it is the primary at that moment, the button follows it.
+ * Not a panel whose graphics were reset, which needs a reload, checked
+ * again when the style parses, since a restore re-parses one.
+ */
+function applyOrCatchUp(toggle: ViewToggle, panel: TogglePanel, on: boolean, panels: TogglePanels): boolean {
+  const drawn = toggle.apply(panel, on)
+  if (drawn !== on && !panel.hasLostGraphics?.()) {
+    panel.onceStyleParsed?.(() => {
+      if (panel.hasLostGraphics?.()) return
+      const now = toggle.apply(panel, toggle.choice)
+      if (panels.getPrimary() === panel) showViewToggle(toggle, now, panel)
+    })
+  }
+  return drawn
 }
 
 /**
@@ -979,27 +999,19 @@ function pressViewToggle(
  * the primary draws.
  *
  * Nobody is there to try again, as a person pressing the button can,
- * so a primary that refused because its style had not parsed (a tour
- * or a deep link acting in the first frame) is given the choice when
- * it parses, and the button then follows it, as a new panel is
- * (`seedPanelViewToggles`). Not a primary whose graphics were reset,
- * which needs a reload, nor one that has stopped being the primary.
+ * so a panel that refused because its style had not parsed (a tour or
+ * a deep link acting in the first frame) is given the choice when it
+ * parses (`applyOrCatchUp`), and the button then follows the primary.
  */
 export function setViewToggle(key: ViewToggleKey, on: boolean, panels: TogglePanels): boolean {
   const toggle = VIEW_TOGGLES[key]
   toggle.choice = on
   const primary = panels.getPrimary()
-  const drawn = primary ? toggle.apply(primary, on) : false
+  const drawn = primary ? applyOrCatchUp(toggle, primary, on, panels) : false
   for (const panel of panels.getAll()) {
-    if (panel !== primary) toggle.apply(panel, on)
+    if (panel !== primary) applyOrCatchUp(toggle, panel, on, panels)
   }
   showViewToggle(toggle, drawn, primary)
-  if (primary && drawn !== on && !primary.hasLostGraphics?.()) {
-    primary.onceStyleParsed?.(() => {
-      if (panels.getPrimary() !== primary) return
-      showViewToggle(toggle, toggle.apply(primary, toggle.choice), primary)
-    })
-  }
   return drawn
 }
 

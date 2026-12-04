@@ -1247,7 +1247,34 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       setViewToggle('labels', true, vm)
       view.primary = second
       first.parse()
-      expect(first.state.labels).toBe(false)
+      // It still gets the choice, as every panel does; the button
+      // reports the primary, which has not drawn it yet.
+      expect(first.state.labels).toBe(true)
+      expect(pressed('tools-menu-labels')).toBe('false')
+      second.parse()
+      expect(second.state.labels).toBe(true)
+      expect(pressed('tools-menu-labels')).toBe('true')
+    })
+
+    it('gives a sibling that refused the choice when its style parses', () => {
+      // The panels `ViewportManager.init` builds are seeded by nothing
+      // else: no layout change happens for them.
+      const primary = panel()
+      const sibling = panel(false)
+      setViewToggle('borders', true, panels([primary, sibling]))
+      expect(sibling.state.borders).toBe(false)
+      sibling.parse()
+      expect(sibling.state.borders).toBe(true)
+      expect(pressed('tools-menu-borders')).toBe('true')
+    })
+
+    it('gives nothing to a panel that lost its graphics before its style parsed', () => {
+      // A restore re-parses the style, and the panel still needs a reload.
+      const primary = panel(false)
+      setViewToggle('labels', true, panels([primary]))
+      primary.state.lost = true
+      primary.parse()
+      expect(primary.state.labels).toBe(false)
       expect(pressed('tools-menu-labels')).toBe('false')
     })
 
@@ -1272,6 +1299,22 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       const bare = {}
       expect(setViewToggle('borders', true, panels([bare as any], bare as any))).toBe(false)
       expect(pressed('tools-menu-borders')).toBe('false')
+    })
+  })
+
+  describe('a press', () => {
+    it('gives a sibling that refused the choice when its style parses', () => {
+      const primary = panel()
+      const sibling = panel(false)
+      const vm = makeViewports(2)
+      vm.getAll.mockReturnValue([primary, sibling])
+      vm.getPrimary.mockReturnValue(primary)
+      initToolsMenu(vm as any)
+      ;(document.getElementById('tools-menu-terrain') as HTMLButtonElement).click()
+      expect(primary.state.terrain).toBe(true)
+      expect(sibling.state.terrain).toBe(false)
+      sibling.parse()
+      expect(sibling.state.terrain).toBe(true)
     })
   })
 

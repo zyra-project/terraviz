@@ -1179,7 +1179,12 @@ export class MapRenderer implements GlobeRenderer {
    *  was last asked for: a `setTerrain` that does not apply need not
    *  throw (a spec that fails validation is reported as an event). */
   isTerrainEnabled(): boolean {
-    return this.map?.getTerrain() != null
+    // MapLibre keeps `map.terrain` through a lost context, when it holds
+    // no style and draws nothing, so the style is asked for too, as the
+    // overlays' `getLayer` asks it. A restore re-applies terrain from
+    // the style it saved, and this then reads it again.
+    if (!this.map?.style) return false
+    return this.map.getTerrain() != null
   }
 
   /**
