@@ -290,16 +290,22 @@ few seconds is most likely a resize, not attention held there.
 **Also from December 2026, a later change: auto-rotate turned off.**
 Turning auto-rotate off from the Tools menu cancels the spin's ease,
 which ends with a `moveend` where the spin happened to be, and that
-sent a row. It no longer does, and nor does the same stop made by Home
-or by making another panel active (which now moves the spin to that
-panel). Unlike the kinds above, these old rows can be picked out
-afterwards: each sits beside a `settings_changed` row with
+sent a row. It no longer does, and nor does the same stop made by Home,
+by making another panel active (which now moves the spin to that
+panel), or by a tour setting the rotation rate to 0 (on a
+`setGlobeRotationRate` task, or when a tour that set a rate ends). Only
+the Tools-menu stop can be picked out afterwards, unlike the kinds
+above: each sits beside a `settings_changed` row with
 `key = 'auto_rotate'` and `value_class = 'off'` in the same session, a
-few milliseconds of `client_offset_ms` apart. One side effect runs the
-other way: Home now stops the spin it always said was off. Before, the
-globe kept spinning after Home, and a settle is not reported while it
-spins, so a tour or Orbit flight after Home went unreported until a
-person's move stopped the spin. Those settles are now reported.
+few milliseconds of `client_offset_ms` apart; the others have no row
+beside them. Two side effects run the other way. Home now stops the
+spin it always said was off. Before, the globe kept spinning after
+Home, and a settle is not reported while it spins, so a tour or Orbit
+flight after Home went unreported until a person's move stopped the
+spin. Those settles are now reported. And going to fewer globes while a
+removed one spun now moves the spin to the active panel rather than
+ending it, so settles there wait for the spin to stop, as they would
+had that panel been spinning all along.
 
 ### `map_click` (Tier A)
 

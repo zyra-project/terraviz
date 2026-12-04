@@ -96,6 +96,15 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     /** Calls the manager made to stop this globe's rotation. */
     interrupts = 0
     interruptAutoRotate() { this.interrupts++ }
+    /** The spin, at a rate, as `MapRenderer` keeps it. */
+    rotating = false
+    rate = 1
+    isAutoRotating() { return this.rotating }
+    getRotationRate() { return this.rate }
+    setRotationRate(rate: number) {
+      this.rate = rate
+      this.rotating = rate > 0
+    }
     /** The canvas name the manager last set. */
     description = ''
     setCanvasDescription(text: string) { this.description = text }
@@ -104,7 +113,8 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     }
     getMap(): FakeMap { return this._map }
-    dispose() {}
+    /** As `MapRenderer.dispose`, which stops the spin. */
+    dispose() { this.rotating = false }
   }
 
   const mockState = { activeRenderer: null as FakeMapRenderer | null }
@@ -272,6 +282,38 @@ describe('ViewportManager.setLayout', () => {
 // ---------------------------------------------------------------------------
 // Camera sync
 // ---------------------------------------------------------------------------
+
+describe('ViewportManager.setLayout and auto-rotation', () => {
+  it('carries the spin of a removed primary to the panel that becomes primary', () => {
+    // Removed, it took the spin with it, and the Tools menu's button,
+    // read from the new primary, turned off with nobody asking.
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    const onPrimaryChange = vi.fn()
+    vm.init(grid, '2h', { onPrimaryChange })
+    vm.promoteToPrimary(1)
+    const [first, second] = vm.getAll() as unknown as FakeMapRendererInstance[]
+    second.setRotationRate(0.5)
+
+    vm.setLayout('1')
+
+    expect(first.isAutoRotating()).toBe(true)
+    expect(first.getRotationRate()).toBe(0.5)
+    // And the primary change that sets the button comes after the carry.
+    expect(onPrimaryChange).toHaveBeenLastCalledWith(0, 1)
+  })
+
+  it('starts nothing when no removed panel was spinning', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    const [first] = vm.getAll() as unknown as FakeMapRendererInstance[]
+    const setRate = vi.spyOn(first, 'setRotationRate')
+    vm.setLayout('1')
+    expect(setRate).not.toHaveBeenCalled()
+    expect(first.isAutoRotating()).toBe(false)
+  })
+})
 
 describe('ViewportManager camera sync', () => {
   it('mirrors camera state from source to all siblings', () => {

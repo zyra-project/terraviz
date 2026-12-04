@@ -394,13 +394,13 @@ export class TourEngine {
     if (this.rotationRateModified) {
       this.callbacks.getRenderer().setRotationRate?.(0)
       this.rotationRateModified = false
-      this.syncAutoRotateButton()
+      this.showRotationOnButton()
     }
   }
 
   /** Set the Tools menu's Auto-rotate button from whether the primary
    *  spins, after the tour changed its rotation rate. */
-  private syncAutoRotateButton(): void {
+  private showRotationOnButton(): void {
     const renderer = this.callbacks.getRenderer()
     if (renderer.isAutoRotating) syncAutoRotateButton(renderer.isAutoRotating())
   }
@@ -1024,11 +1024,11 @@ export class TourEngine {
     if (renderer.setRotationRate) {
       renderer.setRotationRate(rate)
       this.rotationRateModified = true
-      this.syncAutoRotateButton()
+      this.showRotationOnButton()
     }
-    // No fallback to toggleAutoRotate — it's not idempotent and can't
-    // represent specific rates. setRotationRate is always available on
-    // MapRenderer, the only GlobeRenderer implementation.
+    // No fallback to toggleAutoRotate: it cannot represent a specific
+    // rate. setRotationRate is always available on MapRenderer, the
+    // only GlobeRenderer implementation.
   }
 
   // ── Media executors ────────────────────────────────────────────────

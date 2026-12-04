@@ -190,6 +190,36 @@ describe('auto-rotate turned on or off by a control', () => {
     expect(r.getRotationRate()).toBe(1)
   })
 
+  it('refuses to start on a globe whose graphics were lost, by either way in', () => {
+    // MapLibre drops the style on a lost context and stops drawing, so
+    // the spin's eases never advance; "on" would be a still globe.
+    const { r, map } = startRotating({ rotate: false })
+    ;(r as unknown as { graphicsLost: boolean }).graphicsLost = true
+    expect(r.toggleAutoRotate(true)).toBe(false)
+    r.setRotationRate(0.5)
+    expect(r.isAutoRotating()).toBe(false)
+    expect(map.easeTo).not.toHaveBeenCalled()
+    // Turning off still works.
+    expect(r.toggleAutoRotate(false)).toBe(false)
+  })
+
+  it('does not report where the spin was when a tour stops it with rate 0', () => {
+    const { r, fire, map, camera } = startRotating()
+    map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
+    r.setRotationRate(0)
+    expect(r.isAutoRotating()).toBe(false)
+    expect(map.stop).toHaveBeenCalled()
+    expect(emitCameraSettled).not.toHaveBeenCalled()
+  })
+
+  it('leaves a globe that is not spinning alone when the rate is set to 0', () => {
+    // `map.stop()` would cut short whatever ease the globe is in.
+    const { r, map } = startRotating({ rotate: false })
+    r.setRotationRate(0)
+    expect(map.stop).not.toHaveBeenCalled()
+    expect(r.isAutoRotating()).toBe(false)
+  })
+
   it('still flips with no argument', () => {
     const { r } = startRotating({ rotate: false })
     expect(r.toggleAutoRotate()).toBe(true)

@@ -1016,11 +1016,16 @@ export class MapRenderer implements GlobeRenderer {
   private readonly boundaryOnlyIds = ['coastline-halo', 'coastline', 'boundaries-halo', 'boundaries']
 
   /**
-   * Whether a layer of the style is drawn, as MapLibre has it rather
+   * Whether a layer of the style is shown, as MapLibre has it rather
    * than as it was last asked for: in the parsed style and not hidden.
-   * Before the style has parsed no layer exists, so nothing is shown.
+   * Before the style has parsed no layer exists, and after the WebGL
+   * context is lost MapLibre drops the style, so nothing is shown.
    * `getLayer` first, because `getLayoutProperty` on a missing layer
    * fires an `error` event on the map.
+   *
+   * This is the style's word, not the screen's: a shown layer draws as
+   * its tiles arrive, and draws nothing while the basemap host (see
+   * `buildGlobeLayers`) does not answer. Terrain is read the same way.
    */
   private overlayShown(id: string): boolean {
     if (!this.map?.getLayer(id)) return false
@@ -1032,7 +1037,22 @@ export class MapRenderer implements GlobeRenderer {
     return visibility !== 'none'
   }
 
-  /** Whether the place-name labels are drawn. */
+  /**
+   * Run `fn` once, when this globe's style next parses: the moment the
+   * overlay and terrain toggles can first apply. Use it only when one
+   * was just refused, or for a renderer made in this task: a style that
+   * has already parsed fires no further `style.load`.
+   */
+  onceStyleParsed(fn: () => void): void {
+    this.map?.once('style.load', fn)
+  }
+
+  /**
+   * Whether the place-name labels are drawn, read off one layer of the
+   * group, as borders are: `toggleLabels` changes the whole group or
+   * none of it (MapLibre throws for all of them or none), so one layer
+   * speaks for the rest.
+   */
   areLabelsVisible(): boolean {
     return this.overlayShown('country-labels')
   }
@@ -1218,11 +1238,16 @@ export class MapRenderer implements GlobeRenderer {
    *
    * Turning it on at a rate of 0 (a tour stops its spin that way, and
    * the rate is kept) spins at the default rate: on must mean moving,
-   * or the Tools menu's button says so over a globe that is still.
+   * or the Tools menu's button says so over a globe that is still. For
+   * the same reason a globe whose graphics were lost refuses to start:
+   * MapLibre drops the style and stops drawing, so its eases never
+   * advance, and this panel's spin no longer turns the others through
+   * the camera lockstep either.
    */
   toggleAutoRotate(enabled?: boolean): boolean {
     const target = enabled ?? !this.autoRotating
     if (target === this.autoRotating) return this.autoRotating
+    if (target && this.graphicsLost) return this.autoRotating
     this.autoRotating = target
     if (target) {
       if (this.rotationRate === 0) this.rotationRate = 1
@@ -1247,10 +1272,16 @@ export class MapRenderer implements GlobeRenderer {
   /**
    * Set the globe rotation rate. 0 = stop, 1.0 = default (30°/10s), 2.0 = double speed.
    * Starts rotation if rate > 0 and not already rotating; stops if rate is 0.
+   * A stop is made as `toggleAutoRotate(false)` makes it: where the spin
+   * stopped is not reported, and a globe that is not spinning is left
+   * alone, so a tour's `setGlobeRotationRate: 0` does not cut short
+   * whatever ease the globe is in.
    */
   setRotationRate(rate: number): void {
     this.rotationRate = Math.max(0, Math.min(2, rate))
     if (this.rotationRate > 0) {
+      // A globe whose graphics were lost does not start (`toggleAutoRotate`).
+      if (!this.autoRotating && this.graphicsLost) return
       if (!this.autoRotating) {
         this.autoRotating = true
         this.startAutoRotate()
@@ -1258,9 +1289,9 @@ export class MapRenderer implements GlobeRenderer {
         // Restart with new rate
         this.startAutoRotate()
       }
-    } else {
+    } else if (this.autoRotating) {
       this.autoRotating = false
-      this.stopAutoRotate()
+      this.haltAutoRotate()
     }
   }
 

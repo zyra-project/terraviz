@@ -295,6 +295,16 @@ export class ViewportManager {
     const targetCount = PANEL_COUNT[layout]
     const previousCount = this.viewports.length
 
+    // Auto-rotation lives on the primary (the Tools menu's
+    // `syncViewTogglesToPrimary` moves it there on promotion), and a
+    // panel removed here would take its spin with it while the Tools
+    // menu's button is read from the panel that becomes primary. So the
+    // spin is carried to that panel, at the rate it ran at.
+    let carriedRate = 0
+    for (const vp of this.viewports.slice(targetCount)) {
+      if (vp.renderer.isAutoRotating()) carriedRate = vp.renderer.getRotationRate()
+    }
+
     // Remove excess panels (back-to-front so indices stay stable)
     while (this.viewports.length > targetCount) {
       const vp = this.viewports.pop()!
@@ -315,6 +325,7 @@ export class ViewportManager {
     if (this.primaryIndex >= this.viewports.length) {
       this.primaryIndex = 0
     }
+    if (carriedRate > 0) this.viewports[this.primaryIndex]?.renderer.setRotationRate(carriedRate)
     this.refreshActiveRenderer()
     this.refreshPrimaryStyling()
     // "Panel 2 of 4" is wrong on every panel once the count changes.

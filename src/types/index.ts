@@ -438,6 +438,7 @@ export interface GlobeRenderer {
   clearMarkers?(): void
   setRotationRate?(rate: number): void
   isAutoRotating?(): boolean
+  onceStyleParsed?(fn: () => void): void
   getMap?(): unknown
 }
 

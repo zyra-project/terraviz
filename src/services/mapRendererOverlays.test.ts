@@ -146,3 +146,20 @@ for (const [name, ids, toggle, read] of [
     })
   })
 }
+
+describe('onceStyleParsed', () => {
+  // The moment the overlays can first apply is `style.load`, not
+  // `load`: `load` waits for tiles, and never comes when the basemap
+  // host hangs (`buildGlobeLayers`' deadline).
+  it('waits for style.load, once', () => {
+    const once = vi.fn()
+    const r = rendererWith({ ...fakeMap(), once } as unknown as FakeMap)
+    const fn = () => {}
+    r.onceStyleParsed(fn)
+    expect(once).toHaveBeenCalledWith('style.load', fn)
+  })
+
+  it('does nothing without a map', () => {
+    expect(() => rendererWith(null).onceStyleParsed(() => {})).not.toThrow()
+  })
+})

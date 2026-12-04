@@ -617,6 +617,12 @@ export function initToolsMenu(
     const before = primary.isAutoRotating()
     const rotating = primary.toggleAutoRotate(next)
     setButtonState(autoRotateBtn, rotating)
+    if (rotating !== next) {
+      // Refused: only a globe whose graphics were reset refuses to
+      // spin, and it needs a reload, so it gets its panel's notice.
+      announce?.(panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost')))
+      return
+    }
     if (rotating !== before) emitSetting('auto_rotate', rotating ? 'on' : 'off')
     announce?.(t(rotating ? 'tools.announce.autoRotate.on' : 'tools.announce.autoRotate.off'))
   })
@@ -830,13 +836,13 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
  *  without one draws nothing for it. */
 type TogglePanel = Partial<Pick<
   MapRenderer,
-  'toggleLabels' | 'toggleBoundaries' | 'toggleTerrain' | 'hasLostGraphics'
+  'toggleLabels' | 'toggleBoundaries' | 'toggleTerrain' | 'hasLostGraphics' | 'onceStyleParsed'
 >>
 
 /** The panels a view toggle reaches. `ViewportManager` is one. */
-interface TogglePanels<P extends TogglePanel = TogglePanel> {
-  getAll(): readonly P[]
-  getPrimary(): P | null | undefined
+interface TogglePanels {
+  getAll(): readonly TogglePanel[]
+  getPrimary(): TogglePanel | null | undefined
 }
 
 type ViewToggleKey = 'labels' | 'borders' | 'terrain'
@@ -859,8 +865,8 @@ interface ViewToggle {
    * reports what the primary draws. The two differ only while the
    * primary cannot draw it, and that panel must not decide for the
    * others: a new panel is seeded with the choice, and so is a panel
-   * promoted after it. Set by an applied press, by Home, by a tour or
-   * Orbit (`setViewToggle`), and by `syncToolsMenuState`.
+   * promoted after it. Set by an applied press, by Home, and by a tour
+   * or Orbit (`setViewToggle`).
    */
   choice: boolean
 }
@@ -902,11 +908,16 @@ const VIEW_TOGGLES: Record<ViewToggleKey, ViewToggle> = {
   },
 }
 
-/** Set a toggle's button to what the primary draws, and pass it on. */
-function showViewToggle(toggle: ViewToggle, drawn: boolean): void {
+/**
+ * Set a toggle's button to what the primary draws, and pass it on,
+ * unless the primary's graphics were reset: it draws nothing at all
+ * until a reload, which says nothing about the visitor's preference
+ * that VR's borders flag persists.
+ */
+function showViewToggle(toggle: ViewToggle, drawn: boolean, primary: TogglePanel | null | undefined): void {
   const btn = document.getElementById(toggle.buttonId)
   if (btn) setButtonState(btn, drawn)
-  toggle.shown?.(drawn)
+  if (!primary?.hasLostGraphics?.()) toggle.shown?.(drawn)
 }
 
 /** A panel's notice as the panel itself speaks it (`viewportManager`'s
@@ -937,7 +948,7 @@ function pressViewToggle(
   const next = !(document.getElementById(toggle.buttonId)?.classList.contains('active') ?? false)
   const primary = viewports.getPrimary()
   const drawn = primary ? toggle.apply(primary, next) : false
-  showViewToggle(toggle, drawn)
+  showViewToggle(toggle, drawn, primary)
   if (drawn !== next) {
     // A globe whose graphics were reset will not recover without a
     // reload, so it gets its panel's notice rather than "try again".
@@ -964,6 +975,13 @@ function pressViewToggle(
  * then draws. The request becomes the choice even if the primary
  * refused, so panels built or promoted later follow it. Returns what
  * the primary draws.
+ *
+ * Nobody is there to try again, as a person pressing the button can,
+ * so a primary that refused because its style had not parsed (a tour
+ * or a deep link acting in the first frame) is given the choice when
+ * it parses, and the button then follows it, as a new panel is
+ * (`seedPanelViewToggles`). Not a primary whose graphics were reset,
+ * which needs a reload, nor one that has stopped being the primary.
  */
 export function setViewToggle(key: ViewToggleKey, on: boolean, panels: TogglePanels): boolean {
   const toggle = VIEW_TOGGLES[key]
@@ -973,7 +991,13 @@ export function setViewToggle(key: ViewToggleKey, on: boolean, panels: TogglePan
   for (const panel of panels.getAll()) {
     if (panel !== primary) toggle.apply(panel, on)
   }
-  showViewToggle(toggle, drawn)
+  showViewToggle(toggle, drawn, primary)
+  if (primary && drawn !== on && !primary.hasLostGraphics?.()) {
+    primary.onceStyleParsed?.(() => {
+      if (panels.getPrimary() !== primary) return
+      showViewToggle(toggle, toggle.apply(primary, toggle.choice), primary)
+    })
+  }
   return drawn
 }
 
@@ -991,7 +1015,7 @@ export function setViewToggle(key: ViewToggleKey, on: boolean, panels: TogglePan
  * parsed would never see the event.
  */
 export function seedPanelViewToggles(renderer: MapRenderer): void {
-  renderer.getMap()?.once('style.load', () => {
+  renderer.onceStyleParsed(() => {
     for (const toggle of Object.values(VIEW_TOGGLES)) toggle.apply(renderer, toggle.choice)
   })
 }
@@ -1009,12 +1033,16 @@ export function seedPanelViewToggles(renderer: MapRenderer): void {
  * the panel it started on, which is no longer the primary, it would
  * keep spinning every globe through the camera lockstep while the
  * button, which reports and drives the primary, said nothing of it.
+ * It stops instead, and the button says off, when the new primary's
+ * graphics were reset (it refuses to spin). A smaller layout that
+ * removes the panel that spun has already carried its spin to the new
+ * primary (`ViewportManager.setLayout`) by the time this runs.
  */
 export function syncViewTogglesToPrimary(viewports: ViewportManager): void {
   const primary = viewports.getPrimary()
   if (!primary) return
   for (const toggle of Object.values(VIEW_TOGGLES)) {
-    showViewToggle(toggle, toggle.apply(primary, toggle.choice))
+    showViewToggle(toggle, toggle.apply(primary, toggle.choice), primary)
   }
   for (const panel of viewports.getAll()) {
     if (panel === primary || !panel.isAutoRotating()) continue
@@ -1054,27 +1082,15 @@ export function syncAutoRotateButton(rotating: boolean): void {
 /**
  * Sync the toolbar button states to explicit values: the persisted
  * view preferences at boot, and auto-rotate when a person's move stops
- * it. Labels, borders and terrain report the primary globe, so a change
- * to them goes through `setViewToggle`, which sets the button from what
- * was drawn; a value given here is taken as the choice as well as what
- * is shown.
+ * it. Labels, borders and terrain are deliberately not here: they
+ * report the primary globe, so their buttons are set only from what a
+ * renderer drew (`setViewToggle` and the helpers beside it).
  */
 export function syncToolsMenuState(state: {
-  labels?: boolean
-  borders?: boolean
-  terrain?: boolean
   autoRotate?: boolean
   datasetInfo?: boolean
   legend?: boolean
 }): void {
-  // An explicit state is the choice as well as what is shown.
-  for (const key of Object.keys(VIEW_TOGGLES) as ViewToggleKey[]) {
-    const value = state[key]
-    if (value === undefined) continue
-    VIEW_TOGGLES[key].choice = value
-    const btn = document.getElementById(VIEW_TOGGLES[key].buttonId)
-    if (btn) setButtonState(btn, value)
-  }
   if (state.autoRotate !== undefined) {
     const btn = document.getElementById('tools-menu-autorotate')
     if (btn) setButtonState(btn, state.autoRotate)

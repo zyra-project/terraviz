@@ -728,16 +728,16 @@ describe('pulseBrowseButton', () => {
 // ---------------------------------------------------------------------------
 
 describe('syncToolsMenuState', () => {
-  it('updates the labels button state', () => {
+  it('updates the auto-rotate button state', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
 
-    syncToolsMenuState({ labels: true })
-    const btn = document.getElementById('tools-menu-labels')!
+    syncToolsMenuState({ autoRotate: true })
+    const btn = document.getElementById('tools-menu-autorotate')!
     expect(btn.classList.contains('active')).toBe(true)
     expect(btn.getAttribute('aria-pressed')).toBe('true')
 
-    syncToolsMenuState({ labels: false })
+    syncToolsMenuState({ autoRotate: false })
     expect(btn.classList.contains('active')).toBe(false)
   })
 
@@ -745,23 +745,36 @@ describe('syncToolsMenuState', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
 
-    syncToolsMenuState({ labels: true, borders: true, terrain: true, autoRotate: true })
+    syncToolsMenuState({ autoRotate: true, datasetInfo: true, legend: true })
 
-    expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
-    expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
-    expect(document.getElementById('tools-menu-terrain')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-autorotate')!.classList.contains('active')).toBe(true)
+    expect(document.getElementById('tools-menu-info')!.classList.contains('active')).toBe(true)
+    expect(document.getElementById('tools-menu-legend')!.classList.contains('active')).toBe(true)
   })
 
   it('only updates explicitly-provided fields', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
-    syncToolsMenuState({ labels: true })
+    syncToolsMenuState({ datasetInfo: true })
 
-    // Now update only borders — labels should remain on
-    syncToolsMenuState({ borders: true })
-    expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
-    expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
+    // Now update only the legend: the info button should remain on
+    syncToolsMenuState({ legend: true })
+    expect(document.getElementById('tools-menu-info')!.classList.contains('active')).toBe(true)
+    expect(document.getElementById('tools-menu-legend')!.classList.contains('active')).toBe(true)
+  })
+
+  it('cannot set the labels, borders or terrain button', () => {
+    // Those report the primary globe, so the only way to set them is
+    // through what a renderer drew (`setViewToggle`, a press, promotion,
+    // seeding, Home). A value that set the button alone would be the
+    // button saying "on" over a globe without the layers.
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+    // @ts-expect-error -- not part of the state this sets
+    syncToolsMenuState({ labels: true, borders: true, terrain: true })
+    for (const id of ['tools-menu-labels', 'tools-menu-borders', 'tools-menu-terrain']) {
+      expect(document.getElementById(id)!.getAttribute('aria-pressed')).toBe('false')
+    }
   })
 })
 
@@ -1036,6 +1049,26 @@ describe('toolsMenuUI — auto-rotate reports whether the primary spins', () => 
     expect(values).toEqual(['on', 'off'])
   })
 
+  it('names the reset graphics when the primary refuses to spin, and sends nothing', async () => {
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
+    const vm = makeViewports(2)
+    vm.renderers[0].toggleAutoRotate.mockImplementation(() => false)
+    vm.renderers[0].hasLostGraphics.mockReturnValue(true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    autoBtn().click()
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('Panel 1: Graphics reset. Reload to restore.')
+    expect(announce).not.toHaveBeenCalledWith('Auto-rotation enabled')
+    expect(announce).not.toHaveBeenCalledWith('Auto-rotation disabled')
+    expect(emitterMod.__peek().filter((e) => e.event_type === 'settings_changed')).toHaveLength(0)
+  })
+
   it('follows a change a tour made (syncAutoRotateButton)', () => {
     initToolsMenu(makeViewports(1) as any)
     syncAutoRotateButton(true)
@@ -1058,6 +1091,7 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       terrain: false,
       rotating: false,
       rate: 1,
+      lost: false,
     }
     const set = (key: 'labels' | 'borders' | 'terrain') => vi.fn((v: boolean) => {
       if (state.parsed) state[key] = v
@@ -1068,17 +1102,23 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       toggleLabels: set('labels'),
       toggleBoundaries: set('borders'),
       toggleTerrain: set('terrain'),
-      hasLostGraphics: vi.fn(() => false),
-      toggleAutoRotate: vi.fn((v: boolean) => (state.rotating = v)),
+      // A lost panel refuses to start spinning, as `MapRenderer` does.
+      hasLostGraphics: vi.fn(() => state.lost),
+      toggleAutoRotate: vi.fn((v: boolean) => {
+        if (!(v && state.lost)) state.rotating = v
+        return state.rotating
+      }),
       isAutoRotating: vi.fn(() => state.rotating),
       getRotationRate: vi.fn(() => state.rate),
       setRotationRate: vi.fn((rate: number) => {
         state.rate = rate
-        state.rotating = rate > 0
+        if (rate === 0) state.rotating = false
+        else if (!state.lost) state.rotating = true
       }),
-      // Records only `style.load`: seeding on `load` instead, which
-      // never comes when the basemap host hangs, must fail these tests.
-      getMap: () => ({ once: (type: string, fn: () => void) => { if (type === 'style.load') listeners.push(fn) } }),
+      // `MapRenderer` waits for `style.load` here (its own test holds
+      // it to that, rather than `load`, which never comes when the
+      // basemap host hangs).
+      onceStyleParsed: vi.fn((fn: () => void) => { listeners.push(fn) }),
       parse() {
         state.parsed = true
         for (const fn of listeners.splice(0)) fn()
@@ -1089,6 +1129,11 @@ describe('toolsMenuUI — view toggles outside the click', () => {
   type Panel = ReturnType<typeof panel>
   const panels = (all: Panel[], primary: Panel = all[0]) => ({ getAll: () => all, getPrimary: () => primary }) as any
   const pressed = (id: string) => document.getElementById(id)!.getAttribute('aria-pressed')
+  /** Make `on` the choice for each toggle, as a tour does, through a
+   *  primary that draws it. */
+  const choose = (on: boolean, keys: ReadonlyArray<'labels' | 'borders' | 'terrain'> = ['labels', 'borders', 'terrain']) => {
+    for (const key of keys) setViewToggle(key, on, panels([panel()]))
+  }
 
   beforeEach(async () => {
     initToolsMenu(makeViewports(1) as any)
@@ -1098,7 +1143,7 @@ describe('toolsMenuUI — view toggles outside the click', () => {
 
   describe('seedPanelViewToggles', () => {
     it('waits for the style to parse, then applies every choice', () => {
-      syncToolsMenuState({ labels: true, borders: true, terrain: true })
+      choose(true)
       const p = panel(false)
       seedPanelViewToggles(p as any)
       expect(p.toggleLabels).not.toHaveBeenCalled()
@@ -1109,17 +1154,17 @@ describe('toolsMenuUI — view toggles outside the click', () => {
     })
 
     it('honours a change made while the style was parsing', () => {
-      syncToolsMenuState({ labels: true, terrain: true })
+      choose(true, ['labels', 'terrain'])
       const p = panel(false)
       seedPanelViewToggles(p as any)
-      syncToolsMenuState({ labels: false, terrain: false })
+      choose(false, ['labels', 'terrain'])
       p.parse()
       expect(p.toggleLabels).toHaveBeenLastCalledWith(false)
       expect(p.state).toMatchObject({ labels: false, terrain: false })
     })
 
     for (const c of VIEW_TOGGLE_CASES) {
-      it(`honours a ${c.key} press on made while the style was parsing, with the button off at seed time`, () => {
+      it(`honours a ${c.key} press made while the style was parsing, with the button off at seed time`, () => {
         // The press reaches the primary; this panel, unparsed, refused it.
         const vm = makeViewports(1)
         initToolsMenu(vm as any)
@@ -1157,6 +1202,50 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       expect(later.state.labels).toBe(true)
     })
 
+    it('gives a primary that refused before its style parsed the choice when it parses', async () => {
+      const { getBordersVisible } = await import('../utils/viewPreferences')
+      const primary = panel(false)
+      for (const c of VIEW_TOGGLE_CASES) {
+        expect(setViewToggle(c.key, true, panels([primary]))).toBe(false)
+        expect(pressed(c.buttonId)).toBe('false')
+      }
+      primary.parse()
+      expect(primary.state).toMatchObject({ labels: true, borders: true, terrain: true })
+      for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('true')
+      expect(getBordersVisible()).toBe(true)
+    })
+
+    it('applies the latest choice when the style parses, not the one that was refused', () => {
+      const primary = panel(false)
+      setViewToggle('labels', true, panels([primary]))
+      // Off is what an unparsed style shows, so this one is not refused.
+      setViewToggle('labels', false, panels([primary]))
+      primary.parse()
+      expect(primary.state.labels).toBe(false)
+      expect(pressed('tools-menu-labels')).toBe('false')
+    })
+
+    it('leaves the button alone when the panel that refused is no longer the primary', () => {
+      // Both are still being built; the second, promoted, draws nothing yet.
+      const first = panel(false)
+      const second = panel(false)
+      const view = { primary: first }
+      const vm = { getAll: () => [first, second], getPrimary: () => view.primary } as any
+      setViewToggle('labels', true, vm)
+      view.primary = second
+      first.parse()
+      expect(first.state.labels).toBe(false)
+      expect(pressed('tools-menu-labels')).toBe('false')
+    })
+
+    it('does not wait on a primary whose graphics were reset', () => {
+      const primary = panel()
+      primary.state.lost = true
+      primary.state.parsed = false
+      setViewToggle('labels', true, panels([primary]))
+      expect(primary.onceStyleParsed).not.toHaveBeenCalled()
+    })
+
     it('sets the borders flag VR reads from what the primary draws', async () => {
       const { getBordersVisible } = await import('../utils/viewPreferences')
       setViewToggle('borders', true, panels([panel(false)]))
@@ -1175,7 +1264,7 @@ describe('toolsMenuUI — view toggles outside the click', () => {
 
   describe('syncViewTogglesToPrimary', () => {
     it('makes a promoted panel draw what the buttons show', () => {
-      syncToolsMenuState({ labels: true, borders: true, terrain: true })
+      choose(true)
       const p = panel()
       syncViewTogglesToPrimary(panels([p]))
       expect(p.state).toMatchObject({ labels: true, borders: true, terrain: true })
@@ -1183,7 +1272,7 @@ describe('toolsMenuUI — view toggles outside the click', () => {
     })
 
     it('turns the buttons off when the promoted panel cannot draw them', () => {
-      syncToolsMenuState({ labels: true, borders: true, terrain: true })
+      choose(true)
       const p = panel(false)
       syncViewTogglesToPrimary(panels([p]))
       for (const c of VIEW_TOGGLE_CASES) {
@@ -1195,7 +1284,7 @@ describe('toolsMenuUI — view toggles outside the click', () => {
     it('keeps the choices through a panel that cannot draw them', () => {
       // A refusing panel must not take its "off" to the others: promoting
       // a healthy one afterwards gives it the toggles and the buttons back.
-      syncToolsMenuState({ labels: true, borders: true, terrain: true })
+      choose(true)
       const dead = panel(false)
       syncViewTogglesToPrimary(panels([dead]))
       expect(pressed('tools-menu-terrain')).toBe('false')
@@ -1222,6 +1311,34 @@ describe('toolsMenuUI — view toggles outside the click', () => {
       expect(pressed('tools-menu-autorotate')).toBe('true')
     })
 
+    it('stops the spin, and says off, when the promoted panel lost its graphics', () => {
+      // Handed to a panel that cannot draw, the spin froze every globe
+      // while the button said on.
+      const demoted = panel()
+      const promoted = panel(false)
+      promoted.state.lost = true
+      demoted.state.rotating = true
+      syncViewTogglesToPrimary(panels([demoted, promoted], promoted))
+
+      expect(demoted.state.rotating).toBe(false)
+      expect(promoted.state.rotating).toBe(false)
+      expect(pressed('tools-menu-autorotate')).toBe('false')
+    })
+
+    it('leaves the borders flag VR reads alone when the promoted panel lost its graphics', async () => {
+      // It draws nothing until a reload, which says nothing about the
+      // visitor's preference.
+      const { getBordersVisible } = await import('../utils/viewPreferences')
+      setViewToggle('borders', true, panels([panel()]))
+      expect(getBordersVisible()).toBe(true)
+
+      const dead = panel(false)
+      dead.state.lost = true
+      syncViewTogglesToPrimary(panels([dead]))
+      expect(pressed('tools-menu-borders')).toBe('false')
+      expect(getBordersVisible()).toBe(true)
+    })
+
     it('leaves auto-rotate off when nothing spins', () => {
       syncToolsMenuState({ autoRotate: true })
       const all = [panel(), panel()]
@@ -1234,7 +1351,8 @@ describe('toolsMenuUI — view toggles outside the click', () => {
   describe('resetViewToggles', () => {
     it('turns everything off on every panel and the buttons with it', async () => {
       const { getBordersVisible } = await import('../utils/viewPreferences')
-      syncToolsMenuState({ labels: true, borders: true, terrain: true, autoRotate: true })
+      choose(true)
+      syncToolsMenuState({ autoRotate: true })
       const all = [panel(), panel()]
       for (const p of all) Object.assign(p.state, { labels: true, borders: true, terrain: true })
       all[0].state.rotating = true
@@ -1279,7 +1397,7 @@ describe('toolsMenuUI — changes made outside a press send no settings_changed'
     const listeners: Array<() => void> = []
     const seeded = {
       ...makeRenderer(),
-      getMap: () => ({ once: (_type: string, fn: () => void) => listeners.push(fn) }),
+      onceStyleParsed: (fn: () => void) => { listeners.push(fn) },
     }
     const settings = () => emitterMod.__peek().filter((e) => e.event_type === 'settings_changed')
 
