@@ -104,6 +104,9 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     }
     getMap(): FakeMap { return this._map }
+    /** What `setOverlays` was handed, in order. */
+    overlays: unknown[] = []
+    setOverlays(want: unknown) { this.overlays.push(want) }
     dispose() {}
   }
 
@@ -253,6 +256,32 @@ describe('ViewportManager.setLayout', () => {
 
     vm.setLayout('2h')
     expect(vm.getPrimary()).toBe(rendererBefore)
+    vm.dispose()
+  })
+
+  it('gives the panels it adds the overlays the caller names, read once, and leaves the others alone', () => {
+    const want = { labels: true, borders: false, terrain: true }
+    const overlaysForNewPanel = vi.fn(() => want)
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '2h', { overlaysForNewPanel })
+    expect(overlaysForNewPanel).not.toHaveBeenCalled()
+
+    vm.setLayout('4')
+    expect(overlaysForNewPanel).toHaveBeenCalledTimes(1)
+    const given = vm.getAll().map((r) => (r as unknown as FakeMapRendererInstance).overlays)
+    expect(given).toEqual([[], [], [want], [want]])
+    vm.dispose()
+  })
+
+  it('asks for no overlays when a layout change adds no panel', () => {
+    const overlaysForNewPanel = vi.fn(() => ({ labels: true, borders: true, terrain: true }))
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '4', { overlaysForNewPanel })
+    vm.setLayout('2h')
+    vm.setLayout('2v')
+    vm.setLayout('1')
+    expect(overlaysForNewPanel).not.toHaveBeenCalled()
+    expect((vm.getPrimary() as unknown as FakeMapRendererInstance).overlays).toEqual([])
     vm.dispose()
   })
 

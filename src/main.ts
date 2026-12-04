@@ -525,6 +525,11 @@ class InteractiveSphere {
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
         onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
+        // The toolbar's buttons say what the globes show: Tools, tours
+        // and deep links write them as they toggle every globe. Orbit's
+        // labels action and Home's terrain do not yet, so a panel added
+        // after either can differ from the others.
+        overlaysForNewPanel: readToolsMenuOverlays,
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -3259,9 +3264,9 @@ class InteractiveSphere {
   /**
    * Called by ViewportManager when a setLayout adds/removes panels.
    * Resizes our parallel panelStates array to match, disposing any
-   * videos in slots that are going away, and seeds newly-created
-   * panels with the current map-controls toolbar state (labels,
-   * borders, terrain) so they start in sync with the primary.
+   * videos in slots that are going away. ViewportManager has already
+   * given newly-created panels the toolbar's labels, borders and
+   * terrain (`overlaysForNewPanel`).
    */
   private onViewportLayoutChange(newCount: number, oldCount: number): void {
     if (newCount < oldCount) {
@@ -3284,16 +3289,6 @@ class InteractiveSphere {
       // Add fresh empty slots for new panels
       while (this.panelStates.length < newCount) {
         this.panelStates.push(createPanelState())
-      }
-      // Seed the new viewports with the current toolbar state so
-      // they visually match the primary's labels/borders/terrain.
-      // We read state from the toolbar buttons rather than querying a
-      // renderer. A new panel keeps it until its globe layers are
-      // built (on its `load`, or the deadline when `load` never
-      // comes), and a toggle reaching it before then replaces it.
-      const overlays = readToolsMenuOverlays()
-      for (let i = oldCount; i < newCount; i++) {
-        this.viewports.getRendererAt(i)?.setOverlays(overlays)
       }
     }
     // Layout change can affect whether a panel's legend is a

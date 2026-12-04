@@ -35,6 +35,7 @@
  */
 
 import { CAMERA_SYNC_EVENT, MapRenderer, setActiveMapRenderer } from './mapRenderer'
+import type { GlobeOverlays } from './mapRenderer'
 import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
@@ -115,6 +116,15 @@ export interface ViewportManagerCallbacks {
    * "the current dataset" (info panel, playback controls, URL, etc.).
    */
   onPrimaryChange?(newIndex: number, oldIndex: number): void
+  /**
+   * The labels, borders and terrain a panel added by `setLayout` should
+   * show: what the others show. Read once per `setLayout` that adds
+   * panels, and handed to each new one (`MapRenderer.setOverlays`).
+   * Not asked on init: the boot layout's panels start with the
+   * toolbar's own starting state, all off. Absent → new panels show
+   * none.
+   */
+  overlaysForNewPanel?(): GlobeOverlays
   /**
    * Telemetry-only — return the dataset id currently loaded in
    * the given slot (or null when the panel shows the default
@@ -308,6 +318,16 @@ export class ViewportManager {
     while (this.viewports.length < targetCount) {
       const idx = this.viewports.length
       this.addViewport(idx)
+    }
+    // ...and with the overlays the others show. A panel still loading
+    // keeps them until its globe layers are built.
+    if (targetCount > previousCount) {
+      const overlays = this.callbacks.overlaysForNewPanel?.()
+      if (overlays) {
+        for (let i = previousCount; i < targetCount; i++) {
+          this.viewports[i].renderer.setOverlays(overlays)
+        }
+      }
     }
 
     // Primary might have been removed — clamp

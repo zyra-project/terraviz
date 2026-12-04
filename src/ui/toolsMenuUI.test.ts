@@ -769,6 +769,15 @@ describe('readToolsMenuOverlays', () => {
     }
   })
 
+  it('keeps the other buttons when a sync names one, as a tour\'s borders task does', () => {
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+    syncToolsMenuState({ labels: true, borders: false, terrain: true })
+
+    syncToolsMenuState({ borders: true })
+    expect(readToolsMenuOverlays()).toEqual({ labels: true, borders: true, terrain: true })
+  })
+
   it('reads a click as the click handler leaves the button', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
