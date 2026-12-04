@@ -4464,9 +4464,11 @@ class InteractiveSphere {
     this.showTimeLabel(false)
     document.getElementById('info-panel')?.classList.add('hidden')
     this.hideHomeButton()
-    // Reset overlays that tours may have turned on. In multi-view
-    // mode we fan out across every panel so siblings don't keep
-    // stale labels/borders after home.
+    // Reset the view toggles: labels and borders, which tours may
+    // have turned on, and terrain, which only the visitor can (no
+    // tour task sets it), so Home discards their choice as it
+    // discards their dataset. In multi-view mode we fan out across
+    // every panel so siblings don't keep stale overlays after home.
     for (const r of this.viewports.getAll()) {
       r.toggleLabels?.(false)
       r.toggleBoundaries?.(false)

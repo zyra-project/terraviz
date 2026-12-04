@@ -789,7 +789,8 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
 
   it('stays on when the primary refuses to turn it off', () => {
     const vm = makeViewports(1)
-    initToolsMenu(vm as any)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
     terrainBtn().click()
     expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
 
@@ -798,6 +799,8 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
 
     expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
     expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenLastCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain off')
   })
 
   it('follows the primary when a sibling refuses', () => {
