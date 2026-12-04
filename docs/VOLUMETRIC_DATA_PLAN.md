@@ -566,7 +566,9 @@ is by the ratio of the two, **ten times at the defaults** (50× over
 reaches a tenth of the ridge's relief: Central Valley smoke trapped
 under an inversion at 250–500 m above ground is drawn 12.5–25 km up,
 level with or twice the height of a Sierra crest drawn at 12.5 km,
-though it sits 2 km below it, and trapped against spilling over is
+though it sits 2 km below it (and at the default zoom MapLibre draws
+a crest lower than that, smoothed over tens of km, so the error is
+larger; see the level-of-detail limit in Part 4), and trapped against spilling over is
 what someone turns terrain on to see (Scientific Visualization
 review of 2e). This is the price of keeping smoke on the ground under
 any terrain setting. The readout reports true heights above the
@@ -1509,10 +1511,12 @@ that is not there.
   highest code at assembly would narrow both, and is not built (Code
   Reviewer). With **Show grid cells** on the levels are sampled
   nearest, while the floor stays smooth: it is the ground, not a cell.
-  A panel built after terrain was turned on hands its layer the
-  exaggeration as the layer is made, since its style can report
-  loaded a frame before `load` and terrain then reached MapLibre with
-  no layer to tell (Web GIS review).
+  A globe whose layer is built after terrain was turned on hands the
+  layer the exaggeration as it is made: a style reports loaded a frame
+  before `load`, and terrain turned on in that frame (a Tools click, or
+  `?terrain=on`, which clicks it) reached MapLibre with no layer to
+  tell (Web GIS review; a new panel's own terrain sync waits for
+  `load`, after the layer is built, so it was never the way in).
 
   The limits, by design or on MapLibre's side (the last four from the
   Web GIS review of 2e, sizes estimated from the source):
@@ -1528,7 +1532,8 @@ that is not there.
     Everest at 5×.
   - **No terrain tiles, no drawn terrain.** Until MapLibre has a
     terrain tile it draws the bare sphere (a tile that fails to load
-    never gets one), while the floor is lifted from the volume's own
+    is drawn from a coarser loaded ancestor if one is cached, from
+    about zoom 7 up, otherwise flat), while the floor is lifted from the volume's own
     tile, by up to about 21 km over HRRR's continental US. So briefly
     after every toggle, and for good on an offline or air-gapped
     install or wherever the elevation tiles are blocked, the plume's

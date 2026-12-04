@@ -47,7 +47,7 @@
  * depth test, its low levels are painted over those mountains rather
  * than hidden in them, and a ridge in front of it hides nothing.
  * `floorUnlifted` reports it and the layer logs it. The model's terrain
- * and MapLibre's DEM are different grids, at globe zooms MapLibre's far
+ * and MapLibre's DEM are different grids, at globe zooms MapLibre's is far
  * the coarser, so a column can clip a ridge or stand off it; accepted,
  * with the other limits Part 4 lists.
  *
