@@ -15,10 +15,11 @@
  * enlarge" affordance — except that here the tap opens palette, range
  * and threshold controls rather than a zoom.
  *
- * All colour comes from `displayGradientStops`, which samples the same
- * LUT the shader receives, so the bar and the globe cannot disagree —
- * including about where a threshold hides values, which shows up as a
- * transparent band in the bar and reads exactly right.
+ * All colour comes from `displayRampStops`, which samples the same LUT
+ * the shader receives and draws a hard edge exactly where the LUT turns
+ * hidden or shown, so the bar and the globe cannot disagree — including
+ * about where a threshold hides values, which shows up as a transparent
+ * band in the bar and reads exactly right.
  */
 
 import {
@@ -27,6 +28,7 @@ import {
   colorbarTicks,
   dataQuantileOfLuma,
   displayGradientStops,
+  displayRampStops,
   fractionKept,
   isDefaultDisplay,
   lumaAtDataQuantile,
@@ -91,11 +93,8 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
 
   const gradient = document.createElement('div')
   gradient.className = 'panel-colorbar-gradient'
-  const stops = displayGradientStops(scale, display, 32)
-    .map((s) => {
-      const rgba: [number, number, number, number] = opaque ? [s.rgba[0], s.rgba[1], s.rgba[2], s.rgba[3] > 0 ? 255 : 0] : s.rgba
-      return `${css(rgba)} ${(s.position * 100).toFixed(1)}%`
-    })
+  const stops = displayRampStops(scale, display, 32, { opaque })
+    .map((s) => `${css(s.rgba)} ${(s.position * 100).toFixed(1)}%`)
     .join(', ')
   // Only the ramp is supplied here; the stylesheet composes it over the
   // checkerboard and owns the layer sizes. Assigning `backgroundImage`

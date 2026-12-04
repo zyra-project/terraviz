@@ -67,6 +67,27 @@ describe('renderColorbar', () => {
     expect(solid.filter(a => a === 0).length).toBe(translucent.filter(a => a === 0).length)
   })
 
+  it('turns hidden or shown at one place, so no part of the bar is half shown', () => {
+    // CSS ramps alpha between two stops at different places; an edge
+    // drawn that way is a translucent band colouring values the globe
+    // hides. A threshold band, opaque and not.
+    for (const opaque of [false, true]) {
+      const text = (renderColorbar({
+        scale: SCALE, display: display({ threshold: { min: 0.0001, max: 0.0003 } }), opaque,
+      }).querySelector('.panel-colorbar-gradient') as HTMLElement).style.getPropertyValue('--colorbar-ramp')
+      const stops = [...text.matchAll(/rgba\([^)]*, ([0-9.]+)\) ([0-9.]+)%/g)]
+        .map(m => ({ shown: Number(m[1]) > 0, at: Number(m[2]) }))
+      let edges = 0
+      for (let i = 1; i < stops.length; i++) {
+        if (stops[i].shown === stops[i - 1].shown) continue
+        expect(stops[i].at).toBe(stops[i - 1].at)
+        edges++
+      }
+      // In where the threshold's band starts, out where it ends.
+      expect(edges).toBe(2)
+    }
+  })
+
   it('renders as a button only when it can be opened', () => {
     expect(renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY }).tagName).toBe('DIV')
     const interactive = renderColorbar({

@@ -20,6 +20,7 @@ import {
   colorbarTicks,
   dataQuantileOfLuma,
   displayGradientStops,
+  displayRampStops,
   fractionKept,
   lumaAtDataQuantile,
   isDefaultDisplay,
@@ -417,6 +418,78 @@ describe('displayGradientStops', () => {
     const lut = buildDisplayLut(SCALE, d)
     expect(stops[0].rgba.slice(0, 3)).toEqual([...rgbAt(lut, 128)])
     expect(stops[3].rgba.slice(0, 3)).toEqual([...rgbAt(lut, 255)])
+  })
+})
+
+describe('displayRampStops', () => {
+  type Stop = ReturnType<typeof displayRampStops>[number]
+  /** The LUT entry a bar position shows, the definition the bar follows. */
+  const entryAt = (d: ColorScaleDisplay, position: number) => {
+    const lo = Math.min(d.stretch.lo, d.stretch.hi)
+    const hi = Math.max(d.stretch.lo, d.stretch.hi)
+    return Math.round((lo + position * (hi - lo)) * 255)
+  }
+  const shown = (s: Stop) => s.rgba[3] > 0
+  const displays: [string, ColorScaleDisplay][] = [
+    ['the transparent band alone', DEFAULT_DISPLAY],
+    ['a threshold hiding the top', display({ threshold: { min: null, max: 0.00025 } })],
+    ['a band kept in the middle', display({ threshold: { min: 0.0001, max: 0.0003 } })],
+    ['a stretch with a threshold', display({ stretch: { lo: 0.2, hi: 0.8 }, threshold: { min: 0.00012, max: null } })],
+  ]
+
+  for (const [what, d] of displays) {
+    it(`turns hidden or shown only across two stops at one place, where the LUT turns: ${what}`, () => {
+      const lut = buildDisplayLut(SCALE, d)
+      for (const opaque of [false, true]) {
+        const stops = displayRampStops(SCALE, d, 32, { opaque })
+        let edges = 0
+        for (let i = 1; i < stops.length; i++) {
+          const [a, b] = [stops[i - 1], stops[i]]
+          expect(b.position).toBeGreaterThanOrEqual(a.position)
+          if (shown(a) === shown(b)) continue
+          // Stops at two places would ramp the alpha between them: a
+          // translucent band, at a sample rather than at the edge.
+          expect(b.position).toBe(a.position)
+          // And the place is the LUT's own edge.
+          expect(alphaAt(lut, entryAt(d, a.position - 1e-9)) > 0).toBe(shown(a))
+          expect(alphaAt(lut, entryAt(d, b.position + 1e-9)) > 0).toBe(shown(b))
+          edges++
+        }
+        expect(edges).toBeGreaterThan(0)
+      }
+    })
+  }
+
+  it('keeps every even sample, colour for colour', () => {
+    const d = display({ palette: 'viridis', threshold: { min: 0.0001, max: 0.0003 } })
+    const samples = displayGradientStops(SCALE, d, 32)
+    const ramp = displayRampStops(SCALE, d, 32)
+    let at = 0
+    for (const s of ramp) if (at < samples.length && s.position === samples[at].position) {
+      expect(s).toEqual(samples[at])
+      at++
+    }
+    expect(at).toBe(samples.length)
+  })
+
+  it('shows a band narrower than the space between samples', () => {
+    // Kept: 0.000245 to 0.000255, between the samples at 7/15 and 8/15.
+    const d = display({ threshold: { min: 0.000245, max: 0.000255 } })
+    expect(displayGradientStops(SCALE, d, 16).some((s) => s.rgba[3] > 0)).toBe(false)
+    const ramp = displayRampStops(SCALE, d, 16)
+    const kept = ramp.filter(shown)
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept[0].position).toBeGreaterThan(7 / 15)
+    expect(kept.at(-1)!.position).toBeLessThan(8 / 15)
+  })
+
+  it('draws an opaque ramp solid wherever it shows a colour, and clear elsewhere', () => {
+    const d = display({ threshold: { min: null, max: 0.00025 } })
+    const solid = displayRampStops(SCALE, d, 32, { opaque: true })
+    const plain = displayRampStops(SCALE, d, 32)
+    expect(solid.every((s) => s.rgba[3] === 0 || s.rgba[3] === 255)).toBe(true)
+    expect(solid.map(shown)).toEqual(plain.map(shown))
+    expect(solid.map((s) => s.rgba.slice(0, 3))).toEqual(plain.map((s) => s.rgba.slice(0, 3)))
   })
 })
 
