@@ -531,6 +531,103 @@ export function readVoxel(
   return { level, col, row, code, value }
 }
 
+/** Where a texel's centre is, `lon` in [-180, 180): the place the
+ *  readout names for the voxel whose value it reports. */
+export function texelCentreLatLon(
+  box: VolumeBox,
+  width: number,
+  height: number,
+  col: number,
+  row: number,
+): { lat: number; lon: number } {
+  const lat = box.n - ((row + 0.5) / height) * (box.n - box.s)
+  const lon = box.w + ((col + 0.5) / width) * boxWidthDeg(box)
+  return { lat, lon: ((((lon + 180) % 360) + 360) % 360) - 180 }
+}
+
+/** A rectangle of one level's texels, bounds included. */
+export interface TexelRect {
+  col0: number
+  row0: number
+  col1: number
+  row1: number
+}
+
+/**
+ * Every texel `marchRay` and then `readVoxel` can read for one ray, as a
+ * rectangle per level, `null` for a level the ray never reaches: the
+ * readout reads these back from the GPU (Part 6), never whole layers. It
+ * walks every one of the march's sample positions, which need no texels,
+ * and skips the early stop, which does: so it holds whatever the values
+ * turn out to be. Each sample adds the levels either side of its
+ * fractional level and the level nearest its height (they can differ by
+ * the table's rounding), and the 2 × 2 texels bilinear filtering reads,
+ * among which the nearest texel always lies. A slanted ray meets each
+ * level along a short part of itself only, so each rectangle stays small
+ * where one over the whole ray would span all of its run.
+ */
+export function marchFootprint(
+  origin: Vec3,
+  direction: Vec3,
+  volume: Pick<MarchVolume, 'layout' | 'levelLut'>,
+  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter'>,
+): Array<TexelRect | null> {
+  const { layout } = volume
+  const rects: Array<TexelRect | null> = layout.levels.map(() => null)
+  const len = Math.hypot(direction.x, direction.y, direction.z)
+  const d = { x: direction.x / len, y: direction.y / len, z: direction.z / len }
+  const e = opts.exaggeration
+  const span = marchSpan(origin, d, layout, e)
+  if (!span || !(e > 0) || opts.steps < 1) return rects
+  const top = volumeTopM(layout)
+  const dt = (span.t1 - span.t0) / opts.steps
+  const jitter = opts.jitter ?? 0.5
+  const w = layout.tile.width
+  const h = layout.tile.height
+  const add = (k: number, c0: number, r0: number, c1: number, r1: number) => {
+    const r = rects[k]
+    if (!r) rects[k] = { col0: c0, row0: r0, col1: c1, row1: r1 }
+    else {
+      r.col0 = Math.min(r.col0, c0)
+      r.row0 = Math.min(r.row0, r0)
+      r.col1 = Math.max(r.col1, c1)
+      r.row1 = Math.max(r.row1, r1)
+    }
+  }
+  for (let i = 0; i < opts.steps; i++) {
+    const t = span.t0 + (i + jitter) * dt
+    const x = along(origin, d, t)
+    const r = Math.hypot(x.x, x.y, x.z)
+    const heightM = ((r - 1) * EARTH_RADIUS_M) / e
+    if (heightM < 0 || heightM > top) continue
+    const { lat, lon } = directionToLatLon({ x: x.x / r, y: x.y / r, z: x.z / r })
+    const uv = boxUv(layout.box, lat, lon)
+    if (!uv) continue
+    const level = levelFromLut(layout, volume.levelLut, heightM)
+    if (level === null) continue
+    // `displayCode`'s taps: x0 = floor(clamp(u · w − ½)) and the one east
+    // of it; the nearest texel, floor(u · w), is one of the two.
+    const c0 = Math.floor(Math.min(Math.max(uv.u * w - 0.5, 0), w - 1))
+    const r0 = Math.floor(Math.min(Math.max(uv.v * h - 0.5, 0), h - 1))
+    const c1 = Math.min(c0 + 1, w - 1)
+    const r1 = Math.min(r0 + 1, h - 1)
+    const l0 = Math.floor(level)
+    const l1 = Math.min(l0 + 1, layout.levels.length - 1)
+    add(l0, c0, r0, c1, r1)
+    add(l1, c0, r0, c1, r1)
+    const nearest = nearestLevel(layout, heightM)
+    if (nearest !== null) add(nearest, c0, r0, c1, r1)
+  }
+  return rects
+}
+
+/** How many texels a footprint covers, over every level. */
+export function footprintTexelCount(rects: ReadonlyArray<TexelRect | null>): number {
+  let n = 0
+  for (const r of rects) if (r) n += (r.col1 - r.col0 + 1) * (r.row1 - r.row0 + 1)
+  return n
+}
+
 // --- the GLSL ------------------------------------------------------------------
 
 // The shader's loop bound lives with the view's rule (`volumeView`), which

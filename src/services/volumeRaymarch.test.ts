@@ -23,7 +23,9 @@ import { directionToLatLon, latLonToDirection, type Vec3 } from '../output/equir
 import {
   boxUv,
   displayCode,
+  footprintTexelCount,
   frameTexels,
+  marchFootprint,
   marchRay,
   marchSpan,
   pixelJitter,
@@ -38,7 +40,9 @@ import {
   type MarchVolume,
   type VolumeTexels,
   sampleOpacity,
+  texelCentreLatLon,
   volumeScaleProblem,
+  type TexelRect,
 } from './volumeRaymarch'
 
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
@@ -459,6 +463,152 @@ describe('the march', () => {
     const r = marchRay(scaleBy(n, top), neg(n), v, { exaggeration: 10, densityPerKm: 1, steps: 1200 })
     expect(r.pick!.heightM).toBeGreaterThan(12000 - (12000 / 1200))
     expect(r.pick!.heightM).toBeLessThanOrEqual(12000)
+  })
+})
+
+describe('the readout’s footprint', () => {
+  // The atlas's own grid, as the readout reads it.
+  const l = layout()
+  const W = l.tile.width
+  const H = l.tile.height
+  // Smoke in patches, a quarter of the texels clear, so the march both
+  // samples and skips.
+  const field = (level: number, col: number, row: number) => {
+    const k = (Math.imul(col, 73856093) ^ Math.imul(row, 19349663) ^ Math.imul(level, 83492791)) >>> 0
+    return k % 4 === 0 ? 0 : 40 + (k % 200)
+  }
+  const inside = (r: TexelRect | null, col: number, row: number) =>
+    r !== null && col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1
+
+  /** A seeded walk, so a failure names the same ray every run. */
+  function rng(seed: number) {
+    let s = seed >>> 0
+    return () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return s / 2 ** 32
+    }
+  }
+
+  it('holds every texel the march and the voxel read touch', () => {
+    const next = rng(7)
+    const scales: ColorScale[] = [SCALE, { ...SCALE, transparentRange: 0, dataMinLuma: 16 }]
+    let picked = 0
+    for (let i = 0; i < 400; i++) {
+      const e = [1, 10, 50, 200][i % 4]
+      const voxels = i % 3 === 0
+      const scale = scales[i % 2]
+      // A point in the box at a true height, seen from a camera somewhere
+      // above the box at a slant.
+      const lat = CONUS.s + next() * (CONUS.n - CONUS.s)
+      const lon = CONUS.w + next() * (CONUS.e - CONUS.w)
+      const target = scaleBy(latLonToDirection(lat, lon), 1 + (e * next() * 12000) / 6_371_000)
+      const cam = scaleBy(
+        latLonToDirection(lat + (next() - 0.5) * 30, lon + (next() - 0.5) * 30),
+        1.02 + next() * 0.5,
+      )
+      const d = { x: target.x - cam.x, y: target.y - cam.y, z: target.z - cam.z }
+      const seen: Array<[number, number, number]> = []
+      const tx: VolumeTexels = {
+        width: W, height: H, levels: HEIGHTS.length,
+        fetch(level, col, row) {
+          seen.push([level, col, row])
+          return field(level, col, row)
+        },
+      }
+      const v: MarchVolume = { layout: l, texels: tx, scale, lut: buildColorScaleLut(scale), levelLut: buildLevelLut(l) }
+      const opts = { exaggeration: e, densityPerKm: 0.4, steps: 64, jitter: 0.5, voxels }
+      const rects = marchFootprint(cam, d, v, opts)
+      const r = marchRay(cam, d, v, opts)
+      if (r.pick) {
+        picked++
+        readVoxel(v, r.pick)
+      }
+      for (const [level, col, row] of seen) {
+        if (!inside(rects[level], col, row)) {
+          throw new Error(`ray ${i}: (${level}, ${col}, ${row}) outside ${JSON.stringify(rects[level])}`)
+        }
+      }
+    }
+    // Most rays met smoke, so the voxel read was checked, not skipped.
+    expect(picked).toBeGreaterThan(200)
+  })
+
+  it('reads a little of each level for a slanted ray, not the run of the whole ray', () => {
+    const v = { layout: l, levelLut: buildLevelLut(l) }
+    // 50× and 50° from the vertical, through 2 km over Kansas.
+    const target = scaleBy(latLonToDirection(38, -98), 1 + (50 * 2000) / 6_371_000)
+    const up = latLonToDirection(38, -98)
+    const east = { x: -Math.sin((-98 * Math.PI) / 180), y: 0, z: Math.cos((-98 * Math.PI) / 180) }
+    const tilt = (50 * Math.PI) / 180
+    const back = {
+      x: up.x * Math.cos(tilt) + east.x * Math.sin(tilt),
+      y: up.y * Math.cos(tilt) + east.y * Math.sin(tilt),
+      z: up.z * Math.cos(tilt) + east.z * Math.sin(tilt),
+    }
+    const cam = { x: target.x + back.x * 0.3, y: target.y + back.y * 0.3, z: target.z + back.z * 0.3 }
+    const rects = marchFootprint(cam, neg(back), v, { exaggeration: 50, steps: 64 })
+    const hit = rects.filter((r): r is TexelRect => r !== null)
+    expect(hit.length).toBeGreaterThan(5)
+    const whole = {
+      cols: Math.max(...hit.map(r => r.col1)) - Math.min(...hit.map(r => r.col0)) + 1,
+      rows: Math.max(...hit.map(r => r.row1)) - Math.min(...hit.map(r => r.row0)) + 1,
+    }
+    expect(whole.cols).toBeGreaterThan(100)
+    // Every level together, a small share of one rectangle over the run.
+    expect(footprintTexelCount(rects)).toBeLessThan((whole.cols * whole.rows * hit.length) / 10)
+  })
+
+  it('holds the nearest level where the height table cannot resolve the levels', () => {
+    // Five levels a metre apart under one 12 km gap: an entry of the
+    // 1024-entry table is 11.7 m, so at 5 m the table reads about level
+    // 2.1 while the level nearest the height is 5.
+    const tight = parseVolumeLayout({
+      version: 1,
+      box: CONUS,
+      frame: { width: 8192, height: 4096 },
+      framesPerStep: 1,
+      grid: { cols: 4, rows: 4 },
+      tile: { width: 2032, height: 1008, gutter: 8, pitch: { width: 2048, height: 1024 } },
+      projection: 'equirect',
+      levels: [0, 1, 2, 3, 4, 5, 12000].map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+      verticalDatum: 'agl',
+      heightSource: 'model-geopotential',
+    })!
+    const levelLut = buildLevelLut(tight)
+    // A camera 10 m up, looking down: one step, its sample at 5 m.
+    const n = latLonToDirection(37, -97)
+    const o = scaleBy(n, 1 + 10 / 6_371_000)
+    const rects = marchFootprint(o, neg(n), { layout: tight, levelLut }, { exaggeration: 1, steps: 1 })
+    const seen: Array<[number, number, number]> = []
+    const tx: VolumeTexels = {
+      width: tight.tile.width, height: tight.tile.height, levels: 7,
+      fetch(level, col, row) {
+        seen.push([level, col, row])
+        return 200
+      },
+    }
+    const v: MarchVolume = { layout: tight, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut }
+    const at = readVoxel(v, { heightM: 5, ...boxUv(CONUS, 37, -97)! })!
+    expect(at.level).toBe(5)
+    for (const [level, col, row] of seen) expect(inside(rects[level], col, row)).toBe(true)
+  })
+
+  it('is empty for a ray that misses the volume', () => {
+    const { o, d } = overhead(0, 0, 0.3)
+    const rects = marchFootprint(o, d, { layout: l, levelLut: buildLevelLut(l) }, { exaggeration: 50, steps: 64 })
+    expect(rects.every(r => r === null)).toBe(true)
+    expect(footprintTexelCount(rects)).toBe(0)
+  })
+
+  it('names a texel by its centre', () => {
+    // Column 0 and row 0 are the box's west and north edges.
+    const nw = texelCentreLatLon(CONUS, 74, 32, 0, 0)
+    expect(nw.lat).toBeCloseTo(53 - 0.5, 9)
+    expect(nw.lon).toBeCloseTo(-134 + 0.5, 9)
+    // Across the antimeridian, back into [-180, 180).
+    const pacific = texelCentreLatLon({ n: 10, s: -10, w: 170, e: -170 }, 20, 20, 15, 10)
+    expect(pacific.lon).toBeCloseTo(-174.5, 9)
+    expect(pacific.lat).toBeCloseTo(-0.5, 9)
   })
 })
 
