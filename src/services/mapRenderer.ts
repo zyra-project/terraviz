@@ -692,6 +692,9 @@ export class MapRenderer implements GlobeRenderer {
   /** The deadline found the style unparsed and the build waited for
    *  `style.load`: the log then names the cause, which is not the basemap. */
   private styleParseWaited = false
+  /** A dataset credit asked for before the style parsed (`null` clears
+   *  it); `undefined` when none is waiting. */
+  private pendingCredits: Dataset | null | undefined = undefined
 
   /**
    * Build the earth tile layer, the capture layer and the skybox, and
@@ -939,9 +942,34 @@ export class MapRenderer implements GlobeRenderer {
    * See src/ui/creditsPanel.ts for the full design + composition
    * rules. Idempotent — calling with the same dataset twice is a
    * no-op beyond the redundant remove/add.
+   *
+   * **Held until the style has parsed.** `addSource` and `removeSource`
+   * check the same flag `addLayer` does, and MapLibre parses this
+   * renderer's style on an animation frame (see `buildGlobeLayers`). A
+   * dataset deep-linked in a tab opened in the background reaches here
+   * before any frame has run, and the throw failed the whole dataset
+   * load, with "Style is not done loading" on screen. So the credit
+   * waits for `style.load`, and the last one asked for is the one
+   * applied.
    */
   setDatasetCredits(dataset: Dataset | null): void {
-    setDatasetCreditsSource(this.map, dataset)
+    const map = this.map
+    if (!map) return
+    if (!map.style?._loaded) {
+      const listening = this.pendingCredits !== undefined
+      this.pendingCredits = dataset
+      if (!listening) {
+        map.once('style.load', () => {
+          const credits = this.pendingCredits
+          this.pendingCredits = undefined
+          if (this.map !== map || credits === undefined) return
+          setDatasetCreditsSource(map, credits)
+        })
+      }
+      return
+    }
+    this.pendingCredits = undefined
+    setDatasetCreditsSource(map, dataset)
   }
 
   /** Return the map canvas element for screenshot capture. */

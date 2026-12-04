@@ -24,6 +24,8 @@
  * while its timers run, so the deadline can find the style unparsed;
  * `addLayer` then throws `Style is not done loading`. The globe-path
  * tests below use a fake map that does the same until `style.load`.
+ * `addSource` checks the same flag, so the dataset credit, which a
+ * deep link sets before any frame has run, waits for it too.
  *
  * These drive `buildGlobeLayers` directly rather than through MapLibre,
  * following `mapRendererLatLng.test.ts` — the point is the trigger
@@ -90,11 +92,23 @@ function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement 
 function unparsedStyleMap() {
   const onceHandlers = new Map<string, Array<() => void>>()
   const style = { _loaded: false }
+  const checkLoaded = () => {
+    if (!style._loaded) throw new Error('Style is not done loading.')
+  }
+  const sources = new Map<string, { attribution: string }>()
   const map = {
     style: style as typeof style | null,
-    addLayer: vi.fn((_layer: { id: string }, _before?: string) => {
-      if (!style._loaded) throw new Error('Style is not done loading.')
+    addLayer: vi.fn((_layer: { id: string }, _before?: string) => checkLoaded()),
+    getSource: vi.fn((id: string) => sources.get(id)),
+    addSource: vi.fn((id: string, source: { attribution: string }) => {
+      checkLoaded()
+      sources.set(id, source)
     }),
+    removeSource: vi.fn((id: string) => {
+      checkLoaded()
+      sources.delete(id)
+    }),
+    sources,
     moveLayer: vi.fn(),
     setSky: vi.fn(),
     setLayoutProperty: vi.fn(),
@@ -281,5 +295,58 @@ describe('buildGlobeLayers before the style has parsed', () => {
     r.dispose()
     map.parseStyle()
     expect(map.addLayer).not.toHaveBeenCalled()
+  })
+})
+
+describe('setDatasetCredits before the style has parsed', () => {
+  // A `/dataset/<id>` link opened in a background tab reached this before
+  // any frame had run, and the throw failed the whole dataset load.
+  const dataset = (id: string, title: string) =>
+    ({ id, title, format: 'image/png', dataLink: '' }) as unknown as Parameters<MapRenderer['setDatasetCredits']>[0]
+
+  it('throws nothing, and sets the credit once the style parses', () => {
+    const { r, map } = globeRenderer()
+    expect(() => r.setDatasetCredits(dataset('a', 'Argo Buoys'))).not.toThrow()
+    expect(map.addSource).not.toHaveBeenCalled()
+    map.parseStyle()
+    expect(map.addSource).toHaveBeenCalledOnce()
+    expect(map.sources.size).toBe(1)
+  })
+
+  it('applies only the last credit asked for while it waited', () => {
+    const { r, map } = globeRenderer()
+    r.setDatasetCredits(dataset('a', 'First'))
+    r.setDatasetCredits(dataset('b', 'Second'))
+    expect(map.listeners('style.load')).toBe(1)
+    map.parseStyle()
+    expect(map.addSource).toHaveBeenCalledOnce()
+    const [, source] = map.addSource.mock.calls[0]!
+    expect(source.attribution).toContain('Second')
+    expect(source.attribution).not.toContain('First')
+  })
+
+  it('a clear asked for while it waited leaves no credit', () => {
+    const { r, map } = globeRenderer()
+    r.setDatasetCredits(dataset('a', 'Argo Buoys'))
+    r.setDatasetCredits(null)
+    map.parseStyle()
+    expect(map.addSource).not.toHaveBeenCalled()
+    expect(map.sources.size).toBe(0)
+  })
+
+  it('sets the credit at once once the style has parsed', () => {
+    const { r, map } = globeRenderer()
+    map.parseStyle()
+    r.setDatasetCredits(dataset('a', 'Argo Buoys'))
+    expect(map.addSource).toHaveBeenCalledOnce()
+    expect(map.listeners('style.load')).toBe(0)
+  })
+
+  it('sets nothing for a panel disposed while it waited', () => {
+    const { r, map } = globeRenderer()
+    r.setDatasetCredits(dataset('a', 'Argo Buoys'))
+    r.dispose()
+    map.parseStyle()
+    expect(map.addSource).not.toHaveBeenCalled()
   })
 })
