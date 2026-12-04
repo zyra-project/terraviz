@@ -1289,7 +1289,9 @@ export interface EarthTileLayerControl {
   clearSunOverride(): void
   /** Show or hide all earth effects (day/night, lights, specular, clouds). */
   setVisible(visible: boolean): void
-  /** Inflate effects sphere to cover exaggerated terrain. 0 = no terrain. */
+  /** Inflate effects sphere to cover exaggerated terrain, and lift a 3D
+   *  volume's floor onto it (`VolumePass.setTerrainExaggeration`). 0 = no
+   *  terrain. */
   setTerrainExaggeration(exaggeration: number): void
   /** Display an equirectangular image as a dataset overlay on the globe.
    * `options` carries Phase 3d metadata (bbox / lonOrigin / isFlippedInY)
@@ -1433,6 +1435,9 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   let volumeUnavailable = false
   let volumeSpec: VolumeSpec | null = null
   let volumeView: VolumeView | null = null
+  /** The terrain's exaggeration, which lifts the volume's floor. */
+  let volumeTerrain = 0
+  const UNLIFTED = '[EarthTileLayer] the volume has no surface tile, so its floor stays at sea level, under the terrain'
   let volumePendingFrame: VolumeFrameSource | null = null
   /** Whether the pass would take `view`; a refusal is logged. */
   const acceptVolumeView = (view: VolumeView): boolean => {
@@ -1477,9 +1482,13 @@ export function createEarthTileLayer(): EarthTileLayerControl {
     if (!volumePass) return
     try {
       if (volumeView) volumePass.setView(volumeView)
+      volumePass.setTerrainExaggeration(volumeTerrain)
       volumePass.setVolume(volumeSpec)
       if (volumePass.failure) logger.warn('[EarthTileLayer] volume not shown:', volumePass.failure)
-      else if (volumePendingFrame && volumeSpec) volumePass.addFrame(volumePendingFrame)
+      else {
+        if (volumePass.floorUnlifted) logger.warn(UNLIFTED)
+        if (volumePendingFrame && volumeSpec) volumePass.addFrame(volumePendingFrame)
+      }
     } catch (e) {
       // A held frame whose source went away (a closed VideoFrame), say.
       logger.warn('[EarthTileLayer] volume frame not assembled:', e)
@@ -2529,6 +2538,13 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       const MAX_ELEVATION_M = 8848
       const GLOBE_RADIUS = 6_371_008.8
       terrainRadiusScale = 1.0 + (MAX_ELEVATION_M * exaggeration / GLOBE_RADIUS) * 1.05
+      // The volume's floor follows the same terrain. A value the pass
+      // refuses (negative, not finite) leaves the floor where it was.
+      if (Number.isFinite(exaggeration) && exaggeration >= 0) {
+        volumeTerrain = exaggeration
+        volumePass?.setTerrainExaggeration(exaggeration)
+        if (volumePass?.floorUnlifted) logger.warn(UNLIFTED)
+      }
       mapRef?.triggerRepaint()
     },
     setDatasetTexture(

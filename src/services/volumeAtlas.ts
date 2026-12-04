@@ -6,8 +6,12 @@
  * samples (`docs/VOLUMETRIC_DATA_PLAN.md` §Assembly, Phase 2b).
  *
  * **One layer per level, in the layout's order**, each the level's raster
- * in field orientation with row 0 the box's north edge: the texture
- * `VOLUME_SAMPLER_TYPES.uVolume` describes. That is the spike's
+ * in field orientation with row 0 the box's north edge, and after them
+ * the surface tile when the layout carries one (`surfaceLayer`): the
+ * texture `VOLUME_SAMPLER_TYPES.uVolume` describes. The surface is
+ * static, and copied with every timestep anyway, so it is swapped onto
+ * the screen with the levels it was sent beside and a timestep is never
+ * drawn over another's floor; a copy costs one tile. That is the spike's
  * arrangement, chosen over a layer per frame because it makes the
  * sampler's `CLAMP_TO_EDGE` the tile's own clamp (bilinear filtering
  * never reaches a gutter or a neighbour) and lets the march address a
@@ -55,7 +59,10 @@ import {
   levelsInFrame,
   rasterRect,
   readVolumeHeaderBits,
+  surfaceLayer,
   VOLUME_HEADER_BLOCK,
+  volumeLayerCount,
+  type SlotRef,
   type VolumeLayout,
 } from '../types/volume-layout'
 import type { TexelRect, VolumeTexels } from './volumeRaymarch'
@@ -63,9 +70,9 @@ import type { TexelRect, VolumeTexels } from './volumeRaymarch'
 // --- the plan ------------------------------------------------------------------
 
 /** One tile's move: from its stored raster in a frame (image space, y
- *  down) to its level's layer. */
+ *  down) to its layer: a level's, or the surface tile's. */
 export interface TileCopy {
-  level: number
+  layer: number
   x: number
   y: number
   /** Stored size: the field's width and height, swapped when transposed. */
@@ -74,13 +81,19 @@ export interface TileCopy {
   transposed: boolean
 }
 
-/** The copies that carry frame `frame` of a timestep into its levels' layers. */
+/** The copies that carry frame `frame` of a timestep into its layers:
+ *  its levels', and the surface tile's when the frame holds it. */
 export function frameCopies(layout: VolumeLayout, frame: number): TileCopy[] {
   const transposed = layout.tile.transposed === true
-  return levelsInFrame(layout, frame).map(level => {
-    const r = rasterRect(layout, layout.levels[level].at)
-    return { level, x: r.x, y: r.y, width: r.width, height: r.height, transposed }
-  })
+  const copy = (layer: number, at: SlotRef): TileCopy => {
+    const r = rasterRect(layout, at)
+    return { layer, x: r.x, y: r.y, width: r.width, height: r.height, transposed }
+  }
+  const copies = levelsInFrame(layout, frame).map(level => copy(level, layout.levels[level].at))
+  const surface = surfaceLayer(layout)
+  const tile = layout.surfaceTile
+  if (surface !== null && tile && tile.at.frame === frame) copies.push(copy(surface, tile.at))
+  return copies
 }
 
 // --- the decisions -------------------------------------------------------------
@@ -366,7 +379,7 @@ export class VolumeAtlas {
   private sinceShown = 0
   /** Counts the timesteps shown, so a readback knows what it was read from. */
   private shownGeneration = 0
-  /** The readout's readbacks of the shown timestep, one per level
+  /** The readout's readbacks of the shown timestep, a list per layer
    *  (`readShown`), and the framebuffer they are read through, made on
    *  first use. */
   private readBacks: { generation: number; levels: ReadBack[][] } | null = null
@@ -453,7 +466,7 @@ export class VolumeAtlas {
     const t = gl.createTexture()
     if (!t) return null
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t)
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, layout.tile.width, layout.tile.height, layout.levels.length)
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, layout.tile.width, layout.tile.height, volumeLayerCount(layout))
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -613,7 +626,7 @@ export class VolumeAtlas {
       if (!c.transposed) {
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, target)
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.frameFb)
-        gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, c.level, c.x, c.y, c.width, c.height)
+        gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, c.layer, c.x, c.y, c.width, c.height)
       } else {
         this.drawTransposed(target, c)
       }
@@ -625,7 +638,7 @@ export class VolumeAtlas {
     const t = this.transpose
     if (!t) throw new Error('volume: a transposed tile in a layout built without the transpose')
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.layerFb)
-    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, 0, c.level)
+    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, 0, c.layer)
     for (const cap of DRAW_CAPS) gl.disable(gl[cap])
     gl.colorMask(true, true, true, true)
     // The layer is the field: stored height across, stored width down.
@@ -641,8 +654,9 @@ export class VolumeAtlas {
   }
 
   /**
-   * The shown timestep's texels inside `rects` (any number per level, in
-   * level order), read back from the array the march samples: the
+   * The shown timestep's texels inside `rects` (any number per layer, in
+   * layer order: the levels, then the surface tile when the layout
+   * carries one), read back from the array the march samples: the
    * readout's snapshot (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6), which
    * reads only where a ray goes (`marchFootprint`) because whole layers
    * are about half a gigabyte a timestep at native resolution. A
@@ -667,8 +681,8 @@ export class VolumeAtlas {
     }
     const width = layout.tile.width
     const height = layout.tile.height
-    const levelCount = layout.levels.length
-    if (rects.length !== levelCount) throw new RangeError(`volume: rectangles for ${rects.length} levels, not ${levelCount}`)
+    const layerCount = volumeLayerCount(layout)
+    if (rects.length !== layerCount) throw new RangeError(`volume: rectangles for ${rects.length} layers, not ${layerCount}`)
     for (const r of rects.flat()) {
       const ok = [r.col0, r.col1, r.row0, r.row1].every(Number.isInteger) &&
         r.col0 >= 0 && r.col0 <= r.col1 && r.col1 < width && r.row0 >= 0 && r.row0 <= r.row1 && r.row1 < height
@@ -742,7 +756,7 @@ export class VolumeAtlas {
     return {
       width,
       height,
-      levels: levelCount,
+      levels: layout.levels.length,
       fetch(level, col, row) {
         const b = levels[level]?.find((x) =>
           col >= x.rect.col0 && col <= x.rect.col1 && row >= x.rect.row0 && row <= x.rect.row1)

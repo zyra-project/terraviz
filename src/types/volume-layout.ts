@@ -218,7 +218,11 @@ export interface VolumeLayout {
    *  (`held`). It changes no lookup: the client draws nothing below the
    *  lowest level it is sent. */
   nearSurface?: 'field' | 'held'
-  /** Static surface elevation, metres above sea level. */
+  /** Static surface elevation, metres above sea level, at the field's
+   *  resolution over the box, in every timestep. A renderer that draws
+   *  terrain lifts the volume's floor by it (`floorLift` in
+   *  `volumeRaymarch.ts`); the assembly puts it in the array's last
+   *  layer (`surfaceLayer`). */
   surfaceTile?: VolumeCodedTile
   /** What the readout needs to report hPa. Absent: heights only. */
   pressure?: VolumePressure
@@ -315,8 +319,9 @@ interface Claim {
  * heights above sea level and the terrain lift. Neither makes a value
  * wrong, the distinction `parseColorScale` draws between
  * `transparentRange` and `dataMinLuma`; without the lift, though, a
- * renderer drawing displaced terrain would put the volume's floor at
- * sea level, so it should not draw one over terrain. A dropped block's slot still
+ * renderer drawing displaced terrain puts the volume's floor at sea
+ * level, under the mountains it draws (the volume pass does, and says
+ * so: `VolumePass.floorUnlifted`). A dropped block's slot still
  * counts for collisions, though: two claims on one slot mean the
  * producer was confused about which tile is which, and that implicates
  * the levels too.
@@ -555,6 +560,21 @@ export function rasterRect(layout: VolumeLayout, at: SlotRef): FrameRect {
     width: transposed ? height : width,
     height: transposed ? width : height,
   }
+}
+
+/**
+ * The layer of the assembled array that holds the surface tile, or
+ * `null` without one. The array holds one layer per level, in the
+ * layout's order, and then the surface tile when the layout carries one,
+ * so a level's layer is its index and the surface's is the level count.
+ */
+export function surfaceLayer(layout: Pick<VolumeLayout, 'levels' | 'surfaceTile'>): number | null {
+  return layout.surfaceTile ? layout.levels.length : null
+}
+
+/** How many layers the assembled array holds (`surfaceLayer`). */
+export function volumeLayerCount(layout: Pick<VolumeLayout, 'levels' | 'surfaceTile'>): number {
+  return layout.levels.length + (layout.surfaceTile ? 1 : 0)
 }
 
 /** Indices of the levels frame `frame` of a timestep holds: `frame`,

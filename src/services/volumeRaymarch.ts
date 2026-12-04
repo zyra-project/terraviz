@@ -28,10 +28,20 @@
  * `scripts/volume-parity`. Where float32 forces a choice the mirror
  * makes the same one (`GROUND_TOLERANCE`).
  *
- * What this does not do yet, by the plan's phasing: lift the floor by
- * terrain (Phase 2), skip empty columns (Phase 6), or light anything
- * (the "natural" look, later). It draws the "data" look: colour from
- * the palette, and opacity from the value (`sampleOpacity`).
+ * **The floor follows the terrain when the globe draws terrain** (Phase
+ * 2e): heights are above ground, so on a globe whose terrain is
+ * displaced the floor is lifted by the surface tile's elevation times
+ * the terrain's own exaggeration (`floorLift`), and a sample below it
+ * ends the ray, so a ridge in front of a plume hides it by the march's
+ * own arithmetic, with no depth buffer read. The volume's height above
+ * that floor is still stretched by the volume's exaggeration: two
+ * exaggerations in one picture, the price the plan names for keeping
+ * smoke on the ground under any terrain setting.
+ *
+ * What this does not do yet, by the plan's phasing: skip empty columns
+ * (Phase 6), or light anything (the "natural" look, later). It draws the
+ * "data" look: colour from the palette, and opacity from the value
+ * (`sampleOpacity`).
  */
 
 import { isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
@@ -41,6 +51,8 @@ import {
   levelFromLut,
   nearestLevel,
   rasterRect,
+  surfaceLayer,
+  volumeLayerCount,
   volumeTopM,
   type VolumeBox,
   type VolumeLayout,
@@ -73,13 +85,15 @@ export const VOLUME_HULL_TOLERANCE = 1e-6
  * One timestep's levels, texel by texel in field orientation: `col`
  * west to east, `row` north to south, both in range. On the GPU this is
  * the assembled array texture; on the CPU it is a snapshot of it, or the
- * decoded frames read through the layout (`frameTexels`).
+ * decoded frames read through the layout (`frameTexels`). `levels` is
+ * the field's level count; `fetch` reads a layer, so where the layout
+ * carries a surface tile, layer `levels` is that tile (`surfaceLayer`).
  */
 export interface VolumeTexels {
   width: number
   height: number
   levels: number
-  fetch(level: number, col: number, row: number): number
+  fetch(layer: number, col: number, row: number): number
 }
 
 /** Everything the march reads, fixed for a timestep. The box is the
@@ -112,6 +126,10 @@ export interface MarchOptions {
   jitter?: number
   /** Nearest sampling in both directions ("show voxels"). */
   voxels?: boolean
+  /** The terrain's exaggeration on the globe the volume is drawn over:
+   *  0 (the default) where no terrain is drawn. The floor is lifted by
+   *  the surface tile's elevation times this (`floorLift`). */
+  terrainExaggeration?: number
 }
 
 /** Where a sample was taken. */
@@ -158,9 +176,46 @@ export function raySphere(o: Vec3, d: Vec3, r: number): [number, number] | null 
   return [-b - s, -b + s]
 }
 
-/** Radius of the shell's top at an exaggeration, in Earth radii. */
+/** Radius of the shell's top at an exaggeration, in Earth radii, over
+ *  an unlifted floor; `marchSpan` adds the most the floor is lifted. */
 export function shellTopRadius(layout: VolumeLayout, exaggeration: number): number {
   return 1 + (exaggeration * volumeTopM(layout)) / EARTH_RADIUS_M
+}
+
+/**
+ * How the floor is lifted, in Earth radii: at a sample whose surface
+ * tile code is `c` (bilinear, as the march reads it), by
+ * `max(0, a + b · c)`, which is the elevation `vmin + c / 255 · (vmax -
+ * vmin)` in metres times `terrainExaggeration / EARTH_RADIUS_M`. `max`
+ * is the most it is lifted anywhere, which the shell's outer sphere
+ * takes in. `null` when the floor stays the sphere: no terrain drawn, or
+ * no surface tile to lift it by. Worked out here in double precision so
+ * the shader starts from the mirror's numbers rounded (`volumeUniforms`).
+ *
+ * MapLibre's globe displaces its terrain by `exaggeration · elevation /
+ * 6,371,008.8 m`; dividing by `EARTH_RADIUS_M`, 9 m less, puts a 5×
+ * Everest 6 cm higher. **The floor never goes below sea level**: an
+ * elevation under 0 (Death Valley, a coded sea level a step low) lifts
+ * by nothing, so the sphere the march already hides behind stays under
+ * the floor everywhere, at the cost of a floor a few hundred displayed
+ * metres above a 5× Death Valley.
+ */
+export function floorLift(
+  layout: Pick<VolumeLayout, 'surfaceTile'>,
+  terrainExaggeration: number | undefined,
+): { a: number; b: number; max: number } | null {
+  const tile = layout.surfaceTile
+  const k = (terrainExaggeration ?? 0) / EARTH_RADIUS_M
+  if (!tile || !(k > 0)) return null
+  const a = k * tile.vmin
+  const b = (k * (tile.vmax - tile.vmin)) / 255
+  return { a, b, max: Math.max(0, a + b * 255) }
+}
+
+/** The floor's lift at box UV `(u, v)`, in Earth radii: the surface
+ *  layer sampled as the array samples it, through `floorLift`. */
+function floorAt(lift: { a: number; b: number }, tx: VolumeTexels, layer: number, u: number, v: number): number {
+  return Math.max(0, lift.a + lift.b * bilinear(tx, layer, u, v))
 }
 
 /** Box UV for a point, image space, or `null` outside the box. */
@@ -253,7 +308,8 @@ function longitudeBound(o: Vec3, d: Vec3, box: VolumeBox): Intervals {
 }
 
 /**
- * The part of a unit ray the march walks: inside the shell, in front of
+ * The part of a unit ray the march walks: inside the shell (its top
+ * `lift` higher, the most `floorLift` raises the floor), in front of
  * the camera and the ground, and within the box's wedge. The camera can
  * be inside the shell (a low view at a high exaggeration, a head in the
  * smoke in VR), so the march starts at `max(0, entry)`. A camera on the
@@ -269,9 +325,10 @@ export function marchSpan(
   d: Vec3,
   layout: VolumeLayout,
   exaggeration: number,
+  lift = 0,
 ): { t0: number; t1: number } | null {
   const { box } = layout
-  const outer = raySphere(o, d, shellTopRadius(layout, exaggeration))
+  const outer = raySphere(o, d, shellTopRadius(layout, exaggeration) + lift)
   if (!outer) return null
   let t0 = Math.max(0, outer[0])
   let t1 = outer[1]
@@ -300,13 +357,15 @@ export function marchSpan(
 /**
  * A timestep's texels read straight from its decoded frames (one luma
  * byte a texel, `stride` bytes a row) through the layout, transposed
- * tiles included: the CPU's view of what the GPU assembles.
+ * tiles included, the surface tile as its own layer: the CPU's view of
+ * what the GPU assembles.
  */
 export function frameTexels(
   layout: VolumeLayout,
   frames: ReadonlyArray<{ data: ArrayLike<number>; stride: number }>,
 ): VolumeTexels {
   const rects = layout.levels.map(lv => rasterRect(layout, lv.at))
+  if (layout.surfaceTile) rects.push(rasterRect(layout, layout.surfaceTile.at))
   return {
     width: layout.tile.width,
     height: layout.tile.height,
@@ -475,13 +534,22 @@ export function sampleOpacity(
  * there is. The shells' sideways spread, `(1 + e·h/R) / (1 + h/R)`,
  * is not thinned (9% at 12 km and 50×), so a layer high in a strongly
  * stretched volume is drawn over a little more ground than it covers.
+ *
+ * **The ground ends the ray.** A sample's height is measured from the
+ * floor under it (`floorLift`, the sphere when no terrain is drawn), and
+ * the first sample inside the box that falls below the floor stops the
+ * march: the terrain stands between the camera and everything further
+ * along, so a ridge in front of a plume hides it. Outside the box there
+ * is no floor to fall below, so a mountain outside it hides nothing.
  */
 export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opts: MarchOptions): MarchResult {
   const len = Math.hypot(direction.x, direction.y, direction.z)
   const d = { x: direction.x / len, y: direction.y / len, z: direction.z / len }
   const result: MarchResult = { rgb: [0, 0, 0], alpha: 0, stepsTaken: 0, pick: null }
   const e = opts.exaggeration
-  const span = marchSpan(origin, d, volume.layout, e)
+  const lift = floorLift(volume.layout, opts.terrainExaggeration)
+  const surface = surfaceLayer(volume.layout) ?? 0
+  const span = marchSpan(origin, d, volume.layout, e, lift?.max ?? 0)
   if (!span || !(e > 0) || opts.steps < 1) return result
   const top = volumeTopM(volume.layout)
   const dt = (span.t1 - span.t0) / opts.steps
@@ -493,12 +561,13 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     const t = span.t0 + (i + jitter) * dt
     const x = along(origin, d, t)
     const r = Math.hypot(x.x, x.y, x.z)
-    const heightM = ((r - 1) * EARTH_RADIUS_M) / e
-    if (heightM < 0 || heightM > top) continue
-    const n = { x: x.x / r, y: x.y / r, z: x.z / r }
-    const { lat, lon } = directionToLatLon(n)
+    const { lat, lon } = directionToLatLon({ x: x.x / r, y: x.y / r, z: x.z / r })
     const uv = boxUv(volume.layout.box, lat, lon)
     if (!uv) continue
+    const floor = lift ? floorAt(lift, volume.texels, surface, uv.u, uv.v) : 0
+    const heightM = ((r - 1 - floor) * EARTH_RADIUS_M) / e
+    if (heightM < 0) break
+    if (heightM > top) continue
     const level = levelFromLut(volume.layout, volume.levelLut, heightM)
     if (level === null) continue
     const s = displayCode(volume, level, uv.u, uv.v, opts.voxels)
@@ -616,13 +685,14 @@ export interface TexelRect {
 
 /**
  * Every texel `marchRay` and then `readVoxel` can read for one ray, as
- * rectangles per level, none for a level the ray never reaches: the
- * readout reads these back from the GPU (Part 6), never whole layers. It
- * walks every one of the march's sample positions, which need no texels,
- * and skips the early stop, which does: so it holds whatever the values
- * turn out to be. Each sample adds the levels either side of its
- * fractional level and the level nearest its height (they can differ by
- * the table's rounding), and the 2 × 2 texels bilinear filtering reads,
+ * rectangles per layer of the array (`volumeLayerCount`), none for a
+ * layer the ray never reaches: the readout reads these back from the GPU
+ * (Part 6), never whole layers. It walks every one of the march's sample
+ * positions, which need no texels, and skips the early stop on opacity,
+ * which needs the field's: so it holds whatever the field's values turn
+ * out to be. Each sample adds the levels either side of its fractional
+ * level and the level nearest its height (they can differ by the
+ * table's rounding), and the 2 × 2 texels bilinear filtering reads,
  * among which the nearest texel always lies, and among which `readVoxel`
  * looks for a drawn voxel.
  *
@@ -636,34 +706,83 @@ export interface TexelRect {
  * cap, where one per crossing reads a few hundred thousand. A stretch
  * ends at a sample that does not meet the level; one that starts
  * against the last rectangle extends it rather than starting another.
+ *
+ * **A lifted floor needs its own texels first.** Where the floor follows
+ * the terrain (`floorLift`), a sample's height, and so its level, depends
+ * on the surface tile under it, and the march stops at the first sample
+ * below the floor: `volume.texels` must then hold the surface tile along
+ * the ray, which `floorFootprint` says where to read. The footprint then
+ * stops where the march would, and adds the surface tile's taps for
+ * every sample up to there, in rectangles of at most
+ * `FLOOR_RECT_SPAN` texels a side, since every sample in the box reads
+ * the surface and one rectangle over a long ray would span its run.
  */
 export function marchFootprint(
   origin: Vec3,
   direction: Vec3,
+  volume: Pick<MarchVolume, 'layout' | 'levelLut'> & { texels?: VolumeTexels },
+  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter' | 'terrainExaggeration'>,
+): TexelRect[][] {
+  if (floorLift(volume.layout, opts.terrainExaggeration) && !volume.texels) {
+    throw new Error('volume: a lifted floor needs the surface tile read first (floorFootprint)')
+  }
+  return footprint(origin, direction, volume, opts, false)
+}
+
+/**
+ * The surface tile's texels a ray reads before its levels can be known
+ * (`marchFootprint`): the 2 × 2 taps at every sample in the box, in
+ * rectangles of at most `FLOOR_RECT_SPAN` texels a side, with no stop,
+ * since where the ray meets the ground is what they say. Per layer as
+ * `marchFootprint`'s, only the surface layer's filled, and every layer
+ * empty where the floor is not lifted.
+ */
+export function floorFootprint(
+  origin: Vec3,
+  direction: Vec3,
   volume: Pick<MarchVolume, 'layout' | 'levelLut'>,
-  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter'>,
+  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter' | 'terrainExaggeration'>,
+): TexelRect[][] {
+  return footprint(origin, direction, volume, opts, true)
+}
+
+/** The longest side, in texels, a footprint's rectangle of the surface
+ *  tile grows to before another starts: a ray grazing a box reads the
+ *  surface along all of its run, a diagonal one a box's worth of it. */
+export const FLOOR_RECT_SPAN = 64
+
+function footprint(
+  origin: Vec3,
+  direction: Vec3,
+  volume: Pick<MarchVolume, 'layout' | 'levelLut'> & { texels?: VolumeTexels },
+  opts: Pick<MarchOptions, 'exaggeration' | 'steps' | 'jitter' | 'terrainExaggeration'>,
+  floorOnly: boolean,
 ): TexelRect[][] {
   const { layout } = volume
-  const rects: TexelRect[][] = layout.levels.map(() => [])
-  /** The last sample to meet each level. */
-  const met: number[] = layout.levels.map(() => -2)
+  const rects: TexelRect[][] = Array.from({ length: volumeLayerCount(layout) }, () => [])
+  /** The last sample to meet each layer. */
+  const met: number[] = rects.map(() => -2)
+  const lift = floorLift(layout, opts.terrainExaggeration)
+  if (floorOnly && !lift) return rects
+  const surface = surfaceLayer(layout) ?? 0
   const len = Math.hypot(direction.x, direction.y, direction.z)
   const d = { x: direction.x / len, y: direction.y / len, z: direction.z / len }
   const e = opts.exaggeration
-  const span = marchSpan(origin, d, layout, e)
+  const span = marchSpan(origin, d, layout, e, lift?.max ?? 0)
   if (!span || !(e > 0) || opts.steps < 1) return rects
   const top = volumeTopM(layout)
   const dt = (span.t1 - span.t0) / opts.steps
   const jitter = opts.jitter ?? 0.5
   const w = layout.tile.width
   const h = layout.tile.height
-  const add = (i: number, k: number, c0: number, r0: number, c1: number, r1: number) => {
+  const add = (i: number, k: number, c0: number, r0: number, c1: number, r1: number, most = Infinity) => {
     const runs = rects[k]
     const r = runs[runs.length - 1]
     // The same stretch, or a new one that starts against the last
-    // rectangle (within a texel), extends it.
+    // rectangle (within a texel), extends it, if it stays within `most`.
     const against = r && c0 <= r.col1 + 1 && c1 >= r.col0 - 1 && r0 <= r.row1 + 1 && r1 >= r.row0 - 1
-    if (r && (met[k] >= i - 1 || against)) {
+    const fits = r && Math.max(r.col1, c1) - Math.min(r.col0, c0) < most && Math.max(r.row1, r1) - Math.min(r.row0, r0) < most
+    if (r && (met[k] >= i - 1 || against) && fits) {
       r.col0 = Math.min(r.col0, c0)
       r.row0 = Math.min(r.row0, r0)
       r.col1 = Math.max(r.col1, c1)
@@ -677,19 +796,26 @@ export function marchFootprint(
     const t = span.t0 + (i + jitter) * dt
     const x = along(origin, d, t)
     const r = Math.hypot(x.x, x.y, x.z)
-    const heightM = ((r - 1) * EARTH_RADIUS_M) / e
-    if (heightM < 0 || heightM > top) continue
     const { lat, lon } = directionToLatLon({ x: x.x / r, y: x.y / r, z: x.z / r })
     const uv = boxUv(layout.box, lat, lon)
     if (!uv) continue
-    const level = levelFromLut(layout, volume.levelLut, heightM)
-    if (level === null) continue
-    // `displayCode`'s taps: x0 = floor(clamp(u · w − ½)) and the one east
-    // of it; the nearest texel, floor(u · w), is one of the two.
+    // `displayCode`'s taps, and the floor's: x0 = floor(clamp(u · w − ½))
+    // and the one east of it; the nearest texel, floor(u · w), is one of
+    // the two.
     const c0 = Math.floor(Math.min(Math.max(uv.u * w - 0.5, 0), w - 1))
     const r0 = Math.floor(Math.min(Math.max(uv.v * h - 0.5, 0), h - 1))
     const c1 = Math.min(c0 + 1, w - 1)
     const r1 = Math.min(r0 + 1, h - 1)
+    if (lift) {
+      add(i, surface, c0, r0, c1, r1, FLOOR_RECT_SPAN)
+      if (floorOnly) continue
+    }
+    const floor = lift ? floorAt(lift, volume.texels as VolumeTexels, surface, uv.u, uv.v) : 0
+    const heightM = ((r - 1 - floor) * EARTH_RADIUS_M) / e
+    if (heightM < 0) break
+    if (heightM > top) continue
+    const level = levelFromLut(layout, volume.levelLut, heightM)
+    if (level === null) continue
     const l0 = Math.floor(level)
     const l1 = Math.min(l0 + 1, layout.levels.length - 1)
     add(i, l0, c0, r0, c1, r1)
@@ -701,7 +827,7 @@ export function marchFootprint(
 }
 
 /**
- * How many texels a footprint covers, over every level: as given, or,
+ * How many texels a footprint covers, over every layer: as given, or,
  * with `widen`, as a read `margin` texels wider each side would cover
  * on a level `width` × `height` (`VolumeAtlas.readShown`'s margin), the
  * figure the readout's cap is held to.
@@ -767,6 +893,14 @@ export const VOLUME_UNIFORM_TYPES = {
   uVolumeClip: 'ivec4',
   /** The lowest and the top level's heights, metres above ground. */
   uVolumeHeights: 'vec2',
+  /** The field's level count: the array's layers before the surface
+   *  tile's (`surfaceLayer`), which the level lookups must not reach. */
+  uVolumeLevels: 'int',
+  /** `floorLift`'s `a`, `b` and `max`, in Earth radii: zeros when the
+   *  floor is not lifted. */
+  uVolumeFloor: 'vec3',
+  /** The floor is lifted, so the surface tile's layer is sampled. */
+  uVolumeLifted: 'bool',
   /** `dataMinLuma`, 0 where absence is zero. */
   uVolumeNoData: 'float',
   /** A `value` volume (`sampleOpacity`): false for `palette`. */
@@ -782,19 +916,22 @@ export type VolumeUniformName = keyof typeof VOLUME_UNIFORM_TYPES
 export type VolumeUniforms = {
   [K in VolumeUniformName]: (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec4' | 'ivec4'
     ? [number, number, number, number]
-    : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec2'
-      ? [number, number]
-      : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'bool'
-        ? boolean
-        : number
+    : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec3'
+      ? [number, number, number]
+      : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'vec2'
+        ? [number, number]
+        : (typeof VOLUME_UNIFORM_TYPES)[K] extends 'bool'
+          ? boolean
+          : number
 }
 
 /**
  * The textures the GLSL samples, and how each must be set up. The
  * shader reads their sizes with `textureSize`, so there is no uniform
  * for a size to disagree with.
- * - `uVolume`: one layer per level in the layout's order, `R8`, `LINEAR`
- *   min and mag, `CLAMP_TO_EDGE`; a layer is the field
+ * - `uVolume`: one layer per level in the layout's order, then the
+ *   surface tile when the layout carries one (`surfaceLayer`), `R8`,
+ *   `LINEAR` min and mag, `CLAMP_TO_EDGE`; a layer is the field
  *   (`VolumeTexels`), its row 0 the box's north edge at t = 0, uploaded
  *   without `UNPACK_FLIP_Y` (`volumeAtlas.ts` builds it). Sampled at LOD
  *   0, so mipmaps are ignored, but its min filter must not ask for them.
@@ -826,6 +963,11 @@ export function volumeUniforms(
   if (!Number.isInteger(opts.steps) || opts.steps < 1 || opts.steps > VOLUME_MAX_STEPS) {
     throw new RangeError(`steps must be a whole number from 1 to ${VOLUME_MAX_STEPS}`)
   }
+  const terrain = opts.terrainExaggeration ?? 0
+  if (!(Number.isFinite(terrain) && terrain >= 0)) {
+    throw new RangeError(`terrainExaggeration must be a finite number of at least 0, not ${terrain}`)
+  }
+  const lift = floorLift(volume.layout, terrain)
   const { box } = volume.layout
   const width = boxWidthDeg(box)
   const rad = Math.PI / 180
@@ -835,6 +977,9 @@ export function volumeUniforms(
     uVolumeMeridians: [-Math.sin(box.w * rad), Math.cos(box.w * rad), -Math.sin(box.e * rad), Math.cos(box.e * rad)],
     uVolumeClip: [box.s > -90 ? 1 : 0, box.n < 90 ? 1 : 0, width < 360 ? 1 : 0, width > 180 ? 1 : 0],
     uVolumeHeights: [volume.layout.levels[0].heightM, volumeTopM(volume.layout)],
+    uVolumeLevels: volume.layout.levels.length,
+    uVolumeFloor: lift ? [lift.a, lift.b, lift.max] : [0, 0, 0],
+    uVolumeLifted: lift !== null,
     uVolumeNoData: volume.scale.dataMinLuma ?? 0,
     uVolumeOpacityFromValue: volume.layout.extinction !== 'palette',
     uVolumeExaggeration: opts.exaggeration,
@@ -892,6 +1037,9 @@ uniform vec2 uVolumeLatSin;
 uniform vec4 uVolumeMeridians;
 uniform ivec4 uVolumeClip;
 uniform vec2 uVolumeHeights;
+uniform int uVolumeLevels;
+uniform vec3 uVolumeFloor;
+uniform bool uVolumeLifted;
 uniform float uVolumeNoData;
 uniform bool uVolumeOpacityFromValue;
 uniform float uVolumeExaggeration;
@@ -921,7 +1069,7 @@ bool volumeRaySphere(vec3 o, vec3 d, float r, out vec2 t) {
 }
 
 float volumeShellTop() {
-  return 1.0 + uVolumeExaggeration * uVolumeHeights.y / VOLUME_EARTH_RADIUS_M;
+  return 1.0 + uVolumeExaggeration * uVolumeHeights.y / VOLUME_EARTH_RADIUS_M + uVolumeFloor.z;
 }
 
 bool volumeBoxUv(float lat, float lon, out vec2 uv) {
@@ -1095,14 +1243,14 @@ vec2 volumeDisplayCode(float level, vec2 uv) {
   ivec3 size = textureSize(uVolume, 0);
   float lo = uVolumeNoData;
   if (uVolumeVoxels) {
-    int k = clamp(int(ceil(level - 0.5)), 0, size.z - 1);
+    int k = clamp(int(ceil(level - 0.5)), 0, uVolumeLevels - 1);
     int col = clamp(int(floor(uv.x * float(size.x))), 0, size.x - 1);
     int row = clamp(int(floor(uv.y * float(size.y))), 0, size.y - 1);
     float code = volumeTexel(k, col, row);
     return vec2(code, code >= lo ? 1.0 : 0.0);
   }
   int l0 = int(floor(level));
-  int l1 = min(l0 + 1, size.z - 1);
+  int l1 = min(l0 + 1, uVolumeLevels - 1);
   float wl = level - float(l0);
   if (lo == 0.0) {
     // The layer coordinate is not filtered, so the two levels are mixed here.
@@ -1153,13 +1301,21 @@ vec4 volumeMarch(vec3 origin, vec3 direction, float jitter) {
     float t = span.x + (float(i) + jitter) * dt;
     vec3 x = origin + d * t;
     float r = length(x);
-    float heightM = (r - 1.0) * VOLUME_EARTH_RADIUS_M / e;
-    if (heightM < 0.0 || heightM > top) continue;
     vec3 n = x / r;
     float lat = degrees(atan(n.y, length(n.xz)));
     float lon = n.x == 0.0 && n.z == 0.0 ? 0.0 : degrees(atan(n.z, n.x));
     vec2 uv;
     if (!volumeBoxUv(lat, lon, uv)) continue;
+    // floorLift: the surface tile, filtered as a level is.
+    float lift = 0.0;
+    if (uVolumeLifted) {
+      float ground = textureLod(uVolume, vec3(uv, float(uVolumeLevels)), 0.0).r * 255.0;
+      lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);
+    }
+    float heightM = (r - 1.0 - lift) * VOLUME_EARTH_RADIUS_M / e;
+    // Under the floor: the ground hides the rest of the ray.
+    if (heightM < 0.0) break;
+    if (heightM > top) continue;
     float level;
     if (!volumeLevel(heightM, level)) continue;
     vec2 s = volumeDisplayCode(level, uv);

@@ -37,9 +37,17 @@
  * since MapLibre's globe puts longitude 0 on +z and 90°E on +x; both
  * frames are in Earth radii.
  *
- * Not yet: the floor lifted by terrain (the march's floor is radius 1,
- * and the volume is not hidden by terrain in front of it), the controls,
- * and the 2D companion when the atlas cannot be built. The layer draws
+ * **The floor follows the globe's terrain** (Phase 2e): the layer hands
+ * the terrain's exaggeration over (`setTerrainExaggeration`, 0 with no
+ * terrain), and the march lifts its floor by the surface tile times it
+ * and stops at the ground, so a ridge in front of the volume hides it
+ * with no read of MapLibre's depth buffer (`floorLift`). A volume with no
+ * surface tile cannot be lifted and is drawn on the sphere, under
+ * whatever terrain is drawn there, which `floorUnlifted` says. The
+ * model's terrain and MapLibre's DEM are different grids, so a column
+ * can clip a ridge a little or stand a little off it; accepted (Part 4).
+ *
+ * Not yet: the 2D companion when the atlas cannot be built. The layer draws
  * nothing once MapLibre starts its globe-to-Mercator transition, which
  * this app's zoom limit never reaches: past it the matrix is Mercator's,
  * whose "camera" would put rays through a sphere that is not there.
@@ -50,6 +58,8 @@ import { buildLevelLut, volumeTopM, type VolumeLayout } from '../types/volume-la
 import type { ProbeReading } from './datasetProbe'
 import { saveVolumeGlState, VOLUME_READ_MARGIN, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
 import {
+  floorFootprint,
+  floorLift,
   footprintTexelCount,
   marchFootprint,
   marchRay,
@@ -60,6 +70,7 @@ import {
   VOLUME_UNIFORM_TYPES,
   volumeScaleProblem,
   volumeUniforms,
+  type MarchOptions,
   type MarchVolume,
   type TexelRect,
   type VolumeTexels,
@@ -230,14 +241,20 @@ export function volumePickSteps(layout: VolumeLayout, viewSteps: number): number
  * voxel, and the voxel's exact code is the reading (`readVoxel`). A
  * read that returns nothing is `'unread'`: the caller asks only while a
  * volume is drawn. `maxTexels` is the cap, `VOLUME_PICK_MAX_TEXELS`
- * but in tests. Pure, but for `read`.
+ * but in tests, held to each read. Pure, but for `read`.
+ *
+ * Over a lifted floor it reads twice: first the surface tile along the
+ * ray (`floorFootprint`), since which levels a sample reads, and where
+ * the ray meets the ground, depend on it; then the levels up to there
+ * (`marchFootprint`), whose rectangles of the surface the first read
+ * already holds.
  */
 export function pickVolumeRay(
   rays: PixelRays,
   ndcX: number,
   ndcY: number,
   volume: Omit<MarchVolume, 'texels'>,
-  view: VolumeView,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
   read: (rects: TexelRect[][]) => VolumeTexels | null,
   maxTexels = VOLUME_PICK_MAX_TEXELS,
 ): VolumeReadout {
@@ -249,12 +266,22 @@ export function pickVolumeRay(
   const direction = at(toMarchFrame([0, 1, 2].map(i => rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]) as Vec3))
   const { layout, scale } = volume
   const opts = { ...view, steps: volumePickSteps(layout, view.steps), jitter: 0.5 }
-  const rects = marchFootprint(origin, direction, volume, opts)
-  if (footprintTexelCount(rects) === 0) return null
   const widen = { margin: VOLUME_READ_MARGIN, width: layout.tile.width, height: layout.tile.height }
-  if (footprintTexelCount(rects, widen) > maxTexels) return 'unread'
-  const texels = read(rects)
-  if (!texels) return 'unread'
+  /** Read `rects`: `null` for nothing to read, `'unread'` past the cap or
+   *  for a read that failed. */
+  const readAll = (rects: TexelRect[][]): VolumeTexels | 'unread' | null => {
+    if (footprintTexelCount(rects) === 0) return null
+    if (footprintTexelCount(rects, widen) > maxTexels) return 'unread'
+    return read(rects) ?? 'unread'
+  }
+  let floor: VolumeTexels | undefined
+  if (floorLift(layout, opts.terrainExaggeration)) {
+    const got = readAll(floorFootprint(origin, direction, volume, opts))
+    if (got === null || got === 'unread') return got
+    floor = got
+  }
+  const texels = readAll(marchFootprint(origin, direction, { ...volume, texels: floor }, opts))
+  if (texels === null || texels === 'unread') return texels
   const full = { ...volume, texels }
   const r = marchRay(origin, direction, full, opts)
   if (!r.pick || r.alpha < VOLUME_PICK_MIN_ALPHA) return null
@@ -375,11 +402,12 @@ export class VolumePass {
   private lutBytes: Uint8Array | null = null
   private levelLutValues: Float32Array | null = null
   private view: VolumeView = { ...DEFAULT_VOLUME_VIEW }
+  private terrain = 0
   private failed: string | null = null
   /** The rays and view of the frame last drawn, which the readout reads
    *  by: `null` once a frame draws no volume. The view is the one drawn,
-   *  not one set since and not yet drawn. */
-  private drawn: { rays: PixelRays; view: VolumeView } | null = null
+   *  terrain included, not one set since and not yet drawn. */
+  private drawn: { rays: PixelRays; view: VolumeView & { terrainExaggeration: number } } | null = null
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     // Reading state back from a lost context returns null for every
@@ -443,6 +471,22 @@ export class VolumePass {
     this.view = { ...view }
   }
 
+  /** The exaggeration of the terrain the globe draws under the volume,
+   *  0 for none: the floor is lifted by the surface tile times it
+   *  (`floorLift`). Throws on a negative or non-finite one. */
+  setTerrainExaggeration(exaggeration: number): void {
+    if (!(Number.isFinite(exaggeration) && exaggeration >= 0)) {
+      throw new RangeError(`volume pass: a terrain exaggeration of ${exaggeration}`)
+    }
+    this.terrain = exaggeration
+  }
+
+  /** Terrain is drawn but the volume has no surface tile to lift its
+   *  floor by, so it is drawn on the sphere, under the mountains. */
+  get floorUnlifted(): boolean {
+    return this.terrain > 0 && this.spec !== null && !this.spec.layout.surfaceTile
+  }
+
   /** A palette as the march samples it: `COLOR_SCALE_LUT_SIZE` × 1, `NEAREST`, never decoded as sRGB. */
   private paletteTexture(bytes: Uint8Array): WebGLTexture {
     const { gl } = this
@@ -487,16 +531,18 @@ export class VolumePass {
     if (!atlas || !volume || !lut || !spec || gl.isContextLost()) return false
     const rays = pixelRays(matrix)
     if (!rays) return false
-    this.drawn = { rays, view: { ...this.view } }
+    const view = { ...this.view, terrainExaggeration: this.terrain }
+    this.drawn = { rays, view }
     gl.useProgram(this.program)
     const loc = (n: string) => this.locations.get(n) ?? null
-    const values = volumeUniforms(spec, this.view)
+    const values = volumeUniforms(spec, view)
     for (const name of Object.keys(VOLUME_UNIFORM_TYPES) as Array<keyof typeof VOLUME_UNIFORM_TYPES>) {
       const type = VOLUME_UNIFORM_TYPES[name]
       const v = values[name]
       const l = loc(name)
       switch (type) {
         case 'vec4': gl.uniform4fv(l, v as number[]); break
+        case 'vec3': gl.uniform3fv(l, v as number[]); break
         case 'ivec4': gl.uniform4iv(l, v as number[]); break
         case 'vec2': gl.uniform2fv(l, v as number[]); break
         case 'float': gl.uniform1f(l, v as number); break

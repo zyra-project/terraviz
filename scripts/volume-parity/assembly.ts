@@ -15,7 +15,8 @@
  * - the decision against `createVolumeAssembly` fed the true headers,
  *   which is how a header misread on the GPU shows;
  * - every layer of the array shown, byte for byte, against
- *   `frameTexels` over the frames of the timestep that should be shown;
+ *   `frameTexels` over the frames of the timestep that should be shown,
+ *   the surface tile's layer included where the layout has one;
  * - no GL error, and every piece of GL state put back as it was, by the
  *   constructor as well as by each offer;
  * - the readout's readback (`readShown`) of the timestep shown against
@@ -44,7 +45,7 @@ import { build, type Plugin } from 'esbuild'
 import { chromium, type Page } from 'playwright'
 import { createVolumeAssembly } from '../../src/services/volumeAtlas'
 import { frameTexels } from '../../src/services/volumeRaymarch'
-import { buildLevelLut, parseVolumeLayout, type VolumeLayout } from '../../src/types/volume-layout'
+import { buildLevelLut, parseVolumeLayout, volumeLayerCount, type VolumeLayout } from '../../src/types/volume-layout'
 import { framePlane, type FrameHeader, type Scenario, type ScenarioResult } from './assembly-page'
 import { applyFault, ATLAS_FAULTS, type AtlasFault } from './faults'
 
@@ -73,7 +74,11 @@ const ONE_FRAME = {
   levels: HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
 }
 
-/** Two frames a timestep, levels interleaved, a header strip below. */
+/**
+ * Two frames a timestep, levels interleaved, a header strip below, and
+ * the surface tile in frame 1's last slot, so the layer after the levels
+ * is filled by the second frame alone.
+ */
 const TWO_FRAMES = {
   ...BASE,
   framesPerStep: 2,
@@ -81,12 +86,14 @@ const TWO_FRAMES = {
   tile: { width: 112, height: 48, gutter: 8, pitch: { width: 128, height: 64 } },
   levels: HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: i % 2, slot: Math.floor(i / 2) } })),
   header: { x: 0, y: 1920, blocks: 24 },
+  surfaceTile: { at: { frame: 1, slot: 7 }, vmin: -100, vmax: 4400 },
 }
 
-/** A tall field stored on its side: 112×48, stored 48×112. */
+/** A tall field stored on its side: 112×48, stored 48×112, with a surface tile. */
 const TRANSPOSED = {
   ...ONE_FRAME,
   tile: { width: 112, height: 48, gutter: 8, pitch: { width: 64, height: 128 }, transposed: true },
+  surfaceTile: { at: { frame: 0, slot: 15 }, vmin: -100, vmax: 4400 },
 }
 
 const h = (step: number, frame: number, corrupt = false): FrameHeader => ({ step, frame, corrupt })
@@ -217,8 +224,9 @@ function expectedFor(s: Scenario): Expected[] {
     if (shown) {
       const frames = shown.map(f => ({ data: framePlane(layout, f!.seed, f!.header), stride: layout.frame.width }))
       const tx = frameTexels(layout, frames)
-      layers = new Uint8Array(tx.levels * tx.width * tx.height)
-      for (let level = 0; level < tx.levels; level++) {
+      const count = volumeLayerCount(layout)
+      layers = new Uint8Array(count * tx.width * tx.height)
+      for (let level = 0; level < count; level++) {
         for (let row = 0; row < tx.height; row++) {
           for (let col = 0; col < tx.width; col++) {
             layers[(level * tx.height + row) * tx.width + col] = tx.fetch(level, col, row)

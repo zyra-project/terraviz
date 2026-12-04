@@ -202,6 +202,45 @@ describe('the readout', () => {
     return { eye, d0: down, dx: [1e-4, 0, 0], dy: [0, 1e-4, 0] }
   }
 
+  /** `l` over a surface tile after its levels, 100 m below sea level at
+   *  code 0 and 4,400 m above it at 255. */
+  const withSurface = (l: VolumeLayout): VolumeLayout =>
+    ({ ...l, surfaceTile: { at: { frame: 0, slot: l.levels.length }, vmin: -100, vmax: 4400 } })
+
+  it('reads the ground under a lifted floor first, then the levels down to it', () => {
+    const l = withSurface(layout())
+    const ground = l.levels.length
+    // Smoke at 2 km (level 6) over ground at 2,550 m (code 150).
+    const field = (layer: number) => (layer === ground ? 150 : layer === 6 ? 220 : 0)
+    const rays = overhead(37, -97, 0.3)
+    const { read, asked } = reader(l, field)
+    const pick = pickVolumeRay(rays, 0, 0, volumeOf(l), { ...DEFAULT_VOLUME_VIEW, terrainExaggeration: 5 }, read)
+    expect(asked).toHaveLength(2)
+    // First the ground alone, then the levels and the ground again.
+    expect(asked[0].map(runs => runs.length > 0)).toEqual(l.levels.map(() => false).concat(true))
+    expect(asked[1][ground].length).toBeGreaterThan(0)
+    expect(asked[1].slice(0, ground).some(runs => runs.length > 0)).toBe(true)
+    expect(pick).not.toBeNull()
+    expect(pick).not.toBe('unread')
+    const p = pick as Exclude<typeof pick, 'unread' | null>
+    // True height above the ground, whatever the lift.
+    expect(p.heightM).toBe(2000)
+    expect(p.reading.value).toBeCloseTo(lumaToValue(220, SCALE), 9)
+    // With no terrain drawn there is nothing to read first.
+    const once = reader(l, field)
+    pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, once.read)
+    expect(once.asked).toHaveLength(1)
+    expect(once.asked[0][ground]).toEqual([])
+  })
+
+  it('says it cannot read when the ground under the ray is too much to read', () => {
+    const l = withSurface(layout())
+    const { read, asked } = reader(l, () => 100)
+    const rays = overhead(37, -97, 0.3)
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), { ...DEFAULT_VOLUME_VIEW, terrainExaggeration: 5 }, read, 4)).toBe('unread')
+    expect(asked).toHaveLength(0)
+  })
+
   it('samples finely enough to name every level, the ground included', () => {
     // 12 km over a closest spacing of 100 m: steps of 50 m.
     expect(volumePickSteps(layout(), 64)).toBe(240)
@@ -356,7 +395,7 @@ describe('the readout', () => {
       Object.assign(pass, {
         gl, program: {}, vao: {}, locations: new Map(),
         atlas: null, lut: null, spec: null, lutBytes: null, levelLutValues: null,
-        view: { ...DEFAULT_VOLUME_VIEW }, failed: null, drawn: null,
+        view: { ...DEFAULT_VOLUME_VIEW }, terrain: 0, failed: null, drawn: null,
       })
       pass.setVolume({ layout: l, scale: SCALE })
       expect(pass.failure).toBeNull()
@@ -406,6 +445,33 @@ describe('the readout', () => {
       // Until it is drawn.
       expect(pass.draw(m)).toBe(true)
       expect(pass.pick(0, 0)).not.toBeNull()
+    })
+
+    it('reads by the terrain the frame was drawn over, not one set since', () => {
+      const lifted = withSurface(l)
+      const ground = (layer: number) => (layer === lifted.levels.length ? 150 : field(layer))
+      const { pass, asked } = passOver(lifted, ground)
+      pass.setTerrainExaggeration(40)
+      expect(pass.draw(m)).toBe(true)
+      pass.setTerrainExaggeration(0)
+      const want = pickVolumeRay(pixelRays(m)!, 0, 0, volumeOf(lifted), { ...DEFAULT_VOLUME_VIEW, terrainExaggeration: 40 }, reader(lifted, ground).read)
+      expect(want).not.toBeNull()
+      expect(pass.pick(0, 0)).toEqual(want)
+      // Over a lifted floor the ground is read first: two reads, not one.
+      expect(asked).toHaveLength(2)
+      expect(asked[0].slice(0, lifted.levels.length).every(runs => runs.length === 0)).toBe(true)
+    })
+
+    it('says when terrain is drawn under a volume with no ground to lift it by', () => {
+      const { pass } = passOver(l, field)
+      expect(pass.floorUnlifted).toBe(false)
+      pass.setTerrainExaggeration(5)
+      expect(pass.floorUnlifted).toBe(true)
+      pass.setVolume({ layout: withSurface(l), scale: SCALE })
+      expect(pass.floorUnlifted).toBe(false)
+      pass.setVolume(null)
+      expect(pass.floorUnlifted).toBe(false)
+      for (const bad of [-1, Number.NaN, Infinity]) expect(() => pass.setTerrainExaggeration(bad)).toThrow(RangeError)
     })
 
     it('reads nothing on a lost context, where nothing shows', () => {

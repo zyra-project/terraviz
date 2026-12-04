@@ -1141,7 +1141,8 @@ can share text, not only maths.
 ### Geometry
 
 - **The shell** runs from the floor, radius 1 plus the terrain lift,
-  to `1 + e · (h_top / R)`, with `e` the exaggeration and `R` 6371 km.
+  to `1 + e · (h_top / R)`, with `e` the exaggeration and `R` 6371 km
+  (as built, the top is raised by the highest terrain lift too; Part 4).
   The ray is intersected analytically with both spheres. The mesh
   only gets fragments onto the screen.
 - **Draw back faces, start at `max(0, t_enter)`.** The camera can be
@@ -1450,6 +1451,46 @@ that is not there.
   volume's own arithmetic. The model's 3 km terrain and MapLibre's DEM
   will disagree in places, so a plume can clip a ridge slightly.
   Accepted.
+
+  **As built (2e, 4 December 2026).** The surface tile is a layer of
+  the volume's own array, the one after the levels (`surfaceLayer`),
+  copied with the frame that holds it every timestep, so it is
+  double-buffered with the levels and cannot show under another
+  timestep's. The layer hands the pass the terrain's exaggeration from
+  the same call that sets the globe's terrain (`setTerrainExaggeration`:
+  5 with terrain on, 0 with it off), and the march samples the tile at
+  every step, filtered as a level is, lifting the floor by
+  `max(0, elevation) × exaggeration / R`. Below sea level the floor
+  holds at the sea: the march already ends a ray at the sphere, and air
+  over water starts at its surface whatever lies beneath (the globe's
+  own DEM carries bathymetry, and at 5× draws the sea floor sunk). The
+  cost is a floor a few hundred displayed metres above a 5× Death
+  Valley, a sliver against a column. Heights are measured from
+  that floor, so each level keeps its true height above the ground
+  under it, and a sample below the floor ends the ray: a ridge in front
+  of a plume hides what is behind it. The shell's top is raised by the
+  highest lift the tile's scale allows, so a column over a mountain is
+  not cut off at the unlifted top. Two limits, both by design: a
+  mountain outside the box is drawn by MapLibre and hides nothing of
+  the volume, since the march knows only the box's tile; and `R` is
+  6,371 km where MapLibre's is 6,371.0088, 6 cm at the top of Everest
+  at 5×. The dev fixture carries a coarse elevation (the coast, the
+  Sierra and Cascades, the Rockies and the plateaus), so the floor
+  shows on the dev globe.
+
+  A volume **without** a surface tile cannot be lifted. Under terrain
+  it is drawn on the sphere: its floor is at sea level, under the
+  mountains the globe draws, so near them its lowest levels are hidden
+  inside the terrain. The layer logs that (`VolumePass.floorUnlifted`)
+  and draws it anyway. Whether such a volume should instead be refused
+  while terrain is on, or shown with a disclosure, is open question 15.
+
+  The readout follows the floor. Over a lifted floor it reads the
+  surface tile's texels along the ray first (`floorFootprint`, in
+  rectangles at most 64 texels a side, since a slanted ray's footprint
+  on the ground is a thin diagonal), then the levels' (`marchFootprint`,
+  which needs the floor to know where the ray stops), and reports the
+  level's height above the ground, as before.
 - **Tilt.** Pitch already reaches 85°. Loading a volume eases the
   camera to the dataset's bbox at about 50° pitch, unless the viewer
   has already tilted. A **3D view** toggle in the volume controls
@@ -1588,8 +1629,9 @@ Building it comes before any volume can be published (the
 maintainer's decision, 3 December 2026; Phase 2f): a picture a person
 cannot read numbers from is not one to put in front of them. The
 first slice reports height above ground and the value. Height above
-sea level and pressure need the surface and pressure tiles, which the
-assembly copies nowhere yet; they come when it keeps them.
+sea level needs the surface tile, which the assembly keeps since 2e
+and the readout does not yet read for it; pressure needs the pressure
+tiles, which the assembly copies nowhere yet.
 
 **As built (2f's first slice, revised after its review, 4 December
 2026).** `marchFootprint` finds the texels per level, one rectangle per
@@ -1666,8 +1708,8 @@ move with the drawing would sometimes name a cell that is not what
 shows; the vertical profile (Phase 5) is the answer to the column.
 `check:volume-parity` holds the readback byte for byte against the
 layers, a level read in two places included, and the readout against
-`pickVolumeRay` over the frame's own texels, with eleven deliberate faults
-between them.
+`pickVolumeRay` over the frame's own texels, a lifted floor included,
+with thirteen deliberate faults between them.
 
 **Not yet, and owed before a volume is published (Phase 4):**
 
@@ -1756,7 +1798,7 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts. The floor follows the globe's terrain (2e, 4 December 2026; Part 4): the surface tile is a layer of the array, the march stops at it, and the readout reads it first; a volume with no surface tile is drawn unlifted under terrain (open question 15) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
 | **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there. The readout's own list (Part 6, "Not yet"): a keyboard way to read a volume, a readback that does not stall playback, the strip's room, what Orbit is told, saturation and the transparent band in words, the held near-surface level, and the chip's hedge | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
 | **5 — analysis** | Vertical profile, curtain, volume stats. CPU picking moved to 2f | |
@@ -2143,23 +2185,28 @@ near-surface choice is detected, not assumed.
   compare every pixel with the mirror's prediction, and confirm that
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels. **Built in Phase 2a**
-  (`scripts/volume-parity`, `npm run check:volume-parity`): nineteen
+  (`scripts/volume-parity`, `npm run check:volume-parity`): twenty-one
   cases on SwiftShader, among them a 1× overhead view, a grazing limb,
   a camera inside the shell, one on the ground and one inside the
   Earth, a box across the antimeridian, a wedge wider than a half turn,
   a cap to the pole, the whole globe, voxels, the no-data path, a
   layout drawn with `extinction: 'palette'`, a scale hiding everything
-  below code 96 (smooth and as voxels), and a camera four radii out at
-  1×. The median pixel agrees exactly and the worst within 3 eight-bit steps, but for the
+  below code 96 (smooth and as voxels), a camera four radii out at
+  1×, and since 2e two over a surface tile with terrain at 40× (a
+  ridge in front of the plume, seen low from the east, and a coast
+  coded below sea level, from above). The median pixel agrees exactly and the worst within 3 eight-bit steps, but for the
   far camera, where 7 pixels at the shell's edge reach 5; the pass bar
   is a p99 of 1 step and at most 0.1% of pixels over 4. The plan's
-  three faults and thirteen more (a flipped V, the spike's longitude,
+  three faults and eighteen more (a flipped V, the spike's longitude,
   the ground ignored, no-data blended, a dropped bound, a wide wedge
   intersected, levels linear in height, REPEAT in place of the clamp,
   an unused bound applied, the inside of the Earth not seen out of,
   the cancelling ray–sphere form, the extinction flag read backwards,
-  a value's opacity not gated by the palette's transparent band) each
-  fail at least one case, most by thousands of pixels. A unit
+  a value's opacity not gated by the palette's transparent band, and
+  five on the floor: not lifted, not held at sea level, the ground read
+  from the top level, seen through rather than ending the ray, and the
+  shell's top not raised by it) each fail at least one case, most by
+  thousands of pixels. A unit
   test holds every fault's text to occurring once, so the list cannot
   drift unseen while the browser job sits outside CI. It found what a
   unit test could not: WebGL refuses `?:` on structures, which desktop
@@ -2177,7 +2224,9 @@ near-surface choice is detected, not assumed.
   of noise (gutters and margins included, so a copy one texel off
   cannot pass by luck) from luma planes (one strided), a canvas,
   `ImageData` and `VideoFrame`s, for one frame a timestep, two with
-  headers, and transposed tiles. After every frame each layer must
+  headers, and transposed tiles, the last two with a surface tile (in
+  the second frame, for the two-frame layout). After every frame each
+  layer, the surface tile's included, must
   equal `frameTexels` byte for byte, the decision must equal the pure
   rules fed the true headers (a header misread on the GPU shows there),
   and the GL state, set beforehand to values nobody would choose
@@ -2188,7 +2237,9 @@ near-surface choice is detected, not assumed.
   half-filled timestep that must not show, a dropped frame 0 and a
   corrupt header; a narrow or short frame in mid-timestep must throw
   with nothing assembled, and a frame offered on a lost context must be
-  skipped without throwing. Seventeen faults each fail it. The
+  skipped without throwing. Twenty faults each fail it, three of them
+  on the surface tile (not copied, copied over the top level, no layer
+  for it). The
   march's check samples arrays built from `frameTexels`, so the two
   compose into frames-to-pixels without a third harness.
 - **The pass's rays**, Phase 2c (`volumePass.test.ts`): the camera and
@@ -2208,22 +2259,29 @@ near-surface choice is detected, not assumed.
   the draw (depth and stencil tests that pass nothing, a one-pixel
   scissor, both faces culled, rasterizer discard, a subtracting blend,
   colour writes off). Every pixel is compared with `marchRay` from the
-  same matrix, composited over the same colour. Five cases (oblique,
-  overhead, a camera inside the shell, the whole globe, show voxels)
-  agree to half an 8-bit step at p99, and six faults each fail all five:
-  a ray vector or the camera left in MapLibre's frame, the palette and
-  level table on each other's units, the inherited state, the
-  inherited blend equation, and premultiplied colour blended by its
-  alpha again.
+  same matrix, composited over the same colour. Six cases (oblique,
+  overhead, a camera inside the shell, the whole globe, show voxels,
+  and since 2e a ridge in front of the plume over a surface tile at
+  40× terrain) agree to half an 8-bit step at p99, and six faults each
+  fail all six: a ray vector or the camera left in MapLibre's frame,
+  the palette and level table on each other's units, the inherited
+  state, the inherited blend equation, and premultiplied colour
+  blended by its alpha again. A seventh, the volume drawn without the
+  terrain, fails the terrain case. The terrain is set to 0 after the
+  draw, as the view is changed, so a readout must use the terrain its
+  frame was drawn over.
 - **The layer's handling of a volume** (`earthTileLayer.volume.test.ts`,
   the pass replaced by a recorder): the latest frame offered before the
   pass exists is held and offered into the volume once it does; a view
   the pass refuses is logged and ignored, before its module loads and
   after; nothing is built after the layer is removed; a pass that could
   not be built holds no frames and is tried again on the next volume; a
-  held frame whose source went away is logged rather than thrown; and
-  the volume layer draws with the globe's double matrix and not once
-  the Mercator transition starts. On the globe it has been looked at,
+  held frame whose source went away is logged rather than thrown; the
+  volume layer draws with the globe's double matrix and not once
+  the Mercator transition starts; and the terrain's exaggeration
+  reaches the pass whether set before it exists or after, a refused
+  one leaves it alone, and a volume with no surface tile under terrain
+  is logged. On the globe it has been looked at,
   not measured: in headless Chromium on SwiftShader, overhead and
   tilted, the plume stands where it was built (rising over central
   California, drifting east and a little north to the Great Lakes),
@@ -2266,10 +2324,10 @@ near-surface choice is detected, not assumed.
 
 ## Open questions
 
-None are open. All fourteen were settled on 3 December 2026 and are
-recorded under §Decisions taken; the list stays here as the record of
-what was asked. The first nine were asked before Phase 0, the rest
-after Phase 0's offline results and Phase 1.
+One is open, from Phase 2e. The first fourteen were settled on 3
+December 2026 and are recorded under §Decisions taken; the list stays
+here as the record of what was asked. The first nine were asked before
+Phase 0, the next five after Phase 0's offline results and Phase 1.
 
 1. ~~**What made the reference video?**~~ **Decided 2026-12-03:** a
    commercial product built on TerraViz. None of its code or format is
@@ -2303,3 +2361,13 @@ after Phase 0's offline results and Phase 1.
     with matching `/schema/v2/` files.
 14. ~~**The engineering proposals.**~~ **Decided 2026-12-03:** all
     confirmed.
+15. **A volume with no surface tile, under terrain.** The layout makes
+    the surface tile optional, so such a volume cannot be lifted, and
+    with the 2D globe's terrain on it is drawn on the sphere, under the
+    mountains (Part 4, as built in 2e). Three ways: draw it as now,
+    with only a log line; draw it and say so beside the volume's chip
+    ("Floor at sea level: this dataset carries no terrain"); or refuse
+    to draw it while terrain is on, showing the 2D companion. The
+    first is what is built. The third would make a publisher's
+    omission visible at once; the second keeps the data on screen. For
+    the maintainer.

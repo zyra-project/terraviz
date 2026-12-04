@@ -80,6 +80,23 @@ export const GLSL_FAULTS: GlslFault[] = [
   },
   { name: 'inside the Earth not seen out of', find: 't0 = max(t0, ground.y);', replace: '' },
   {
+    name: 'the floor not lifted',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);',
+    replace: 'lift = 0.0;',
+  },
+  {
+    name: 'the floor not clamped at sea level',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);',
+    replace: 'lift = uVolumeFloor.x + uVolumeFloor.y * ground;',
+  },
+  { name: 'the ground seen through', find: 'if (heightM < 0.0) break;', replace: 'if (heightM < 0.0) continue;' },
+  {
+    name: 'the ground read from the top level',
+    find: 'vec3(uv, float(uVolumeLevels)), 0.0)',
+    replace: 'vec3(uv, float(uVolumeLevels - 1)), 0.0)',
+  },
+  { name: 'the shell top not raised by the floor', find: ' / VOLUME_EARTH_RADIUS_M + uVolumeFloor.z;', replace: ' / VOLUME_EARTH_RADIUS_M;' },
+  {
     name: 'ray-sphere by cancellation',
     find: 'vec3 f = o - b * d;\n  float h = r * r - dot(f, f);',
     replace: 'float h = b * b - (dot(o, o) - r * r);',
@@ -96,13 +113,28 @@ export interface AtlasFault {
 export const ATLAS_FAULTS: AtlasFault[] = [
   {
     name: 'gutter not skipped',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
+    find: 'return { layer, x: r.x, y: r.y,',
+    replace: 'return { layer, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
   },
   {
     name: 'slot used as the layer',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level: layout.levels[level].at.slot, x: r.x, y: r.y,',
+    find: 'levelsInFrame(layout, frame).map(level => copy(level, layout.levels[level].at))',
+    replace: 'levelsInFrame(layout, frame).map(level => copy(layout.levels[level].at.slot, layout.levels[level].at))',
+  },
+  {
+    name: 'the surface tile not copied',
+    find: 'copies.push(copy(surface, tile.at))',
+    replace: 'void copy',
+  },
+  {
+    name: 'the surface tile copied over the top level',
+    find: 'copies.push(copy(surface, tile.at))',
+    replace: 'copies.push(copy(surface - 1, tile.at))',
+  },
+  {
+    name: 'no layer for the surface tile',
+    find: 'layout.tile.height, volumeLayerCount(layout))',
+    replace: 'layout.tile.height, layout.levels.length)',
   },
   { name: 'transposed tile copied as stored', find: 'if (!c.transposed) {', replace: 'if (true) {' },
   { name: 'transposed axes not swapped', find: 'uOrigin + p.yx', replace: 'uOrigin + p.xy' },
@@ -265,6 +297,21 @@ export const PASS_FAULTS: PassFault[] = [
     name: 'the readout with the view set since the draw',
     find: 'drawn.view, (rects)',
     replace: 'this.view, (rects)',
+  },
+  {
+    name: 'the volume drawn without the terrain',
+    find: 'const view = { ...this.view, terrainExaggeration: this.terrain }',
+    replace: 'const view = { ...this.view, terrainExaggeration: 0 }',
+  },
+  {
+    name: 'the readout with the terrain set since the draw',
+    find: 'drawn.view, (rects)',
+    replace: '{ ...drawn.view, terrainExaggeration: this.terrain }, (rects)',
+  },
+  {
+    name: 'the readout\'s ground not read first',
+    find: 'if (floorLift(layout, opts.terrainExaggeration)) {',
+    replace: 'if (false) {',
   },
 ]
 

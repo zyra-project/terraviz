@@ -21,6 +21,7 @@ import {
   encodeVolumeHeader,
   parseVolumeLayout,
   VOLUME_HEADER_BLOCK,
+  volumeLayerCount,
   type VolumeLayout,
 } from '../../src/types/volume-layout'
 
@@ -281,7 +282,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 function readLayers(gl: WebGL2RenderingContext, layout: VolumeLayout, texture: WebGLTexture): Uint8Array {
   const { width, height } = layout.tile
-  const n = layout.levels.length
+  const n = volumeLayerCount(layout)
   const out = new Uint8Array(n * width * height)
   const rgba = new Uint8Array(width * height * 4)
   const fb = gl.createFramebuffer()
@@ -316,7 +317,7 @@ function readShownCheck(
   sent: Sentinels,
 ): ReadShownResult {
   const { width: w, height: h } = layout.tile
-  const n = layout.levels.length
+  const n = volumeLayerCount(layout)
   const at = (k: number, col: number, row: number) => layers[(k * h + row) * w + col]
   const first: TexelRect[][] = Array.from({ length: n }, (_, k) => {
     if (k % 2) return []

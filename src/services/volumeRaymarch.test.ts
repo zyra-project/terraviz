@@ -17,6 +17,7 @@ import {
   levelFromLut,
   parseVolumeLayout,
   rasterRect,
+  surfaceLayer,
   type VolumeBox,
   type VolumeLayout,
 } from '../types/volume-layout'
@@ -24,6 +25,9 @@ import { directionToLatLon, latLonToDirection, type Vec3 } from '../output/equir
 import {
   boxUv,
   displayCode,
+  FLOOR_RECT_SPAN,
+  floorFootprint,
+  floorLift,
   footprintTexelCount,
   frameTexels,
   marchFootprint,
@@ -49,8 +53,13 @@ import {
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
 const CONUS: VolumeBox = { n: 53, s: 21, w: -134, e: -60 }
 
-function layout(box: VolumeBox = CONUS): VolumeLayout {
+/** A surface tile in the slot after the levels: code 0 is 100 m below
+ *  sea level, 255 is 4,400 m above it. */
+const SURFACE = { at: { frame: 0, slot: HEIGHTS.length }, vmin: -100, vmax: 4400 }
+
+function layout(box: VolumeBox = CONUS, surface = false): VolumeLayout {
   const l = parseVolumeLayout({
+    ...(surface ? { surfaceTile: SURFACE } : {}),
     version: 1,
     box,
     frame: { width: 8192, height: 4096 },
@@ -544,6 +553,146 @@ describe('the march', () => {
   })
 })
 
+describe('the floor over terrain', () => {
+  const R = 6_371_000
+  const lifted = layout(CONUS, true)
+  const LIFTED = surfaceLayer(lifted) as number
+
+  /** A volume over a surface tile, `ground(col, row)` its codes. */
+  function terrainVolume(field: (level: number, col: number, row: number) => number, ground: (col: number, row: number) => number, width = 64, height = 32): MarchVolume {
+    const tx: VolumeTexels = {
+      width, height, levels: HEIGHTS.length,
+      fetch: (layer, col, row) => (layer === LIFTED ? ground(col, row) : field(layer, col, row)),
+    }
+    return { layout: lifted, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut: buildLevelLut(lifted) }
+  }
+
+  it('lifts by the elevation times the terrain\'s exaggeration, never below sea level', () => {
+    expect(floorLift(layout(), 5)).toBeNull()
+    expect(floorLift(lifted, 0)).toBeNull()
+    expect(floorLift(lifted, undefined)).toBeNull()
+    const lift = floorLift(lifted, 5)!
+    const metres = (code: number) => ((lift.a + lift.b * code) * R) / 5
+    expect(metres(0)).toBeCloseTo(-100, 9)
+    expect(metres(255)).toBeCloseTo(4400, 9)
+    expect(lift.max).toBeCloseTo((5 * 4400) / R, 15)
+  })
+
+  it('puts a level at its true height above the ground under it, the ground below sea level at sea level', () => {
+    // Clear but for smoke at 1,500 m (level 5), seen straight down.
+    for (const [code, elevationM] of [[200, -100 + (200 / 255) * 4500], [0, 0]]) {
+      const v = terrainVolume(level => (level === 5 ? 220 : 0), () => code)
+      const { o, d } = overhead(37, -97, 0.5)
+      const r = marchRay(o, d, v, { exaggeration: 10, densityPerKm: 0.05, steps: 4096, terrainExaggeration: 50 })
+      expect(r.pick).not.toBeNull()
+      // The readout's height is above ground, at whatever lift.
+      expect(Math.abs(r.pick!.heightM - 1500)).toBeLessThan(250)
+      // And it is drawn that far above the lifted floor.
+      const radius = 1.5 - r.pick!.t
+      const floor = 1 + (50 * elevationM) / R
+      expect(Math.abs((radius - floor) * R / 10 - r.pick!.heightM)).toBeLessThan(1)
+    }
+  })
+
+  it('draws a column whose floor is lifted past the top of the unlifted shell', () => {
+    // At 1× a 12 km column, lifted 220 km onto a 50× plateau.
+    const v = terrainVolume(() => 200, () => 255)
+    const { o, d } = overhead(37, -97, 0.2)
+    const flat = marchRay(o, d, volume(texels(() => 200)), { exaggeration: 1, densityPerKm: 0.1, steps: 4096 })
+    const high = marchRay(o, d, v, { exaggeration: 1, densityPerKm: 0.1, steps: 4096, terrainExaggeration: 50 })
+    expect(flat.alpha).toBeGreaterThan(0.3)
+    expect(high.alpha).toBeCloseTo(flat.alpha, 2)
+  })
+
+  it('hides what lies behind a ridge', () => {
+    // A ridge 1° wide at 4,400 m, smoke only east of it, and a ray from
+    // west of the ridge to east of it at 12 km displayed, which passes
+    // the ridge about 10 km up: under 22 km of 5× ridge, over 0 of sea.
+    const width = 740 // 0.1° a texel
+    const ridge = (col: number) => (col >= 300 && col <= 310 ? 255 : 23)
+    const field = (_level: number, col: number) => (col >= 315 ? 220 : 0)
+    const v = terrainVolume(field, ridge, width, 32)
+    const at = (lon: number) => scaleBy(latLonToDirection(37, lon), 1 + 12_000 / R)
+    const o = at(-134 + 29)
+    const target = at(-134 + 32)
+    const d = { x: target.x - o.x, y: target.y - o.y, z: target.z - o.z }
+    const opts = { exaggeration: 50, densityPerKm: 0.4, steps: 4096 }
+    expect(marchRay(o, d, v, opts).alpha).toBeGreaterThan(0.2)
+    expect(marchRay(o, d, v, { ...opts, terrainExaggeration: 5 }).alpha).toBe(0)
+  })
+
+  it('needs the ground read before the levels, and reads it in bounded pieces', () => {
+    const opts = { exaggeration: 50, steps: 256, terrainExaggeration: 5 }
+    const cam = scaleBy(latLonToDirection(30, -125), 1.02)
+    const target = scaleBy(latLonToDirection(45, -70), 1.01)
+    const d = { x: target.x - cam.x, y: target.y - cam.y, z: target.z - cam.z }
+    const v = { layout: lifted, levelLut: buildLevelLut(lifted) }
+    expect(() => marchFootprint(cam, d, v, opts)).toThrow(/surface/)
+    const floor = floorFootprint(cam, d, v, opts)
+    expect(floor.length).toBe(HEIGHTS.length + 1)
+    expect(floor.slice(0, LIFTED).every(runs => runs.length === 0)).toBe(true)
+    expect(floor[LIFTED].length).toBeGreaterThan(1)
+    for (const r of floor[LIFTED]) {
+      expect(r.col1 - r.col0).toBeLessThan(FLOOR_RECT_SPAN)
+      expect(r.row1 - r.row0).toBeLessThan(FLOOR_RECT_SPAN)
+    }
+    // Nothing to read first where the floor is not lifted.
+    expect(floorFootprint(cam, d, v, { ...opts, terrainExaggeration: 0 }).every(runs => runs.length === 0)).toBe(true)
+  })
+
+  it('holds every texel the march, its floor and the voxel read touch', () => {
+    let s = 11
+    const next = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32)
+    const W = lifted.tile.width
+    const H = lifted.tile.height
+    const field = (level: number, col: number, row: number) => {
+      const k = (Math.imul(col, 73856093) ^ Math.imul(row, 19349663) ^ Math.imul(level, 83492791)) >>> 0
+      return k % 4 === 0 ? 0 : 40 + (k % 200)
+    }
+    // Mountains in ridges across the box, sea between.
+    const ground = (col: number, row: number) => Math.max(0, Math.round(255 * Math.sin(col / 90) * Math.cos(row / 70)))
+    const inside = (rects: TexelRect[], col: number, row: number) =>
+      rects.some(r => col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1)
+    let stopped = 0
+    for (let i = 0; i < 300; i++) {
+      const e = [10, 50, 200][i % 3]
+      const terrain = [5, 40][i % 2]
+      const lat = CONUS.s + next() * (CONUS.n - CONUS.s)
+      const lon = CONUS.w + next() * (CONUS.e - CONUS.w)
+      const target = scaleBy(latLonToDirection(lat, lon), 1 + (e * next() * 12000) / R)
+      const cam = scaleBy(latLonToDirection(lat + (next() - 0.5) * 30, lon + (next() - 0.5) * 30), 1.02 + next() * 0.5)
+      const d = { x: target.x - cam.x, y: target.y - cam.y, z: target.z - cam.z }
+      const seen: Array<[number, number, number]> = []
+      const tx: VolumeTexels = {
+        width: W, height: H, levels: HEIGHTS.length,
+        fetch(layer, col, row) {
+          seen.push([layer, col, row])
+          return layer === LIFTED ? ground(col, row) : field(layer, col, row)
+        },
+      }
+      const v: MarchVolume = { layout: lifted, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut: buildLevelLut(lifted) }
+      const opts = { exaggeration: e, densityPerKm: 0.4, steps: 64, jitter: 0.5, terrainExaggeration: terrain, voxels: i % 5 === 0 }
+      const first = floorFootprint(cam, d, v, opts)
+      const rects = marchFootprint(cam, d, v, opts)
+      seen.length = 0
+      const r = marchRay(cam, d, v, opts)
+      if (r.pick) readVoxel(v, r.pick, opts.voxels)
+      if (r.stepsTaken < 64 && r.alpha < 0.99) stopped++
+      for (const [layer, col, row] of seen) {
+        if (!inside(rects[layer], col, row)) throw new Error(`ray ${i}: (${layer}, ${col}, ${row}) outside the footprint`)
+      }
+      // The second footprint's ground is the first's, cut at the stop.
+      for (const q of rects[LIFTED]) {
+        for (const [col, row] of [[q.col0, q.row0], [q.col1, q.row1]]) {
+          if (!inside(first[LIFTED], col, row)) throw new Error(`ray ${i}: ground (${col}, ${row}) not read first`)
+        }
+      }
+    }
+    // Some rays met the ground and stopped there, so the stop was checked.
+    expect(stopped).toBeGreaterThan(20)
+  })
+})
+
 describe('the readout’s footprint', () => {
   // The atlas's own grid, as the readout reads it.
   const l = layout()
@@ -784,6 +933,9 @@ describe('the GLSL', () => {
     expect(e.x * u.uVolumeMeridians[2] + e.z * u.uVolumeMeridians[3]).toBeCloseTo(0, 12)
     expect(u.uVolumeClip).toEqual([1, 1, 1, 0])
     expect(u.uVolumeHeights).toEqual([0, 12000])
+    expect(u.uVolumeLevels).toBe(HEIGHTS.length)
+    expect(u.uVolumeFloor).toEqual([0, 0, 0])
+    expect(u.uVolumeLifted).toBe(false)
     expect(u.uVolumeNoData).toBe(0)
     expect(u.uVolumeOpacityFromValue).toBe(true)
     expect(u.uVolumeVoxels).toBe(false)
@@ -798,6 +950,23 @@ describe('the GLSL', () => {
     const globe = { ...volume(texels(() => 0)), layout: layout({ n: 90, s: -90, w: 0, e: 360 }) }
     // Wider than a half turn, but with the meridian clip off that says nothing.
     expect(volumeUniforms(globe, { exaggeration: 1, densityPerKm: 1, steps: 1 }).uVolumeClip).toEqual([0, 0, 0, 1])
+  })
+
+  it('lifts the floor only for a surface tile under drawn terrain', () => {
+    const flat = volume(texels(() => 0))
+    const ground = { ...flat, layout: layout(CONUS, true) }
+    const opts = { exaggeration: 40, densityPerKm: 0.5, steps: 96 }
+    expect(volumeUniforms(flat, { ...opts, terrainExaggeration: 5 }).uVolumeLifted).toBe(false)
+    expect(volumeUniforms(ground, opts).uVolumeLifted).toBe(false)
+    const u = volumeUniforms(ground, { ...opts, terrainExaggeration: 5 })
+    expect(u.uVolumeLifted).toBe(true)
+    const lift = floorLift(ground.layout, 5)!
+    expect(u.uVolumeFloor).toEqual([lift.a, lift.b, lift.max])
+    // The surface sits after the levels, which the level lookups stop short of.
+    expect(u.uVolumeLevels).toBe(HEIGHTS.length)
+    for (const terrainExaggeration of [-1, Number.NaN, Infinity]) {
+      expect(() => volumeUniforms(ground, { ...opts, terrainExaggeration })).toThrow(RangeError)
+    }
   })
 
   it('refuses a step count the shader cannot take', () => {

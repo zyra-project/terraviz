@@ -40,7 +40,7 @@ import { chromium, type Page } from 'playwright'
 import { latLonToDirection } from '../../src/output/equirectRtt'
 import { pickVolumeRay, pixelRays, toMarchFrame, type Vec3 as Tuple } from '../../src/services/volumePass'
 import type { VolumeView } from '../../src/services/volumeView'
-import { frameTexels, marchRay, pixelJitter, type MarchVolume } from '../../src/services/volumeRaymarch'
+import { frameTexels, marchRay, pixelJitter, type MarchOptions, type MarchVolume } from '../../src/services/volumeRaymarch'
 import { buildColorScaleLut, type ColorScale } from '../../src/types/color-scale'
 import { buildLevelLut, parseVolumeLayout, type VolumeLayout } from '../../src/types/volume-layout'
 import { passFrame, type PassJob, type PassResult, type PickAnswer } from './pass-page'
@@ -64,6 +64,10 @@ const LAYOUT = {
   tile: { width: 112, height: 48, gutter: 8, pitch: { width: 128, height: 64 } },
   levels: HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
 }
+
+/** `LAYOUT` with a surface tile in the slot the levels leave free,
+ *  carrying `passGroundCode`; code 0 is 500 m below the sea. */
+const WITH_SURFACE = { ...LAYOUT, surfaceTile: { at: { frame: 0, slot: HEIGHTS.length }, vmin: -500, vmax: 4500 } }
 
 const SMOKE: ColorScale = {
   stops: [{ t: 0, rgba: [0, 0, 0, 0] }, { t: 0.5, rgba: [40, 120, 255, 140] }, { t: 1, rgba: [255, 200, 40, 255] }],
@@ -118,7 +122,13 @@ interface Case {
   name: string
   matrix: Mat4
   view: VolumeView
+  /** The terrain's exaggeration for the draw, over `WITH_SURFACE`. */
+  terrain?: number
 }
+
+const layoutOf = (c: Case) => (c.terrain === undefined ? LAYOUT : WITH_SURFACE)
+/** The view and terrain the frame is drawn with, as the march takes them. */
+const drawnView = (c: Case): VolumeView & Pick<MarchOptions, 'terrainExaggeration'> => ({ ...c.view, terrainExaggeration: c.terrain ?? 0 })
 
 const CASES: Case[] = [
   {
@@ -145,6 +155,14 @@ const CASES: Case[] = [
     name: 'show voxels',
     matrix: camera(at(24, -116, 1.3), at(37, -97, 1), 48),
     view: { exaggeration: 30, densityPerKm: 0.05, steps: 48, voxels: true },
+  },
+  {
+    // Low from the east, the ridge in front of the plume's core. Terrain
+    // at 40x against the volume's 20x, so a floor mistake is not a sliver.
+    name: 'terrain, a ridge in front',
+    matrix: camera(at(37, -80, 1.035), at(38, -110, 1.01), 50),
+    view: { exaggeration: 20, densityPerKm: 0.04, steps: 64, voxels: false },
+    terrain: 40,
   },
 ]
 
@@ -174,7 +192,7 @@ function expectedCanvas(c: Case, volume: MarchVolume): { rgb: Float32Array; alph
       const nx = (fx / W) * 2 - 1
       const ny = (fy / H) * 2 - 1
       const d = { x: d0.x + nx * dx.x + ny * dy.x, y: d0.y + nx * dx.y + ny * dy.y, z: d0.z + nx * dx.z + ny * dy.z }
-      const r = marchRay(eye, d, volume, { ...c.view, jitter: pixelJitter(fx, fy) })
+      const r = marchRay(eye, d, volume, { ...drawnView(c), jitter: pixelJitter(fx, fy) })
       const p = j * W + i
       alpha[p] = r.alpha
       for (let ch = 0; ch < 3; ch++) rgb[p * 3 + ch] = (r.rgb[ch] + BACKGROUND[ch] * (1 - r.alpha)) * 255
@@ -228,7 +246,7 @@ for (let j = 0; j < 7; j++) for (let i = 0; i < 9; i++) PICKS.push([-0.9 + (1.8 
 function expectedPicks(c: Case, volume: MarchVolume): PickAnswer[] {
   const rays = pixelRays(c.matrix)!
   return PICKS.map(([x, y]) => {
-    const p = pickVolumeRay(rays, x, y, volume, c.view, () => volume.texels)
+    const p = pickVolumeRay(rays, x, y, volume, drawnView(c), () => volume.texels)
     if (p === 'unread' || p === null) return p
     return { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData }
   })
@@ -286,7 +304,17 @@ async function runAll(page: Page, code: string): Promise<PassResult[]> {
   await page.addScriptTag({ content: code })
   const results: PassResult[] = []
   for (const c of CASES) {
-    const job: PassJob = { layout: LAYOUT, scale: SMOKE, view: c.view, matrix: c.matrix, width: W, height: H, background: BACKGROUND, picks: PICKS }
+    const job: PassJob = {
+      layout: layoutOf(c),
+      scale: SMOKE,
+      view: c.view,
+      matrix: c.matrix,
+      width: W,
+      height: H,
+      background: BACKGROUND,
+      picks: PICKS,
+      terrain: c.terrain,
+    }
     results.push(
       await page.evaluate(
         j => (globalThis as unknown as { VolumePassCheck: { runPassCase(x: unknown): PassResult } }).VolumePassCheck.runPassCase(j),
@@ -317,16 +345,21 @@ function problemsOf(c: Case, r: PassResult, want: Expected): { problems: string[
 // --- main --------------------------------------------------------------------------
 
 async function main(): Promise<number> {
-  const layout = parseVolumeLayout(LAYOUT) as VolumeLayout
-  const plane = passFrame(layout)
-  const volume: MarchVolume = {
-    layout,
-    scale: SMOKE,
-    texels: frameTexels(layout, [{ data: plane, stride: layout.frame.width }]),
-    lut: buildColorScaleLut(SMOKE),
-    levelLut: buildLevelLut(layout),
+  const volumeOf = (c: Case): MarchVolume => {
+    const layout = parseVolumeLayout(layoutOf(c)) as VolumeLayout
+    const plane = passFrame(layout)
+    return {
+      layout,
+      scale: SMOKE,
+      texels: frameTexels(layout, [{ data: plane, stride: layout.frame.width }]),
+      lut: buildColorScaleLut(SMOKE),
+      levelLut: buildLevelLut(layout),
+    }
   }
-  const expected: Expected[] = CASES.map(c => ({ canvas: expectedCanvas(c, volume), picks: expectedPicks(c, volume) }))
+  const expected: Expected[] = CASES.map(c => {
+    const volume = volumeOf(c)
+    return { canvas: expectedCanvas(c, volume), picks: expectedPicks(c, volume) }
+  })
   const voxels = expected.reduce((n, e) => n + e.picks.filter(Boolean).length, 0)
   // A grid that read nothing anywhere would check nothing.
   if (voxels < 20) throw new Error(`only ${voxels} readout points meet the volume`)

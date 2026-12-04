@@ -16,6 +16,7 @@ const fake = vi.hoisted(() => ({
   log: [] as string[],
   failConstruction: false,
   drawn: [] as ArrayLike<number>[],
+  terrain: [] as number[],
 }))
 
 vi.mock('./volumePass', () => {
@@ -23,12 +24,20 @@ vi.mock('./volumePass', () => {
   class VolumePass {
     spec: unknown = null
     failure: string | null = null
+    terrain = 0
+    get floorUnlifted() {
+      return this.terrain > 0 && (this.spec as { lifted?: boolean } | null)?.lifted === false
+    }
     constructor() {
       if (fake.failConstruction) throw new Error('the WebGL context is lost')
       fake.log.push('construct')
     }
     setView(v: { steps: number }) {
       fake.log.push(`setView ${v.steps}`)
+    }
+    setTerrainExaggeration(x: number) {
+      this.terrain = x
+      fake.terrain.push(x)
     }
     setVolume(s: unknown) {
       this.spec = s
@@ -97,6 +106,7 @@ describe('earthTileLayer volume', () => {
   beforeEach(() => {
     fake.log.length = 0
     fake.drawn.length = 0
+    fake.terrain.length = 0
     fake.failConstruction = false
   })
 
@@ -198,5 +208,24 @@ describe('earthTileLayer volume', () => {
     await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
     expect(ctl.pickVolume(0.25, -0.5)).toEqual({ lat: 1, lon: 2 })
     expect(fake.log).toContain('pick 0.25 -0.5')
+  })
+
+  it('lifts the floor by the terrain set before and after the pass exists, and says when it cannot', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const ctl = createEarthTileLayer()
+    ctl.setTerrainExaggeration(5)
+    ctl.setVolume({ name: 'flat', lifted: false } as never)
+    await added(ctl)
+    await until(() => fake.log.includes('setVolume flat'), 'the pass to be built')
+    expect(fake.terrain).toEqual([5])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no surface tile'))
+    warn.mockClear()
+    ctl.setTerrainExaggeration(-1)
+    ctl.setTerrainExaggeration(Number.NaN)
+    expect(fake.terrain).toEqual([5])
+    ctl.setTerrainExaggeration(0)
+    expect(fake.terrain).toEqual([5, 0])
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

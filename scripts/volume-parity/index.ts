@@ -30,6 +30,10 @@
  *                                            # mirror alone, no browser: for
  *                                            # tuning a case's density so it
  *                                            # neither saturates nor vanishes
+ *   npx tsx scripts/volume-parity --only TEXT
+ *                                            # only the cases whose name
+ *                                            # holds TEXT (with any of the
+ *                                            # above), for iterating on one
  *
  * Exit code 1 when a case fails or a fault passes.
  */
@@ -38,7 +42,7 @@ import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { chromium, type Page } from 'playwright'
 import { buildColorScaleLut, type ColorScale } from '../../src/types/color-scale'
-import { buildLevelLut, parseVolumeLayout, type VolumeBox, type VolumeLayout } from '../../src/types/volume-layout'
+import { buildLevelLut, parseVolumeLayout, volumeLayerCount, type VolumeBox, type VolumeLayout } from '../../src/types/volume-layout'
 import { latLonToDirection, type Vec3 } from '../../src/output/equirectRtt'
 import {
   marchRay,
@@ -128,6 +132,32 @@ function field(hole: boolean): Uint8Array {
   return out
 }
 
+/** The surface tile's elevation code range: code 0 is 500 m below the
+ *  sea, so the floor's clamp at sea level shows. */
+const SURFACE = { vmin: -500, vmax: 4500 }
+
+/**
+ * The surface tile: a ridge running roughly north to south across the
+ * plume, about 4 km at its crest, over plains near 500 m, with sea (code
+ * 0, below sea level) along the west and south edges, and a ripple so
+ * bilinear filtering shows. The layer after the levels, as the atlas
+ * puts it.
+ */
+function ground(): Uint8Array {
+  const out = new Uint8Array(TEX_W * TEX_H)
+  for (let row = 0; row < TEX_H; row++) {
+    for (let col = 0; col < TEX_W; col++) {
+      const u = (col + 0.5) / TEX_W
+      const v = (row + 0.5) / TEX_H
+      const sea = u < 0.12 || v > 0.85
+      const ridge = Math.exp(-((u - 0.45 - 0.08 * (v - 0.5)) ** 2) / 0.06 ** 2)
+      const code = sea ? 0 : Math.round(55 + 170 * ridge + 12 * Math.sin(11 * u + 7 * v))
+      out[row * TEX_W + col] = Math.min(255, Math.max(0, code))
+    }
+  }
+  return out
+}
+
 function texelsOf(data: Uint8Array): VolumeTexels {
   return {
     width: TEX_W,
@@ -185,13 +215,16 @@ interface Case {
   cut?: boolean
   /** The layout's opacity rule, when not the default `value`. */
   extinction?: 'palette'
+  /** Carry `ground()` as the surface tile; lifted when `opts` sets a
+   *  terrain exaggeration. */
+  surface?: boolean
   opts: Omit<MarchOptions, 'jitter'>
   camera: Camera
   /** A fixed jitter, or the pixel hash the shader uses by default. */
   jitter: number | 'hash'
 }
 
-const CASES: Case[] = [
+const ALL_CASES: Case[] = [
   {
     name: 'oblique',
     box: CONUS,
@@ -330,7 +363,32 @@ const CASES: Case[] = [
     camera: lookAt(at(30, -97, 4), at(37, -97, 1), 14, ASPECT),
     jitter: 'hash',
   },
+  {
+    // Low from the east, so the ridge hides the plume's core behind it
+    // and the tallest columns stand over the ridge, above the unlifted
+    // shell. Terrain at 40x against the volume's 20x puts the crest at
+    // two thirds of the column, so a floor mistake is not a sliver.
+    name: 'terrain, a ridge in front',
+    box: CONUS,
+    surface: true,
+    opts: { exaggeration: 20, densityPerKm: 0.04, steps: 160, terrainExaggeration: 40 },
+    camera: lookAt(at(37, -80, 1.035), at(38, -110, 1.01), 50, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    // Over the west coast: the sea is below sea level in the tile, and
+    // the floor holds at sea level there.
+    name: 'terrain, the coast from above',
+    box: CONUS,
+    surface: true,
+    opts: { exaggeration: 20, densityPerKm: 0.1, steps: 160, terrainExaggeration: 40 },
+    camera: lookAt(at(28, -138, 1.2), at(36, -122, 1), 50, ASPECT),
+    jitter: 'hash',
+  },
 ]
+
+const onlyIndex = process.argv.indexOf('--only')
+const CASES = onlyIndex > 0 ? ALL_CASES.filter(c => c.name.includes(process.argv[onlyIndex + 1] ?? '')) : ALL_CASES
 
 /**
  * How much disagreement a case may show and still pass, set from what
@@ -494,9 +552,18 @@ interface Prepared {
 }
 
 function prepare(c: Case): Prepared {
-  const layout = c.extinction ? { ...layoutFor(c.box), extinction: c.extinction } : layoutFor(c.box)
+  let layout = layoutFor(c.box)
+  if (c.extinction) layout = { ...layout, extinction: c.extinction }
+  // Slot 15 is the one the levels leave free.
+  if (c.surface) layout = { ...layout, surfaceTile: { at: { frame: 0, slot: HEIGHTS.length }, ...SURFACE } }
   const scale = c.banded ? BANDED : c.cut ? CUT : SMOKE
-  const data = field(c.banded === true)
+  const levels = field(c.banded === true)
+  let data = levels
+  if (c.surface) {
+    data = new Uint8Array(levels.length + TEX_W * TEX_H)
+    data.set(levels)
+    data.set(ground(), levels.length)
+  }
   return {
     data,
     volume: { layout, scale, texels: texelsOf(data), lut: buildColorScaleLut(scale), levelLut: buildLevelLut(layout) },
@@ -526,7 +593,7 @@ async function renderGpu(page: Page, c: Case, p: Prepared, fault: Fault | null):
     lut: b64(p.volume.lut),
     levelLut: b64(new Uint8Array(p.volume.levelLut.buffer)),
     levelSize: p.volume.levelLut.length,
-    layers: HEIGHTS.length,
+    layers: volumeLayerCount(p.volume.layout),
     texW: TEX_W,
     texH: TEX_H,
     wrapRepeat: fault?.wrapRepeat === true,
