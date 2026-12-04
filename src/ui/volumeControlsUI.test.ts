@@ -17,6 +17,7 @@ import {
   opacityGain,
   opacityPosition,
   openVolumeControls,
+  refreshVolumeControls,
   renderLegendImageButton,
   renderVolumeBar,
   renderVolumeChip,
@@ -24,6 +25,7 @@ import {
   volumeChipDescription,
   volumeChipLabel,
   volumeHeights,
+  volumeTerrainComparison,
   VOLUME_OPACITY_RANGE,
 } from './volumeControlsUI'
 
@@ -88,28 +90,80 @@ describe('the chip', () => {
     expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS)).toBe('Heights above ground, drawn at true scale, from 0 to 12 km.')
   })
 
+  const LIFTED = (factor = 5) => ({ factor, lifted: true })
+
   it('gives the terrain’s factor beside the heights over 3D terrain, and what the two do together', () => {
-    expect(volumeChipLabel(view(), BASE, HEIGHTS, 5)).toBe('Heights ×50 · 0–12 km · Terrain ×5')
-    expect(volumeChipLabel(view({ densityPerKm: BASE * 2 }), BASE, HEIGHTS, 5)).toBe('Heights ×50 · 0–12 km · Terrain ×5 · Opacity ×2')
-    expect(volumeChipLabel(view(), BASE, HEIGHTS, 0)).toBe('Heights ×50 · 0–12 km')
-    expect(volumeChipDescription(view(), HEIGHTS, 5)).toBe(
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, LIFTED())).toBe('Heights ×50 · 0–12 km · Terrain ×5')
+    expect(volumeChipLabel(view({ densityPerKm: BASE * 2 }), BASE, HEIGHTS, LIFTED())).toBe('Heights ×50 · 0–12 km · Terrain ×5 · Opacity ×2')
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, LIFTED(0))).toBe('Heights ×50 · 0–12 km')
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, LIFTED(Infinity))).toBe('Heights ×50 · 0–12 km')
+    expect(volumeChipDescription(view(), HEIGHTS, LIFTED())).toBe(
       'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. ' +
-        'The 3D terrain under it is drawn 5 times its true height. ' +
-        'So next to the mountains, the 3D data looks 10 times higher than it is.',
+        'The 3D terrain is drawn 5 times its true scale. ' +
+        'So compared with the terrain, the 3D layer is stretched 10 times as much, and can be drawn above a ridge it really sits below.',
     )
-    expect(volumeChipDescription(view({ exaggeration: 7 }), HEIGHTS, 5)).toContain('looks 1.4 times higher')
-    expect(volumeChipDescription(view({ exaggeration: 5 }), HEIGHTS, 5)).toContain('compare as they are')
-    // The same as the chip prints them, not as the slider holds them.
-    expect(volumeChipDescription(view({ exaggeration: 5.0004 }), HEIGHTS, 5)).toContain('compare as they are')
-    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS, 5)).toContain('looks lower than it is, at 20% of its true height')
-    expect(volumeChipDescription(view(), HEIGHTS, 1)).toContain('The 3D terrain under it is drawn at true scale.')
+    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS, LIFTED())).toContain('stretched only 20% as much, and can be drawn below a ridge it really rises above')
+    expect(volumeChipDescription(view(), HEIGHTS, LIFTED(1))).toContain('The 3D terrain is drawn at true scale.')
   })
 
-  it('names a chip over terrain with the terrain’s factor, after the visible words', () => {
-    const chip = renderVolumeChip({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, terrain: 5, onOpen: () => {} })
-    expect(chip.textContent).toBe('Heights ×50 · 0–12 km · Terrain ×5')
-    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×50, 0 to 12 km, Terrain ×5')).toBe(true)
-    expect(chip.title).toContain('10 times higher')
+  it('calls two factors the same scale exactly when the chip prints them alike', () => {
+    const says = (exaggeration: number) => volumeTerrainComparison(view({ exaggeration }), LIFTED())
+    // ×4.96 prints as ×5, so it is the same scale; ×5.2, ×5.1 and ×4.9
+    // print otherwise and are not, with the ratio near 1 given exactly.
+    expect(says(4.96)).toContain('stretched alike')
+    expect(says(5)).toContain('stretched alike')
+    expect(says(5.2)).toContain('stretched 1.04 times as much')
+    expect(says(5.1)).toContain('stretched 1.02 times as much')
+    expect(says(4.9)).toContain('stretched only 98% as much')
+    expect(says(7)).toContain('stretched 1.4 times as much')
+    expect(says(Number.NaN)).toBeNull()
+  })
+
+  it('gives an unlifted volume the terrain’s factor and no comparison', () => {
+    const unlifted = { factor: 5, lifted: false }
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50 · 0–12 km · Terrain ×5')
+    expect(volumeTerrainComparison(view(), unlifted)).toBeNull()
+    expect(volumeChipDescription(view(), HEIGHTS, unlifted)).toBe(
+      'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. The 3D terrain is drawn 5 times its true scale.',
+    )
+  })
+
+  it('names a chip over terrain with the terrain’s factor, after the visible words, and wraps only between parts', () => {
+    const chip = renderVolumeChip({ view: view({ densityPerKm: BASE * 2 }), baseDensityPerKm: BASE, heights: HEIGHTS, terrain: LIFTED(), onOpen: () => {} })
+    expect(chip.textContent).toBe('Heights ×50 · 0–12 km · Terrain ×5 · Opacity ×2')
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×50, 0 to 12 km, Terrain ×5, Opacity ×2')).toBe(true)
+    expect(chip.title).toContain('10 times as much')
+    expect([...chip.querySelectorAll('.panel-volume-chip-part')].map((p) => p.textContent)).toEqual([
+      'Heights ×50 · 0–12 km',
+      'Terrain ×5',
+      'Opacity ×2',
+    ])
+  })
+
+  it('shows the comparison in the controls, describing the dialog by it, and follows the terrain', () => {
+    let terrain: { factor: number; lifted: boolean } = { factor: 0, lifted: true }
+    const root = openVolumeControls({
+      view: view(),
+      baseDensityPerKm: BASE,
+      initialView: view(),
+      tilted: () => false,
+      onChange: () => {},
+      onTilt: () => {},
+      terrain: () => terrain,
+    })
+    const note = root.querySelector<HTMLElement>('.volume-controls-terrain')!
+    expect(note.hidden).toBe(true)
+    expect(root.hasAttribute('aria-describedby')).toBe(false)
+    terrain = LIFTED()
+    refreshVolumeControls()
+    expect(note.hidden).toBe(false)
+    expect(note.textContent).toContain('stretched 10 times as much')
+    expect(root.getAttribute('aria-describedby')).toBe(note.id)
+    closeVolumeControls()
+    // Closed controls are not written to.
+    terrain = { factor: 0, lifted: true }
+    refreshVolumeControls()
+    expect(note.textContent).toContain('stretched 10 times as much')
   })
 
   it('reads the span from the layout’s levels', () => {

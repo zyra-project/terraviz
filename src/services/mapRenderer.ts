@@ -1102,7 +1102,15 @@ export class MapRenderer implements GlobeRenderer {
       this.map.setTerrain(null as any)
       this.earthLayer?.setTerrainExaggeration(0)
     }
-    if (this.terrainEnabled !== was) this.onTerrainChange?.()
+    if (this.terrainEnabled !== was) {
+      // Isolated, so a listener that throws cannot stop the caller's loop
+      // over panels partway, leaving the rest untoggled.
+      try {
+        this.onTerrainChange?.()
+      } catch (err) {
+        logger.warn('[MapRenderer] terrain change listener failed:', err)
+      }
+    }
     return this.terrainEnabled
   }
 

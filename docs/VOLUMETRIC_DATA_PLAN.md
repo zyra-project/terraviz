@@ -1646,16 +1646,29 @@ that is not there.
   "Surface: …"), since two can stack under one chip, and the volume's
   carries the line-of-sight caption (§Looks). Canvas-only captures
   (Orbit's view of the globe) do not carry the chip; see Phase 4.
-  **Since the 2e review,** while 3D terrain is on under a volume whose
-  floor stands on it, the chip adds the terrain's factor ("Heights ×50
-  · 0–12 km · Terrain ×5"), since that is the other half of the
-  vertical scale and a screenshot without it misleads as much, and its
-  description says what the two do together: "So next to the
-  mountains, the 3D data looks 10 times higher than it is" (or lower,
-  as a percentage of the true height, or the same scale when the two
-  factors read alike). A volume with no surface tile keeps the chip it
-  had, since what its chip should say is open question 15. The Tools
-  menu's terrain toggle still does not give its factor.
+  **Since the 2e review,** while 3D terrain is on the chip adds the
+  terrain's factor ("Heights ×50 · 0–12 km · Terrain ×5"), the other
+  half of the vertical scale, which a screenshot without it misses as
+  much. It wraps between its parts rather than being cut off in a
+  narrow panel. For a volume whose floor stands on the terrain its
+  description, and a note in the 3D view controls that touch and
+  keyboard reach (a title is shown to neither), say what the two do
+  together. The ratio is exact for a layer's depth above the ground
+  against the terrain's relief, not for altitude against a peak: a
+  layer is drawn at `terrain × ground + volume × height`, so "So
+  compared with the terrain, the 3D layer is stretched 10 times as
+  much, and can be drawn above a ridge it really sits below" (smoke
+  300 m deep in a valley at 1,500 m, its top 2.2 km below a 4,000 m
+  ridge, is drawn at 22.5 km against a ridge drawn at 20), "stretched only 20% as much … below a ridge it really rises
+  above" the other way, or the same scale when the two factors print
+  alike (the ratio near 1 given to three figures). An earlier wording,
+  "looks 10 times higher than it is", pointed at altitude, which the
+  ratio does not give, and read as more of the data (Scientific
+  Visualization and Science Communicator reviews). A volume with no
+  surface tile shows the terrain's factor, true of the ground on screen
+  either way, and no comparison, which would be false for a floor left
+  at sea level; what else its chip should say is open question 15. The
+  Tools menu's terrain toggle still does not give its factor.
 - **Multi-globe layouts** work without special cases: each panel's
   layer draws its own volume from its own single decoder, the same
   cost as any video dataset.

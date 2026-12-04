@@ -45,7 +45,7 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
@@ -526,7 +526,7 @@ class InteractiveSphere {
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
         onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
         // The volume chip gives the terrain's factor while terrain is on.
-        onTerrainChange: () => { if (this.panelVolumes.size) this.refreshPanelLegends({ volumeViewOnly: true }) },
+        onTerrainChange: (slot) => this.terrainChanged(slot),
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -1062,6 +1062,34 @@ class InteractiveSphere {
       },
       onTilt: (tilted) => renderer.setTilted(tilted),
       returnFocus: () => this.volumeChips.get(slot) ?? null,
+      terrain: () => this.volumeTerrain(slot),
+    })
+  }
+
+  /** The 3D terrain under a panel's volume, for its chip and controls:
+   *  the factor the panel's globe draws terrain at (the other half of
+   *  the vertical scale), and whether the volume's floor stands on it,
+   *  which only a volume with a surface tile's does (open question 15). */
+  private volumeTerrain(slot: number): VolumeTerrain {
+    return {
+      factor: this.viewports.getRendererAt(slot)?.terrainExaggeration() ?? 0,
+      lifted: !!this.panelVolumes.get(slot)?.spec.layout.surfaceTile,
+    }
+  }
+
+  private terrainRefreshQueued = false
+
+  /** A panel's terrain turned on or off. Only a panel showing a volume
+   *  has a chip that says so, and the Tools menu turns every panel's
+   *  terrain in one loop, so the refresh waits for the loop to end and
+   *  runs once. */
+  private terrainChanged(slot: number): void {
+    if (!this.panelVolumes.has(slot) || this.terrainRefreshQueued) return
+    this.terrainRefreshQueued = true
+    queueMicrotask(() => {
+      this.terrainRefreshQueued = false
+      this.refreshPanelLegends({ volumeViewOnly: true })
+      refreshVolumeControls()
     })
   }
 
@@ -2099,6 +2127,10 @@ class InteractiveSphere {
     const isMultiView = this.viewports.getPanelCount() > 1
     const primaryIdx = this.viewports.getPrimaryIndex()
     let anyColorbar = false
+    // Every chip is rebuilt; one that held focus hands it to its
+    // replacement, or it would drop to the page (a terrain change can
+    // land seconds after the person acted, while they sit on a chip).
+    const focusedChip = [...this.volumeChips].find(([, chip]) => chip === document.activeElement)?.[0]
 
     for (let slot = 0; slot < this.panelStates.length; slot++) {
       const panel = this.panelStates[slot]
@@ -2171,17 +2203,11 @@ class InteractiveSphere {
             ))
           }
         }
-        // The terrain's factor is the other half of the vertical scale,
-        // but only for a volume whose floor stands on the terrain: one
-        // with no surface tile is left as it was (open question 15).
-        const terrain = volume.spec.layout.surfaceTile
-          ? this.viewports.getRendererAt(slot)?.terrainExaggeration() ?? 0
-          : 0
         const legend = renderVolumeLegend({
           view: volume.view,
           baseDensityPerKm: volume.initialView.densityPerKm,
           heights: volumeHeights(volume.spec.layout),
-          terrain,
+          terrain: this.volumeTerrain(slot),
           onOpen: () => this.openVolumeControlsFor(slot),
           colorbar: bars.childElementCount ? bars : null,
         })
@@ -2223,6 +2249,9 @@ class InteractiveSphere {
     if (this.volumeControlsSlot !== null && !this.panelVolumes.has(this.volumeControlsSlot)) {
       this.volumeControlsSlot = null
       closeVolumeControls()
+    }
+    if (focusedChip !== undefined && !document.activeElement?.closest('.volume-controls')) {
+      this.volumeChips.get(focusedChip)?.focus()
     }
     // A 3D setting changes the chips and nothing under them, and an
     // Analyze panel opened with the legend off would otherwise close on

@@ -79,17 +79,23 @@ describe('the terrain handed to the earth layer', () => {
     expect(handed.terrain).toEqual([5, 0])
   })
 
-  it('says what it draws terrain at, and when that changes', () => {
+  it('says what it draws terrain at, and when that changes, already changed', () => {
     const { r, inner } = renderer()
-    const changed = vi.fn()
-    ;(inner as unknown as { onTerrainChange: () => void }).onTerrainChange = changed
+    // What the listener reads is what the chip shows, so it must be the
+    // new value, not the one before the change.
+    const seen: number[] = []
+    ;(inner as unknown as { onTerrainChange: () => void }).onTerrainChange = () => seen.push(r.terrainExaggeration())
     expect(r.terrainExaggeration()).toBe(0)
     r.toggleTerrain(true)
-    expect(r.terrainExaggeration()).toBe(5)
     r.toggleTerrain(true)
-    expect(changed).toHaveBeenCalledTimes(1)
     r.toggleTerrain(false)
-    expect(r.terrainExaggeration()).toBe(0)
-    expect(changed).toHaveBeenCalledTimes(2)
+    expect(seen).toEqual([5, 0])
+  })
+
+  it('turns terrain on whatever its listener does', () => {
+    const { r, inner, map } = renderer()
+    ;(inner as unknown as { onTerrainChange: () => void }).onTerrainChange = () => { throw new Error('the legend failed') }
+    expect(r.toggleTerrain(true)).toBe(true)
+    expect(map.setTerrain).toHaveBeenCalledOnce()
   })
 })

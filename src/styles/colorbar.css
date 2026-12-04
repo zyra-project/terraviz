@@ -295,6 +295,10 @@ button.panel-colorbar:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  /* A card wider than the panel overflows its end, which scrolls, not its
+     start, which does not: there the chip's first words, the
+     exaggeration, were cut off. */
+  align-items: safe flex-end;
   gap: 0.375rem;
   /* At a large zoom the bars' labels and caption wrap to many lines:
      scroll inside the panel rather than grow above it, where the panel's
@@ -384,6 +388,14 @@ button.panel-colorbar:focus-visible {
   font-size: calc(0.75rem * var(--ui-scale));
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  /* Wraps between its parts and never inside one (`joinNodes`), so a
+     narrow panel or a large text size takes a second line rather than
+     cutting the chip off. */
+  max-inline-size: 100%;
+  text-align: start;
+}
+
+.panel-volume-chip-part {
   white-space: nowrap;
 }
 
