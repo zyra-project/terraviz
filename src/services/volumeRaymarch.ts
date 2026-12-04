@@ -519,16 +519,19 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
  * number even where what it *draws* is smoothed. `value` is `null` in
  * the transparent or no-data band.
  *
- * The voxel is the nearest level's nearest texel, unless the palette
- * hides that one's code and the sample was drawn smoothed (`voxels`
- * off). Then it is the drawn voxel among the eight the sample blended
- * (`displayCode`'s taps) with the most weight in the blend. At a plume's
- * edge the blend draws a sample from its neighbours while the nearest
- * voxel holds a code in the transparent band, and reporting that voxel
- * put "No data" over smoke on screen (about one reading in a hundred on
- * the fixture). A drawn sample always has a drawn tap, since a blend of
- * hidden codes is hidden. With `voxels` on, the nearest voxel is the
- * one drawn.
+ * The voxel is the nearest level's nearest texel, unless that one's
+ * code adds no opacity by the march's own rule (`sampleOpacity`: hidden
+ * by the palette, or at the bottom of a value volume's scale) and the
+ * sample was drawn smoothed (`voxels` off). Then it is the voxel, among
+ * the eight the sample blended (`displayCode`'s taps), that contributes
+ * most: its weight in the blend times its own opacity, so a dense
+ * neighbour outranks a barely drawn one. At a plume's edge the blend
+ * draws a sample from its neighbours while the nearest voxel holds
+ * clear air, and reporting that voxel put "No data" over smoke on
+ * screen (about one reading in a hundred on the fixture), or "0" where
+ * the scale has no transparent band. Where no tap adds opacity (a
+ * palette that hides codes above others it shows), the nearest is
+ * reported. With `voxels` on, the nearest voxel is the one drawn.
  */
 export function readVoxel(
   volume: MarchVolume,
@@ -539,7 +542,7 @@ export function readVoxel(
   if (level === null) return null
   const tx = volume.texels
   const lo = volume.scale.dataMinLuma ?? 0
-  const drawn = (code: number) => code >= lo && volume.lut[code * 4 + 3] > 0
+  const opacity = (code: number) => (code < lo ? 0 : sampleOpacity(volume, code, 1, volume.lut[code * 4 + 3] / 255))
   const voxel = (k: number, col: number, row: number) => {
     const code = tx.fetch(k, col, row)
     const value = isTransparentLuma(code, volume.scale) ? null : lumaToValue(code, volume.scale)
@@ -547,7 +550,7 @@ export function readVoxel(
   }
   const { col, row } = nearestTexel(tx, sample.u, sample.v)
   const nearest = voxel(level, col, row)
-  if (voxels || drawn(nearest.code)) return nearest
+  if (voxels || opacity(nearest.code) > 0) return nearest
   const l0 = Math.min(Math.max(Math.floor(sample.level), 0), tx.levels - 1)
   const l1 = Math.min(l0 + 1, tx.levels - 1)
   const wl = sample.level - l0
@@ -564,8 +567,9 @@ export function readVoxel(
   for (const [k, wk] of [[l0, 1 - wl], [l1, wl]] as const) {
     for (const [cx, cy, w] of [[x0, y0, (1 - fx) * (1 - fy)], [x1, y0, fx * (1 - fy)],
                                [x0, y1, (1 - fx) * fy], [x1, y1, fx * fy]] as const) {
-      if (w * wk > most && drawn(tx.fetch(k, cx, cy))) {
-        most = w * wk
+      const shows = w * wk * opacity(tx.fetch(k, cx, cy))
+      if (shows > most) {
+        most = shows
         best = { k, cx, cy }
       }
     }

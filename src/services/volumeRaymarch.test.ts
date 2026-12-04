@@ -459,6 +459,30 @@ describe('the march', () => {
     expect(up.level).toBe(7)
   })
 
+  it('reads a value volume\'s clear air as clear with no transparent band, and reports the smoke beside it', () => {
+    // An opaque palette and no transparent band: code 0 is drawn by the
+    // palette but adds no opacity, since a value volume's opacity
+    // follows its value. Reporting it read "0" over drawn smoke.
+    const opaque: ColorScale = {
+      stops: [{ t: 0, rgba: [0, 0, 0, 255] }, { t: 1, rgba: [255, 128, 0, 255] }],
+      vmin: 0,
+      vmax: 100,
+      units: 'ug m-3',
+    }
+    const v = volume(texels((level, col) => (level === 6 && col >= 33 ? 220 : 0)), opaque)
+    const at = readVoxel(v, { heightM: 2000, level: 6, u: 32.9 / 64, v: 16.5 / 32 })!
+    expect([at.col, at.code]).toEqual([33, 220])
+    expect(at.value).toBeCloseTo(lumaToValue(220, opaque), 9)
+  })
+
+  it('reports the tap that shows most, not the one weighted most', () => {
+    // Just above the transparent band at level 6 (weight 0.32), dense at
+    // level 7 (weight 0.08): the dense one shows about four times as much.
+    const v = volume(texels((level, col) => (col < 33 ? 0 : level === 6 ? 14 : level === 7 ? 250 : 0)))
+    const at = readVoxel(v, { heightM: 2000, level: 6.2, u: 32.9 / 64, v: 16.5 / 32 })!
+    expect([at.level, at.col, at.code]).toEqual([7, 33, 250])
+  })
+
   it('picks smoke where it is in the box, north being row 0', () => {
     // Smoke only in the box's northern half, at 2 km.
     const v = volume(texels((level, _col, row) => (level === 6 && row < 16 ? 220 : 0)))
