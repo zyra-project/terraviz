@@ -18,6 +18,13 @@
  * unreachable: `load` never fired and a data-encoded scene reported "no
  * dataset carrying values" against a globe that had one.
  *
+ * The deadline must not outrun the style either. MapLibre 6 parses a
+ * style object on an animation frame (`Style.loadJSON` →
+ * `browser.frameAsync`), and a tab opened in the background runs none
+ * while its timers run, so the deadline can find the style unparsed;
+ * `addLayer` then throws `Style is not done loading`. The globe-path
+ * tests below use a fake map that does the same until `style.load`.
+ *
  * These drive `buildGlobeLayers` directly rather than through MapLibre,
  * following `mapRendererLatLng.test.ts` — the point is the trigger
  * logic, not the layer construction.
@@ -25,23 +32,100 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { MapRenderer } from './mapRenderer'
 
+// The layers themselves are not under test, and building real ones
+// would reach for GL; preloading would reach for the network.
+const earthLayerStub = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
+vi.mock('./earthTileLayer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./earthTileLayer')>()),
+  createEarthTileLayer: () => {
+    const stub = {
+      captureLayer: { id: 'capture-layer' },
+      layer: { id: 'earth-tile-layer' },
+      skyboxLayer: { id: 'skybox-layer' },
+      volumeLayer: { id: 'volume-layer' },
+      setColorScaleDisplay: vi.fn(),
+      setDatasetTexture: vi.fn(),
+      setDatasetVideo: vi.fn(),
+      setVolume: vi.fn(),
+      setVolumeView: vi.fn(),
+      addVolumeFrame: vi.fn(),
+    }
+    earthLayerStub.current = stub
+    return stub
+  },
+}))
+vi.mock('./tilePreloader', () => ({ preloadLowZoomTiles: vi.fn() }))
+
 type Internals = {
   map: unknown
   globeLayersBuilt: boolean
   styleDeadline: ReturnType<typeof setTimeout> | null
   projection: string
+  earthLayer: unknown
+  pendingTexture: unknown
   buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void
 }
 
 /** A renderer with just enough map for the mercator early-return path,
- *  which exercises the trigger logic without building GL layers. */
+ *  which exercises the trigger logic without building GL layers. The
+ *  style has parsed, as it has by the time `load` fires. */
 function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement } {
   const r = new MapRenderer()
   const inner = r as unknown as Internals
-  inner.map = { once: vi.fn(), on: vi.fn(), off: vi.fn(), stop: vi.fn(), remove: vi.fn() }
+  inner.map = {
+    style: { _loaded: true },
+    once: vi.fn(), on: vi.fn(), off: vi.fn(), stop: vi.fn(), remove: vi.fn(),
+  }
   inner.projection = 'mercator'
   return { r, inner, container: document.createElement('div') }
 }
+
+/**
+ * A map that parses its style the way MapLibre 6 does a style object:
+ * not at construction but when `style.load` is fired, standing in for
+ * the animation frame a background tab never runs. Until then
+ * `addLayer` throws what `Style._checkLoaded` throws.
+ */
+function unparsedStyleMap() {
+  const onceHandlers = new Map<string, Array<() => void>>()
+  const style = { _loaded: false }
+  const map = {
+    style,
+    addLayer: vi.fn((_layer: { id: string }, _before?: string) => {
+      if (!style._loaded) throw new Error('Style is not done loading.')
+    }),
+    moveLayer: vi.fn(),
+    setSky: vi.fn(),
+    setLayoutProperty: vi.fn(),
+    getLayer: vi.fn(() => undefined),
+    once: vi.fn((type: string, fn: () => void) => {
+      if (!onceHandlers.has(type)) onceHandlers.set(type, [])
+      onceHandlers.get(type)!.push(fn)
+    }),
+    on: vi.fn(), off: vi.fn(), stop: vi.fn(), remove: vi.fn(),
+    /** The frame `Style.loadJSON` waited for: parse, then `style.load`. */
+    parseStyle() {
+      style._loaded = true
+      const fns = onceHandlers.get('style.load') ?? []
+      onceHandlers.delete('style.load')
+      for (const fn of fns) fn()
+    },
+    listeners: (type: string) => onceHandlers.get(type)?.length ?? 0,
+  }
+  return map
+}
+
+function globeRenderer() {
+  const r = new MapRenderer()
+  const inner = r as unknown as Internals
+  const map = unparsedStyleMap()
+  inner.map = map
+  inner.projection = 'globe'
+  return { r, inner, map, container: document.createElement('div') }
+}
+
+const addedIds = (map: ReturnType<typeof unparsedStyleMap>) =>
+  map.addLayer.mock.calls.map(([layer]) => layer.id)
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -95,5 +179,75 @@ describe('buildGlobeLayers', () => {
     r.dispose()
     expect(inner.styleDeadline).toBeNull()
     expect(() => vi.advanceTimersByTime(20_000)).not.toThrow()
+  })
+})
+
+describe('buildGlobeLayers before the style has parsed', () => {
+  // The failure this pins: a tab opened in the background reached the
+  // deadline with the style unparsed, `addLayer` threw, and the flag
+  // already set made the later `load` return early, so the earth layer,
+  // skybox, volume layer and any buffered dataset never arrived.
+
+  it('a deadline that finds the style unparsed builds nothing and throws nothing', () => {
+    const { inner, map, container } = globeRenderer()
+    expect(() => inner.buildGlobeLayers(container, 'deadline')).not.toThrow()
+    expect(map.addLayer).not.toHaveBeenCalled()
+    expect(inner.globeLayersBuilt).toBe(false)
+    expect(inner.earthLayer ?? null).toBeNull()
+    expect(map.listeners('style.load')).toBe(1)
+  })
+
+  it('builds every layer once the style parses', () => {
+    const { inner, map, container } = globeRenderer()
+    inner.buildGlobeLayers(container, 'deadline')
+    map.parseStyle()
+    expect(inner.globeLayersBuilt).toBe(true)
+    expect(addedIds(map)).toEqual(['capture-layer', 'earth-tile-layer', 'skybox-layer', 'volume-layer'])
+    expect(inner.earthLayer).toBe(earthLayerStub.current)
+  })
+
+  it('hands the layer a dataset texture buffered while it waited', () => {
+    const { inner, map, container } = globeRenderer()
+    const texture = { width: 2, height: 1 }
+    inner.pendingTexture = texture
+    inner.buildGlobeLayers(container, 'deadline')
+    expect(inner.pendingTexture).toBe(texture)
+    map.parseStyle()
+    expect(earthLayerStub.current?.setDatasetTexture).toHaveBeenCalledWith(texture, undefined)
+    expect(inner.pendingTexture).toBeNull()
+  })
+
+  it('does not build twice when `load` follows', () => {
+    const { inner, map, container } = globeRenderer()
+    inner.buildGlobeLayers(container, 'deadline')
+    map.parseStyle()
+    inner.buildGlobeLayers(container, 'load')
+    expect(map.addLayer).toHaveBeenCalledTimes(4)
+  })
+
+  it('builds at once when the style parsed before the deadline', () => {
+    const { inner, map, container } = globeRenderer()
+    map.parseStyle()
+    inner.buildGlobeLayers(container, 'deadline')
+    expect(map.addLayer).toHaveBeenCalledTimes(4)
+    expect(map.listeners('style.load')).toBe(0)
+  })
+
+  it('waits quietly: a background tab is not a fault, the eventual build still says so', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { inner, map, container } = globeRenderer()
+    inner.buildGlobeLayers(container, 'deadline')
+    expect(warn).not.toHaveBeenCalled()
+    map.parseStyle()
+    expect(String(warn.mock.calls[0]?.join(' '))).toMatch(/did not fire/i)
+    warn.mockRestore()
+  })
+
+  it('builds nothing for a panel disposed while it waited', () => {
+    const { r, inner, map, container } = globeRenderer()
+    inner.buildGlobeLayers(container, 'deadline')
+    r.dispose()
+    map.parseStyle()
+    expect(map.addLayer).not.toHaveBeenCalled()
   })
 })

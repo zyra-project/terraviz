@@ -712,24 +712,53 @@ export class MapRenderer implements GlobeRenderer {
    * unreachable: `load` never fired, and a data-encoded scene reported
    * "no dataset carrying values" against a globe that had one.
    *
-   * The deadline path is safe because `addLayer` needs only the style
-   * *parsed*, not every source *loaded*. This renderer hands MapLibre a
-   * style **object** in the `Map` constructor (`style:
-   * createGlobeStyle(...)`), so there is no style-document fetch to wait
-   * on — construction applies it and MapLibre's internal loaded flag,
-   * the one `addLayer` checks, is set from there. `Map#loaded()` is the
-   * separate question of whether every *source* has finished, and that
-   * is exactly the wait being bypassed.
+   * **The deadline still waits for the style to parse.** `addLayer`
+   * needs only the style *parsed*, not every source *loaded* —
+   * `Map#loaded()` is the separate question of whether every source has
+   * finished, and that is exactly the wait being bypassed. But parsed is
+   * not immediate. This renderer hands MapLibre a style **object** in
+   * the `Map` constructor (`style: createGlobeStyle(...)`), so there is
+   * no style-document fetch, yet MapLibre 6 still parses it on the next
+   * animation frame (`Style.loadJSON` → `browser.frameAsync`): the flag
+   * `addLayer` checks, `Style._loaded`, is set in `Style._load`, which
+   * fires `style.load` as it finishes. Construction does not set it. A
+   * tab opened in the background runs no animation frames while its
+   * timers still run, so there the deadline can arrive before the style
+   * has parsed, and `addLayer` throws `Style is not done loading`.
+   *
+   * An earlier version set `globeLayersBuilt` before that throw, so the
+   * `load` that followed once the tab came to the front returned early
+   * and nothing built the layers again: bare raster tiles for the life
+   * of the page, a dataset stranded in `pendingTexture`, and the splash
+   * stuck at "Loading Earth textures…" because `earthLayer` existed but
+   * its `ready` waits on an `onAdd` that never ran. Reproduced in
+   * headless Chromium with animation frames held for 12 s. So a deadline
+   * that finds the style unparsed builds nothing and sets nothing; it
+   * waits for `style.load`, which can only come later, and builds then.
    *
    * Runs once; whichever trigger arrives first wins.
    */
   private buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
-    if (this.globeLayersBuilt || !this.map) return
-    this.globeLayersBuilt = true
+    const map = this.map
+    if (this.globeLayersBuilt || !map) return
     if (this.styleDeadline) {
       clearTimeout(this.styleDeadline)
       this.styleDeadline = null
     }
+    // MapLibre's own state, read now, rather than a flag kept from an
+    // earlier `style.load`: an event can be missed, a flag read at the
+    // moment of the decision cannot, and a parse that has not happened
+    // yet can only happen after the listener below is attached.
+    if (!map.style?._loaded) {
+      logger.info(
+        '[MapRenderer] Map style not parsed yet (MapLibre parses it on an ' +
+          'animation frame, and a background tab runs none). Building the ' +
+          'globe layers when it is.',
+      )
+      map.once('style.load', () => this.buildGlobeLayers(container, trigger))
+      return
+    }
+    this.globeLayersBuilt = true
     if (trigger === 'deadline') {
       logger.warn(
         '[MapRenderer] Map `load` did not fire within ' +
