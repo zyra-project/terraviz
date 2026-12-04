@@ -4,8 +4,9 @@
 /**
  * Tests for the volume pass's pure half: the rays it reads off
  * MapLibre's matrix, the swap into the march's frame, and the readout's
- * pick over a texel reader. The draw itself needs WebGL; the march it
- * runs is held to its mirror by `scripts/volume-parity`.
+ * pick over a texel reader, plus which frame the pass's own `pick` reads
+ * by, over a context that draws nothing. The draw itself needs WebGL;
+ * the march it runs is held to its mirror by `scripts/volume-parity`.
  */
 import { describe, expect, it } from 'vitest'
 import { latLonToDirection } from '../output/equirectRtt'
@@ -17,6 +18,7 @@ import {
   pixelRays,
   toMarchFrame,
   volumePickSteps,
+  VolumePass,
   type PixelRays,
   type Vec3,
 } from './volumePass'
@@ -317,4 +319,73 @@ describe('the readout', () => {
     expect((own as { approximate: boolean }).approximate).toBe(false)
   })
 
+  describe("the pass's pick", () => {
+    /** A pass showing a volume over a context whose every call does
+     *  nothing, its atlas's snapshot a reader over `field`. */
+    function passOver(l: VolumeLayout, field: (level: number, col: number, row: number) => number) {
+      let lost = false
+      const gl = new Proxy({}, {
+        get: (_, k) => (k === 'isContextLost' ? () => lost : typeof k === 'string' && /^[A-Z0-9_]+$/.test(k) ? 0 : () => null),
+      }) as WebGL2RenderingContext
+      const { read, asked } = reader(l, field)
+      const atlas = { texture: {}, levelLut: {}, readShown: read, dispose: () => {} }
+      const pass = Object.create(VolumePass.prototype) as VolumePass
+      Object.assign(pass, {
+        gl, program: {}, vao: {}, locations: new Map(), atlas, lut: {},
+        spec: { layout: l, scale: SCALE }, lutBytes: buildColorScaleLut(SCALE), levelLutValues: buildLevelLut(l),
+        view: { ...DEFAULT_VOLUME_VIEW }, failed: null, drawn: null,
+      })
+      return { pass, asked, atlas, lose: () => { lost = true } }
+    }
+    /** MapLibre's matrix for a camera 0.3 radii over a place, looking at the centre of the Earth. */
+    function overheadMatrix(lat: number, lon: number): Mat4 {
+      const n = latLonToDirection(lat, lon)
+      const eye = toMarchFrame([n.x * 1.3, n.y * 1.3, n.z * 1.3])
+      return mul(perspective(0.6, 1, 1e-3, 10), lookAt(eye, [0, 0, 0], [0, 1, 0]))
+    }
+    const l = layout()
+    const field = (level: number) => (level === 6 ? 220 : 0)
+    const m = overheadMatrix(37, -97)
+
+    it('reads the frame drawn, and nothing before one is', () => {
+      const { pass, asked } = passOver(l, field)
+      expect(pass.pick(0, 0)).toBeNull()
+      expect(asked).toHaveLength(0)
+      expect(pass.draw(m)).toBe(true)
+      const want = pickVolumeRay(pixelRays(m)!, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read)
+      expect(want).not.toBeNull()
+      expect(pass.pick(0, 0)).toEqual(want)
+    })
+
+    it('reads nothing once a frame draws no volume', () => {
+      const { pass } = passOver(l, field)
+      pass.draw(m)
+      pass.skipFrame()
+      expect(pass.pick(0, 0)).toBeNull()
+      // Nor after a draw that drew nothing: a matrix with no camera.
+      pass.draw(m)
+      const ortho = mul([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -0.2, 0, 0, 0, -1, 1], lookAt([0, 0, 3], [0, 0, 0], [0, 1, 0]))
+      expect(pass.draw(ortho)).toBe(false)
+      expect(pass.pick(0, 0)).toBeNull()
+    })
+
+    it("does not read a new volume by the last one's frame", () => {
+      const { pass, atlas } = passOver(l, field)
+      pass.draw(m)
+      // The volume is replaced: released, and built again, not yet drawn.
+      const inner = pass as unknown as { release(): void } & Record<string, unknown>
+      const built = { atlas, lut: {}, spec: inner.spec, lutBytes: inner.lutBytes, levelLutValues: inner.levelLutValues }
+      inner.release()
+      Object.assign(pass, built)
+      expect(pass.pick(0, 0)).toBeNull()
+    })
+
+    it('reads nothing on a lost context, where nothing shows', () => {
+      const { pass, asked, lose } = passOver(l, field)
+      pass.draw(m)
+      lose()
+      expect(pass.pick(0, 0)).toBeNull()
+      expect(asked).toHaveLength(0)
+    })
+  })
 })
