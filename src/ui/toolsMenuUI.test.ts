@@ -826,17 +826,24 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
     vm.renderers[0].toggleTerrain.mockImplementation(() => false)
     initToolsMenu(vm as any)
 
-    terrainBtn().click() // refused
-    vm.renderers[0].toggleTerrain.mockImplementation((v: boolean) => v)
-    terrainBtn().click() // applied
-
-    const terrainEvents = emitterMod.__peek().filter(
+    const terrainEvents = () => emitterMod.__peek().filter(
       (e) => e.event_type === 'settings_changed' && e.key === 'terrain',
     )
-    expect(terrainEvents).toHaveLength(1)
-    const [only] = terrainEvents
+
+    terrainBtn().click() // refused
+    expect(terrainEvents()).toHaveLength(0)
+
+    vm.renderers[0].toggleTerrain.mockImplementation((v: boolean) => v)
+    terrainBtn().click() // applied, which also shows the emit path is live
+    expect(terrainEvents()).toHaveLength(1)
+    const [only] = terrainEvents()
     if (only.event_type !== 'settings_changed') throw new Error('unreachable')
     expect(only.value_class).toBe('on')
+
+    // A refused turn-off sends nothing either.
+    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
+    terrainBtn().click()
+    expect(terrainEvents()).toHaveLength(1)
   })
 })
 
