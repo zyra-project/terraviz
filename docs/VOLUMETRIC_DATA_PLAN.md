@@ -1563,8 +1563,8 @@ left the video element by the time it is shown. And it is read only
 where the ray goes. The march's sample positions need no texels, so
 they are found first, and only the rectangle of texels they touch
 (and the one beyond, for interpolation) is read from each level,
-`L` reads per new rectangle, cached until the timestep changes or the
-pointer leaves it. Reading whole layers would be about half a
+`L` reads per new rectangle, kept until another timestep is shown.
+Reading whole layers would be about half a
 gigabyte a timestep at native resolution, where a tilted ray's
 rectangle is a few hundred texels across. It reports the sample that
 contributed most (its opacity × the transmittance so far): **lat, lon,
@@ -1576,8 +1576,10 @@ heights came from a standard atmosphere, the readout says they are
 approximate. One ray of
 ~100 samples against a typed array is microseconds. The same function
 serves the VR controller ray, and because it is the same maths as the
-shader, picking and drawing can't disagree about what's under the
-pointer.
+shader, picking and drawing agree about what is along the ray. They do
+not sample it at the same points: the picture jitters each pixel's
+samples and the readout takes the middle of finer steps, so near a
+sharp edge the two can favour neighbouring cells (as built, below).
 
 Building it comes before any volume can be published (the
 maintainer's decision, 3 December 2026; Phase 2f): a picture a person
@@ -1586,20 +1588,95 @@ first slice reports height above ground and the value. Height above
 sea level and pressure need the surface and pressure tiles, which the
 assembly copies nowhere yet; they come when it keeps them.
 
-**As built (2f's first slice).** `marchFootprint` finds the texels per
-level, `VolumeAtlas.readShown` reads them (16 texels wider each side,
-cached for the timestep shown), and `VolumePass.pick` marches the ray
-through the pointer at the middle of each step rather than the
-pixel's jitter. It reports nothing where the pixel shows less than one
-8-bit step of the volume, or where a ray would read back more than a
-million texels (a ray grazing the limb, along a level); the readout
-then falls back to the surface's. Over a volume it is tried before
-the surface and off the globe too, since a column can rise past the
-limb. The place reported is the voxel's centre, and the height its
-level's: the value is that voxel's, so the place and height are too.
+**As built (2f's first slice, revised after its review, 4 December
+2026).** `marchFootprint` finds the texels per level, one rectangle per
+stretch of the ray that meets the level: a ray past the limb meets each
+level above its lowest point twice, going down and coming up, a
+thousand kilometres apart at 50×, and one rectangle over both read
+millions of texels where one per crossing reads a few hundred thousand.
+`VolumeAtlas.readShown` reads them, 16 texels wider each side, and keeps
+up to eight readbacks a level until another timestep is shown, which
+with `F = 1` is every decoded frame while a volume plays.
+`pickVolumeRay` is the readout's pure half (`VolumePass.pick` hands it
+the rays and view it last drew with and the readback), so its rules are
+unit-tested rather than held only by the parity harness:
+
+- **Steps fine enough to name every level.** The picture's 64 steps
+  over 12 km are 187.5 m tall, so the middle of the lowest sat 94 m up,
+  nearer the 100 m level than the ground's: no reading could name the
+  ground level, where a smoke plume is densest, while the jittered
+  picture drew it at a quarter of pixels. The readout takes at least
+  twice the column's height over its closest level spacing in steps
+  (`volumePickSteps`, 240 for the plan's levels, capped at 4096).
+- **A drawn cell, never "No data" over drawn smoke.** The reported cell
+  is the nearest level's nearest texel, unless the palette hides its
+  code while the sample was drawn smoothed: then it is the drawn cell,
+  among the eight the sample blended, with the most weight in the
+  blend. Still an exact code, never an interpolation.
+- **Four 8-bit steps of the mirror's alpha.** A pixel the volume
+  changes by less looks like what is behind it, and is left to the
+  surface's readout. That is the readout's own mid-step alpha, not the
+  drawn pixel's, which jitter moves a little.
+- **"Not available", never the surface behind.** Where a ray would read
+  back more than a million texels with the margin, or the read fails,
+  the strip says the 3D value is not available there, with no place:
+  the surface point under the pointer is the answer this section rules
+  out. Over a volume the readout is tried before the surface and off
+  the globe too, since a column can rise past the limb, but not off the
+  canvas, where a dragged finger is still reported.
+- **Read again where the pointer rests.** After a camera move ends the
+  readout is taken again at the last pointer position, since the
+  picture moved under it; it is not taken while a finger is moving the
+  camera, where each read can wait for the GPU.
+
+The place reported is the voxel's centre, and the height its level's,
+rounded to the metre before the unit is chosen and given to two decimals
+of a kilometre above one, so a level at 1,250 m is named as itself; the
+lowest level reads "near the ground", unhedged. The readout names one
+cell, the one that shows most at the pixel, and which one that is
+depends on the drawing: the review found about a third of readings
+naming a different cell between opacity ×0.5 and ×2 on the fixture. The colorbar's
+caption and the opacity control's hint say so. A reading that did not
+move with the drawing would sometimes name a cell that is not what
+shows; the vertical profile (Phase 5) is the answer to the column.
 `check:volume-parity` holds the readback byte for byte against the
-layers and the readout against the march over the frame's own texels,
-with ten deliberate faults between them.
+layers, a level read in two places included, and the readout against
+`pickVolumeRay` over the frame's own texels, with ten deliberate faults
+between them.
+
+**Not yet, and owed before a volume is published (Phase 4):**
+
+- **A keyboard way to read a volume** (WCAG 2.1.1). Today only a
+  pointer reads one; Analyze and Orbit's `probe_value` reach a 2D
+  dataset's values without one, and neither reads a volume. The
+  smallest fix reads the centre of the canvas after a keyboard move and
+  announces it once through the page's announcer.
+- **A readback that does not stall a playing volume.** Each new
+  rectangle is a synchronous `readPixels` on MapLibre's own context,
+  which waits for the globe's frame to finish, and with `F = 1` the
+  cache empties on every frame of playback. Reading one frame late
+  through a pixel buffer and a fence, or once per animation frame from
+  the last pointer position, is the fix; measured on a native atlas
+  first.
+- **The strip's room.** A volume reading is about half as long again as
+  a 2D one, and from 600 to 757 px wide it covers the data's time
+  label; with `dir="rtl"` the strip already does at every width
+  (pre-existing: its inline `left` is a physical side).
+- **What Orbit is told.** Orbit's view context copies the strip's text
+  under the label "Globe center", which was already wrong for a
+  pointer's place and now carries a voxel's height and value.
+- **Saturation and the transparent band in words.** A code of 255
+  prints `vmax`, which for HRRR is the p99.9 cut where plume cores
+  read; and a code in the transparent band reads "No data" where for an
+  amount it is data too faint to draw. Both are the 2D readout's
+  wording too, so the change is to both.
+- **The held near-surface level.** `nearSurface: 'held'` is provenance
+  for the readout, and the readout does not report it yet; for HRRR the
+  held gap is about 10 m, for pressure-level sources up to a couple of
+  hundred metres.
+- **The chip's hedge.** Heights from a standard atmosphere are
+  approximate "on every surface" (Decisions), and the chip's span is
+  not yet marked as such where the strip's heights are.
 
 ### Analysis that only a volume allows
 
@@ -1645,9 +1722,9 @@ once the readout exists.
 |---|---|---|
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
-| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout comes next (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026. After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
+| **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts, and the floor is not yet lifted by terrain (2e) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
-| **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
+| **4 — pipeline and wire** | zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there. The readout's own list (Part 6, "Not yet"): a keyboard way to read a volume, a readback that does not stall playback, the strip's room, what Orbit is told, saturation and the transparent band in words, the held near-surface level, and the chip's hedge | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
 | **5 — analysis** | Vertical profile, curtain, volume stats. CPU picking moved to 2f | |
 | **6 — performance and looks** | Occupancy skipping and half-res if Phase 0 needs them; the "natural" lit mode | |
 
