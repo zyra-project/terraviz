@@ -112,7 +112,25 @@ describe('auto-rotate', () => {
     // MapLibre ends a cancelled ease with a `moveend`, synchronously.
     map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
     fire('mousedown')
+    // The press did cancel the ease, so its `moveend` was fired and dropped.
+    expect(map.stop).toHaveBeenCalled()
     expect(emitCameraSettled).not.toHaveBeenCalled()
+  })
+
+  it('reports the next move a person makes once the cancelled ease is dropped', () => {
+    // Left set, every later settle on this panel would go unreported for
+    // the rest of the session.
+    for (const stop of ['press', 'another panel'] as const) {
+      emitCameraSettled.mockClear()
+      const { r, fire, map, camera } = startRotating()
+      map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
+      if (stop === 'press') fire('mousedown')
+      else r.interruptAutoRotate()
+      expect(emitCameraSettled).not.toHaveBeenCalled()
+      camera.zoom = 4
+      fire('moveend', { originalEvent: new MouseEvent('mouseup') })
+      expect(emitCameraSettled).toHaveBeenCalledOnce()
+    }
   })
 
   it('stops for a person on another panel, cancelling the ease, and says so', () => {

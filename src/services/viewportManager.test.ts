@@ -51,8 +51,14 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     }
     fire(event: string, e: unknown = {}): void {
       for (const cb of this.listeners.get(event) ?? []) cb(e)
+      const once = this.onceListeners.get(event) ?? []
+      this.onceListeners.delete(event)
+      for (const cb of once) cb()
     }
-    once(_event: string, _cb: () => void): FakeMap {
+    /** `once` listeners, by event, run and dropped by the next `fire`. */
+    onceListeners = new Map<string, Array<() => void>>()
+    once(event: string, cb: () => void): FakeMap {
+      this.onceListeners.set(event, [...(this.onceListeners.get(event) ?? []), cb])
       return this
     }
     getCenter() { return this.camera.center }
@@ -383,6 +389,20 @@ describe('ViewportManager auto-rotate and camera sync', () => {
     for (const r of siblings) {
       expect(r.getMap().jumpEventData).toEqual([{ terravizCameraSync: true }])
     }
+    vm.dispose()
+  })
+
+  it('marks the move that gives a new panel the primary’s camera', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '1')
+    const [primary] = renderers(vm)
+    primary.getMap().camera = { center: { lng: 30, lat: 40 }, zoom: 4, bearing: 10, pitch: 20 }
+    vm.setLayout('2h')
+    const added = renderers(vm)[1].getMap()
+    added.jumpEventData.length = 0
+    added.fire('load')
+    expect(added.jumpEventData).toEqual([{ terravizCameraSync: true }])
+    expect(added.camera).toEqual(primary.getMap().camera)
     vm.dispose()
   })
 

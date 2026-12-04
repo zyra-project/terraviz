@@ -234,22 +234,50 @@ genuine settles still emit). Interaction means a press, a touch, and
 from December 2026 a keyboard or wheel move, whose settles were
 dropped before then while auto-rotate was on. Also from December
 2026, `mercator` rows (the catalog's Map view, which can no longer be
-turned or tilted) always carry `bearing` and `pitch` 0.
+turned or tilted) always carry `bearing` and `pitch` 0. **Until
+December 2026 the exclusion held only in a single-globe layout**;
+see below.
 
-**Multi-globe layouts, from December 2026: one row per move.** The
-panels move in step by `jumpTo` on every frame of the moving panel's
-motion, and each `jumpTo` ended with a `moveend`. So before then,
-moving one of N globes sent N−1 rows per animation frame, from the
-other panels' `slot_index` values, as did auto-rotate's sweep on the
-panels it reached by sync. Those rows exhausted the 30-a-minute budget
-within seconds, and the moved panel's own settle was often dropped.
-Rows from before the change over-count every `slot_index` but the one
-moved and under-count genuine settles; read multi-panel sessions from
-before then with that in mind. Now only the panel moved reports. Two
-more rows stop at the same time: the `moveend` of auto-rotate's ease
-cut off by a press (where the spin was, not where anyone looked), and
-a move that changed nothing, such as `+` at the zoom limit, which
-MapLibre still runs and ends as an ease.
+"December 2026" here means when each node deployed the change, and on
+desktop the first release carrying it: `app_version` on
+`session_start` separates desktop builds, while web rows can only be
+split by the node's deploy date.
+
+**From December 2026: one row per settle, in every layout.** Three
+kinds of row stop:
+
+- **Multi-globe layouts: the moves that keep panels in step.** The
+  panels follow the moving one by `jumpTo` on every frame of its
+  motion, and each `jumpTo` ended with a `moveend`. Moving one of N
+  globes emitted N−1 rows per animation frame, from the other
+  panels' `slot_index` values, and auto-rotate's sweep was emitted
+  from every panel it reached by sync, for as long as it ran (the
+  Tools toggle, or a tour's `setGlobeRotationRate`): exactly the
+  latitude band the exclusion above exists to keep out. The client's
+  budget let 30 a minute through, so that much reached Analytics
+  Engine, and the moved panel's own settle was often among what it
+  dropped. Now only the panel moved reports.
+- **Every layout: the ease a press cuts off.** A press on a spinning
+  globe cancels auto-rotate's ease, which ends with a `moveend` where
+  the spin was, not where anyone looked. That row stops, so a press
+  that stops the spin and moves nothing reports no settle; the
+  camera's next settle does. A press that is a click still sends
+  `map_click`.
+- **Every layout: a move that changed nothing** since the camera last
+  rested, such as `+` at the zoom limit (MapLibre still runs it, and
+  ends it as an ease), or a tour step or reset flight that lands
+  where the camera already is. Counts per tour step can drop by
+  these. A return to an earlier position still reports.
+
+**Reading rows from before the change.** `slot_index` alone cannot
+separate the synced rows: slot `'0'` rows were emitted too whenever
+another panel moved, including the auto-rotate band. Drop whole
+sessions instead, by `index1`: those with a `layout_changed` to a
+multi-panel layout, or any `camera_settled` row whose `slot_index`
+is not `'0'` (which catches a session opened in a multi-panel layout
+by address). The other two kinds cannot be told apart after the fact;
+they are a row or two per press or no-op key, where the first kind
+was up to 30 a minute.
 
 ### `map_click` (Tier A)
 
