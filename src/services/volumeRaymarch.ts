@@ -343,6 +343,14 @@ function nearestTexel(tx: VolumeTexels, u: number, v: number): { col: number; ro
   }
 }
 
+/** The level a grid cell is drawn from with "show voxels" on: the
+ *  nearest by the height table, ties going down as the readout's do.
+ *  Shared by `displayCode` and `readVoxel`, so the readout names the
+ *  level drawn. */
+export function drawnLevel(level: number, levels: number): number {
+  return Math.min(Math.max(Math.ceil(level - 0.5), 0), levels - 1)
+}
+
 /**
  * The code the display draws at a point, and the fraction of it that is
  * data, from the fractional level the table gives (`levelFromLut`).
@@ -367,7 +375,7 @@ export function displayCode(
   const tx = volume.texels
   const lo = volume.scale.dataMinLuma ?? 0
   if (voxels) {
-    const k = Math.min(Math.max(Math.ceil(level - 0.5), 0), tx.levels - 1)
+    const k = drawnLevel(level, tx.levels)
     const { col, row } = nearestTexel(tx, u, v)
     const code = tx.fetch(k, col, row)
     return { code, present: code >= lo ? 1 : 0 }
@@ -553,7 +561,7 @@ export function readVoxel(
   // Grid cells are drawn from the table's level (`displayCode`), which
   // is not always the level nearest the height where levels sit closer
   // than an entry of it.
-  if (voxels) return voxel(Math.min(Math.max(Math.ceil(sample.level - 0.5), 0), tx.levels - 1), col, row)
+  if (voxels) return voxel(drawnLevel(sample.level, tx.levels), col, row)
   const level = nearestLevel(volume.layout, sample.heightM)
   if (level === null) return null
   const nearest = voxel(level, col, row)

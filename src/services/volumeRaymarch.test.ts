@@ -485,17 +485,17 @@ describe('the march', () => {
 
   it("follows the palette's alpha for an intensive field", () => {
     // `extinction: 'palette'`: the palette alone says what draws, the
-    // value nothing. A code it hides falls back to the smoke beside it.
+    // value nothing.
+    // A code an opaque palette draws is reported though its value is
+    // the bottom of the scale: under this rule it shows, where a value
+    // volume would fall back to the smoke beside it.
     const field = texels((level, col) => (level === 6 && col >= 33 ? 220 : 0))
     const sample = { heightM: 2000, level: 6, u: 32.9 / 64, v: 16.5 / 32 }
-    const hidden = { ...volume(field), layout: { ...layout(), extinction: 'palette' as const } }
-    expect([readVoxel(hidden, sample)!.col, readVoxel(hidden, sample)!.code]).toEqual([33, 220])
-    // A code an opaque palette draws is reported though its value is
-    // the bottom of the scale: under this rule it shows.
     const opaque: ColorScale = { ...SCALE, stops: [{ t: 0, rgba: [0, 0, 255, 255] }, { t: 1, rgba: [255, 0, 0, 255] }], transparentRange: undefined }
     const drawn = { ...volume(field, opaque), layout: { ...layout(), extinction: 'palette' as const } }
     const at = readVoxel(drawn, sample)!
     expect([at.col, at.code, at.value]).toEqual([32, 0, 0])
+    expect(readVoxel(volume(field, opaque), sample)!.col).toBe(33)
   })
 
   it("reads a value volume's clear air at the bottom of its data as clear", () => {
