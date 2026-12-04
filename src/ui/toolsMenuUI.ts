@@ -226,6 +226,10 @@ export function initToolsMenu(
   viewports: ViewportManager,
   callbacks: ToolsMenuCallbacks = { getCurrentDataset: () => null },
 ): void {
+  // The terrain button's markup starts off, so the choice does too.
+  // Before the early return, so a rebuild with no host cannot keep a
+  // choice from an earlier one.
+  terrainChoice = false
   const container = document.getElementById('map-controls')
   if (!container) return
 
@@ -234,8 +238,6 @@ export function initToolsMenu(
   // that re-run on hot-reload. Without this the module-level flag
   // leaks between invocations.
   isOpen = false
-  // The terrain button's markup starts off, so the choice does too.
-  terrainChoice = false
 
   const gateMeetOrbit = isTauri()
 
@@ -619,8 +621,9 @@ export function initToolsMenu(
     // turned on regardless, over a flat globe.
     //
     // `next` comes from the button, what the person last heard, rather
-    // than from `terrainChoice`; the two differ only on a primary that
-    // cannot draw terrain, which refuses this press too.
+    // than from `terrainChoice`. They differ only after a promoted
+    // primary could not take the choice; then the press either is
+    // refused again or applies and tells the person what it drew.
     const next = !terrainBtn.classList.contains('active')
     const primary = viewports.getPrimary()
     const drawn = primary?.toggleTerrain(next) ?? false
@@ -856,7 +859,8 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
  * Whether the visitor wants terrain, kept apart from the button, which
  * reports what the primary draws. The two differ only while the primary
  * cannot draw terrain, and that panel must not decide for the others.
- * Set by an applied press, by Home and by `syncToolsMenuState`.
+ * Set by an applied press and by Home, never from an assumption: there
+ * is deliberately no `terrain` in `syncToolsMenuState`.
  */
 let terrainChoice = false
 
@@ -885,9 +889,13 @@ function terrainButton(): HTMLElement | null {
  * Only for a panel built in the same task: one whose style has already
  * parsed would never see the event.
  */
-export function seedPanelTerrain(renderer: MapRenderer): void {
+export function seedPanelTerrain(renderer: MapRenderer, viewports: ViewportManager): void {
   renderer.getMap()?.once('style.load', () => {
-    renderer.toggleTerrain(terrainChoice)
+    const drawn = renderer.toggleTerrain(terrainChoice)
+    // Promoted before its style parsed, it is the primary now, and the
+    // button reports the primary.
+    const btn = terrainButton()
+    if (btn && viewports.getPrimary() === renderer) setButtonState(btn, drawn)
   })
 }
 
@@ -919,14 +927,18 @@ export function resetTerrain(viewports: ViewportManager): void {
 
 /**
  * Sync the toolbar button states to explicit values. Called by
- * main.ts after tours, goHome, layout changes, or when loading
+ * main.ts after goHome, when auto-rotate stops, and when loading
  * persisted view preferences so the toolbar reflects the actual
  * renderer + preferences state.
+ *
+ * Not terrain: its button reports what the primary globe draws, which
+ * a caller's value could only assume. `resetTerrain`,
+ * `syncTerrainToPrimary` and the button's own press set it from what
+ * the globe did.
  */
 export function syncToolsMenuState(state: {
   labels?: boolean
   borders?: boolean
-  terrain?: boolean
   autoRotate?: boolean
   datasetInfo?: boolean
   legend?: boolean
@@ -938,12 +950,6 @@ export function syncToolsMenuState(state: {
   if (state.borders !== undefined) {
     const btn = document.getElementById('tools-menu-borders')
     if (btn) setButtonState(btn, state.borders)
-  }
-  if (state.terrain !== undefined) {
-    // An explicit state is the choice as well as what is shown.
-    terrainChoice = state.terrain
-    const btn = document.getElementById('tools-menu-terrain')
-    if (btn) setButtonState(btn, state.terrain)
   }
   if (state.autoRotate !== undefined) {
     const btn = document.getElementById('tools-menu-autorotate')

@@ -3299,7 +3299,7 @@ class InteractiveSphere {
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
         if (!newRenderer) continue
-        seedPanelTerrain(newRenderer)
+        seedPanelTerrain(newRenderer, this.viewports)
         const map = newRenderer.getMap()
         const applyOverlayState = () => {
           newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))

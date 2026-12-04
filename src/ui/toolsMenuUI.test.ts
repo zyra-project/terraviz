@@ -736,12 +736,13 @@ describe('syncToolsMenuState', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
 
-    syncToolsMenuState({ labels: true, borders: true, terrain: true, autoRotate: true })
+    syncToolsMenuState({ labels: true, borders: true, autoRotate: true })
 
     expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
-    expect(document.getElementById('tools-menu-terrain')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-autorotate')!.classList.contains('active')).toBe(true)
+    // Terrain is not settable this way: its button reports the globe.
+    expect(document.getElementById('tools-menu-terrain')!.classList.contains('active')).toBe(false)
   })
 
   it('only updates explicitly-provided fields', () => {
@@ -924,7 +925,19 @@ describe('toolsMenuUI — terrain outside the click', () => {
       listeners,
     }
   }
+  type Panel = ReturnType<typeof panel>
   const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+  /** The viewports a helper sees: these panels, the first the primary
+   *  unless another is named. */
+  const viewportsOf = (panels: Panel[], primary: Panel = panels[0]) =>
+    ({ getAll: () => panels, getPrimary: () => primary }) as any
+
+  /** Set the visitor's choice the only way it is set: a press the
+   *  primary applies (here, the menu's own fake primary). */
+  function choose(on: boolean): void {
+    if (terrainBtn().classList.contains('active') !== on) terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe(String(on))
+  }
 
   beforeEach(() => {
     initToolsMenu(makeViewports(1) as any)
@@ -932,9 +945,9 @@ describe('toolsMenuUI — terrain outside the click', () => {
 
   describe('seedPanelTerrain', () => {
     it('waits for the style to parse, then applies the choice', () => {
-      syncToolsMenuState({ terrain: true })
+      choose(true)
       const p = panel(false)
-      seedPanelTerrain(p as any)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
       expect(p.toggleTerrain).not.toHaveBeenCalled()
       expect(p.listeners).toHaveLength(1)
 
@@ -943,43 +956,76 @@ describe('toolsMenuUI — terrain outside the click', () => {
     })
 
     it('honours a press off made while the style was parsing', () => {
-      syncToolsMenuState({ terrain: true })
+      choose(true)
       const p = panel(false)
-      seedPanelTerrain(p as any)
-      syncToolsMenuState({ terrain: false })
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      choose(false)
       p.parse()
       expect(p.toggleTerrain).toHaveBeenLastCalledWith(false)
       expect(p.state.drawn).toBe(false)
     })
 
-    it('honours a press on made while the style was parsing, with the button off at seed time', () => {
+    it('honours a press on made while the style was parsing, with terrain off at seed time', () => {
       // The press reaches the primary; this panel, unparsed, refused it.
-      const vm = makeViewports(1)
-      initToolsMenu(vm as any)
       const p = panel(false)
-      seedPanelTerrain(p as any)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      choose(true)
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
 
-      terrainBtn().click()
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    it('follows the choice, not the button, when the two differ', () => {
+      // A promoted panel that could not draw terrain turned the button
+      // off; the visitor still wants terrain on the panels that can.
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+
+    it('sets the button from what it drew when its panel became the primary meanwhile', () => {
+      choose(true)
+      const p = panel(false)
+      // Promoted before parsing: it refused, and the button went off.
+      syncTerrainToPrimary(viewportsOf([p]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      seedPanelTerrain(p as any, viewportsOf([p]))
 
       p.parse()
       expect(p.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+
+    it('leaves the button alone for a panel that is not the primary', () => {
+      choose(true)
+      const primary = panel()
+      const p = panel(false)
+      // This sibling ends up flat, which the button must not report:
+      // the button reports the primary.
+      p.toggleTerrain.mockImplementation(() => false)
+      seedPanelTerrain(p as any, viewportsOf([primary, p]))
+      p.parse()
+      expect(p.toggleTerrain).toHaveBeenCalledWith(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
     })
   })
 
   describe('syncTerrainToPrimary', () => {
-    it('makes a promoted panel draw what the button shows', () => {
-      syncToolsMenuState({ terrain: true })
+    it('makes a promoted panel draw the choice', () => {
+      choose(true)
       const p = panel()
-      syncTerrainToPrimary({ getPrimary: () => p } as any)
+      syncTerrainToPrimary(viewportsOf([p]))
       expect(p.state.drawn).toBe(true)
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
     })
 
     it('turns the button off when the promoted panel cannot draw it', () => {
-      syncToolsMenuState({ terrain: true })
-      const p = panel(false)
-      syncTerrainToPrimary({ getPrimary: () => p } as any)
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
       expect(terrainBtn().classList.contains('active')).toBe(false)
     })
@@ -987,13 +1033,12 @@ describe('toolsMenuUI — terrain outside the click', () => {
     it('keeps the choice through a panel that cannot draw it', () => {
       // A refusing panel must not take its "off" to the others: promoting
       // a healthy one afterwards gives it terrain and the button back.
-      syncToolsMenuState({ terrain: true })
-      const dead = panel(false)
-      syncTerrainToPrimary({ getPrimary: () => dead } as any)
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
 
       const healthy = panel()
-      syncTerrainToPrimary({ getPrimary: () => healthy } as any)
+      syncTerrainToPrimary(viewportsOf([healthy]))
       expect(healthy.state.drawn).toBe(true)
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
     })
@@ -1001,24 +1046,44 @@ describe('toolsMenuUI — terrain outside the click', () => {
 
   describe('resetTerrain', () => {
     it('turns terrain off on every panel and the button with it', () => {
-      syncToolsMenuState({ terrain: true })
+      choose(true)
       const panels = [panel(), panel()]
       for (const p of panels) p.state.drawn = true
-      resetTerrain({ getAll: () => panels, getPrimary: () => panels[0] } as any)
+      resetTerrain(viewportsOf(panels))
 
       for (const p of panels) expect(p.state.drawn).toBe(false)
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
     })
 
+    it('clears the choice, so a panel built after Home stays flat', () => {
+      choose(true)
+      resetTerrain(viewportsOf([panel()]))
+
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(false)
+    })
+
     it('leaves the button on when the primary could not turn terrain off', () => {
-      syncToolsMenuState({ terrain: false })
       const p = panel()
       p.state.drawn = true
       p.state.parsed = false
-      resetTerrain({ getAll: () => [p], getPrimary: () => p } as any)
+      resetTerrain(viewportsOf([p]))
 
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
     })
+  })
+
+  it('a rebuilt menu starts with no choice, even with no host to build into', () => {
+    choose(true)
+    document.body.innerHTML = ''
+    initToolsMenu(makeViewports(1) as any)
+
+    const p = panel(false)
+    seedPanelTerrain(p as any, viewportsOf([panel()]))
+    p.parse()
+    expect(p.state.drawn).toBe(false)
   })
 })
 
