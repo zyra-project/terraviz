@@ -502,6 +502,33 @@ export const scenes: Scene[] = [
   },
 
   {
+    name: 'volume-controls',
+    description:
+      'A 3D volume (the dev server\'s synthetic smoke fixture): its "Heights ×50 · 0–12 km" disclosure chip over the named, captioned colorbar (in the full shot; the report hides the globe around it), and the 3D view controls opened from the chip, captured as the crop: exaggeration, opacity, show grid cells, tilted view',
+    fixtures: catalogReportFixtures(),
+    // The march runs on the WebGL globe, heavier than any other globe
+    // scene; the controls are captured as a crop.
+    skipWeblate: true,
+    crop: '.volume-controls',
+    async setup(page) {
+      // Camera moves jump rather than ease, so the framing on load does
+      // not cancel tile requests and flap this scene's problem badge.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      // `?volumeFixture` exists only under the dev server, which is
+      // what the capture tools run against.
+      await gotoApp(page, '/?volumeFixture')
+      // The report hides `#map-grid`, the globe behind every scene, and
+      // the chip and its bars live inside it: the disclosure is what this
+      // scene is for, so it is shown over the hidden globe.
+      await page.addStyleTag({ content: '.panel-volume { visibility: visible !important; }' })
+      const chip = page.locator('.panel-volume-chip').first()
+      await chip.waitFor({ state: 'visible' })
+      await chip.click()
+      await page.locator('.volume-controls').waitFor({ state: 'visible' })
+    },
+  },
+
+  {
     name: 'analyze-panel',
     description:
       'Analyze panel for a data-encoded dataset — region picker, palette-coloured histogram, area-weighted statistics, coverage, the quantisation caveat, and a drawn transect with its value profile. NOT captured: the zonal profile (between the statistics and the transect) and the contour section (below it). Both fall outside the full shot and this scene\'s single crop — see the note on `crop` below',

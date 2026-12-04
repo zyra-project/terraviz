@@ -159,9 +159,17 @@ export const SPACE_OWNER_ROLES = [
 
 const byRole = (roles: readonly string[]): string => roles.map((role) => `[role="${role}"]`).join(', ')
 
+/** A movable point on a globe (the Analyze line's ends): MapLibre
+ *  moves it by the arrows, and as an application a screen reader hands
+ *  it every key, so none of them should drive playback behind it. Not
+ *  the role alone, since the globe itself is an application and its
+ *  Space does toggle playback. */
+const MOVABLE_POINT = '.maplibregl-marker[role="application"]'
+
 /** What takes the arrows, Home and End for itself: fields, arrow-driven
- *  widgets, and a native media player, which seeks with them. */
-const ARROW_OWNERS = [EDITABLE, 'video[controls], audio[controls]', byRole(ARROW_OWNER_ROLES)].join(', ')
+ *  widgets, a movable point, and a native media player, which seeks
+ *  with them. */
+const ARROW_OWNERS = [EDITABLE, 'video[controls], audio[controls]', MOVABLE_POINT, byRole(ARROW_OWNER_ROLES)].join(', ')
 
 /** What Space acts on or belongs to: every arrow owner (a focused list or
  *  grid acts on its current item, a player plays), a control it presses,

@@ -37,6 +37,9 @@ for **all** protocol schemas, the federation feed's included, is
 dataset shape (each `datasets[]` item is the full `WireDataset`
 inlined), so every file is independently usable — a consumer needs
 only the one it validates against, no cross-file `$ref` resolution.
+They describe responses whose records are all version 1. A reader
+that may meet a newer record checks each record's `schemaVersion`
+before validating it (§Versioning).
 
 ## How they're generated
 
@@ -74,6 +77,15 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   response against v1 must not reject a payload that carries a newer,
   unknown field. Strict `additionalProperties: false` would make
   every additive field a breaking change for existing consumers.
+- **A field added without a bump is optional in the published schema**,
+  even if this node always sends it. That is the same rule from the
+  other side: the schema is regenerated in place and the generator
+  turns a non-optional TypeScript field into a `required` entry, so a
+  field marked required would make every record from a node built
+  before it an invalid version-1 record, and a reader validating each
+  record against its version's schema would reject it. Type it
+  optional on the wire (`foo?:`) and let the reader's own code cope
+  with its absence.
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.
   Field *semantics* live in
@@ -127,14 +139,135 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
 
 ## Versioning
 
-- **`v1`** is the current major. The path (`/schema/v1/`) and each
-  `$id` carry the version.
-- **Additive changes** (new optional field, new enum value) ship
-  under `v1` without a path bump; note them in
+One rule, set by the maintainer on 3 December 2026 and stated the
+same way in [`CATALOG_FEDERATION_PROTOCOL.md`](../CATALOG_FEDERATION_PROTOCOL.md)
+§Protocol versioning and [`CATALOG_BACKEND_PLAN.md`](../CATALOG_BACKEND_PLAN.md)
+§Versioning & deprecation. The maintainer's decisions are marked as
+theirs; the rest is how they apply.
+
+- **Two markers.** Every dataset record carries `schemaVersion` (a tour
+  record, `schema_version`): the version a reader needs to read that
+  record correctly. The catalog, tours and feed envelopes carry
+  `schema_version`: the highest record version in them, or 1 when they
+  hold no records (an empty catalog, a feed page of only tombstones or
+  `held` ids), since nothing in them needs more. They move together,
+  and a bump moves only the records it touches (both the maintainer's
+  decisions), so after one an envelope can say 2 over records at 1.
+  `/schema/vN/` and each `$id` under it describe version N. Everything
+  is version 1 today, and `/schema/v1/` is the only version published.
+- **The well-known `schema_versions_supported`** lists every record
+  version the node reads and may serve: `[1]` today, `[1, 2]` after a
+  first bump.
+- **Additive changes** need no bump: a change that a reader ignoring
+  it misreads nothing by. That is a new field that changes how no
+  other field is read, or a new value for a field these schemas leave
+  an open `string`, where readers refuse a value they do not know
+  rather than map it to a meaning they do. Such a field is published
+  as optional (§Design choices), even if this node always sends it,
+  or a new reader would reject an older node's records. Note them in
   [`CHANGELOG.md`](CHANGELOG.md).
-- **Breaking changes** (rename/remove a field, change a type or an
-  existing value's meaning) mint `/schema/v2/` and a CHANGELOG entry
-  with a migration note.
+- **A change an existing reader cannot take** bumps the version. That
+  covers a field renamed, removed or retyped, a value whose meaning
+  changes, a field that changes how another is read (the
+  `colorScale.dataMinLuma` precedent), and **a new value for a field
+  the schema closes with `enum` or `const`**: the generator publishes
+  a TypeScript literal union as a closed list, and a validating
+  reader rejects any value outside it, so such a value is a break
+  however small it looks. A field meant to grow (a kind, a mode, a
+  datum) is typed as a `string` on the wire instead, with the reader's
+  own parser refusing a value it does not know.
+- **How a bump ships.** The records the change touches get the new
+  version, and their `updated_at` moves with it, so a peer syncing
+  with `?since=` sees them. That restamp lands after the deploy whose
+  serializer emits the new version: CI applies D1 migrations on a push
+  to `main` separately from the Pages deploy, and a restamp that lands
+  first sends the rows out in their old form while the cursor passes
+  them (nothing is misread, but they stay stale until a full resync).
+  The records it does not touch keep their version. It stays at
+  `/api/v1/`. The new version's schemas are published at `/schema/vN/`
+  beside the earlier ones, with a CHANGELOG entry and a migration note.
+- **A reader reads each record by its own version.** A record above
+  the version a reader knows is skipped and the rest of the response
+  kept (the maintainer's decision); for a dataset fetched on its own,
+  that means it is shown as unavailable. A record at an earlier
+  version is read by that version's rules, so a version-2 reader of a
+  peer still serving version 1 does not give its fields version-2
+  meanings. Check `schemaVersion` before validating a record, and
+  validate each record against its own version's schema: the envelope
+  schemas inline the version-1 record, so validating a whole response
+  against one file refuses all of it when one record is newer.
+- **A mirror keeps what it can no longer read** (the maintainer's
+  decision). A row a subscriber already holds that arrives above its
+  version is treated as `held` (§The federation feed): its copy stays
+  unchanged and its sweep keeps it, so a peer shows the last version it
+  could read until it is updated. Updating is not enough on its own:
+  its cursor has already passed the skipped rows, which reach it again
+  only through a later edit or a full sync, so an upgraded subscriber
+  runs one full sync. A skipped row it has no copy of adds nothing.
+  It follows that a bumped row can be taken down from a peer that has
+  not upgraded only by retracting it, whose tombstone it reads: an
+  edit to the row never reaches it.
+- **Only readers built for this rule skip, so the first bump waits for
+  them.** None in use today does (below): a peer on today's code
+  refuses the whole page and stalls there, never receiving the
+  tombstones on later pages, and the app, its desktop build and the
+  output page read a newer record as version 1. The first bump waits
+  until the skip rule is in use in the apps, the WordPress plugin and
+  the peers we know about: gated on evidence, not on a date (the
+  maintainer's decision). A bump before then breaks every reader built
+  before it, and readers nobody knows about stay broken after it:
+  `/schema/v1/` is public, and a plugin install may never update.
+- **One version per record.** A bump is a cutover for the records it
+  touches: nothing serves one record at two versions, and a reader
+  cannot ask for the old shape. The earlier version's schema files
+  stay published so data already held can still be validated. Where
+  there is a non-breaking path, prefer it: add a new field, keep
+  emitting the old one, and deprecate the old one with a date. (Two
+  URL prefixes do run side by side while one is retired.)
+- **A new URL prefix** (`/api/v2/`) is rarer: for a change to routes
+  or envelopes that a client pinned to `/api/v1/` could not be served
+  at all, not for a change to the content inside (the maintainer's
+  decision).
+- **Node identity, signing and withdrawal are outside this rule** (the
+  maintainer's decision): which marker moves for a change to node
+  identity, key rotation, how a signature is built or what a
+  withdrawal means is decided when such a change is proposed.
+
+**Owed before the first bump.** None of this has been exercised, and
+the code does not yet do all of it:
+- **Schemas.** [`scripts/build-protocol-schemas.ts`](../../scripts/build-protocol-schemas.ts)
+  writes only `public/schema/v1/`, and its `--check` compares those
+  files with the current types, so a bump would overwrite v1. It needs
+  an output per version. The protected-files hook and the STAC `via`
+  link (`stac-builders.ts`) name v1 too. The catalog and feed schemas
+  inline the version-1 record, so a validating reader refuses a whole
+  response holding a newer one: gate each item on its `schemaVersion`
+  (`if` / `then`, a loosening of v1 that needs its own CHANGELOG entry),
+  or leave the per-record check above to readers.
+- **Producers.** The catalog, tours and feed envelopes write a literal
+  1 (`catalog.ts`, `tours.ts`, `federation-feed.ts`), and the feed
+  schema publishes it as `const 1`. Nothing stamps a record: the
+  serializer copies the stored `schema_version`, the D1 default of 1,
+  and no write path sets it, so a record edited to use a new feature
+  would be served at 1. Working the version out in the serializer from
+  the record's own content closes that, whatever order a migration and
+  a deploy land in. The metadata readiness check
+  (`metadata-readiness.ts`) marks any version but 1 unsupported, so
+  touched records would drop out of STAC.
+- **Readers.** The reference subscriber (`federation-subscriber.ts`)
+  refuses a whole page at another version and checks no row's; it
+  needs a per-row check and the `held` treatment above. The app and
+  its desktop build (`dataService`), the output page (`webDataset`),
+  the CLI and the WordPress plugin do not check `schemaVersion` at
+  all. A CHANGELOG entry should announce the skip rule when peers
+  can run it, with the one full sync an upgraded subscriber needs and
+  the advice to take a bumped dataset down by retracting it.
+- **Unmarked surfaces.** The well-known document has no version marker
+  of its own. Tours have no published schema. The search and featured
+  reads return dataset projections with no marker at either level.
+- **STAC.** The extension schema is hand-written, served `immutable`,
+  and closes its `fields` with `additionalProperties: false`, so any
+  new `terraviz:` property breaks it, not only a `ColorScale` field.
 
 ## The federation feed
 
@@ -300,7 +433,8 @@ here, because a schema cannot carry it.
 ### Signature Bytes And Version Rules
 
 Version 1 uses `keyid === node_id`. It has no rotating key-id namespace;
-that requires a v2 contract. Unknown or repeated signature parameters
+adding one changes node identity, which §Versioning leaves to be
+placed when it is proposed. Unknown or repeated signature parameters
 are rejected. Public keys are canonical 32-byte Ed25519 points encoded
 as `ed25519:<padded standard base64>`; operator input may omit padding
 or carry surrounding whitespace. Small-order points are rejected.
@@ -328,11 +462,14 @@ do not decode, sort, add an empty `?` or include a fragment. Fragment
 data is never sent in HTTP. Signature freshness uses `created`, not
 the feed's `generated_at` watermark.
 
-An unsupported page `schema_version` rejects the whole page. A row's
-`schemaVersion` identifies the native dataset shape, not the page or
-signature version: v1 readers preserve unknown additive row fields.
-Changing identity, withdrawal or signature semantics requires a new
-major version. Relative `dataLink` URLs resolve against the serving
+An unsupported page `schema_version` rejects the whole page today; under
+§Versioning a subscriber reads each row by its own `schemaVersion` and
+treats a row it cannot read as held instead, a change owed before the
+first bump. A row's `schemaVersion` identifies the native dataset shape,
+not the page or signature version: v1 readers preserve unknown additive
+row fields. A change to identity, withdrawal or signature semantics is
+outside §Versioning's rule: which marker it moves is decided when it is
+proposed. Relative `dataLink` URLs resolve against the serving
 peer's base URL. A v1 origin feed must set each row's `originNode` to
 its own node id; relays are not supported. The join key is
 `(originNode, id)` within that peer; rows from different pinned peers

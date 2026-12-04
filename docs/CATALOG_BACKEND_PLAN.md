@@ -356,7 +356,9 @@ either reads from these tables or adds rows to them.
   timestamp type and we need to be JSON-friendly anyway.
 - Every catalog-bearing table has a `schema_version INTEGER` column.
   The `/api/v1/catalog` response stamps the highest schema_version
-  in the payload so consumers can refuse what they can't parse.
+  in the payload, so a reader sees at once whether anything inside
+  is newer than it reads; it skips those records and keeps the rest
+  ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
 - `origin_node` is denormalized onto every catalog row — even rows
   this node owns — so a federated mirror table can be the same
   schema with a different `origin_node` value.
@@ -655,8 +657,10 @@ Stream on day one.
 ## API surface
 
 All routes live under `functions/api/v1/**`. The `/v1/` prefix is
-load-bearing: the federation protocol pins it, and we will add `/v2/`
-side-by-side rather than mutate `/v1/` once peers start consuming it.
+load-bearing: the federation protocol pins it. A change to routes or
+envelopes adds `/v2/` side-by-side rather than mutate `/v1/`; a
+change to content is versioned inside the data under `/v1/`
+(§Versioning & deprecation).
 One exception, by design: the exhibit reads in the table below live
 under `functions/api/exhibit/v1/`, versioned on their own, so the
 protocol's eventual 410 on `/api/v1/` never reaches a script in Second
@@ -770,13 +774,20 @@ keeping them straight matters because they answer different
 questions and bump on different schedules:
 
 - **URL prefix** (`/api/v1/`, `/api/v2/`) — the *shape* of the
-  request/response envelope. Bumped only for breaking changes
-  that can't be expressed additively.
-- **Payload `schema_version`** — the *content* shape inside an
-  envelope (e.g., what fields a `Dataset` carries). Bumped when
-  fields are added with required semantics, when existing fields
-  change meaning, or when a field is removed; **not bumped** for
-  purely additive optional fields older clients can ignore.
+  request/response envelope. Bumped only for a change to routes or
+  envelopes that a client pinned to the old prefix could not be
+  served at all; a change to the content inside is a version bump
+  under the same prefix, never a new one.
+- **Content version** — each record's `schemaVersion` (the version a
+  reader needs to read it correctly) and each envelope's
+  `schema_version` (the highest record version it carries), which
+  move together. Bumped for a change a reader ignoring it would
+  misread: a field renamed, retyped, removed or changed in meaning,
+  a field that changes how another is read, or a value added to a
+  closed `enum`; **not bumped** for anything a reader ignoring it
+  misreads nothing by, which is published as an optional field so a
+  newer reader still accepts an older node's records. The rule is
+  [`docs/protocol/README.md`](protocol/README.md) §Versioning.
 
 The federation protocol layers on a third axis,
 `protocol_version`, which is documented in
@@ -816,36 +827,42 @@ deliberately rare. The expected sequence:
 
 `/v2/` exists side-by-side with `/v1/` from the moment the
 breakage is real; we never reuse a `/v1/` URL with a different
-shape, and we never delete `/v1/` while peers we know about
+envelope or route shape (content shapes move by version under the
+same URL), and we never delete `/v1/` while peers we know about
 still depend on it.
 
 #### Schema-version bump within a URL version
 
-A `schema_version` bump is the lightweight everyday move. Three
-flavours exist:
+A version bump is the lightweight everyday move. Two cases:
 
-- **Additive (no bump).** New optional field added; older
-  clients ignore it; serialiser emits the field; no version
+- **Additive (no bump).** A change a reader ignoring it misreads
+  nothing by: a new optional field that changes how no other is
+  read, or a new value for an open string field whose readers
+  refuse what they do not know. Serialiser emits it; no version
   change.
-- **Additive-but-meaningful (bump in the federation feed,
-  not in the public read).** New required field that older
-  *federation* subscribers can't safely ignore. The federation
-  feed bumps `schema_version` so old subscribers refuse the
-  payload (per the failure-modes table in
-  [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md));
-  the public read API stays compatible by serving older
-  clients a default for the new field.
-- **Breaking.** A field changes meaning or disappears. This is
-  what triggers a URL bump above; we do not change shape
-  silently within a URL version.
+- **Breaking.** A change a reader ignoring it would misread: a
+  field changes meaning, is retyped or disappears, a field changes
+  how another is read, or a closed `enum` gains a value. The
+  records it touches get the new version and a new `updated_at`;
+  the rest keep theirs; envelopes carry the highest. That
+  version's JSON Schemas are published at `/schema/vN/` beside the
+  earlier ones, with a migration note in
+  `docs/protocol/CHANGELOG.md`. It does not bump the URL prefix.
+  Readers skip a record above the version they know and keep the
+  rest, so a client built for the rule loses only the touched
+  records until it updates. No client in use today is, so the
+  first bump waits until one is.
+  This is the maintainer's rule of 3 December 2026, stated the
+  same way in [`docs/protocol/README.md`](protocol/README.md)
+  §Versioning and
+  [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md)
+  §Protocol versioning. We never change a shape silently.
 
-The well-known document advertises the highest supported
-`schema_version` for each role
-(`schema_versions_supported_public: [1, 2]`,
-`schema_versions_supported_federation: [1, 2]`,
-`schema_versions_supported_publish: [1]`). Each axis can move
-independently — the public read can be ahead of the publisher
-API or vice versa.
+One record shape is published per version, so the public read,
+the federation feed and the publisher API move together: there is
+no per-role version. The well-known document advertises one
+`schema_versions_supported` list, the record versions the node
+reads and may serve (`functions/.well-known/terraviz.json.ts`).
 
 #### CLI compatibility behaviour
 
@@ -861,10 +878,12 @@ subsequent request that returns:
 - `410 Gone` — the CLI errors out with exit code 6 and a
   message pointing at the upgrade path. Scripts and CI runners
   branch on the exit code; humans get the friendly message.
-- An unknown `schema_version` in a response — the CLI errors
-  out with exit code 2 (validation error envelope) and points
-  at the well-known doc's supported-versions list, suggesting
-  a CLI upgrade.
+- A record with an unknown `schemaVersion` — the CLI skips it
+  with a warning naming the version and suggesting an upgrade.
+  A record it was asked for by id is an error, exit code 2
+  (validation error envelope), pointing at the well-known doc's
+  supported-versions list. Not built yet: nothing under `cli/`
+  checks the version.
 
 The CLI itself also advertises its supported version range to
 the server via a `Terraviz-Client-Version` header so
@@ -3017,10 +3036,10 @@ becomes a tracking issue.
 | Phase 1b scope is materially larger than the original Phase 1 was. | The internal 1a / 1b split exists specifically to give the team an early-checkpoint demo at the end of 1a (catalog backbone + minimal CLI), so a delay or surprise in 1b's Stream / asset / docent-search work never blocks shipping the more conservative milestone. The 1a exit criterion is independently demoable. |
 | Self-hoster on the free plan hits an unexpected paywall partway through implementation. | The "Free-tier viability" section enumerates every paid-only service and quota the plan touches, with mitigations per phase. Phase 1 is fully free; later phases force Workers Paid ($5/mo) at known points. |
 | D1 catalog query latency at full SOS scale (~600 datasets) | Hot path served from KV snapshot; D1 only on cache miss. KV invalidation on publish. Benchmarked in Phase 1 with the seeded catalog. |
-| Federation cursor drift between peers running different versions | `schema_version` field on every payload; subscribers refuse unknown versions; well-known doc advertises supported range. |
+| Federation cursor drift between peers running different versions | A version on every record and envelope; subscribers skip rows above the version they read, keeping their copies, rather than refusing the page; the well-known doc lists the versions a node reads and serves (`docs/protocol/README.md` §Versioning). |
 | A pending peer DOS-es the handshake endpoint | Bootstrap secret is one-time and short-lived; per-IP rate limit on handshake; pending state doesn't grant feed access. |
 | Restricted-asset signed URLs leak via referrer or browser caching | `Cache-Control: private, no-store` on manifest responses; Stream/R2 URLs themselves are short-lived. |
-| Schema migration across 100s of deployed nodes | All migrations are additive in v1. Breaking changes ship at `/api/v2/`; v1 endpoints stay live during overlap. |
+| Schema migration across 100s of deployed nodes | Most migrations are additive. A change a reader cannot take bumps the version of the records it touches under the same `/api/v1/`; readers skip records above their version and keep the rest (`docs/protocol/README.md` §Versioning). |
 | Tauri offline cache becomes stale relative to the live catalog | Existing download manager already tracks per-dataset state; the new manifest's `updated_at` field lets the desktop app surface "newer version available" cues. |
 | Publisher portal is a security boundary; getting it wrong leaks restricted data | Access enforces the staff perimeter; in Phase 6, OIDC adds a community perimeter with explicit moderation. Audit log is mandatory, not optional. |
 
@@ -3058,9 +3077,10 @@ anyone who wants to see the path the decisions took.
   Default in this draft is "yes, anonymous can see federated
   public datasets," because hiding them defeats the point. Open
   for debate.
-- Whether to ship `/api/v2/` or amend `/api/v1/` for the first
-  schema break. Default: fresh prefix, but the call is held until
-  the break is concrete.
+- ~~Whether to ship `/api/v2/` or amend `/api/v1/` for the first
+  schema break.~~ **Decided 3 December 2026:** content breaks stay
+  at `/api/v1/` with a version bump; a new prefix is for routes and
+  envelopes only (`docs/protocol/README.md` §Versioning).
 
 ---
 

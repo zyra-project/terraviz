@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_VOLUME_VIEW, VOLUME_EXAGGERATION_RANGE, type VolumeView } from '../services/volumeView'
+import { closeDisplayControls, openDisplayControls } from './colorbarUI'
+import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
+import {
+  closeVolumeControls,
+  isVolumeControlsOpen,
+  nextDistinctPosition,
+  exaggerationAt,
+  exaggerationPosition,
+  opacityAt,
+  opacityGain,
+  opacityPosition,
+  openVolumeControls,
+  renderLegendImageButton,
+  renderVolumeBar,
+  renderVolumeChip,
+  renderVolumeLegend,
+  volumeChipDescription,
+  volumeChipLabel,
+  volumeHeights,
+  VOLUME_OPACITY_RANGE,
+} from './volumeControlsUI'
+
+const BASE = DEFAULT_VOLUME_VIEW.densityPerKm
+const HEIGHTS = { bottomM: 20, topM: 12000 }
+const view = (over: Partial<VolumeView> = {}): VolumeView => ({ ...DEFAULT_VOLUME_VIEW, ...over })
+
+/** Whether `x` is exactly what two significant figures print. */
+const twoFigures = (x: number) => Number(x.toPrecision(2)) === x
+
+beforeEach(() => {
+  closeVolumeControls()
+  closeDisplayControls()
+  document.body.innerHTML = ''
+})
+
+describe('the sliders', () => {
+  it('span the ranges end to end', () => {
+    expect(exaggerationAt(0)).toBe(VOLUME_EXAGGERATION_RANGE.min)
+    expect(exaggerationAt(1)).toBe(VOLUME_EXAGGERATION_RANGE.max)
+    expect(opacityAt(0)).toBe(VOLUME_OPACITY_RANGE.min)
+    expect(opacityAt(1)).toBe(VOLUME_OPACITY_RANGE.max)
+    expect(opacityAt(0.5)).toBe(1)
+  })
+
+  it('are logarithmic, monotone, and give two significant figures', () => {
+    let last = 0
+    for (let p = 0; p <= 1; p += 0.005) {
+      const e = exaggerationAt(p)
+      expect(e).toBeGreaterThanOrEqual(last)
+      expect(twoFigures(e)).toBe(true)
+      last = e
+    }
+    // A factor of two costs the same travel at 2× as at 100×.
+    expect(exaggerationPosition(4) - exaggerationPosition(2)).toBeCloseTo(exaggerationPosition(100) - exaggerationPosition(50), 9)
+    expect(twoFigures(opacityAt(0.37))).toBe(true)
+  })
+
+  it('find the position of a value, and clamp what is out of range', () => {
+    for (const e of [1, 3.5, 50, 200]) expect(exaggerationAt(exaggerationPosition(e))).toBe(e)
+    expect(exaggerationPosition(1000)).toBe(1)
+    expect(exaggerationPosition(0)).toBe(0)
+    expect(opacityPosition(1)).toBeCloseTo(0.5, 12)
+  })
+
+  it('read the opacity as a gain on the volume’s own extinction', () => {
+    expect(opacityGain(view(), BASE)).toBe(1)
+    expect(opacityGain(view({ densityPerKm: BASE * 2 }), BASE)).toBe(2)
+    expect(opacityGain(view({ densityPerKm: BASE * 0.3 }), BASE)).toBe(0.3)
+  })
+})
+
+describe('the chip', () => {
+  it('says the exaggeration and the span it applies to, and the opacity only when it is not the volume’s own', () => {
+    expect(volumeChipLabel(view(), BASE, HEIGHTS)).toBe('Heights ×50 · 0–12 km')
+    expect(volumeChipLabel(view({ exaggeration: 1 }), BASE, { bottomM: 500, topM: 3250 })).toBe('Heights ×1 · 0.5–3.3 km')
+    expect(volumeChipLabel(view({ densityPerKm: BASE * 2 }), BASE, HEIGHTS)).toBe('Heights ×50 · 0–12 km · Opacity ×2')
+  })
+
+  it('describes the datum in words, with the plural the factor takes', () => {
+    expect(volumeChipDescription(view(), HEIGHTS)).toBe('Heights above ground, drawn 50 times their true scale, from 0 to 12 km.')
+    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS)).toBe('Heights above ground, drawn at true scale, from 0 to 12 km.')
+  })
+
+  it('reads the span from the layout’s levels', () => {
+    expect(volumeHeights({ levels: [{ heightM: 20, at: { frame: 0, slot: 0 } }, { heightM: 12000, at: { frame: 0, slot: 1 } }] }))
+      .toEqual(HEIGHTS)
+  })
+
+  it('is a button whose name starts with what it shows, and toggles the controls', () => {
+    const onOpen = vi.fn(() => { openVolumeControls({ view: view(), baseDensityPerKm: BASE, initialView: view(), tilted: () => false, onChange: () => {}, onTilt: () => {} }) })
+    const chip = renderVolumeChip({ view: view({ exaggeration: 40 }), baseDensityPerKm: BASE, heights: HEIGHTS, onOpen })
+    document.body.appendChild(chip)
+    expect(chip.tagName).toBe('BUTTON')
+    expect(chip.textContent).toBe('Heights ×40 · 0–12 km')
+    // The visible words lead it, the span spelled out for a screen reader.
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×40, 0 to 12 km')).toBe(true)
+    // The description says what the name does not, without repeating it.
+    expect(chip.title).toContain('above ground')
+    expect(chip.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    chip.click()
+    expect(onOpen).toHaveBeenCalledOnce()
+    expect(isVolumeControlsOpen()).toBe(true)
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    chip.click()
+    expect(onOpen).toHaveBeenCalledOnce()
+    expect(isVolumeControlsOpen()).toBe(false)
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('stays when the colorbar does not', () => {
+    const bar = document.createElement('div')
+    bar.className = 'panel-colorbar'
+    const both = renderVolumeLegend({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, colorbar: bar })
+    expect(both.querySelector('.panel-volume-chip')).not.toBeNull()
+    expect(both.querySelector('.panel-colorbar')).toBe(bar)
+    const chipOnly = renderVolumeLegend({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, colorbar: null })
+    expect(chipOnly.querySelector('.panel-volume-chip')).not.toBeNull()
+    expect(chipOnly.querySelector('.panel-colorbar')).toBeNull()
+  })
+
+  it('names each bar on screen, and captions the volume’s', () => {
+    const volume = renderVolumeBar('volume', 'Smoke', document.createElement('div'))
+    expect(volume.querySelector('.panel-volume-bar-label')?.textContent).toBe('3D: Smoke')
+    const captions = [...volume.querySelectorAll('.panel-volume-bar-caption')].map(p => p.textContent)
+    // What opacity means under the volume's rule, then why a pixel need
+    // not match the bar.
+    expect(captions[0]).toContain('lies along each line of sight')
+    expect(captions[1]).toContain('blend')
+    const intensive = renderVolumeBar('volume', 'Temperature', document.createElement('div'), 'palette')
+    expect(intensive.querySelector('.panel-volume-bar-caption')?.textContent).toContain('drawing choice')
+    const surface = renderVolumeBar('surface', 'Temperature', document.createElement('button'))
+    expect(surface.querySelector('.panel-volume-bar-label')?.textContent).toBe('Surface: Temperature')
+    expect(surface.querySelector('.panel-volume-bar-caption')).toBeNull()
+  })
+})
+
+describe('a picture legend under a volume', () => {
+  it('joins the stack as a button that enlarges it, named for what it does', () => {
+    const onOpen = vi.fn()
+    const btn = renderLegendImageButton('https://example.org/legend.png', 'Sea ice', onOpen)
+    expect(btn.tagName).toBe('BUTTON')
+    expect(btn.getAttribute('aria-label')).toBe('Enlarge the legend for Sea ice')
+    expect(btn.querySelector('img')?.alt).toBe('')
+    btn.click()
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the controls', () => {
+  function open(over: Partial<Parameters<typeof openVolumeControls>[0]> = {}) {
+    const onChange = vi.fn()
+    const onTilt = vi.fn()
+    const root = openVolumeControls({
+      view: view(),
+      baseDensityPerKm: BASE,
+      initialView: view(),
+      tilted: () => false,
+      onChange,
+      onTilt,
+      ...over,
+    })
+    const [exaggeration, opacity] = Array.from(root.querySelectorAll<HTMLInputElement>('input[type=range]'))
+    const voxels = root.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    const tilt = root.querySelector<HTMLButtonElement>('.volume-controls-toggle')!
+    const reset = root.querySelector<HTMLButtonElement>('.colorbar-controls-reset')!
+    return { root, onChange, onTilt, exaggeration, opacity, voxels, tilt, reset }
+  }
+  const slide = (input: HTMLInputElement, value: number) => {
+    input.value = String(value)
+    input.dispatchEvent(new Event('input'))
+  }
+
+  it('write each change through as a whole view, rounded as the chip prints it', () => {
+    const c = open()
+    slide(c.exaggeration, 1)
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200 })
+    expect(c.exaggeration.getAttribute('aria-valuetext')).toBe('200 times true scale')
+    slide(c.opacity, 1)
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: BASE * 10 })
+    c.voxels.click()
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 200, densityPerKm: BASE * 10, voxels: true })
+  })
+
+  it('label every control and describe it', () => {
+    const c = open()
+    for (const input of [c.exaggeration, c.opacity, c.voxels]) {
+      expect(c.root.querySelector(`label[for="${input.id}"]`)?.textContent).toBeTruthy()
+      expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBeTruthy()
+    }
+    expect(c.exaggeration.getAttribute('aria-valuetext')).toBe('50 times true scale')
+    expect(c.opacity.getAttribute('aria-valuetext')).toBe('As opened, 1')
+    expect(c.root.getAttribute('role')).toBe('dialog')
+    expect(document.getElementById(c.root.getAttribute('aria-labelledby')!)?.textContent).toBe('3D view')
+  })
+
+  it('toggle the tilt from where the globe is, not from what the button last said', () => {
+    let tilted = true
+    let settled: (() => void) | undefined
+    const unsubscribe = vi.fn()
+    const c = open({ tilted: () => tilted, onTiltChange: (l) => { settled = l; return unsubscribe } })
+    expect(c.tilt.getAttribute('aria-pressed')).toBe('true')
+    c.tilt.click()
+    expect(c.onTilt).toHaveBeenLastCalledWith(false)
+    expect(c.tilt.getAttribute('aria-pressed')).toBe('false')
+    // Tilted again by a gesture while open: the button follows, and the
+    // next press flattens rather than doing nothing.
+    tilted = true
+    settled?.()
+    expect(c.tilt.getAttribute('aria-pressed')).toBe('true')
+    c.tilt.click()
+    expect(c.onTilt).toHaveBeenLastCalledWith(false)
+    closeVolumeControls()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+
+  it('offer no opacity slider for a volume that opened clear', () => {
+    const c = open({ baseDensityPerKm: 0, view: view({ densityPerKm: 0 }), initialView: view({ densityPerKm: 0 }) })
+    expect(c.opacity.disabled).toBe(true)
+  })
+
+  it('reset to the view the volume opened at', () => {
+    const initial = view({ exaggeration: 40 })
+    const c = open({ view: view({ exaggeration: 120, voxels: true }), initialView: initial })
+    expect(c.reset.disabled).toBe(false)
+    c.reset.click()
+    expect(c.onChange).toHaveBeenLastCalledWith(initial)
+    expect(c.reset.disabled).toBe(true)
+    expect(c.voxels.checked).toBe(false)
+    const [exaggeration] = Array.from(c.root.querySelectorAll<HTMLInputElement>('input[type=range]'))
+    expect(exaggeration.getAttribute('aria-valuetext')).toBe('40 times true scale')
+    expect(Number(exaggeration.value)).toBeCloseTo(exaggerationPosition(40), 12)
+  })
+
+  it('focus the first slider, close on Escape and hand focus back', () => {
+    const chip = document.createElement('button')
+    document.body.appendChild(chip)
+    const c = open({ returnFocus: () => chip })
+    expect(document.activeElement).toBe(c.exaggeration)
+    c.exaggeration.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(document.querySelector('.volume-controls')).toBeNull()
+    expect(document.activeElement).toBe(chip)
+  })
+
+  it('leave an Escape pressed elsewhere to whoever it belongs to', () => {
+    const other = document.createElement('button')
+    document.body.appendChild(other)
+    const seen = vi.fn()
+    other.addEventListener('keydown', seen)
+    open()
+    other.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(seen).toHaveBeenCalledOnce()
+    expect(isVolumeControlsOpen()).toBe(true)
+  })
+
+  it('close, without taking focus back, when focus moves on to another control, but not to the globe', () => {
+    const canvasBox = document.createElement('div')
+    canvasBox.className = 'maplibregl-canvas-container'
+    const canvas = document.createElement('canvas')
+    canvas.tabIndex = 0
+    canvasBox.appendChild(canvas)
+    const tools = document.createElement('button')
+    document.body.append(canvasBox, tools)
+    const c = open()
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: canvas }))
+    expect(isVolumeControlsOpen()).toBe(true)
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: c.opacity }))
+    expect(isVolumeControlsOpen()).toBe(true)
+    tools.focus()
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tools }))
+    expect(isVolumeControlsOpen()).toBe(false)
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('close and hand focus to the chip when Tab passes either end, as they sit at the end of the page', () => {
+    const chip = document.createElement('button')
+    document.body.appendChild(chip)
+    const ends: Array<[boolean, (els: HTMLElement[]) => HTMLElement]> = [
+      [false, els => els[els.length - 1]],
+      [true, els => els[0]],
+    ]
+    for (const [shiftKey, pick] of ends) {
+      const c = open({ returnFocus: () => chip })
+      const els = [...c.root.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input')].filter(el => !el.disabled)
+      const end = pick(els)
+      end.focus()
+      const ev = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      end.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      expect(isVolumeControlsOpen()).toBe(false)
+      expect(document.activeElement).toBe(chip)
+    }
+    // Tab between them is the browser's.
+    const c = open({ returnFocus: () => chip })
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    c.exaggeration.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(false)
+    expect(isVolumeControlsOpen()).toBe(true)
+  })
+
+  it('close when focus goes nowhere while the page keeps it, but not when the window loses it', async () => {
+    const c = open()
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    c.exaggeration.blur()
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await new Promise(r => setTimeout(r, 0))
+    expect(isVolumeControlsOpen()).toBe(true)
+    hasFocus.mockReturnValue(true)
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await new Promise(r => setTimeout(r, 0))
+    expect(isVolumeControlsOpen()).toBe(false)
+    hasFocus.mockRestore()
+  })
+
+  it('open above the chip, else beside it, and follow it when the window is resized', () => {
+    const chip = document.createElement('button')
+    document.body.appendChild(chip)
+    let rect = { top: 600, bottom: 630, left: 900, right: 1000 }
+    chip.getBoundingClientRect = () => ({ ...rect, x: rect.left, y: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top, toJSON: () => ({}) })
+    const { innerWidth: vw, innerHeight: vh } = window
+    const c = open({ returnFocus: () => chip })
+    // Above, its inline end on the chip's, stopping short of the top.
+    expect(c.root.style.insetInlineEnd).toBe(`${vw - 1000}px`)
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 600 + 8}px`)
+    expect(c.root.style.maxBlockSize).toBe(`${600 - 16}px`)
+    // Too little room above: beside it, bottoms aligned.
+    rect = { top: 150, bottom: 180, left: 700, right: 800 }
+    window.dispatchEvent(new Event('resize'))
+    expect(c.root.style.insetInlineEnd).toBe(`${vw - 700 + 8}px`)
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 180}px`)
+    expect(c.root.style.maxBlockSize).toBe(`${180 - 8}px`)
+    closeVolumeControls()
+    // Closed, a resize places nothing.
+    rect = { top: 600, bottom: 630, left: 900, right: 1000 }
+    window.dispatchEvent(new Event('resize'))
+    expect(c.root.style.insetBlockEnd).toBe(`${vh - 180}px`)
+  })
+
+  it('announce a reset, which moves focus to the heading', () => {
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    document.body.appendChild(announcer)
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { cb(0); return 0 })
+    const c = open({ view: view({ exaggeration: 120 }) })
+    c.reset.click()
+    expect(announcer.textContent).toBe('3D settings reset: heights ×50, opacity as opened.')
+    expect(document.activeElement?.tagName).toBe('H2')
+    raf.mockRestore()
+  })
+
+  it('move an arrow key on to the next value that reads differently', () => {
+    // At the low end two steps of travel can round to the same 1.1×.
+    const from = exaggerationPosition(1.1)
+    const to = from + 0.005
+    expect(exaggerationAt(to)).toBe(1.1)
+    const p = nextDistinctPosition(exaggerationAt, from, to)
+    expect(exaggerationAt(p)).toBe(1.2)
+    expect(nextDistinctPosition(exaggerationAt, p, p - 0.005)).toBeLessThan(p)
+    expect(exaggerationAt(nextDistinctPosition(exaggerationAt, p, p - 0.005))).toBe(1.1)
+    // At an end there is nowhere further to go.
+    expect(nextDistinctPosition(exaggerationAt, 1, 1)).toBe(1)
+    const c = open({ view: view({ exaggeration: 1.1 }) })
+    c.exaggeration.value = String(from)
+    c.exaggeration.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    slide(c.exaggeration, to)
+    expect(c.onChange).toHaveBeenLastCalledWith({ ...view(), exaggeration: 1.2 })
+  })
+
+  it('replace the colour controls, which share the corner', () => {
+    openDisplayControls({
+      scale: { stops: [{ t: 0, rgba: [0, 0, 0, 0] }, { t: 1, rgba: [255, 255, 255, 255] }], vmin: 0, vmax: 1 },
+      display: DEFAULT_DISPLAY,
+      onChange: () => {},
+    })
+    open()
+    expect(document.querySelectorAll('.colorbar-controls')).toHaveLength(1)
+    expect(document.querySelector('.volume-controls')).not.toBeNull()
+  })
+})

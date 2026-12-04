@@ -230,7 +230,11 @@ auto-rotate sweeps the centre longitude on a timer, and emitting
 those completions would paint a spurious latitude-wide band across
 the spatial heatmap, so `mapRenderer` skips the emit while
 auto-rotate is driving the camera (it stops on user interaction, so
-genuine settles still emit).
+genuine settles still emit). Interaction means a press, a touch, and
+from December 2026 a keyboard or wheel move, whose settles were
+dropped before then while auto-rotate was on. Also from December
+2026, `mercator` rows (the catalog's Map view, which can no longer be
+turned or tilted) always carry `bearing` and `pitch` 0.
 
 ### `map_click` (Tier A)
 

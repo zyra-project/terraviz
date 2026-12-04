@@ -19,7 +19,9 @@ schema referenced from
 > sync is a full sync with a settle window and a guarded, deferred
 > sweep, a hidden or deleted row leaves no tombstone, and per-peer quotas
 > are deferred. The README is the reference for all three.
-> The feed's v1 key id is the node id; rotation needs a v2 contract.
+> The feed's v1 key id is the node id; rotation changes node
+> identity, and which version marker that moves is decided when it is
+> proposed (`docs/protocol/README.md` §Versioning).
 > The implementation remains a draft pending the PR's governance and
 > deployment gates, not a claim that federation has been enabled.
 
@@ -305,7 +307,7 @@ license_statement" and shows the statement verbatim.
 | Peer offline | Sync fails, last-good `federated_datasets` rows remain, UI dims items, operator alert via audit log + (optionally) Slack webhook. |
 | Peer rotates key without overlap | All future syncs fail signature check. Operator re-handshakes from the portal. |
 | Peer revokes a grant | On next sync, the previously-visible item disappears and a tombstone arrives. UI shows it as "unavailable" until the local cache evicts. |
-| Schema drift (peer ships v2) | Subscriber refuses items with `schema_version` higher than supported, logs once per sync, keeps known-good items. |
+| Schema drift (peer ships v2) | Subscriber skips rows whose `schemaVersion` is higher than it reads, logs once per sync, and keeps its copy of each as for a held row ([`docs/protocol/README.md`](protocol/README.md) §Versioning). |
 | Hostile peer floods with bogus datasets | Per-peer item-count cap (configurable, default 10k). Beyond it, syncs degrade to error and require operator unblock. |
 | Subscriber's clock is skewed | Signed timestamps + 5-minute window; persistent failure surfaces a "check your clock" alert. |
 | Peer retracts a dataset after publishing | Tombstone delivered next sync; subscriber removes it. The window where a stale subscriber still has the metadata is bounded by sync cadence. |
@@ -415,8 +417,8 @@ specifies how change propagates without coordinated upgrades.
 
 | Field | What it means | Bumped when |
 |---|---|---|
-| URL prefix `/api/v1/...` | Major protocol version. New URL prefix means none of the old shapes apply. | A breaking change that can't be expressed additively. |
-| `schema_version` in payload | Content shape of `Dataset` / `Tour`. | Adding a field that older subscribers can ignore = no bump. Changing semantics or removing a field = bump. |
+| URL prefix `/api/v1/...` | Major protocol version. New URL prefix means none of the old shapes apply. | A change to routes or envelopes that a peer pinned to the old prefix could not be served at all. A body that changes with it bumps `schema_version` too. |
+| `schema_version` in payload, `schemaVersion` on each record | Content shape of `Dataset` / `Tour`: a record's is the version needed to read it correctly, the envelope's the highest record version it carries (1 with none). JSON Schemas are published at `/schema/vN/`. | A change older subscribers can ignore without misreading anything = no bump. Changing semantics, removing or retyping a field, a field that changes how another is read, or a value added to a closed `enum` = bump of the records it touches. |
 | `protocol_capabilities[]` in well-known | Optional features (e.g., `webhook-push`, `tile-resolution`, `vectorize-search`). | A peer advertises a new capability; subscribers opt in. |
 
 ### Negotiation
@@ -433,9 +435,14 @@ The well-known document advertises:
 ```
 
 A subscriber picks the highest mutually-supported protocol
-version and schema version at handshake time and pins them in
-its `federation_peers` row. Renegotiation is an explicit
-operator action, not automatic.
+version at handshake time and pins it in its `federation_peers`
+row. Renegotiation is an explicit operator action, not automatic.
+Schema versions are not negotiated or pinned: a publisher serves
+each record at the one version it has, and a subscriber skips a
+record above the versions it reads
+([`docs/protocol/README.md`](protocol/README.md) §Versioning).
+`schema_versions_supported` lists the record versions a node reads
+and may serve.
 
 ### Breaking changes
 
@@ -456,21 +463,40 @@ maintenance cost.
 
 Additive changes within a major version are the common case:
 
-- Add a new optional column / field — same `schema_version`,
-  older subscribers ignore the field.
-- Add a new required column — bump `schema_version`. Older
-  subscribers refuse items that have it (logged, not crashed).
+- Add a column / field older subscribers can ignore without
+  misreading anything — same version, and they ignore it. The
+  published schema marks it optional even if every record carries
+  it, so a newer subscriber validating an older peer's records does
+  not reject them ([`protocol/README.md`](protocol/README.md)
+  §Design choices).
+- Add one they would misread by ignoring — bump the records it
+  touches. Older subscribers skip those (logged, not crashed) and
+  keep their copies.
 - Change semantics of an existing field — bump `schema_version`.
   Treat as a breaking change for any consumer that relies on the
   old semantics.
-- Remove a field — bump `schema_version` *and* keep the field
-  populated for one prior version cycle so subscribers have time
-  to read at the new version.
+- Remove a field — deprecate it with a date while still emitting
+  it, which needs no bump; stopping is a bump of the records it
+  leaves, since nothing serves two versions at once.
+- Add a value to a field the schema closes with an `enum` — bump
+  `schema_version`. A subscriber validating against the published
+  schema rejects a value outside the list, so it is not additive.
+  A field meant to grow is typed as a `string` on the wire instead,
+  and the subscriber's own parser refuses a value it does not know
+  ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
 
-Every `schema_version` bump ships with a row in
+Every bump stamps the records it touches with the new version (the
+rest keep theirs, and an envelope carries the highest), publishes
+that version's JSON Schemas at `/schema/vN/` beside the earlier ones,
+and ships with a row in
 `docs/protocol/CHANGELOG.md` describing the change in
 human-readable terms. Peer operators subscribe to that file
-through git history.
+through git history. A subscriber skips a record above the version
+it knows and keeps the rest. The first bump waits until subscribers
+that do this are in use. This is the one rule the maintainer set
+on 3 December 2026; the protocol README and
+[`CATALOG_BACKEND_PLAN.md`](CATALOG_BACKEND_PLAN.md) §Versioning &
+deprecation state it the same way.
 
 ### Protocol conformance test
 

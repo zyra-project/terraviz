@@ -14,7 +14,9 @@ either reads from these tables or adds rows to them.
   timestamp type and we need to be JSON-friendly anyway.
 - Every catalog-bearing table has a `schema_version INTEGER` column.
   The `/api/v1/catalog` response stamps the highest schema_version
-  in the payload so consumers can refuse what they can't parse.
+  in the payload, so a reader sees at once whether anything inside
+  is newer than it reads; it skips those records and keeps the rest
+  ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
 - `origin_node` is denormalized onto every catalog row — even rows
   this node owns — so a federated mirror table can be the same
   schema with a different `origin_node` value.

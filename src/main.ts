@@ -8,9 +8,9 @@
  * No dataset param = just the default Earth globe
  */
 
-import { httpUrlOrNull } from './ui/domUtils'
+import { announcePolite, httpUrlOrNull } from './ui/domUtils'
 import { MapRenderer } from './services/mapRenderer'
-import { ViewportManager, type ViewLayout } from './services/viewportManager'
+import { ViewportManager, activePanelAnnouncement, type ViewLayout } from './services/viewportManager'
 
 // CSS entry point — all component styles imported in dependency order.
 // Vite bundles these into a single <link> in the production build.
@@ -45,6 +45,9 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
+import { closeVolumeControls, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import type { VolumeSpec } from './services/volumePass'
+import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
   initAnalyzeUI,
   openAnalyzeUI,
@@ -224,6 +227,15 @@ const SIBLING_REPAIR_CONFIRM_MS = 120
  * Slot 0 is always the first panel; the primary index (which slot
  * drives the playback transport UI) lives inside ViewportManager.
  */
+/** A 3D volume shown on a panel, and how it is drawn. */
+interface PanelVolume {
+  spec: VolumeSpec
+  title: string
+  /** The view it opened at, which Reset returns to and opacity is measured from. */
+  initialView: VolumeView
+  view: VolumeView
+}
+
 interface PanelState {
   dataset: Dataset | null
   hlsService: HLSService | null
@@ -437,6 +449,17 @@ class InteractiveSphere {
    * a session, which is the span over which a viewer is comparing.
    */
   private colorScaleDisplay: ColorScaleDisplay = DEFAULT_DISPLAY
+  /** The 3D volume on each panel that shows one, by slot
+   *  (`docs/VOLUMETRIC_DATA_PLAN.md` Part 4). Only the dev fixture sets
+   *  one until a volume dataset can be published (Phase 3). */
+  private panelVolumes = new Map<number, PanelVolume>()
+  /** Each volume panel's chip, the element focus returns to when the
+   *  3D view controls close; rebuilt with the legends. */
+  private volumeChips = new Map<number, HTMLElement>()
+  /** The panel the open 3D view controls belong to: they act on its
+   *  renderer, so they close when it goes. */
+  private volumeControlsSlot: number | null = null
+
 
   /**
    * Which slot's dataset the info panel currently displays.
@@ -501,6 +524,7 @@ class InteractiveSphere {
         onLayoutChange: (newCount, oldCount) => this.onViewportLayoutChange(newCount, oldCount),
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
+        onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -975,6 +999,88 @@ class InteractiveSphere {
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
     })
+
+    // Dev server only: `?volumeFixture` puts a synthetic smoke volume on
+    // the primary globe through the path a volume dataset will take
+    // (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md), and `?volumeFixture=limb`
+    // instead parks the camera so its columns rise past the northern
+    // limb, against the stars. Last in boot, so no boot-time camera move
+    // undoes the framing; dead in a production build, which therefore
+    // carries no fixture.
+    if (import.meta.env.DEV) {
+      const fixtureView = new URLSearchParams(window.location.search).get('volumeFixture')
+      if (fixtureView !== null) {
+        void import('./services/volumeFixture').then(({ buildVolumeFixture }) => {
+          const fixture = buildVolumeFixture()
+          const limb = fixtureView === 'limb'
+          const renderer = this.showVolume(
+            this.viewports.getPrimaryIndex(),
+            { layout: fixture.layout, scale: fixture.scale },
+            'Synthetic smoke (dev fixture)', // i18n-exempt: dev-server-only fixture
+            { frame: !limb },
+          )
+          renderer?.addVolumeFrame(fixture.plane)
+          // As a dataset load does, so the volume's corner is in view.
+          collapseBrowseUI()
+          if (limb) renderer?.getMap()?.jumpTo({ center: [-100, -45], zoom: 0.8, pitch: 0 })
+        }, (e) => logger.warn('[main] volume fixture did not load:', e))
+      }
+    }
+  }
+
+  /**
+   * Show a 3D volume on a panel, framed at about 50° pitch unless the
+   * viewer has already tilted (`MapRenderer.frameVolume`). It opens at
+   * its layout's view, or joins at the view on screen when another
+   * panel already shows a volume, since the controls change every
+   * volume at once (`openVolumeControlsFor`).
+   */
+  private showVolume(
+    slot: number,
+    spec: VolumeSpec,
+    title: string,
+    options: { frame?: boolean } = {},
+  ): MapRenderer | null {
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!renderer) return null
+    const initialView = volumeViewFor(spec.layout)
+    const showing = [...this.panelVolumes.entries()].find(([s]) => s !== slot)?.[1]
+    const view = showing ? { ...showing.view } : { ...initialView }
+    this.panelVolumes.set(slot, { spec, title, initialView, view })
+    renderer.setVolume(spec, view)
+    // Disclosure first, so the chip never depends on the camera.
+    this.refreshPanelLegends()
+    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
+    return renderer
+  }
+
+  /**
+   * The 3D view controls for a panel's volume. A change goes to every
+   * panel showing a volume, as the colour controls' does to every
+   * globe: two volumes at different exaggerations side by side mislead.
+   * The tilt moves this panel's camera, which the others follow.
+   */
+  private openVolumeControlsFor(slot: number): void {
+    const volume = this.panelVolumes.get(slot)
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!volume || !renderer) return
+    this.volumeControlsSlot = slot
+    openVolumeControls({
+      view: volume.view,
+      baseDensityPerKm: volume.initialView.densityPerKm,
+      initialView: volume.initialView,
+      tilted: () => renderer.isTilted(),
+      onTiltChange: (listener) => renderer.onTiltChange(listener),
+      onChange: (view) => {
+        for (const [s, v] of this.panelVolumes) {
+          v.view = { ...view }
+          this.viewports.getRendererAt(s)?.setVolumeView(view)
+        }
+        this.refreshPanelLegends({ volumeViewOnly: true })
+      },
+      onTilt: (tilted) => renderer.setTilted(tilted),
+      returnFocus: () => this.volumeChips.get(slot) ?? null,
+    })
   }
 
   /**
@@ -999,7 +1105,6 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -1256,7 +1361,7 @@ class InteractiveSphere {
     // the whole async body in try/finally so the overlay always
     // clears on the slot we pinned — even if the load throws and
     // even if the user promotes a different panel mid-flight.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     try {
       if (dataset.format === 'tour/json') {
@@ -1492,7 +1597,7 @@ class InteractiveSphere {
 
     // Per-panel loading indicator so the user sees "Loading…" on the
     // target globe instead of a confusing Blue Marble intermediate.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     // The previous dataset in this slot (if any) is about to be
     // superseded by the tour's next step — emit its unload first.
@@ -1980,6 +2085,20 @@ class InteractiveSphere {
   }
 
   /**
+   * Name every globe for a screen reader by what its panel shows: the
+   * dataset, the 3D layer over it, and which panel it is. Every panel,
+   * not only the primary, since a tour fills the others too.
+   */
+  private refreshGlobeLabels(): void {
+    for (let slot = 0; slot < this.panelStates.length; slot++) {
+      this.viewports.setPanelSubject(slot, {
+        surface: this.panelStates[slot]?.dataset?.title ?? null,
+        volume: this.panelVolumes.get(slot)?.title ?? null,
+      })
+    }
+  }
+
+  /**
    * Rebuild the floating per-panel legends from the current
    * panelStates array + view prefs. Called after any change that
    * affects whether legends should be visible or which dataset each
@@ -1991,7 +2110,8 @@ class InteractiveSphere {
    * - Layout changed (panels added/removed)
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
-  private refreshPanelLegends(): void {
+  private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
+    if (!options.volumeViewOnly) this.refreshGlobeLabels()
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
@@ -2024,6 +2144,66 @@ class InteractiveSphere {
         showFloating = false
       }
 
+      // A volume's chip is disclosure, so it stays whatever the Legend
+      // toggle says; its colorbar, and a surface dataset's under it,
+      // follow the toggle. The volume's bar is never interactive: the
+      // colour controls reach the surface's palette, not the volume's.
+      const volume = this.panelVolumes.get(slot)
+      if (volume) {
+        const bars = document.createElement('div')
+        bars.className = 'panel-volume-bars'
+        if (legendOn) {
+          const extinction = volume.spec.layout.extinction ?? 'value'
+          bars.appendChild(renderVolumeBar(
+            'volume',
+            volume.title,
+            renderColorbar({
+              scale: volume.spec.scale,
+              display: DEFAULT_DISPLAY,
+              title: volume.title,
+              // The palette's alpha is only a gate when opacity follows
+              // the value, so the bar shows its colours solid.
+              opaque: extinction !== 'palette',
+            }),
+            extinction,
+          ))
+          if (scale && dataset) {
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderColorbar({
+                scale,
+                display: this.colorScaleDisplay,
+                title: dataset.title,
+                onOpen: () => this.openColorbarControls(scale),
+              }),
+            ))
+            anyColorbar = true
+          } else if (showFloating && legendLink && dataset) {
+            // A picture dataset's legend joins the stack too: in the
+            // panel's legend corner it would share the stack's anchor.
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderLegendImageButton(legendLink, dataset.title, () => this.openLegendModal(legendLink, dataset.title)),
+            ))
+          }
+        }
+        const legend = renderVolumeLegend({
+          view: volume.view,
+          baseDensityPerKm: volume.initialView.densityPerKm,
+          heights: volumeHeights(volume.spec.layout),
+          onOpen: () => this.openVolumeControlsFor(slot),
+          colorbar: bars.childElementCount ? bars : null,
+        })
+        const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
+        if (chip) this.volumeChips.set(slot, chip)
+        this.viewports.setPanelColorbar(slot, legend)
+        this.viewports.setPanelLegend(slot, null)
+        continue
+      }
+      this.volumeChips.delete(slot)
+
       if (showFloating && scale && dataset) {
         this.viewports.setPanelLegend(slot, null)
         this.viewports.setPanelColorbar(slot, renderColorbar({
@@ -2051,6 +2231,14 @@ class InteractiveSphere {
     // unloaded or swapped for a picture — so an open controls popover
     // is adjusting the colours of nothing, and an open Analyze panel is
     // showing statistics for a frame that is no longer displayed.
+    if (this.volumeControlsSlot !== null && !this.panelVolumes.has(this.volumeControlsSlot)) {
+      this.volumeControlsSlot = null
+      closeVolumeControls()
+    }
+    // A 3D setting changes the chips and nothing under them, and an
+    // Analyze panel opened with the legend off would otherwise close on
+    // every tick of a slider.
+    if (options.volumeViewOnly) return
     if (!anyColorbar) {
       closeDisplayControls()
       closeAnalyzeUI()
@@ -2071,6 +2259,8 @@ class InteractiveSphere {
    * than not comparing them.
    */
   private openColorbarControls(scale: NonNullable<Dataset['colorScale']>): void {
+    // Both open in the same corner.
+    closeVolumeControls()
     openDisplayControls({
       scale,
       display: this.colorScaleDisplay,
@@ -2374,13 +2564,11 @@ class InteractiveSphere {
     logger.error('[App] Error:', error)
   }
 
-  /** Push a message to the ARIA live region for screen reader announcements. */
+  /** Say something through the page's live region, by the shared
+   *  helper, so an announcement made here and one made by a panel in
+   *  the same frame are both read. */
   private announce(message: string): void {
-    const el = document.getElementById('a11y-announcer')
-    if (el) {
-      el.textContent = ''
-      requestAnimationFrame(() => { el.textContent = message })
-    }
+    announcePolite(message)
   }
 
   /**
@@ -3081,7 +3269,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -3100,6 +3287,12 @@ class InteractiveSphere {
     if (newCount < oldCount) {
       // Tear down slots that are being removed
       for (let i = newCount; i < oldCount; i++) {
+        this.panelVolumes.delete(i)
+        this.volumeChips.delete(i)
+        if (this.volumeControlsSlot === i) {
+          this.volumeControlsSlot = null
+          closeVolumeControls()
+        }
         const panel = this.panelStates[i]
         if (!panel) continue
         this.cancelSiblingSeekUpload(i)
@@ -3191,14 +3384,12 @@ class InteractiveSphere {
       this.writeDatasetUrl(newDataset.id, 'replace')
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
-      this.renderer?.setCanvasDescription(`3D globe showing ${newDataset.title}`)
     } else {
       const infoPanel = document.getElementById('info-panel')
       if (infoPanel) infoPanel.classList.add('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
-      this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     }
     // Legend placement depends on primary (single-view uses the
     // info panel's thumbnail for the primary; multi-view always
@@ -3235,7 +3426,7 @@ class InteractiveSphere {
         this.showTimeLabel(false)
       }
     }
-    this.announce(newDataset ? `Active panel: ${newDataset.title}` : `Panel ${newIndex + 1} active`)
+    this.announce(activePanelAnnouncement(newIndex, newDataset?.title ?? null))
 
     // Promotion changes which dataset the primary is showing without
     // any load or unload, so an output driven only by those two would
@@ -3789,11 +3980,19 @@ class InteractiveSphere {
         snapIntervalMs: snapMs,
       })
 
-      // `uncovered` is left alone deliberately — the out-of-range
-      // treatment already explains that panel, and saying it twice in
-      // two different vocabularies is worse than saying it once.
+      // `uncovered` gets no time notice — the out-of-range treatment
+      // already explains that panel, and saying it twice in two
+      // different vocabularies is worse than saying it once. Its notice
+      // is read here instead: it comes and goes too often to read while
+      // an animation plays, and this pause is when someone is checking.
+      const showTime = ds.period
+        ? isSubDailyPeriod(ds.period)
+        : (this.playback.displayInterval?.showTime ?? false)
       if (verdict.alignment !== 'off') {
         this.setSiblingTimeNotice(i, null)
+        if (verdict.alignment === 'uncovered') {
+          this.viewports.sayOutOfRange(i, formatDate(verdict.shownDate, showTime))
+        }
         continue
       }
 
@@ -3811,9 +4010,6 @@ class InteractiveSphere {
         continue
       }
 
-      const showTime = ds.period
-        ? isSubDailyPeriod(ds.period)
-        : (this.playback.displayInterval?.showTime ?? false)
       this.setSiblingTimeNotice(i, formatDate(verdict.shownDate, showTime))
       logger.debug(
         `[App] Panel ${i} is ${Math.round(verdict.driftMs / 1000)}s of real time off the label`
@@ -4167,7 +4363,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -4272,7 +4467,6 @@ class InteractiveSphere {
       isMobile: this.isMobile,
       onOpenChat: this.browseOpenChat(),
     })
-    this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     notifyDatasetChanged(null)
     setHelpActiveDataset(null)
   }

@@ -73,8 +73,14 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
      *  is what let the whole `onContextLost` bridge go uncovered:
      *  deleting the manager's wiring left the suite green. */
     onContextLost: (() => void) | null = null
-    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void }) {
+    /** The auto-rotate callback the manager wired in, likewise. */
+    onAutoRotateStopped: (() => void) | null = null
+    /** The canvas name the manager last set. */
+    description = ''
+    setCanvasDescription(text: string) { this.description = text }
+    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void }) {
       this.onContextLost = options?.onContextLost ?? null
+      this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     }
     getMap(): FakeMap { return this._map }
     dispose() {}
@@ -92,6 +98,11 @@ type FakeMapRendererInstance = InstanceType<typeof FakeMapRenderer>
 // Mock mapRenderer module
 // ---------------------------------------------------------------------------
 
+// Announcements are asserted as calls, synchronously: what the shared
+// live region does with them (one frame, gathered) is its own test's.
+const { announcePolite } = vi.hoisted(() => ({ announcePolite: vi.fn() }))
+vi.mock('../ui/domUtils', () => ({ announcePolite }))
+
 vi.mock('./mapRenderer', () => ({
   MapRenderer: FakeMapRenderer,
   setActiveMapRenderer: vi.fn((r: FakeMapRendererInstance | null) => {
@@ -104,7 +115,7 @@ vi.mock('./mapRenderer', () => ({
 // Imports after mocks
 // ---------------------------------------------------------------------------
 
-import { ViewportManager, clampLayoutToPanelBudget } from './viewportManager'
+import { ViewportManager, activePanelAnnouncement, clampLayoutToPanelBudget, globeLabel } from './viewportManager'
 import { setActiveMapRenderer } from './mapRenderer'
 
 // ---------------------------------------------------------------------------
@@ -120,6 +131,7 @@ function makeGrid(): HTMLDivElement {
 
 beforeEach(() => {
   document.body.innerHTML = ''
+  announcePolite.mockClear()
   mockState.activeRenderer = null
   ;(setActiveMapRenderer as unknown as ReturnType<typeof vi.fn>).mockClear()
 })
@@ -342,6 +354,16 @@ describe('ViewportManager.promoteToPrimary', () => {
 // ---------------------------------------------------------------------------
 
 describe('ViewportManager callbacks', () => {
+  it('passes on a stop of auto-rotate from any panel', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    const onAutoRotateStopped = vi.fn()
+    vm.init(grid, '2h', { onAutoRotateStopped })
+    ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onAutoRotateStopped?.()
+    expect(onAutoRotateStopped).toHaveBeenCalledOnce()
+    vm.dispose()
+  })
+
   it('fires onLayoutChange when panel count grows', () => {
     const grid = makeGrid()
     const vm = new ViewportManager()
@@ -416,6 +438,15 @@ describe('ViewportManager primary indicator', () => {
     expect(indicators).toHaveLength(4)
     expect(indicators[0].textContent).toBe('1')
     expect(indicators[3].textContent).toBe('4')
+    expect(indicators[1].getAttribute('aria-label')).toBe('Make panel 2 the active panel')
+    expect(indicators[1].getAttribute('title')).toBe('Make panel 2 the active panel')
+    // Which one is active is a state, not a pressed command.
+    expect(indicators[0].getAttribute('aria-current')).toBe('true')
+    expect(indicators[1].hasAttribute('aria-current')).toBe(false)
+    expect(indicators[0].hasAttribute('aria-pressed')).toBe(false)
+    vm.promoteToPrimary(1)
+    expect(indicators[0].hasAttribute('aria-current')).toBe(false)
+    expect(indicators[1].getAttribute('aria-current')).toBe('true')
     vm.dispose()
   })
 
@@ -564,7 +595,122 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     // The date has to survive into the rendered text — the whole point
     // is telling the viewer which moment this panel is on instead.
     expect(notices[0].textContent).toContain('Mar 2, 2026')
-    expect(notices[0].getAttribute('role')).toBe('status')
+    vm.dispose()
+  })
+
+  it('reads a notice out through the page\'s live region, named by panel, once per text', () => {
+    // A region created with its text already in it is not announced,
+    // and the notice is created the moment it is needed, so it is not
+    // a live region itself.
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    expect(grid.querySelector('.panel-time-notice')!.hasAttribute('role')).toBe(false)
+    // Spoken, it says what the ribbon's place beside the label says.
+    expect(announcePolite.mock.calls).toEqual([
+      ['Panel 2: Showing Mar 2, 2026, not the date on the time label'],
+    ])
+
+    // The same notice found again by a later check is not read twice.
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    expect(announcePolite).toHaveBeenCalledTimes(1)
+
+    // A new date is news, and so is a different notice.
+    vm.setPanelTimeNotice(1, 'Mar 3, 2026')
+    vm.setPanelStreamNotice(1, true)
+    expect(announcePolite.mock.calls.slice(1)).toEqual([
+      ['Panel 2: Showing Mar 3, 2026, not the date on the time label'],
+      ['Panel 2: Stopped updating'],
+    ])
+    vm.dispose()
+  })
+
+  it('reads a notice again once it has cleared and come back', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    vm.setPanelTimeNotice(1, null)
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    expect(announcePolite).toHaveBeenCalledTimes(2)
+    vm.dispose()
+  })
+
+  it('reads every panel\'s notice raised in one pass, and a lone globe\'s without a number', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '4')
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    vm.setPanelTimeNotice(3, 'Mar 4, 2026')
+    expect(announcePolite.mock.calls.map(([m]) => m)).toEqual([
+      'Panel 2: Showing Mar 2, 2026, not the date on the time label',
+      'Panel 4: Showing Mar 4, 2026, not the date on the time label',
+    ])
+    vm.dispose()
+
+    announcePolite.mockClear()
+    const solo = new ViewportManager()
+    solo.init(makeGrid(), '1')
+    solo.markPanelDisplayLost(0)
+    expect(announcePolite.mock.calls).toEqual([['Graphics reset. Reload to restore.']])
+    solo.dispose()
+  })
+
+  it('shows a panel out of range in words, without reading it out as it plays', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    vm.setOutOfRange(1, true)
+    const panel = grid.querySelectorAll('.map-viewport')[1]
+    const notice = panel.querySelector('.panel-time-notice')!
+    expect(panel.classList.contains('out-of-range')).toBe(true)
+    expect(notice.textContent).toBe('No data for current time')
+    expect(notice.classList.contains('hidden')).toBe(false)
+    expect(announcePolite).not.toHaveBeenCalled()
+
+    // A failure outranks it, and is read.
+    vm.setPanelStreamNotice(1, true)
+    expect(notice.textContent).toBe('Stopped updating')
+    expect(announcePolite).toHaveBeenCalledOnce()
+
+    vm.setPanelStreamNotice(1, false)
+    vm.setOutOfRange(1, false)
+    expect(panel.classList.contains('out-of-range')).toBe(false)
+    expect(notice.classList.contains('hidden')).toBe(true)
+    vm.dispose()
+  })
+
+  it('reads a panel out of range once when playback pauses, and again after it leaves and returns', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '2h')
+    // Not out of range: nothing to read, since nothing says so on screen.
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    expect(announcePolite).not.toHaveBeenCalled()
+
+    vm.setOutOfRange(1, true)
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    expect(announcePolite.mock.calls).toEqual([
+      ['Panel 2: No data for the date on the time label. Showing 1 Jan 2020, the nearest date it has.'],
+    ])
+
+    // Played back into range and out again, then paused: read again.
+    vm.setOutOfRange(1, false)
+    vm.setOutOfRange(1, true)
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    expect(announcePolite).toHaveBeenCalledTimes(2)
+    // Paused again on the other boundary: a new date is read.
+    vm.sayOutOfRange(1, '31 Dec 2020')
+    expect(announcePolite).toHaveBeenCalledTimes(3)
+
+    // A failure outranks it on screen, so it is not what is read.
+    announcePolite.mockClear()
+    vm.setPanelStreamNotice(1, true)
+    announcePolite.mockClear()
+    vm.sayOutOfRange(1, '1 Jan 2020')
+    expect(announcePolite).not.toHaveBeenCalled()
     vm.dispose()
   })
 
@@ -624,7 +770,9 @@ describe('ViewportManager.setPanelLegend', () => {
     expect(legend).toHaveLength(1)
     const img = legend[0].querySelector('img') as HTMLImageElement
     expect(img.src).toBe('https://example.com/legend.png')
-    expect((legend[0] as HTMLButtonElement).getAttribute('aria-label')).toContain('Chlorophyll')
+    expect((legend[0] as HTMLButtonElement).getAttribute('aria-label')).toBe('Enlarge the legend for Chlorophyll')
+    // The button carries the name; the picture would only repeat it.
+    expect(img.alt).toBe('')
     vm.dispose()
   })
 
@@ -992,5 +1140,78 @@ describe('ViewportManager display notices', () => {
     vm.init(grid, '1')
     expect(() => vm.markPanelDisplayLost(3)).not.toThrow()
     vm.dispose()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Globe names
+// ---------------------------------------------------------------------------
+
+describe('globeLabel', () => {
+  it('names one globe by what it shows', () => {
+    expect(globeLabel({ surface: null, volume: null }, 0, 1)).toBe('Earth')
+    expect(globeLabel({ surface: 'Sea Surface Temperature', volume: null }, 0, 1))
+      .toBe('Sea Surface Temperature')
+  })
+
+  it('says a 3D layer is there, over Earth or a dataset', () => {
+    expect(globeLabel({ surface: null, volume: 'Smoke' }, 0, 1)).toBe('Earth, with Smoke in 3D')
+    expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 0, 1)).toBe('Clouds, with Smoke in 3D')
+  })
+
+  it('numbers a globe when there are several', () => {
+    expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 1, 4))
+      .toBe('Panel 2 of 4: Clouds, with Smoke in 3D')
+  })
+})
+
+describe('ViewportManager globe names', () => {
+  it('names every globe, and numbers them again when the count changes', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    const first = vm.getRendererAt(0) as unknown as FakeMapRendererInstance
+    expect(first.description).toBe('Earth')
+
+    vm.setPanelSubject(0, { surface: 'Clouds', volume: null })
+    expect(first.description).toBe('Clouds')
+
+    vm.setLayout('2h')
+    const second = vm.getRendererAt(1) as unknown as FakeMapRendererInstance
+    expect(first.description).toBe('Panel 1 of 2: Clouds')
+    expect(second.description).toBe('Panel 2 of 2: Earth')
+
+    vm.setLayout('1')
+    expect(first.description).toBe('Clouds')
+    vm.dispose()
+  })
+
+  it('is inert for a slot that does not exist', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    expect(() => vm.setPanelSubject(3, { surface: 'Clouds', volume: null })).not.toThrow()
+    vm.dispose()
+  })
+})
+
+describe('ViewportManager loading overlay', () => {
+  it('says it is loading in the page\'s language, naming the dataset when it can', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '1')
+    vm.setPanelLoading(0, true)
+    const label = grid.querySelector('.panel-loading-label')!
+    expect(label.textContent).toBe('Loading\u2026')
+    vm.setPanelLoading(0, true, 'Clouds')
+    expect(label.textContent).toBe('Loading Clouds\u2026')
+    vm.dispose()
+  })
+})
+
+describe('activePanelAnnouncement', () => {
+  it('says which panel is now active, and what it shows', () => {
+    expect(activePanelAnnouncement(1, 'Clouds')).toBe('Panel 2 is now active, showing Clouds')
+    expect(activePanelAnnouncement(0, null)).toBe('Panel 1 is now active')
   })
 })

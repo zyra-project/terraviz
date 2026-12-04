@@ -864,10 +864,13 @@ function buildList(
  * - **Only transitions.** `refresh` also runs after every toggle,
  *   add and remove, and re-reading the same health each time is how a
  *   live region becomes something people tune out.
- * - **One utterance.** The announcer is `aria-atomic` and each write
- *   replaces the last, so a control window that goes quiet — taking
- *   every output stale in the same tick — has to arrive as one string
- *   or all but the last output is silently dropped.
+ * - **One utterance.** A control window that goes quiet takes every
+ *   output stale in the same tick, and that is one event, so it is
+ *   said as one sentence. It once had to be: the announcer is
+ *   `aria-atomic` and each write replaced the last, so separate
+ *   strings dropped all but the last output. `announcePolite` now
+ *   reads everything said in one frame, but no more than four lines,
+ *   which a rig with more outputs would exceed.
  *
  * A departing output is deliberately not announced. The row vanishing
  * covers a crash and an operator's own Remove alike, and the panel

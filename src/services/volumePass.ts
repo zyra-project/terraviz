@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The volume drawn on MapLibre's globe (`docs/VOLUMETRIC_DATA_PLAN.md`
+ * Part 4, Phase 2c): `VOLUME_MARCH_GLSL` run once per pixel and blended
+ * premultiplied (`ONE, ONE_MINUS_SRC_ALPHA`) over what the globe already
+ * drew. `earthTileLayer` draws it in a layer of its own, the last of its
+ * layers, after the stars and the sun: the stars are opaque and drawn
+ * wherever the globe left the depth buffer empty, and a volume writes no
+ * depth, so drawn before them every part of a column rising past the limb
+ * was painted over. It is therefore also over the atmosphere's tint and
+ * the map's labels, which is where it belongs: an exaggerated column
+ * stands far above the 100 km shell the tint integrates, and anything on
+ * the ground that a column covers on screen lies behind it. The Earth
+ * stays underneath; a volume is not a surface dataset.
+ *
+ * **One triangle over the screen, not the shell mesh** the plan sketches.
+ * The march intersects the shell analytically anyway, so the mesh would
+ * only put fragments on the screen, and two things go wrong when it does:
+ * the back faces of a shell around the planet lie beyond the globe, where
+ * MapLibre's far plane may clip them (the atmosphere draws front faces
+ * because it is thin), and a tessellated sphere's chords cut inside the
+ * true one at the limb, so the volume's silhouette would follow the mesh.
+ * A pixel the shell does not cover costs one ray–sphere test.
+ *
+ * **Every pixel's ray comes from MapLibre's matrix in double precision**
+ * (`pixelRays`), the double copy MapLibre keeps of its globe's matrix
+ * (`modelViewProjectionMatrix`, rather than the float32 `mainMatrix` the
+ * tiles draw with): the camera is the point the matrix sends to
+ * infinity, and the direction through a pixel is linear in its
+ * normalised device coordinates, so three vectors describe them all. That is the parity
+ * page's camera (`scripts/volume-parity`), with its basis read off the
+ * matrix rather than built, so the shader runs exactly the arithmetic
+ * the parity harness checked. Positions cross into the march's frame
+ * (`equirectRtt`'s: longitude 0 on +x, 90°E on +z) by swapping x and z,
+ * since MapLibre's globe puts longitude 0 on +z and 90°E on +x; both
+ * frames are in Earth radii.
+ *
+ * Not yet: the floor lifted by terrain (the march's floor is radius 1,
+ * and the volume is not hidden by terrain in front of it), the controls,
+ * and the 2D companion when the atlas cannot be built. The layer draws
+ * nothing once MapLibre starts its globe-to-Mercator transition, which
+ * this app's zoom limit never reaches: past it the matrix is Mercator's,
+ * whose "camera" would put rays through a sphere that is not there.
+ */
+
+import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, type ColorScale } from '../types/color-scale'
+import type { VolumeLayout } from '../types/volume-layout'
+import { saveVolumeGlState, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
+import { VOLUME_MARCH_GLSL, VOLUME_SAMPLER_TYPES, VOLUME_UNIFORM_TYPES, volumeScaleProblem, volumeUniforms } from './volumeRaymarch'
+import { DEFAULT_VOLUME_VIEW, volumeViewProblem, type VolumeView } from './volumeView'
+
+export type Vec3 = [number, number, number]
+
+/**
+ * The camera and the ray through every pixel, in MapLibre's globe frame
+ * (unit sphere, longitude 0 on +z, 90°E on +x, north on +y): the ray
+ * through normalised device coordinates `(x, y)` runs from `eye` along
+ * `d0 + x · dx + y · dy`.
+ */
+export interface PixelRays {
+  eye: Vec3
+  d0: Vec3
+  dx: Vec3
+  dy: Vec3
+}
+
+/** `m` (column-major) inverted in double precision, or `null` when singular. */
+export function invert4(m: ArrayLike<number>): Float64Array | null {
+  const a = Array.from({ length: 16 }, (_, i) => m[i])
+  const [a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33] = a
+  const b00 = a00 * a11 - a01 * a10
+  const b01 = a00 * a12 - a02 * a10
+  const b02 = a00 * a13 - a03 * a10
+  const b03 = a01 * a12 - a02 * a11
+  const b04 = a01 * a13 - a03 * a11
+  const b05 = a02 * a13 - a03 * a12
+  const b06 = a20 * a31 - a21 * a30
+  const b07 = a20 * a32 - a22 * a30
+  const b08 = a20 * a33 - a23 * a30
+  const b09 = a21 * a32 - a22 * a31
+  const b10 = a21 * a33 - a23 * a31
+  const b11 = a22 * a33 - a23 * a32
+  const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
+  if (!Number.isFinite(det) || det === 0) return null
+  const k = 1 / det
+  return Float64Array.from([
+    (a11 * b11 - a12 * b10 + a13 * b09) * k,
+    (a02 * b10 - a01 * b11 - a03 * b09) * k,
+    (a31 * b05 - a32 * b04 + a33 * b03) * k,
+    (a22 * b04 - a21 * b05 - a23 * b03) * k,
+    (a12 * b08 - a10 * b11 - a13 * b07) * k,
+    (a00 * b11 - a02 * b08 + a03 * b07) * k,
+    (a32 * b02 - a30 * b05 - a33 * b01) * k,
+    (a20 * b05 - a22 * b02 + a23 * b01) * k,
+    (a10 * b10 - a11 * b08 + a13 * b06) * k,
+    (a01 * b08 - a00 * b10 - a03 * b06) * k,
+    (a30 * b04 - a31 * b02 + a33 * b00) * k,
+    (a21 * b02 - a20 * b04 - a23 * b00) * k,
+    (a11 * b07 - a10 * b09 - a12 * b06) * k,
+    (a00 * b09 - a01 * b07 + a02 * b06) * k,
+    (a31 * b01 - a30 * b03 - a32 * b00) * k,
+    (a20 * b03 - a21 * b01 + a22 * b00) * k,
+  ])
+}
+
+/** `inv · (x, y, z, w)`, not divided through. */
+function homogeneous(inv: Float64Array, x: number, y: number, z: number, w: number): number[] {
+  return [0, 1, 2, 3].map(r => inv[r] * x + inv[4 + r] * y + inv[8 + r] * z + inv[12 + r] * w)
+}
+
+/** `(h.xyz − eye · h.w) / w0`: the direction from `eye` to the point `h`
+ *  stands for, kept in homogeneous form so it stays linear in `h`. */
+const toward = (h: number[], eye: Vec3, w0: number): Vec3 => [
+  (h[0] - eye[0] * h[3]) / w0,
+  (h[1] - eye[1] * h[3]) / w0,
+  (h[2] - eye[2] * h[3]) / w0,
+]
+
+/**
+ * The rays of a perspective `matrix` (world to clip, column-major), or
+ * `null` for one that has no camera point (an orthographic matrix sends
+ * nothing to infinity) or does not invert.
+ *
+ * The camera is the world point the matrix sends to `(0, 0, z, 0)`, so
+ * it is `inv · (0, 0, 1, 0)`, whatever the projection's off-centre shift.
+ * A pixel's ray passes through its point on the near plane, `inv · (x, y,
+ * −1, 1)` divided through. Taken before the division, the direction from
+ * the camera, `h.xyz − eye · h.w`, is linear in `(x, y)` for any
+ * projective matrix, so the three vectors are exact, not only for a
+ * perspective one (whose near plane divides by a constant). They are
+ * scaled by the centre's `w`, so for a perspective matrix `d0` is the
+ * vector to the near plane's centre and `dx`, `dy` the steps across it;
+ * the march normalises, so only the sign of that scale matters, and it
+ * holds wherever the near plane is in front of the camera.
+ */
+export function pixelRays(matrix: ArrayLike<number>): PixelRays | null {
+  const inv = invert4(matrix)
+  if (!inv) return null
+  const e = homogeneous(inv, 0, 0, 1, 0)
+  if (!Number.isFinite(e[3]) || Math.abs(e[3]) < 1e-300) return null
+  const eye: Vec3 = [e[0] / e[3], e[1] / e[3], e[2] / e[3]]
+  const h0 = homogeneous(inv, 0, 0, -1, 1)
+  const w0 = h0[3]
+  if (!Number.isFinite(w0) || Math.abs(w0) < 1e-300) return null
+  const d0 = toward(h0, eye, w0)
+  if (!d0.every(Number.isFinite) || Math.hypot(...d0) === 0) return null
+  // Columns 0 and 1 of the inverse: what one unit of x or y adds to `h`.
+  const dx = toward([inv[0], inv[1], inv[2], inv[3]], eye, w0)
+  const dy = toward([inv[4], inv[5], inv[6], inv[7]], eye, w0)
+  return { eye, d0, dx, dy }
+}
+
+/** A position or direction on MapLibre's globe in the march's frame. */
+export function toMarchFrame(v: Vec3): Vec3 {
+  return [v[2], v[1], v[0]]
+}
+
+
+const VERTEX = `#version 300 es
+out vec2 vNdc;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+  vNdc = p;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DArray;
+${VOLUME_MARCH_GLSL}
+uniform vec3 uVolumeEye;
+uniform vec3 uVolumeRay0;
+uniform vec3 uVolumeRayX;
+uniform vec3 uVolumeRayY;
+in vec2 vNdc;
+out vec4 fragColor;
+void main() {
+  vec3 d = uVolumeRay0 + vNdc.x * uVolumeRayX + vNdc.y * uVolumeRayY;
+  fragColor = volumeMarch(uVolumeEye, d, volumeJitter(gl_FragCoord.xy));
+}`
+
+/** The texture units the pass samples on; the layer's later passes bind their own. */
+const UNITS = { uVolume: 0, uVolumeLut: 1, uVolumeLevelLut: 2 } as const satisfies Record<keyof typeof VOLUME_SAMPLER_TYPES, number>
+
+function compile(gl: WebGL2RenderingContext): WebGLProgram {
+  const shaders: WebGLShader[] = []
+  const shader = (type: number, src: string) => {
+    const s = gl.createShader(type)
+    if (!s) throw new Error('volume pass: could not create a shader')
+    shaders.push(s)
+    gl.shaderSource(s, src)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`volume pass: ${gl.getShaderInfoLog(s) ?? 'compile failed'}`)
+    return s
+  }
+  const p = gl.createProgram()
+  if (!p) throw new Error('volume pass: could not create a program')
+  try {
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, VERTEX))
+    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, FRAGMENT))
+    gl.linkProgram(p)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`volume pass: ${gl.getProgramInfoLog(p) ?? 'link failed'}`)
+    return p
+  } catch (e) {
+    gl.deleteProgram(p)
+    throw e
+  } finally {
+    for (const s of shaders) gl.deleteShader(s)
+  }
+}
+
+/** What the pass is asked to draw. */
+export interface VolumeSpec {
+  layout: VolumeLayout
+  scale: ColorScale
+}
+
+/**
+ * The pass on one WebGL2 context: its program, the volume's atlas and
+ * palette, and the view. Build it once the layer has its context and
+ * call `draw` from a layer's `render`. `setVolume` and `addFrame` may run
+ * outside a render (a frame callback, say), so every piece of GL state
+ * they touch is put back. `draw` runs inside one, where MapLibre marks
+ * its cached state dirty after a custom layer: it sets every piece of
+ * state it depends on (blend and its equation, no depth or stencil test,
+ * no scissor, no culling, no rasterizer discard) and leaves them, with
+ * its program, vertex array and texture units 0 to 2, as it set them. It
+ * draws into whatever framebuffer and viewport are bound, which in a
+ * MapLibre render are the canvas's.
+ */
+export class VolumePass {
+  private readonly program: WebGLProgram
+  private readonly vao: WebGLVertexArrayObject
+  private readonly locations = new Map<string, WebGLUniformLocation | null>()
+  private atlas: VolumeAtlas | null = null
+  private lut: WebGLTexture | null = null
+  private spec: VolumeSpec | null = null
+  private view: VolumeView = { ...DEFAULT_VOLUME_VIEW }
+  private failed: string | null = null
+
+  constructor(private readonly gl: WebGL2RenderingContext) {
+    // Reading state back from a lost context returns null for every
+    // parameter, which the restore would trip over with a misleading error.
+    if (gl.isContextLost()) throw new Error('volume pass: the WebGL context is lost')
+    const restore = saveVolumeGlState(gl, true)
+    try {
+      this.program = compile(gl)
+      const vao = gl.createVertexArray()
+      if (!vao) {
+        gl.deleteProgram(this.program)
+        throw new Error('volume pass: could not create a vertex array')
+      }
+      this.vao = vao
+      const names = [...Object.keys(VOLUME_UNIFORM_TYPES), ...Object.keys(UNITS), 'uVolumeEye', 'uVolumeRay0', 'uVolumeRayX', 'uVolumeRayY']
+      for (const n of names) this.locations.set(n, gl.getUniformLocation(this.program, n))
+    } finally {
+      restore()
+    }
+  }
+
+  /** Why the volume is not drawn, when it cannot be: its scale does not
+   *  fit its opacity rule (`volumeScaleProblem`), or the atlas or the
+   *  palette could not be built (a lost context, the GPU out of memory). */
+  get failure(): string | null {
+    return this.failed
+  }
+
+  /** Show a volume, or none. Builds its atlas and palette at once. */
+  setVolume(spec: VolumeSpec | null): void {
+    this.release()
+    this.spec = spec
+    this.failed = null
+    if (!spec) return
+    const refused = volumeScaleProblem(spec.layout, spec.scale)
+    if (refused) {
+      this.failed = refused
+      return
+    }
+    const { gl } = this
+    try {
+      this.atlas = new VolumeAtlas(gl, spec.layout)
+      this.lut = this.paletteTexture(spec.scale)
+    } catch (e) {
+      this.release()
+      this.failed = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  /** Offer one decoded frame to the atlas; `null` with no volume set. */
+  addFrame(source: VolumeFrameSource): AssemblyDecision | null {
+    return this.atlas ? this.atlas.addFrame(source) : null
+  }
+
+  /** How the volume is drawn; throws on a view `volumeViewProblem` refuses. */
+  setView(view: VolumeView): void {
+    const problem = volumeViewProblem(view)
+    if (problem) throw new RangeError(`volume pass: ${problem}`)
+    this.view = { ...view }
+  }
+
+  /** A palette as the march samples it: `COLOR_SCALE_LUT_SIZE` × 1, `NEAREST`, never decoded as sRGB. */
+  private paletteTexture(scale: ColorScale): WebGLTexture {
+    const { gl } = this
+    const restore = saveVolumeGlState(gl, false)
+    const t = gl.createTexture()
+    try {
+      if (!t) throw new Error('volume pass: could not create the palette')
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, t)
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0)
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COLOR_SCALE_LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildColorScaleLut(scale))
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      return t
+    } catch (e) {
+      if (t) gl.deleteTexture(t)
+      throw e
+    } finally {
+      restore()
+    }
+  }
+
+  /**
+   * Draw over the current framebuffer with MapLibre's world-to-clip
+   * `matrix` for its globe (the unit sphere, longitude 0 on +z). Returns
+   * whether anything was drawn: nothing is before the first timestep is
+   * assembled, or for a matrix with no camera.
+   */
+  draw(matrix: ArrayLike<number>): boolean {
+    const { gl, atlas, lut, spec } = this
+    const volume = atlas?.texture
+    if (!atlas || !volume || !lut || !spec || gl.isContextLost()) return false
+    const rays = pixelRays(matrix)
+    if (!rays) return false
+    gl.useProgram(this.program)
+    const loc = (n: string) => this.locations.get(n) ?? null
+    const values = volumeUniforms(spec, this.view)
+    for (const name of Object.keys(VOLUME_UNIFORM_TYPES) as Array<keyof typeof VOLUME_UNIFORM_TYPES>) {
+      const type = VOLUME_UNIFORM_TYPES[name]
+      const v = values[name]
+      const l = loc(name)
+      switch (type) {
+        case 'vec4': gl.uniform4fv(l, v as number[]); break
+        case 'ivec4': gl.uniform4iv(l, v as number[]); break
+        case 'vec2': gl.uniform2fv(l, v as number[]); break
+        case 'float': gl.uniform1f(l, v as number); break
+        case 'int': gl.uniform1i(l, v as number); break
+        case 'bool': gl.uniform1i(l, v ? 1 : 0); break
+        default: {
+          const unhandled: never = type
+          throw new Error(`volume pass: no setter for a ${String(unhandled)} uniform`)
+        }
+      }
+    }
+    gl.uniform3fv(loc('uVolumeEye'), toMarchFrame(rays.eye))
+    gl.uniform3fv(loc('uVolumeRay0'), toMarchFrame(rays.d0))
+    gl.uniform3fv(loc('uVolumeRayX'), toMarchFrame(rays.dx))
+    gl.uniform3fv(loc('uVolumeRayY'), toMarchFrame(rays.dy))
+    const bind = (unit: number, target: number, t: WebGLTexture) => {
+      gl.activeTexture(gl.TEXTURE0 + unit)
+      gl.bindTexture(target, t)
+    }
+    bind(UNITS.uVolume, gl.TEXTURE_2D_ARRAY, volume)
+    bind(UNITS.uVolumeLut, gl.TEXTURE_2D, lut)
+    bind(UNITS.uVolumeLevelLut, gl.TEXTURE_2D, atlas.levelLut)
+    for (const [name, unit] of Object.entries(UNITS)) gl.uniform1i(loc(name), unit)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.enable(gl.BLEND)
+    gl.blendEquation(gl.FUNC_ADD)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    for (const cap of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) gl.disable(cap)
+    gl.colorMask(true, true, true, true)
+    gl.bindVertexArray(this.vao)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    return true
+  }
+
+  private release(): void {
+    this.atlas?.dispose()
+    this.atlas = null
+    if (this.lut) this.gl.deleteTexture(this.lut)
+    this.lut = null
+  }
+
+  dispose(): void {
+    this.release()
+    this.spec = null
+    this.gl.deleteProgram(this.program)
+    this.gl.deleteVertexArray(this.vao)
+  }
+}
