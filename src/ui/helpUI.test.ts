@@ -2,6 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { until } from '../test-utils'
 
 // Mock chatUI so importing helpUI doesn't pull in the full chat module
 vi.mock('./chatUI', () => ({
@@ -21,10 +22,12 @@ vi.mock('../services/screenshotService', () => ({
 }))
 
 // Import after mocks are set up
-import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset } from './helpUI'
+import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled, withRatingsBullet } from './helpUI'
 
 function setupDom(): void {
   document.body.innerHTML = `
+    <div id="a11y-announcer" aria-live="polite"></div>
+    <button id="help-trigger-browse" aria-expanded="false">?</button>
     <button id="help-trigger" aria-expanded="false">
       <span class="help-trigger-icon">?</span>
       <span class="help-trigger-label">Help</span>
@@ -106,6 +109,19 @@ describe('helpUI', () => {
       expect(guide.innerHTML).toContain('Talking to Orbit')
     })
 
+    it("ends the Orbit section's list with the bullet on rating replies", () => {
+      openHelp()
+      const items = document.querySelectorAll('.help-guide-section-orbit ul > li')
+      const last = items[items.length - 1]
+      expect(items.length).toBeGreaterThan(1)
+      expect(last.classList.contains('help-guide-ratings')).toBe(true)
+      expect(last.classList.contains('hidden')).toBe(false)
+      // Named as a screen reader announces the buttons, not only by shape.
+      expect(last.textContent).toContain('Good response and Bad response buttons')
+      // One list, so a screen reader counts the bullet with the others.
+      expect(document.querySelectorAll('.help-guide-section-orbit ul')).toHaveLength(1)
+    })
+
     it('traps Tab focus inside the dialog', () => {
       openHelp()
       // Switch to the feedback tab so there are multiple focusable
@@ -176,6 +192,168 @@ describe('helpUI', () => {
       guideTab.dispatchEvent(evt)
       expect(guideTab.getAttribute('aria-selected')).toBe('true')
       expect(evt.defaultPrevented).toBe(false)
+    })
+  })
+
+  describe('a node with feedback turned off (setFeedbackEnabled)', () => {
+    afterEach(() => setFeedbackEnabled(true))
+
+    const isHidden = (id: string) => document.getElementById(id)!.classList.contains('hidden')
+
+    it('opens on the Guide tab alone, with no form built', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      expect(isHidden('help-tab-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-guide')).toBe(false)
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+      expect(document.activeElement).toBe(document.getElementById('help-tab-guide'))
+    })
+
+    it("renders the guide with the bullet on rating Orbit's replies hidden", () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      const bullet = document.querySelector('.help-guide-section-orbit .help-guide-ratings')!
+      expect(document.getElementById('help-tabpanel-guide')!.innerHTML).toContain('Talking to Orbit')
+      expect(bullet.classList.contains('hidden')).toBe(true)
+    })
+
+    it('hides that bullet in a guide rendered before the switch, and brings it back', () => {
+      openHelp()
+      const bullet = document.querySelector('.help-guide-section-orbit .help-guide-ratings')!
+      expect(bullet.classList.contains('hidden')).toBe(false)
+      setFeedbackEnabled(false)
+      expect(bullet.classList.contains('hidden')).toBe(true)
+      setFeedbackEnabled(true)
+      expect(bullet.classList.contains('hidden')).toBe(false)
+    })
+
+    it('leaves arrow keys on the lone Guide tab alone', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      const guideTab = document.getElementById('help-tab-guide')!
+      const evt = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      guideTab.dispatchEvent(evt)
+      expect(guideTab.getAttribute('aria-selected')).toBe('true')
+      expect(evt.defaultPrevented).toBe(false)
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+    })
+
+    it('labels both triggers as Help alone, keys included', () => {
+      setFeedbackEnabled(false)
+      for (const id of ['help-trigger', 'help-trigger-browse']) {
+        const trigger = document.getElementById(id)!
+        expect(trigger.getAttribute('aria-label')).toBe('Help')
+        expect(trigger.getAttribute('title')).toBe('Help')
+        expect(trigger.getAttribute('data-i18n-aria-label')).toBe('help.button.label')
+        expect(trigger.getAttribute('data-i18n-title')).toBe('help.button.label')
+      }
+    })
+
+    it('refuses the Feedback tab even when it is clicked', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      document.getElementById('help-tab-feedback')!.click()
+      expect(document.getElementById('help-tab-guide')!.getAttribute('aria-selected')).toBe('true')
+      expect(isHidden('help-tabpanel-feedback')).toBe(true)
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+    })
+
+    it('says why when it takes away a form that was showing', async () => {
+      openHelp()
+      document.getElementById('help-tab-feedback')!.click()
+      setFeedbackEnabled(false)
+      const announcer = document.getElementById('a11y-announcer')!
+      await until(() => announcer.textContent !== '', 'the announcement')
+      expect(announcer.textContent).toBe("Feedback isn't available on this site. Showing the guide.")
+    })
+
+    it('announces nothing when the panel was not showing the form', () => {
+      openHelp()
+      const announcer = document.getElementById('a11y-announcer')!
+      announcer.textContent = 'earlier'
+      setFeedbackEnabled(false)
+      // announcePolite clears the region synchronously before writing.
+      expect(announcer.textContent).toBe('earlier')
+    })
+
+    it('sends nothing when the switch lands while a screenshot is captured', async () => {
+      const { captureFullScreen } = await import('../services/screenshotService')
+      let finishCapture: (v: string) => void = () => {}
+      vi.mocked(captureFullScreen).mockImplementationOnce(
+        () => new Promise<string>(resolve => { finishCapture = resolve }),
+      )
+      openHelp()
+      document.getElementById('help-tab-feedback')!.click()
+      const textarea = document.getElementById('help-feedback-message') as HTMLTextAreaElement
+      textarea.value = 'A report the node would discard'
+      ;(document.getElementById('help-feedback-screenshot') as HTMLInputElement).checked = true
+      const submit = document.getElementById('help-feedback-submit') as HTMLButtonElement
+      const form = document.getElementById('help-feedback-form') as HTMLFormElement
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      expect(submit.disabled).toBe(true)
+
+      setFeedbackEnabled(false)
+      finishCapture('data:image/jpeg;base64,fake')
+
+      // The handler re-enables its button on every exit path.
+      await until(() => !submit.disabled, 'the submit handler to finish')
+      expect(submitMock).not.toHaveBeenCalled()
+    })
+
+    it('builds the form at once when switched back on with the panel open', () => {
+      setFeedbackEnabled(false)
+      openHelp()
+      setFeedbackEnabled(true)
+      document.getElementById('help-tab-feedback')!.click()
+      expect(document.getElementById('help-feedback-form')).toBeTruthy()
+    })
+
+    it('keeps the tab hidden across a re-init', () => {
+      setFeedbackEnabled(false)
+      setupDom()
+      initHelpUI()
+      expect(isHidden('help-tab-feedback')).toBe(true)
+      expect(document.getElementById('help-trigger')!.getAttribute('aria-label')).toBe('Help')
+    })
+
+    it('removes a form already showing and moves focus to the Guide tab', () => {
+      openHelp()
+      document.getElementById('help-tab-feedback')!.click()
+      const textarea = document.getElementById('help-feedback-message') as HTMLTextAreaElement
+      textarea.value = 'A report the node would discard'
+      textarea.focus()
+      expect(document.activeElement).toBe(textarea)
+
+      setFeedbackEnabled(false)
+
+      expect(document.getElementById('help-feedback-form')).toBeNull()
+      expect(isHidden('help-tabpanel-feedback')).toBe(true)
+      expect(isHidden('help-tabpanel-guide')).toBe(false)
+      const guideTab = document.getElementById('help-tab-guide')!
+      expect(guideTab.getAttribute('aria-selected')).toBe('true')
+      expect(document.activeElement).toBe(guideTab)
+      expect(submitMock).not.toHaveBeenCalled()
+    })
+
+    it('leaves focus alone when it was not on the feedback tab or form', () => {
+      openHelp()
+      const closeBtn = document.getElementById('help-close')!
+      closeBtn.focus()
+      setFeedbackEnabled(false)
+      expect(document.activeElement).toBe(closeBtn)
+    })
+
+    it('restores the tab, the form and the label when switched back on', () => {
+      setFeedbackEnabled(false)
+      setFeedbackEnabled(true)
+      openHelp()
+      expect(isHidden('help-tab-feedback')).toBe(false)
+      document.getElementById('help-tab-feedback')!.click()
+      expect(document.getElementById('help-feedback-form')).toBeTruthy()
+      const trigger = document.getElementById('help-trigger')!
+      expect(trigger.getAttribute('aria-label')).toBe('Open help and feedback')
+      expect(trigger.getAttribute('data-i18n-aria-label')).toBe('help.trigger.aria')
     })
   })
 
@@ -300,5 +478,30 @@ describe('helpUI', () => {
         vi.useRealTimers()
       }
     })
+  })
+})
+
+describe('withRatingsBullet: where a translation puts the ratings bullet', () => {
+  const bullet = 'Rate it'
+
+  it('joins the last list, so the guide keeps one list', () => {
+    expect(withRatingsBullet('<h3>O</h3><ul><li>a</li></ul>', bullet, true))
+      .toBe('<h3>O</h3><ul><li>a</li><li class="help-guide-ratings">Rate it</li></ul>')
+  })
+
+  it('joins a numbered list rather than starting a second one', () => {
+    expect(withRatingsBullet('<ol><li>a</li></ol>', bullet, true))
+      .toBe('<ol><li>a</li><li class="help-guide-ratings">Rate it</li></ol>')
+  })
+
+  it('gives a blob with no list one of its own, hidden as a whole', () => {
+    // Hiding only the item would leave an empty list for a screen reader.
+    expect(withRatingsBullet('<p>Orbit</p>', bullet, false))
+      .toBe('<p>Orbit</p><ul class="help-guide-ratings hidden"><li>Rate it</li></ul>')
+  })
+
+  it('leaves an empty section empty', () => {
+    expect(withRatingsBullet('', bullet, true)).toBe('')
+    expect(withRatingsBullet('  ', bullet, true)).toBe('  ')
   })
 })

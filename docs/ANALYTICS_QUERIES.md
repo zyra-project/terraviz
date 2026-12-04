@@ -234,7 +234,58 @@ genuine settles still emit). Interaction means a press, a touch, and
 from December 2026 a keyboard or wheel move, whose settles were
 dropped before then while auto-rotate was on. Also from December
 2026, `mercator` rows (the catalog's Map view, which can no longer be
-turned or tilted) always carry `bearing` and `pitch` 0.
+turned or tilted) always carry `bearing` and `pitch` 0. **Until
+December 2026 the exclusion held only in a single-globe layout**;
+see below.
+
+"December 2026" here means when each node deployed the change, and on
+desktop the first release carrying it: `app_version` on
+`session_start` separates desktop builds, while web rows can only be
+split by the node's deploy date.
+
+**From December 2026: one row per settle, in every layout.** Three
+kinds of row stop:
+
+- **Multi-globe layouts: the moves that keep panels in step.** The
+  panels follow the moving one by `jumpTo` on every frame of its
+  motion, and each `jumpTo` ended with a `moveend`. Moving one of N
+  globes emitted N−1 rows per animation frame, from the other
+  panels' `slot_index` values, and auto-rotate's sweep was emitted
+  from every panel it reached by sync, for as long as it ran (the
+  Tools toggle, or a tour's `setGlobeRotationRate`): exactly the
+  latitude band the exclusion above exists to keep out. The client's
+  budget let 30 a minute through, so that much reached Analytics
+  Engine, and the moved panel's own settle was often among what it
+  dropped. Now only the panel moved reports.
+- **Every layout: the ease a press cuts off.** A press on a spinning
+  globe cancels auto-rotate's ease, which ends with a `moveend` where
+  the spin was, not where anyone looked. That row stops, so a press
+  that stops the spin and moves nothing reports no settle; the
+  camera's next settle does. A press that is a click still sends
+  `map_click`.
+- **Every layout, single globe included: a move that changed
+  nothing** since the camera last rested. The largest source is a
+  resize: MapLibre ends every `resize()` with a `moveend` at the same
+  camera, and the page resizes a globe whenever its box changes, so
+  each frame of a window being resized, devtools opening, a phone
+  turning, and every panel on a layout change sent a row. Smaller
+  ones: `+` at the zoom limit (MapLibre still runs it, and ends it as
+  an ease), and a tour step or reset flight that lands where the
+  camera already is, so counts per tour step can drop. A return to
+  an earlier position still reports.
+
+**Reading rows from before the change.** `slot_index` alone cannot
+separate the synced rows: slot `'0'` rows were emitted too whenever
+another panel moved, including the auto-rotate band. Drop whole
+sessions instead, by `index1`: those with a `layout_changed` to a
+multi-panel layout, or any `camera_settled` row whose `slot_index`
+is not `'0'` (which catches a session opened in a multi-panel layout
+by address). The other two kinds cannot be told apart from a real
+settle after the fact. A cut-off ease is one row per press. A move
+that changed nothing is a row per no-op key, but resizes come in
+bursts, one row a frame while a window is dragged, up to the 30-a-
+minute budget: a run of rows from one session at one camera within a
+few seconds is most likely a resize, not attention held there.
 
 ### `map_click` (Tier A)
 
