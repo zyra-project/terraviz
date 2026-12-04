@@ -12,7 +12,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
  * ViewportManager that the menu talks to (getAll, getPrimary).
  */
 
-import { initToolsMenu, syncToolsMenuState, isToolsMenuOpen, pulseBrowseButton } from './toolsMenuUI'
+import {
+  initToolsMenu,
+  syncToolsMenuState,
+  isToolsMenuOpen,
+  pulseBrowseButton,
+  seedPanelTerrain,
+  syncTerrainToPrimary,
+  resetTerrain,
+} from './toolsMenuUI'
 import { createFullscreenController } from '../services/windowChrome'
 import { until } from '../test-utils'
 
@@ -818,6 +826,20 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
     expect(announce).toHaveBeenCalledWith('3D terrain on')
   })
 
+  it('takes the primary as the truth when it is not the first panel', () => {
+    const vm = makeViewports(2)
+    vm.getPrimary.mockReturnValue(vm.renderers[1])
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(vm.renderers[0].toggleTerrain).not.toHaveBeenCalled()
+  })
+
   it('emits settings_changed only for a change that was applied', async () => {
     const emitterMod = await import('../analytics/emitter')
     const { setTier } = await import('../analytics/config')
@@ -847,6 +869,111 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
     vm.renderers[0].toggleTerrain.mockImplementation(() => true)
     terrainBtn().click()
     expect(terrainEvents()).toHaveLength(1)
+  })
+})
+
+describe('toolsMenuUI — terrain outside the click', () => {
+  /** A panel that draws terrain once its style has parsed, as
+   *  `MapRenderer.toggleTerrain` does, with a `style.load` to fire. */
+  function panel(parsed = true) {
+    const listeners: Array<() => void> = []
+    const state = { parsed, drawn: false }
+    return {
+      state,
+      toggleTerrain: vi.fn((v: boolean) => {
+        if (state.parsed) state.drawn = v
+        return state.drawn
+      }),
+      isTerrainEnabled: vi.fn(() => state.drawn),
+      getMap: () => ({ once: (_type: 'style.load', fn: () => void) => { listeners.push(fn) } }),
+      parse() {
+        state.parsed = true
+        for (const fn of listeners.splice(0)) fn()
+      },
+      listeners,
+    }
+  }
+  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+
+  beforeEach(() => {
+    initToolsMenu(makeViewports(1) as any)
+  })
+
+  describe('seedPanelTerrain', () => {
+    it('applies the button at once to a panel whose style has parsed', () => {
+      syncToolsMenuState({ terrain: true })
+      const p = panel()
+      seedPanelTerrain(p as any)
+      expect(p.state.drawn).toBe(true)
+      expect(p.listeners).toHaveLength(0)
+    })
+
+    it('waits for the style to parse, then reads the button', () => {
+      syncToolsMenuState({ terrain: true })
+      const p = panel(false)
+      seedPanelTerrain(p as any)
+      expect(p.state.drawn).toBe(false)
+      expect(p.listeners).toHaveLength(1)
+
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+
+    it('honours a press made while the style was parsing', () => {
+      syncToolsMenuState({ terrain: true })
+      const p = panel(false)
+      seedPanelTerrain(p as any)
+      syncToolsMenuState({ terrain: false })
+      p.parse()
+      expect(p.toggleTerrain).toHaveBeenLastCalledWith(false)
+      expect(p.state.drawn).toBe(false)
+    })
+
+    it('needs no wait when the button is off', () => {
+      const p = panel(false)
+      seedPanelTerrain(p as any)
+      expect(p.listeners).toHaveLength(0)
+    })
+  })
+
+  describe('syncTerrainToPrimary', () => {
+    it('makes a promoted panel draw what the button shows', () => {
+      syncToolsMenuState({ terrain: true })
+      const p = panel()
+      syncTerrainToPrimary({ getPrimary: () => p } as any)
+      expect(p.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+
+    it('turns the button off when the promoted panel cannot draw it', () => {
+      syncToolsMenuState({ terrain: true })
+      const p = panel(false)
+      syncTerrainToPrimary({ getPrimary: () => p } as any)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      expect(terrainBtn().classList.contains('active')).toBe(false)
+    })
+  })
+
+  describe('resetTerrain', () => {
+    it('turns terrain off on every panel and the button with it', () => {
+      syncToolsMenuState({ terrain: true })
+      const panels = [panel(), panel()]
+      for (const p of panels) p.state.drawn = true
+      resetTerrain({ getAll: () => panels, getPrimary: () => panels[0] } as any)
+
+      for (const p of panels) expect(p.state.drawn).toBe(false)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    })
+
+    it('leaves the button on when the primary could not turn terrain off', () => {
+      syncToolsMenuState({ terrain: false })
+      const p = panel()
+      p.state.drawn = true
+      p.state.parsed = false
+      resetTerrain({ getAll: () => [p], getPrimary: () => p } as any)
+
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
   })
 })
 

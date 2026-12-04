@@ -791,7 +791,7 @@ export class MapRenderer implements GlobeRenderer {
     // Terrain turned on before the layer existed (the style parses a
     // frame after construction, the layer waits for `load`), so its
     // effects sphere is inflated to cover the mesh MapLibre is drawing.
-    if (this.terrainEnabled) {
+    if (this.isTerrainEnabled()) {
       this.earthLayer.setTerrainExaggeration(MapRenderer.TERRAIN_EXAGGERATION)
     }
 
@@ -1085,48 +1085,50 @@ export class MapRenderer implements GlobeRenderer {
    *  earth layer's effects sphere must use the same number. */
   private static readonly TERRAIN_EXAGGERATION = 5
 
-  /** Whether terrain is drawn. Only {@link toggleTerrain} changes it, and
-   *  only once MapLibre has accepted the change. */
-  private terrainEnabled = false
-
-  /** Whether 3D terrain is drawn. */
+  /** Whether 3D terrain is drawn, as MapLibre has it rather than as it
+   *  was last asked for: a `setTerrain` that does not apply need not
+   *  throw (a spec that fails validation is reported as an event). */
   isTerrainEnabled(): boolean {
-    return this.terrainEnabled
+    return this.map?.getTerrain() != null
   }
 
   /**
    * Turn 3D terrain elevation on or off (flip it with no argument), and
    * return whether terrain is drawn afterwards. That is the requested
    * state when the change was applied, and the unchanged state when it
-   * was refused, so a caller can compare the two to tell.
+   * was refused, so a caller can compare the two to tell. Asking for
+   * the state already drawn does nothing, so MapLibre does not rebuild
+   * its terrain mesh.
    *
    * The precondition is MapLibre's own: `setTerrain` needs the style
    * *parsed*, and throws until it is. It does not need every source
    * *loaded*, which is what `isStyleLoaded()` asks and what this once
    * checked: that is false whenever any tile is still arriving, which
    * while the globe auto-rotates is most of the time, so a click often
-   * did nothing. The style here is an object handed to the constructor
-   * (see `buildGlobeLayers`), parsed one frame after construction, so a
-   * refusal is now limited to that first frame.
+   * did nothing. MapLibre parses the style object this renderer hands it
+   * on the first animation frame after construction (`style.load`
+   * fires then), so on a visible page a refusal is limited to that
+   * frame. A page in a background tab runs no animation frames and
+   * refuses until it is shown, and so does a map whose WebGL context is
+   * lost.
    *
    * MapLibre's terrain mesh and the earth layer's effects sphere change
    * together, here and nowhere else; `buildGlobeLayers` seeds a layer
    * built after terrain was turned on.
    */
   toggleTerrain(enabled?: boolean): boolean {
-    if (!this.map) return this.terrainEnabled
-    const target = enabled ?? !this.terrainEnabled
-    if (target === this.terrainEnabled) return target
-    const exaggeration = MapRenderer.TERRAIN_EXAGGERATION
+    if (!this.map) return false
+    const drawn = this.isTerrainEnabled()
+    const target = enabled ?? !drawn
+    if (target === drawn) return drawn
     try {
-      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration } : null)
+      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration: MapRenderer.TERRAIN_EXAGGERATION } : null)
     } catch (err) {
-      logger.warn('[MapRenderer] 3D terrain not changed; the map style is not ready:', err)
-      return this.terrainEnabled
+      logger.warn('[MapRenderer] 3D terrain not changed:', err)
     }
-    this.terrainEnabled = target
-    this.earthLayer?.setTerrainExaggeration(target ? exaggeration : 0)
-    return target
+    const now = this.isTerrainEnabled()
+    this.earthLayer?.setTerrainExaggeration(now ? MapRenderer.TERRAIN_EXAGGERATION : 0)
+    return now
   }
 
   /** Toggle auto-rotation and return the new state. */

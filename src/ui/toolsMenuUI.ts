@@ -40,6 +40,7 @@
  */
 
 import type { ViewportManager, ViewLayout } from '../services/viewportManager'
+import type { MapRenderer } from '../services/mapRenderer'
 import { updateMapControlsPosition } from './mapControlsUI'
 import { openPrivacyUI } from './privacyUI'
 import { openAnalyzeUI } from './analyzeUI'
@@ -625,8 +626,8 @@ export function initToolsMenu(
       return
     }
     // A sibling whose style has not parsed yet refuses too. It is a
-    // panel still being built, and it reads this button when its map
-    // loads (`onViewportLayoutChange` in main.ts), so it catches up.
+    // panel still being built, and it reads this button when its style
+    // parses (`seedPanelTerrain`), so it catches up.
     for (const r of viewports.getAll()) {
       if (r !== primary) r.toggleTerrain(next)
     }
@@ -830,6 +831,63 @@ export function pulseBrowseButton(): void {
 function setButtonState(btn: HTMLElement, active: boolean): void {
   btn.classList.toggle('active', active)
   btn.setAttribute('aria-pressed', String(active))
+}
+
+// --- Terrain beyond the button's own click ---
+//
+// The terrain button reports what the primary globe draws. These keep
+// that true where something other than a click changes the panels:
+// a panel added by a layout change, a panel promoted to primary, and
+// Home. They live here rather than in main.ts so the button's rule is
+// written once, and so they can be tested (main.ts exports nothing).
+
+function terrainButton(): HTMLElement | null {
+  return document.getElementById('tools-menu-terrain')
+}
+
+function terrainWanted(): boolean {
+  return terrainButton()?.classList.contains('active') ?? false
+}
+
+/**
+ * Give a panel added by a layout change the terrain the button shows,
+ * as soon as the panel can draw it. A new panel's style parses a frame
+ * after its map is made (`MapRenderer.toggleTerrain`), so it usually
+ * refuses here and takes the button's state on `style.load`, read then
+ * rather than now, so a press in between reaches it. Not on `load`,
+ * which waits for every source and never comes when the basemap host
+ * hangs, leaving the panel flat beside panels that are not.
+ */
+export function seedPanelTerrain(renderer: MapRenderer): void {
+  const want = terrainWanted()
+  if (renderer.toggleTerrain(want) === want) return
+  renderer.getMap()?.once('style.load', () => {
+    renderer.toggleTerrain(terrainWanted())
+  })
+}
+
+/**
+ * A panel just promoted to primary draws what the button shows, and the
+ * button then shows what it draws. That way round because the button is
+ * the visitor's choice: setting the button from a promoted panel that
+ * had not yet caught up would turn terrain off for every panel. It has
+ * always caught up by the time a person can promote it, so the second
+ * half only matters where it could not apply.
+ */
+export function syncTerrainToPrimary(viewports: ViewportManager): void {
+  const btn = terrainButton()
+  const primary = viewports.getPrimary()
+  if (!btn || !primary) return
+  setButtonState(btn, primary.toggleTerrain(terrainWanted()))
+}
+
+/** Home: terrain off on every panel, and the button set from what the
+ *  primary then draws rather than assuming the reset took. Silent, as
+ *  the rest of Home's reset of the view toggles is. */
+export function resetTerrain(viewports: ViewportManager): void {
+  for (const r of viewports.getAll()) r.toggleTerrain(false)
+  const btn = terrainButton()
+  if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
 }
 
 /**

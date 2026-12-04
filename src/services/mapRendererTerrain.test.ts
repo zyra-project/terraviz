@@ -32,17 +32,22 @@ import { MapRenderer } from './mapRenderer'
 
 const NOT_PARSED = new Error('Style is not done loading.')
 
-/** A map whose `setTerrain` behaves as MapLibre's does: it throws until
- *  the style has parsed, and does not care whether tiles are loading. */
+/** A map whose `setTerrain` and `getTerrain` behave as MapLibre's do:
+ *  it throws until the style has parsed, does not care whether tiles are
+ *  loading, and a spec that fails validation changes nothing without
+ *  throwing. */
 function fakeMap(opts: { parsed?: boolean; tilesLoading?: boolean } = {}) {
-  const state = { parsed: opts.parsed ?? true }
+  const state = { parsed: opts.parsed ?? true, invalid: false, terrain: null as unknown }
   return {
     state,
     // What the old guard read: false while any tile is still arriving.
     isStyleLoaded: vi.fn(() => !(opts.tilesLoading ?? false)),
-    setTerrain: vi.fn((_spec: unknown) => {
+    setTerrain: vi.fn((spec: unknown) => {
       if (!state.parsed) throw NOT_PARSED
+      if (state.invalid) return
+      state.terrain = spec
     }),
+    getTerrain: vi.fn(() => state.terrain),
     addLayer: vi.fn(),
     moveLayer: vi.fn(),
     setSky: vi.fn(),
@@ -105,13 +110,25 @@ describe('toggleTerrain', () => {
     expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
   })
 
-  it('reports terrain still off when the style has not parsed, and touches nothing', () => {
+  it('reports terrain still off when the style has not parsed, and leaves the sphere flat', () => {
     const map = fakeMap({ parsed: false })
     const r = rendererWith(map)
 
     expect(r.toggleTerrain(true)).toBe(false)
     expect(r.isTerrainEnabled()).toBe(false)
-    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalledWith(5)
+  })
+
+  it('reports what MapLibre has when a change applies without throwing', () => {
+    // MapLibre reports a spec that fails validation as an error event and
+    // returns, so "did not throw" is not "applied".
+    const map = fakeMap()
+    map.state.invalid = true
+    const r = rendererWith(map)
+
+    expect(r.toggleTerrain(true)).toBe(false)
+    expect(r.isTerrainEnabled()).toBe(false)
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalledWith(5)
   })
 
   it('reports terrain still on when turning it off is refused', () => {
@@ -164,7 +181,12 @@ describe('toggleTerrain', () => {
 })
 
 describe('buildGlobeLayers and terrain', () => {
-  it('inflates a layer built after terrain was turned on', () => {
+  const build = (r: MapRenderer, trigger: 'load' | 'deadline') =>
+    (r as unknown as Internals).buildGlobeLayers(document.createElement('div'), trigger)
+
+  // `deadline` is the path taken when `load` never fires (the basemap
+  // host hangs); terrain turned on in that wait must still reach it.
+  it.each(['load', 'deadline'] as const)('inflates a layer built on %s after terrain was turned on', (trigger) => {
     // The style parses a frame after construction; the layer waits for
     // `load` (or the deadline). Terrain turned on in between drew
     // MapLibre's mesh with the effects sphere at ground level.
@@ -173,14 +195,22 @@ describe('buildGlobeLayers and terrain', () => {
     expect(r.toggleTerrain(true)).toBe(true)
     expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
 
-    ;(r as unknown as Internals).buildGlobeLayers(document.createElement('div'), 'load')
+    build(r, trigger)
 
     expect(earthLayer.setTerrainExaggeration).toHaveBeenCalledWith(5)
   })
 
   it('leaves a layer flat when terrain is off', () => {
     const r = rendererWith(fakeMap(), false)
-    ;(r as unknown as Internals).buildGlobeLayers(document.createElement('div'), 'load')
+    build(r, 'load')
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+  })
+
+  it('leaves a layer flat when terrain was turned on and off again before it was built', () => {
+    const r = rendererWith(fakeMap(), false)
+    r.toggleTerrain(true)
+    r.toggleTerrain(false)
+    build(r, 'load')
     expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
   })
 })

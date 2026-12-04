@@ -36,7 +36,7 @@ import {
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
 import { updateMapControlsPosition } from './ui/mapControlsUI'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, resetTerrain } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
 import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled } from './ui/chatUI'
@@ -3290,20 +3290,20 @@ class InteractiveSphere {
       // We read state from the DOM button classes rather than
       // querying a renderer, since the new renderers may still be
       // mid-style-load when this fires. Read when the seed runs,
-      // not now: a toggle pressed while a new panel's map is still
-      // loading reaches the panels that exist, and a new one whose
-      // style had not parsed refuses it (`toggleTerrain`), so it
-      // would otherwise come up with the state from before the press.
+      // not now, so a toggle pressed while a new panel is still
+      // loading, which that panel may have refused, reaches it.
+      // Terrain needs only the style parsed and is seeded then;
+      // labels and borders wait for `load`.
       const toolActive = (id: string): boolean =>
         document.getElementById(id)?.classList.contains('active') ?? false
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
         if (!newRenderer) continue
+        seedPanelTerrain(newRenderer)
         const map = newRenderer.getMap()
         const applyOverlayState = () => {
           newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))
           newRenderer.toggleBoundaries?.(toolActive('tools-menu-borders'))
-          newRenderer.toggleTerrain(toolActive('tools-menu-terrain'))
         }
         if (map && map.isStyleLoaded()) {
           applyOverlayState()
@@ -3346,6 +3346,11 @@ class InteractiveSphere {
     // dataset-swap teardown, which `notifyAnalyzeDatasetChanged` below
     // would miss whenever both panels hold the same row.
     closeAnalyzeUI()
+
+    // The terrain button reports the primary, and a panel promoted
+    // before it caught up with the button would otherwise sit flat
+    // under a button that says on.
+    syncTerrainToPrimary(this.viewports)
 
     // Rewire video sync to the new primary's video (if any)
     this.detachPrimaryVideoSync()
@@ -4472,12 +4477,11 @@ class InteractiveSphere {
     for (const r of this.viewports.getAll()) {
       r.toggleLabels?.(false)
       r.toggleBoundaries?.(false)
-      r.toggleTerrain(false)
     }
-    // The terrain button reports what the primary draws, as its click
-    // handler does, rather than assuming the reset took.
-    const terrainDrawn = this.viewports.getPrimary()?.isTerrainEnabled() ?? false
-    syncToolsMenuState({ labels: false, borders: false, terrain: terrainDrawn, autoRotate: false })
+    // Terrain's button reports what the primary draws, so it is set
+    // from the reset's result rather than assumed off.
+    resetTerrain(this.viewports)
+    syncToolsMenuState({ labels: false, borders: false, autoRotate: false })
     this.clearDatasetUrl('push')
 
     this.showLoadingScreen('Loading Earth\u2026', 20)
