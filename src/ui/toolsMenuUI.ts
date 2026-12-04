@@ -630,7 +630,9 @@ export function initToolsMenu(
       // siblings stay as they are, in step with the primary. A globe
       // whose graphics were reset will not recover without a reload,
       // so it gets its panel's notice rather than "try again".
-      announce?.(t(primary?.hasLostGraphics() ? 'viewport.panel.displayLost' : 'tools.announce.terrain.notReady'))
+      announce?.(primary?.hasLostGraphics()
+        ? panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost'))
+        : t('tools.announce.terrain.notReady'))
       return
     }
     terrainChoice = next
@@ -857,6 +859,15 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
  * Set by an applied press, by Home and by `syncToolsMenuState`.
  */
 let terrainChoice = false
+
+/** A panel's notice as the panel itself speaks it (`viewportManager`'s
+ *  `speakNotice`): named by number when there are several globes, so a
+ *  notice about one is not heard as being about them all. */
+function panelNotice(all: readonly MapRenderer[], panel: MapRenderer, notice: string): string {
+  return all.length > 1
+    ? t('viewport.panel.notice', { index: all.indexOf(panel) + 1, notice })
+    : notice
+}
 
 function terrainButton(): HTMLElement | null {
   return document.getElementById('tools-menu-terrain')

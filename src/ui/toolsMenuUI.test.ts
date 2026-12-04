@@ -811,6 +811,19 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
     expect(announce).not.toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
   })
 
+  it('names the panel whose graphics were reset when there are several', () => {
+    const vm = makeViewports(2)
+    vm.getPrimary.mockReturnValue(vm.renderers[1])
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    vm.renderers[1].hasLostGraphics.mockReturnValue(true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(announce).toHaveBeenCalledWith('Panel 2: Graphics reset. Reload to restore.')
+  })
+
   it('stays on when the primary refuses to turn it off', () => {
     const vm = makeViewports(1)
     const announce = vi.fn()
