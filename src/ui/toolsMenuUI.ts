@@ -234,6 +234,8 @@ export function initToolsMenu(
   // that re-run on hot-reload. Without this the module-level flag
   // leaks between invocations.
   isOpen = false
+  // The terrain button's markup starts off, so the choice does too.
+  terrainChoice = false
 
   const gateMeetOrbit = isTauri()
 
@@ -615,18 +617,25 @@ export function initToolsMenu(
     // primary globe drew, never what was asked for: `toggleTerrain`
     // refuses until the map's style has parsed, and the button once
     // turned on regardless, over a flat globe.
+    //
+    // `next` comes from the button, what the person last heard, rather
+    // than from `terrainChoice`; the two differ only on a primary that
+    // cannot draw terrain, which refuses this press too.
     const next = !terrainBtn.classList.contains('active')
     const primary = viewports.getPrimary()
     const drawn = primary?.toggleTerrain(next) ?? false
     setButtonState(terrainBtn, drawn)
     if (drawn !== next) {
       // Nothing changed, so nothing is reported as changed, and the
-      // siblings stay as they are, in step with the primary.
-      announce?.(t('tools.announce.terrain.notReady'))
+      // siblings stay as they are, in step with the primary. A globe
+      // whose graphics were reset will not recover without a reload,
+      // so it gets its panel's notice rather than "try again".
+      announce?.(t(primary?.hasLostGraphics() ? 'viewport.panel.displayLost' : 'tools.announce.terrain.notReady'))
       return
     }
+    terrainChoice = next
     // A sibling whose style has not parsed yet refuses too. It is a
-    // panel still being built, and it reads this button when its style
+    // panel still being built, and it reads the choice when its style
     // parses (`seedPanelTerrain`), so it catches up.
     for (const r of viewports.getAll()) {
       if (r !== primary) r.toggleTerrain(next)
@@ -841,50 +850,57 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
 // Home. They live here rather than in main.ts so the button's rule is
 // written once, and so they can be tested (main.ts exports nothing).
 
+/**
+ * Whether the visitor wants terrain, kept apart from the button, which
+ * reports what the primary draws. The two differ only while the primary
+ * cannot draw terrain, and that panel must not decide for the others.
+ * Set by an applied press, by Home and by `syncToolsMenuState`.
+ */
+let terrainChoice = false
+
 function terrainButton(): HTMLElement | null {
   return document.getElementById('tools-menu-terrain')
 }
 
-function terrainWanted(): boolean {
-  return terrainButton()?.classList.contains('active') ?? false
-}
-
 /**
- * Give a panel added by a layout change the terrain the button shows,
- * as soon as the panel can draw it. A new panel's style parses a frame
- * after its map is made (`MapRenderer.toggleTerrain`), so it usually
- * refuses here and takes the button's state on `style.load`, read then
- * rather than now, so a press in between reaches it. Not on `load`,
- * which waits for every source and never comes when the basemap host
- * hangs, leaving the panel flat beside panels that are not.
+ * Give a panel just built by a layout change the visitor's terrain
+ * choice once its style has parsed, which is all terrain needs and
+ * comes a frame after the map is made (`MapRenderer.toggleTerrain`).
+ * The choice is read then rather than now, so a press in between, which
+ * this panel refused, reaches it, whichever way the press went. Not on
+ * `load`, which waits for every source and never comes when the
+ * basemap host hangs, leaving the panel flat beside panels that are not.
+ *
+ * Only for a panel built in the same task: one whose style has already
+ * parsed would never see the event.
  */
 export function seedPanelTerrain(renderer: MapRenderer): void {
-  const want = terrainWanted()
-  if (renderer.toggleTerrain(want) === want) return
   renderer.getMap()?.once('style.load', () => {
-    renderer.toggleTerrain(terrainWanted())
+    renderer.toggleTerrain(terrainChoice)
   })
 }
 
 /**
- * A panel just promoted to primary draws what the button shows, and the
- * button then shows what it draws. That way round because the button is
- * the visitor's choice: setting the button from a promoted panel that
- * had not yet caught up would turn terrain off for every panel. It has
- * always caught up by the time a person can promote it, so the second
- * half only matters where it could not apply.
+ * A panel just promoted to primary is given the visitor's choice, and
+ * the button then shows what it draws, silently: the change is not one
+ * the person made, and a panel that cannot draw terrain (its graphics
+ * were reset) has already said so. The choice is kept, so promoting a
+ * healthy panel afterwards gives it terrain again rather than taking
+ * the refusing panel's "off" to every globe; meanwhile the other panels
+ * keep drawing what they drew.
  */
 export function syncTerrainToPrimary(viewports: ViewportManager): void {
   const btn = terrainButton()
   const primary = viewports.getPrimary()
   if (!btn || !primary) return
-  setButtonState(btn, primary.toggleTerrain(terrainWanted()))
+  setButtonState(btn, primary.toggleTerrain(terrainChoice))
 }
 
 /** Home: terrain off on every panel, and the button set from what the
  *  primary then draws rather than assuming the reset took. Silent, as
  *  the rest of Home's reset of the view toggles is. */
 export function resetTerrain(viewports: ViewportManager): void {
+  terrainChoice = false
   for (const r of viewports.getAll()) r.toggleTerrain(false)
   const btn = terrainButton()
   if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
@@ -913,6 +929,8 @@ export function syncToolsMenuState(state: {
     if (btn) setButtonState(btn, state.borders)
   }
   if (state.terrain !== undefined) {
+    // An explicit state is the choice as well as what is shown.
+    terrainChoice = state.terrain
     const btn = document.getElementById('tools-menu-terrain')
     if (btn) setButtonState(btn, state.terrain)
   }

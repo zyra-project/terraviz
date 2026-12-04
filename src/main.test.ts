@@ -42,6 +42,7 @@ vi.mock('./services/mapRenderer', () => ({
     clearMarkers: vi.fn(),
     toggleTerrain: vi.fn((v?: boolean) => v ?? false),
     isTerrainEnabled: vi.fn().mockReturnValue(false),
+    hasLostGraphics: vi.fn().mockReturnValue(false),
     getViewContext: vi.fn().mockReturnValue(null),
     highlightRegion: vi.fn(),
     dispose: vi.fn(),

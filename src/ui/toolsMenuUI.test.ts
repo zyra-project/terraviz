@@ -32,6 +32,7 @@ interface FakeRenderer {
   toggleLabels: ReturnType<typeof vi.fn>
   toggleBoundaries: ReturnType<typeof vi.fn>
   toggleTerrain: ReturnType<typeof vi.fn>
+  hasLostGraphics: ReturnType<typeof vi.fn>
   toggleAutoRotate: ReturnType<typeof vi.fn>
   clearMarkers: ReturnType<typeof vi.fn>
   clearHighlights: ReturnType<typeof vi.fn>
@@ -44,6 +45,7 @@ function makeRenderer(): FakeRenderer {
     // Applies what it is asked, as a renderer whose style has parsed
     // does; the refusal tests override it.
     toggleTerrain: vi.fn((v: boolean) => v),
+    hasLostGraphics: vi.fn(() => false),
     toggleAutoRotate: vi.fn().mockReturnValue(true),
     clearMarkers: vi.fn(),
     clearHighlights: vi.fn(),
@@ -795,6 +797,20 @@ describe('toolsMenuUI — terrain reports what is drawn', () => {
     expect(vm.renderers[1].toggleTerrain).not.toHaveBeenCalled()
   })
 
+  it('names the reset graphics, not "try again", when the primary lost its context', () => {
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    vm.renderers[0].hasLostGraphics.mockReturnValue(true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('Graphics reset. Reload to restore.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+  })
+
   it('stays on when the primary refuses to turn it off', () => {
     const vm = makeViewports(1)
     const announce = vi.fn()
@@ -885,7 +901,9 @@ describe('toolsMenuUI — terrain outside the click', () => {
         return state.drawn
       }),
       isTerrainEnabled: vi.fn(() => state.drawn),
-      getMap: () => ({ once: (_type: 'style.load', fn: () => void) => { listeners.push(fn) } }),
+      // Records only `style.load`: seeding on `load` instead, which
+      // never comes when the basemap host hangs, must fail these tests.
+      getMap: () => ({ once: (type: string, fn: () => void) => { if (type === 'style.load') listeners.push(fn) } }),
       parse() {
         state.parsed = true
         for (const fn of listeners.splice(0)) fn()
@@ -900,26 +918,18 @@ describe('toolsMenuUI — terrain outside the click', () => {
   })
 
   describe('seedPanelTerrain', () => {
-    it('applies the button at once to a panel whose style has parsed', () => {
-      syncToolsMenuState({ terrain: true })
-      const p = panel()
-      seedPanelTerrain(p as any)
-      expect(p.state.drawn).toBe(true)
-      expect(p.listeners).toHaveLength(0)
-    })
-
-    it('waits for the style to parse, then reads the button', () => {
+    it('waits for the style to parse, then applies the choice', () => {
       syncToolsMenuState({ terrain: true })
       const p = panel(false)
       seedPanelTerrain(p as any)
-      expect(p.state.drawn).toBe(false)
+      expect(p.toggleTerrain).not.toHaveBeenCalled()
       expect(p.listeners).toHaveLength(1)
 
       p.parse()
       expect(p.state.drawn).toBe(true)
     })
 
-    it('honours a press made while the style was parsing', () => {
+    it('honours a press off made while the style was parsing', () => {
       syncToolsMenuState({ terrain: true })
       const p = panel(false)
       seedPanelTerrain(p as any)
@@ -929,10 +939,18 @@ describe('toolsMenuUI — terrain outside the click', () => {
       expect(p.state.drawn).toBe(false)
     })
 
-    it('needs no wait when the button is off', () => {
+    it('honours a press on made while the style was parsing, with the button off at seed time', () => {
+      // The press reaches the primary; this panel, unparsed, refused it.
+      const vm = makeViewports(1)
+      initToolsMenu(vm as any)
       const p = panel(false)
       seedPanelTerrain(p as any)
-      expect(p.listeners).toHaveLength(0)
+
+      terrainBtn().click()
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+
+      p.parse()
+      expect(p.state.drawn).toBe(true)
     })
   })
 
@@ -951,6 +969,20 @@ describe('toolsMenuUI — terrain outside the click', () => {
       syncTerrainToPrimary({ getPrimary: () => p } as any)
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
       expect(terrainBtn().classList.contains('active')).toBe(false)
+    })
+
+    it('keeps the choice through a panel that cannot draw it', () => {
+      // A refusing panel must not take its "off" to the others: promoting
+      // a healthy one afterwards gives it terrain and the button back.
+      syncToolsMenuState({ terrain: true })
+      const dead = panel(false)
+      syncTerrainToPrimary({ getPrimary: () => dead } as any)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      const healthy = panel()
+      syncTerrainToPrimary({ getPrimary: () => healthy } as any)
+      expect(healthy.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
     })
   })
 

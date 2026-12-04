@@ -598,6 +598,7 @@ export class MapRenderer implements GlobeRenderer {
     // symptom a viewer reports — "the globe went black" — names no
     // cause. There is no console on the device this was found on.
     this.map.on('webglcontextlost', () => {
+      this.graphicsLost = true
       logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
       options?.onContextLost?.()
     })
@@ -1080,6 +1081,20 @@ export class MapRenderer implements GlobeRenderer {
   }
 
   // --- 3D Terrain ---
+
+  /** Set when this globe's WebGL context is lost, and never cleared. */
+  private graphicsLost = false
+
+  /**
+   * Whether this globe has lost its WebGL context since it was made.
+   * Sticky, as the panel's "reload to restore" notice is: a restored
+   * context brings back MapLibre's resources but not this renderer's
+   * layers. Lets a control that this globe refuses say why, rather than
+   * telling someone to try again on a panel that needs a reload.
+   */
+  hasLostGraphics(): boolean {
+    return this.graphicsLost
+  }
 
   /** How far terrain is stretched when it is on. MapLibre's mesh and the
    *  earth layer's effects sphere must use the same number. */
