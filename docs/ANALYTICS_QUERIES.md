@@ -323,7 +323,8 @@ Three side effects move rows rather than remove them:
   one cut the flight short and reported a settle partway along it. The
   flight now finishes and its settle reports at the tour's
   destination, as it always did for a tour that never set a rate. The
-  number of rows is unchanged; their coordinates move.
+  number of rows is unchanged (unless auto-rotate is turned on before
+  the flight lands, which ends it unreported); their coordinates move.
 
 ### `map_click` (Tier A)
 

@@ -1017,8 +1017,10 @@ export class MapRenderer implements GlobeRenderer {
   /**
    * Whether a layer of the style is shown, as MapLibre has it rather
    * than as it was last asked for: in the parsed style and not hidden.
-   * Before the style has parsed no layer exists, and after the WebGL
-   * context is lost MapLibre drops the style, so nothing is shown.
+   * Before the style has parsed no layer exists, and while the WebGL
+   * context is lost MapLibre holds no style, so nothing is shown. (On
+   * a restore it rebuilds the style, these layers and their visibility
+   * included, but not this globe's custom layers.)
    * `getLayer` first, because `getLayoutProperty` on a missing layer
    * fires an `error` event on the map.
    *
@@ -1038,9 +1040,14 @@ export class MapRenderer implements GlobeRenderer {
 
   /**
    * Run `fn` once, when this globe's style next parses: the moment the
-   * overlay and terrain toggles can first apply. Use it only when one
-   * was just refused, or for a renderer made in this task: a style that
-   * has already parsed fires no further `style.load`.
+   * overlay and terrain toggles can first apply. For a renderer still
+   * being built, or a toggle just refused because the style had not
+   * parsed. Once it has, the next `style.load` is MapLibre rebuilding
+   * the style after a context restore (it saves and re-applies it), and
+   * a globe whose graphics were lost needs a reload regardless, since
+   * its custom layers are not rebuilt; so register nothing then. A
+   * style that never parses (one that fails validation) never calls
+   * `fn`.
    */
   onceStyleParsed(fn: () => void): void {
     this.map?.once('style.load', fn)
@@ -1239,9 +1246,9 @@ export class MapRenderer implements GlobeRenderer {
    * the rate is kept) spins at the default rate: on must mean moving,
    * or the Tools menu's button says so over a globe that is still. For
    * the same reason a globe whose graphics were lost refuses to start:
-   * MapLibre drops the style and stops drawing, so its eases never
-   * advance, and this panel's spin no longer turns the others through
-   * the camera lockstep either.
+   * while lost MapLibre draws nothing and holds no style, and once
+   * restored it draws the basemap but not this globe's custom layers,
+   * so the panel needs a reload either way.
    */
   toggleAutoRotate(enabled?: boolean): boolean {
     const target = enabled ?? !this.autoRotating
@@ -1351,7 +1358,8 @@ export class MapRenderer implements GlobeRenderer {
 
   /**
    * The context is lost: every GPU resource for this globe is invalid
-   * and MapLibre stops drawing it. A spin stops moving with it, so it is
+   * and MapLibre stops drawing it (a restore brings back the basemap,
+   * not this globe's custom layers). A spin stops moving with it, so it is
    * stopped, through the callback a person's move uses: the Tools menu's
    * button reports it, and would otherwise stay on over a still globe
    * (and the panels kept in step with it). Silently, since the panel's

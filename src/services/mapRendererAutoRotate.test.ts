@@ -191,8 +191,8 @@ describe('auto-rotate turned on or off by a control', () => {
   })
 
   it('refuses to start on a globe whose graphics were lost, by either way in', () => {
-    // MapLibre drops the style on a lost context and stops drawing, so
-    // the spin's eases never advance; "on" would be a still globe.
+    // Lost, MapLibre draws nothing; restored, it draws the basemap but
+    // not this globe's custom layers, so the panel needs a reload.
     const { r, map } = startRotating({ rotate: false })
     ;(r as unknown as { graphicsLost: boolean }).graphicsLost = true
     expect(r.toggleAutoRotate(true)).toBe(false)

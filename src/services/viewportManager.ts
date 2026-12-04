@@ -325,7 +325,9 @@ export class ViewportManager {
     if (this.primaryIndex >= this.viewports.length) {
       this.primaryIndex = 0
     }
-    if (carriedRate > 0) this.viewports[this.primaryIndex]?.renderer.setRotationRate(carriedRate)
+    // A primary already spinning keeps its own rate: the button reports it.
+    const primary = this.viewports[this.primaryIndex]?.renderer
+    if (carriedRate > 0 && primary && !primary.isAutoRotating()) primary.setRotationRate(carriedRate)
     this.refreshActiveRenderer()
     this.refreshPrimaryStyling()
     // "Panel 2 of 4" is wrong on every panel once the count changes.

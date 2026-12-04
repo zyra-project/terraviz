@@ -309,6 +309,18 @@ describe('ViewportManager.setLayout and auto-rotation', () => {
     expect(spinningWhenReported.at(-1)).toBe(true)
   })
 
+  it('leaves a primary that is already spinning at its own rate', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    const [first, second] = vm.getAll() as unknown as FakeMapRendererInstance[]
+    first.setRotationRate(1.5)
+    second.setRotationRate(0.5)
+    vm.setLayout('1')
+    expect(first.isAutoRotating()).toBe(true)
+    expect(first.getRotationRate()).toBe(1.5)
+  })
+
   it('starts nothing when no removed panel was spinning', () => {
     const grid = makeGrid()
     const vm = new ViewportManager()
