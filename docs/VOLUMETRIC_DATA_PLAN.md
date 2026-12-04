@@ -559,12 +559,24 @@ codec predicts it from the previous frame.
 **The tradeoff, stated:** smoke at 3 km above ground sits at 3 km
 times the *volume's* exaggeration over terrain drawn at the
 *terrain's* exaggeration. Two exaggerations in one picture mean
-heights above sea level don't compare across the scene. A plume
-appears to clear a ridge by more or less than it really does. This is
-the price of keeping smoke on the ground under any terrain setting.
-The readout always reports true heights (§Part 6). The alternative,
-one exaggeration for both, would force terrain to 40× whenever a
-volume is showing.
+heights above sea level don't compare across the scene, and the error
+has a direction: against the drawn ground, smoke looks higher than it
+is by the ratio of the two, **ten times at the defaults** (50× over
+5×). Smoke reads level with a ridge once its height above ground
+reaches a tenth of the ridge's relief: Central Valley smoke trapped
+under an inversion at 250–500 m above ground is drawn 12.5–25 km up,
+level with or twice the height of a Sierra crest drawn at 12.5 km,
+though it sits 2 km below it, and trapped against spilling over is
+what someone turns terrain on to see (Scientific Visualization
+review of 2e). This is the price of keeping smoke on the ground under
+any terrain setting. The readout reports true heights above the
+ground (§Part 6), not above sea level, which is the number that
+answers whether smoke clears a ridge; height above sea level is owed,
+and when the floor is lifted the readout already reads the surface
+texels it needs. The alternative, one exaggeration for both, would
+force terrain to 40× whenever a volume is showing; a stop on the
+exaggeration slider at the terrain's factor, where the scene is
+consistent, is proposed and not built.
 
 Levels may be **unevenly spaced**: dense near the ground, where smoke
 lives, sparse aloft. For example, fifteen of them: 0, 0.1, 0.25, 0.5,
@@ -1449,8 +1461,9 @@ that is not there.
   need to: the march stops when a sample falls below the floor
   heightfield, so a mountain in front of a plume hides it by the
   volume's own arithmetic. The model's 3 km terrain and MapLibre's DEM
-  will disagree in places, so a plume can clip a ridge slightly.
-  Accepted.
+  will disagree in places, so a plume can clip a ridge or stand off it.
+  Accepted, though "slightly" understated it: at globe zooms
+  MapLibre's terrain is far the coarser (the limits below).
 
   **As built (2e, 4 December 2026).** The surface tile is a layer of
   the volume's own array, the one after the levels (`surfaceLayer`),
@@ -1465,9 +1478,19 @@ that is not there.
   by `max(0, elevation) × exaggeration / R`. Below sea level the floor
   holds at the sea: the march already ends a ray at the sphere, and air
   over water starts at its surface whatever lies beneath (the globe's
-  own DEM carries bathymetry, and at 5× draws the sea floor sunk). The
-  cost is a floor a few hundred displayed metres above a 5× Death
-  Valley, a sliver against a column. Heights are measured from
+  own DEM carries bathymetry, and at 5× draws the sea floor sunk). On
+  land the cost is a floor a few hundred displayed metres above a 5×
+  Death Valley, a sliver against a column. Over the sea it is not a
+  sliver: the deep Pacific, about 4 km down, is drawn some 20 km below
+  the smoke's floor, the displayed height of the 400 m level at 50×,
+  and with no depth test nothing ties the smoke to the drawn surface,
+  so in a tilted view offshore smoke seems to lift off at the coast,
+  which reads as real lofting over the marine layer. The floor is
+  right and the drawn sea is wrong for this purpose; clamping the
+  globe's elevation at sea level while a volume shows (a transformed
+  raster-dem source, say) would make it look as honest as it is, and
+  is not built (Scientific Visualization and Web GIS reviews of 2e).
+  Heights are measured from
   that floor, so each level keeps its true height above the ground
   under it, and a sample below a raised floor ends the ray: a ridge in
   front of a plume hides what is behind it. Below an unlifted floor
@@ -1477,19 +1500,84 @@ that is not there.
   too, as the first build did, lost a near-horizon speckle of rays by
   jitter value (found in review). The shell's top is raised by the
   highest lift the tile's scale allows, so a column over a mountain is
-  not cut off at the unlifted top. Two limits, both by design: a
-  mountain outside the box is drawn by MapLibre and hides nothing of
-  the volume, since the march knows only the box's tile; and `R` is
-  6,371 km where MapLibre's is 6,371.0088, 6 cm at the top of Everest
-  at 5×. The dev fixture carries a coarse elevation (the coast, the
-  Sierra and Cascades, the Rockies and the plateaus), so the floor
-  shows on the dev globe.
+  not cut off at the unlifted top. That raise is the scale's top (code
+  255), not the tile's highest code, so the steps of the march are
+  spread over a taller shell than the ground needs: a few percent at
+  the defaults (22 km of lift on a 600 km column) and about three
+  times sparser at 1×, which the readout's step count now allows for
+  and the picture accepts. Taking the raise from the tile's actual
+  highest code at assembly would narrow both, and is not built (Code
+  Reviewer). With **Show grid cells** on the levels are sampled
+  nearest, while the floor stays smooth: it is the ground, not a cell.
+  A panel built after terrain was turned on hands its layer the
+  exaggeration as the layer is made, since its style can report
+  loaded a frame before `load` and terrain then reached MapLibre with
+  no layer to tell (Web GIS review).
+
+  The limits, by design or on MapLibre's side (the last four from the
+  Web GIS review of 2e, sizes estimated from the source):
+
+  - A mountain outside the box is drawn by MapLibre and hides nothing
+    of the volume, since the march knows only the box's tile.
+  - A mountain inside the box hides only up to the model's smoothed
+    surface. A 3 km grid lowers peaks and raises narrow valley floors
+    by several hundred metres, a few km displayed at 5×, about the
+    gap between the 0 and 100 m levels at 50×: slight against the
+    column, not against the near-surface smoke the lift exists for.
+  - `R` is 6,371 km where MapLibre's is 6,371.0088, 6 cm at the top of
+    Everest at 5×.
+  - **No terrain tiles, no drawn terrain.** Until MapLibre has a
+    terrain tile it draws the bare sphere (a tile that fails to load
+    never gets one), while the floor is lifted from the volume's own
+    tile, by up to about 21 km over HRRR's continental US. So briefly
+    after every toggle, and for good on an offline or air-gapped
+    install or wherever the elevation tiles are blocked, the plume's
+    base hovers over flat ground and is cut off by ridges nobody can
+    see. Gating the lift on MapLibre actually having elevation (its
+    `queryTerrainElevation` at the tile's highest point, say) is an
+    option not yet tried.
+  - **MapLibre's level of detail.** At this app's zooms the drawn
+    terrain is far coarser than the floor: about 0.7° between
+    elevation samples at the default zoom (about 60 km at 40°N),
+    0.35° at zoom 3 and about 1 km only at zoom 8, against about 3 km
+    for HRRR's surface. So the plume is cut along the model's ridge
+    line some km (at 5×) above the drawn, smoothed ridge, valley smoke
+    is painted on drawn slopes, and the mismatch changes with zoom,
+    its sign flipping at high zoom where the drawn terrain is the
+    sharper.
+  - **The polar caps.** MapLibre's elevation stops at ±85.05° and its
+    globe caps the poles at zero, so a global volume whose tile holds
+    Antarctica lifts its floor about 14 km near the South Pole over a
+    cap drawn sloping down to the sea: the plume hovers and rays stop
+    at an invisible ice dome.
+  - **Coasts at low zoom.** Elevation samples on a steep coast average
+    the land with the continental slope, so the drawn coastline can
+    sink several km at 5× while the floor stays at or above the sea.
+    Only a gap at grazing angles, since the volume draws over
+    everything.
+
+  The dev fixture carries a coarse elevation (the coast, the Sierra
+  and Cascades, the Rockies and the plateaus), so the floor can be
+  seen on the dev globe, but only in a low view: at the default 50×
+  the lift is under 4% of the column, and the Scientific Visualization
+  review found 7 and 28 of 14,400 rays changed by more than 8/255 in
+  45° views from the east and west, against 8.6% in a grazing view
+  from about 380 km up.
 
   A volume **without** a surface tile cannot be lifted. Under terrain
-  it is drawn on the sphere: its floor is at sea level, under the
-  mountains the globe draws, so near them its lowest levels are hidden
-  inside the terrain. The layer logs that (`VolumePass.floorUnlifted`)
-  and draws it anyway. Whether such a volume should instead be refused
+  it is drawn on the sphere: its floor stays at sea level, below the
+  mountains the globe draws. The volume is drawn last with no depth
+  test, so its low levels are not hidden inside the terrain (the first
+  version of this paragraph said they were; review found otherwise):
+  they are **painted over** the mountains' faces, smoke behind a drawn
+  ridge shows through it, and every level stands short of its drawn
+  ground by the whole lift, so the chip's "above ground" is visibly
+  false there. At 50× and 5× that is every level below a tenth of the
+  elevation above ground (HRRR's 0, 100 and 250 m levels anywhere in
+  the Rockies), and on the Colorado Plateau, about 2 km up, a 10 km
+  displayed shortfall, the height of the 200 m level. The layer logs
+  it (`VolumePass.floorUnlifted`), to the console only, and draws it
+  anyway. Whether such a volume should instead be refused
   while terrain is on, or shown with a disclosure, is open question 15.
 
   The readout follows the floor. Over a lifted floor it reads the
@@ -2381,11 +2469,24 @@ Phase 0, the next five after Phase 0's offline results and Phase 1.
     confirmed.
 15. **A volume with no surface tile, under terrain.** The layout makes
     the surface tile optional, so such a volume cannot be lifted, and
-    with the 2D globe's terrain on it is drawn on the sphere, under the
-    mountains (Part 4, as built in 2e). Three ways: draw it as now,
-    with only a log line; draw it and say so beside the volume's chip
-    ("Floor at sea level: this dataset carries no terrain"); or refuse
-    to draw it while terrain is on, showing the 2D companion. The
-    first is what is built. The third would make a publisher's
-    omission visible at once; the second keeps the data on screen. For
-    the maintainer.
+    with the 2D globe's terrain on its floor stays at sea level, below
+    the mountains. Drawn with no depth test, its low levels are
+    **painted over** the mountains, smoke behind a ridge shows through
+    it, and every level stands short of the drawn ground by the whole
+    lift (Part 4, as built in 2e; an earlier draft of this question
+    said "under the mountains", which is not what is drawn). Three
+    ways: draw it as now, with only a console log line; draw it and
+    say so on the volume's chip, so a screenshot carries it; or refuse
+    to draw it while terrain is on. The first is what is built. The
+    third shows nothing today, since the 2D companion is not built,
+    and a viewer would not tie "3D terrain on" to "the smoke
+    vanished". The Scientific Visualization review recommends the
+    second, worded for a reader rather than the renderer ("Heights ×50
+    · 0–12 km from sea level", described as "This dataset has no
+    ground height, so with 3D terrain on its heights start at sea
+    level, not at the ground; near mountains its lowest levels are
+    drawn over them"), and also fixing it upstream: Phase 4's publish
+    check would refuse an above-ground volume without a surface tile,
+    since zyra has the model's surface height, which leaves the client
+    case to federated volumes and a block the parser drops. For the
+    maintainer.

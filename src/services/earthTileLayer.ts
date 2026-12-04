@@ -1437,7 +1437,7 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   let volumeView: VolumeView | null = null
   /** The terrain's exaggeration, which lifts the volume's floor. */
   let volumeTerrain = 0
-  const UNLIFTED = '[EarthTileLayer] the volume has no surface tile, so its floor stays at sea level, under the terrain'
+  const UNLIFTED = '[EarthTileLayer] the volume has no surface tile, so its floor stays at sea level and its lowest levels are drawn over the terrain'
   let volumePendingFrame: VolumeFrameSource | null = null
   /** Whether the pass would take `view`; a refusal is logged. */
   const acceptVolumeView = (view: VolumeView): boolean => {

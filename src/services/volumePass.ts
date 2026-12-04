@@ -42,10 +42,14 @@
  * terrain), and the march lifts its floor by the surface tile times it
  * and stops at the ground, so a ridge in front of the volume hides it
  * with no read of MapLibre's depth buffer (`floorLift`). A volume with no
- * surface tile cannot be lifted and is drawn on the sphere, under
- * whatever terrain is drawn there, which `floorUnlifted` says. The
- * model's terrain and MapLibre's DEM are different grids, so a column
- * can clip a ridge a little or stand a little off it; accepted (Part 4).
+ * surface tile cannot be lifted: its floor stays on the sphere, below
+ * the mountains MapLibre draws, and since this pass draws last with no
+ * depth test, its low levels are painted over those mountains rather
+ * than hidden in them, and a ridge in front of it hides nothing.
+ * `floorUnlifted` reports it and the layer logs it. The model's terrain
+ * and MapLibre's DEM are different grids, at globe zooms MapLibre's far
+ * the coarser, so a column can clip a ridge or stand off it; accepted,
+ * with the other limits Part 4 lists.
  *
  * Not yet: the 2D companion when the atlas cannot be built. The layer draws
  * nothing once MapLibre starts its globe-to-Mercator transition, which
@@ -498,7 +502,8 @@ export class VolumePass {
   }
 
   /** Terrain is drawn but the volume has no surface tile to lift its
-   *  floor by, so it is drawn on the sphere, under the mountains. */
+   *  floor by: its floor stays on the sphere, below the mountains, so
+   *  its low levels are painted over them and seen through ridges. */
   get floorUnlifted(): boolean {
     return this.terrain > 0 && this.spec !== null && !this.spec.layout.surfaceTile
   }

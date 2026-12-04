@@ -138,6 +138,10 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+/** How much the 3D terrain is exaggerated: MapLibre draws it at this,
+ *  and the earth layer lifts its effects sphere and a volume's floor by
+ *  the same, so the two must never be handed different numbers. */
+const TERRAIN_EXAGGERATION = 5
 
 /**
  * Marks a camera move made to keep a panel in step with another
@@ -766,6 +770,10 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    // Terrain turned on before this layer existed: `isStyleLoaded()` can
+    // be true for a frame before `load`, and `toggleTerrain` then sets
+    // MapLibre's terrain with no earth layer to tell (found in review).
+    if (this.terrainEnabled) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
 
     // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
@@ -1080,7 +1088,7 @@ export class MapRenderer implements GlobeRenderer {
   toggleTerrain(enabled?: boolean): boolean {
     if (!this.map || !this.map.isStyleLoaded()) return false
     this.terrainEnabled = enabled ?? !this.terrainEnabled
-    const exaggeration = 5
+    const exaggeration = TERRAIN_EXAGGERATION
     if (this.terrainEnabled) {
       this.map.setTerrain({ source: 'terrain-dem', exaggeration })
       this.earthLayer?.setTerrainExaggeration(exaggeration)

@@ -320,8 +320,9 @@ interface Claim {
  * wrong, the distinction `parseColorScale` draws between
  * `transparentRange` and `dataMinLuma`; without the lift, though, a
  * renderer drawing displaced terrain puts the volume's floor at sea
- * level, under the mountains it draws (the volume pass does, and says
- * so: `VolumePass.floorUnlifted`). A dropped block's slot still
+ * level, below the mountains it draws (the volume pass does, and, since
+ * it draws with no depth test, paints those levels over the mountains;
+ * it logs it: `VolumePass.floorUnlifted`). A dropped block's slot still
  * counts for collisions, though: two claims on one slot mean the
  * producer was confused about which tile is which, and that implicates
  * the levels too.
