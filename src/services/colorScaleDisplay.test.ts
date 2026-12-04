@@ -430,18 +430,30 @@ describe('displayRampStops', () => {
     return Math.round((lo + position * (hi - lo)) * 255)
   }
   const shown = (s: Stop) => s.rgba[3] > 0
-  const displays: [string, ColorScaleDisplay][] = [
-    ['the transparent band alone', DEFAULT_DISPLAY],
-    ['a threshold hiding the top', display({ threshold: { min: null, max: 0.00025 } })],
-    ['a band kept in the middle', display({ threshold: { min: 0.0001, max: 0.0003 } })],
-    ['a stretch with a threshold', display({ stretch: { lo: 0.2, hi: 0.8 }, threshold: { min: 0.00012, max: null } })],
+  /** A palette solid from its foot, whose data start at code 16. */
+  const FROM_16: ColorScale = {
+    stops: [{ t: 0, rgba: [255, 255, 229, 255] }, { t: 1, rgba: [102, 37, 6, 255] }],
+    vmin: 0,
+    vmax: 0.0005,
+    units: 'kg m-2',
+    dataMinLuma: 16,
+  }
+  // The edges each case has: the hidden foot (the volume's own bar,
+  // which always shows the identity display), then a threshold's.
+  const cases: [string, ColorScale, ColorScaleDisplay, number][] = [
+    ['the transparent band alone', SCALE, DEFAULT_DISPLAY, 1],
+    ['a threshold hiding the top', SCALE, display({ threshold: { min: null, max: 0.00025 } }), 2],
+    ['a band kept in the middle', SCALE, display({ threshold: { min: 0.0001, max: 0.0003 } }), 2],
+    ['a stretch with a threshold', SCALE, display({ stretch: { lo: 0.2, hi: 0.8 }, threshold: { min: 0.00012, max: null } }), 1],
+    ['data from code 16', FROM_16, DEFAULT_DISPLAY, 1],
+    ['data from code 16, a band kept', FROM_16, display({ threshold: { min: 0.0001, max: 0.0003 } }), 2],
   ]
 
-  for (const [what, d] of displays) {
+  for (const [what, scale, d, expected] of cases) {
     it(`turns hidden or shown only across two stops at one place, where the LUT turns: ${what}`, () => {
-      const lut = buildDisplayLut(SCALE, d)
+      const lut = buildDisplayLut(scale, d)
       for (const opaque of [false, true]) {
-        const stops = displayRampStops(SCALE, d, 32, { opaque })
+        const stops = displayRampStops(scale, d, 32, { opaque })
         let edges = 0
         for (let i = 1; i < stops.length; i++) {
           const [a, b] = [stops[i - 1], stops[i]]
@@ -455,10 +467,18 @@ describe('displayRampStops', () => {
           expect(alphaAt(lut, entryAt(d, b.position + 1e-9)) > 0).toBe(shown(b))
           edges++
         }
-        expect(edges).toBeGreaterThan(0)
+        expect(edges).toBe(expected)
       }
     })
   }
+
+  it('puts the foot of a scale whose data start at code 16 between codes 15 and 16', () => {
+    const stops = displayRampStops(FROM_16, DEFAULT_DISPLAY, 32, { opaque: true })
+    const at = stops.findIndex((s, i) => i > 0 && shown(s) && !shown(stops[i - 1]))
+    expect(stops[at].position).toBeCloseTo(15.5 / 255, 12)
+    expect(stops.slice(0, at).every((s) => !shown(s))).toBe(true)
+    expect(stops.slice(at).every((s) => s.rgba[3] === 255)).toBe(true)
+  })
 
   it('keeps every even sample, colour for colour', () => {
     const d = display({ palette: 'viridis', threshold: { min: 0.0001, max: 0.0003 } })

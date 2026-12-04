@@ -15,11 +15,11 @@
  * enlarge" affordance — except that here the tap opens palette, range
  * and threshold controls rather than a zoom.
  *
- * All colour comes from `displayRampStops`, which samples the same LUT
+ * The bar's colour comes from `displayRampStops`, which samples the LUT
  * the shader receives and draws a hard edge exactly where the LUT turns
- * hidden or shown, so the bar and the globe cannot disagree — including
- * about where a threshold hides values, which shows up as a transparent
- * band in the bar and reads exactly right.
+ * hidden or shown, so a threshold shows up as a transparent band in the
+ * bar ending at the code it ends at on the globe. The palette swatches
+ * use `displayGradientStops`, for their colours alone.
  */
 
 import {

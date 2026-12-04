@@ -444,10 +444,10 @@ function lutIndexAt(base: number, span: number, position: number): number {
  * translucent ramp a sample interval wide (a thirty-first of the bar),
  * starting at a sample rather than at the edge, and a shown or hidden
  * band narrower than that interval could vanish from the bar. For an
- * `opaque` bar the ramp also said values were half shown where the
- * volume draws them either solid or not at all. Two stops at one
- * position are a hard edge in CSS; colour between stops still
- * interpolates.
+ * `opaque` bar the ramp also said values were half shown, where the
+ * volume's gate is all or nothing: a value is drawn or it is not. Two
+ * stops at one position are a hard edge in CSS; colour between stops
+ * still interpolates.
  *
  * `opaque` draws every shown colour at full alpha and the hidden band
  * clear: for a volume whose opacity follows its value, where the

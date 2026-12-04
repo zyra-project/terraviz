@@ -70,10 +70,15 @@ describe('renderColorbar', () => {
   it('turns hidden or shown at one place, so no part of the bar is half shown', () => {
     // CSS ramps alpha between two stops at different places; an edge
     // drawn that way is a translucent band colouring values the globe
-    // hides. A threshold band, opaque and not.
-    for (const opaque of [false, true]) {
+    // hides. The volume's own bar (the identity display, opaque), whose
+    // one edge is its transparent band's top, and a threshold band.
+    for (const [d, expected, opaque] of [
+      [DEFAULT_DISPLAY, 1, true],
+      [display({ threshold: { min: 0.0001, max: 0.0003 } }), 2, false],
+      [display({ threshold: { min: 0.0001, max: 0.0003 } }), 2, true],
+    ] as const) {
       const text = (renderColorbar({
-        scale: SCALE, display: display({ threshold: { min: 0.0001, max: 0.0003 } }), opaque,
+        scale: SCALE, display: d, opaque,
       }).querySelector('.panel-colorbar-gradient') as HTMLElement).style.getPropertyValue('--colorbar-ramp')
       const stops = [...text.matchAll(/rgba\([^)]*, ([0-9.]+)\) ([0-9.]+)%/g)]
         .map(m => ({ shown: Number(m[1]) > 0, at: Number(m[2]) }))
@@ -83,8 +88,7 @@ describe('renderColorbar', () => {
         expect(stops[i].at).toBe(stops[i - 1].at)
         edges++
       }
-      // In where the threshold's band starts, out where it ends.
-      expect(edges).toBe(2)
+      expect(edges).toBe(expected)
     }
   })
 
