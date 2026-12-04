@@ -289,7 +289,13 @@ describe('ViewportManager.setLayout and auto-rotation', () => {
     // read from the new primary, turned off with nobody asking.
     const grid = makeGrid()
     const vm = new ViewportManager()
-    const onPrimaryChange = vi.fn()
+    // The primary change is what sets the button, so the carry must
+    // already have happened when it is reported.
+    const spinningWhenReported: boolean[] = []
+    const onPrimaryChange = vi.fn((index: number) => {
+      const panel = vm.getAll()[index] as unknown as FakeMapRendererInstance
+      spinningWhenReported.push(panel.isAutoRotating())
+    })
     vm.init(grid, '2h', { onPrimaryChange })
     vm.promoteToPrimary(1)
     const [first, second] = vm.getAll() as unknown as FakeMapRendererInstance[]
@@ -299,8 +305,8 @@ describe('ViewportManager.setLayout and auto-rotation', () => {
 
     expect(first.isAutoRotating()).toBe(true)
     expect(first.getRotationRate()).toBe(0.5)
-    // And the primary change that sets the button comes after the carry.
     expect(onPrimaryChange).toHaveBeenLastCalledWith(0, 1)
+    expect(spinningWhenReported.at(-1)).toBe(true)
   })
 
   it('starts nothing when no removed panel was spinning', () => {

@@ -288,24 +288,42 @@ minute budget: a run of rows from one session at one camera within a
 few seconds is most likely a resize, not attention held there.
 
 **Also from December 2026, a later change: auto-rotate turned off.**
-Turning auto-rotate off from the Tools menu cancels the spin's ease,
-which ends with a `moveend` where the spin happened to be, and that
-sent a row. It no longer does, and nor does the same stop made by Home,
-by making another panel active (which now moves the spin to that
-panel), or by a tour setting the rotation rate to 0 (on a
-`setGlobeRotationRate` task, or when a tour that set a rate ends). Only
-the Tools-menu stop can be picked out afterwards, unlike the kinds
-above: each sits beside a `settings_changed` row with
-`key = 'auto_rotate'` and `value_class = 'off'` in the same session, a
-few milliseconds of `client_offset_ms` apart; the others have no row
-beside them. Two side effects run the other way. Home now stops the
-spin it always said was off. Before, the globe kept spinning after
-Home, and a settle is not reported while it spins, so a tour or Orbit
-flight after Home went unreported until a person's move stopped the
-spin. Those settles are now reported. And going to fewer globes while a
-removed one spun now moves the spin to the active panel rather than
-ending it, so settles there wait for the spin to stop, as they would
-had that panel been spinning all along.
+Turning auto-rotate off cancels the spin's ease, which ends with a
+`moveend` where the spin happened to be, and that sent a row. Two
+stops did this before and no longer do:
+
+- **The Tools menu's button.** The old row sits beside a
+  `settings_changed` row with `key = 'auto_rotate'` and
+  `value_class = 'off'` in the same session, a few milliseconds of
+  `client_offset_ms` apart.
+- **A tour setting the rotation rate to 0**, on a
+  `setGlobeRotationRate` task or when a tour that set a rate ends. The
+  old row sits a few milliseconds after a `tour_task_fired` with
+  `task_type = 'setGlobeRotationRate'`, or after a `tour_ended`, in the
+  same session.
+
+Drop a `camera_settled` in either position to compare across the
+change. Home and making another panel active stop or move the spin
+too, but only from this change on, so they removed no rows.
+
+Three side effects move rows rather than remove them:
+
+- **Home now stops the spin** it always said was off. Before, the globe
+  kept spinning after Home, and a settle is not reported while it
+  spins, so a tour or Orbit flight after Home went unreported until a
+  person's move stopped the spin. Those settles are now reported.
+- **A spin moves to the panel that becomes active**, whether by making
+  another panel active or by going to fewer globes while a removed one
+  spun. Before, it stayed on (or ended with) the panel it started on.
+  Settles on the active panel now wait for the spin to stop, as they
+  would had that panel been spinning all along.
+- **A rate of 0 on a globe that is not spinning now does nothing.**
+  Before, it stopped the camera whatever it was doing. Most tours set a
+  rate and then 0 before their flights, so pressing Stop mid-flight in
+  one cut the flight short and reported a settle partway along it. The
+  flight now finishes and its settle reports at the tour's
+  destination, as it always did for a tour that never set a rate. The
+  number of rows is unchanged; their coordinates move.
 
 ### `map_click` (Tier A)
 
