@@ -47,6 +47,7 @@ function fakeMap(): FakeMap {
     fire: (type: string, e: unknown) => {
       for (const fn of handlers.get(type) ?? []) fn(e)
     },
+    getCanvas: () => ({ clientWidth: 400, clientHeight: 200 }),
   }
   return map as FakeMap
 }
@@ -78,12 +79,12 @@ describe('setLatLngCallbacks', () => {
     rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
 
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(34, 12)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
 
     // A finger drag has to read out too — it is the only way to probe
     // a value on a phone.
     map.fire('touchmove', at(-5, 40))
-    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5)
+    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5, null)
   })
 
   it('clears when the cursor leaves the canvas or the sphere', () => {
@@ -115,5 +116,81 @@ describe('setLatLngCallbacks', () => {
 
     expect(first).not.toHaveBeenCalled()
     expect(second).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the readout over a volume', () => {
+  const pick = {
+    lat: 38.2,
+    lon: -97.5,
+    heightM: 2500,
+    approximate: false,
+    reading: { value: 42, units: 'ug m-3', noData: false, quantisationStep: 100 / 255 },
+  }
+
+  /** A renderer showing a volume, its layer's readout a spy. */
+  function withVolume(pickVolume: (x: number, y: number) => unknown) {
+    const map = fakeMap()
+    const renderer = rendererWith(map)
+    const inner = renderer as unknown as { volume: unknown; earthLayer: unknown }
+    inner.volume = { spec: {}, view: {} }
+    inner.earthLayer = { pickVolume: vi.fn(pickVolume) }
+    return { map, renderer, pickVolume: (inner.earthLayer as { pickVolume: ReturnType<typeof vi.fn> }).pickVolume }
+  }
+
+  it('asks at the pointer’s place on the canvas, y up', () => {
+    const { renderer, pickVolume } = withVolume(() => null)
+    renderer.probeVolumeAt({ x: 100, y: 50 })
+    // A quarter across a 400 × 200 canvas and a quarter down.
+    expect(pickVolume).toHaveBeenCalledWith(-0.5, 0.5)
+  })
+
+  it('reports the voxel, where it is, in place of the surface under the pointer', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+  })
+
+  it('reports a voxel off the globe, where a column rises past the limb', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 900, y: 900 } })
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the surface where the volume shows nothing', () => {
+    const { map, renderer } = withVolume(() => null)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
+  })
+
+  it('reads a readout that throws as none, and says so once', async () => {
+    const { logger } = await import('../utils/logger')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { map, renderer } = withVolume(() => {
+      throw new RangeError('volume: texel (3, 0, 0) was not read back')
+    })
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    map.fire('mousemove', at(13, 35))
+    expect(onUpdate).toHaveBeenNthCalledWith(1, 34, 12, null)
+    expect(onUpdate).toHaveBeenNthCalledWith(2, 35, 13, null)
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('volume readout'))).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('asks nothing of the layer with no volume shown', () => {
+    const { renderer, pickVolume } = withVolume(() => pick)
+    ;(renderer as unknown as { volume: unknown }).volume = null
+    expect(renderer.probeVolumeAt({ x: 1, y: 1 })).toBeNull()
+    expect(pickVolume).not.toHaveBeenCalled()
   })
 })

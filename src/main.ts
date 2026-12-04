@@ -45,7 +45,7 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
@@ -719,17 +719,20 @@ class InteractiveSphere {
       const latlngEl = document.getElementById('latlng-display')
       if (latlngEl) {
         primary.setLatLngCallbacks(
-          (lat: number, lng: number) => {
+          (lat, lng, volume) => {
             const ns = lat >= 0 ? 'N' : 'S'
             const ew = lng >= 0 ? 'E' : 'W'
             const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-            // A data-encoded dataset can also say what the value
-            // *is* here. Everything else reports coordinates only,
-            // exactly as before.
-            const reading = primary.probeValueAt(lat, lng)
-            latlngEl.textContent = reading
-              ? `${coords} · ${formatProbeReading(reading)}`
-              : coords
+            // Over a volume, the voxel the pointer is on: its place,
+            // height and value. Otherwise a data-encoded dataset can
+            // also say what the value *is* here, and everything else
+            // reports coordinates only, exactly as before.
+            const reading = volume ? null : primary.probeValueAt(lat, lng)
+            latlngEl.textContent = volume
+              ? `${coords} · ${formatVolumeReading(volume)}`
+              : reading
+                ? `${coords} · ${formatProbeReading(reading)}`
+                : coords
             latlngEl.classList.remove('hidden')
           },
           () => {

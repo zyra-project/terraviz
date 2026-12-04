@@ -1579,16 +1579,31 @@ serves the VR controller ray, and because it is the same maths as the
 shader, picking and drawing can't disagree about what's under the
 pointer.
 
-### Analysis that only a volume allows
-
-All drawn from the same snapshot, reusing `analyzeCharts.ts`:
-
 Building it comes before any volume can be published (the
 maintainer's decision, 3 December 2026; Phase 2f): a picture a person
 cannot read numbers from is not one to put in front of them. The
 first slice reports height above ground and the value. Height above
 sea level and pressure need the surface and pressure tiles, which the
 assembly copies nowhere yet; they come when it keeps them.
+
+**As built (2f's first slice).** `marchFootprint` finds the texels per
+level, `VolumeAtlas.readShown` reads them (16 texels wider each side,
+cached for the timestep shown), and `VolumePass.pick` marches the ray
+through the pointer at the middle of each step rather than the
+pixel's jitter. It reports nothing where the pixel shows less than one
+8-bit step of the volume, or where a ray would read back more than a
+million texels (a ray grazing the limb, along a level); the readout
+then falls back to the surface's. Over a volume it is tried before
+the surface and off the globe too, since a column can rise past the
+limb. The place reported is the voxel's centre, and the height its
+level's: the value is that voxel's, so the place and height are too.
+`check:volume-parity` holds the readback byte for byte against the
+layers and the readout against the march over the frame's own texels,
+with ten deliberate faults between them.
+
+### Analysis that only a volume allows
+
+All drawn from the same snapshot, reusing `analyzeCharts.ts`:
 
 - **Vertical profile at a point**: value against height, the volume's
   "sounding". `renderZonalChart` already draws a profile against a

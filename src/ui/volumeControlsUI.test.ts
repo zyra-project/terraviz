@@ -7,6 +7,7 @@ import { closeDisplayControls, openDisplayControls } from './colorbarUI'
 import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
 import {
   closeVolumeControls,
+  formatVolumeReading,
   isVolumeControlsOpen,
   nextDistinctPosition,
   exaggerationAt,
@@ -380,5 +381,27 @@ describe('the controls', () => {
     open()
     expect(document.querySelectorAll('.colorbar-controls')).toHaveLength(1)
     expect(document.querySelector('.volume-controls')).not.toBeNull()
+  })
+})
+
+describe('the readout over a volume', () => {
+  const reading = { value: 42, units: 'ug m-3', noData: false, quantisationStep: 100 / 255 }
+
+  it('gives the height above ground, in metres below a kilometre', () => {
+    expect(formatVolumeReading({ heightM: 2500, approximate: false, reading })).toBe('2.5 km above ground · 42 ug m-3')
+    expect(formatVolumeReading({ heightM: 12000, approximate: false, reading })).toBe('12 km above ground · 42 ug m-3')
+    // A tenth of a kilometre would make 250 m read as 300.
+    expect(formatVolumeReading({ heightM: 250, approximate: false, reading })).toBe('250 m above ground · 42 ug m-3')
+    expect(formatVolumeReading({ heightM: 0, approximate: false, reading })).toBe('0 m above ground · 42 ug m-3')
+  })
+
+  it('says a height from a standard atmosphere is approximate', () => {
+    expect(formatVolumeReading({ heightM: 3100, approximate: true, reading })).toBe('about 3.1 km above ground · 42 ug m-3')
+    expect(formatVolumeReading({ heightM: 500, approximate: true, reading })).toBe('about 500 m above ground · 42 ug m-3')
+  })
+
+  it('words a voxel in the no-data band as the 2D readout does', () => {
+    expect(formatVolumeReading({ heightM: 1000, approximate: false, reading: { ...reading, noData: true } }))
+      .toBe('1 km above ground · No data')
   })
 })

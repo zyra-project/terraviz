@@ -21,7 +21,7 @@ import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, Visi
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
 import type { VolumeFrameResult } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
-import type { VolumeSpec } from './volumePass'
+import type { VolumePick, VolumeSpec } from './volumePass'
 import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
@@ -402,6 +402,8 @@ export class MapRenderer implements GlobeRenderer {
    *  layer exists. */
   private volume: { spec: VolumeSpec; view: VolumeView } | null = null
   private pendingVolumeFrame: VolumeFrameSource | null = null
+  /** A readout that threw is logged once, not on every pointer move. */
+  private volumePickFailed = false
   /** Whether the Earth's own effects are showing (no surface dataset):
    *  MapLibre's atmosphere glow follows them, and a volume. */
   private earthEffectsShown = true
@@ -1210,7 +1212,7 @@ export class MapRenderer implements GlobeRenderer {
    *     used to report a coordinate for empty space.
    */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number) => void,
+    onUpdate: (lat: number, lng: number, volume?: VolumePick | null) => void,
     onClear: () => void
   ): void {
     const map = this.map
@@ -1218,11 +1220,19 @@ export class MapRenderer implements GlobeRenderer {
     this.clearLatLngCallbacks()
 
     const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+      // A volume first, and off the globe too: a column can rise past the
+      // limb, and over a volume the surface point under the pointer lies
+      // behind what the pointer is on (`probeVolumeAt`).
+      const volume = this.probeVolumeAt(e.point)
+      if (volume) {
+        onUpdate(volume.lat, volume.lon, volume)
+        return
+      }
       if (!this.isPointerOnGlobe(e)) {
         onClear()
         return
       }
-      onUpdate(e.lngLat.lat, e.lngLat.lng)
+      onUpdate(e.lngLat.lat, e.lngLat.lng, null)
     }
     const out = () => onClear()
     map.on('mousemove', move)
@@ -1563,6 +1573,32 @@ export class MapRenderer implements GlobeRenderer {
     if (!sampler) return null
     return probeDatasetValue(
       lat, lon, this.probeSource, (s, uv) => sampler.sample(s, uv), this.probeOptions)
+  }
+
+  /**
+   * What the volume shows at a point of the canvas, in CSS pixels from
+   * its top left, or `null` where it shows none (`VolumePass.pick`). Over
+   * a tilted, exaggerated volume the surface point under the pointer is
+   * behind the smoke being pointed at, hundreds of kilometres away at
+   * 50× and 50° of tilt, so the readout marches the pixel's ray instead
+   * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6). A failure is logged once and
+   * reads as no volume, rather than breaking the pointer's readout.
+   */
+  probeVolumeAt(point: { x: number; y: number }): VolumePick | null {
+    const map = this.map
+    const layer = this.earthLayer
+    if (!map || !layer || !this.volume) return null
+    const canvas = map.getCanvas()
+    const w = canvas.clientWidth
+    const h = canvas.clientHeight
+    if (!(w > 0 && h > 0)) return null
+    try {
+      return layer.pickVolume((2 * point.x) / w - 1, 1 - (2 * point.y) / h)
+    } catch (e) {
+      if (!this.volumePickFailed) logger.warn('[MapRenderer] volume readout failed:', e)
+      this.volumePickFailed = true
+      return null
+    }
   }
 
   /** Detach the lat/lng handlers registered by `setLatLngCallbacks`. */

@@ -45,10 +45,22 @@
  * whose "camera" would put rays through a sphere that is not there.
  */
 
-import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, type ColorScale } from '../types/color-scale'
-import type { VolumeLayout } from '../types/volume-layout'
+import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
+import { buildLevelLut, type VolumeLayout } from '../types/volume-layout'
+import type { ProbeReading } from './datasetProbe'
 import { saveVolumeGlState, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
-import { VOLUME_MARCH_GLSL, VOLUME_SAMPLER_TYPES, VOLUME_UNIFORM_TYPES, volumeScaleProblem, volumeUniforms } from './volumeRaymarch'
+import {
+  footprintTexelCount,
+  marchFootprint,
+  marchRay,
+  readVoxel,
+  texelCentreLatLon,
+  VOLUME_MARCH_GLSL,
+  VOLUME_SAMPLER_TYPES,
+  VOLUME_UNIFORM_TYPES,
+  volumeScaleProblem,
+  volumeUniforms,
+} from './volumeRaymarch'
 import { DEFAULT_VOLUME_VIEW, volumeViewProblem, type VolumeView } from './volumeView'
 
 export type Vec3 = [number, number, number]
@@ -157,6 +169,32 @@ export function toMarchFrame(v: Vec3): Vec3 {
   return [v[2], v[1], v[0]]
 }
 
+/** The most texels the readout reads back for one ray, over every level
+ *  (4 MB as RGBA): a ray grazing the limb can run along a level for a
+ *  long way, and past this the readout says nothing rather than stall. */
+export const VOLUME_PICK_MAX_TEXELS = 1 << 20
+
+/** How opaque a pixel must be drawn for the readout to report it: one
+ *  8-bit step, below which the pixel shows nothing of the volume. */
+export const VOLUME_PICK_MIN_ALPHA = 1 / 255
+
+/**
+ * What the readout reports at a pixel (`VolumePass.pick`): the voxel
+ * whose sample contributed most to it, by its centre, its level's height
+ * and its exact code, never an interpolation.
+ */
+export interface VolumePick {
+  lat: number
+  lon: number
+  /** The level's height, metres above ground. */
+  heightM: number
+  /** The heights came from a standard atmosphere, so are approximate. */
+  approximate: boolean
+  /** The code as the 2D probe reads one: value, units, and whether it is
+   *  in the no-data band. */
+  reading: ProbeReading
+}
+
 
 const VERTEX = `#version 300 es
 out vec2 vNdc;
@@ -238,8 +276,14 @@ export class VolumePass {
   private atlas: VolumeAtlas | null = null
   private lut: WebGLTexture | null = null
   private spec: VolumeSpec | null = null
+  /** The palette and level table as the readout's march reads them. */
+  private lutBytes: Uint8Array | null = null
+  private levelLutValues: Float32Array | null = null
   private view: VolumeView = { ...DEFAULT_VOLUME_VIEW }
   private failed: string | null = null
+  /** The rays of the frame last drawn, which the readout reads by: `null`
+   *  once a frame draws no volume. */
+  private drawn: PixelRays | null = null
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     // Reading state back from a lost context returns null for every
@@ -282,7 +326,9 @@ export class VolumePass {
     const { gl } = this
     try {
       this.atlas = new VolumeAtlas(gl, spec.layout)
-      this.lut = this.paletteTexture(spec.scale)
+      this.lutBytes = buildColorScaleLut(spec.scale)
+      this.levelLutValues = buildLevelLut(spec.layout)
+      this.lut = this.paletteTexture(this.lutBytes)
     } catch (e) {
       this.release()
       this.failed = e instanceof Error ? e.message : String(e)
@@ -302,7 +348,7 @@ export class VolumePass {
   }
 
   /** A palette as the march samples it: `COLOR_SCALE_LUT_SIZE` × 1, `NEAREST`, never decoded as sRGB. */
-  private paletteTexture(scale: ColorScale): WebGLTexture {
+  private paletteTexture(bytes: Uint8Array): WebGLTexture {
     const { gl } = this
     const restore = saveVolumeGlState(gl, false)
     const t = gl.createTexture()
@@ -318,7 +364,7 @@ export class VolumePass {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COLOR_SCALE_LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildColorScaleLut(scale))
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, COLOR_SCALE_LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -341,9 +387,11 @@ export class VolumePass {
   draw(matrix: ArrayLike<number>): boolean {
     const { gl, atlas, lut, spec } = this
     const volume = atlas?.texture
+    this.drawn = null
     if (!atlas || !volume || !lut || !spec || gl.isContextLost()) return false
     const rays = pixelRays(matrix)
     if (!rays) return false
+    this.drawn = rays
     gl.useProgram(this.program)
     const loc = (n: string) => this.locations.get(n) ?? null
     const values = volumeUniforms(spec, this.view)
@@ -387,11 +435,64 @@ export class VolumePass {
     return true
   }
 
+  /** A frame that draws no volume, so the readout reads none. */
+  skipFrame(): void {
+    this.drawn = null
+  }
+
+  /**
+   * The readout at normalised device coordinates `(ndcX, ndcY)` of the
+   * frame last drawn (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6): the march's
+   * TypeScript mirror run for that pixel's ray, at the middle of each
+   * step rather than the pixel's jitter, over what `marchFootprint` says
+   * it reads, read back from the timestep shown (`VolumeAtlas.readShown`).
+   * The sample that contributed most names the voxel, and the voxel's
+   * exact code is the reading. `null` where the pixel shows less than an
+   * 8-bit step of the volume, where nothing is drawn, and where the ray
+   * would read back more than `VOLUME_PICK_MAX_TEXELS`. Each level the
+   * ray reaches anew costs one `readPixels`; the frame it reads is the
+   * one shown now, at most a frame newer than the picture.
+   */
+  pick(ndcX: number, ndcY: number): VolumePick | null {
+    const { atlas, spec, drawn: rays, lutBytes, levelLutValues: levelLut } = this
+    if (!atlas || !spec || !rays || !lutBytes || !levelLut || this.failed) return null
+    if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null
+    const at = (v: Vec3) => ({ x: v[0], y: v[1], z: v[2] })
+    const origin = at(toMarchFrame(rays.eye))
+    const direction = at(toMarchFrame([0, 1, 2].map(i => rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]) as Vec3))
+    const opts = { ...this.view, jitter: 0.5 }
+    const rects = marchFootprint(origin, direction, { layout: spec.layout, levelLut }, opts)
+    const count = footprintTexelCount(rects)
+    if (count === 0 || count > VOLUME_PICK_MAX_TEXELS) return null
+    const texels = atlas.readShown(rects)
+    if (!texels) return null
+    const volume = { layout: spec.layout, texels, scale: spec.scale, lut: lutBytes, levelLut }
+    const r = marchRay(origin, direction, volume, opts)
+    if (!r.pick || r.alpha < VOLUME_PICK_MIN_ALPHA) return null
+    const voxel = readVoxel(volume, r.pick)
+    if (!voxel) return null
+    const { scale, layout } = spec
+    return {
+      ...texelCentreLatLon(layout.box, texels.width, texels.height, voxel.col, voxel.row),
+      heightM: layout.levels[voxel.level].heightM,
+      approximate: layout.heightSource === 'standard-atmosphere',
+      reading: {
+        value: lumaToValue(voxel.code, scale),
+        units: scale.units,
+        noData: isTransparentLuma(voxel.code, scale),
+        quantisationStep: (scale.vmax - scale.vmin) / 255,
+      },
+    }
+  }
+
   private release(): void {
     this.atlas?.dispose()
     this.atlas = null
     if (this.lut) this.gl.deleteTexture(this.lut)
     this.lut = null
+    this.lutBytes = null
+    this.levelLutValues = null
+    this.drawn = null
   }
 
   dispose(): void {

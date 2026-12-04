@@ -40,6 +40,8 @@ import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 import type { VolumeExtinction, VolumeLayout } from '../types/volume-layout'
 import { VOLUME_EXAGGERATION_RANGE, twoFigures, type VolumeView } from '../services/volumeView'
+import { formatProbeReading } from '../services/datasetProbe'
+import type { VolumePick } from '../services/volumePass'
 import { closeDisplayControls } from './colorbarUI'
 import { announcePolite } from './domUtils'
 
@@ -104,6 +106,23 @@ export interface VolumeHeights {
 export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeights {
   const lv = layout.levels
   return { bottomM: lv[0]?.heightM ?? 0, topM: lv[lv.length - 1]?.heightM ?? 0 }
+}
+
+/**
+ * The pointer readout over a volume (`docs/VOLUMETRIC_DATA_PLAN.md`
+ * Part 6): the reported voxel's height above ground, then its value as
+ * the 2D readout words one. Below a kilometre in metres, since the low
+ * levels are a hundred metres or so apart and a tenth of a kilometre
+ * would merge them; "about" when the heights came from a standard
+ * atmosphere rather than the model's own.
+ */
+export function formatVolumeReading(pick: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'>): string {
+  const metres = pick.heightM < 1000
+  const height = metres ? formatNumber(Math.round(pick.heightM)) : km(pick.heightM)
+  const key = metres
+    ? (pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM')
+    : (pick.approximate ? 'volume.readout.heightKmAbout' : 'volume.readout.heightKm')
+  return t('volume.readout.reading', { height: t(key, { height }), value: formatProbeReading(pick.reading) })
 }
 
 /** The chip's visible words: the exaggeration and the span it applies

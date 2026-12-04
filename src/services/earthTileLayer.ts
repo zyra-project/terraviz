@@ -55,7 +55,7 @@ import {
 import { computeTransmittanceLut } from './atmosphereLut'
 import { EARTH_ASSET_BASE } from '../config/endpoints'
 import type { AssemblyDecision, VolumeFrameSource } from './volumeAtlas'
-import type { VolumePass, VolumeSpec } from './volumePass'
+import type { VolumePass, VolumePick, VolumeSpec } from './volumePass'
 import { volumeViewProblem, type VolumeView } from './volumeView'
 
 // Pick step counts once at module load. The shader source is a
@@ -1342,6 +1342,13 @@ export interface EarthTileLayerControl {
    *  pass would refuse (`volumeViewProblem`) is logged and ignored,
    *  keeping the last one accepted. */
   setVolumeView(view: VolumeView): void
+  /**
+   * The volume's readout at normalised device coordinates of the canvas,
+   * by the frame last drawn (`VolumePass.pick`): `null` where no volume
+   * shows there, or none is drawn. Reads back from the GPU, so it is for
+   * a pointer, not a loop.
+   */
+  pickVolume(ndcX: number, ndcY: number): VolumePick | null
 }
 
 /** What `addVolumeFrame` did with a frame. */
@@ -2441,7 +2448,10 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       // Once MapLibre starts its globe-to-Mercator transition the matrix
       // stops being the globe's alone, and past it is Mercator's. This
       // app's zoom limit stops short of it.
-      if (args.defaultProjectionData.projectionTransition < 1) return
+      if (args.defaultProjectionData.projectionTransition < 1) {
+        volumePass.skipFrame()
+        return
+      }
       // The double copy of the globe's matrix; `mainMatrix` is float32.
       volumePass.draw(args.modelViewProjectionMatrix)
     },
@@ -2631,6 +2641,10 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       volumeView = { ...view }
       volumePass?.setView(volumeView)
       mapRef?.triggerRepaint()
+    },
+    pickVolume(ndcX, ndcY) {
+      if (!volumePass || disposed) return null
+      return volumePass.pick(ndcX, ndcY)
     },
   }
 }

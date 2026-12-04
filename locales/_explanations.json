@@ -420,5 +420,10 @@
   "volume.colorbar.opacityValue": "Caption under the colour bar of a 3D volume whose field is an amount (e.g. smoke): the bar's colours show the value, and how opaque the volume looks depends on how much of it the eye looks through. Must not say colour shows the amount along the line of sight.",
   "volume.colorbar.opacityPalette": "Caption under the colour bar of a 3D volume whose field is not an amount (e.g. temperature), where the bar's transparency sets how see-through the volume is drawn. Say plainly that this is a drawing choice, not more of anything.",
   "volume.colorbar.surface": "Visible name over the colorbar of the flat dataset under a 3D volume, e.g. 'Surface: Temperature'. {title} is the dataset's title.",
-  "volume.colorbar.blends": "Caption under a 3D volume's colorbar. A pixel of a 3D view mixes the colours of every layer it looks through and the ground behind, so its colour cannot be read off the bar the way a flat map's can. Keep that warning; it is why the caption exists."
+  "volume.colorbar.blends": "Caption under a 3D volume's colorbar. A pixel of a 3D view mixes the colours of every layer it looks through and the ground behind, so its colour cannot be read off the bar the way a flat map's can. Keep that warning; it is why the caption exists.",
+  "volume.readout.heightKm": "Pointer readout over a 3D volume: the height of the reading, above the ground beneath it (not above sea level). {height} is a number of kilometres, already formatted.",
+  "volume.readout.heightKmAbout": "As volume.readout.heightKm, for heights the data producer estimated from a standard atmosphere rather than took from the model, so they are approximate. Keep the hedge.",
+  "volume.readout.heightM": "As volume.readout.heightKm, below one kilometre: {height} is a whole number of metres.",
+  "volume.readout.heightMAbout": "As volume.readout.heightKmAbout, below one kilometre: {height} is a whole number of metres.",
+  "volume.readout.reading": "Pointer readout over a 3D volume, after the coordinates: {height} is one of the volume.readout.height* strings, and {value} the measured value with its units, or 'No data'. The middle dot separates them, as it separates the coordinates before them."
 }

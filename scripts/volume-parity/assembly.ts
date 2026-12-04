@@ -17,7 +17,12 @@
  * - every layer of the array shown, byte for byte, against
  *   `frameTexels` over the frames of the timestep that should be shown;
  * - no GL error, and every piece of GL state put back as it was, by the
- *   constructor as well as by each offer.
+ *   constructor as well as by each offer;
+ * - the readout's readback (`readShown`) of the timestep shown against
+ *   the page's own read of every layer, twice an offer (the same
+ *   rectangles every time, so one kept across timesteps reads stale,
+ *   then ones served from what was read, the far corner and a whole
+ *   layer), with the state put back and an unread texel throwing.
  * Frames come as luma planes (one strided), canvases, `ImageData` and
  * `VideoFrame`s. A frame of the wrong size or a short plane must throw
  * with nothing assembled and the state put back, and an offer on a lost
@@ -264,6 +269,16 @@ function check(s: Scenario, r: ScenarioResult, expected: Expected[]): string[] {
     if (got.length !== e.layers.length || wrong) {
       problems.push(`${at}: ${wrong} of ${e.layers.length} texels differ, first in level ${firstLevel}`)
     }
+    const rs = o.readShown
+    if (!rs) {
+      problems.push(`${at}: the readout read nothing back`)
+      return
+    }
+    if (rs.wrong) problems.push(`${at}: the readout read ${rs.wrong} texels wrong${rs.error ? ` (${rs.error})` : ''}`)
+    else if (rs.error) problems.push(`${at}: the readout ${rs.error}`)
+    if (rs.glError) problems.push(`${at}: the readout left GL error 0x${rs.glError.toString(16)}`)
+    if (rs.stateDiffs.length) problems.push(`${at}: the readout did not restore GL state (${rs.stateDiffs.join(', ')})`)
+    if (!rs.outsideThrew) problems.push(`${at}: the readout read a texel it never read back`)
   })
   for (const p of ['TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER'] as const) {
     if (r.params[p] !== GL_LINEAR) problems.push(`${p} is 0x${r.params[p]?.toString(16)}, not LINEAR`)
