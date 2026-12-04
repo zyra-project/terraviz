@@ -735,7 +735,9 @@ export class MapRenderer implements GlobeRenderer {
    * createGlobeStyle(...)`), so there is no style-document fetch; but it
    * is parsed on the next animation frame (`Style.loadJSON`), not at
    * construction. A hidden tab or minimised window gets no frames while
-   * its timers still run, so the deadline can come first. It then waits
+   * its timers still run, so the deadline can come first (as it can
+   * after a context lost before `load`, where MapLibre drops the style
+   * and parses it again on restore). It then waits
    * for the parse (`style.load`, which MapLibre fires once the layers
    * exist) rather than throwing from the first `addLayer` and using up
    * the one build.
@@ -758,7 +760,8 @@ export class MapRenderer implements GlobeRenderer {
         '[MapRenderer] Map `load` did not fire within ' +
           `${MapRenderer.STYLE_READY_DEADLINE_MS}ms and the style is not parsed ` +
           'yet (MapLibre parses it on an animation frame, which a hidden tab ' +
-          'does not get). Building the globe layers once it is.',
+          'does not get, and drops it on a lost context). Building the globe ' +
+          'layers once it is.',
       )
       this.map.once('style.load', () => {
         try {

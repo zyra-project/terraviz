@@ -122,7 +122,9 @@ export interface ViewportManagerCallbacks {
    * panels, and handed to each new one (`MapRenderer.setOverlays`).
    * Not asked on init: the boot layout's panels start with the
    * toolbar's own starting state, all off. Absent → new panels show
-   * none.
+   * none. Must not throw: it runs after the panels are added and before
+   * `onLayoutChange`, which callers rely on to grow their own per-panel
+   * state.
    */
   overlaysForNewPanel?(): GlobeOverlays
   /**
