@@ -12,20 +12,21 @@
 # exists.
 
 # Anything that changes what runs in Actions or what holds credentials.
-/.github/            @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/.github/            @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 
 # Cloudflare resource IDs and the Pages headers and routing files. The
 # headers file holds the framing rules and the permissions policy. The
 # policy that limits which outside hosts the browser may contact is NOT
 # here: it is a response-header rule on the Cloudflare zone, so this file
 # does not gate changes to that list.
-/wrangler.toml       @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
-/public/_headers     @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
-/public/_routes.json @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/wrangler.toml       @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
+/wrangler.staging.toml @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
+/public/_headers     @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
+/public/_routes.json @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 
 # Schema changes: migrations are forward-only on D1.
-/migrations/         @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/migrations/         @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
 
 # Dependency manifests.
-/package.json        @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
-/package-lock.json   @shannon-m-johnston @jgardnernoaa @kirstin-thordarson
+/package.json        @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
+/package-lock.json   @shannon-m-johnston @jgardnernoaa @kirstin-thordarson @RVNOAA @ygnoaa
