@@ -1069,6 +1069,19 @@ describe('toolsMenuUI — auto-rotate reports whether the primary spins', () => 
     expect(emitterMod.__peek().filter((e) => e.event_type === 'settings_changed')).toHaveLength(0)
   })
 
+  it('says what the globe does when it refuses for any other reason', () => {
+    // The reset notice tells a person to reload; it is for a reset only.
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleAutoRotate.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    autoBtn().click()
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('Auto-rotation disabled')
+    expect(announce).not.toHaveBeenCalledWith(expect.stringContaining('Graphics reset'))
+  })
+
   it('follows a change a tour made (syncAutoRotateButton)', () => {
     initToolsMenu(makeViewports(1) as any)
     syncAutoRotateButton(true)

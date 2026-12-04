@@ -598,8 +598,7 @@ export class MapRenderer implements GlobeRenderer {
     // symptom a viewer reports — "the globe went black" — names no
     // cause. There is no console on the device this was found on.
     this.map.on('webglcontextlost', () => {
-      this.graphicsLost = true
-      logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
+      this.loseGraphics()
       options?.onContextLost?.()
     })
     this.map.on('webglcontextrestored', () => {
@@ -1349,6 +1348,21 @@ export class MapRenderer implements GlobeRenderer {
   }
 
   private stopOnInteraction = () => this.interruptAutoRotate()
+
+  /**
+   * The context is lost: every GPU resource for this globe is invalid
+   * and MapLibre stops drawing it. A spin stops moving with it, so it is
+   * stopped, through the callback a person's move uses: the Tools menu's
+   * button reports it, and would otherwise stay on over a still globe
+   * (and the panels kept in step with it). Silently, since the panel's
+   * own notice says what happened. `toggleAutoRotate` and
+   * `setRotationRate` then refuse to start it again.
+   */
+  private loseGraphics(): void {
+    this.graphicsLost = true
+    logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
+    this.interruptAutoRotate()
+  }
 
   /**
    * Stop auto-rotate for a person's press on this globe, or for their

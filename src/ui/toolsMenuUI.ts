@@ -617,12 +617,14 @@ export function initToolsMenu(
     const before = primary.isAutoRotating()
     const rotating = primary.toggleAutoRotate(next)
     setButtonState(autoRotateBtn, rotating)
-    if (rotating !== next) {
-      // Refused: only a globe whose graphics were reset refuses to
-      // spin, and it needs a reload, so it gets its panel's notice.
+    if (rotating !== next && primary.hasLostGraphics?.()) {
+      // Refused by a globe whose graphics were reset, which needs a
+      // reload, so it gets its panel's notice.
       announce?.(panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost')))
       return
     }
+    // Otherwise what is said is what the globe does, refused or not
+    // (nothing else refuses today), never the request.
     if (rotating !== before) emitSetting('auto_rotate', rotating ? 'on' : 'off')
     announce?.(t(rotating ? 'tools.announce.autoRotate.on' : 'tools.announce.autoRotate.off'))
   })

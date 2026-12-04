@@ -203,6 +203,21 @@ describe('auto-rotate turned on or off by a control', () => {
     expect(r.toggleAutoRotate(false)).toBe(false)
   })
 
+  it('stops a spin when the graphics are lost, and says so as a stop', () => {
+    // MapLibre stops drawing a lost globe, so the spin stops moving; the
+    // Tools menu's button, told through the stop callback, must not stay on.
+    const { r, fire, map, camera, stopped } = startRotating()
+    map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
+    ;(r as unknown as { loseGraphics: () => void }).loseGraphics()
+    expect(r.hasLostGraphics()).toBe(true)
+    expect(r.isAutoRotating()).toBe(false)
+    expect(stopped).toHaveBeenCalledOnce()
+    expect(emitCameraSettled).not.toHaveBeenCalled()
+    // And a tour cannot start it again.
+    r.setRotationRate(1)
+    expect(r.isAutoRotating()).toBe(false)
+  })
+
   it('does not report where the spin was when a tour stops it with rate 0', () => {
     const { r, fire, map, camera } = startRotating()
     map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
