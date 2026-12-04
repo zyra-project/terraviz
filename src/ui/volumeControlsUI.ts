@@ -116,10 +116,12 @@ export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeigh
  * chosen, so 999.6 m reads 1 km rather than 1,000 m. Below a kilometre
  * in metres, since the low levels are a hundred metres or so apart and
  * a tenth of a kilometre would merge them; above it to two decimals, so
- * a level at 1,250 m is named as itself. The lowest level reads "near
- * the ground", with no hedge, since the ground's own height is not in
- * doubt; otherwise "about" when the heights came from a standard
- * atmosphere rather than the model's own.
+ * a level at 1,250 m is named as itself. A level at the ground (one
+ * that rounds to 0 m) reads "near the ground", with no hedge, since the
+ * ground's own height is not in doubt; otherwise "about" when the
+ * heights came from a standard atmosphere rather than the model's own.
+ * A lowest level above the ground is named by its height like any
+ * other.
  */
 export function formatVolumeReading(
   pick: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'>,

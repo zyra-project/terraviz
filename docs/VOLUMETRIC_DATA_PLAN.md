@@ -1182,9 +1182,10 @@ Proposed:
   the band dropped, weights renormalised over the samples that are
   present, opacity scaled by the present fraction. Four times the taps,
   paid only where a separate no-data code exists.
-- **The readout never interpolates** (§Part 6). It reports the nearest
-  voxel's exact code, so what the globe *says* is always a measured
-  number even where what it *draws* is smoothed.
+- **The readout never interpolates** (§Part 6). It reports one voxel's
+  exact code (the nearest, unless that one draws nothing, then the
+  drawn one the sample blended), so what the globe *says* is always a
+  measured number even where what it *draws* is smoothed.
 - **A "show voxels" toggle** switches display to nearest, for anyone
   who wants to see the data's real resolution, the way the 2D globe's
   texel edges show it.
@@ -1568,13 +1569,15 @@ Reading whole layers would be about half a
 gigabyte a timestep at native resolution, where a tilted ray's
 rectangle is a few hundred texels across. It reports the sample that
 contributed most (its opacity × the transmittance so far): **lat, lon,
-true height, value**, from the nearest voxel's exact code. Height is
+true height, value**, from one voxel's exact code (as built, below).
+Height is
 given above ground and above sea level (the surface tile turns one into
 the other). When the dataset carries pressure, it is given as well:
 "3.1 km above ground · 4.7 km above sea level · 563 hPa". When the
 heights came from a standard atmosphere, the readout says they are
 approximate. One ray of
-~100 samples against a typed array is microseconds. The same function
+240 samples (up to 4096) against a typed array is well under a
+millisecond. The same function
 serves the VR controller ray, and because it is the same maths as the
 shader, picking and drawing agree about what is along the ray. They do
 not sample it at the same points: the picture jitters each pixel's
@@ -1609,39 +1612,54 @@ unit-tested rather than held only by the parity harness:
   twice the column's height over its closest level spacing in steps
   (`volumePickSteps`, 240 for the plan's levels, capped at 4096).
 - **A drawn cell, never "No data" over drawn smoke.** The reported cell
-  is the nearest level's nearest texel, unless the palette hides its
-  code while the sample was drawn smoothed: then it is the drawn cell,
-  among the eight the sample blended, with the most weight in the
-  blend. Still an exact code, never an interpolation.
+  is the nearest level's nearest texel, unless that code draws nothing
+  under the opacity rule (`sampleOpacity`: below the transparent band,
+  or clear air in a value volume whose palette has no band at all)
+  while the sample was drawn smoothed: then it is the cell, among the
+  eight the sample blended, that adds most to the sample's opacity
+  (its weight in the blend times its own opacity). Still an exact
+  code, never an interpolation.
 - **Four 8-bit steps of the mirror's alpha.** A pixel the volume
   changes by less looks like what is behind it, and is left to the
   surface's readout. That is the readout's own mid-step alpha, not the
   drawn pixel's, which jitter moves a little.
 - **"Not available", never the surface behind.** Where a ray would read
-  back more than a million texels with the margin, or the read fails,
-  the strip says the 3D value is not available there, with no place:
+  back more than a million texels with the margin, or the read or the
+  pick fails (a throw is logged once a volume), the strip says the 3D
+  value is not available there, with no place:
   the surface point under the pointer is the answer this section rules
   out. Over a volume the readout is tried before the surface and off
   the globe too, since a column can rise past the limb, but not off the
-  canvas, where a dragged finger is still reported.
+  canvas, where a dragged finger is still reported. Near the cap the
+  same words can appear over clear air, since what the ray would cross
+  is counted before anything is read. On a lost context there is no
+  reading at all.
 - **Read again where the pointer rests.** After a camera move ends the
-  readout is taken again at the last pointer position, since the
-  picture moved under it; it is not taken while a finger is moving the
-  camera, where each read can wait for the GPU.
+  readout is taken again at the last pointer position, on the next
+  frame MapLibre paints rather than at `moveend` itself, so it reads
+  the picture the person sees. A mouse drag moves no pointer event
+  (MapLibre takes them while it drags), so the release is what records
+  where the pointer rests. A finger is read once where it lifted and
+  then forgotten, since nothing is resting there afterwards. The
+  readout is not taken while a finger is moving the camera, where each
+  read can wait for the GPU. Promoting another panel moves the strip
+  to the new primary globe and hides it until the pointer moves.
 
 The place reported is the voxel's centre, and the height its level's,
 rounded to the metre before the unit is chosen and given to two decimals
 of a kilometre above one, so a level at 1,250 m is named as itself; the
-lowest level reads "near the ground", unhedged. The readout names one
+level at the ground (one that rounds to 0 m) reads "near the ground",
+unhedged, and a lowest level above it is named by its height. The readout names one
 cell, the one that shows most at the pixel, and which one that is
-depends on the drawing: the review found about a third of readings
-naming a different cell between opacity ×0.5 and ×2 on the fixture. The colorbar's
-caption and the opacity control's hint say so. A reading that did not
+depends on the drawing: on the fixture at 240 steps, the review found
+58% of readings naming a different cell between opacity ×0.5 and ×2,
+and 33% a different level. The colorbar's caption and the opacity
+control's hint say so. A reading that did not
 move with the drawing would sometimes name a cell that is not what
 shows; the vertical profile (Phase 5) is the answer to the column.
 `check:volume-parity` holds the readback byte for byte against the
 layers, a level read in two places included, and the readout against
-`pickVolumeRay` over the frame's own texels, with ten deliberate faults
+`pickVolumeRay` over the frame's own texels, with eleven deliberate faults
 between them.
 
 **Not yet, and owed before a volume is published (Phase 4):**
@@ -1677,6 +1695,11 @@ between them.
 - **The chip's hedge.** Heights from a standard atmosphere are
   approximate "on every surface" (Decisions), and the chip's span is
   not yet marked as such where the strip's heights are.
+- **The readout's dependence on the drawing, where a reading is seen.**
+  It is said in the colorbar's caption, which shows only with the
+  legend on, and in the opacity hint; not on the chip, the strip, or
+  the exaggeration control's hint, though exaggeration moves which
+  cell shows most as well.
 
 ### Analysis that only a volume allows
 
