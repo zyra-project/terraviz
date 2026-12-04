@@ -84,13 +84,14 @@ function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement 
  * A map that parses its style the way MapLibre 6 does a style object:
  * not at construction but when `style.load` is fired, standing in for
  * the animation frame a background tab never runs. Until then
- * `addLayer` throws what `Style._checkLoaded` throws.
+ * `addLayer` throws what `Style._checkLoaded` throws. A listener's throw
+ * is swallowed, as `loadJSON`'s `.catch(() => {})` swallows it.
  */
 function unparsedStyleMap() {
   const onceHandlers = new Map<string, Array<() => void>>()
   const style = { _loaded: false }
   const map = {
-    style,
+    style: style as typeof style | null,
     addLayer: vi.fn((_layer: { id: string }, _before?: string) => {
       if (!style._loaded) throw new Error('Style is not done loading.')
     }),
@@ -108,7 +109,9 @@ function unparsedStyleMap() {
       style._loaded = true
       const fns = onceHandlers.get('style.load') ?? []
       onceHandlers.delete('style.load')
-      for (const fn of fns) fn()
+      try {
+        for (const fn of fns) fn()
+      } catch { /* MapLibre's style-parse promise swallows it */ }
     },
     listeners: (type: string) => onceHandlers.get(type)?.length ?? 0,
   }
@@ -233,14 +236,43 @@ describe('buildGlobeLayers before the style has parsed', () => {
     expect(map.listeners('style.load')).toBe(0)
   })
 
-  it('waits quietly: a background tab is not a fault, the eventual build still says so', () => {
+  it('does not blame the basemap: a tab with no frames is not a fault', () => {
+    // The warning says a style source is pending, which is a statement
+    // about the basemap host; with no frames run, no source has had the
+    // chance to load, so it would be a false one.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const { inner, map, container } = globeRenderer()
     inner.buildGlobeLayers(container, 'deadline')
-    expect(warn).not.toHaveBeenCalled()
     map.parseStyle()
-    expect(String(warn.mock.calls[0]?.join(' '))).toMatch(/did not fire/i)
+    expect(inner.globeLayersBuilt).toBe(true)
+    expect(warn).not.toHaveBeenCalled()
+    expect(log.mock.calls.map(c => c.join(' ')).join('\n')).toMatch(/background/i)
     warn.mockRestore()
+    log.mockRestore()
+  })
+
+  it('raises a failure in the deferred build where it can be seen', () => {
+    // MapLibre swallows what a `style.load` listener throws, so a layer
+    // whose `onAdd` failed there would otherwise leave a bare globe and
+    // no trace in any log or in `errorCapture`.
+    const { inner, map, container } = globeRenderer()
+    map.addLayer.mockImplementation((layer: { id: string }) => {
+      if (layer.id === 'earth-tile-layer') throw new Error('shader failed to compile')
+    })
+    inner.buildGlobeLayers(container, 'deadline')
+    map.parseStyle()
+    expect(() => vi.advanceTimersByTime(0)).toThrow('shader failed to compile')
+  })
+
+  it('waits when the style is gone, as on a context lost before the parse', () => {
+    // MapLibre nulls `map.style` on context loss; read without the
+    // optional chain, the deadline would throw a TypeError in its timer.
+    const { inner, map, container } = globeRenderer()
+    map.style = null
+    expect(() => inner.buildGlobeLayers(container, 'deadline')).not.toThrow()
+    expect(inner.globeLayersBuilt).toBe(false)
+    expect(map.addLayer).not.toHaveBeenCalled()
   })
 
   it('builds nothing for a panel disposed while it waited', () => {

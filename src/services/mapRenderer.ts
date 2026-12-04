@@ -689,6 +689,9 @@ export class MapRenderer implements GlobeRenderer {
 
   private globeLayersBuilt = false
   private styleDeadline: ReturnType<typeof setTimeout> | null = null
+  /** The deadline found the style unparsed and the build waited for
+   *  `style.load`: the log then names the cause, which is not the basemap. */
+  private styleParseWaited = false
 
   /**
    * Build the earth tile layer, the capture layer and the skybox, and
@@ -729,12 +732,19 @@ export class MapRenderer implements GlobeRenderer {
    * An earlier version set `globeLayersBuilt` before that throw, so the
    * `load` that followed once the tab came to the front returned early
    * and nothing built the layers again: bare raster tiles for the life
-   * of the page, a dataset stranded in `pendingTexture`, and the splash
-   * stuck at "Loading Earth textures…" because `earthLayer` existed but
-   * its `ready` waits on an `onAdd` that never ran. Reproduced in
-   * headless Chromium with animation frames held for 12 s. So a deadline
-   * that finds the style unparsed builds nothing and sets nothing; it
-   * waits for `style.load`, which can only come later, and builds then.
+   * of the page, and the splash stuck at "Loading Earth textures…".
+   * `earthLayer` had been assigned before the throw, so a dataset
+   * buffered before the deadline stayed in `pendingTexture`, a later one
+   * went to a layer MapLibre never added, and `loadDefaultEarthMaterials`
+   * waited on a `ready` that only that layer's `onAdd` resolves.
+   * Reproduced in headless Chromium with animation frames held for 12 s.
+   *
+   * So a deadline that finds the style unparsed builds nothing and sets
+   * nothing; it waits for `style.load`, which can only come later, and
+   * builds then. `style.load` may never come (a style that fails
+   * validation, a context lost before the parse, a removed map), and
+   * then neither does `load`, so the globe is no worse off than with
+   * `load` alone.
    *
    * Runs once; whichever trigger arrives first wins.
    */
@@ -755,11 +765,37 @@ export class MapRenderer implements GlobeRenderer {
           'animation frame, and a background tab runs none). Building the ' +
           'globe layers when it is.',
       )
-      map.once('style.load', () => this.buildGlobeLayers(container, trigger))
+      this.styleParseWaited = true
+      map.once('style.load', () => {
+        // A panel torn down or given a new map while it waited is not
+        // this map's to build.
+        if (this.map !== map) return
+        try {
+          this.buildGlobeLayers(container, trigger)
+        } catch (err) {
+          // MapLibre calls this listener inside the promise that parsed
+          // the style and swallows whatever it throws (`loadJSON`'s
+          // `.catch(() => {})`), and `globeLayersBuilt` is set by now, so
+          // nothing would build again and nothing would say why. Thrown
+          // on the `load` path, the same error escapes MapLibre's render
+          // frame and reaches `errorCapture`; raised on a task of its
+          // own, it does here too.
+          setTimeout(() => { throw err }, 0)
+        }
+      })
       return
     }
     this.globeLayersBuilt = true
-    if (trigger === 'deadline') {
+    if (trigger === 'deadline' && this.styleParseWaited) {
+      // Not the basemap's fault: no animation frame ran before the
+      // deadline, so no source could have loaded either, and `load` not
+      // having fired says nothing about the basemap host yet.
+      logger.info(
+        '[MapRenderer] Style parsed after the deadline (no animation frames ran ' +
+          'before it, usually a tab opened in the background). Building the ' +
+          'globe layers now rather than waiting for `load`.',
+      )
+    } else if (trigger === 'deadline') {
       logger.warn(
         '[MapRenderer] Map `load` did not fire within ' +
           `${MapRenderer.STYLE_READY_DEADLINE_MS}ms — a style source is still ` +
