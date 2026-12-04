@@ -263,6 +263,23 @@ describe('showBrowseUI', () => {
     expect(card.getAttribute('aria-label')).toBe('Ocean Temp')
   })
 
+  it('writes a card thumbnail with `&` escaped, and drops one that is not http(s)', () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const thumb = 'https://example.com/t.png?a=1&amp;b=2'
+    showBrowseUI([
+      makeDataset({ id: 'ds-a', title: 'A', thumbnailLink: thumb }),
+      // eslint-disable-next-line no-script-url
+      makeDataset({ id: 'ds-b', title: 'B', thumbnailLink: 'javascript:alert(1)' }),
+    ], makeCallbacks())
+
+    const cardA = document.querySelector('.browse-card[data-id="ds-a"]')!
+    const cardB = document.querySelector('.browse-card[data-id="ds-b"]')!
+    expect(cardA.querySelector('.browse-card-thumb')?.getAttribute('src')).toBe(thumb)
+    expect(cardB).not.toBeNull()
+    expect(cardB.querySelector('.browse-card-thumb')).toBeNull()
+  })
+
   it('renders multi-select category chips from the tags field (no "All" sentinel)', () => {
     // Phase 4 §6.5 — the chip rail moved from single-select with
     // an "All" sentinel (where empty selection meant "show

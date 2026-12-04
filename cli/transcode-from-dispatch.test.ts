@@ -64,6 +64,30 @@ describe('parseArgs', () => {
     }
   })
 
+  it('quotes a rejected value, so a newline cannot start a workflow command', () => {
+    const forged = 'x\n::error::forged\r::warning::also'
+    const cases: string[][] = [
+      [`--dataset-id=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        `--source-kind=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        `--source-key=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        '--source-kind=frames', `--frame-count=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        '--source-kind=frames', '--frame-count=3', `--frame-extension=${forged}`],
+    ]
+    for (const argv of cases) {
+      const r = parseArgs(argv)
+      expect('error' in r).toBe(true)
+      if (!('error' in r)) continue
+      expect(r.error).not.toMatch(/[\r\n]/)
+      expect(r.error).toContain(JSON.stringify(forged))
+    }
+  })
+
   it('rejects a malformed upload id', () => {
     const r = parseArgs([
       `--dataset-id=${GOOD_DS}`,

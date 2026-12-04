@@ -196,9 +196,14 @@ jobs:
 
       - name: Run summary
         if: always()
+        # Read from the environment, never inline: this step runs even
+        # when "Validate inputs" has rejected the name, and an inline
+        # ${{ }} would paste it into the script before bash parses it.
+        env:
+          DATASET_NAME: ${{ inputs.dataset_name }}
         run: |
           {
-            echo "## Zyra Z0 spike — ${{ inputs.dataset_name }}"
+            echo "## Zyra Z0 spike — $(printf '%q' "$DATASET_NAME")"
             echo
             if [ -f _work/zyra-timings.txt ]; then
               echo '### Zyra stage timings'

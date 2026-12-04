@@ -209,6 +209,34 @@ describe('renderFeedsPage', () => {
     expect(mount.querySelector('.publisher-feeds-status')?.textContent).toBe('The feed responded 502.')
   })
 
+  it('preview shows an item whose link is not http(s) as a title with no link', async () => {
+    const routes = baseRoutes()
+    routes['/api/v1/publish/feeds/preview'] = {
+      body: {
+        fetched: 2,
+        mappable: 2,
+        items: [
+          { title: 'Story A', publishedAt: null, url: 'https://example.org/a' },
+          // eslint-disable-next-line no-script-url
+          { title: 'Story B', publishedAt: null, url: 'javascript:alert(1)' },
+        ],
+      },
+    }
+    await renderFeedsPage(mount, { fetchFn: mockFetch(routes) })
+    const previewBtn = [...mount.querySelectorAll('.publisher-feeds-row-actions button')].find(
+      b => b.textContent === 'Preview',
+    ) as HTMLButtonElement
+    previewBtn.click()
+    await until(() => mount.querySelectorAll('.publisher-feeds-preview-title').length === 2, 'the preview items')
+
+    const [a, b] = [...mount.querySelectorAll('.publisher-feeds-preview-title')]
+    expect(a.tagName).toBe('A')
+    expect(a.getAttribute('href')).toBe('https://example.org/a')
+    expect(b.tagName).toBe('SPAN')
+    expect(b.textContent).toBe('Story B')
+    expect(mount.querySelector('a[href^="javascript" i]')).toBeNull()
+  })
+
   it('preview toggles an inline latest-items panel on a feed row', async () => {
     const routes = baseRoutes()
     routes['/api/v1/publish/feeds/preview'] = {

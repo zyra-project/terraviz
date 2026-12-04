@@ -40,6 +40,9 @@ export type TtsModelKey = keyof typeof TTS_MODELS
 // Request caps.
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB of captured audio
 export const MAX_TTS_CHARS = 2000               // one reply's worth of text
+/** The whole synthesize request, counted while it is read: `MAX_TTS_CHARS`
+ *  at six bytes each (a `\uXXXX` escape in JSON), plus `lang` and `model`. */
+export const MAX_TTS_BODY_BYTES = 16 * 1024
 
 // --- Kill switch ---
 
@@ -99,8 +102,10 @@ export { RATE_MAP_MAX, RATE_WINDOW_MS, makeRateLimiter } from '../_lib/client-ra
 
 // --- base64 (chunked, stack-safe) ---
 
-export function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf)
+/** A `Uint8Array` is encoded as the bytes it views, not its whole
+ *  backing buffer, so a view into a larger buffer is safe to pass. */
+export function arrayBufferToBase64(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
   const parts: string[] = []
   const chunk = 0x8000
   for (let i = 0; i < bytes.length; i += chunk) {

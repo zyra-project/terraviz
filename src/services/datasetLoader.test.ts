@@ -635,6 +635,17 @@ describe('displayDatasetInfo — "In the news"', () => {
     expect(link.href).toContain('example.gov/heatwave')
   })
 
+  it('writes the news source link with `&` escaped, so an entity in it stays literal', async () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const url = 'https://example.gov/heatwave?a=1&amp;b=2'
+    stubFetchWithEvents([{ ...NEWS_EVENT, source: { ...NEWS_EVENT.source, url } }])
+    displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn())
+    await newsSettled()
+    const link = document.querySelector('#info-body .info-news-source') as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe(url)
+  })
+
   it('removes the placeholder when the dataset has no events (graceful absence)', async () => {
     stubFetchWithEvents([])
     displayDatasetInfo(makeDataset({ id: 'ds-quiet' }), [], vi.fn())

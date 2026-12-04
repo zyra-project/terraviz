@@ -11,7 +11,7 @@
 
 import type { ChatMessage, ChatAction, ChatSession, DocentConfig, MapViewContext, ReadingLevel, FeedbackRating, FeedbackPayload } from '../types'
 import type { Dataset } from '../types'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { onOrbitWithdrawn } from '../services/orbitAvailability'
 import { createMessageId } from '../services/docentEngine'
 import { processMessage, loadConfig, loadConfigWithKey, saveConfig, testConnection, getDefaultConfig, isLocalDev, IS_TAURI, captureViewContext } from '../services/docentService'
@@ -2193,12 +2193,17 @@ function renderActions(actions: ChatAction[]): string {
     if (a.type === 'event-citation') {
       // Cited current-event card. Display-only: the sibling load-dataset /
       // fly-to / set-time actions (expanded from the same <<EVENT:ID>>
-      // marker) do the loading and globe move. `sourceUrl` is guaranteed
-      // http(s) by the events client's sanitizer.
+      // marker) do the loading and globe move. The events client's
+      // sanitizer already holds `sourceUrl` to http(s); it is parsed and
+      // escaped here too (`escapeAttr` would leave `&` alone).
+      const sourceHref = httpUrlOrNull(a.sourceUrl)
+      const source = sourceHref
+        ? `<a class="chat-event-source" href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>`
+        : `<span class="chat-event-source">${escapeHtml(a.sourceName)}</span>`
       return `<div class="chat-event-citation">
         <span class="chat-event-eyebrow">${escapeHtml(t('chat.event.eyebrow'))}</span>
         <p class="chat-event-title">${escapeHtml(a.title)}</p>
-        <a class="chat-event-source" href="${escapeAttr(a.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>
+        ${source}
       </div>`
     }
     return ''

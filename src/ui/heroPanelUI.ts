@@ -38,7 +38,7 @@
 
 import type { Dataset } from '../types'
 import { getHeroCandidate, type HeroCandidate } from '../services/heroService'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { t } from '../i18n'
 import { logger } from '../utils/logger'
 
@@ -131,9 +131,13 @@ function renderCard(
 ): void {
   const { dataset, headline } = candidate
   const title = headline && headline.length > 0 ? headline : dataset.title
-  const thumb = dataset.thumbnailLink
-    ? `<img class="hero-panel-thumb" src="${escapeAttr(dataset.thumbnailLink)}" alt="" loading="lazy">`
+  // Links from data are parsed to an absolute http(s) URL and written
+  // with `escapeHtml`, which escapes `&` (`escapeAttr` does not).
+  const thumbSrc = httpUrlOrNull(dataset.thumbnailLink)
+  const thumb = thumbSrc
+    ? `<img class="hero-panel-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy">`
     : ''
+  const sourceHref = candidate.source === 'event' ? httpUrlOrNull(candidate.event?.source.url) : null
 
   // For an event-sourced hero, cite the reputable source beneath the
   // card. Rendered OUTSIDE the card <button> (an <a> inside a <button>
@@ -143,8 +147,10 @@ function renderCard(
     candidate.source === 'event' && candidate.event
       ? `<div class="hero-panel-source">`
         + escapeHtml(t('browse.hero.via'))
-        + ` <a class="hero-panel-source-link" href="${escapeAttr(candidate.event.source.url)}"`
-        + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+        + (sourceHref
+          ? ` <a class="hero-panel-source-link" href="${escapeHtml(sourceHref)}"`
+            + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+          : ` ${escapeHtml(candidate.event.source.name)}`)
         + `</div>`
       : ''
 

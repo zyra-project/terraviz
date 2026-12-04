@@ -12,6 +12,9 @@ import {
   arrayBufferToBase64,
   isAllowedOrigin,
   makeRateLimiter,
+  MAX_AUDIO_BYTES,
+  MAX_TTS_BODY_BYTES,
+  MAX_TTS_CHARS,
   RATE_MAP_MAX,
   RATE_WINDOW_MS,
   type VoiceEnv,
@@ -48,19 +51,37 @@ function fakeReq(opts: {
   headers?: Record<string, string>
   arrayBuffer?: ArrayBuffer
   json?: unknown
+  /** A body stream of the test's own, in place of `arrayBuffer` / `json`. */
+  stream?: ReadableStream<Uint8Array>
 }): Request {
   const h = new Map<string, string>()
   if (opts.origin) h.set('origin', opts.origin)
   for (const [k, v] of Object.entries(opts.headers ?? {})) h.set(k.toLowerCase(), v)
+  // The routes read `body` as a stream, counting it as they go.
+  const body = opts.stream
+    ?? (opts.arrayBuffer !== undefined ? new Response(opts.arrayBuffer).body
+      : opts.json !== undefined ? new Response(JSON.stringify(opts.json)).body
+        : null)
   return {
     url: opts.url,
     headers: {
       get: (n: string) => h.get(n.toLowerCase()) ?? null,
       has: (n: string) => h.has(n.toLowerCase()),
     },
-    arrayBuffer: async () => opts.arrayBuffer ?? new ArrayBuffer(0),
-    json: async () => opts.json,
+    body,
   } as unknown as Request
+}
+
+/** An endless body that counts how much of it was read. */
+function endlessBody(chunkBytes: number) {
+  const state = { chunks: 0 }
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      state.chunks++
+      controller.enqueue(new Uint8Array(chunkBytes).fill(0x20))
+    },
+  })
+  return { state, stream }
 }
 
 function aiOk(result: Record<string, unknown>): VoiceEnv {
@@ -87,6 +108,11 @@ describe('_voice-lib', () => {
     const b64 = arrayBufferToBase64(bytes.buffer)
     const back = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
     expect([...back]).toEqual([...bytes])
+  })
+
+  it('arrayBufferToBase64 encodes a view as its own bytes, not its whole buffer', () => {
+    const backing = new Uint8Array([9, 9, 1, 2, 3, 4, 9, 9])
+    expect(arrayBufferToBase64(backing.subarray(2, 6))).toBe('AQIDBA==')
   })
 
   describe('makeRateLimiter', () => {
@@ -162,6 +188,47 @@ describe('transcribe', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ text: 'show me sea ice' })
   })
+
+  it('hands the model exactly the audio, when it arrives in pieces', async () => {
+    // Each piece is a view into a larger buffer, as a runtime may deliver it.
+    const piece = (bytes: number[]) => new Uint8Array([7, 7, ...bytes, 7]).subarray(2, 2 + bytes.length)
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(piece([1, 2]))
+        controller.enqueue(piece([3]))
+        controller.enqueue(piece([4]))
+        controller.close()
+      },
+    })
+    let sent: unknown
+    const env: VoiceEnv = { AI: { run: async (_m, inputs) => { sent = inputs; return { text: 'ok' } } } }
+    const res = await transcribe(ctx(fakeReq({ url: URL_T, origin: ORIGIN, stream }), env))
+    expect(res.status).toBe(200)
+    expect(sent).toEqual({ audio: 'AQIDBA==' })
+  })
+
+  it('400s when the body stream fails while it is read', async () => {
+    const stream = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error('client went away')) } })
+    const res = await transcribe(ctx(fakeReq({ url: URL_T, origin: ORIGIN, stream }), aiOk({ text: 'x' })))
+    expect(res.status).toBe(400)
+  })
+
+  it('refuses audio over the cap by its declared length, before reading it', async () => {
+    const { state, stream } = endlessBody(1024 * 1024)
+    const res = await transcribe(ctx(fakeReq({
+      url: URL_T, origin: ORIGIN, stream, headers: { 'Content-Length': String(MAX_AUDIO_BYTES + 1) },
+    }), aiOk({ text: 'x' })))
+    expect(res.status).toBe(413)
+    // The stream may pre-fill its queue; the route itself read nothing.
+    expect(state.chunks).toBeLessThanOrEqual(1)
+  })
+
+  it('refuses audio over the cap that declares no length, without reading all of it', async () => {
+    const { state, stream } = endlessBody(1024 * 1024)
+    const res = await transcribe(ctx(fakeReq({ url: URL_T, origin: ORIGIN, stream }), aiOk({ text: 'x' })))
+    expect(res.status).toBe(413)
+    expect(state.chunks).toBeLessThan(MAX_AUDIO_BYTES / (1024 * 1024) + 3)
+  })
 })
 
 describe('synthesize', () => {
@@ -192,6 +259,42 @@ describe('synthesize', () => {
   it('returns 503 when KILL_VOICE is set', async () => {
     const res = await req({ ...aiOk({ audio: 'AAA' }), KILL_VOICE: 'true' }, { text: 'Hi' })
     expect(res.status).toBe(503)
+  })
+
+  it('400s on a body that parses but is not an object, rather than throwing', async () => {
+    for (const body of [null, 42, 'text', ['Hi']]) {
+      const res = await req(aiOk({ audio: 'AAA' }), body)
+      expect(res.status, JSON.stringify(body)).toBe(400)
+    }
+  })
+
+  it('accepts the longest text even when every character is escaped in JSON', async () => {
+    // A control character is written `\u0001` in JSON: six bytes each.
+    const text = 'a' + '\u0001'.repeat(MAX_TTS_CHARS - 2) + 'a'
+    const res = await req(aiOk({ audio: 'QUJD' }), { text, lang: 'en-US', model: 'aura' })
+    expect(res.status).toBe(200)
+  })
+
+  it('400s when the body stream fails while it is read, rather than throwing', async () => {
+    const stream = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error('client went away')) } })
+    const res = await synthesize(ctx(fakeReq({ url: URL_S, origin: ORIGIN, stream }), aiOk({ audio: 'AAA' })))
+    expect(res.status).toBe(400)
+  })
+
+  it('refuses a request over the cap by its declared length, before reading it', async () => {
+    const { state, stream } = endlessBody(4096)
+    const res = await synthesize(ctx(fakeReq({
+      url: URL_S, origin: ORIGIN, stream, headers: { 'Content-Length': String(MAX_TTS_BODY_BYTES + 1) },
+    }), aiOk({ audio: 'AAA' })))
+    expect(res.status).toBe(413)
+    expect(state.chunks).toBeLessThanOrEqual(1)
+  })
+
+  it('refuses a request over the cap that declares no length, without reading all of it', async () => {
+    const { state, stream } = endlessBody(4096)
+    const res = await synthesize(ctx(fakeReq({ url: URL_S, origin: ORIGIN, stream }), aiOk({ audio: 'AAA' })))
+    expect(res.status).toBe(413)
+    expect(state.chunks).toBeLessThan(MAX_TTS_BODY_BYTES / 4096 + 3)
   })
 })
 
