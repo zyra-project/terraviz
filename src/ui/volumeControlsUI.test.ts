@@ -88,6 +88,30 @@ describe('the chip', () => {
     expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS)).toBe('Heights above ground, drawn at true scale, from 0 to 12 km.')
   })
 
+  it('gives the terrain’s factor beside the heights over 3D terrain, and what the two do together', () => {
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, 5)).toBe('Heights ×50 · 0–12 km · Terrain ×5')
+    expect(volumeChipLabel(view({ densityPerKm: BASE * 2 }), BASE, HEIGHTS, 5)).toBe('Heights ×50 · 0–12 km · Terrain ×5 · Opacity ×2')
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, 0)).toBe('Heights ×50 · 0–12 km')
+    expect(volumeChipDescription(view(), HEIGHTS, 5)).toBe(
+      'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. ' +
+        'The 3D terrain under it is drawn 5 times its true height. ' +
+        'So next to the mountains, the 3D data looks 10 times higher than it is.',
+    )
+    expect(volumeChipDescription(view({ exaggeration: 7 }), HEIGHTS, 5)).toContain('looks 1.4 times higher')
+    expect(volumeChipDescription(view({ exaggeration: 5 }), HEIGHTS, 5)).toContain('compare as they are')
+    // The same as the chip prints them, not as the slider holds them.
+    expect(volumeChipDescription(view({ exaggeration: 5.0004 }), HEIGHTS, 5)).toContain('compare as they are')
+    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS, 5)).toContain('looks lower than it is, at 20% of its true height')
+    expect(volumeChipDescription(view(), HEIGHTS, 1)).toContain('The 3D terrain under it is drawn at true scale.')
+  })
+
+  it('names a chip over terrain with the terrain’s factor, after the visible words', () => {
+    const chip = renderVolumeChip({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, terrain: 5, onOpen: () => {} })
+    expect(chip.textContent).toBe('Heights ×50 · 0–12 km · Terrain ×5')
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×50, 0 to 12 km, Terrain ×5')).toBe(true)
+    expect(chip.title).toContain('10 times higher')
+  })
+
   it('reads the span from the layout’s levels', () => {
     expect(volumeHeights({ levels: [{ heightM: 20, at: { frame: 0, slot: 0 } }, { heightM: 12000, at: { frame: 0, slot: 1 } }] }))
       .toEqual(HEIGHTS)

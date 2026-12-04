@@ -525,6 +525,8 @@ class InteractiveSphere {
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
         onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
+        // The volume chip gives the terrain's factor while terrain is on.
+        onTerrainChange: () => { if (this.panelVolumes.size) this.refreshPanelLegends({ volumeViewOnly: true }) },
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -2169,10 +2171,17 @@ class InteractiveSphere {
             ))
           }
         }
+        // The terrain's factor is the other half of the vertical scale,
+        // but only for a volume whose floor stands on the terrain: one
+        // with no surface tile is left as it was (open question 15).
+        const terrain = volume.spec.layout.surfaceTile
+          ? this.viewports.getRendererAt(slot)?.terrainExaggeration() ?? 0
+          : 0
         const legend = renderVolumeLegend({
           view: volume.view,
           baseDensityPerKm: volume.initialView.densityPerKm,
           heights: volumeHeights(volume.spec.layout),
+          terrain,
           onOpen: () => this.openVolumeControlsFor(slot),
           colorbar: bars.childElementCount ? bars : null,
         })

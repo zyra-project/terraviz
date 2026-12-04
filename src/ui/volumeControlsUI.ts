@@ -150,38 +150,68 @@ export function formatVolumeUnread(): string {
 }
 
 /** The chip's visible words: the exaggeration and the span it applies
- *  to, and the opacity when it is not the volume's own. */
-export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights): string {
-  const main = t('volume.chip.heights', {
+ *  to, the terrain's factor when the heights stand on 3D terrain (the
+ *  other half of the vertical scale), and the opacity when it is not
+ *  the volume's own. */
+export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights, terrain = 0): string {
+  let main = t('volume.chip.heights', {
     factor: factor(view.exaggeration),
     bottom: km(heights.bottomM),
     top: km(heights.topM),
   })
+  if (terrain > 0) main = t('volume.chip.withTerrain', { heights: main, terrain: t('volume.chip.terrain', { factor: factor(terrain) }) })
   const gain = opacityGain(view, baseDensityPerKm)
   if (gain === 1) return main
   return t('volume.chip.both', { heights: main, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
 }
 
 /** The chip's visible words with the span spelled out, for its name. */
-export function volumeChipSpokenLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights): string {
-  const main = t('volume.chip.heightsSpoken', {
+export function volumeChipSpokenLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights, terrain = 0): string {
+  let main = t('volume.chip.heightsSpoken', {
     factor: factor(view.exaggeration),
     bottom: km(heights.bottomM),
     top: km(heights.topM),
   })
+  if (terrain > 0) main = t('volume.chip.withTerrainSpoken', { heights: main, terrain: t('volume.chip.terrain', { factor: factor(terrain) }) })
   const gain = opacityGain(view, baseDensityPerKm)
   if (gain === 1) return main
   return t('volume.chip.bothSpoken', { heights: main, opacity: t('volume.chip.opacity', { factor: factor(gain) }) })
 }
 
 /** The chip's description: what the factor applies to, in words, with
- *  the datum the visible text leaves out for room. */
-export function volumeChipDescription(view: VolumeView, heights: VolumeHeights): string {
-  return plural(
+ *  the datum the visible text leaves out for room. Over 3D terrain it
+ *  also says what the two factors together do to the picture: next to
+ *  the drawn mountains, heights look larger or smaller than they are by
+ *  the volume's factor over the terrain's, ten times at the defaults. */
+export function volumeChipDescription(view: VolumeView, heights: VolumeHeights, terrain = 0): string {
+  const main = plural(
     view.exaggeration,
     { one: 'volume.chip.description.one', other: 'volume.chip.description.other' },
     { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) },
   )
+  if (!(terrain > 0)) return main
+  const ground = plural(
+    terrain,
+    { one: 'volume.chip.description.terrain.one', other: 'volume.chip.description.terrain.other' },
+    { factor: factor(terrain) },
+  )
+  // Compared as the chip prints the two factors, so a description never
+  // calls two factors that read the same different.
+  const ratio = twoFigures(view.exaggeration) / twoFigures(terrain)
+  let comparison: string
+  if (factor(ratio) === factor(1)) comparison = t('volume.chip.description.sameScale')
+  else if (ratio > 1) {
+    comparison = plural(
+      ratio,
+      { one: 'volume.chip.description.higher.one', other: 'volume.chip.description.higher.other' },
+      { ratio: factor(ratio) },
+    )
+  } else {
+    comparison = t('volume.chip.description.lower', {
+      percent: formatNumber(ratio, { style: 'percent', maximumSignificantDigits: 2 }),
+    })
+  }
+  return t('volume.chip.description.withTerrain', { heights: main, terrain: ground, comparison })
 }
 
 export interface VolumeChipOptions {
@@ -189,6 +219,11 @@ export interface VolumeChipOptions {
   /** The extinction the volume opened with: opacity is a gain on it. */
   baseDensityPerKm: number
   heights: VolumeHeights
+  /** The factor the 3D terrain under the volume is drawn at, when its
+   *  floor stands on it: the other half of the vertical scale. 0 or
+   *  absent with terrain off, or for a volume whose floor is not lifted
+   *  (open question 15 in docs/VOLUMETRIC_DATA_PLAN.md). */
+  terrain?: number
   /** Opens the controls. Omit to render a chip that only discloses. */
   onOpen?: () => void
 }
@@ -196,20 +231,20 @@ export interface VolumeChipOptions {
 /** The disclosure chip, a button that toggles the controls when it can
  *  open them. */
 export function renderVolumeChip(options: VolumeChipOptions): HTMLElement {
-  const { view, baseDensityPerKm, heights, onOpen } = options
+  const { view, baseDensityPerKm, heights, terrain = 0, onOpen } = options
   const el = document.createElement(onOpen ? 'button' : 'div')
   el.className = 'panel-volume-chip'
-  const label = volumeChipLabel(view, baseDensityPerKm, heights)
+  const label = volumeChipLabel(view, baseDensityPerKm, heights, terrain)
   el.textContent = label
   // A description rather than more name: hovering shows it, and a screen
   // reader reads it after the name without repeating either.
-  el.title = volumeChipDescription(view, heights)
+  el.title = volumeChipDescription(view, heights, terrain)
   if (el instanceof HTMLButtonElement) {
     el.type = 'button'
     // The visible words lead the name, so a voice user can say them, with
     // the span spelled out: the dot and the dash are dropped at a screen
     // reader's usual punctuation level.
-    el.setAttribute('aria-label', t('volume.chip.ariaAdjust', { label: volumeChipSpokenLabel(view, baseDensityPerKm, heights) }))
+    el.setAttribute('aria-label', t('volume.chip.ariaAdjust', { label: volumeChipSpokenLabel(view, baseDensityPerKm, heights, terrain) }))
     el.setAttribute('aria-haspopup', 'dialog')
     el.setAttribute('aria-expanded', String(isVolumeControlsOpen()))
     el.addEventListener('click', (ev) => {

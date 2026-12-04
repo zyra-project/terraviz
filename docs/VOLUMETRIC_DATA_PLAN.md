@@ -1641,6 +1641,16 @@ that is not there.
   "Surface: …"), since two can stack under one chip, and the volume's
   carries the line-of-sight caption (§Looks). Canvas-only captures
   (Orbit's view of the globe) do not carry the chip; see Phase 4.
+  **Since the 2e review,** while 3D terrain is on under a volume whose
+  floor stands on it, the chip adds the terrain's factor ("Heights ×50
+  · 0–12 km · Terrain ×5"), since that is the other half of the
+  vertical scale and a screenshot without it misleads as much, and its
+  description says what the two do together: "So next to the
+  mountains, the 3D data looks 10 times higher than it is" (or lower,
+  as a percentage of the true height, or the same scale when the two
+  factors read alike). A volume with no surface tile keeps the chip it
+  had, since what its chip should say is open question 15. The Tools
+  menu's terrain toggle still does not give its factor.
 - **Multi-globe layouts** work without special cases: each panel's
   layer draws its own volume from its own single decoder, the same
   cost as any video dataset.

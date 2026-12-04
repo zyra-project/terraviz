@@ -78,4 +78,18 @@ describe('the terrain handed to the earth layer', () => {
     expect(map.setTerrain.mock.calls[1][0]).toBeNull()
     expect(handed.terrain).toEqual([5, 0])
   })
+
+  it('says what it draws terrain at, and when that changes', () => {
+    const { r, inner } = renderer()
+    const changed = vi.fn()
+    ;(inner as unknown as { onTerrainChange: () => void }).onTerrainChange = changed
+    expect(r.terrainExaggeration()).toBe(0)
+    r.toggleTerrain(true)
+    expect(r.terrainExaggeration()).toBe(5)
+    r.toggleTerrain(true)
+    expect(changed).toHaveBeenCalledTimes(1)
+    r.toggleTerrain(false)
+    expect(r.terrainExaggeration()).toBe(0)
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
 })
