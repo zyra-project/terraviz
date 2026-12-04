@@ -610,15 +610,28 @@ export function initToolsMenu(
   })
 
   terrainBtn.addEventListener('click', () => {
+    // The button, the announcement and the setting report what the
+    // primary globe drew, never what was asked for: `toggleTerrain`
+    // refuses until the map's style has parsed, and the button once
+    // turned on regardless, over a flat globe.
     const next = !terrainBtn.classList.contains('active')
-    for (const r of viewports.getAll()) {
-      // toggleTerrain is not on the GlobeRenderer interface yet — cast
-      // through the underlying MapRenderer which implements it.
-      ;(r as unknown as { toggleTerrain?: (v: boolean) => void }).toggleTerrain?.(next)
+    const primary = viewports.getPrimary()
+    const drawn = primary?.toggleTerrain(next) ?? false
+    setButtonState(terrainBtn, drawn)
+    if (drawn !== next) {
+      // Nothing changed, so nothing is reported as changed, and the
+      // siblings stay as they are, in step with the primary.
+      announce?.(t('tools.announce.terrain.notReady'))
+      return
     }
-    setButtonState(terrainBtn, next)
-    emitSetting('terrain', next ? 'on' : 'off')
-    announce?.(t(next ? 'tools.announce.terrain.on' : 'tools.announce.terrain.off'))
+    // A sibling whose style has not parsed yet refuses too. It is a
+    // panel still being built, and it reads this button when its map
+    // loads (`onViewportLayoutChange` in main.ts), so it catches up.
+    for (const r of viewports.getAll()) {
+      if (r !== primary) r.toggleTerrain(next)
+    }
+    emitSetting('terrain', drawn ? 'on' : 'off')
+    announce?.(t(drawn ? 'tools.announce.terrain.on' : 'tools.announce.terrain.off'))
   })
 
   autoRotateBtn.addEventListener('click', () => {

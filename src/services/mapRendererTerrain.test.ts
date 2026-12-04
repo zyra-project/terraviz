@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * `MapRenderer.toggleTerrain` against a fake map: it reports whether
+ * terrain is drawn after the call, applies whenever MapLibre's own
+ * precondition holds, and keeps MapLibre's terrain mesh and the earth
+ * layer's effects sphere in step, including for a layer built after
+ * terrain was turned on.
+ *
+ * The Tools menu's button reads that report, so a wrong one here is a
+ * button saying "on" over a flat globe.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const earthLayer = vi.hoisted(() => ({
+  captureLayer: { id: 'capture' },
+  layer: { id: 'earth' },
+  skyboxLayer: { id: 'skybox' },
+  volumeLayer: { id: 'volume' },
+  setTerrainExaggeration: vi.fn(),
+  setColorScaleDisplay: vi.fn(),
+}))
+
+vi.mock('./earthTileLayer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./earthTileLayer')>()),
+  createEarthTileLayer: () => earthLayer,
+}))
+vi.mock('./tilePreloader', () => ({ preloadLowZoomTiles: vi.fn() }))
+
+import { MapRenderer } from './mapRenderer'
+
+const NOT_PARSED = new Error('Style is not done loading.')
+
+/** A map whose `setTerrain` behaves as MapLibre's does: it throws until
+ *  the style has parsed, and does not care whether tiles are loading. */
+function fakeMap(opts: { parsed?: boolean; tilesLoading?: boolean } = {}) {
+  const state = { parsed: opts.parsed ?? true }
+  return {
+    state,
+    // What the old guard read: false while any tile is still arriving.
+    isStyleLoaded: vi.fn(() => !(opts.tilesLoading ?? false)),
+    setTerrain: vi.fn((_spec: unknown) => {
+      if (!state.parsed) throw NOT_PARSED
+    }),
+    addLayer: vi.fn(),
+    moveLayer: vi.fn(),
+    setSky: vi.fn(),
+    once: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
+    stop: vi.fn(),
+    remove: vi.fn(),
+  }
+}
+
+type FakeMap = ReturnType<typeof fakeMap>
+
+type Internals = {
+  map: unknown
+  earthLayer: unknown
+  projection: string
+  buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void
+}
+
+function rendererWith(map: FakeMap | null, withLayer = true): MapRenderer {
+  const r = new MapRenderer()
+  const inner = r as unknown as Internals
+  inner.map = map
+  inner.projection = 'globe'
+  if (withLayer) inner.earthLayer = earthLayer
+  return r
+}
+
+beforeEach(() => {
+  earthLayer.setTerrainExaggeration.mockClear()
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+
+describe('toggleTerrain', () => {
+  it('turns terrain on in MapLibre and the earth layer together, and says so', () => {
+    const map = fakeMap()
+    const r = rendererWith(map)
+
+    expect(r.toggleTerrain(true)).toBe(true)
+    expect(r.isTerrainEnabled()).toBe(true)
+    expect(map.setTerrain).toHaveBeenCalledWith({ source: 'terrain-dem', exaggeration: 5 })
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
+
+    expect(r.toggleTerrain(false)).toBe(false)
+    expect(r.isTerrainEnabled()).toBe(false)
+    expect(map.setTerrain).toHaveBeenLastCalledWith(null)
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(0)
+  })
+
+  it('applies while tiles are still loading', () => {
+    // The original bug: the guard was `isStyleLoaded()`, false whenever
+    // any tile is in flight (most of the time while the globe
+    // auto-rotates), though `setTerrain` needs only the style parsed.
+    const map = fakeMap({ tilesLoading: true })
+    const r = rendererWith(map)
+
+    expect(r.toggleTerrain(true)).toBe(true)
+    expect(map.setTerrain).toHaveBeenCalledOnce()
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
+  })
+
+  it('reports terrain still off when the style has not parsed, and touches nothing', () => {
+    const map = fakeMap({ parsed: false })
+    const r = rendererWith(map)
+
+    expect(r.toggleTerrain(true)).toBe(false)
+    expect(r.isTerrainEnabled()).toBe(false)
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+  })
+
+  it('reports terrain still on when turning it off is refused', () => {
+    // Refusing used to return `false` whatever was asked, which read as
+    // "off" when it was refusing to turn terrain off.
+    const map = fakeMap()
+    const r = rendererWith(map)
+    r.toggleTerrain(true)
+    map.state.parsed = false
+
+    expect(r.toggleTerrain(false)).toBe(true)
+    expect(r.isTerrainEnabled()).toBe(true)
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
+  })
+
+  it('applies once the style has parsed', () => {
+    const map = fakeMap({ parsed: false })
+    const r = rendererWith(map)
+    expect(r.toggleTerrain(true)).toBe(false)
+
+    map.state.parsed = true
+    expect(r.toggleTerrain(true)).toBe(true)
+  })
+
+  it('does not rebuild terrain that is already in the asked-for state', () => {
+    // A panel seeded at load after a click already reached it asks
+    // again; MapLibre would destroy and rebuild its terrain mesh.
+    const map = fakeMap()
+    const r = rendererWith(map)
+    r.toggleTerrain(true)
+    r.toggleTerrain(true)
+    expect(map.setTerrain).toHaveBeenCalledOnce()
+
+    // And turning off terrain that was never on asks MapLibre nothing,
+    // so Home costs a fresh panel nothing.
+    const fresh = fakeMap()
+    expect(rendererWith(fresh).toggleTerrain(false)).toBe(false)
+    expect(fresh.setTerrain).not.toHaveBeenCalled()
+  })
+
+  it('flips with no argument', () => {
+    const r = rendererWith(fakeMap())
+    expect(r.toggleTerrain()).toBe(true)
+    expect(r.toggleTerrain()).toBe(false)
+  })
+
+  it('reports off without a map', () => {
+    expect(rendererWith(null).toggleTerrain(true)).toBe(false)
+  })
+})
+
+describe('buildGlobeLayers and terrain', () => {
+  it('inflates a layer built after terrain was turned on', () => {
+    // The style parses a frame after construction; the layer waits for
+    // `load` (or the deadline). Terrain turned on in between drew
+    // MapLibre's mesh with the effects sphere at ground level.
+    const map = fakeMap()
+    const r = rendererWith(map, false)
+    expect(r.toggleTerrain(true)).toBe(true)
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+
+    ;(r as unknown as Internals).buildGlobeLayers(document.createElement('div'), 'load')
+
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenCalledWith(5)
+  })
+
+  it('leaves a layer flat when terrain is off', () => {
+    const r = rendererWith(fakeMap(), false)
+    ;(r as unknown as Internals).buildGlobeLayers(document.createElement('div'), 'load')
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+  })
+})

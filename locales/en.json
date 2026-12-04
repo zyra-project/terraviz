@@ -2028,6 +2028,7 @@
   "tools.announce.outputsOpened": "Outputs panel opened",
   "tools.announce.privacyOpened": "Privacy settings opened",
   "tools.announce.shared": "Dataset shared",
+  "tools.announce.terrain.notReady": "3D terrain is not ready yet. Try again in a moment.",
   "tools.announce.terrain.off": "3D terrain off",
   "tools.announce.terrain.on": "3D terrain on",
   "tools.browse.aria": "Browse datasets",

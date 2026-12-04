@@ -33,7 +33,9 @@ function makeRenderer(): FakeRenderer {
   return {
     toggleLabels: vi.fn(),
     toggleBoundaries: vi.fn(),
-    toggleTerrain: vi.fn(),
+    // Applies what it is asked, as a renderer whose style has parsed
+    // does; the refusal tests override it.
+    toggleTerrain: vi.fn((v: boolean) => v),
     toggleAutoRotate: vi.fn().mockReturnValue(true),
     clearMarkers: vi.fn(),
     clearHighlights: vi.fn(),
@@ -741,6 +743,100 @@ describe('syncToolsMenuState', () => {
     syncToolsMenuState({ borders: true })
     expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
+  })
+})
+
+describe('toolsMenuUI — terrain reports what is drawn', () => {
+  // `MapRenderer.toggleTerrain` returns whether terrain is drawn after
+  // the call, which is the unchanged state when MapLibre refused (the
+  // style had not parsed). The button, its announcement and the setting
+  // must follow that, not the press.
+  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+
+  it('turns on, and off again, when the primary applies it', () => {
+    const vm = makeViewports(1)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(terrainBtn().classList.contains('active')).toBe(true)
+    expect(announce).toHaveBeenLastCalledWith('3D terrain on')
+
+    terrainBtn().click()
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenLastCalledWith('3D terrain off')
+  })
+
+  it('stays off, and says so, when the primary refuses', () => {
+    const vm = makeViewports(2)
+    // Refused: terrain is still not drawn.
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenCalledWith(true)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(terrainBtn().classList.contains('active')).toBe(false)
+    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain on')
+    // The sibling is left in step with the primary, flat.
+    expect(vm.renderers[1].toggleTerrain).not.toHaveBeenCalled()
+  })
+
+  it('stays on when the primary refuses to turn it off', () => {
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+    terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+
+    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
+    terrainBtn().click()
+
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('follows the primary when a sibling refuses', () => {
+    // A panel still being built refuses until its style parses; it
+    // catches up from this button when its map loads (main.ts).
+    const vm = makeViewports(2)
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(vm.renderers[1].toggleTerrain).toHaveBeenCalledWith(true)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenCalledWith('3D terrain on')
+  })
+
+  it('emits settings_changed only for a change that was applied', async () => {
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
+
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    initToolsMenu(vm as any)
+
+    terrainBtn().click() // refused
+    vm.renderers[0].toggleTerrain.mockImplementation((v: boolean) => v)
+    terrainBtn().click() // applied
+
+    const terrainEvents = emitterMod.__peek().filter(
+      (e) => e.event_type === 'settings_changed' && e.key === 'terrain',
+    )
+    expect(terrainEvents).toHaveLength(1)
+    const [only] = terrainEvents
+    if (only.event_type !== 'settings_changed') throw new Error('unreachable')
+    expect(only.value_class).toBe('on')
   })
 })
 

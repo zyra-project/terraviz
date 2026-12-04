@@ -3289,20 +3289,21 @@ class InteractiveSphere {
       // they visually match the primary's labels/borders/terrain.
       // We read state from the DOM button classes rather than
       // querying a renderer, since the new renderers may still be
-      // mid-style-load when this fires. MapLibre queues layer
-      // operations internally until the style is ready, so
-      // dispatching the toggle now is safe.
-      const labelsActive = document.getElementById('tools-menu-labels')?.classList.contains('active') ?? false
-      const bordersActive = document.getElementById('tools-menu-borders')?.classList.contains('active') ?? false
-      const terrainActive = document.getElementById('tools-menu-terrain')?.classList.contains('active') ?? false
+      // mid-style-load when this fires. Read when the seed runs,
+      // not now: a toggle pressed while a new panel's map is still
+      // loading reaches the panels that exist, and a new one whose
+      // style had not parsed refuses it (`toggleTerrain`), so it
+      // would otherwise come up with the state from before the press.
+      const toolActive = (id: string): boolean =>
+        document.getElementById(id)?.classList.contains('active') ?? false
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
         if (!newRenderer) continue
         const map = newRenderer.getMap()
         const applyOverlayState = () => {
-          newRenderer.toggleLabels?.(labelsActive)
-          newRenderer.toggleBoundaries?.(bordersActive)
-          if (terrainActive) newRenderer.toggleTerrain?.(true)
+          newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))
+          newRenderer.toggleBoundaries?.(toolActive('tools-menu-borders'))
+          newRenderer.toggleTerrain(toolActive('tools-menu-terrain'))
         }
         if (map && map.isStyleLoaded()) {
           applyOverlayState()
@@ -4469,8 +4470,12 @@ class InteractiveSphere {
     for (const r of this.viewports.getAll()) {
       r.toggleLabels?.(false)
       r.toggleBoundaries?.(false)
+      r.toggleTerrain(false)
     }
-    syncToolsMenuState({ labels: false, borders: false, terrain: false, autoRotate: false })
+    // The terrain button reports what the primary draws, as its click
+    // handler does, rather than assuming the reset took.
+    const terrainDrawn = this.viewports.getPrimary()?.isTerrainEnabled() ?? false
+    syncToolsMenuState({ labels: false, borders: false, terrain: terrainDrawn, autoRotate: false })
     this.clearDatasetUrl('push')
 
     this.showLoadingScreen('Loading Earth\u2026', 20)

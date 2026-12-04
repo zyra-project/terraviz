@@ -788,6 +788,13 @@ export class MapRenderer implements GlobeRenderer {
     // the ground a column covers on screen lies behind it.
     this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
 
+    // Terrain turned on before the layer existed (the style parses a
+    // frame after construction, the layer waits for `load`), so its
+    // effects sphere is inflated to cover the mesh MapLibre is drawing.
+    if (this.terrainEnabled) {
+      this.earthLayer.setTerrainExaggeration(MapRenderer.TERRAIN_EXAGGERATION)
+    }
+
     // A volume set before the layer existed.
     if (this.volume) {
       this.earthLayer.setVolumeView(this.volume.view)
@@ -1074,21 +1081,52 @@ export class MapRenderer implements GlobeRenderer {
 
   // --- 3D Terrain ---
 
+  /** How far terrain is stretched when it is on. MapLibre's mesh and the
+   *  earth layer's effects sphere must use the same number. */
+  private static readonly TERRAIN_EXAGGERATION = 5
+
+  /** Whether terrain is drawn. Only {@link toggleTerrain} changes it, and
+   *  only once MapLibre has accepted the change. */
   private terrainEnabled = false
 
-  /** Toggle 3D terrain elevation. Useful for topography/geology datasets. */
-  toggleTerrain(enabled?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
-    this.terrainEnabled = enabled ?? !this.terrainEnabled
-    const exaggeration = 5
-    if (this.terrainEnabled) {
-      this.map.setTerrain({ source: 'terrain-dem', exaggeration })
-      this.earthLayer?.setTerrainExaggeration(exaggeration)
-    } else {
-      this.map.setTerrain(null as any)
-      this.earthLayer?.setTerrainExaggeration(0)
-    }
+  /** Whether 3D terrain is drawn. */
+  isTerrainEnabled(): boolean {
     return this.terrainEnabled
+  }
+
+  /**
+   * Turn 3D terrain elevation on or off (flip it with no argument), and
+   * return whether terrain is drawn afterwards. That is the requested
+   * state when the change was applied, and the unchanged state when it
+   * was refused, so a caller can compare the two to tell.
+   *
+   * The precondition is MapLibre's own: `setTerrain` needs the style
+   * *parsed*, and throws until it is. It does not need every source
+   * *loaded*, which is what `isStyleLoaded()` asks and what this once
+   * checked: that is false whenever any tile is still arriving, which
+   * while the globe auto-rotates is most of the time, so a click often
+   * did nothing. The style here is an object handed to the constructor
+   * (see `buildGlobeLayers`), parsed one frame after construction, so a
+   * refusal is now limited to that first frame.
+   *
+   * MapLibre's terrain mesh and the earth layer's effects sphere change
+   * together, here and nowhere else; `buildGlobeLayers` seeds a layer
+   * built after terrain was turned on.
+   */
+  toggleTerrain(enabled?: boolean): boolean {
+    if (!this.map) return this.terrainEnabled
+    const target = enabled ?? !this.terrainEnabled
+    if (target === this.terrainEnabled) return target
+    const exaggeration = MapRenderer.TERRAIN_EXAGGERATION
+    try {
+      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration } : null)
+    } catch (err) {
+      logger.warn('[MapRenderer] 3D terrain not changed; the map style is not ready:', err)
+      return this.terrainEnabled
+    }
+    this.terrainEnabled = target
+    this.earthLayer?.setTerrainExaggeration(target ? exaggeration : 0)
+    return target
   }
 
   /** Toggle auto-rotation and return the new state. */
