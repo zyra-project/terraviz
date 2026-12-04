@@ -17,12 +17,13 @@ import { DEFAULT_VOLUME_VIEW } from './volumeView'
  */
 
 /** Events MapLibre GL JS fires on the map for pointer motion, and the
- *  end of a camera move, after which a volume is read again. */
+ *  end of a camera move and the frame painted after it, after which a
+ *  volume is read again. */
 const REAL_MAP_EVENTS = new Set([
   'click', 'contextmenu', 'dblclick',
   'mousemove', 'mouseup', 'mousedown', 'mouseout', 'mouseover',
   'touchstart', 'touchmove', 'touchend', 'touchcancel',
-  'moveend',
+  'moveend', 'render',
 ])
 
 interface FakeMap {
@@ -196,23 +197,63 @@ describe('the readout over a volume', () => {
     expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread')
   })
 
-  it('does not read a volume while a finger moves the camera, and reads it where the pointer rests', () => {
+  /** The end of a camera move, then the frame MapLibre paints after it. */
+  const settle = (map: FakeMap) => {
+    map.moving = false
+    map.fire('moveend', {})
+    map.fire('render', {})
+  }
+  const ndc = (x: number, y: number) => [(2 * x) / 400 - 1, 1 - (2 * y) / 200]
+
+  it('does not read a volume while a finger moves the camera, then reads once where it lifted', () => {
     const { map, renderer, pickVolume } = withVolume(() => pick)
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.moving = true
     map.fire('touchmove', { type: 'touchmove', ...at(100, 50) })
+    map.fire('touchmove', { type: 'touchmove', ...at(110, 55) })
     expect(pickVolume).not.toHaveBeenCalled()
-    // A mouse is not moving the camera when it moves: MapLibre holds
-    // mousemove back during a drag.
-    map.fire('mousemove', { type: 'mousemove', ...at(120, 60) })
+    settle(map)
     expect(pickVolume).toHaveBeenCalledTimes(1)
-    map.moving = false
-    map.fire('moveend', {})
-    // Read again where the pointer last was, (120, 60).
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(110, 55))
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    // A finger has no resting place: a later move of this globe (a
+    // sibling's lockstep, a rotation) reads nothing at the old point.
+    settle(map)
+    settle(map)
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a volume where a mouse drag let go, not where it started', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('mousemove', { type: 'mousemove', ...at(100, 50) })
+    // MapLibre holds mousemove back while the drag pans the map; the
+    // button's release still arrives.
+    map.moving = true
+    map.fire('mouseup', { type: 'mouseup', ...at(150, 80) })
+    settle(map)
     expect(pickVolume).toHaveBeenCalledTimes(2)
-    expect(pickVolume).toHaveBeenLastCalledWith((2 * 120) / 400 - 1, 1 - (2 * 60) / 200)
-    expect(onUpdate).toHaveBeenCalledTimes(2)
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(150, 80))
+    // A mouse still rests there: the next move of the camera reads again.
+    settle(map)
+    expect(pickVolume).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads again on the frame painted after the move ends, not before', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('mousemove', at(100, 50))
+    // A frame painted with no move ending reads nothing new.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    // moveend comes before MapLibre paints the camera's last frame.
+    map.fire('moveend', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
   })
 
   it('reads nothing again after the camera stops once the pointer has left', () => {
@@ -220,7 +261,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(vi.fn(), vi.fn())
     map.fire('mousemove', at(100, 50))
     map.fire('mouseout', {})
-    map.fire('moveend', {})
+    settle(map)
     expect(pickVolume).toHaveBeenCalledTimes(1)
   })
 
@@ -231,7 +272,7 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
-    map.fire('moveend', {})
+    settle(map)
     expect(onUpdate).toHaveBeenCalledTimes(1)
   })
 

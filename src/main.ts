@@ -3637,12 +3637,15 @@ class InteractiveSphere {
    *
    * Called again on promotion, since a volume shown on the new primary
    * would otherwise get no readout, and the demoted panel's pointer
-   * would keep writing the strip.
+   * would keep writing the strip. The strip is hidden until the new
+   * primary's pointer says something, or it would keep the demoted
+   * panel's last reading.
    */
   private bindLatLngReadout(): void {
     this.latLngRenderer?.clearLatLngCallbacks()
     this.latLngRenderer = null
     const latlngEl = document.getElementById('latlng-display')
+    latlngEl?.classList.add('hidden')
     const renderer = this.viewports.getPrimary()
     if (!latlngEl || !renderer) return
     this.latLngRenderer = renderer

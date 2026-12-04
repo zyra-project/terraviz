@@ -21,7 +21,7 @@ import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, Visi
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
 import type { VolumeFrameResult } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
-import type { VolumePick, VolumeReadout, VolumeSpec } from './volumePass'
+import type { VolumeReadout, VolumeSpec } from './volumePass'
 import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
@@ -1219,17 +1219,26 @@ export class MapRenderer implements GlobeRenderer {
    * read again where the pointer rests once the camera stops, since the
    * picture moved under it, and not at all while a finger moves the
    * camera: each reading can wait for the GPU, and mid-gesture the
-   * picture under the finger is changing anyway.
+   * picture under the finger is changing anyway. Three details carry
+   * that. The read waits for the frame painted after `moveend`, which
+   * MapLibre fires before painting the camera's last frame, so it
+   * marches what is on screen. A mouse's resting place is taken from the
+   * button's release too, since MapLibre holds `mousemove` back during a
+   * drag. And a finger's is read once and forgotten: it has no resting
+   * place, and kept, every later move of this globe (a sibling panel's
+   * lockstep, each frame) would read at a point nobody is touching.
    */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number, volume?: VolumePick | 'unread' | null) => void,
+    onUpdate: (lat: number, lng: number, volume?: VolumeReadout) => void,
     onClear: () => void
   ): void {
     const map = this.map
     if (!map) return
     this.clearLatLngCallbacks()
-    /** Where the pointer rests over the canvas, for reading again. */
-    let rest: { x: number; y: number } | null = null
+    /** Where the pointer was last over the canvas, for reading again. */
+    let rest: { x: number; y: number; touch: boolean } | null = null
+    /** A camera move ended and its last frame is not painted yet. */
+    let due = false
 
     const read = (e: { point: { x: number; y: number }; lngLat: maplibregl.LngLat }) => {
       // A volume first, and off the globe too: a column can rise past the
@@ -1251,13 +1260,23 @@ export class MapRenderer implements GlobeRenderer {
       onUpdate(e.lngLat.lat, e.lngLat.lng, null)
     }
     const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
-      rest = { x: e.point.x, y: e.point.y }
-      if (this.volume && e.type === 'touchmove' && map.isMoving()) return
+      rest = { x: e.point.x, y: e.point.y, touch: e.type === 'touchmove' }
+      if (this.volume && rest.touch && map.isMoving()) return
       read(e)
     }
+    const released = (e: maplibregl.MapMouseEvent) => {
+      rest = { x: e.point.x, y: e.point.y, touch: false }
+    }
     const settled = () => {
-      if (!rest || !this.volume) return
-      read({ point: rest, lngLat: map.unproject([rest.x, rest.y]) })
+      due = true
+    }
+    const painted = () => {
+      if (!due) return
+      due = false
+      const at = rest
+      if (!at || !this.volume) return
+      if (at.touch) rest = null
+      read({ point: at, lngLat: map.unproject([at.x, at.y]) })
     }
     const out = () => {
       rest = null
@@ -1265,13 +1284,17 @@ export class MapRenderer implements GlobeRenderer {
     }
     map.on('mousemove', move)
     map.on('touchmove', move)
+    map.on('mouseup', released)
     map.on('mouseout', out)
     map.on('moveend', settled)
+    map.on('render', painted)
     this.latLngUnsubscribe = () => {
       map.off('mousemove', move)
       map.off('touchmove', move)
+      map.off('mouseup', released)
       map.off('mouseout', out)
       map.off('moveend', settled)
+      map.off('render', painted)
     }
   }
 
