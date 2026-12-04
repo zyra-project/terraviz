@@ -744,10 +744,15 @@ export class MapRenderer implements GlobeRenderer {
    *
    * So a deadline that finds the style unparsed builds nothing and sets
    * nothing; it waits for `style.load`, which can only come later, and
-   * builds then. `style.load` may never come (a style that fails
-   * validation, a context lost before the parse, a removed map), and
-   * then neither does `load`, so the globe is no worse off than with
-   * `load` alone.
+   * builds then (`onStyleParsed`). `style.load` may never come (a style
+   * that fails validation, a removed map), and then neither does `load`,
+   * so the globe is no worse off than with `load` alone. A context lost
+   * before the parse is the odd case: MapLibre drops the unparsed style,
+   * and the next call that needs one (`setSky`, `addSource`) installs an
+   * empty placeholder whose `style.load` builds the layers against it.
+   * The old code's `addLayer` installed the same placeholder, and a panel
+   * that lost its context does not come back without a reload either way
+   * (see `webglcontextrestored` in `init`).
    *
    * Runs once; whichever trigger arrives first wins.
    */
@@ -769,23 +774,7 @@ export class MapRenderer implements GlobeRenderer {
           'globe layers when it is.',
       )
       this.styleParseWaited = true
-      map.once('style.load', () => {
-        // A panel torn down or given a new map while it waited is not
-        // this map's to build.
-        if (this.map !== map) return
-        try {
-          this.buildGlobeLayers(container, trigger)
-        } catch (err) {
-          // MapLibre calls this listener inside the promise that parsed
-          // the style and swallows whatever it throws (`loadJSON`'s
-          // `.catch(() => {})`), and `globeLayersBuilt` is set by now, so
-          // nothing would build again and nothing would say why. Thrown
-          // on the `load` path, the same error escapes MapLibre's render
-          // frame and reaches `errorCapture`; raised on a task of its
-          // own, it does here too.
-          setTimeout(() => { throw err }, 0)
-        }
-      })
+      this.onStyleParsed(map, () => this.buildGlobeLayers(container, trigger))
       return
     }
     this.globeLayersBuilt = true
@@ -913,6 +902,31 @@ export class MapRenderer implements GlobeRenderer {
     }
   }
 
+  /**
+   * Run `fn` when `map`'s style has parsed, for work that needs it to
+   * (`addLayer`, `addSource`), unless this renderer has let go of `map`
+   * by then.
+   *
+   * MapLibre calls a `style.load` listener inside the promise that parsed
+   * the style and swallows whatever it throws (`loadJSON`'s
+   * `.catch(() => {})`), and a throw also leaves every later `style.load`
+   * listener unrun until a parse that will not come, so a dataset credit
+   * that failed would cost the globe its layers, with nothing in any log.
+   * Caught here, each listener runs. Raised again on a task of its own,
+   * the failure is an uncaught error, as the same throw on the `load`
+   * path is when it escapes MapLibre's render frame.
+   */
+  private onStyleParsed(map: MaplibreMap, fn: () => void): void {
+    map.once('style.load', () => {
+      if (this.map !== map) return
+      try {
+        fn()
+      } catch (err) {
+        setTimeout(() => { throw err }, 0)
+      }
+    })
+  }
+
   /** Return the underlying MapLibre map instance. */
   getMap(): MaplibreMap | null {
     return this.map
@@ -959,11 +973,10 @@ export class MapRenderer implements GlobeRenderer {
       const listening = this.pendingCredits !== undefined
       this.pendingCredits = dataset
       if (!listening) {
-        map.once('style.load', () => {
+        this.onStyleParsed(map, () => {
           const credits = this.pendingCredits
           this.pendingCredits = undefined
-          if (this.map !== map || credits === undefined) return
-          setDatasetCreditsSource(map, credits)
+          if (credits !== undefined) setDatasetCreditsSource(map, credits)
         })
       }
       return

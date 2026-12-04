@@ -87,7 +87,9 @@ function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement 
  * not at construction but when `style.load` is fired, standing in for
  * the animation frame a background tab never runs. Until then
  * `addLayer` throws what `Style._checkLoaded` throws. A listener's throw
- * is swallowed, as `loadJSON`'s `.catch(() => {})` swallows it.
+ * is swallowed, as `loadJSON`'s `.catch(() => {})` swallows it, and
+ * leaves the listeners after it registered and unrun, as `Evented.fire`
+ * removes each `once` listener only as it calls it.
  */
 function unparsedStyleMap() {
   const onceHandlers = new Map<string, Array<() => void>>()
@@ -122,9 +124,11 @@ function unparsedStyleMap() {
     parseStyle() {
       style._loaded = true
       const fns = onceHandlers.get('style.load') ?? []
-      onceHandlers.delete('style.load')
       try {
-        for (const fn of fns) fn()
+        for (const fn of [...fns]) {
+          fns.splice(fns.indexOf(fn), 1)
+          fn()
+        }
       } catch { /* MapLibre's style-parse promise swallows it */ }
     },
     listeners: (type: string) => onceHandlers.get(type)?.length ?? 0,
@@ -266,20 +270,24 @@ describe('buildGlobeLayers before the style has parsed', () => {
     log.mockRestore()
   })
 
-  it('raises a failure in the deferred build where it can be seen', () => {
+  it('raises a failure in the deferred build as an uncaught error', () => {
     // MapLibre swallows what a `style.load` listener throws, so a layer
     // whose `onAdd` failed there would otherwise leave a bare globe and
-    // no trace in any log or in `errorCapture`.
+    // no trace in any log. `addLayer` runs a custom layer's `onAdd`; on a
+    // lost context `createShader` returns null and the next call throws.
+    const failure = new TypeError(
+      "Failed to execute 'shaderSource' on 'WebGL2RenderingContext': parameter 1 is not of type 'WebGLShader'.",
+    )
     const { inner, map, container } = globeRenderer()
     map.addLayer.mockImplementation((layer: { id: string }) => {
-      if (layer.id === 'earth-tile-layer') throw new Error('shader failed to compile')
+      if (layer.id === 'earth-tile-layer') throw failure
     })
     inner.buildGlobeLayers(container, 'deadline')
     map.parseStyle()
-    expect(() => vi.advanceTimersByTime(0)).toThrow('shader failed to compile')
+    expect(() => vi.advanceTimersByTime(0)).toThrow(failure)
   })
 
-  it('waits when the style is gone, as on a context lost before the parse', () => {
+  it('waits rather than throwing when the style is gone', () => {
     // MapLibre nulls `map.style` on context loss; read without the
     // optional chain, the deadline would throw a TypeError in its timer.
     const { inner, map, container } = globeRenderer()
@@ -348,5 +356,19 @@ describe('setDatasetCredits before the style has parsed', () => {
     r.dispose()
     map.parseStyle()
     expect(map.addSource).not.toHaveBeenCalled()
+  })
+
+  it('a credit that fails does not cost the globe its layers', () => {
+    // On a background-tab deep link the credit waits from boot and the
+    // build only from the deadline, so the credit's listener runs first;
+    // had its throw escaped, MapLibre would have left the build unrun.
+    const { r, inner, map, container } = globeRenderer()
+    r.setDatasetCredits(dataset('a', 'Argo Buoys'))
+    inner.buildGlobeLayers(container, 'deadline')
+    map.addSource.mockImplementation(() => { throw new Error('bad credit') })
+    map.parseStyle()
+    expect(map.addLayer).toHaveBeenCalledTimes(4)
+    expect(inner.globeLayersBuilt).toBe(true)
+    expect(() => vi.advanceTimersByTime(0)).toThrow('bad credit')
   })
 })
