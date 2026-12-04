@@ -36,7 +36,7 @@ import {
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
 import { updateMapControlsPosition } from './ui/mapControlsUI'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, readToolsMenuOverlays } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
 import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled } from './ui/chatUI'
@@ -3287,20 +3287,13 @@ class InteractiveSphere {
       }
       // Seed the new viewports with the current toolbar state so
       // they visually match the primary's labels/borders/terrain.
-      // We read state from the DOM button classes rather than
-      // querying a renderer, and when the seed runs rather than now:
-      // it waits for the new globe's layers (`seedOverlays`, on its
-      // `load` or the deadline when `load` never comes), and a Tools
-      // press in that wait must not be undone by a reading taken
-      // before it.
-      const toolActive = (id: string): boolean =>
-        document.getElementById(id)?.classList.contains('active') ?? false
+      // We read state from the toolbar buttons rather than querying a
+      // renderer, and when the seed runs rather than now: it waits for
+      // the new globe's layers (`seedOverlays`, on its `load` or the
+      // deadline when `load` never comes), and a Tools press in that
+      // wait must not be undone by a reading taken before it.
       for (let i = oldCount; i < newCount; i++) {
-        this.viewports.getRendererAt(i)?.seedOverlays(() => ({
-          labels: toolActive('tools-menu-labels'),
-          borders: toolActive('tools-menu-borders'),
-          terrain: toolActive('tools-menu-terrain'),
-        }))
+        this.viewports.getRendererAt(i)?.seedOverlays(readToolsMenuOverlays)
       }
     }
     // Layout change can affect whether a panel's legend is a

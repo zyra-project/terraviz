@@ -53,7 +53,8 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
       maps.push(this)
     }
 
-    /** `Style._load`: the flag, then the sources, then the layers. */
+    /** `Style._load`: the flag, then the sources, then the layers, then
+     *  `style.load` (forwarded to the map, `Style.setEventedParent`). */
     parse(): void {
       this.parsed = true
       for (const [id, spec] of Object.entries(this.styleSpec.sources)) this.sourceTypes.set(id, spec.type)
@@ -64,7 +65,12 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
           layout: { ...('layout' in spec ? spec.layout : {}) },
         })
       }
+      this.fire('style.load')
     }
+
+    /** Make `addLayer` throw for this id, as MapLibre does for, say, a
+     *  duplicate id. */
+    failLayer: string | null = null
 
     /** A frame's `Style.update`: queued reloads go out (the reloaded
      *  source's tiles are then in flight until `tilesIn`). */
@@ -133,8 +139,9 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
       return this.terrain
     }
 
-    addLayer(_layer: unknown, _before?: string): this {
+    addLayer(layer: { id: string }, _before?: string): this {
       this.checkLoaded()
+      if (layer.id === this.failLayer) throw new Error(`Layer "${layer.id}" already exists on this map.`)
       return this
     }
 
@@ -363,6 +370,40 @@ describe('seedOverlays: a panel added to a layout', () => {
     expect(s.borders).toBe(want.borders)
     expect(s.terrain).toBe(want.terrain)
     expect(s.sphere).toBe(want.terrain ? 5 : 0)
+  })
+
+  it.each(COMBINATIONS)('shows exactly %o when the deadline comes before the style parses', (want) => {
+    // MapLibre parses a style object on an animation frame; a hidden tab
+    // gets none while its timers run, so the deadline can come first.
+    // Built then, the first `addLayer` threw and used up the one build,
+    // and the seed ran against a style its toggles all refused.
+    const { r, map } = newPanel()
+    const read = vi.fn(() => want)
+    r.seedOverlays(read)
+    map.loadingSources.add('openmaptiles')
+
+    expect(() => vi.advanceTimersByTime(8_000)).not.toThrow()
+    expect(read).not.toHaveBeenCalled()
+    expect(earthLayers).toHaveLength(0)
+
+    map.parse()
+    expect(earthLayers).toHaveLength(1)
+    expect(read).toHaveBeenCalledOnce()
+    const s = shown(map)
+    expect(s.labels).toBe(want.labels)
+    expect(s.borders).toBe(want.borders)
+    expect(s.terrain).toBe(want.terrain)
+    expect(s.sphere).toBe(want.terrain ? 5 : 0)
+  })
+
+  it('still runs when building the globe layers throws, and lets the error through', () => {
+    const { r, map } = newPanel()
+    r.seedOverlays(() => ({ labels: true, borders: true, terrain: true }))
+    map.parse()
+    map.failLayer = 'skybox'
+
+    expect(() => map.render()).toThrow(/already exists/)
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
 
   it('reads the toolbar when it runs, so a press while the panel loads is not undone', () => {

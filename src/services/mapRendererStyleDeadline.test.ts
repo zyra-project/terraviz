@@ -38,7 +38,8 @@ type Internals = {
 function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement } {
   const r = new MapRenderer()
   const inner = r as unknown as Internals
-  inner.map = { once: vi.fn(), on: vi.fn(), off: vi.fn(), stop: vi.fn(), remove: vi.fn() }
+  // `getLayer` answers for a parsed style, which `buildGlobeLayers` waits for.
+  inner.map = { once: vi.fn(), on: vi.fn(), off: vi.fn(), stop: vi.fn(), remove: vi.fn(), getLayer: () => ({}) }
   inner.projection = 'mercator'
   return { r, inner, container: document.createElement('div') }
 }

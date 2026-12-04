@@ -139,8 +139,8 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 /** How much the 3D terrain is exaggerated: MapLibre draws it at this,
- *  and the earth layer lifts its effects sphere and a volume's floor by
- *  the same, so the two must never be handed different numbers. */
+ *  and the earth layer inflates its effects sphere by the same, so the
+ *  two must never be handed different numbers. */
 const TERRAIN_EXAGGERATION = 5
 
 /**
@@ -717,13 +717,17 @@ export class MapRenderer implements GlobeRenderer {
    * "no dataset carrying values" against a globe that had one.
    *
    * The deadline path is safe because `addLayer` needs only the style
-   * *parsed*, not every source *loaded*. This renderer hands MapLibre a
-   * style **object** in the `Map` constructor (`style:
-   * createGlobeStyle(...)`), so there is no style-document fetch to wait
-   * on — construction applies it and MapLibre's internal loaded flag,
-   * the one `addLayer` checks, is set from there. `Map#loaded()` is the
-   * separate question of whether every *source* has finished, and that
-   * is exactly the wait being bypassed.
+   * *parsed* (`styleParsed`), not every source *loaded*. `Map#loaded()`
+   * is the separate question of whether every *source* has finished,
+   * and that is exactly the wait being bypassed. This renderer hands
+   * MapLibre a style **object** in the `Map` constructor (`style:
+   * createGlobeStyle(...)`), so there is no style-document fetch; but it
+   * is parsed on the next animation frame (`Style.loadJSON`), not at
+   * construction. A hidden tab or minimised window gets no frames while
+   * its timers still run, so the deadline can come first. It then waits
+   * for the parse (`style.load`, which MapLibre fires once the layers
+   * exist) rather than throwing from the first `addLayer` and using up
+   * the one build.
    *
    * Runs once; whichever trigger arrives first wins. What waits for it
    * (`whenLayersBuilt`) runs after, on either trigger, and whether or
@@ -731,6 +735,10 @@ export class MapRenderer implements GlobeRenderer {
    */
   private buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
     if (this.globeLayersBuilt || !this.map) return
+    if (!this.styleParsed()) {
+      this.map.once('style.load', () => this.buildGlobeLayers(container, trigger))
+      return
+    }
     this.globeLayersBuilt = true
     try {
       this.addGlobeLayers(container, trigger)
@@ -745,7 +753,8 @@ export class MapRenderer implements GlobeRenderer {
   /**
    * Run `callback` once this globe's own layers are built: at MapLibre's
    * `load`, or at the deadline when a source holds `load` up. At once if
-   * they already are.
+   * the build has run, which means the style is parsed; not that the
+   * build succeeded, or has finished if this is called from inside it.
    *
    * Not `map.once('load')`, which never fires on the deadline path. On
    * the `load` path it runs where such a listener would, after the

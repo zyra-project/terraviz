@@ -860,6 +860,22 @@ export function syncToolsMenuState(state: {
 }
 
 /**
+ * The labels, borders and terrain buttons' states: what a panel added
+ * to a layout is seeded with (`MapRenderer.seedOverlays`), read off the
+ * buttons as `syncToolsMenuState` and the click handlers write them. A
+ * button that is not there reads as off.
+ */
+export function readToolsMenuOverlays(): { labels: boolean; borders: boolean; terrain: boolean } {
+  const active = (id: string): boolean =>
+    document.getElementById(id)?.classList.contains('active') ?? false
+  return {
+    labels: active('tools-menu-labels'),
+    borders: active('tools-menu-borders'),
+    terrain: active('tools-menu-terrain'),
+  }
+}
+
+/**
  * Sync the layout picker buttons to the given layout. Called by
  * main.ts when a layout change comes from a non-UI path (tours,
  * URL init, `setEnvView` API) so the picker buttons stay in sync.

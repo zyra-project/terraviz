@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
  * ViewportManager that the menu talks to (getAll, getPrimary).
  */
 
-import { initToolsMenu, syncToolsMenuState, isToolsMenuOpen, pulseBrowseButton } from './toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, isToolsMenuOpen, pulseBrowseButton, readToolsMenuOverlays } from './toolsMenuUI'
 import { createFullscreenController } from '../services/windowChrome'
 import { until } from '../test-utils'
 
@@ -741,6 +741,41 @@ describe('syncToolsMenuState', () => {
     syncToolsMenuState({ borders: true })
     expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// readToolsMenuOverlays
+// ---------------------------------------------------------------------------
+
+describe('readToolsMenuOverlays', () => {
+  it('reads back what syncToolsMenuState wrote, each button on its own', () => {
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+
+    expect(readToolsMenuOverlays()).toEqual({ labels: false, borders: false, terrain: false })
+    for (const state of [
+      { labels: true, borders: false, terrain: false },
+      { labels: false, borders: true, terrain: false },
+      { labels: false, borders: false, terrain: true },
+      { labels: true, borders: true, terrain: true },
+    ]) {
+      syncToolsMenuState(state)
+      expect(readToolsMenuOverlays()).toEqual(state)
+    }
+  })
+
+  it('reads a click as the click handler leaves the button', () => {
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any)
+
+    document.getElementById('tools-menu-borders')!.click()
+    expect(readToolsMenuOverlays()).toEqual({ labels: false, borders: true, terrain: false })
+  })
+
+  it('reads all off with no Tools menu', () => {
+    expect(document.getElementById('tools-menu-labels')).toBeNull()
+    expect(readToolsMenuOverlays()).toEqual({ labels: false, borders: false, terrain: false })
   })
 })
 
