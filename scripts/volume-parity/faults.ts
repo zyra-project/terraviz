@@ -183,8 +183,8 @@ export const ATLAS_FAULTS: AtlasFault[] = [
   },
   {
     name: 'readback from the array filling',
-    find: 'const shown = this.texture\n    if (!shown || gl.isContextLost()) return null',
-    replace: 'const shown = this.hasShown && !this.disposed ? this.arrays[this.filling] : null\n    if (!shown || gl.isContextLost()) return null',
+    find: 'const shown = this.texture\n    if (!shown || gl.isContextLost()) {',
+    replace: 'const shown = this.hasShown && !this.disposed ? this.arrays[this.filling] : null\n    if (!shown || gl.isContextLost()) {',
   },
   {
     name: 'readback a level off',

@@ -45,7 +45,7 @@ import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
@@ -714,32 +714,9 @@ class InteractiveSphere {
       }
       logger.info('[App] Using MapLibre renderer (layout: %s)', initialLayout)
 
-      // Wire up lat/lng display (bind to primary; secondary panels don't
-      // update the display — it follows the primary's mousemove)
-      const latlngEl = document.getElementById('latlng-display')
-      if (latlngEl) {
-        primary.setLatLngCallbacks(
-          (lat, lng, volume) => {
-            const ns = lat >= 0 ? 'N' : 'S'
-            const ew = lng >= 0 ? 'E' : 'W'
-            const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-            // Over a volume, the voxel the pointer is on: its place,
-            // height and value. Otherwise a data-encoded dataset can
-            // also say what the value *is* here, and everything else
-            // reports coordinates only, exactly as before.
-            const reading = volume ? null : primary.probeValueAt(lat, lng)
-            latlngEl.textContent = volume
-              ? `${coords} · ${formatVolumeReading(volume)}`
-              : reading
-                ? `${coords} · ${formatProbeReading(reading)}`
-                : coords
-            latlngEl.classList.remove('hidden')
-          },
-          () => {
-            latlngEl.classList.add('hidden')
-          }
-        )
-      }
+      // The lat/lng display follows the primary panel's pointer, and
+      // moves with promotion (`onViewportPrimaryChange`).
+      this.bindLatLngReadout()
 
       // Fetch datasets, then load from URL if specified
       this.setLoadingStatus('Loading datasets\u2026', 30)
@@ -3362,6 +3339,8 @@ class InteractiveSphere {
     // map would keep driving them from a globe the operator is no
     // longer using.
     this.bindOperatorCamera()
+    // The pointer readout, for the same reason.
+    this.bindLatLngReadout()
 
     // Update the shared appState + info panel. Promoting a different
     // panel clears any picker override so the info panel follows the
@@ -3645,6 +3624,52 @@ class InteractiveSphere {
    * panel the operator demoted.
    */
   private unbindOperatorCamera: (() => void) | null = null
+
+  /** The panel whose pointer the lat/lng display follows. */
+  private latLngRenderer: MapRenderer | null = null
+
+  /**
+   * Bind the lat/lng display to the primary panel's pointer: its
+   * coordinates, and what the data says there. Over a volume, the voxel
+   * the pointer is on (its place, height and value), or that the 3D
+   * value could not be read; otherwise a data-encoded dataset can say
+   * what the value is, and everything else reports coordinates only.
+   *
+   * Called again on promotion, since a volume shown on the new primary
+   * would otherwise get no readout, and the demoted panel's pointer
+   * would keep writing the strip.
+   */
+  private bindLatLngReadout(): void {
+    this.latLngRenderer?.clearLatLngCallbacks()
+    this.latLngRenderer = null
+    const latlngEl = document.getElementById('latlng-display')
+    const renderer = this.viewports.getPrimary()
+    if (!latlngEl || !renderer) return
+    this.latLngRenderer = renderer
+    renderer.setLatLngCallbacks(
+      (lat, lng, volume) => {
+        latlngEl.classList.remove('hidden')
+        // No coordinates for a volume that could not be read: the
+        // surface point under the pointer is not where the smoke is.
+        if (volume === 'unread') {
+          latlngEl.textContent = formatVolumeUnread()
+          return
+        }
+        const ns = lat >= 0 ? 'N' : 'S'
+        const ew = lng >= 0 ? 'E' : 'W'
+        const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
+        if (volume) {
+          latlngEl.textContent = formatVolumeReading(volume, coords)
+          return
+        }
+        const reading = renderer.probeValueAt(lat, lng)
+        latlngEl.textContent = reading ? `${coords} · ${formatProbeReading(reading)}` : coords
+      },
+      () => {
+        latlngEl.classList.add('hidden')
+      }
+    )
+  }
 
   /**
    * Publish the primary's camera to any outputs (§3, rung 7).

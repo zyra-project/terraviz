@@ -303,9 +303,10 @@ function readLayers(gl: WebGL2RenderingContext, layout: VolumeLayout, texture: W
 /**
  * `readShown` twice, each from the sentinel state, against the page's
  * own read of every layer. The first asks the same rectangles every
- * offer, so a readback kept across timesteps reads stale; the second
- * asks inside them (served from what was read), the tile's far corner
- * (where the margin is cut short) and one whole layer.
+ * offer, so a readback kept across timesteps reads stale, and two apart
+ * on level 4, as a ray past the limb asks; the second asks inside them
+ * (served from what was read), the tile's far corner (where the margin
+ * is cut short) and one whole layer.
  */
 function readShownCheck(
   gl: WebGL2RenderingContext,
@@ -317,18 +318,19 @@ function readShownCheck(
   const { width: w, height: h } = layout.tile
   const n = layout.levels.length
   const at = (k: number, col: number, row: number) => layers[(k * h + row) * w + col]
-  const first: Array<TexelRect | null> = Array.from({ length: n }, (_, k) => {
-    if (k % 2) return null
+  const first: TexelRect[][] = Array.from({ length: n }, (_, k) => {
+    if (k % 2) return []
     const col0 = (k * 7) % (w - 8)
     const row0 = (k * 5) % (h - 6)
-    return { col0, row0, col1: col0 + 3, row1: row0 + 2 }
+    return [{ col0, row0, col1: col0 + 3, row1: row0 + 2 }]
   })
-  const second = first.map(r =>
-    r
-      ? { col0: r.col0 + 1, row0: r.row0 + 1, col1: r.col1 - 1, row1: r.row1 - 1 }
-      : { col0: w - 4, row0: h - 3, col1: w - 1, row1: h - 1 },
+  if (n > 4) first[4].push({ col0: w - 6, row0: h - 5, col1: w - 4, row1: h - 3 })
+  const second: TexelRect[][] = first.map(runs =>
+    runs.length
+      ? runs.map(r => ({ col0: r.col0 + 1, row0: r.row0 + 1, col1: r.col1 - 1, row1: r.row1 - 1 }))
+      : [{ col0: w - 4, row0: h - 3, col1: w - 1, row1: h - 1 }],
   )
-  second[1] = { col0: 0, row0: 0, col1: w - 1, row1: h - 1 }
+  second[1] = [{ col0: 0, row0: 0, col1: w - 1, row1: h - 1 }]
   const result: ReadShownResult = { wrong: 0, error: null, glError: 0, stateDiffs: [], outsideThrew: false }
   const diffs = new Set<string>()
   for (const rects of [first, second]) {
@@ -348,15 +350,16 @@ function readShownCheck(
       result.error ??= 'read nothing'
       continue
     }
-    rects.forEach((r, k) => {
-      if (!r) return
-      for (let row = r.row0; row <= r.row1; row++) {
-        for (let col = r.col0; col <= r.col1; col++) {
-          try {
-            if (tx!.fetch(k, col, row) !== at(k, col, row)) result.wrong++
-          } catch (e) {
-            result.wrong++
-            result.error ??= String(e)
+    rects.forEach((runs, k) => {
+      for (const r of runs) {
+        for (let row = r.row0; row <= r.row1; row++) {
+          for (let col = r.col0; col <= r.col1; col++) {
+            try {
+              if (tx!.fetch(k, col, row) !== at(k, col, row)) result.wrong++
+            } catch (e) {
+              result.wrong++
+              result.error ??= String(e)
+            }
           }
         }
       }

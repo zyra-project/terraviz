@@ -14,6 +14,7 @@ import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color
 import {
   buildLevelLut,
   fieldTexelInFrame,
+  levelFromLut,
   parseVolumeLayout,
   rasterRect,
   type VolumeBox,
@@ -433,7 +434,29 @@ describe('the march', () => {
     expect(atLayer.code).toBe(220)
     expect(atLayer.value).toBeCloseTo(lumaToValue(220, SCALE), 9)
     // Clear air reports no value rather than vmin.
-    expect(readVoxel(v, { ...r.pick!, heightM: 0 })!.value).toBeNull()
+    expect(readVoxel(v, { ...r.pick!, heightM: 0, level: 0 })!.value).toBeNull()
+  })
+
+  it('reports a drawn voxel the sample blended where the nearest one is hidden', () => {
+    // Smoke at level 6 in columns 33 and east, clear air west of them. A
+    // sample at column 32.9 rounds to the clear column 32, while the blend
+    // draws it from column 33 too.
+    const v = volume(texels((level, col) => (level === 6 && col >= 33 ? 220 : 0)))
+    const sample = { heightM: 2000, level: 6, u: 32.9 / 64, v: 16.5 / 32 }
+    const smooth = readVoxel(v, sample)!
+    expect([smooth.level, smooth.col, smooth.code]).toEqual([6, 33, 220])
+    expect(smooth.value).toBeCloseTo(lumaToValue(220, SCALE), 9)
+    // Grid cells are drawn unblended: the nearest is the one shown.
+    const voxels = readVoxel(v, sample, true)!
+    expect([voxels.col, voxels.code, voxels.value]).toEqual([32, 0, null])
+    // Nothing drawn among the taps leaves the nearest, as before.
+    const clear = volume(texels(() => 0))
+    expect(readVoxel(clear, sample)!.col).toBe(32)
+    // Among drawn taps, the one with the most weight: level 7 at 0.9 of
+    // the way up outweighs level 6's east column.
+    const both = volume(texels((level, col) => ((level === 6 && col >= 33) || level === 7 ? 200 : 0)))
+    const up = readVoxel(both, { ...sample, level: 6.9 })!
+    expect(up.level).toBe(7)
   })
 
   it('picks smoke where it is in the box, north being row 0', () => {
@@ -477,8 +500,8 @@ describe('the readout’s footprint', () => {
     const k = (Math.imul(col, 73856093) ^ Math.imul(row, 19349663) ^ Math.imul(level, 83492791)) >>> 0
     return k % 4 === 0 ? 0 : 40 + (k % 200)
   }
-  const inside = (r: TexelRect | null, col: number, row: number) =>
-    r !== null && col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1
+  const inside = (rects: TexelRect[], col: number, row: number) =>
+    rects.some(r => col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1)
 
   /** A seeded walk, so a failure names the same ray every run. */
   function rng(seed: number) {
@@ -521,7 +544,7 @@ describe('the readout’s footprint', () => {
       const r = marchRay(cam, d, v, opts)
       if (r.pick) {
         picked++
-        readVoxel(v, r.pick)
+        readVoxel(v, r.pick, voxels)
       }
       for (const [level, col, row] of seen) {
         if (!inside(rects[level], col, row)) {
@@ -547,15 +570,59 @@ describe('the readout’s footprint', () => {
     }
     const cam = { x: target.x + back.x * 0.3, y: target.y + back.y * 0.3, z: target.z + back.z * 0.3 }
     const rects = marchFootprint(cam, neg(back), v, { exaggeration: 50, steps: 64 })
-    const hit = rects.filter((r): r is TexelRect => r !== null)
-    expect(hit.length).toBeGreaterThan(5)
+    const met = rects.filter(runs => runs.length > 0)
+    expect(met.length).toBeGreaterThan(5)
+    const all = rects.flat()
     const whole = {
-      cols: Math.max(...hit.map(r => r.col1)) - Math.min(...hit.map(r => r.col0)) + 1,
-      rows: Math.max(...hit.map(r => r.row1)) - Math.min(...hit.map(r => r.row0)) + 1,
+      cols: Math.max(...all.map(r => r.col1)) - Math.min(...all.map(r => r.col0)) + 1,
+      rows: Math.max(...all.map(r => r.row1)) - Math.min(...all.map(r => r.row0)) + 1,
     }
     expect(whole.cols).toBeGreaterThan(100)
     // Every level together, a small share of one rectangle over the run.
-    expect(footprintTexelCount(rects)).toBeLessThan((whole.cols * whole.rows * hit.length) / 10)
+    expect(footprintTexelCount(rects)).toBeLessThan((whole.cols * whole.rows * met.length) / 10)
+  })
+
+  it('reads each crossing of a ray past the limb, not the run between them', () => {
+    // At 50×, a ray heading north-east that bottoms out 3 km over Kansas
+    // crosses every level above that twice, going down and coming up,
+    // over a thousand kilometres apart.
+    const v = { layout: l, levelLut: buildLevelLut(l) }
+    const lat = (37 * Math.PI) / 180
+    const lon = (-97 * Math.PI) / 180
+    const east = { x: -Math.sin(lon), y: 0, z: Math.cos(lon) }
+    const north = { x: -Math.sin(lat) * Math.cos(lon), y: Math.cos(lat), z: -Math.sin(lat) * Math.sin(lon) }
+    const d = {
+      x: (north.x + east.x) / Math.SQRT2,
+      y: (north.y + east.y) / Math.SQRT2,
+      z: (north.z + east.z) / Math.SQRT2,
+    }
+    const lowest = scaleBy(latLonToDirection(37, -97), 1 + (50 * 3000) / 6_371_000)
+    const o = { x: lowest.x - d.x * 3, y: lowest.y - d.y * 3, z: lowest.z - d.z * 3 }
+    const rects = marchFootprint(o, d, v, { exaggeration: 50, steps: 64 })
+    // The top level, met going in and coming out.
+    expect(rects[HEIGHTS.length - 1]).toHaveLength(2)
+    const [a, b] = rects[HEIGHTS.length - 1]
+    const apart = Math.max(b.col0 - a.col1, a.col0 - b.col1)
+    expect(apart).toBeGreaterThan(100)
+    // One rectangle per level over both crossings read millions of
+    // texels; one per crossing, a few hundred thousand even with the
+    // readback's margin.
+    const merged = rects.map(runs => (runs.length === 0 ? [] : [{
+      col0: Math.min(...runs.map(r => r.col0)),
+      row0: Math.min(...runs.map(r => r.row0)),
+      col1: Math.max(...runs.map(r => r.col1)),
+      row1: Math.max(...runs.map(r => r.row1)),
+    }]))
+    expect(footprintTexelCount(merged)).toBeGreaterThan(2_000_000)
+    expect(footprintTexelCount(rects, { margin: 16, width: W, height: H })).toBeLessThan(1 << 20)
+  })
+
+  it('counts a footprint with the readback\'s margin, clipped to the level', () => {
+    const rects = [[{ col0: 0, row0: 10, col1: 9, row1: 19 }], [], [{ col0: W - 2, row0: H - 2, col1: W - 1, row1: H - 1 }]]
+    expect(footprintTexelCount(rects)).toBe(100 + 4)
+    // 2 wider each side, clipped at the level's edges: 12 × 14 at the
+    // west edge, and 4 × 4 in the south-east corner.
+    expect(footprintTexelCount(rects, { margin: 2, width: W, height: H })).toBe(12 * 14 + 4 * 4)
   })
 
   it('holds the nearest level where the height table cannot resolve the levels', () => {
@@ -588,7 +655,7 @@ describe('the readout’s footprint', () => {
       },
     }
     const v: MarchVolume = { layout: tight, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut }
-    const at = readVoxel(v, { heightM: 5, ...boxUv(CONUS, 37, -97)! })!
+    const at = readVoxel(v, { heightM: 5, level: levelFromLut(tight, levelLut, 5)!, ...boxUv(CONUS, 37, -97)! })!
     expect(at.level).toBe(5)
     for (const [level, col, row] of seen) expect(inside(rects[level], col, row)).toBe(true)
   })
@@ -596,7 +663,7 @@ describe('the readout’s footprint', () => {
   it('is empty for a ray that misses the volume', () => {
     const { o, d } = overhead(0, 0, 0.3)
     const rects = marchFootprint(o, d, { layout: l, levelLut: buildLevelLut(l) }, { exaggeration: 50, steps: 64 })
-    expect(rects.every(r => r === null)).toBe(true)
+    expect(rects.every(runs => runs.length === 0)).toBe(true)
     expect(footprintTexelCount(rects)).toBe(0)
   })
 

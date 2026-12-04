@@ -331,6 +331,11 @@ function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string): 
  *  so a pointer moving a little reads nothing new. */
 export const VOLUME_READ_MARGIN = 16
 
+/** How many readbacks a level keeps for the timestep shown, newest
+ *  first: a pointer moving about reads new places, and what it read a
+ *  while ago is dropped rather than kept for the timestep's life. */
+const READ_BACKS_PER_LEVEL = 8
+
 /** One level's texels as read back: `data` holds the rectangle's luma,
  *  row by row from its north-west corner. */
 interface ReadBack {
@@ -364,7 +369,7 @@ export class VolumeAtlas {
   /** The readout's readbacks of the shown timestep, one per level
    *  (`readShown`), and the framebuffer they are read through, made on
    *  first use. */
-  private readBacks: { generation: number; levels: Array<ReadBack | null> } | null = null
+  private readBacks: { generation: number; levels: ReadBack[][] } | null = null
   private readFb: WebGLFramebuffer | null = null
   private readRgba = new Uint8Array(0)
   private disposed = false
@@ -636,40 +641,48 @@ export class VolumeAtlas {
   }
 
   /**
-   * The shown timestep's texels inside `rects` (one per level, `null` for
-   * a level not wanted), read back from the array the march samples: the
+   * The shown timestep's texels inside `rects` (any number per level, in
+   * level order), read back from the array the march samples: the
    * readout's snapshot (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6), which
    * reads only where a ray goes (`marchFootprint`) because whole layers
-   * are about half a gigabyte a timestep at native resolution. A level is
-   * read again only when what it needs is not inside what was read for
+   * are about half a gigabyte a timestep at native resolution. A
+   * rectangle is read only when it is not inside one already read for
    * this timestep, and then `margin` texels wider each side, so a pointer
-   * moving a little reads nothing. Each new level costs one `readPixels`,
-   * which waits for the GPU.
+   * moving a little reads nothing. Each costs one `readPixels`, which
+   * waits for the GPU: at one frame a timestep (`F = 1`) every frame of
+   * playback is a new timestep, so a pointer held over a playing volume
+   * reads again on every move.
    *
    * Fetching a texel outside what was read throws a `RangeError`: a
    * footprint that missed one is a bug to surface, not a zero to report
    * as a reading. `null` before the first timestep, after `dispose`, and
    * on a lost context. The GL state it touches is put back.
    */
-  readShown(rects: ReadonlyArray<TexelRect | null>, margin = VOLUME_READ_MARGIN): VolumeTexels | null {
+  readShown(rects: ReadonlyArray<ReadonlyArray<TexelRect>>, margin = VOLUME_READ_MARGIN): VolumeTexels | null {
     const { gl, layout } = this
     const shown = this.texture
-    if (!shown || gl.isContextLost()) return null
+    if (!shown || gl.isContextLost()) {
+      this.readBacks = null
+      return null
+    }
     const width = layout.tile.width
     const height = layout.tile.height
     const levelCount = layout.levels.length
-    if (rects.length !== levelCount) throw new RangeError(`volume: ${rects.length} rectangles for ${levelCount} levels`)
-    for (const r of rects) {
-      if (!r) continue
+    if (rects.length !== levelCount) throw new RangeError(`volume: rectangles for ${rects.length} levels, not ${levelCount}`)
+    for (const r of rects.flat()) {
       const ok = [r.col0, r.col1, r.row0, r.row1].every(Number.isInteger) &&
         r.col0 >= 0 && r.col0 <= r.col1 && r.col1 < width && r.row0 >= 0 && r.row0 <= r.row1 && r.row1 < height
       if (!ok) throw new RangeError(`volume: a readback rectangle ${JSON.stringify(r)} outside ${width}x${height}`)
     }
     if (!this.readBacks || this.readBacks.generation !== this.shownGeneration) {
-      this.readBacks = { generation: this.shownGeneration, levels: rects.map(() => null) }
+      this.readBacks = { generation: this.shownGeneration, levels: rects.map(() => []) }
     }
     const cached = this.readBacks.levels
-    const wanted = rects.flatMap((r, k) => (r && !(cached[k] && contains(cached[k]!.rect, r)) ? [k] : []))
+    // Trimmed before this read rather than after it, so a read that needs
+    // more than the limit on one level keeps all of them until the next.
+    for (const list of cached) list.length = Math.min(list.length, READ_BACKS_PER_LEVEL)
+    const wanted = rects.flatMap((runs, k) =>
+      runs.filter((r) => !cached[k].some((b) => contains(b.rect, r))).map((r) => ({ k, r })))
     if (wanted.length > 0) {
       const restore = saveVolumeGlState(gl, false)
       let attached = false
@@ -685,8 +698,7 @@ export class VolumeAtlas {
         gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
         gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
         gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
-        for (const k of wanted) {
-          const r = rects[k]!
+        for (const { k, r } of wanted) {
           const rect = {
             col0: Math.max(0, r.col0 - margin),
             row0: Math.max(0, r.row0 - margin),
@@ -697,14 +709,19 @@ export class VolumeAtlas {
           const h = rect.row1 - rect.row0 + 1
           gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, shown, 0, k)
           attached = true
-          if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null
+          if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            // A lost context fails here too, before the check below:
+            // nothing read this time can be kept.
+            this.readBacks = null
+            return null
+          }
           if (this.readRgba.length < w * h * 4) this.readRgba = new Uint8Array(w * h * 4)
           // The layer's row 0 is the box's north edge, uploaded first, so
           // a texel's row is its y here: no flip.
           gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.readRgba)
           const data = new Uint8Array(w * h)
           for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
-          cached[k] = { rect, data }
+          cached[k].unshift({ rect, data })
         }
       } finally {
         // Not left holding the array, which the next timestep fills.
@@ -718,16 +735,15 @@ export class VolumeAtlas {
         return null
       }
     }
-    const levels = cached.slice()
+    const levels = cached.map((list) => list.slice())
     return {
       width,
       height,
       levels: levelCount,
       fetch(level, col, row) {
-        const b = levels[level]
-        if (!b || col < b.rect.col0 || col > b.rect.col1 || row < b.rect.row0 || row > b.rect.row1) {
-          throw new RangeError(`volume: texel (${level}, ${col}, ${row}) was not read back`)
-        }
+        const b = levels[level]?.find((x) =>
+          col >= x.rect.col0 && col <= x.rect.col1 && row >= x.rect.row0 && row <= x.rect.row1)
+        if (!b) throw new RangeError(`volume: texel (${level}, ${col}, ${row}) was not read back`)
         return b.data[(row - b.rect.row0) * (b.rect.col1 - b.rect.col0 + 1) + (col - b.rect.col0)]
       },
     }

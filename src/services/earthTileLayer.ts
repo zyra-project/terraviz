@@ -55,7 +55,7 @@ import {
 import { computeTransmittanceLut } from './atmosphereLut'
 import { EARTH_ASSET_BASE } from '../config/endpoints'
 import type { AssemblyDecision, VolumeFrameSource } from './volumeAtlas'
-import type { VolumePass, VolumePick, VolumeSpec } from './volumePass'
+import type { VolumePass, VolumeReadout, VolumeSpec } from './volumePass'
 import { volumeViewProblem, type VolumeView } from './volumeView'
 
 // Pick step counts once at module load. The shader source is a
@@ -1345,10 +1345,11 @@ export interface EarthTileLayerControl {
   /**
    * The volume's readout at normalised device coordinates of the canvas,
    * by the frame last drawn (`VolumePass.pick`): `null` where no volume
-   * shows there, or none is drawn. Reads back from the GPU, so it is for
+   * shows there, or none is drawn, and `'unread'` where one may show but
+   * the readout cannot say what. Reads back from the GPU, so it is for
    * a pointer, not a loop.
    */
-  pickVolume(ndcX: number, ndcY: number): VolumePick | null
+  pickVolume(ndcX: number, ndcY: number): VolumeReadout
 }
 
 /** What `addVolumeFrame` did with a frame. */

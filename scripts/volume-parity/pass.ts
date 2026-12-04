@@ -38,12 +38,12 @@ import { fileURLToPath } from 'node:url'
 import { build, type Plugin } from 'esbuild'
 import { chromium, type Page } from 'playwright'
 import { latLonToDirection } from '../../src/output/equirectRtt'
-import { pixelRays, toMarchFrame, type Vec3 as Tuple } from '../../src/services/volumePass'
+import { pickVolumeRay, pixelRays, toMarchFrame, type Vec3 as Tuple } from '../../src/services/volumePass'
 import type { VolumeView } from '../../src/services/volumeView'
-import { frameTexels, marchRay, pixelJitter, readVoxel, texelCentreLatLon, type MarchVolume } from '../../src/services/volumeRaymarch'
-import { buildColorScaleLut, isTransparentLuma, lumaToValue, type ColorScale } from '../../src/types/color-scale'
+import { frameTexels, marchRay, pixelJitter, type MarchVolume } from '../../src/services/volumeRaymarch'
+import { buildColorScaleLut, type ColorScale } from '../../src/types/color-scale'
 import { buildLevelLut, parseVolumeLayout, type VolumeLayout } from '../../src/types/volume-layout'
-import { passFrame, type PassJob, type PassResult, type PickOut } from './pass-page'
+import { passFrame, type PassJob, type PassResult, type PickAnswer } from './pass-page'
 import { applyFault, PASS_FAULTS, type PassFault } from './faults'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -217,41 +217,32 @@ const PICKS: Array<[number, number]> = []
 for (let j = 0; j < 7; j++) for (let i = 0; i < 9; i++) PICKS.push([-0.9 + (1.8 * i) / 8, -0.9 + (1.8 * j) / 6])
 
 /**
- * What the readout should answer at each point: the same march the
- * pass's `pick` runs, from the matrix's rays in double precision and the
- * middle of each step, but over texels read from the frame itself
- * rather than back from the GPU, so the readback, the ray through the
- * point and the voxel's naming are all held to something they do not
- * share.
+ * What the readout should answer at each point: `pickVolumeRay`, the
+ * pure half of the pass's `pick`, run here from the case's matrix and
+ * view, over texels read from the frame itself rather than back from
+ * the GPU. So the page's answer is held to one that shares neither the
+ * readback nor the rays the pass kept from its draw, nor (under a fault)
+ * the page's copy of the pick. What the pick decides (which sample,
+ * which voxel, the threshold, the cap) is `volumePass.test.ts`'s.
  */
-function expectedPicks(c: Case, volume: MarchVolume): Array<PickOut | null> {
+function expectedPicks(c: Case, volume: MarchVolume): PickAnswer[] {
   const rays = pixelRays(c.matrix)!
-  const v = (t: Tuple) => ({ x: t[0], y: t[1], z: t[2] })
-  const eye = v(toMarchFrame(rays.eye))
   return PICKS.map(([x, y]) => {
-    const d = v(toMarchFrame([0, 1, 2].map(i => rays.d0[i] + x * rays.dx[i] + y * rays.dy[i]) as Tuple))
-    const r = marchRay(eye, d, volume, { ...c.view, jitter: 0.5 })
-    if (!r.pick || r.alpha < 1 / 255) return null
-    const voxel = readVoxel(volume, r.pick)
-    if (!voxel) return null
-    const { layout, scale } = volume
-    return {
-      ...texelCentreLatLon(layout.box, volume.texels.width, volume.texels.height, voxel.col, voxel.row),
-      heightM: layout.levels[voxel.level].heightM,
-      value: lumaToValue(voxel.code, scale),
-      noData: isTransparentLuma(voxel.code, scale),
-    }
+    const p = pickVolumeRay(rays, x, y, volume, c.view, () => volume.texels)
+    if (p === 'unread' || p === null) return p
+    return { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData }
   })
 }
 
-function pickProblems(got: Array<PickOut | null>, want: Array<PickOut | null>): string[] {
+function pickProblems(got: PickAnswer[], want: PickAnswer[]): string[] {
   const out: string[] = []
+  const say = (a: PickAnswer) => (a === 'unread' ? 'unread' : a ? 'a voxel' : 'nothing')
   want.forEach((w, k) => {
     const g = got[k] ?? null
     const [x, y] = PICKS[k]
     const where = `readout at (${x.toFixed(2)}, ${y.toFixed(2)})`
-    if (!w || !g) {
-      if (w || g) out.push(`${where}: ${g ? 'read a voxel' : 'read nothing'}, expected ${w ? 'a voxel' : 'nothing'}`)
+    if (typeof w !== 'object' || typeof g !== 'object' || !w || !g) {
+      if (say(w) !== say(g)) out.push(`${where}: read ${say(g)}, expected ${say(w)}`)
       return
     }
     const off = Math.max(Math.abs(g.lat - w.lat), Math.abs(g.lon - w.lon))
@@ -308,7 +299,7 @@ async function runAll(page: Page, code: string): Promise<PassResult[]> {
 
 interface Expected {
   canvas: ReturnType<typeof expectedCanvas>
-  picks: Array<PickOut | null>
+  picks: PickAnswer[]
 }
 
 function problemsOf(c: Case, r: PassResult, want: Expected): { problems: string[]; cmp: Comparison | null } {

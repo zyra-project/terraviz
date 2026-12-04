@@ -21,7 +21,7 @@ import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, Visi
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
 import type { VolumeFrameResult } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
-import type { VolumePick, VolumeSpec } from './volumePass'
+import type { VolumePick, VolumeReadout, VolumeSpec } from './volumePass'
 import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
@@ -1207,23 +1207,39 @@ export class MapRenderer implements GlobeRenderer {
    *     `mouseout` in play deliberately: a finger has no hover state,
    *     and clearing on lift would erase the reading at the moment it
    *     became readable.
-   *   - Off-globe returns nothing. MapLibre's `e.lngLat` unprojects
-   *     even where the sphere isn't, so the corners of the viewport
-   *     used to report a coordinate for empty space.
+   *   - Off-globe returns nothing, unless a volume shows there.
+   *     MapLibre's `e.lngLat` unprojects even where the sphere isn't,
+   *     so the corners of the viewport used to report a coordinate for
+   *     empty space.
+   *
+   * Over a volume the third argument is the voxel the pointer is on,
+   * and `lat` / `lng` are its centre; `'unread'` where a volume may
+   * show but the readout cannot say what, with `lat` / `lng` `NaN`
+   * (`VolumeReadout`); `null` for the surface, as before. A volume is
+   * read again where the pointer rests once the camera stops, since the
+   * picture moved under it, and not at all while a finger moves the
+   * camera: each reading can wait for the GPU, and mid-gesture the
+   * picture under the finger is changing anyway.
    */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number, volume?: VolumePick | null) => void,
+    onUpdate: (lat: number, lng: number, volume?: VolumePick | 'unread' | null) => void,
     onClear: () => void
   ): void {
     const map = this.map
     if (!map) return
     this.clearLatLngCallbacks()
+    /** Where the pointer rests over the canvas, for reading again. */
+    let rest: { x: number; y: number } | null = null
 
-    const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+    const read = (e: { point: { x: number; y: number }; lngLat: maplibregl.LngLat }) => {
       // A volume first, and off the globe too: a column can rise past the
       // limb, and over a volume the surface point under the pointer lies
       // behind what the pointer is on (`probeVolumeAt`).
       const volume = this.probeVolumeAt(e.point)
+      if (volume === 'unread') {
+        onUpdate(NaN, NaN, 'unread')
+        return
+      }
       if (volume) {
         onUpdate(volume.lat, volume.lon, volume)
         return
@@ -1234,14 +1250,28 @@ export class MapRenderer implements GlobeRenderer {
       }
       onUpdate(e.lngLat.lat, e.lngLat.lng, null)
     }
-    const out = () => onClear()
+    const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+      rest = { x: e.point.x, y: e.point.y }
+      if (this.volume && e.type === 'touchmove' && map.isMoving()) return
+      read(e)
+    }
+    const settled = () => {
+      if (!rest || !this.volume) return
+      read({ point: rest, lngLat: map.unproject([rest.x, rest.y]) })
+    }
+    const out = () => {
+      rest = null
+      onClear()
+    }
     map.on('mousemove', move)
     map.on('touchmove', move)
     map.on('mouseout', out)
+    map.on('moveend', settled)
     this.latLngUnsubscribe = () => {
       map.off('mousemove', move)
       map.off('touchmove', move)
       map.off('mouseout', out)
+      map.off('moveend', settled)
     }
   }
 
@@ -1577,14 +1607,17 @@ export class MapRenderer implements GlobeRenderer {
 
   /**
    * What the volume shows at a point of the canvas, in CSS pixels from
-   * its top left, or `null` where it shows none (`VolumePass.pick`). Over
-   * a tilted, exaggerated volume the surface point under the pointer is
-   * behind the smoke being pointed at, hundreds of kilometres away at
-   * 50× and 50° of tilt, so the readout marches the pixel's ray instead
-   * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6). A failure is logged once and
-   * reads as no volume, rather than breaking the pointer's readout.
+   * its top left (`VolumePass.pick`): a voxel, `null` where it shows
+   * none, or `'unread'`. Over a tilted, exaggerated volume the surface
+   * point under the pointer is behind the smoke being pointed at,
+   * hundreds of kilometres away at 50× and 50° of tilt, so the readout
+   * marches the pixel's ray instead (`docs/VOLUMETRIC_DATA_PLAN.md`
+   * Part 6). A failure is logged once a volume and reads as `'unread'`:
+   * the surface's reading there would be of somewhere else. A point off
+   * the canvas reads nothing: a finger dragged off the globe is still
+   * reported, at the touch's centroid, by the element it started on.
    */
-  probeVolumeAt(point: { x: number; y: number }): VolumePick | null {
+  probeVolumeAt(point: { x: number; y: number }): VolumeReadout {
     const map = this.map
     const layer = this.earthLayer
     if (!map || !layer || !this.volume) return null
@@ -1592,12 +1625,13 @@ export class MapRenderer implements GlobeRenderer {
     const w = canvas.clientWidth
     const h = canvas.clientHeight
     if (!(w > 0 && h > 0)) return null
+    if (!(point.x >= 0 && point.x <= w && point.y >= 0 && point.y <= h)) return null
     try {
       return layer.pickVolume((2 * point.x) / w - 1, 1 - (2 * point.y) / h)
     } catch (e) {
       if (!this.volumePickFailed) logger.warn('[MapRenderer] volume readout failed:', e)
       this.volumePickFailed = true
-      return null
+      return 'unread'
     }
   }
 
@@ -1616,7 +1650,7 @@ export class MapRenderer implements GlobeRenderer {
    * original screen point is: for a point off the sphere the round
    * trip does not come back where it started.
    */
-  private isPointerOnGlobe(e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent): boolean {
+  private isPointerOnGlobe(e: { point: { x: number; y: number }; lngLat: maplibregl.LngLatLike }): boolean {
     const map = this.map
     if (!map) return false
     try {
@@ -1876,6 +1910,8 @@ export class MapRenderer implements GlobeRenderer {
   setVolume(spec: VolumeSpec | null, view?: VolumeView): void {
     this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
     this.pendingVolumeFrame = null
+    // A readout that failed on the last volume says nothing of this one.
+    this.volumePickFailed = false
     if (this.earthLayer) {
       if (this.volume) this.earthLayer.setVolumeView(this.volume.view)
       this.earthLayer.setVolume(spec)

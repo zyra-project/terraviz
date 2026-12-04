@@ -29,7 +29,7 @@ export interface PassJob {
   picks: Array<[number, number]>
 }
 
-/** What `VolumePass.pick` answered at one point, `null` for nothing. */
+/** What `VolumePass.pick` answered at one point with a voxel. */
 export interface PickOut {
   lat: number
   lon: number
@@ -38,13 +38,16 @@ export interface PickOut {
   noData: boolean
 }
 
+/** A voxel, `'unread'` where the readout could not say, `null` for nothing. */
+export type PickAnswer = PickOut | 'unread' | null
+
 export interface PassResult {
   error: string | null
   drawn: boolean
   /** The canvas, RGBA bytes, bottom row first. Base64. */
   pixels: string | null
   /** The readout at each of the job's points, in order. */
-  picks: Array<PickOut | null>
+  picks: PickAnswer[]
 }
 
 /** A plume leaning east with height over a faint floor, with a ripple
@@ -125,6 +128,7 @@ export function runPassCase(job: PassJob): PassResult {
     // readback that spoiled it would show above rather than hide here.
     const picks = job.picks.map(([x, y]) => {
       const p = pass!.pick(x, y)
+      if (p === 'unread') return 'unread'
       return p ? { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData } : null
     })
     const glError = gl.getError()

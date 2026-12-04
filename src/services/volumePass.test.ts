@@ -3,13 +3,26 @@
 
 /**
  * Tests for the volume pass's pure half: the rays it reads off
- * MapLibre's matrix and the swap into the march's frame. The draw itself
- * needs WebGL; the march it runs is held to its mirror by
- * `scripts/volume-parity`.
+ * MapLibre's matrix, the swap into the march's frame, and the readout's
+ * pick over a texel reader. The draw itself needs WebGL; the march it
+ * runs is held to its mirror by `scripts/volume-parity`.
  */
 import { describe, expect, it } from 'vitest'
 import { latLonToDirection } from '../output/equirectRtt'
-import { invert4, pixelRays, toMarchFrame, type Vec3 } from './volumePass'
+import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
+import { buildLevelLut, parseVolumeLayout, type VolumeBox, type VolumeLayout } from '../types/volume-layout'
+import {
+  invert4,
+  pickVolumeRay,
+  pixelRays,
+  toMarchFrame,
+  VOLUME_PICK_MIN_ALPHA,
+  volumePickSteps,
+  type PixelRays,
+  type Vec3,
+} from './volumePass'
+import { marchRay, type TexelRect, type VolumeTexels } from './volumeRaymarch'
+import { DEFAULT_VOLUME_VIEW } from './volumeView'
 
 type Mat4 = number[]
 
@@ -106,4 +119,179 @@ describe('toMarchFrame', () => {
       expect(got[2]).toBeCloseTo(want.z, 12)
     }
   })
+})
+
+describe('the readout', () => {
+  const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
+  const CONUS: VolumeBox = { n: 53, s: 21, w: -134, e: -60 }
+  const SCALE: ColorScale = {
+    stops: [{ t: 0, rgba: [0, 0, 0, 0] }, { t: 1, rgba: [255, 128, 0, 255] }],
+    vmin: 0,
+    vmax: 100,
+    units: 'ug m-3',
+    transparentRange: 12 / 256,
+  }
+
+  function layout(box: VolumeBox = CONUS, heights = HEIGHTS, heightSource = 'model-geopotential'): VolumeLayout {
+    const l = parseVolumeLayout({
+      version: 1,
+      box,
+      frame: { width: 8192, height: 4096 },
+      framesPerStep: 1,
+      grid: { cols: 4, rows: 4 },
+      tile: { width: 2032, height: 1008, gutter: 8, pitch: { width: 2048, height: 1024 } },
+      projection: 'equirect',
+      levels: heights.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+      verticalDatum: 'agl',
+      heightSource,
+      ...(heightSource === 'standard-atmosphere' ? { pressure: undefined } : {}),
+    })
+    if (!l) throw new Error('layout did not parse')
+    return l
+  }
+
+  const volumeOf = (l: VolumeLayout) =>
+    ({ layout: l, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut: buildLevelLut(l) })
+
+  /** A reader over a field that, like the atlas's snapshot, refuses a
+   *  texel it was not asked for. Records what it was asked. */
+  function reader(l: VolumeLayout, field: (level: number, col: number, row: number) => number) {
+    const asked: TexelRect[][][] = []
+    const read = (rects: TexelRect[][]): VolumeTexels => {
+      asked.push(rects)
+      return {
+        width: l.tile.width,
+        height: l.tile.height,
+        levels: l.levels.length,
+        fetch(level, col, row) {
+          const ok = rects[level].some(r => col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1)
+          if (!ok) throw new RangeError(`texel (${level}, ${col}, ${row}) was not read`)
+          return field(level, col, row)
+        },
+      }
+    }
+    return { read, asked }
+  }
+
+  /** Rays from a camera `altitude` Earth radii over a place, its centre
+   *  pixel looking straight down, in MapLibre's frame. */
+  function overhead(lat: number, lon: number, altitude: number): PixelRays {
+    const n = latLonToDirection(lat, lon)
+    const m: Vec3 = [n.x, n.y, n.z]
+    const eye = toMarchFrame([m[0] * (1 + altitude), m[1] * (1 + altitude), m[2] * (1 + altitude)])
+    const down = toMarchFrame([-m[0], -m[1], -m[2]])
+    // Any two small vectors across the view: only the centre is read.
+    return { eye, d0: down, dx: [1e-4, 0, 0], dy: [0, 1e-4, 0] }
+  }
+
+  it('samples finely enough to name every level, the ground included', () => {
+    // 12 km over a closest spacing of 100 m: steps of 50 m.
+    expect(volumePickSteps(layout(), 64)).toBe(240)
+    // Never fewer than the picture's own.
+    expect(volumePickSteps(layout(), 512)).toBe(512)
+    // Capped where levels a metre apart would ask for 24,000.
+    expect(volumePickSteps(layout(CONUS, [0, 1, 12000]), 64)).toBe(4096)
+  })
+
+  it('names the ground level over a column densest at the ground', () => {
+    // 200 at 0 m, 100 at 100 m, clear above.
+    const l = layout()
+    const field = (level: number) => (level === 0 ? 200 : level === 1 ? 100 : 0)
+    const rays = overhead(37, -97, 0.3)
+    const { read } = reader(l, field)
+    const pick = pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, read)
+    expect(pick).not.toBeNull()
+    expect(pick).not.toBe('unread')
+    const p = pick as Exclude<typeof pick, 'unread' | null>
+    expect(p.heightM).toBe(0)
+    expect(p.reading.value).toBeCloseTo(lumaToValue(200, SCALE), 9)
+    expect(p.lat).toBeCloseTo(37, 1)
+    expect(p.lon).toBeCloseTo(-97, 1)
+    // At the picture's own 64 steps, the lowest sample is 94 m up and
+    // nearer the 100 m level: the ground could not be named.
+    const full = { ...volumeOf(l), texels: read(HEIGHTS.map(() => [{ col0: 0, row0: 0, col1: 2031, row1: 1007 }])) }
+    const [ex, ey, ez] = toMarchFrame(rays.eye)
+    const [dx, dy, dz] = toMarchFrame(rays.d0)
+    const coarse = marchRay({ x: ex, y: ey, z: ez }, { x: dx, y: dy, z: dz }, full, { ...DEFAULT_VOLUME_VIEW, jitter: 0.5 })
+    expect(coarse.pick!.heightM).toBeGreaterThan(90)
+  })
+
+  it('says only what was drawn, and only inside the frame', () => {
+    const l = layout()
+    const rays = overhead(37, -97, 0.3)
+    // Outside the frame: never drawn, and nothing read.
+    const outside = reader(l, () => 200)
+    expect(pickVolumeRay(rays, 1.5, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, outside.read)).toBeNull()
+    expect(pickVolumeRay(rays, 0, -1.01, volumeOf(l), DEFAULT_VOLUME_VIEW, outside.read)).toBeNull()
+    expect(outside.asked).toHaveLength(0)
+    // A ray that misses the box reads nothing either.
+    const away = overhead(-37, 60, 0.3)
+    const missed = reader(l, () => 200)
+    expect(pickVolumeRay(away, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, missed.read)).toBeNull()
+    expect(missed.asked).toHaveLength(0)
+    // A snapshot that could not be taken reads as nothing.
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, () => null)).toBeNull()
+  })
+
+  it('leaves a pixel the volume barely changes to the surface', () => {
+    const l = layout()
+    const rays = overhead(37, -97, 0.3)
+    const view = DEFAULT_VOLUME_VIEW
+    const alphaFor = (code: number) => {
+      const { read } = reader(l, level => (level === 6 ? code : 0))
+      const eye = toMarchFrame(rays.eye)
+      const d = toMarchFrame(rays.d0)
+      const full = { ...volumeOf(l), texels: read(HEIGHTS.map(() => [{ col0: 0, row0: 0, col1: 2031, row1: 1007 }])) }
+      return marchRay({ x: eye[0], y: eye[1], z: eye[2] }, { x: d[0], y: d[1], z: d[2] }, full,
+        { ...view, steps: volumePickSteps(l, view.steps), jitter: 0.5 }).alpha
+    }
+    // A drawn code whose pixel is under four 8-bit steps (one layer of
+    // 13 is about half a step), and the first over them.
+    let faint = -1
+    let seen = -1
+    for (let code = 13; code < 256; code++) {
+      const a = alphaFor(code)
+      if (a > 0 && a < VOLUME_PICK_MIN_ALPHA && faint < 0) faint = code
+      if (a >= VOLUME_PICK_MIN_ALPHA) {
+        seen = code
+        break
+      }
+    }
+    expect(faint).toBeGreaterThan(0)
+    expect(seen).toBeGreaterThan(faint)
+    const pickAt = (code: number) =>
+      pickVolumeRay(rays, 0, 0, volumeOf(l), view, reader(l, level => (level === 6 ? code : 0)).read)
+    expect(pickAt(faint)).toBeNull()
+    expect((pickAt(seen) as { heightM: number }).heightM).toBe(2000)
+  })
+
+  it('says it cannot read a ray whose readback would be too large, and reads nothing', () => {
+    // A small box at the atlas's full raster, about 9 texels a kilometre,
+    // and a ray running level through it at 11 km, corner to corner: one
+    // stretch across each of the two levels either side, the whole of each.
+    const box: VolumeBox = { n: 38, s: 37, w: -98, e: -96 }
+    const l = layout(box)
+    const lat = (37.5 * Math.PI) / 180
+    const lon = (-97 * Math.PI) / 180
+    const east = { x: -Math.sin(lon), y: 0, z: Math.cos(lon) }
+    const north = { x: -Math.sin(lat) * Math.cos(lon), y: Math.cos(lat), z: -Math.sin(lat) * Math.sin(lon) }
+    const d = { x: (north.x + east.x) / Math.SQRT2, y: (north.y + east.y) / Math.SQRT2, z: (north.z + east.z) / Math.SQRT2 }
+    const p = latLonToDirection(37.5, -97)
+    const r = 1 + (DEFAULT_VOLUME_VIEW.exaggeration * 11000) / 6_371_000
+    const o = { x: p.x * r - d.x * 0.5, y: p.y * r - d.y * 0.5, z: p.z * r - d.z * 0.5 }
+    const rays: PixelRays = { eye: toMarchFrame([o.x, o.y, o.z]), d0: toMarchFrame([d.x, d.y, d.z]), dx: [0, 0, 0], dy: [0, 0, 0] }
+    const big = reader(l, () => 200)
+    expect(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, big.read)).toBe('unread')
+    expect(big.asked).toHaveLength(0)
+  })
+
+  it('says heights from a standard atmosphere are approximate', () => {
+    const l = layout(CONUS, HEIGHTS, 'standard-atmosphere')
+    const rays = overhead(37, -97, 0.3)
+    const pick = pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, level => (level === 6 ? 220 : 0)).read)
+    expect((pick as { approximate: boolean }).approximate).toBe(true)
+    const own = pickVolumeRay(rays, 0, 0, volumeOf(layout()), DEFAULT_VOLUME_VIEW, reader(layout(), level => (level === 6 ? 220 : 0)).read)
+    expect((own as { approximate: boolean }).approximate).toBe(false)
+  })
+
 })

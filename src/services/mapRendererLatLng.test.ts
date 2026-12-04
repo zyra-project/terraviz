@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { MapRenderer } from './mapRenderer'
+import { DEFAULT_VOLUME_VIEW } from './volumeView'
 
 /**
  * The lat/lng callbacks are what the data-encoded value readout hangs
@@ -15,19 +16,23 @@ import { MapRenderer } from './mapRenderer'
  * names against the ones MapLibre documents as firing.
  */
 
-/** Events MapLibre GL JS fires on the map for pointer motion. */
+/** Events MapLibre GL JS fires on the map for pointer motion, and the
+ *  end of a camera move, after which a volume is read again. */
 const REAL_MAP_EVENTS = new Set([
   'click', 'contextmenu', 'dblclick',
   'mousemove', 'mouseup', 'mousedown', 'mouseout', 'mouseover',
   'touchstart', 'touchmove', 'touchend', 'touchcancel',
+  'moveend',
 ])
 
 interface FakeMap {
   on: ReturnType<typeof vi.fn>
   off: ReturnType<typeof vi.fn>
   project: (lngLat: { lng: number; lat: number }) => { x: number; y: number }
+  unproject: (p: [number, number]) => { lng: number; lat: number }
   handlers: Map<string, Set<(e: unknown) => void>>
   fire: (type: string, e: unknown) => void
+  moving: boolean
 }
 
 function fakeMap(): FakeMap {
@@ -44,10 +49,15 @@ function fakeMap(): FakeMap {
     // Identity round trip: every point is "on the globe" unless the
     // test says otherwise by passing a mismatched screen point.
     project: (lngLat: { lng: number; lat: number }) => ({ x: lngLat.lng, y: lngLat.lat }),
+    unproject: ([x, y]: [number, number]) => ({ lng: x, lat: y }),
     fire: (type: string, e: unknown) => {
       for (const fn of handlers.get(type) ?? []) fn(e)
     },
     getCanvas: () => ({ clientWidth: 400, clientHeight: 200 }),
+    moving: false,
+    isMoving(this: FakeMap) {
+      return this.moving
+    },
   }
   return map as FakeMap
 }
@@ -99,7 +109,7 @@ describe('setLatLngCallbacks', () => {
     // Off-globe: the round trip does not land back on the screen point,
     // so empty space beside the sphere reports nothing rather than a
     // coordinate MapLibre unprojected anyway.
-    map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 900, y: 900 } })
+    map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 395, y: 5 } })
     expect(onClear).toHaveBeenCalledTimes(2)
     expect(onUpdate).not.toHaveBeenCalled()
   })
@@ -158,9 +168,71 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     const onClear = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, onClear)
-    map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 900, y: 900 } })
+    // A corner of the canvas, beside the sphere.
+    map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 395, y: 5 } })
     expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
     expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('reads nothing of the volume off the canvas', () => {
+    // A finger dragged off the globe onto a panel is still reported, by
+    // the element the touch started on, at a point outside the canvas.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    map.fire('touchmove', { type: 'touchmove', lngLat: { lng: 12, lat: 34 }, point: { x: 900, y: 900 } })
+    expect(pickVolume).not.toHaveBeenCalled()
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(onClear).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a volume could not be read, rather than reading the surface behind it', () => {
+    const { map, renderer } = withVolume(() => 'unread')
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread')
+  })
+
+  it('does not read a volume while a finger moves the camera, and reads it where the pointer rests', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.moving = true
+    map.fire('touchmove', { type: 'touchmove', ...at(100, 50) })
+    expect(pickVolume).not.toHaveBeenCalled()
+    // A mouse is not moving the camera when it moves: MapLibre holds
+    // mousemove back during a drag.
+    map.fire('mousemove', { type: 'mousemove', ...at(120, 60) })
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.moving = false
+    map.fire('moveend', {})
+    // Read again where the pointer last was, (120, 60).
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(pickVolume).toHaveBeenLastCalledWith((2 * 120) / 400 - 1, 1 - (2 * 60) / 200)
+    expect(onUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads nothing again after the camera stops once the pointer has left', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('mousemove', at(100, 50))
+    map.fire('mouseout', {})
+    map.fire('moveend', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a surface pointer again only over a volume', () => {
+    // Without a volume nothing under a still pointer changes its reading
+    // when the camera stops, as before.
+    const map = fakeMap()
+    const onUpdate = vi.fn()
+    rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    map.fire('moveend', {})
+    expect(onUpdate).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to the surface where the volume shows nothing', () => {
@@ -171,7 +243,7 @@ describe('the readout over a volume', () => {
     expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
   })
 
-  it('reads a readout that throws as none, and says so once', async () => {
+  it('reads a readout that throws as unread, and says so once a volume', async () => {
     const { logger } = await import('../utils/logger')
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const { map, renderer } = withVolume(() => {
@@ -181,9 +253,17 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
     map.fire('mousemove', at(13, 35))
-    expect(onUpdate).toHaveBeenNthCalledWith(1, 34, 12, null)
-    expect(onUpdate).toHaveBeenNthCalledWith(2, 35, 13, null)
-    expect(warn.mock.calls.filter(c => String(c[0]).includes('volume readout'))).toHaveLength(1)
+    expect(onUpdate).toHaveBeenNthCalledWith(1, NaN, NaN, 'unread')
+    expect(onUpdate).toHaveBeenNthCalledWith(2, NaN, NaN, 'unread')
+    const warned = () => warn.mock.calls.filter(c => String(c[0]).includes('volume readout')).length
+    expect(warned()).toBe(1)
+    // The next volume's failure is its own, and is logged.
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolume = vi.fn()
+    layer.setVolumeView = vi.fn()
+    renderer.setVolume({} as never, DEFAULT_VOLUME_VIEW)
+    map.fire('mousemove', at(14, 36))
+    expect(warned()).toBe(2)
     warn.mockRestore()
   })
 
