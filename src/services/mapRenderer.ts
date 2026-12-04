@@ -1215,12 +1215,17 @@ export class MapRenderer implements GlobeRenderer {
    * where the spin happened to be, not where anyone looked. It does not
    * call `onAutoRotateStopped`, which is for a stop the caller did not
    * make; whoever turns it off here reports the result.
+   *
+   * Turning it on at a rate of 0 (a tour stops its spin that way, and
+   * the rate is kept) spins at the default rate: on must mean moving,
+   * or the Tools menu's button says so over a globe that is still.
    */
   toggleAutoRotate(enabled?: boolean): boolean {
     const target = enabled ?? !this.autoRotating
     if (target === this.autoRotating) return this.autoRotating
     this.autoRotating = target
     if (target) {
+      if (this.rotationRate === 0) this.rotationRate = 1
       this.startAutoRotate()
     } else {
       this.haltAutoRotate()

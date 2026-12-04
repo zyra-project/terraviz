@@ -177,6 +177,19 @@ describe('auto-rotate turned on or off by a control', () => {
     expect(map.stop).toHaveBeenCalledTimes(stops)
   })
 
+  it('moves when turned on after a tour stopped it by setting the rate to 0', () => {
+    // The rate is kept, so the spin eased to the centre it was at, every
+    // ten seconds, under a button announcing it enabled.
+    const { r, map } = startRotating({ rotate: false })
+    r.setRotationRate(0.5)
+    r.setRotationRate(0)
+    map.easeTo.mockClear()
+    expect(r.toggleAutoRotate(true)).toBe(true)
+    expect(map.easeTo).toHaveBeenCalledOnce()
+    expect(map.easeTo.mock.calls[0][0]).toMatchObject({ center: [10 - 30, 20] })
+    expect(r.getRotationRate()).toBe(1)
+  })
+
   it('still flips with no argument', () => {
     const { r } = startRotating({ rotate: false })
     expect(r.toggleAutoRotate()).toBe(true)
