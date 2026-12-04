@@ -236,6 +236,21 @@ dropped before then while auto-rotate was on. Also from December
 2026, `mercator` rows (the catalog's Map view, which can no longer be
 turned or tilted) always carry `bearing` and `pitch` 0.
 
+**Multi-globe layouts, from December 2026: one row per move.** The
+panels move in step by `jumpTo` on every frame of the moving panel's
+motion, and each `jumpTo` ended with a `moveend`. So before then,
+moving one of N globes sent N−1 rows per animation frame, from the
+other panels' `slot_index` values, as did auto-rotate's sweep on the
+panels it reached by sync. Those rows exhausted the 30-a-minute budget
+within seconds, and the moved panel's own settle was often dropped.
+Rows from before the change over-count every `slot_index` but the one
+moved and under-count genuine settles; read multi-panel sessions from
+before then with that in mind. Now only the panel moved reports. Two
+more rows stop at the same time: the `moveend` of auto-rotate's ease
+cut off by a press (where the spin was, not where anyone looked), and
+a move that changed nothing, such as `+` at the zoom limit, which
+MapLibre still runs and ends as an ease.
+
 ### `map_click` (Tier A)
 
 | Position | Field |

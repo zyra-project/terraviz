@@ -34,7 +34,7 @@
  * primary.
  */
 
-import { MapRenderer, setActiveMapRenderer } from './mapRenderer'
+import { CAMERA_SYNC_EVENT, MapRenderer, setActiveMapRenderer } from './mapRenderer'
 import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
@@ -215,6 +215,9 @@ interface Viewport {
    *  gradient, the ticks and the accessible name together. */
   colorbar: HTMLElement | null
   onMove: () => void
+  /** Removes the listeners that stop auto-rotate when a person moves
+   *  this panel (`watchForPerson`). */
+  unwatchPerson: () => void
 }
 
 export class ViewportManager {
@@ -792,27 +795,60 @@ export class ViewportManager {
             zoom: primary.getZoom(),
             bearing: primary.getBearing(),
             pitch: primary.getPitch(),
-          })
+          }, CAMERA_SYNC_EVENT)
         })
       }
     }
 
     const onMove = () => this.syncCameras(index)
     renderer.getMap()?.on('move', onMove)
+    const unwatchPerson = this.watchForPerson(index, renderer)
 
     this.viewports.push({
       index, container, renderer, indicator,
       legend: null, colorbar: null, timeNotice: null, noticeDate: null,
       streamFailed: false, displayLost: false, outOfRange: false, announcedNotice: null,
       subject: { surface: null, volume: null },
-      onMove,
+      onMove, unwatchPerson,
     })
+  }
+
+  /**
+   * Stop auto-rotate when a person moves this panel. Rotation runs on
+   * one globe (the primary, from the Tools menu or a tour) and reaches
+   * the others by camera sync, and that globe stops for a person's
+   * move only on itself, so a drag, key or wheel on another panel was
+   * pulled back into the spin within ten seconds. Listening on every
+   * panel and stopping every other one covers whichever globe rotates;
+   * a globe that is not rotating ignores it. A move made to keep a
+   * panel in step carries no event of a person's and stops nothing.
+   */
+  private watchForPerson(index: number, renderer: MapRenderer): () => void {
+    const map = renderer.getMap()
+    if (!map) return () => {}
+    const stopOthers = () => {
+      for (const vp of this.viewports) {
+        if (vp.index !== index) vp.renderer.interruptAutoRotate()
+      }
+    }
+    const onMoveStart = (e: { originalEvent?: unknown }) => {
+      if (e.originalEvent) stopOthers()
+    }
+    map.on('mousedown', stopOthers)
+    map.on('touchstart', stopOthers)
+    map.on('movestart', onMoveStart)
+    return () => {
+      map.off('mousedown', stopOthers)
+      map.off('touchstart', stopOthers)
+      map.off('movestart', onMoveStart)
+    }
   }
 
   private destroyViewport(vp: Viewport): void {
     // Remove the move listener before disposing so dispose() doesn't
     // trigger a cascading sync while the renderer is being torn down.
     vp.renderer.getMap()?.off('move', vp.onMove)
+    vp.unwatchPerson()
     vp.renderer.dispose()
     vp.container.remove()
   }
@@ -841,7 +877,9 @@ export class ViewportManager {
         if (i === sourceIdx) continue
         const siblingMap = this.viewports[i].renderer.getMap()
         if (!siblingMap) continue
-        siblingMap.jumpTo({ center, zoom, bearing, pitch })
+        // Marked, so the sibling does not report this as a settle of
+        // its own: the panel that moved reports once, when it rests.
+        siblingMap.jumpTo({ center, zoom, bearing, pitch }, CAMERA_SYNC_EVENT)
       }
     } finally {
       this.syncLock = false
