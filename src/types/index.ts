@@ -408,7 +408,9 @@ export interface GlobeRenderer {
   updateTexture(texture: HTMLCanvasElement | HTMLImageElement, options?: DatasetOverlayOptions): void
   setVideoTexture(video: HTMLVideoElement, options?: DatasetOverlayOptions): VideoTextureHandle
   flyTo(lat: number, lon: number, altitude?: number): void | Promise<void>
-  toggleAutoRotate(): boolean
+  /** Turn auto-rotation on or off (flip it with no argument); returns
+   *  whether it runs afterwards. */
+  toggleAutoRotate(enabled?: boolean): boolean
   /** `volume` is the voxel under the pointer over a 3D volume, `'unread'`
    *  where one shows but could not be read (with `lat` / `lng` `NaN`), or
    *  `null` for the surface: a `VolumeReadout`, which
@@ -435,6 +437,7 @@ export interface GlobeRenderer {
   addMarker?(lat: number, lng: number, label?: string): unknown
   clearMarkers?(): void
   setRotationRate?(rate: number): void
+  isAutoRotating?(): boolean
   getMap?(): unknown
 }
 

@@ -1015,34 +1015,83 @@ export class MapRenderer implements GlobeRenderer {
   private readonly labelOnlyIds = ['country-labels', 'city-labels', 'ocean-labels']
   private readonly boundaryOnlyIds = ['coastline-halo', 'coastline', 'boundaries-halo', 'boundaries']
 
-  /** Show or hide label layers only (country, city, ocean names). */
-  toggleLabels(visible?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
-    // Not `string`: MapLibre 6 types `getLayoutProperty` as the property's
-    // real type, and `visibility` can be an expression as well as
-    // 'visible' / 'none'. The comparison below is unchanged — an
-    // expression is simply not 'none', which is the existing behaviour.
-    let firstLayer: VisibilitySpecification | undefined
-    try { firstLayer = this.map.getLayoutProperty('country-labels', 'visibility') } catch { /* style not ready */ }
-    const show = visible ?? (firstLayer === 'none' || firstLayer === undefined)
-    const vis = show ? 'visible' : 'none'
-    for (const id of this.labelOnlyIds) {
-      try { this.map.setLayoutProperty(id, 'visibility', vis) } catch { /* noop */ }
-    }
-    return show
+  /**
+   * Whether a layer of the style is drawn, as MapLibre has it rather
+   * than as it was last asked for: in the parsed style and not hidden.
+   * Before the style has parsed no layer exists, so nothing is shown.
+   * `getLayer` first, because `getLayoutProperty` on a missing layer
+   * fires an `error` event on the map.
+   */
+  private overlayShown(id: string): boolean {
+    if (!this.map?.getLayer(id)) return false
+    // Not `string`: MapLibre 6 types `getLayoutProperty` as the
+    // property's real type, and `visibility` can be an expression as
+    // well as 'visible' / 'none'. This style only ever sets the two
+    // words, and an unset visibility draws the layer.
+    const visibility: VisibilitySpecification | undefined = this.map.getLayoutProperty(id, 'visibility')
+    return visibility !== 'none'
   }
 
-  /** Show or hide boundary + coastline lines. */
-  toggleBoundaries(visible?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
-    let current: VisibilitySpecification | undefined
-    try { current = this.map.getLayoutProperty('boundaries', 'visibility') } catch { /* style not ready */ }
-    const show = visible ?? (current === 'none' || current === undefined)
-    const vis = show ? 'visible' : 'none'
-    for (const id of this.boundaryOnlyIds) {
-      try { this.map.setLayoutProperty(id, 'visibility', vis) } catch { /* noop */ }
+  /** Whether the place-name labels are drawn. */
+  areLabelsVisible(): boolean {
+    return this.overlayShown('country-labels')
+  }
+
+  /** Whether the boundary and coastline lines are drawn. */
+  areBoundariesVisible(): boolean {
+    return this.overlayShown('boundaries')
+  }
+
+  /**
+   * Show or hide one group of overlay layers (flip it with no argument),
+   * and return whether the group is drawn afterwards: the requested
+   * state when the change applied, the unchanged state when it was
+   * refused, so a caller can compare the two to tell. Asking for the
+   * state already drawn does nothing.
+   *
+   * The precondition is MapLibre's own: `setLayoutProperty` needs the
+   * style *parsed* (`Style._checkLoaded`) and throws until it is. It
+   * does not need every source *loaded*, which is what
+   * `isStyleLoaded()` asks and what this once checked: that is false
+   * whenever any tile is still arriving, which while the globe
+   * auto-rotates is most of the time, so a press often did nothing
+   * while the button turned on anyway. The style parses on the first
+   * animation frame after construction (`MapRenderer.toggleTerrain`
+   * says more), so a refusal is limited to that frame on a visible page.
+   *
+   * The layers are in the style from construction, so once it has
+   * parsed every one exists, and the group changes together or, on a
+   * throw at its first layer, not at all.
+   */
+  private setOverlayGroup(
+    ids: readonly string[],
+    shown: () => boolean,
+    what: string,
+    visible?: boolean,
+  ): boolean {
+    if (!this.map) return false
+    const now = shown()
+    const target = visible ?? !now
+    if (target === now) return now
+    const vis = target ? 'visible' : 'none'
+    try {
+      for (const id of ids) this.map.setLayoutProperty(id, 'visibility', vis)
+    } catch (err) {
+      logger.warn(`[MapRenderer] ${what} not changed:`, err)
     }
-    return show
+    return shown()
+  }
+
+  /** Show or hide label layers only (country, city, ocean names), and
+   *  return whether they are drawn afterwards (`setOverlayGroup`). */
+  toggleLabels(visible?: boolean): boolean {
+    return this.setOverlayGroup(this.labelOnlyIds, () => this.areLabelsVisible(), 'Labels', visible)
+  }
+
+  /** Show or hide boundary + coastline lines, and return whether they
+   *  are drawn afterwards (`setOverlayGroup`). */
+  toggleBoundaries(visible?: boolean): boolean {
+    return this.setOverlayGroup(this.boundaryOnlyIds, () => this.areBoundariesVisible(), 'Borders', visible)
   }
 
   // --- Markers & popups ---
@@ -1146,15 +1195,48 @@ export class MapRenderer implements GlobeRenderer {
     return now
   }
 
-  /** Toggle auto-rotation and return the new state. */
-  toggleAutoRotate(): boolean {
-    this.autoRotating = !this.autoRotating
-    if (this.autoRotating) {
+  /** Whether this globe is auto-rotating. */
+  isAutoRotating(): boolean {
+    return this.autoRotating
+  }
+
+  /** The rate auto-rotation runs at when on (`setRotationRate`). */
+  getRotationRate(): number {
+    return this.rotationRate
+  }
+
+  /**
+   * Turn auto-rotation on or off (flip it with no argument), and return
+   * whether it runs afterwards. Asking for the state it is in does
+   * nothing, so a press does not restart the spin's ease.
+   *
+   * Turning it off cancels the spin's ease without reporting where it
+   * stopped, as a person's press does (`interruptAutoRotate`): that is
+   * where the spin happened to be, not where anyone looked. It does not
+   * call `onAutoRotateStopped`, which is for a stop the caller did not
+   * make; whoever turns it off here reports the result.
+   */
+  toggleAutoRotate(enabled?: boolean): boolean {
+    const target = enabled ?? !this.autoRotating
+    if (target === this.autoRotating) return this.autoRotating
+    this.autoRotating = target
+    if (target) {
       this.startAutoRotate()
     } else {
-      this.stopAutoRotate()
+      this.haltAutoRotate()
     }
     return this.autoRotating
+  }
+
+  /** Stop the spin and cancel its ease, whose `moveend` is not reported
+   *  (`onMoveEnd`). `autoRotating` is already false. */
+  private haltAutoRotate(): void {
+    this.cancellingRotation = true
+    try {
+      this.stopAutoRotate()
+    } finally {
+      this.cancellingRotation = false
+    }
   }
 
   /**
@@ -1243,12 +1325,7 @@ export class MapRenderer implements GlobeRenderer {
   interruptAutoRotate(): void {
     if (!this.autoRotating) return
     this.autoRotating = false
-    this.cancellingRotation = true
-    try {
-      this.stopAutoRotate()
-    } finally {
-      this.cancellingRotation = false
-    }
+    this.haltAutoRotate()
     this.onAutoRotateStopped?.()
   }
 

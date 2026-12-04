@@ -36,7 +36,7 @@ import {
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
 import { updateMapControlsPosition } from './ui/mapControlsUI'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, resetTerrain } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelViewToggles, syncViewTogglesToPrimary, resetViewToggles, setViewToggle } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
 import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled } from './ui/chatUI'
@@ -2956,7 +2956,10 @@ class InteractiveSphere {
       onFitBounds: (bounds, _label) => { this.renderer?.fitBounds(bounds) },
       onAddMarker: (lat, lng, label) => { this.renderer?.addMarker(lat, lng, label) },
       onToggleLabels: (visible) => {
-        for (const r of this.viewports.getAll()) { r.toggleLabels?.(visible); r.toggleBoundaries?.(visible) }
+        // Orbit's labels action shows both overlays; the Tools menu's
+        // buttons follow what the primary then draws.
+        setViewToggle('labels', visible, this.viewports)
+        setViewToggle('borders', visible, this.viewports)
       },
       onHighlightRegion: (geojson, _label) => { this.renderer?.highlightRegion(geojson) },
       onShowAnalysis: (scope, regionName) => {
@@ -3285,31 +3288,12 @@ class InteractiveSphere {
       while (this.panelStates.length < newCount) {
         this.panelStates.push(createPanelState())
       }
-      // Seed the new viewports with the current toolbar state so
-      // they visually match the primary's labels/borders/terrain.
-      // We read state from the DOM button classes rather than
-      // querying a renderer, since the new renderers may still be
-      // mid-style-load when this fires. Read when the seed runs,
-      // not now, so a toggle pressed while a new panel is still
-      // loading, which that panel may have refused, reaches it.
-      // Terrain needs only the style parsed and is seeded then;
-      // labels and borders wait for `load`.
-      const toolActive = (id: string): boolean =>
-        document.getElementById(id)?.classList.contains('active') ?? false
+      // Seed the new viewports with the visitor's labels, borders and
+      // terrain once their styles parse, which is all those need (a
+      // frame from now), so they match the primary.
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
-        if (!newRenderer) continue
-        seedPanelTerrain(newRenderer)
-        const map = newRenderer.getMap()
-        const applyOverlayState = () => {
-          newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))
-          newRenderer.toggleBoundaries?.(toolActive('tools-menu-borders'))
-        }
-        if (map && map.isStyleLoaded()) {
-          applyOverlayState()
-        } else {
-          map?.once('load', applyOverlayState)
-        }
+        if (newRenderer) seedPanelViewToggles(newRenderer)
       }
     }
     // Layout change can affect whether a panel's legend is a
@@ -3347,10 +3331,10 @@ class InteractiveSphere {
     // would miss whenever both panels hold the same row.
     closeAnalyzeUI()
 
-    // The terrain button reports the primary, and a panel promoted
-    // before it caught up with the button would otherwise sit flat
-    // under a button that says on.
-    syncTerrainToPrimary(this.viewports)
+    // The view toggles' buttons report the primary, and a panel
+    // promoted before it caught up with them would otherwise sit flat,
+    // or bare, under a button that says on. Auto-rotation moves to it.
+    syncViewTogglesToPrimary(this.viewports)
 
     // Rewire video sync to the new primary's video (if any)
     this.detachPrimaryVideoSync()
@@ -4469,19 +4453,13 @@ class InteractiveSphere {
     this.showTimeLabel(false)
     document.getElementById('info-panel')?.classList.add('hidden')
     this.hideHomeButton()
-    // Reset the view toggles: labels and borders, which tours may
-    // have turned on, and terrain, which only the visitor can (no
-    // tour task sets it), so Home discards their choice as it
-    // discards their dataset. In multi-view mode we fan out across
-    // every panel so siblings don't keep stale overlays after home.
-    for (const r of this.viewports.getAll()) {
-      r.toggleLabels?.(false)
-      r.toggleBoundaries?.(false)
-    }
-    // Terrain's button reports what the primary draws, so it is set
-    // from the reset's result rather than assumed off.
-    resetTerrain(this.viewports)
-    syncToolsMenuState({ labels: false, borders: false, autoRotate: false })
+    // Reset the view toggles: labels and borders, which tours and
+    // Orbit may have turned on, terrain, which only the visitor can,
+    // and auto-rotation, so Home discards their choices as it discards
+    // their dataset. Every panel is reset, so siblings don't keep stale
+    // overlays after home, and each button is set from what the
+    // primary then does rather than assumed off.
+    resetViewToggles(this.viewports)
     this.clearDatasetUrl('push')
 
     this.showLoadingScreen('Loading Earth\u2026', 20)

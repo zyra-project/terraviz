@@ -17,9 +17,11 @@ import {
   syncToolsMenuState,
   isToolsMenuOpen,
   pulseBrowseButton,
-  seedPanelTerrain,
-  syncTerrainToPrimary,
-  resetTerrain,
+  seedPanelViewToggles,
+  syncViewTogglesToPrimary,
+  resetViewToggles,
+  setViewToggle,
+  syncAutoRotateButton,
 } from './toolsMenuUI'
 import { createFullscreenController } from '../services/windowChrome'
 import { until } from '../test-utils'
@@ -34,19 +36,21 @@ interface FakeRenderer {
   toggleTerrain: ReturnType<typeof vi.fn>
   hasLostGraphics: ReturnType<typeof vi.fn>
   toggleAutoRotate: ReturnType<typeof vi.fn>
+  isAutoRotating: ReturnType<typeof vi.fn>
   clearMarkers: ReturnType<typeof vi.fn>
   clearHighlights: ReturnType<typeof vi.fn>
 }
 
 function makeRenderer(): FakeRenderer {
   return {
-    toggleLabels: vi.fn(),
-    toggleBoundaries: vi.fn(),
-    // Applies what it is asked, as a renderer whose style has parsed
-    // does; the refusal tests override it.
+    // Each applies what it is asked, as a renderer whose style has
+    // parsed does; the refusal tests override them.
+    toggleLabels: vi.fn((v: boolean) => v),
+    toggleBoundaries: vi.fn((v: boolean) => v),
     toggleTerrain: vi.fn((v: boolean) => v),
     hasLostGraphics: vi.fn(() => false),
-    toggleAutoRotate: vi.fn().mockReturnValue(true),
+    toggleAutoRotate: vi.fn((v: boolean) => v),
+    isAutoRotating: vi.fn(() => false),
     clearMarkers: vi.fn(),
     clearHighlights: vi.fn(),
   }
@@ -756,164 +760,286 @@ describe('syncToolsMenuState', () => {
   })
 })
 
-describe('toolsMenuUI — terrain reports what is drawn', () => {
-  // `MapRenderer.toggleTerrain` returns whether terrain is drawn after
-  // the call, which is the unchanged state when MapLibre refused (the
-  // style had not parsed). The button, its announcement and the setting
-  // must follow that, not the press.
-  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+// The labels, borders and terrain buttons report what the primary globe
+// draws. Each renderer toggle returns whether its layers are drawn after
+// the call, which is the unchanged state when MapLibre refused (the
+// style had not parsed). The button, its announcement and the setting
+// must follow that, not the press.
+const VIEW_TOGGLE_CASES = [
+  {
+    key: 'labels',
+    buttonId: 'tools-menu-labels',
+    method: 'toggleLabels',
+    on: 'Labels on',
+    off: 'Labels off',
+    notReady: 'Labels are not ready yet. Try again in a moment.',
+  },
+  {
+    key: 'borders',
+    buttonId: 'tools-menu-borders',
+    method: 'toggleBoundaries',
+    on: 'Borders on',
+    off: 'Borders off',
+    notReady: 'Borders are not ready yet. Try again in a moment.',
+  },
+  {
+    key: 'terrain',
+    buttonId: 'tools-menu-terrain',
+    method: 'toggleTerrain',
+    on: '3D terrain on',
+    off: '3D terrain off',
+    notReady: '3D terrain is not ready yet. Try again in a moment.',
+  },
+] as const
 
-  it('turns on, and off again, when the primary applies it', () => {
+for (const c of VIEW_TOGGLE_CASES) {
+  describe(`toolsMenuUI — ${c.key} reports what is drawn`, () => {
+    const btn = () => document.getElementById(c.buttonId) as HTMLButtonElement
+    const toggle = (r: FakeRenderer) => r[c.method]
+
+    it('turns on, and off again, when the primary applies it', () => {
+      const vm = makeViewports(1)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+      expect(toggle(vm.renderers[0])).toHaveBeenLastCalledWith(true)
+      expect(btn().getAttribute('aria-pressed')).toBe('true')
+      expect(btn().classList.contains('active')).toBe(true)
+      expect(announce).toHaveBeenLastCalledWith(c.on)
+
+      btn().click()
+      expect(toggle(vm.renderers[0])).toHaveBeenLastCalledWith(false)
+      expect(btn().getAttribute('aria-pressed')).toBe('false')
+      expect(announce).toHaveBeenLastCalledWith(c.off)
+    })
+
+    it('stays off, and says so, when the primary refuses', () => {
+      const vm = makeViewports(2)
+      // Refused: still not drawn.
+      toggle(vm.renderers[0]).mockImplementation(() => false)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+
+      expect(toggle(vm.renderers[0])).toHaveBeenCalledWith(true)
+      expect(btn().getAttribute('aria-pressed')).toBe('false')
+      expect(btn().classList.contains('active')).toBe(false)
+      expect(announce).toHaveBeenCalledWith(c.notReady)
+      expect(announce).not.toHaveBeenCalledWith(c.on)
+      // The sibling is left in step with the primary.
+      expect(toggle(vm.renderers[1])).not.toHaveBeenCalled()
+    })
+
+    it('names the reset graphics, not "try again", when the primary lost its context', () => {
+      const vm = makeViewports(1)
+      toggle(vm.renderers[0]).mockImplementation(() => false)
+      vm.renderers[0].hasLostGraphics.mockReturnValue(true)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+
+      expect(btn().getAttribute('aria-pressed')).toBe('false')
+      expect(announce).toHaveBeenCalledWith('Graphics reset. Reload to restore.')
+      expect(announce).not.toHaveBeenCalledWith(c.notReady)
+    })
+
+    it('names the panel whose graphics were reset when there are several', () => {
+      const vm = makeViewports(2)
+      vm.getPrimary.mockReturnValue(vm.renderers[1])
+      toggle(vm.renderers[1]).mockImplementation(() => false)
+      vm.renderers[1].hasLostGraphics.mockReturnValue(true)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+
+      expect(announce).toHaveBeenCalledWith('Panel 2: Graphics reset. Reload to restore.')
+    })
+
+    it('stays on when the primary refuses to turn it off', () => {
+      const vm = makeViewports(1)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+      btn().click()
+      expect(btn().getAttribute('aria-pressed')).toBe('true')
+
+      toggle(vm.renderers[0]).mockImplementation(() => true)
+      btn().click()
+
+      expect(toggle(vm.renderers[0])).toHaveBeenLastCalledWith(false)
+      expect(btn().getAttribute('aria-pressed')).toBe('true')
+      expect(announce).toHaveBeenLastCalledWith(c.notReady)
+      expect(announce).not.toHaveBeenCalledWith(c.off)
+    })
+
+    it('follows the primary when a sibling refuses', () => {
+      // A panel still being built refuses until its style parses; it
+      // catches up when it does (`seedPanelViewToggles`).
+      const vm = makeViewports(2)
+      toggle(vm.renderers[1]).mockImplementation(() => false)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+
+      expect(toggle(vm.renderers[1])).toHaveBeenCalledWith(true)
+      expect(btn().getAttribute('aria-pressed')).toBe('true')
+      expect(announce).toHaveBeenCalledWith(c.on)
+    })
+
+    it('takes the primary as the truth when it is not the first panel', () => {
+      const vm = makeViewports(2)
+      vm.getPrimary.mockReturnValue(vm.renderers[1])
+      toggle(vm.renderers[1]).mockImplementation(() => false)
+      const announce = vi.fn()
+      initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+      btn().click()
+
+      expect(btn().getAttribute('aria-pressed')).toBe('false')
+      expect(announce).toHaveBeenCalledWith(c.notReady)
+      expect(toggle(vm.renderers[0])).not.toHaveBeenCalled()
+    })
+
+    it('emits settings_changed only for a change that was applied', async () => {
+      const emitterMod = await import('../analytics/emitter')
+      const { setTier } = await import('../analytics/config')
+      localStorage.clear()
+      emitterMod.resetForTests()
+      setTier('essential')
+
+      const vm = makeViewports(1)
+      toggle(vm.renderers[0]).mockImplementation(() => false)
+      initToolsMenu(vm as any)
+
+      const events = () => emitterMod.__peek().filter(
+        (e) => e.event_type === 'settings_changed' && e.key === c.key,
+      )
+
+      btn().click() // refused
+      expect(events()).toHaveLength(0)
+
+      toggle(vm.renderers[0]).mockImplementation((v: boolean) => v)
+      btn().click() // applied, which also shows the emit path is live
+      expect(events()).toHaveLength(1)
+      const [only] = events()
+      if (only.event_type !== 'settings_changed') throw new Error('unreachable')
+      expect(only.value_class).toBe('on')
+
+      // A refused turn-off sends nothing either.
+      toggle(vm.renderers[0]).mockImplementation(() => true)
+      btn().click()
+      expect(events()).toHaveLength(1)
+    })
+  })
+}
+
+describe('toolsMenuUI — the borders flag VR reads follows what is drawn', () => {
+  const bordersBtn = () => document.getElementById('tools-menu-borders') as HTMLButtonElement
+
+  beforeEach(async () => {
+    const { setBordersVisible } = await import('../utils/viewPreferences')
+    setBordersVisible(false)
+  })
+
+  it('is set when the primary draws borders, and cleared when it stops', async () => {
+    const { getBordersVisible } = await import('../utils/viewPreferences')
     const vm = makeViewports(1)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
-    expect(terrainBtn().classList.contains('active')).toBe(true)
-    expect(announce).toHaveBeenLastCalledWith('3D terrain on')
-
-    terrainBtn().click()
-    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
-    expect(announce).toHaveBeenLastCalledWith('3D terrain off')
-  })
-
-  it('stays off, and says so, when the primary refuses', () => {
-    const vm = makeViewports(2)
-    // Refused: terrain is still not drawn.
-    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-
-    expect(vm.renderers[0].toggleTerrain).toHaveBeenCalledWith(true)
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
-    expect(terrainBtn().classList.contains('active')).toBe(false)
-    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
-    expect(announce).not.toHaveBeenCalledWith('3D terrain on')
-    // The sibling is left in step with the primary, flat.
-    expect(vm.renderers[1].toggleTerrain).not.toHaveBeenCalled()
-  })
-
-  it('names the reset graphics, not "try again", when the primary lost its context', () => {
-    const vm = makeViewports(1)
-    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
-    vm.renderers[0].hasLostGraphics.mockReturnValue(true)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
-    expect(announce).toHaveBeenCalledWith('Graphics reset. Reload to restore.')
-    expect(announce).not.toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
-  })
-
-  it('names the panel whose graphics were reset when there are several', () => {
-    const vm = makeViewports(2)
-    vm.getPrimary.mockReturnValue(vm.renderers[1])
-    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
-    vm.renderers[1].hasLostGraphics.mockReturnValue(true)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-
-    expect(announce).toHaveBeenCalledWith('Panel 2: Graphics reset. Reload to restore.')
-  })
-
-  it('stays on when the primary refuses to turn it off', () => {
-    const vm = makeViewports(1)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-    terrainBtn().click()
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
-
-    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
-    terrainBtn().click()
-
-    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
-    expect(announce).toHaveBeenLastCalledWith('3D terrain is not ready yet. Try again in a moment.')
-    expect(announce).not.toHaveBeenCalledWith('3D terrain off')
-  })
-
-  it('follows the primary when a sibling refuses', () => {
-    // A panel still being built refuses until its style parses; it
-    // catches up from this button when its map loads (main.ts).
-    const vm = makeViewports(2)
-    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-
-    expect(vm.renderers[1].toggleTerrain).toHaveBeenCalledWith(true)
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
-    expect(announce).toHaveBeenCalledWith('3D terrain on')
-  })
-
-  it('takes the primary as the truth when it is not the first panel', () => {
-    const vm = makeViewports(2)
-    vm.getPrimary.mockReturnValue(vm.renderers[1])
-    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
-    const announce = vi.fn()
-    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
-
-    terrainBtn().click()
-
-    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
-    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
-    expect(vm.renderers[0].toggleTerrain).not.toHaveBeenCalled()
-  })
-
-  it('emits settings_changed only for a change that was applied', async () => {
-    const emitterMod = await import('../analytics/emitter')
-    const { setTier } = await import('../analytics/config')
-    localStorage.clear()
-    emitterMod.resetForTests()
-    setTier('essential')
-
-    const vm = makeViewports(1)
-    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
     initToolsMenu(vm as any)
 
-    const terrainEvents = () => emitterMod.__peek().filter(
-      (e) => e.event_type === 'settings_changed' && e.key === 'terrain',
-    )
+    bordersBtn().click()
+    expect(getBordersVisible()).toBe(true)
+    bordersBtn().click()
+    expect(getBordersVisible()).toBe(false)
+  })
 
-    terrainBtn().click() // refused
-    expect(terrainEvents()).toHaveLength(0)
+  it('is left alone when the primary refuses', async () => {
+    const { getBordersVisible } = await import('../utils/viewPreferences')
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleBoundaries.mockImplementation(() => false)
+    initToolsMenu(vm as any)
 
-    vm.renderers[0].toggleTerrain.mockImplementation((v: boolean) => v)
-    terrainBtn().click() // applied, which also shows the emit path is live
-    expect(terrainEvents()).toHaveLength(1)
-    const [only] = terrainEvents()
-    if (only.event_type !== 'settings_changed') throw new Error('unreachable')
-    expect(only.value_class).toBe('on')
-
-    // A refused turn-off sends nothing either.
-    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
-    terrainBtn().click()
-    expect(terrainEvents()).toHaveLength(1)
+    bordersBtn().click()
+    expect(getBordersVisible()).toBe(false)
   })
 })
 
-describe('toolsMenuUI — terrain outside the click', () => {
-  /** A panel that draws terrain once its style has parsed, as
-   *  `MapRenderer.toggleTerrain` does, with a `style.load` to fire. */
+describe('toolsMenuUI — auto-rotate reports whether the primary spins', () => {
+  const autoBtn = () => document.getElementById('tools-menu-autorotate') as HTMLButtonElement
+
+  it('asks the primary for the state the button offers, and reports it', () => {
+    const vm = makeViewports(1)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    autoBtn().click()
+    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenLastCalledWith(true)
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenLastCalledWith('Auto-rotation enabled')
+
+    autoBtn().click()
+    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenLastCalledWith(false)
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenLastCalledWith('Auto-rotation disabled')
+  })
+
+  it('turns it on, not off, when the globe already spun under a button saying off', () => {
+    // A flip of the primary's own state stopped the spin and announced
+    // "disabled" for a press on a button offering to start it.
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleAutoRotate.mockImplementation(() => true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    autoBtn().click()
+    expect(vm.renderers[0].toggleAutoRotate).toHaveBeenCalledWith(true)
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenLastCalledWith('Auto-rotation enabled')
+  })
+
+  it('follows a change a tour made (syncAutoRotateButton)', () => {
+    initToolsMenu(makeViewports(1) as any)
+    syncAutoRotateButton(true)
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('true')
+    syncAutoRotateButton(false)
+    expect(autoBtn().getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('toolsMenuUI — view toggles outside the click', () => {
+  /** A panel that draws labels, borders and terrain once its style has
+   *  parsed, as `MapRenderer` does, with a `style.load` to fire, and
+   *  that can auto-rotate. */
   function panel(parsed = true) {
     const listeners: Array<() => void> = []
-    const state = { parsed, drawn: false }
+    const state = {
+      parsed,
+      labels: false,
+      borders: false,
+      terrain: false,
+      rotating: false,
+      rate: 1,
+    }
+    const set = (key: 'labels' | 'borders' | 'terrain') => vi.fn((v: boolean) => {
+      if (state.parsed) state[key] = v
+      return state[key]
+    })
     return {
       state,
-      toggleTerrain: vi.fn((v: boolean) => {
-        if (state.parsed) state.drawn = v
-        return state.drawn
+      toggleLabels: set('labels'),
+      toggleBoundaries: set('borders'),
+      toggleTerrain: set('terrain'),
+      hasLostGraphics: vi.fn(() => false),
+      toggleAutoRotate: vi.fn((v: boolean) => (state.rotating = v)),
+      isAutoRotating: vi.fn(() => state.rotating),
+      getRotationRate: vi.fn(() => state.rate),
+      setRotationRate: vi.fn((rate: number) => {
+        state.rate = rate
+        state.rotating = rate > 0
       }),
-      isTerrainEnabled: vi.fn(() => state.drawn),
       // Records only `style.load`: seeding on `load` instead, which
       // never comes when the basemap host hangs, must fail these tests.
       getMap: () => ({ once: (type: string, fn: () => void) => { if (type === 'style.load') listeners.push(fn) } }),
@@ -924,100 +1050,178 @@ describe('toolsMenuUI — terrain outside the click', () => {
       listeners,
     }
   }
-  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+  type Panel = ReturnType<typeof panel>
+  const panels = (all: Panel[], primary: Panel = all[0]) => ({ getAll: () => all, getPrimary: () => primary }) as any
+  const pressed = (id: string) => document.getElementById(id)!.getAttribute('aria-pressed')
 
-  beforeEach(() => {
+  beforeEach(async () => {
     initToolsMenu(makeViewports(1) as any)
+    const { setBordersVisible } = await import('../utils/viewPreferences')
+    setBordersVisible(false)
   })
 
-  describe('seedPanelTerrain', () => {
-    it('waits for the style to parse, then applies the choice', () => {
-      syncToolsMenuState({ terrain: true })
+  describe('seedPanelViewToggles', () => {
+    it('waits for the style to parse, then applies every choice', () => {
+      syncToolsMenuState({ labels: true, borders: true, terrain: true })
       const p = panel(false)
-      seedPanelTerrain(p as any)
-      expect(p.toggleTerrain).not.toHaveBeenCalled()
+      seedPanelViewToggles(p as any)
+      expect(p.toggleLabels).not.toHaveBeenCalled()
       expect(p.listeners).toHaveLength(1)
 
       p.parse()
-      expect(p.state.drawn).toBe(true)
+      expect(p.state).toMatchObject({ labels: true, borders: true, terrain: true })
     })
 
-    it('honours a press off made while the style was parsing', () => {
-      syncToolsMenuState({ terrain: true })
+    it('honours a change made while the style was parsing', () => {
+      syncToolsMenuState({ labels: true, terrain: true })
       const p = panel(false)
-      seedPanelTerrain(p as any)
-      syncToolsMenuState({ terrain: false })
+      seedPanelViewToggles(p as any)
+      syncToolsMenuState({ labels: false, terrain: false })
       p.parse()
-      expect(p.toggleTerrain).toHaveBeenLastCalledWith(false)
-      expect(p.state.drawn).toBe(false)
+      expect(p.toggleLabels).toHaveBeenLastCalledWith(false)
+      expect(p.state).toMatchObject({ labels: false, terrain: false })
     })
 
-    it('honours a press on made while the style was parsing, with the button off at seed time', () => {
-      // The press reaches the primary; this panel, unparsed, refused it.
-      const vm = makeViewports(1)
-      initToolsMenu(vm as any)
-      const p = panel(false)
-      seedPanelTerrain(p as any)
+    for (const c of VIEW_TOGGLE_CASES) {
+      it(`honours a ${c.key} press on made while the style was parsing, with the button off at seed time`, () => {
+        // The press reaches the primary; this panel, unparsed, refused it.
+        const vm = makeViewports(1)
+        initToolsMenu(vm as any)
+        const p = panel(false)
+        seedPanelViewToggles(p as any)
 
-      terrainBtn().click()
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+        ;(document.getElementById(c.buttonId) as HTMLButtonElement).click()
+        expect(pressed(c.buttonId)).toBe('true')
 
-      p.parse()
-      expect(p.state.drawn).toBe(true)
+        p.parse()
+        expect(p.state[c.key]).toBe(true)
+      })
+    }
+  })
+
+  describe('setViewToggle', () => {
+    it('sets every panel and the button from what the primary draws', () => {
+      const all = [panel(), panel()]
+      expect(setViewToggle('borders', true, panels(all))).toBe(true)
+      for (const p of all) expect(p.state.borders).toBe(true)
+      expect(pressed('tools-menu-borders')).toBe('true')
+    })
+
+    it('leaves the button off when the primary refuses, and keeps the request as the choice', () => {
+      const primary = panel(false)
+      const sibling = panel()
+      expect(setViewToggle('labels', true, panels([primary, sibling]))).toBe(false)
+      expect(pressed('tools-menu-labels')).toBe('false')
+      expect(sibling.state.labels).toBe(true)
+
+      // A panel built afterwards follows the request, not the refusal.
+      const later = panel(false)
+      seedPanelViewToggles(later as any)
+      later.parse()
+      expect(later.state.labels).toBe(true)
+    })
+
+    it('sets the borders flag VR reads from what the primary draws', async () => {
+      const { getBordersVisible } = await import('../utils/viewPreferences')
+      setViewToggle('borders', true, panels([panel(false)]))
+      expect(getBordersVisible()).toBe(false)
+      setViewToggle('borders', true, panels([panel()]))
+      expect(getBordersVisible()).toBe(true)
+    })
+
+    it('reports nothing drawn for a renderer without the toggle', () => {
+      // A tour's renderer is a `GlobeRenderer`, whose toggles are optional.
+      const bare = {}
+      expect(setViewToggle('borders', true, panels([bare as any], bare as any))).toBe(false)
+      expect(pressed('tools-menu-borders')).toBe('false')
     })
   })
 
-  describe('syncTerrainToPrimary', () => {
-    it('makes a promoted panel draw what the button shows', () => {
-      syncToolsMenuState({ terrain: true })
+  describe('syncViewTogglesToPrimary', () => {
+    it('makes a promoted panel draw what the buttons show', () => {
+      syncToolsMenuState({ labels: true, borders: true, terrain: true })
       const p = panel()
-      syncTerrainToPrimary({ getPrimary: () => p } as any)
-      expect(p.state.drawn).toBe(true)
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+      syncViewTogglesToPrimary(panels([p]))
+      expect(p.state).toMatchObject({ labels: true, borders: true, terrain: true })
+      for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('true')
     })
 
-    it('turns the button off when the promoted panel cannot draw it', () => {
-      syncToolsMenuState({ terrain: true })
+    it('turns the buttons off when the promoted panel cannot draw them', () => {
+      syncToolsMenuState({ labels: true, borders: true, terrain: true })
       const p = panel(false)
-      syncTerrainToPrimary({ getPrimary: () => p } as any)
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
-      expect(terrainBtn().classList.contains('active')).toBe(false)
+      syncViewTogglesToPrimary(panels([p]))
+      for (const c of VIEW_TOGGLE_CASES) {
+        expect(pressed(c.buttonId)).toBe('false')
+        expect(document.getElementById(c.buttonId)!.classList.contains('active')).toBe(false)
+      }
     })
 
-    it('keeps the choice through a panel that cannot draw it', () => {
+    it('keeps the choices through a panel that cannot draw them', () => {
       // A refusing panel must not take its "off" to the others: promoting
-      // a healthy one afterwards gives it terrain and the button back.
-      syncToolsMenuState({ terrain: true })
+      // a healthy one afterwards gives it the toggles and the buttons back.
+      syncToolsMenuState({ labels: true, borders: true, terrain: true })
       const dead = panel(false)
-      syncTerrainToPrimary({ getPrimary: () => dead } as any)
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      syncViewTogglesToPrimary(panels([dead]))
+      expect(pressed('tools-menu-terrain')).toBe('false')
 
       const healthy = panel()
-      syncTerrainToPrimary({ getPrimary: () => healthy } as any)
-      expect(healthy.state.drawn).toBe(true)
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+      syncViewTogglesToPrimary(panels([healthy]))
+      expect(healthy.state).toMatchObject({ labels: true, borders: true, terrain: true })
+      for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('true')
+    })
+
+    it('moves auto-rotation to the new primary at the rate it ran at', () => {
+      // Left on the demoted panel, it spun every globe through the camera
+      // lockstep while the button reported the new primary, still.
+      const demoted = panel()
+      const promoted = panel()
+      demoted.state.rotating = true
+      demoted.state.rate = 0.5
+      syncViewTogglesToPrimary(panels([demoted, promoted], promoted))
+
+      expect(demoted.toggleAutoRotate).toHaveBeenCalledWith(false)
+      expect(demoted.state.rotating).toBe(false)
+      expect(promoted.setRotationRate).toHaveBeenCalledWith(0.5)
+      expect(promoted.state.rotating).toBe(true)
+      expect(pressed('tools-menu-autorotate')).toBe('true')
+    })
+
+    it('leaves auto-rotate off when nothing spins', () => {
+      syncToolsMenuState({ autoRotate: true })
+      const all = [panel(), panel()]
+      syncViewTogglesToPrimary(panels(all, all[1]))
+      expect(all[1].setRotationRate).not.toHaveBeenCalled()
+      expect(pressed('tools-menu-autorotate')).toBe('false')
     })
   })
 
-  describe('resetTerrain', () => {
-    it('turns terrain off on every panel and the button with it', () => {
-      syncToolsMenuState({ terrain: true })
-      const panels = [panel(), panel()]
-      for (const p of panels) p.state.drawn = true
-      resetTerrain({ getAll: () => panels, getPrimary: () => panels[0] } as any)
+  describe('resetViewToggles', () => {
+    it('turns everything off on every panel and the buttons with it', async () => {
+      const { getBordersVisible } = await import('../utils/viewPreferences')
+      syncToolsMenuState({ labels: true, borders: true, terrain: true, autoRotate: true })
+      const all = [panel(), panel()]
+      for (const p of all) Object.assign(p.state, { labels: true, borders: true, terrain: true })
+      all[0].state.rotating = true
+      setViewToggle('borders', true, panels(all))
+      expect(getBordersVisible()).toBe(true)
 
-      for (const p of panels) expect(p.state.drawn).toBe(false)
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      resetViewToggles(panels(all))
+
+      for (const p of all) {
+        expect(p.state).toMatchObject({ labels: false, borders: false, terrain: false, rotating: false })
+      }
+      for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('false')
+      // Home stops the spin it says is off.
+      expect(all[0].toggleAutoRotate).toHaveBeenCalledWith(false)
+      expect(pressed('tools-menu-autorotate')).toBe('false')
+      expect(getBordersVisible()).toBe(false)
     })
 
-    it('leaves the button on when the primary could not turn terrain off', () => {
-      syncToolsMenuState({ terrain: false })
+    it('leaves a button on when the primary could not turn it off', () => {
       const p = panel()
-      p.state.drawn = true
-      p.state.parsed = false
-      resetTerrain({ getAll: () => [p], getPrimary: () => p } as any)
-
-      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+      Object.assign(p.state, { labels: true, borders: true, terrain: true, parsed: false })
+      resetViewToggles(panels([p]))
+      for (const c of VIEW_TOGGLE_CASES) expect(pressed(c.buttonId)).toBe('true')
     })
   })
 })

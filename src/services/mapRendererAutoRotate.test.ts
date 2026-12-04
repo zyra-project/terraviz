@@ -150,6 +150,55 @@ describe('auto-rotate', () => {
   })
 })
 
+describe('auto-rotate turned on or off by a control', () => {
+  // The Tools menu's button, Home and a promoted panel set the state
+  // they want and report what the globe then does, as terrain does.
+  it('turns on and off as asked, and says so', () => {
+    const { r, rotating, map } = startRotating({ rotate: false })
+    expect(r.toggleAutoRotate(true)).toBe(true)
+    expect(rotating()).toBe(true)
+    expect(r.isAutoRotating()).toBe(true)
+    expect(map.easeTo).toHaveBeenCalledOnce()
+    expect(r.toggleAutoRotate(false)).toBe(false)
+    expect(r.isAutoRotating()).toBe(false)
+    vi.advanceTimersByTime(30_000)
+    expect(map.easeTo).toHaveBeenCalledOnce()
+  })
+
+  it('does nothing when asked for the state it is in', () => {
+    // A second "on" restarting the spin would jump its ease; a second
+    // "off" would cancel whatever ease the globe is in for nothing.
+    const { r, map } = startRotating()
+    expect(r.toggleAutoRotate(true)).toBe(true)
+    expect(map.easeTo).toHaveBeenCalledOnce()
+    r.toggleAutoRotate(false)
+    const stops = map.stop.mock.calls.length
+    expect(r.toggleAutoRotate(false)).toBe(false)
+    expect(map.stop).toHaveBeenCalledTimes(stops)
+  })
+
+  it('still flips with no argument', () => {
+    const { r } = startRotating({ rotate: false })
+    expect(r.toggleAutoRotate()).toBe(true)
+    expect(r.toggleAutoRotate()).toBe(false)
+  })
+
+  it('does not report where the spin was when turned off, nor call the stop callback', () => {
+    // The callback is for a stop the caller did not make; whoever turns
+    // it off reports the result itself.
+    const { r, fire, map, camera, stopped } = startRotating()
+    map.stop.mockImplementation(() => { camera.lng -= 1; fire('moveend') })
+    expect(r.toggleAutoRotate(false)).toBe(false)
+    expect(map.stop).toHaveBeenCalled()
+    expect(emitCameraSettled).not.toHaveBeenCalled()
+    expect(stopped).not.toHaveBeenCalled()
+    // And the next move a person makes is reported.
+    camera.zoom = 4
+    fire('moveend', { originalEvent: new MouseEvent('mouseup') })
+    expect(emitCameraSettled).toHaveBeenCalledOnce()
+  })
+})
+
 describe('camera settles', () => {
   it('reports a move a person made, once', () => {
     const { fire, camera } = startRotating({ rotate: false })

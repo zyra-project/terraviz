@@ -13,7 +13,6 @@
 
 import { logger } from '../utils/logger'
 import { getCloudTextureUrl } from '../utils/deviceCapability'
-import { setBordersVisible } from '../utils/viewPreferences'
 import { getSunPosition } from '../utils/time'
 import { flyToOnGlobe, isVrActive } from './vrSession'
 import type {
@@ -25,7 +24,7 @@ import type {
   PlayAudioTaskParams, PlayVideoTaskParams, ShowImageTaskParams,
   ShowPopupHtmlTaskParams, AddPlacemarkTaskParams,
 } from '../types'
-import { syncToolsMenuState } from '../ui/toolsMenuUI'
+import { setViewToggle, syncAutoRotateButton } from '../ui/toolsMenuUI'
 import {
   showTourTextBox, hideTourTextBox, hideAllTourTextBoxes, updateTourProgress,
   showTourImage, hideTourImage, hideAllTourImages,
@@ -395,7 +394,15 @@ export class TourEngine {
     if (this.rotationRateModified) {
       this.callbacks.getRenderer().setRotationRate?.(0)
       this.rotationRateModified = false
+      this.syncAutoRotateButton()
     }
+  }
+
+  /** Set the Tools menu's Auto-rotate button from whether the primary
+   *  spins, after the tour changed its rotation rate. */
+  private syncAutoRotateButton(): void {
+    const renderer = this.callbacks.getRenderer()
+    if (renderer.isAutoRotating) syncAutoRotateButton(renderer.isAutoRotating())
   }
 
   /** Read current state without TS narrowing (state can change during awaits). */
@@ -995,19 +1002,17 @@ export class TourEngine {
   }
 
   private execWorldBorder(state: 'on' | 'off'): void {
-    const on = state === 'on'
-    for (const renderer of this.callbacks.getAllRenderers()) {
-      renderer.toggleBoundaries?.(on)
-      // Labels (text place names) are a separate concept from
-      // borders (boundary lines). The legacy SOS "worldBorder"
-      // command controls only the lines, not labels.
-    }
-    syncToolsMenuState({ borders: on })
-    // Mirror to the shared preference so a VR session running
-    // alongside this tour picks up the toggle on its next frame.
-    // In a VR-only (non-tour) session the flag is written by the
-    // Tools-menu button instead.
-    setBordersVisible(on)
+    // Labels (text place names) are a separate concept from borders
+    // (boundary lines). The legacy SOS "worldBorder" command controls
+    // only the lines, not labels.
+    //
+    // Every panel, with the Tools menu's Borders button set from what
+    // the primary then draws, and the shared preference a VR session
+    // running alongside this tour reads on its next frame set with it.
+    setViewToggle('borders', state === 'on', {
+      getAll: () => this.callbacks.getAllRenderers(),
+      getPrimary: () => this.callbacks.getRenderer(),
+    })
   }
 
   private execWorldBorderObj(params: { worldBorders: 'on' | 'off' }): void {
@@ -1019,6 +1024,7 @@ export class TourEngine {
     if (renderer.setRotationRate) {
       renderer.setRotationRate(rate)
       this.rotationRateModified = true
+      this.syncAutoRotateButton()
     }
     // No fallback to toggleAutoRotate — it's not idempotent and can't
     // represent specific rates. setRotationRate is always available on

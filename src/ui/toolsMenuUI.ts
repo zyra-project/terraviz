@@ -46,7 +46,7 @@ import { openPrivacyUI } from './privacyUI'
 import { openAnalyzeUI } from './analyzeUI'
 import { openPlaylistManager } from './playlistUI'
 import { emit } from '../analytics'
-import { setBordersVisible } from '../utils/viewPreferences'
+import { getBordersVisible, setBordersVisible } from '../utils/viewPreferences'
 import { maxVideoPanels } from '../utils/deviceCapability'
 import type { FullscreenController } from '../services/windowChrome'
 import {
@@ -71,6 +71,7 @@ import {
   tAttr,
   tHtml,
   type Locale,
+  type MessageKey,
 } from '../i18n'
 import { saveLocalePref } from '../i18n/persistence'
 import { escapeAttr, escapeHtml } from './domUtils'
@@ -234,8 +235,9 @@ export function initToolsMenu(
   // that re-run on hot-reload. Without this the module-level flag
   // leaks between invocations.
   isOpen = false
-  // The terrain button's markup starts off, so the choice does too.
-  terrainChoice = false
+  // The view toggles' buttons start off in the markup, so the choices
+  // do too.
+  for (const toggle of Object.values(VIEW_TOGGLES)) toggle.choice = false
 
   const gateMeetOrbit = isTauri()
 
@@ -588,74 +590,30 @@ export function initToolsMenu(
     })
   }
 
-  labelsBtn.addEventListener('click', () => {
-    // Target state is derived from the button class, not from any
-    // renderer's reported state — newly-created siblings may still
-    // be loading their style when the click fires. MapLibre queues
-    // layer operations internally until the style is ready.
-    const next = !labelsBtn.classList.contains('active')
-    for (const r of viewports.getAll()) r.toggleLabels?.(next)
-    setButtonState(labelsBtn, next)
-    emitSetting('labels', next ? 'on' : 'off')
-    announce?.(t(next ? 'tools.announce.labels.on' : 'tools.announce.labels.off'))
-  })
-
-  bordersBtn.addEventListener('click', () => {
-    const next = !bordersBtn.classList.contains('active')
-    for (const r of viewports.getAll()) r.toggleBoundaries?.(next)
-    // Mirror to the shared preference so VR's per-frame poll picks
-    // the same state up on its next frame. 2D-only sessions never
-    // hit that getter, so the cost is just a localStorage write.
-    setBordersVisible(next)
-    setButtonState(bordersBtn, next)
-    emitSetting('borders', next ? 'on' : 'off')
-    announce?.(t(next ? 'tools.announce.borders.on' : 'tools.announce.borders.off'))
-  })
-
-  terrainBtn.addEventListener('click', () => {
-    // The button, the announcement and the setting report what the
-    // primary globe drew, never what was asked for: `toggleTerrain`
-    // refuses until the map's style has parsed, and the button once
-    // turned on regardless, over a flat globe.
-    //
-    // `next` comes from the button, what the person last heard, rather
-    // than from `terrainChoice`; the two differ only on a primary that
-    // cannot draw terrain, which refuses this press too.
-    const next = !terrainBtn.classList.contains('active')
-    const primary = viewports.getPrimary()
-    const drawn = primary?.toggleTerrain(next) ?? false
-    setButtonState(terrainBtn, drawn)
-    if (drawn !== next) {
-      // Nothing changed, so nothing is reported as changed, and the
-      // siblings stay as they are, in step with the primary. A globe
-      // whose graphics were reset will not recover without a reload,
-      // so it gets its panel's notice rather than "try again".
-      announce?.(primary?.hasLostGraphics()
-        ? panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost'))
-        : t('tools.announce.terrain.notReady'))
-      return
-    }
-    terrainChoice = next
-    // A sibling whose style has not parsed yet refuses too. It is a
-    // panel still being built, and it reads the choice when its style
-    // parses (`seedPanelTerrain`), so it catches up.
-    for (const r of viewports.getAll()) {
-      if (r !== primary) r.toggleTerrain(next)
-    }
-    emitSetting('terrain', drawn ? 'on' : 'off')
-    announce?.(t(drawn ? 'tools.announce.terrain.on' : 'tools.announce.terrain.off'))
-  })
+  // Labels, borders and terrain report what the primary globe draws
+  // (`pressViewToggle`); auto-rotate reports whether it spins.
+  labelsBtn.addEventListener('click', () => pressViewToggle('labels', viewports, announce))
+  bordersBtn.addEventListener('click', () => pressViewToggle('borders', viewports, announce))
+  terrainBtn.addEventListener('click', () => pressViewToggle('terrain', viewports, announce))
 
   autoRotateBtn.addEventListener('click', () => {
     // Auto-rotate is primary-only — MapLibre's easeTo is per-map and
     // the camera sync mirrors the primary's motion to siblings, so
     // auto-rotating the primary automatically spins them all.
+    // `syncViewTogglesToPrimary` hands the spin over when another
+    // panel is promoted, so it is always the primary that spins.
+    //
+    // The state asked for comes from the button, what the person last
+    // heard, and the button then reports what the primary does. Were
+    // the two ever apart, flipping the primary's own state would stop
+    // the spin for a press on a button offering to start it.
     const primary = viewports.getPrimary()
     if (!primary) return
-    const next = primary.toggleAutoRotate()
-    setButtonState(autoRotateBtn, next)
-    emitSetting('auto_rotate', next ? 'on' : 'off')
-    announce?.(t(next ? 'tools.announce.autoRotate.on' : 'tools.announce.autoRotate.off'))
+    const next = !autoRotateBtn.classList.contains('active')
+    const rotating = primary.toggleAutoRotate(next)
+    setButtonState(autoRotateBtn, rotating)
+    emitSetting('auto_rotate', rotating ? 'on' : 'off')
+    announce?.(t(rotating ? 'tools.announce.autoRotate.on' : 'tools.announce.autoRotate.off'))
   })
 
   infoBtn.addEventListener('click', () => {
@@ -844,84 +802,257 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
   btn.setAttribute('aria-pressed', String(active))
 }
 
-// --- Terrain beyond the button's own click ---
+// --- View toggles that report the primary globe ---
 //
-// The terrain button reports what the primary globe draws. These keep
-// that true where something other than a click changes the panels:
-// a panel added by a layout change, a panel promoted to primary, and
-// Home. They live here rather than in main.ts so the button's rule is
-// written once, and so they can be tested (main.ts exports nothing).
+// The labels, borders and 3D terrain buttons each report what the
+// primary globe draws, never what was asked for. Each renderer toggle
+// returns whether its layers are drawn afterwards, which is the
+// unchanged state when MapLibre refused: they need the map's style
+// *parsed*, and the style parses a frame after the map is made
+// (`MapRenderer.toggleTerrain`). The labels and borders buttons once
+// turned on regardless, and announced it, over a globe that drew
+// nothing, because the renderer waited for every tile as well and so
+// refused most presses made while the globe auto-rotated.
+//
+// The functions below keep that true wherever something other than a
+// press changes the panels: a panel added by a layout change, a panel
+// promoted to primary, Home, and a tour or Orbit setting a toggle.
+// They live here rather than in main.ts so the rule is written once,
+// and so they can be tested (main.ts exports nothing).
 
-/**
- * Whether the visitor wants terrain, kept apart from the button, which
- * reports what the primary draws. The two differ only while the primary
- * cannot draw terrain, and that panel must not decide for the others.
- * Set by an applied press, by Home and by `syncToolsMenuState`.
- */
-let terrainChoice = false
+/** What a view toggle needs of a panel. Optional, because a tour's
+ *  renderer is a `GlobeRenderer`, which may lack a toggle; a panel
+ *  without one draws nothing for it. */
+type TogglePanel = Partial<Pick<
+  MapRenderer,
+  'toggleLabels' | 'toggleBoundaries' | 'toggleTerrain' | 'hasLostGraphics'
+>>
+
+/** The panels a view toggle reaches. `ViewportManager` is one. */
+interface TogglePanels<P extends TogglePanel = TogglePanel> {
+  getAll(): readonly P[]
+  getPrimary(): P | null | undefined
+}
+
+type ViewToggleKey = 'labels' | 'borders' | 'terrain'
+
+interface ViewToggle {
+  readonly buttonId: string
+  /** `settings_changed`'s `key`. */
+  readonly setting: string
+  readonly on: MessageKey
+  readonly off: MessageKey
+  /** Read when the primary refuses a press, unless its graphics were
+   *  reset (`viewport.panel.displayLost`). */
+  readonly notReady: MessageKey
+  /** Set one panel's layers, and return whether they are drawn after. */
+  apply(panel: TogglePanel, on: boolean): boolean
+  /** Told what the primary draws whenever the button is set from it. */
+  readonly shown?: (on: boolean) => void
+  /**
+   * Whether the visitor wants it, kept apart from the button, which
+   * reports what the primary draws. The two differ only while the
+   * primary cannot draw it, and that panel must not decide for the
+   * others: a new panel is seeded with the choice, and so is a panel
+   * promoted after it. Set by an applied press, by Home, by a tour or
+   * Orbit (`setViewToggle`), and by `syncToolsMenuState`.
+   */
+  choice: boolean
+}
+
+const VIEW_TOGGLES: Record<ViewToggleKey, ViewToggle> = {
+  labels: {
+    buttonId: 'tools-menu-labels',
+    setting: 'labels',
+    on: 'tools.announce.labels.on',
+    off: 'tools.announce.labels.off',
+    notReady: 'tools.announce.labels.notReady',
+    apply: (panel, on) => panel.toggleLabels?.(on) ?? false,
+    choice: false,
+  },
+  borders: {
+    buttonId: 'tools-menu-borders',
+    setting: 'borders',
+    on: 'tools.announce.borders.on',
+    off: 'tools.announce.borders.off',
+    notReady: 'tools.announce.borders.notReady',
+    apply: (panel, on) => panel.toggleBoundaries?.(on) ?? false,
+    // VR's globe reads this flag every frame, so it draws borders when
+    // the 2D primary does, not when someone merely asked for them.
+    // Written only on a change: it is persisted, and this runs on every
+    // promotion.
+    shown: (on) => {
+      if (getBordersVisible() !== on) setBordersVisible(on)
+    },
+    choice: false,
+  },
+  terrain: {
+    buttonId: 'tools-menu-terrain',
+    setting: 'terrain',
+    on: 'tools.announce.terrain.on',
+    off: 'tools.announce.terrain.off',
+    notReady: 'tools.announce.terrain.notReady',
+    apply: (panel, on) => panel.toggleTerrain?.(on) ?? false,
+    choice: false,
+  },
+}
+
+/** Set a toggle's button to what the primary draws, and pass it on. */
+function showViewToggle(toggle: ViewToggle, drawn: boolean): void {
+  const btn = document.getElementById(toggle.buttonId)
+  if (btn) setButtonState(btn, drawn)
+  toggle.shown?.(drawn)
+}
 
 /** A panel's notice as the panel itself speaks it (`viewportManager`'s
  *  `speakNotice`): named by number when there are several globes, so a
  *  notice about one is not heard as being about them all. */
-function panelNotice(all: readonly MapRenderer[], panel: MapRenderer, notice: string): string {
+function panelNotice(all: readonly TogglePanel[], panel: TogglePanel, notice: string): string {
   return all.length > 1
     ? t('viewport.panel.notice', { index: all.indexOf(panel) + 1, notice })
     : notice
 }
 
-function terrainButton(): HTMLElement | null {
-  return document.getElementById('tools-menu-terrain')
+/**
+ * A press on a view toggle's button. The button, the announcement and
+ * the setting report what the primary globe drew. On a refusal nothing
+ * changed, so nothing is reported as changed: no `settings_changed`,
+ * and the siblings stay as they are, in step with the primary.
+ *
+ * The state asked for comes from the button, what the person last
+ * heard, rather than from the choice; the two differ only on a primary
+ * that cannot draw the toggle, which refuses this press too.
+ */
+function pressViewToggle(
+  key: ViewToggleKey,
+  viewports: TogglePanels,
+  announce: ((message: string) => void) | undefined,
+): void {
+  const toggle = VIEW_TOGGLES[key]
+  const next = !(document.getElementById(toggle.buttonId)?.classList.contains('active') ?? false)
+  const primary = viewports.getPrimary()
+  const drawn = primary ? toggle.apply(primary, next) : false
+  showViewToggle(toggle, drawn)
+  if (drawn !== next) {
+    // A globe whose graphics were reset will not recover without a
+    // reload, so it gets its panel's notice rather than "try again".
+    announce?.(primary?.hasLostGraphics?.()
+      ? panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost'))
+      : t(toggle.notReady))
+    return
+  }
+  toggle.choice = next
+  // A sibling whose style has not parsed yet refuses too. It is a panel
+  // still being built, and it reads the choice when its style parses
+  // (`seedPanelViewToggles`), so it catches up.
+  for (const panel of viewports.getAll()) {
+    if (panel !== primary) toggle.apply(panel, next)
+  }
+  emitSetting(toggle.setting, drawn ? 'on' : 'off')
+  announce?.(t(drawn ? toggle.on : toggle.off))
 }
 
 /**
- * Give a panel just built by a layout change the visitor's terrain
- * choice once its style has parsed, which is all terrain needs and
- * comes a frame after the map is made (`MapRenderer.toggleTerrain`).
- * The choice is read then rather than now, so a press in between, which
- * this panel refused, reaches it, whichever way the press went. Not on
- * `load`, which waits for every source and never comes when the
- * basemap host hangs, leaving the panel flat beside panels that are not.
+ * Set a view toggle on every panel, as a tour or Orbit does: silently,
+ * with no `settings_changed` (that is for the visitor's own changes),
+ * and with the button, and borders' VR flag, set from what the primary
+ * then draws. The request becomes the choice even if the primary
+ * refused, so panels built or promoted later follow it. Returns what
+ * the primary draws.
+ */
+export function setViewToggle(key: ViewToggleKey, on: boolean, panels: TogglePanels): boolean {
+  const toggle = VIEW_TOGGLES[key]
+  toggle.choice = on
+  const primary = panels.getPrimary()
+  const drawn = primary ? toggle.apply(primary, on) : false
+  for (const panel of panels.getAll()) {
+    if (panel !== primary) toggle.apply(panel, on)
+  }
+  showViewToggle(toggle, drawn)
+  return drawn
+}
+
+/**
+ * Give a panel just built by a layout change the visitor's labels,
+ * borders and terrain once its style has parsed, which is all they need
+ * and comes a frame after the map is made. The choices are read then
+ * rather than now, so a press in between, which this panel refused,
+ * reaches it, whichever way the press went. Not on `load`, which waits
+ * for every source and never comes when the basemap host hangs (see
+ * `MapRenderer.buildGlobeLayers`), leaving the panel without the
+ * overlays the panels beside it show.
  *
  * Only for a panel built in the same task: one whose style has already
  * parsed would never see the event.
  */
-export function seedPanelTerrain(renderer: MapRenderer): void {
+export function seedPanelViewToggles(renderer: MapRenderer): void {
   renderer.getMap()?.once('style.load', () => {
-    renderer.toggleTerrain(terrainChoice)
+    for (const toggle of Object.values(VIEW_TOGGLES)) toggle.apply(renderer, toggle.choice)
   })
 }
 
 /**
- * A panel just promoted to primary is given the visitor's choice, and
- * the button then shows what it draws, silently: the change is not one
- * the person made, and a panel that cannot draw terrain (its graphics
- * were reset) has already said so. The choice is kept, so promoting a
- * healthy panel afterwards gives it terrain again rather than taking
+ * A panel just promoted to primary is given the visitor's choices, and
+ * the buttons then show what it draws, silently: the change is not one
+ * the person made, and a panel that cannot draw a toggle (its graphics
+ * were reset) has already said so. The choices are kept, so promoting a
+ * healthy panel afterwards gives it the toggles again rather than taking
  * the refusing panel's "off" to every globe; meanwhile the other panels
  * keep drawing what they drew.
+ *
+ * Auto-rotation moves to the new primary at the rate it ran at. Left on
+ * the panel it started on, which is no longer the primary, it would
+ * keep spinning every globe through the camera lockstep while the
+ * button, which reports and drives the primary, said nothing of it.
  */
-export function syncTerrainToPrimary(viewports: ViewportManager): void {
-  const btn = terrainButton()
+export function syncViewTogglesToPrimary(viewports: ViewportManager): void {
   const primary = viewports.getPrimary()
-  if (!btn || !primary) return
-  setButtonState(btn, primary.toggleTerrain(terrainChoice))
-}
-
-/** Home: terrain off on every panel, and the button set from what the
- *  primary then draws rather than assuming the reset took. Silent, as
- *  the rest of Home's reset of the view toggles is. */
-export function resetTerrain(viewports: ViewportManager): void {
-  terrainChoice = false
-  for (const r of viewports.getAll()) r.toggleTerrain(false)
-  const btn = terrainButton()
-  if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
+  if (!primary) return
+  for (const toggle of Object.values(VIEW_TOGGLES)) {
+    showViewToggle(toggle, toggle.apply(primary, toggle.choice))
+  }
+  for (const panel of viewports.getAll()) {
+    if (panel === primary || !panel.isAutoRotating()) continue
+    const rate = panel.getRotationRate()
+    panel.toggleAutoRotate(false)
+    primary.setRotationRate(rate)
+  }
+  const autoRotateBtn = document.getElementById('tools-menu-autorotate')
+  if (autoRotateBtn) setButtonState(autoRotateBtn, primary.isAutoRotating())
 }
 
 /**
- * Sync the toolbar button states to explicit values. Called by
- * main.ts after tours, goHome, layout changes, or when loading
- * persisted view preferences so the toolbar reflects the actual
- * renderer + preferences state.
+ * Home: labels, borders and terrain off on every panel, and auto-rotate
+ * stopped, with each button set from what the primary then does rather
+ * than assuming the reset took. Silent, as the rest of Home is.
+ */
+export function resetViewToggles(viewports: ViewportManager): void {
+  for (const key of Object.keys(VIEW_TOGGLES) as ViewToggleKey[]) {
+    setViewToggle(key, false, viewports)
+  }
+  for (const panel of viewports.getAll()) panel.toggleAutoRotate(false)
+  const autoRotateBtn = document.getElementById('tools-menu-autorotate')
+  if (autoRotateBtn) {
+    setButtonState(autoRotateBtn, viewports.getPrimary()?.isAutoRotating() ?? false)
+  }
+}
+
+/**
+ * Set the auto-rotate button from whether the primary spins, for a
+ * change made without it (a tour's rotation rate).
+ */
+export function syncAutoRotateButton(rotating: boolean): void {
+  const btn = document.getElementById('tools-menu-autorotate')
+  if (btn) setButtonState(btn, rotating)
+}
+
+/**
+ * Sync the toolbar button states to explicit values: the persisted
+ * view preferences at boot, and auto-rotate when a person's move stops
+ * it. Labels, borders and terrain report the primary globe, so a change
+ * to them goes through `setViewToggle`, which sets the button from what
+ * was drawn; a value given here is taken as the choice as well as what
+ * is shown.
  */
 export function syncToolsMenuState(state: {
   labels?: boolean
@@ -931,19 +1062,13 @@ export function syncToolsMenuState(state: {
   datasetInfo?: boolean
   legend?: boolean
 }): void {
-  if (state.labels !== undefined) {
-    const btn = document.getElementById('tools-menu-labels')
-    if (btn) setButtonState(btn, state.labels)
-  }
-  if (state.borders !== undefined) {
-    const btn = document.getElementById('tools-menu-borders')
-    if (btn) setButtonState(btn, state.borders)
-  }
-  if (state.terrain !== undefined) {
-    // An explicit state is the choice as well as what is shown.
-    terrainChoice = state.terrain
-    const btn = document.getElementById('tools-menu-terrain')
-    if (btn) setButtonState(btn, state.terrain)
+  // An explicit state is the choice as well as what is shown.
+  for (const key of Object.keys(VIEW_TOGGLES) as ViewToggleKey[]) {
+    const value = state[key]
+    if (value === undefined) continue
+    VIEW_TOGGLES[key].choice = value
+    const btn = document.getElementById(VIEW_TOGGLES[key].buttonId)
+    if (btn) setButtonState(btn, value)
   }
   if (state.autoRotate !== undefined) {
     const btn = document.getElementById('tools-menu-autorotate')

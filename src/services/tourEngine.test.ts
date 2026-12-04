@@ -39,6 +39,7 @@ vi.mock('../utils/deviceCapability', () => ({
 }))
 
 import { TourEngine } from './tourEngine'
+import { until } from '../test-utils'
 
 // --- Helpers ---
 
@@ -836,5 +837,63 @@ describe('TourEngine', () => {
       expect(cb.unloadAllDatasets).toHaveBeenCalledTimes(1)
       expect(cb.setEnvView).toHaveBeenNthCalledWith(2, { layout: '1' })
     })
+  })
+})
+
+describe('TourEngine — the Tools menu follows what the primary does', () => {
+  // A tour sets borders and the rotation rate without the Tools menu's
+  // buttons, which report the primary globe; they once took the task's
+  // word for it, over a globe that had refused the change.
+  const pressed = (id: string) => document.getElementById(id)?.getAttribute('aria-pressed')
+
+  beforeEach(async () => {
+    document.body.innerHTML = `
+      <button id="tools-menu-borders" aria-pressed="false"></button>
+      <button id="tools-menu-autorotate" aria-pressed="false"></button>`
+    const { setBordersVisible } = await import('../utils/viewPreferences')
+    setBordersVisible(false)
+  })
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it('sets the Borders button and the VR flag from what the primary draws', async () => {
+    const { getBordersVisible } = await import('../utils/viewPreferences')
+    const renderer = makeRenderer()
+    const cb = makeCallbacks({ getRenderer: () => renderer })
+    await new TourEngine(makeTour([{ envShowWorldBorder: 'on' }]), cb).play()
+    expect(pressed('tools-menu-borders')).toBe('true')
+    expect(getBordersVisible()).toBe(true)
+  })
+
+  it('leaves them off when the primary refuses, while the other panels apply it', async () => {
+    const { getBordersVisible } = await import('../utils/viewPreferences')
+    const renderer = makeRenderer()
+    renderer.toggleBoundaries = vi.fn(() => false)
+    const cb = makeCallbacks({ getRenderer: () => renderer })
+    await new TourEngine(makeTour([{ envShowWorldBorder: 'on' }]), cb).play()
+    expect(renderer.toggleBoundaries).toHaveBeenCalledWith(true)
+    expect(cb.getAllRenderers()[1].toggleBoundaries).toHaveBeenCalledWith(true)
+    expect(pressed('tools-menu-borders')).toBe('false')
+    expect(getBordersVisible()).toBe(false)
+  })
+
+  it('sets the Auto-rotate button when the tour starts the spin, and clears it when the tour ends it', async () => {
+    let rotating = false
+    const renderer: GlobeRenderer = {
+      ...makeRenderer(),
+      setRotationRate: vi.fn((rate: number) => { rotating = rate > 0 }),
+      isAutoRotating: () => rotating,
+    }
+    const cb = makeCallbacks({ getRenderer: () => renderer })
+    const engine = new TourEngine(makeTour([
+      { setGlobeRotationRate: 0.5 },
+      { pauseForInput: '' },
+    ]), cb)
+
+    engine.play()
+    await until(() => engine.state === 'paused', 'the tour to pause')
+    expect(pressed('tools-menu-autorotate')).toBe('true')
+
+    engine.stop()
+    expect(pressed('tools-menu-autorotate')).toBe('false')
   })
 })
