@@ -164,6 +164,17 @@ function isCameraSync(event: object | undefined): boolean {
  * introduced when the second renderer mounts. */
 export type MapRendererProjection = 'globe' | 'mercator'
 
+/** Which labels, borders and terrain a globe shows (`setOverlays`). */
+export interface GlobeOverlays {
+  labels: boolean
+  borders: boolean
+  terrain: boolean
+}
+
+/** What started the globe layers' build: MapLibre's `load`, the
+ *  deadline, or the style parsing after the deadline waited for it. */
+type GlobeLayersTrigger = 'load' | 'deadline' | 'style.load'
+
 /**
  * Style factory. The base style is shared between the two projections;
  * only the `projection.type` differs. Keeping a single factory avoids
@@ -729,14 +740,33 @@ export class MapRenderer implements GlobeRenderer {
    * exist) rather than throwing from the first `addLayer` and using up
    * the one build.
    *
+   * MapLibre calls `style.load` listeners from inside a promise whose
+   * rejection it drops (`Style.loadJSON`'s `.catch(() => {})`), so a
+   * build that throws there is handed to a timer to throw again, where
+   * `window.onerror` and the error telemetry see it, as they do on the
+   * other two paths.
+   *
    * Runs once; whichever trigger arrives first wins. The overlays asked
-   * for while it waited (`overlaysAsked`) are applied after it, on either
+   * for while it waited (`overlaysAsked`) are applied after it, on every
    * trigger, and whether or not the build threw.
    */
-  private buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
+  private buildGlobeLayers(container: HTMLElement, trigger: GlobeLayersTrigger): void {
     if (this.globeLayersBuilt || !this.map) return
     if (!this.styleParsed()) {
-      this.map.once('style.load', () => this.buildGlobeLayers(container, trigger))
+      // Only the deadline gets here: `load` needs the style parsed.
+      logger.warn(
+        '[MapRenderer] Map `load` did not fire within ' +
+          `${MapRenderer.STYLE_READY_DEADLINE_MS}ms and the style is not parsed ` +
+          'yet (MapLibre parses it on an animation frame, which a hidden tab ' +
+          'does not get). Building the globe layers once it is.',
+      )
+      this.map.once('style.load', () => {
+        try {
+          this.buildGlobeLayers(container, 'style.load')
+        } catch (err) {
+          setTimeout(() => { throw err })
+        }
+      })
       return
     }
     this.globeLayersBuilt = true
@@ -775,14 +805,14 @@ export class MapRenderer implements GlobeRenderer {
    * until its layers are built, like any toggle, and a later toggle
    * replaces them, so a Tools press while it loads is not undone.
    */
-  setOverlays(want: { labels: boolean; borders: boolean; terrain: boolean }): void {
+  setOverlays(want: GlobeOverlays): void {
     this.toggleLabels(want.labels)
     this.toggleBoundaries(want.borders)
     this.toggleTerrain(want.terrain)
   }
 
   /** `buildGlobeLayers`' work, once it has decided to build. */
-  private addGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
+  private addGlobeLayers(container: HTMLElement, trigger: GlobeLayersTrigger): void {
     if (this.styleDeadline) {
       clearTimeout(this.styleDeadline)
       this.styleDeadline = null
@@ -1071,7 +1101,8 @@ export class MapRenderer implements GlobeRenderer {
    * (`Style._checkLoaded`), and throw until it holds. After the build it
    * is false only from a WebGL context loss, where MapLibre drops the
    * style (`Map._contextLost`), until the style it restores has parsed,
-   * and after `map.remove()`.
+   * and after `map.remove()`. A toggle then is refused, not kept: the
+   * restored style shows what was on at the loss.
    *
    * Not `isStyleLoaded()`, which the toggles used to ask. That is
    * `Style.loaded()`: parsed, *and* no source waiting to reload, *and*
@@ -1098,7 +1129,10 @@ export class MapRenderer implements GlobeRenderer {
   }
 
   /** Show or hide label layers only (country, city, ocean names).
-   *  Before the globe layers are built, kept for them (`overlaysAsked`). */
+   *  Before the globe layers are built, kept for them (`overlaysAsked`).
+   *  Returns what the globe shows, or will once they are built, and
+   *  `false` when it could not apply it (no map, or a style not parsed
+   *  after the build: `styleParsed`). The other two toggles likewise. */
   toggleLabels(visible?: boolean): boolean {
     if (!this.map) return false
     if (!this.globeLayersBuilt) {

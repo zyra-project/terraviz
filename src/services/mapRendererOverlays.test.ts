@@ -59,19 +59,37 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
       maps.push(this)
     }
 
-    /** `Style._load`: the flag, then the sources, then the layers, then
-     *  `style.load` (forwarded to the map, `Style.setEventedParent`). */
+    /** The frame `Style.loadJSON` waits for, then `Style._load`: the flag,
+     *  the sources, the layers, the style's own terrain (none), `data`,
+     *  then `style.load` (forwarded to the map, `Style.setEventedParent`).
+     *  `loadJSON` runs it in a promise and drops whatever it throws
+     *  (`.catch(() => {})`), a listener's error included. */
     parse(): void {
-      this.parsed = true
-      for (const [id, spec] of Object.entries(this.styleSpec.sources)) this.sourceTypes.set(id, spec.type)
-      for (const spec of this.styleSpec.layers) {
-        this.layers.set(spec.id, {
-          id: spec.id,
-          source: 'source' in spec ? spec.source as string : undefined,
-          layout: { ...('layout' in spec ? spec.layout : {}) },
-        })
+      try {
+        this.parsed = true
+        for (const [id, spec] of Object.entries(this.styleSpec.sources)) this.sourceTypes.set(id, spec.type)
+        for (const spec of this.styleSpec.layers) {
+          this.layers.set(spec.id, {
+            id: spec.id,
+            source: 'source' in spec ? spec.source as string : undefined,
+            layout: { ...('layout' in spec ? spec.layout : {}) },
+          })
+        }
+        this.setTerrain(this.styleSpec.terrain ?? null)
+        this.fire('data')
+        this.fire('style.load')
+      } catch {
+        // Dropped, as MapLibre drops it.
       }
-      this.fire('style.load')
+    }
+
+    /** `Map._contextLost`: the style is destroyed and dropped, so
+     *  `getLayer` finds nothing (`this.style?.getLayer`). MapLibre parses
+     *  the saved one again on restore, a frame after `setStyle`. */
+    loseContext(): void {
+      this.parsed = false
+      this.layers.clear()
+      this.sourceTypes.clear()
     }
 
     /** Make `addLayer` throw for this id, as MapLibre does for, say, a
@@ -183,8 +201,10 @@ const { FakeMap, maps, earthLayers } = vi.hoisted(() => {
       return this
     }
 
+    /** `Evented.off` removes the listener whether `on` or `once` added it. */
     off(type: string, fn: Listener): this {
       this.listeners.set(type, (this.listeners.get(type) ?? []).filter((l) => l !== fn))
+      this.onceListeners.set(type, (this.onceListeners.get(type) ?? []).filter((l) => l !== fn))
       return this
     }
 
@@ -314,6 +334,18 @@ describe('the overlay toggles, once the globe layers are built', () => {
     expect(r.toggleTerrain(true)).toBe(true)
     expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
+
+  it('refuse, without throwing, while a lost context\'s style is restored', () => {
+    const { r, map } = newPanel()
+    map.parse()
+    map.render()
+    map.loseContext()
+
+    expect(r.toggleLabels(true)).toBe(false)
+    expect(r.toggleBoundaries(true)).toBe(false)
+    expect(r.toggleTerrain(true)).toBe(false)
+    expect(earthLayers[0].setTerrainExaggeration).not.toHaveBeenCalled()
+  })
 })
 
 describe('the overlay toggles, before the globe layers are built', () => {
@@ -327,7 +359,8 @@ describe('the overlay toggles, before the globe layers are built', () => {
     expect(r.toggleTerrain(true)).toBe(true)
     map.parse()
     expect(setLayout).not.toHaveBeenCalled()
-    expect(setTerrain).not.toHaveBeenCalled()
+    // Only `Style._load`'s own, for a style that declares no terrain.
+    expect(setTerrain.mock.calls).toEqual([[null]])
     expect(map.errors).toEqual([])
 
     map.render()
@@ -439,6 +472,21 @@ describe('setOverlays: a panel added to a layout', () => {
     expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
   })
 
+  it('is applied, and the error reported, when the build after the deadline waited for the parse throws', () => {
+    // MapLibre drops what a `style.load` listener throws, so the
+    // renderer throws it again from a timer, where `window.onerror` and
+    // the error telemetry see it.
+    const { r, map } = newPanel()
+    r.setOverlays({ labels: true, borders: true, terrain: true })
+    map.pendingTileJson.add('openmaptiles')
+    vi.advanceTimersByTime(8_000)
+    map.failLayer = 'skybox'
+
+    map.parse()
+    expect(shown(map)).toMatchObject({ labels: true, borders: true, terrain: true, sphere: 5 })
+    expect(() => vi.advanceTimersByTime(0)).toThrow(/already exists/)
+  })
+
   it('is applied at once on a globe whose layers are built', () => {
     const { r, map } = newPanel()
     map.parse()
@@ -456,6 +504,18 @@ describe('setOverlays: a panel added to a layout', () => {
     const setTerrain = vi.spyOn(map, 'setTerrain')
     vi.advanceTimersByTime(20_000)
     expect(setTerrain).not.toHaveBeenCalled()
+  })
+
+  it('is not applied to a panel disposed while the deadline waits for the parse', () => {
+    // MapLibre aborts the parse on `remove()`; parsing anyway is stricter.
+    const { r, map } = newPanel()
+    r.setOverlays({ labels: true, borders: true, terrain: true })
+    vi.advanceTimersByTime(8_000)
+    r.dispose()
+    const setLayout = vi.spyOn(map, 'setLayoutProperty')
+    map.parse()
+    expect(setLayout).not.toHaveBeenCalled()
+    expect(earthLayers).toHaveLength(0)
   })
 
   it('is not applied to a panel disposed before its layers were built', () => {

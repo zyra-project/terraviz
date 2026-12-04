@@ -430,6 +430,9 @@ export interface GlobeRenderer {
   dispose(): void
 
   // Tour-specific methods (optional — checked at runtime)
+  /** Show or hide the labels (or the borders). Returns what the globe
+   *  shows, or will once it has loaded, since a globe still loading keeps
+   *  the request; `false` also when it could not apply it at all. */
   toggleLabels?(visible?: boolean): boolean
   toggleBoundaries?(visible?: boolean): boolean
   addMarker?(lat: number, lng: number, label?: string): unknown
