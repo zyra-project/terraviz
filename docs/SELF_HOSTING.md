@@ -57,6 +57,25 @@ exactly that reason.
 
 ---
 
+## Setup settings reference
+
+These are the seven values `npm run setup` asks for. Each can also be
+supplied as an environment variable to skip the prompt.
+
+| Setting | Env var bypass | Required? | What it's for |
+|---|---|---|---|
+| Cloudflare account ID | `CLOUDFLARE_ACCOUNT_ID` | Required | Your Cloudflare account ID, visible in the dashboard sidebar. The script needs it to call Cloudflare APIs on your behalf. |
+| Public hostname | `TERRAVIZ_HOSTNAME` | Required | The hostname the app will be reachable at (e.g. `globe.example.org`). Must be on a Cloudflare-managed DNS zone; no `https://` prefix. |
+| Pages project name | `CLOUDFLARE_PAGES_PROJECT_NAME` | Required (defaults to `terraviz`) | The Cloudflare Pages project the app deploys to. Lowercase letters, digits and dashes only. |
+| Staff email domain | `TERRAVIZ_STAFF_EMAIL_DOMAIN` | Required | Email domain of people who should reach the publisher portal. The script creates a Cloudflare Access Allow policy for this domain. |
+| Auto-approve domains | `TRUSTED_PUBLISHER_DOMAINS` | Optional | Comma-separated domains auto-approved for read-only reviewer access — no admin approval needed per user. Only useful for domains you control. |
+| R2 public asset origin | `R2_PUBLIC_BASE` | Optional — required before publisher asset uploads work | Full origin of the hostname that will serve your R2 bucket publicly, e.g. `https://assets.example.org`. The script wires this hostname to R2 for you. |
+| Fork repo | `GITHUB_REPO` | Optional — required for publisher video uploads | Your fork in `owner/repo` form. The publisher API fires a `repository_dispatch` at `transcode-hls.yml` in your fork when a video is uploaded. |
+
+The script keeps these values in `.terraviz-setup.json` between runs. It never writes secrets to that file — see the worksheet below for the four values you must capture yourself.
+
+---
+
 ## The worksheet
 
 Every phase that *produces* a value tells you to write it down
