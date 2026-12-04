@@ -30,18 +30,35 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       pitch: 0,
     }
     moveListeners: Array<() => void> = []
+    /** Every other listener, by event, so a test can fire a person's
+     *  press or move the way MapLibre would. */
+    listeners = new Map<string, Array<(e: unknown) => void>>()
+    /** The `eventData` of each `jumpTo`, in order. */
+    jumpEventData: unknown[] = []
 
-    on(event: string, cb: () => void): FakeMap {
-      if (event === 'move') this.moveListeners.push(cb)
+    on(event: string, cb: (e?: unknown) => void): FakeMap {
+      if (event === 'move') this.moveListeners.push(cb as () => void)
+      else this.listeners.set(event, [...(this.listeners.get(event) ?? []), cb])
       return this
     }
-    off(event: string, cb: () => void): FakeMap {
+    off(event: string, cb: (e?: unknown) => void): FakeMap {
       if (event === 'move') {
         this.moveListeners = this.moveListeners.filter((l) => l !== cb)
+      } else {
+        this.listeners.set(event, (this.listeners.get(event) ?? []).filter((l) => l !== cb))
       }
       return this
     }
-    once(_event: string, _cb: () => void): FakeMap {
+    fire(event: string, e: unknown = {}): void {
+      for (const cb of this.listeners.get(event) ?? []) cb(e)
+      const once = this.onceListeners.get(event) ?? []
+      this.onceListeners.delete(event)
+      for (const cb of once) cb()
+    }
+    /** `once` listeners, by event, run and dropped by the next `fire`. */
+    onceListeners = new Map<string, Array<() => void>>()
+    once(event: string, cb: () => void): FakeMap {
+      this.onceListeners.set(event, [...(this.onceListeners.get(event) ?? []), cb])
       return this
     }
     getCenter() { return this.camera.center }
@@ -53,7 +70,8 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       zoom?: number
       bearing?: number
       pitch?: number
-    }) {
+    }, eventData?: unknown) {
+      this.jumpEventData.push(eventData)
       if (state.center) this.camera.center = state.center
       if (typeof state.zoom === 'number') this.camera.zoom = state.zoom
       if (typeof state.bearing === 'number') this.camera.bearing = state.bearing
@@ -75,6 +93,9 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     onContextLost: (() => void) | null = null
     /** The auto-rotate callback the manager wired in, likewise. */
     onAutoRotateStopped: (() => void) | null = null
+    /** Calls the manager made to stop this globe's rotation. */
+    interrupts = 0
+    interruptAutoRotate() { this.interrupts++ }
     /** The canvas name the manager last set. */
     description = ''
     setCanvasDescription(text: string) { this.description = text }
@@ -104,6 +125,7 @@ const { announcePolite } = vi.hoisted(() => ({ announcePolite: vi.fn() }))
 vi.mock('../ui/domUtils', () => ({ announcePolite }))
 
 vi.mock('./mapRenderer', () => ({
+  CAMERA_SYNC_EVENT: { terravizCameraSync: true },
   MapRenderer: FakeMapRenderer,
   setActiveMapRenderer: vi.fn((r: FakeMapRendererInstance | null) => {
     mockState.activeRenderer = r
@@ -352,6 +374,79 @@ describe('ViewportManager.promoteToPrimary', () => {
 // ---------------------------------------------------------------------------
 // Callbacks
 // ---------------------------------------------------------------------------
+
+describe('ViewportManager auto-rotate and camera sync', () => {
+  const renderers = (vm: ViewportManager) =>
+    vm.getAll() as unknown as FakeMapRendererInstance[]
+
+  it('marks the moves that keep a panel in step, so the panel does not report them as its own', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '4')
+    const [first, ...siblings] = renderers(vm)
+    for (const r of siblings) r.getMap().jumpEventData.length = 0
+    first.getMap().camera.zoom = 4
+    for (const cb of first.getMap().moveListeners) cb()
+    for (const r of siblings) {
+      expect(r.getMap().jumpEventData).toEqual([{ terravizCameraSync: true }])
+    }
+    vm.dispose()
+  })
+
+  it('marks the move that gives a new panel the primary’s camera', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '1')
+    const [primary] = renderers(vm)
+    primary.getMap().camera = { center: { lng: 30, lat: 40 }, zoom: 4, bearing: 10, pitch: 20 }
+    vm.setLayout('2h')
+    const added = renderers(vm)[1].getMap()
+    added.jumpEventData.length = 0
+    added.fire('load')
+    expect(added.jumpEventData).toEqual([{ terravizCameraSync: true }])
+    expect(added.camera).toEqual({ center: { lng: 30, lat: 40 }, zoom: 4, bearing: 10, pitch: 20 })
+    vm.dispose()
+  })
+
+  it('stops rotation on every other panel when a person presses or moves one', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '4')
+    const all = renderers(vm)
+    const moved = all[2]
+    const others = () => all.filter((r) => r !== moved).map((r) => r.interrupts)
+
+    moved.getMap().fire('mousedown')
+    // Whichever globe rotates, not only the primary.
+    expect(others()).toEqual([1, 1, 1])
+    // The panel moved handles its own rotation.
+    expect(moved.interrupts).toBe(0)
+
+    moved.getMap().fire('touchstart')
+    expect(others()).toEqual([2, 2, 2])
+    // The wheel, on its own event: its movestart comes a frame late.
+    moved.getMap().fire('wheel', { originalEvent: new WheelEvent('wheel') })
+    expect(others()).toEqual([3, 3, 3])
+    // A key: a move that carries a person's event.
+    moved.getMap().fire('movestart', { originalEvent: new KeyboardEvent('keydown') })
+    expect(others()).toEqual([4, 4, 4])
+    // A move made by sync, a tour or the spin itself carries none.
+    moved.getMap().fire('movestart', {})
+    expect(others()).toEqual([4, 4, 4])
+    expect(moved.interrupts).toBe(0)
+    vm.dispose()
+  })
+
+  it('stops listening for a person on a panel that goes away', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '2h')
+    const [primary, sibling] = renderers(vm)
+    const map = sibling.getMap()
+    vm.setLayout('1')
+    map.fire('mousedown')
+    map.fire('wheel')
+    map.fire('movestart', { originalEvent: new KeyboardEvent('keydown') })
+    expect(primary.interrupts).toBe(0)
+    vm.dispose()
+  })
+})
 
 describe('ViewportManager callbacks', () => {
   it('passes on a stop of auto-rotate from any panel', () => {
