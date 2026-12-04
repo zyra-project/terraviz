@@ -263,11 +263,16 @@ kinds of row stop:
   that stops the spin and moves nothing reports no settle; the
   camera's next settle does. A press that is a click still sends
   `map_click`.
-- **Every layout: a move that changed nothing** since the camera last
-  rested, such as `+` at the zoom limit (MapLibre still runs it, and
-  ends it as an ease), or a tour step or reset flight that lands
-  where the camera already is. Counts per tour step can drop by
-  these. A return to an earlier position still reports.
+- **Every layout, single globe included: a move that changed
+  nothing** since the camera last rested. The largest source is a
+  resize: MapLibre ends every `resize()` with a `moveend` at the same
+  camera, and the page resizes a globe whenever its box changes, so
+  each frame of a window being resized, devtools opening, a phone
+  turning, and every panel on a layout change sent a row. Smaller
+  ones: `+` at the zoom limit (MapLibre still runs it, and ends it as
+  an ease), and a tour step or reset flight that lands where the
+  camera already is, so counts per tour step can drop. A return to
+  an earlier position still reports.
 
 **Reading rows from before the change.** `slot_index` alone cannot
 separate the synced rows: slot `'0'` rows were emitted too whenever
@@ -275,9 +280,12 @@ another panel moved, including the auto-rotate band. Drop whole
 sessions instead, by `index1`: those with a `layout_changed` to a
 multi-panel layout, or any `camera_settled` row whose `slot_index`
 is not `'0'` (which catches a session opened in a multi-panel layout
-by address). The other two kinds cannot be told apart after the fact;
-they are a row or two per press or no-op key, where the first kind
-was up to 30 a minute.
+by address). The other two kinds cannot be told apart from a real
+settle after the fact. A cut-off ease is one row per press. A move
+that changed nothing is a row per no-op key, but resizes come in
+bursts, one row a frame while a window is dragged, up to the 30-a-
+minute budget: a run of rows from one session at one camera within a
+few seconds is most likely a resize, not attention held there.
 
 ### `map_click` (Tier A)
 

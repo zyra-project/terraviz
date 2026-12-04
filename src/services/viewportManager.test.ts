@@ -402,28 +402,35 @@ describe('ViewportManager auto-rotate and camera sync', () => {
     added.jumpEventData.length = 0
     added.fire('load')
     expect(added.jumpEventData).toEqual([{ terravizCameraSync: true }])
-    expect(added.camera).toEqual(primary.getMap().camera)
+    expect(added.camera).toEqual({ center: { lng: 30, lat: 40 }, zoom: 4, bearing: 10, pitch: 20 })
     vm.dispose()
   })
 
-  it('stops rotation on the other panels when a person presses or moves one', () => {
+  it('stops rotation on every other panel when a person presses or moves one', () => {
     const vm = new ViewportManager()
-    vm.init(makeGrid(), '2h')
-    const [primary, sibling] = renderers(vm)
+    vm.init(makeGrid(), '4')
+    const all = renderers(vm)
+    const moved = all[2]
+    const others = () => all.filter((r) => r !== moved).map((r) => r.interrupts)
 
-    sibling.getMap().fire('mousedown')
-    expect(primary.interrupts).toBe(1)
+    moved.getMap().fire('mousedown')
+    // Whichever globe rotates, not only the primary.
+    expect(others()).toEqual([1, 1, 1])
     // The panel moved handles its own rotation.
-    expect(sibling.interrupts).toBe(0)
+    expect(moved.interrupts).toBe(0)
 
-    sibling.getMap().fire('touchstart')
-    expect(primary.interrupts).toBe(2)
-    // A key or the wheel: a move that carries a person's event.
-    sibling.getMap().fire('movestart', { originalEvent: new KeyboardEvent('keydown') })
-    expect(primary.interrupts).toBe(3)
+    moved.getMap().fire('touchstart')
+    expect(others()).toEqual([2, 2, 2])
+    // The wheel, on its own event: its movestart comes a frame late.
+    moved.getMap().fire('wheel', { originalEvent: new WheelEvent('wheel') })
+    expect(others()).toEqual([3, 3, 3])
+    // A key: a move that carries a person's event.
+    moved.getMap().fire('movestart', { originalEvent: new KeyboardEvent('keydown') })
+    expect(others()).toEqual([4, 4, 4])
     // A move made by sync, a tour or the spin itself carries none.
-    sibling.getMap().fire('movestart', {})
-    expect(primary.interrupts).toBe(3)
+    moved.getMap().fire('movestart', {})
+    expect(others()).toEqual([4, 4, 4])
+    expect(moved.interrupts).toBe(0)
     vm.dispose()
   })
 
@@ -434,6 +441,8 @@ describe('ViewportManager auto-rotate and camera sync', () => {
     const map = sibling.getMap()
     vm.setLayout('1')
     map.fire('mousedown')
+    map.fire('wheel')
+    map.fire('movestart', { originalEvent: new KeyboardEvent('keydown') })
     expect(primary.interrupts).toBe(0)
     vm.dispose()
   })

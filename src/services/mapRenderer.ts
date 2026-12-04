@@ -144,11 +144,11 @@ const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium
  * (`ViewportManager.syncCameras`), passed as MapLibre's `eventData`,
  * which it copies onto the move's events. Such a move is not a settle.
  */
-export const CAMERA_SYNC_KEY = 'terravizCameraSync'
-export const CAMERA_SYNC_EVENT = { [CAMERA_SYNC_KEY]: true } as const
+const CAMERA_SYNC_KEY = 'terravizCameraSync'
+export const CAMERA_SYNC_EVENT = Object.freeze({ [CAMERA_SYNC_KEY]: true } as const)
 
 /** Whether a MapLibre event came from a move marked `CAMERA_SYNC_EVENT`. */
-export function isCameraSync(event: object | undefined): boolean {
+function isCameraSync(event: object | undefined): boolean {
   return (event as Record<string, unknown> | undefined)?.[CAMERA_SYNC_KEY] === true
 }
 
@@ -616,6 +616,9 @@ export class MapRenderer implements GlobeRenderer {
     // camera here". The shared throttle in analytics/camera.ts
     // caps the emit rate to ≤ 30/min per session across 2D + VR.
     this.map.on('moveend', this.onMoveEnd)
+    // The camera it opens at is a rest, so a first move that changes
+    // nothing (+ at a zoom already at the limit) is not reported.
+    this.lastRest = this.cameraKey()
 
     // Emit `map_click` on every single-click (not double-click,
     // which resets the view). Classification for now is simply
@@ -1130,8 +1133,7 @@ export class MapRenderer implements GlobeRenderer {
     // `moveend`. Compared with the camera at the last `moveend` of any
     // kind, so one after a synced or rotated move is judged from where
     // the camera was, not from the last row sent.
-    const c = this.map.getCenter()
-    const rest = `${c.lng},${c.lat},${this.map.getZoom()},${this.map.getBearing()},${this.map.getPitch()}`
+    const rest = this.cameraKey()
     const unchanged = rest === this.lastRest
     this.lastRest = rest
     if (unchanged) return
@@ -1164,13 +1166,22 @@ export class MapRenderer implements GlobeRenderer {
     })
   }
 
+  /** The camera as one string, to tell a move that changed nothing. */
+  private cameraKey(): string | null {
+    if (!this.map) return null
+    const c = this.map.getCenter()
+    return `${c.lng},${c.lat},${this.map.getZoom()},${this.map.getBearing()},${this.map.getPitch()}`
+  }
+
   private stopOnInteraction = () => this.interruptAutoRotate()
 
   /**
-   * Stop auto-rotate for a person's press, on this globe or on another
-   * panel kept in step with it (`ViewportManager`), cancelling the ease
-   * it was in. That ease's `moveend` is not reported: it is where the
-   * spin happened to be, not where anyone looked.
+   * Stop auto-rotate for a person's press on this globe, or for their
+   * press, key or wheel on another panel kept in step with it
+   * (`ViewportManager`), cancelling whatever ease this globe is in: the
+   * rotation's, or one a tour or the volume's tilt started, as a press
+   * on this globe always has. That ease's `moveend` is not reported:
+   * it is where the spin happened to be, not where anyone looked.
    */
   interruptAutoRotate(): void {
     if (!this.autoRotating) return

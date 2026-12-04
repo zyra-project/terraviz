@@ -44,12 +44,15 @@ function startRotating({ rotate = true } = {}) {
   const r = new MapRenderer()
   const inner = r as unknown as {
     map: unknown; autoRotating: boolean; onMoveEnd: () => void; onAutoRotateStopped: (() => void) | null
+    lastRest: string | null; cameraKey: () => string | null
   }
   inner.map = map
   const stopped = vi.fn()
   inner.onAutoRotateStopped = stopped
-  // The settle handler `init` registers, on the stand-in.
+  // The settle handler `init` registers, and the rest it starts from,
+  // on the stand-in (`init` itself needs a real MapLibre).
   map.on('moveend', inner.onMoveEnd)
+  inner.lastRest = inner.cameraKey()
   if (rotate) expect(r.toggleAutoRotate()).toBe(true)
   const fire = (type: string, e: Parameters<Listener>[0] = {}) => {
     for (const fn of [...(listeners.get(type) ?? [])]) fn(e)
@@ -80,7 +83,7 @@ describe('auto-rotate', () => {
     ['the wheel', () => new WheelEvent('wheel', { deltaY: -4 })],
   ] as const) {
     it(`stops for ${what}, leaves the gesture alone, and reports its settle once`, () => {
-      const { fire, rotating, map, listeners, stopped } = startRotating()
+      const { fire, rotating, map, camera, listeners, stopped } = startRotating()
       const stops = map.stop.mock.calls.length
       fire('movestart', { originalEvent: originalEvent() })
       expect(rotating()).toBe(false)
@@ -90,9 +93,10 @@ describe('auto-rotate', () => {
       // map from inside its own gesture would cancel the gesture.
       expect(map.stop).toHaveBeenCalledTimes(stops)
       expect(listeners.get('movestart')?.size ?? 0).toBe(0)
+      camera.lng = 12
       fire('moveend', { originalEvent: originalEvent() })
       expect(emitCameraSettled).toHaveBeenCalledOnce()
-      expect(emitCameraSettled.mock.calls[0][0]).toMatchObject({ center_lat: 20, center_lon: 10, zoom: 3 })
+      expect(emitCameraSettled.mock.calls[0][0]).toMatchObject({ center_lat: 20, center_lon: 12, zoom: 3 })
       vi.advanceTimersByTime(30_000)
       expect(map.easeTo).toHaveBeenCalledTimes(1)
     })
@@ -162,6 +166,13 @@ describe('camera settles', () => {
       camera.lng += 1
       fire('moveend', CAMERA_SYNC_EVENT)
     }
+    expect(emitCameraSettled).not.toHaveBeenCalled()
+  })
+
+  it('counts the camera the globe opens at as a rest', () => {
+    // + at a zoom already at the limit, before anything else moved it.
+    const { fire } = startRotating({ rotate: false })
+    fire('moveend', { originalEvent: new KeyboardEvent('keydown', { key: '+' }) })
     expect(emitCameraSettled).not.toHaveBeenCalled()
   })
 

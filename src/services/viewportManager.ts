@@ -815,13 +815,19 @@ export class ViewportManager {
 
   /**
    * Stop auto-rotate when a person moves this panel. Rotation runs on
-   * one globe (the primary, from the Tools menu or a tour) and reaches
-   * the others by camera sync, and that globe stops for a person's
-   * move only on itself, so a drag, key or wheel on another panel was
-   * pulled back into the spin within ten seconds. Listening on every
-   * panel and stopping every other one covers whichever globe rotates;
-   * a globe that is not rotating ignores it. A move made to keep a
-   * panel in step carries no event of a person's and stops nothing.
+   * one globe (usually the primary, from the Tools menu or a tour) and
+   * reaches the others by camera sync, and that globe stops for a
+   * person's move only on itself, so a drag, key or wheel on another
+   * panel was pulled back into the spin within ten seconds. Listening
+   * on every panel and stopping every other one covers whichever globe
+   * rotates; a globe that is not rotating ignores it. A move made to
+   * keep a panel in step carries no event of a person's and stops
+   * nothing.
+   *
+   * The wheel is caught on its own event, not its `movestart`, which
+   * scroll zoom fires on the panel's next frame: by then the rotating
+   * globe's lockstep `jumpTo` may already have stopped this panel's
+   * map, and a notch with it.
    */
   private watchForPerson(index: number, renderer: MapRenderer): () => void {
     const map = renderer.getMap()
@@ -836,10 +842,12 @@ export class ViewportManager {
     }
     map.on('mousedown', stopOthers)
     map.on('touchstart', stopOthers)
+    map.on('wheel', stopOthers)
     map.on('movestart', onMoveStart)
     return () => {
       map.off('mousedown', stopOthers)
       map.off('touchstart', stopOthers)
+      map.off('wheel', stopOthers)
       map.off('movestart', onMoveStart)
     }
   }
