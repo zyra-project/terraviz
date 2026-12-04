@@ -1183,8 +1183,8 @@ Proposed:
   present, opacity scaled by the present fraction. Four times the taps,
   paid only where a separate no-data code exists.
 - **The readout never interpolates** (§Part 6). It reports one voxel's
-  exact code (the nearest, unless that one draws nothing, then the
-  drawn one the sample blended), so what the globe *says* is always a
+  exact code (the nearest, unless that one draws nothing, then the one
+  of the eight it blended that adds most), so what the globe *says* is always a
   measured number even where what it *draws* is smoothed.
 - **A "show voxels" toggle** switches display to nearest, for anyone
   who wants to see the data's real resolution, the way the 2D globe's
@@ -1569,7 +1569,7 @@ Reading whole layers would be about half a
 gigabyte a timestep at native resolution, where a tilted ray's
 rectangle is a few hundred texels across. It reports the sample that
 contributed most (its opacity × the transmittance so far): **lat, lon,
-true height, value**, from one voxel's exact code (as built, below).
+its level's height, value**, from one voxel's exact code (as built, below).
 Height is
 given above ground and above sea level (the surface tile turns one into
 the other). When the dataset carries pressure, it is given as well:
@@ -1613,12 +1613,16 @@ unit-tested rather than held only by the parity harness:
   (`volumePickSteps`, 240 for the plan's levels, capped at 4096).
 - **A drawn cell, never "No data" over drawn smoke.** The reported cell
   is the nearest level's nearest texel, unless that code draws nothing
-  under the opacity rule (`sampleOpacity`: below the transparent band,
-  or clear air in a value volume whose palette has no band at all)
-  while the sample was drawn smoothed: then it is the cell, among the
-  eight the sample blended, that adds most to the sample's opacity
-  (its weight in the blend times its own opacity). Still an exact
-  code, never an interpolation.
+  under the opacity rule (`sampleOpacity`: in the transparent band, or
+  the bottom of a value volume's scale, which is clear air whether or
+  not a band is declared) while the sample was drawn smoothed: then it
+  is the cell, among the eight the sample blended, that adds most to
+  the sample's opacity (its weight in the blend times its own opacity).
+  Still an exact code, never an interpolation. The one exception is a
+  palette that hides codes on both sides of codes it shows: a blend of
+  two hidden codes can land on a shown one, no tap adds opacity, and
+  the nearest is reported. With grid cells shown, the cell drawn is
+  reported, its level from the height table as the march takes it.
 - **Four 8-bit steps of the mirror's alpha.** A pixel the volume
   changes by less looks like what is behind it, and is left to the
   surface's readout. That is the readout's own mid-step alpha, not the
@@ -1651,8 +1655,10 @@ rounded to the metre before the unit is chosen and given to two decimals
 of a kilometre above one, so a level at 1,250 m is named as itself; the
 level at the ground (one that rounds to 0 m) reads "near the ground",
 unhedged, and a lowest level above it is named by its height. The readout names one
-cell, the one that shows most at the pixel, and which one that is
-depends on the drawing: on the fixture at 240 steps, the review found
+cell, at the point on the line of sight that shows most, which is not
+always the cell that adds most to the pixel over the whole line (the
+review found the two the same in about half of readings on the
+fixture). Which cell that is depends on the drawing: on the fixture at 240 steps, the review found
 58% of readings naming a different cell between opacity ×0.5 and ×2,
 and 33% a different level. The colorbar's caption and the opacity
 control's hint say so. A reading that did not
@@ -1688,7 +1694,9 @@ between them.
   prints `vmax`, which for HRRR is the p99.9 cut where plume cores
   read; and a code in the transparent band reads "No data" where for an
   amount it is data too faint to draw. Both are the 2D readout's
-  wording too, so the change is to both.
+  wording too, so the change is to both. So is the quantisation step
+  each reading carries: it is `(vmax − vmin) / 255` where a declared
+  no-data band leaves `255 − dataMinLuma` codes for the scale.
 - **The held near-surface level.** `nearSurface: 'held'` is provenance
   for the readout, and the readout does not report it yet; for HRRR the
   held gap is about 10 m, for pressure-level sources up to a couple of
@@ -1697,10 +1705,12 @@ between them.
   approximate "on every surface" (Decisions), and the chip's span is
   not yet marked as such where the strip's heights are.
 - **The readout's dependence on the drawing, where a reading is seen.**
-  It is said in the colorbar's caption, which shows only with the
-  legend on, and in the opacity hint; not on the chip, the strip, or
-  the exaggeration control's hint, though exaggeration moves which
-  cell shows most as well.
+  A reading is one cell at the most visible point on the line of
+  sight: not the column's total, its maximum, or the cell that adds
+  most over the whole line. That is said in the colorbar's caption,
+  which shows only with the legend on, and in the opacity hint; not on
+  the chip, the strip, or the exaggeration control's hint, though
+  exaggeration moves which cell shows most as well.
 
 ### Analysis that only a volume allows
 
