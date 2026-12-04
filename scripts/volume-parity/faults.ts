@@ -81,19 +81,25 @@ export const GLSL_FAULTS: GlslFault[] = [
   { name: 'inside the Earth not seen out of', find: 't0 = max(t0, ground.y);', replace: '' },
   {
     name: 'the floor not lifted',
-    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv));',
     replace: 'lift = 0.0;',
   },
   {
     name: 'the floor not clamped at sea level',
-    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);',
-    replace: 'lift = uVolumeFloor.x + uVolumeFloor.y * ground;',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv));',
+    replace: 'lift = uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv);',
   },
-  { name: 'the ground seen through', find: 'if (heightM < 0.0) break;', replace: 'if (heightM < 0.0) continue;' },
+  { name: 'the ground seen through', find: 'if (lift > 0.0) break;', replace: 'if (lift > 0.0) continue;' },
+  { name: 'a ray ended under unlifted ground', find: 'if (lift > 0.0) break;', replace: 'break;' },
   {
     name: 'the ground read from the top level',
-    find: 'vec3(uv, float(uVolumeLevels)), 0.0)',
-    replace: 'vec3(uv, float(uVolumeLevels - 1)), 0.0)',
+    find: 'ivec3(col, row, uVolumeLevels), 0)',
+    replace: 'ivec3(col, row, uVolumeLevels - 1), 0)',
+  },
+  {
+    name: 'the floor sampled half a texel off',
+    find: 'float gx = clamp(uv.x * float(size.x) - 0.5,',
+    replace: 'float gx = clamp(uv.x * float(size.x),',
   },
   { name: 'the shell top not raised by the floor', find: ' / VOLUME_EARTH_RADIUS_M + uVolumeFloor.z;', replace: ' / VOLUME_EARTH_RADIUS_M;' },
   {
@@ -204,6 +210,11 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     replace: "return 'data' in source",
   },
   {
+    name: 'readback trimming what it is asked for',
+    find: 'cached[k] = cached[k].filter((b) => rects[k].some((r) => contains(b.rect, r)) || ++others <= READ_BACKS_PER_LEVEL)',
+    replace: 'cached[k] = cached[k].slice(0, READ_BACKS_PER_LEVEL + 0 * others)',
+  },
+  {
     name: 'readback kept across timesteps',
     find: 'if (!this.readBacks || this.readBacks.generation !== this.shownGeneration) {',
     replace: 'if (!this.readBacks) {',
@@ -310,8 +321,8 @@ export const PASS_FAULTS: PassFault[] = [
   },
   {
     name: 'the readout\'s ground not read first',
-    find: 'if (floorLift(layout, opts.terrainExaggeration)) {',
-    replace: 'if (false) {',
+    find: '  if (lift) {\n    const got = readAll(floorFootprint(',
+    replace: '  if (false) {\n    const got = readAll(floorFootprint(',
   },
 ]
 

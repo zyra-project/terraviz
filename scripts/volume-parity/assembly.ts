@@ -23,7 +23,9 @@
  *   the page's own read of every layer, twice an offer (the same
  *   rectangles every time, so one kept across timesteps reads stale,
  *   then ones served from what was read, the far corner and a whole
- *   layer), with the state put back and an unread texel throwing.
+ *   layer), with the state put back and an unread texel throwing; and
+ *   eleven texels on one level, more than a level keeps, asked for
+ *   twice, the second time reading nothing.
  * Frames come as luma planes (one strided), canvases, `ImageData` and
  * `VideoFrame`s. A frame of the wrong size or a short plane must throw
  * with nothing assembled and the state put back, and an offer on a lost
@@ -287,6 +289,7 @@ function check(s: Scenario, r: ScenarioResult, expected: Expected[]): string[] {
     if (rs.glError) problems.push(`${at}: the readout left GL error 0x${rs.glError.toString(16)}`)
     if (rs.stateDiffs.length) problems.push(`${at}: the readout did not restore GL state (${rs.stateDiffs.join(', ')})`)
     if (!rs.outsideThrew) problems.push(`${at}: the readout read a texel it never read back`)
+    if (rs.rereads) problems.push(`${at}: the readout read ${rs.rereads} rectangles again that it had just read`)
   })
   for (const p of ['TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER'] as const) {
     if (r.params[p] !== GL_LINEAR) problems.push(`${p} is 0x${r.params[p]?.toString(16)}, not LINEAR`)

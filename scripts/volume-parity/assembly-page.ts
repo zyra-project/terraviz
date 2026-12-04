@@ -77,6 +77,9 @@ export interface ReadShownResult {
   stateDiffs: string[]
   /** Whether a texel never read back threw rather than reading as one. */
   outsideThrew: boolean
+  /** `readPixels` calls made when more than a level's cache limit of
+   *  rectangles, all just read, were asked for again: none should be. */
+  rereads: number
 }
 
 export interface ScenarioResult {
@@ -332,7 +335,7 @@ function readShownCheck(
       : [{ col0: w - 4, row0: h - 3, col1: w - 1, row1: h - 1 }],
   )
   second[1] = [{ col0: 0, row0: 0, col1: w - 1, row1: h - 1 }]
-  const result: ReadShownResult = { wrong: 0, error: null, glError: 0, stateDiffs: [], outsideThrew: false }
+  const result: ReadShownResult = { wrong: 0, error: null, glError: 0, stateDiffs: [], outsideThrew: false, rereads: 0 }
   const diffs = new Set<string>()
   for (const rects of [first, second]) {
     setSentinelState(gl, sent)
@@ -374,6 +377,30 @@ function readShownCheck(
         result.outsideThrew = true
       }
     }
+  }
+  // Eleven single texels on level 2, none within the margin of another,
+  // asked for twice: the second asks only for what the first read, so it
+  // must read nothing, however many the level's cache keeps.
+  const many: TexelRect[] = [0, 20, 40, 60, 80, 100].map((c, i) => ({ col: c, row: i % 2 ? h - 1 : 0 }))
+    .concat([10, 30, 50, 70, 90].map(c => ({ col: c, row: Math.floor(h / 2) })))
+    .map(({ col, row }) => ({ col0: Math.min(col, w - 1), row0: row, col1: Math.min(col, w - 1), row1: row }))
+  const again: TexelRect[][] = Array.from({ length: n }, (_, k) => (k === 2 ? many : []))
+  try {
+    atlas.readShown(again)
+    const original = gl.readPixels
+    let calls = 0
+    gl.readPixels = ((...args: unknown[]) => {
+      calls++
+      return (original as (...a: unknown[]) => void).apply(gl, args)
+    }) as typeof gl.readPixels
+    try {
+      atlas.readShown(again)
+    } finally {
+      gl.readPixels = original
+    }
+    result.rereads = calls
+  } catch (e) {
+    result.error ??= String(e)
   }
   result.stateDiffs = [...diffs]
   return result

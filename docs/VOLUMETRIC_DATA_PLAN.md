@@ -1459,16 +1459,23 @@ that is not there.
   timestep's. The layer hands the pass the terrain's exaggeration from
   the same call that sets the globe's terrain (`setTerrainExaggeration`:
   5 with terrain on, 0 with it off), and the march samples the tile at
-  every step, filtered as a level is, lifting the floor by
-  `max(0, elevation) × exaggeration / R`. Below sea level the floor
+  every step, bilinearly from four fetches in the mirror's order rather
+  than through the sampler's `LINEAR` (the floor ends a ray, so a weight
+  held to 8 bits would move where; found in review), lifting the floor
+  by `max(0, elevation) × exaggeration / R`. Below sea level the floor
   holds at the sea: the march already ends a ray at the sphere, and air
   over water starts at its surface whatever lies beneath (the globe's
   own DEM carries bathymetry, and at 5× draws the sea floor sunk). The
   cost is a floor a few hundred displayed metres above a 5× Death
   Valley, a sliver against a column. Heights are measured from
   that floor, so each level keeps its true height above the ground
-  under it, and a sample below the floor ends the ray: a ridge in front
-  of a plume hides what is behind it. The shell's top is raised by the
+  under it, and a sample below a raised floor ends the ray: a ridge in
+  front of a plume hides what is behind it. Below an unlifted floor
+  (sea, or no terrain) a sample is passed over, as before terrain: the
+  march already ends a ray at the sphere, and only a camera within the
+  ground tolerance or inside the Earth starts one under it. Ending those
+  too, as the first build did, lost a near-horizon speckle of rays by
+  jitter value (found in review). The shell's top is raised by the
   highest lift the tile's scale allows, so a column over a mountain is
   not cut off at the unlifted top. Two limits, both by design: a
   mountain outside the box is drawn by MapLibre and hides nothing of
@@ -1490,7 +1497,13 @@ that is not there.
   rectangles at most 64 texels a side, since a slanted ray's footprint
   on the ground is a thin diagonal), then the levels' (`marchFootprint`,
   which needs the floor to know where the ray stops), and reports the
-  level's height above the ground, as before.
+  level's height above the ground, as before. Each read is held to the
+  cap, the second not counting the ground the first took; the step
+  count counts the most the floor is lifted (without it, 1× over 5×
+  terrain tripled the step and named the 100 m level over most ground);
+  and the readback keeps what a read asks for again, since the second
+  read asks again for ground the first took and a plain trim read it
+  afresh on every pick (both found in review).
 - **Tilt.** Pitch already reaches 85°. Loading a volume eases the
   camera to the dataset's bbox at about 50° pitch, unless the viewer
   has already tilted. A **3D view** toggle in the volume controls
@@ -1651,8 +1664,9 @@ unit-tested rather than held only by the parity harness:
   nearer the 100 m level than the ground's: no reading could name the
   ground level, where a smoke plume is densest, while the jittered
   picture drew it at a quarter of pixels. The readout takes at least
-  twice the column's height over its closest level spacing in steps
-  (`volumePickSteps`, 240 for the plan's levels, capped at 4096).
+  twice the column's height, plus the most a lifted floor raises it,
+  over its closest level spacing in steps (`volumePickSteps`, 240 for
+  the plan's levels with no terrain, capped at 4096).
 - **A drawn cell, never "No data" over drawn smoke.** The reported cell
   is the nearest level's nearest texel, unless that code draws nothing
   under the opacity rule (`sampleOpacity`: in the transparent band, or
@@ -1709,7 +1723,7 @@ shows; the vertical profile (Phase 5) is the answer to the column.
 `check:volume-parity` holds the readback byte for byte against the
 layers, a level read in two places included, and the readout against
 `pickVolumeRay` over the frame's own texels, a lifted floor included,
-with thirteen deliberate faults between them.
+with fourteen deliberate faults between them.
 
 **Not yet, and owed before a volume is published (Phase 4):**
 
@@ -2185,10 +2199,11 @@ near-surface choice is detected, not assumed.
   compare every pixel with the mirror's prediction, and confirm that
   deliberate faults (a swapped level order, an unclamped tile UV, a
   missing `/ e`) fail it by many pixels. **Built in Phase 2a**
-  (`scripts/volume-parity`, `npm run check:volume-parity`): twenty-one
+  (`scripts/volume-parity`, `npm run check:volume-parity`): twenty-two
   cases on SwiftShader, among them a 1× overhead view, a grazing limb,
-  a camera inside the shell, one on the ground and one inside the
-  Earth, a box across the antimeridian, a wedge wider than a half turn,
+  a camera inside the shell, one on the ground, one a hair under it
+  (inside the ground tolerance, looking along the horizon) and one
+  inside the Earth, a box across the antimeridian, a wedge wider than a half turn,
   a cap to the pole, the whole globe, voxels, the no-data path, a
   layout drawn with `extinction: 'palette'`, a scale hiding everything
   below code 96 (smooth and as voxels), a camera four radii out at
@@ -2197,15 +2212,18 @@ near-surface choice is detected, not assumed.
   coded below sea level, from above). The median pixel agrees exactly and the worst within 3 eight-bit steps, but for the
   far camera, where 7 pixels at the shell's edge reach 5; the pass bar
   is a p99 of 1 step and at most 0.1% of pixels over 4. The plan's
-  three faults and eighteen more (a flipped V, the spike's longitude,
+  three faults and twenty more (a flipped V, the spike's longitude,
   the ground ignored, no-data blended, a dropped bound, a wide wedge
   intersected, levels linear in height, REPEAT in place of the clamp,
   an unused bound applied, the inside of the Earth not seen out of,
   the cancelling ray–sphere form, the extinction flag read backwards,
   a value's opacity not gated by the palette's transparent band, and
-  five on the floor: not lifted, not held at sea level, the ground read
-  from the top level, seen through rather than ending the ray, and the
-  shell's top not raised by it) each fail at least one case, most by
+  seven on the floor: not lifted, not held at sea level, the ground read
+  from the top level or sampled half a texel off, seen through rather
+  than ending the ray, a ray ended below a floor that is not raised
+  (found in review: over sea or no terrain, a camera under the sphere
+  lost the near-horizon rays its first samples started below it), and
+  the shell's top not raised by it) each fail at least one case, most by
   thousands of pixels. A unit
   test holds every fault's text to occurring once, so the list cannot
   drift unseen while the browser job sits outside CI. It found what a

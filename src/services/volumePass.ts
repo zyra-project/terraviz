@@ -54,10 +54,11 @@
  */
 
 import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
-import { buildLevelLut, volumeTopM, type VolumeLayout } from '../types/volume-layout'
+import { buildLevelLut, surfaceLayer, volumeTopM, type VolumeLayout } from '../types/volume-layout'
 import type { ProbeReading } from './datasetProbe'
 import { saveVolumeGlState, VOLUME_READ_MARGIN, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
 import {
+  EARTH_RADIUS_M,
   floorFootprint,
   floorLift,
   footprintTexelCount,
@@ -183,9 +184,12 @@ export function toMarchFrame(v: Vec3): Vec3 {
   return [v[2], v[1], v[0]]
 }
 
-/** The most texels the readout reads back for one ray, over every level
- *  and with the readback's margin (`VOLUME_READ_MARGIN`) counted: 4 MB
- *  in one read as RGBA, kept as a quarter of that. The atlas keeps up to
+/** The most texels one of the readout's reads takes back for a ray,
+ *  over every level and with the readback's margin (`VOLUME_READ_MARGIN`)
+ *  counted: 4 MB in one read as RGBA, kept as a quarter of that. Over a
+ *  lifted floor a ray has two reads, the ground's and then the levels',
+ *  each held to this; the second does not count the ground it re-asks
+ *  for, which the first has read. The atlas keeps up to
  *  eight reads a level until another timestep is shown, so what it holds
  *  can be several times one read. Past this the readout says it cannot
  *  read there rather than stall. */
@@ -222,13 +226,19 @@ export type VolumeReadout = VolumePick | 'unread' | null
  * level, the densest layer of a smoke plume, while the picture's
  * jittered samples drew it at a quarter of pixels. More samples cost
  * microseconds and read the same footprint.
+ *
+ * `liftM` is how far a lifted floor raises the shell's top
+ * (`floorLift`'s most, in metres of the column: times the Earth's radius
+ * over the volume's exaggeration). The ray then spans that much more, so
+ * it is counted in: at 1× over 5× terrain, 22 km of lift over a 12 km
+ * column tripled the step and named the 100 m level over most ground.
  */
-export function volumePickSteps(layout: VolumeLayout, viewSteps: number): number {
+export function volumePickSteps(layout: VolumeLayout, viewSteps: number, liftM = 0): number {
   let gap = Infinity
   for (let i = 1; i < layout.levels.length; i++) {
     gap = Math.min(gap, layout.levels[i].heightM - layout.levels[i - 1].heightM)
   }
-  const wanted = gap > 0 && Number.isFinite(gap) ? Math.ceil((2 * volumeTopM(layout)) / gap) : viewSteps
+  const wanted = gap > 0 && Number.isFinite(gap) ? Math.ceil((2 * (volumeTopM(layout) + liftM)) / gap) : viewSteps
   return Math.min(VOLUME_PICK_MAX_STEPS, Math.max(viewSteps, wanted))
 }
 
@@ -265,22 +275,28 @@ export function pickVolumeRay(
   const origin = at(toMarchFrame(rays.eye))
   const direction = at(toMarchFrame([0, 1, 2].map(i => rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]) as Vec3))
   const { layout, scale } = volume
-  const opts = { ...view, steps: volumePickSteps(layout, view.steps), jitter: 0.5 }
+  const lift = floorLift(layout, view.terrainExaggeration)
+  const liftM = lift ? (lift.max * EARTH_RADIUS_M) / view.exaggeration : 0
+  const opts = { ...view, steps: volumePickSteps(layout, view.steps, liftM), jitter: 0.5 }
   const widen = { margin: VOLUME_READ_MARGIN, width: layout.tile.width, height: layout.tile.height }
-  /** Read `rects`: `null` for nothing to read, `'unread'` past the cap or
-   *  for a read that failed. */
-  const readAll = (rects: TexelRect[][]): VolumeTexels | 'unread' | null => {
+  /** Read `rects`: `null` for nothing to read, `'unread'` past the cap
+   *  (counted over `counted`) or for a read that failed. */
+  const readAll = (rects: TexelRect[][], counted = rects): VolumeTexels | 'unread' | null => {
     if (footprintTexelCount(rects) === 0) return null
-    if (footprintTexelCount(rects, widen) > maxTexels) return 'unread'
+    if (footprintTexelCount(counted, widen) > maxTexels) return 'unread'
     return read(rects) ?? 'unread'
   }
   let floor: VolumeTexels | undefined
-  if (floorLift(layout, opts.terrainExaggeration)) {
+  if (lift) {
     const got = readAll(floorFootprint(origin, direction, volume, opts))
     if (got === null || got === 'unread') return got
     floor = got
   }
-  const texels = readAll(marchFootprint(origin, direction, { ...volume, texels: floor }, opts))
+  const rects = marchFootprint(origin, direction, { ...volume, texels: floor }, opts)
+  // The ground it asks for again lies inside what the first read took.
+  const surface = surfaceLayer(layout)
+  const levels = floor && surface !== null ? rects.map((runs, k) => (k === surface ? [] : runs)) : rects
+  const texels = readAll(rects, levels)
   if (texels === null || texels === 'unread') return texels
   const full = { ...volume, texels }
   const r = marchRay(origin, direction, full, opts)

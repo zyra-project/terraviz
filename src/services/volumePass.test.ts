@@ -250,6 +250,23 @@ describe('the readout', () => {
     expect(volumePickSteps(layout(CONUS, [0, 1, 12000]), 64)).toBe(4096)
   })
 
+  it('counts a lifted floor in its steps, so the ground level is still named over it', () => {
+    // 4,400 m of ground at 5× lifts the floor 22 km: at 1× that is 22 km
+    // more ray than the 12 km column.
+    expect(volumePickSteps(layout(), 64, 22_000)).toBe(680)
+    const l = withSurface(layout())
+    const surface = l.levels.length
+    const view = { ...DEFAULT_VOLUME_VIEW, exaggeration: 1, terrainExaggeration: 5 }
+    // Ground at several heights, each moving the floor against the
+    // samples, which an overhead ray's fixed span does not.
+    const named = [255, 240, 225, 210, 195, 180].map((code) => {
+      const field = (level: number) => (level === surface ? code : level === 0 ? 200 : level === 1 ? 100 : 0)
+      const pick = pickVolumeRay(overhead(37, -97, 0.3), 0, 0, volumeOf(l), view, reader(l, field).read)
+      return pick && pick !== 'unread' ? pick.heightM : pick
+    })
+    expect(named).toEqual([0, 0, 0, 0, 0, 0])
+  })
+
   it('names the ground level over a column densest at the ground', () => {
     // 200 at 0 m, 100 at 100 m, clear above.
     const l = layout()

@@ -535,12 +535,17 @@ export function sampleOpacity(
  * is not thinned (9% at 12 km and 50×), so a layer high in a strongly
  * stretched volume is drawn over a little more ground than it covers.
  *
- * **The ground ends the ray.** A sample's height is measured from the
- * floor under it (`floorLift`, the sphere when no terrain is drawn), and
- * the first sample inside the box that falls below the floor stops the
- * march: the terrain stands between the camera and everything further
- * along, so a ridge in front of a plume hides it. Outside the box there
- * is no floor to fall below, so a mountain outside it hides nothing.
+ * **Raised ground ends the ray.** A sample's height is measured from
+ * the floor under it (`floorLift`, the sphere when no terrain is drawn),
+ * and the first sample inside the box that falls below a floor lifted
+ * above the sphere stops the march: the terrain stands between the
+ * camera and everything further along, so a ridge in front of a plume
+ * hides it. A sample below an unlifted floor (sea, or no terrain) is
+ * passed over, as before terrain: `marchSpan` already ends a ray at the
+ * sphere, and only a camera within `GROUND_TOLERANCE` of it or inside
+ * the Earth starts one under it, which must see out. Outside the box
+ * there is no floor to fall below, so a mountain outside it hides
+ * nothing.
  */
 export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opts: MarchOptions): MarchResult {
   const len = Math.hypot(direction.x, direction.y, direction.z)
@@ -566,7 +571,14 @@ export function marchRay(origin: Vec3, direction: Vec3, volume: MarchVolume, opt
     if (!uv) continue
     const floor = lift ? floorAt(lift, volume.texels, surface, uv.u, uv.v) : 0
     const heightM = ((r - 1 - floor) * EARTH_RADIUS_M) / e
-    if (heightM < 0) break
+    if (heightM < 0) {
+      // Under raised ground the ray has met the terrain. On the sphere
+      // (no lift there) a sample can only be under it within the ground
+      // tolerance or for a camera inside the Earth, both of which
+      // `marchSpan` sends on, so it is passed over as before.
+      if (floor > 0) break
+      continue
+    }
     if (heightM > top) continue
     const level = levelFromLut(volume.layout, volume.levelLut, heightM)
     if (level === null) continue
@@ -812,7 +824,10 @@ function footprint(
     }
     const floor = lift ? floorAt(lift, volume.texels as VolumeTexels, surface, uv.u, uv.v) : 0
     const heightM = ((r - 1 - floor) * EARTH_RADIUS_M) / e
-    if (heightM < 0) break
+    if (heightM < 0) {
+      if (floor > 0) break
+      continue
+    }
     if (heightM > top) continue
     const level = levelFromLut(layout, volume.levelLut, heightM)
     if (level === null) continue
@@ -1010,7 +1025,9 @@ export function volumeUniforms(
  * exactly. Many GPUs hold those weights to 8 bits or so; the parity
  * harness runs on SwiftShader, which does not, so a real GPU's bar is
  * still to be measured on one. The voxel and no-data paths read
- * texels and are exact. Sampling is `textureLod` at 0, so a host that
+ * texels and are exact, and so is the floor over terrain, whose bilinear
+ * is done by hand from four fetches because it ends a ray rather than
+ * tinting it. Sampling is `textureLod` at 0, so a host that
  * gives the array mipmaps changes nothing: inside a loop whose exits
  * depend on the pixel, implicit derivatives are undefined.
  *
@@ -1279,6 +1296,28 @@ vec2 volumeDisplayCode(float level, vec2 uv) {
   return weight > 0.0 ? vec2(sum / weight, weight) : vec2(0.0);
 }
 
+// floorAt's bilinear over the surface tile, fetched texel by texel in
+// the mirror's order rather than left to the sampler's LINEAR: the floor
+// ends a ray, so a weight held to 8 bits would move where.
+float volumeGroundTap(int col, int row) {
+  return texelFetch(uVolume, ivec3(col, row, uVolumeLevels), 0).r * 255.0;
+}
+
+float volumeGround(vec2 uv) {
+  ivec3 size = textureSize(uVolume, 0);
+  float gx = clamp(uv.x * float(size.x) - 0.5, 0.0, float(size.x - 1));
+  float gy = clamp(uv.y * float(size.y) - 0.5, 0.0, float(size.y - 1));
+  int x0 = int(floor(gx));
+  int y0 = int(floor(gy));
+  int x1 = min(x0 + 1, size.x - 1);
+  int y1 = min(y0 + 1, size.y - 1);
+  float fx = gx - float(x0);
+  float fy = gy - float(y0);
+  float north = volumeGroundTap(x0, y0) * (1.0 - fx) + volumeGroundTap(x1, y0) * fx;
+  float south = volumeGroundTap(x0, y1) * (1.0 - fx) + volumeGroundTap(x1, y1) * fx;
+  return north * (1.0 - fy) + south * fy;
+}
+
 // sampleOpacity: s is (code, present).
 float volumeSampleOpacity(vec2 s, float alpha) {
   if (!uVolumeOpacityFromValue) return alpha * s.y;
@@ -1306,15 +1345,15 @@ vec4 volumeMarch(vec3 origin, vec3 direction, float jitter) {
     float lon = n.x == 0.0 && n.z == 0.0 ? 0.0 : degrees(atan(n.z, n.x));
     vec2 uv;
     if (!volumeBoxUv(lat, lon, uv)) continue;
-    // floorLift: the surface tile, filtered as a level is.
     float lift = 0.0;
-    if (uVolumeLifted) {
-      float ground = textureLod(uVolume, vec3(uv, float(uVolumeLevels)), 0.0).r * 255.0;
-      lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * ground);
-    }
+    if (uVolumeLifted) lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv));
     float heightM = (r - 1.0 - lift) * VOLUME_EARTH_RADIUS_M / e;
-    // Under the floor: the ground hides the rest of the ray.
-    if (heightM < 0.0) break;
+    // Under raised ground: the terrain hides the rest of the ray. Under
+    // the sphere: within the ground tolerance, passed over.
+    if (heightM < 0.0) {
+      if (lift > 0.0) break;
+      continue;
+    }
     if (heightM > top) continue;
     float level;
     if (!volumeLevel(heightM, level)) continue;

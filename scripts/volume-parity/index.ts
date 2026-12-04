@@ -350,6 +350,16 @@ const ALL_CASES: Case[] = [
     jitter: 'hash',
   },
   {
+    // Inside the ground tolerance, under the sphere: a ray's first
+    // samples near the horizon lie below it, and over no terrain they
+    // are passed over, not taken for ground that ends the ray.
+    name: 'camera a hair under the ground',
+    box: CONUS,
+    opts: { exaggeration: 60, densityPerKm: 0.05, steps: 512 },
+    camera: lookAt(at(37, -100, 1 - 5e-7), at(41, -92, 1.0005), 20, ASPECT),
+    jitter: 'hash',
+  },
+  {
     name: 'camera inside the Earth',
     box: CONUS,
     opts: { exaggeration: 60, densityPerKm: 0.1, steps: 128 },

@@ -157,6 +157,21 @@ describe('geometry', () => {
     }
   })
 
+  it('marches a ray from a camera just under the ground, which only the tolerance put on it', () => {
+    const n = latLonToDirection(37, -97)
+    const rad = Math.PI / 180
+    const east = { x: -Math.sin(-97 * rad), y: 0, z: Math.cos(-97 * rad) }
+    const o = scaleBy(n, 1 - 5e-7)
+    const v = volume(texels(() => 200))
+    const alphaAt = (jitter: number) =>
+      marchRay(o, { x: east.x + 0.001 * n.x, y: east.y + 0.001 * n.y, z: east.z + 0.001 * n.z }, v,
+        { exaggeration: 40, densityPerKm: 0.1, steps: 64, jitter }).alpha
+    // The first sample, at no jitter, is the camera itself, a hair under
+    // the sphere: passed over, not taken for a mountain ending the ray.
+    expect(alphaAt(0)).toBeGreaterThan(0.1)
+    expect(alphaAt(0)).toBeCloseTo(alphaAt(0.01), 1)
+  })
+
   it('lets a camera inside the Earth see out through it', () => {
     const n = latLonToDirection(37, -97)
     const span = marchSpan(scaleBy(n, 0.5), n, layout(), 40)!
@@ -640,7 +655,7 @@ describe('the floor over terrain', () => {
     expect(floorFootprint(cam, d, v, { ...opts, terrainExaggeration: 0 }).every(runs => runs.length === 0)).toBe(true)
   })
 
-  it('holds every texel the march, its floor and the voxel read touch', () => {
+  it('holds every texel the march, its floor and the voxel read touch, read in the readout’s order', () => {
     let s = 11
     const next = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32)
     const W = lifted.tile.width
@@ -653,8 +668,18 @@ describe('the floor over terrain', () => {
     const ground = (col: number, row: number) => Math.max(0, Math.round(255 * Math.sin(col / 90) * Math.cos(row / 70)))
     const inside = (rects: TexelRect[], col: number, row: number) =>
       rects.some(r => col >= r.col0 && col <= r.col1 && row >= r.row0 && row <= r.row1)
+    const base = { layout: lifted, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut: buildLevelLut(lifted) }
     let stopped = 0
     for (let i = 0; i < 300; i++) {
+      /** Texels as the readout has them: only what `allowed` read, and a
+       *  fetch of anything else throws, as `readShown`'s does. */
+      const readBack = (allowed: TexelRect[][], what: string): VolumeTexels => ({
+        width: W, height: H, levels: HEIGHTS.length,
+        fetch(layer, col, row) {
+          if (!inside(allowed[layer], col, row)) throw new Error(`ray ${i}: ${what} fetched (${layer}, ${col}, ${row}), not read`)
+          return layer === LIFTED ? ground(col, row) : field(layer, col, row)
+        },
+      })
       const e = [10, 50, 200][i % 3]
       const terrain = [5, 40][i % 2]
       const lat = CONUS.s + next() * (CONUS.n - CONUS.s)
@@ -662,31 +687,16 @@ describe('the floor over terrain', () => {
       const target = scaleBy(latLonToDirection(lat, lon), 1 + (e * next() * 12000) / R)
       const cam = scaleBy(latLonToDirection(lat + (next() - 0.5) * 30, lon + (next() - 0.5) * 30), 1.02 + next() * 0.5)
       const d = { x: target.x - cam.x, y: target.y - cam.y, z: target.z - cam.z }
-      const seen: Array<[number, number, number]> = []
-      const tx: VolumeTexels = {
-        width: W, height: H, levels: HEIGHTS.length,
-        fetch(layer, col, row) {
-          seen.push([layer, col, row])
-          return layer === LIFTED ? ground(col, row) : field(layer, col, row)
-        },
-      }
-      const v: MarchVolume = { layout: lifted, texels: tx, scale: SCALE, lut: buildColorScaleLut(SCALE), levelLut: buildLevelLut(lifted) }
       const opts = { exaggeration: e, densityPerKm: 0.4, steps: 64, jitter: 0.5, terrainExaggeration: terrain, voxels: i % 5 === 0 }
-      const first = floorFootprint(cam, d, v, opts)
-      const rects = marchFootprint(cam, d, v, opts)
-      seen.length = 0
+      // The first read: the ground, with nothing read yet.
+      const first = floorFootprint(cam, d, base, opts)
+      // The second: the levels, from the ground the first read alone.
+      const rects = marchFootprint(cam, d, { ...base, texels: readBack(first, 'the second footprint') }, opts)
+      // The march and the voxel read, from what the second asked for.
+      const v: MarchVolume = { ...base, texels: readBack(rects, 'the march') }
       const r = marchRay(cam, d, v, opts)
       if (r.pick) readVoxel(v, r.pick, opts.voxels)
       if (r.stepsTaken < 64 && r.alpha < 0.99) stopped++
-      for (const [layer, col, row] of seen) {
-        if (!inside(rects[layer], col, row)) throw new Error(`ray ${i}: (${layer}, ${col}, ${row}) outside the footprint`)
-      }
-      // The second footprint's ground is the first's, cut at the stop.
-      for (const q of rects[LIFTED]) {
-        for (const [col, row] of [[q.col0, q.row0], [q.col1, q.row1]]) {
-          if (!inside(first[LIFTED], col, row)) throw new Error(`ray ${i}: ground (${col}, ${row}) not read first`)
-        }
-      }
     }
     // Some rays met the ground and stopped there, so the stop was checked.
     expect(stopped).toBeGreaterThan(20)

@@ -693,8 +693,15 @@ export class VolumeAtlas {
     }
     const cached = this.readBacks.levels
     // Trimmed before this read rather than after it, so a read that needs
-    // more than the limit on one level keeps all of them until the next.
-    for (const list of cached) list.length = Math.min(list.length, READ_BACKS_PER_LEVEL)
+    // more than the limit on one level keeps all of them until the next,
+    // and never of what this read asks for: over a lifted floor the
+    // readout's second read asks again for ground the first read took,
+    // which a plain trim dropped and read again on every pick.
+    for (let k = 0; k < cached.length; k++) {
+      if (cached[k].length <= READ_BACKS_PER_LEVEL) continue
+      let others = 0
+      cached[k] = cached[k].filter((b) => rects[k].some((r) => contains(b.rect, r)) || ++others <= READ_BACKS_PER_LEVEL)
+    }
     const wanted = rects.flatMap((runs, k) =>
       runs.filter((r) => !cached[k].some((b) => contains(b.rect, r))).map((r) => ({ k, r })))
     if (wanted.length > 0) {
