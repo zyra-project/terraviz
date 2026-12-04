@@ -138,6 +138,10 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+/** How much the 3D terrain is exaggerated: MapLibre draws it at this,
+ *  and the earth layer lifts its effects sphere and a volume's floor by
+ *  the same, so the two must never be handed different numbers. */
+const TERRAIN_EXAGGERATION = 5
 
 /**
  * Marks a camera move made to keep a panel in step with another
@@ -721,11 +725,79 @@ export class MapRenderer implements GlobeRenderer {
    * separate question of whether every *source* has finished, and that
    * is exactly the wait being bypassed.
    *
-   * Runs once; whichever trigger arrives first wins.
+   * Runs once; whichever trigger arrives first wins. What waits for it
+   * (`whenLayersBuilt`) runs after, on either trigger, and whether or
+   * not the build threw.
    */
   private buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
     if (this.globeLayersBuilt || !this.map) return
     this.globeLayersBuilt = true
+    try {
+      this.addGlobeLayers(container, trigger)
+    } finally {
+      this.runLayersBuilt()
+    }
+  }
+
+  /** Waiting for `buildGlobeLayers`, in the order asked. */
+  private layersBuiltCallbacks: Array<() => void> = []
+
+  /**
+   * Run `callback` once this globe's own layers are built: at MapLibre's
+   * `load`, or at the deadline when a source holds `load` up. At once if
+   * they already are.
+   *
+   * Not `map.once('load')`, which never fires on the deadline path. On
+   * the `load` path it runs where such a listener would, after the
+   * layers, since MapLibre runs `on` listeners before `once` ones
+   * (`Evented.fire`).
+   */
+  private whenLayersBuilt(callback: () => void): void {
+    if (this.globeLayersBuilt) {
+      this.runLayersBuiltCallback(callback)
+      return
+    }
+    this.layersBuiltCallbacks.push(callback)
+  }
+
+  private runLayersBuilt(): void {
+    const callbacks = this.layersBuiltCallbacks
+    this.layersBuiltCallbacks = []
+    for (const callback of callbacks) this.runLayersBuiltCallback(callback)
+  }
+
+  /** Isolated, so one that throws cannot stop the rest, or escape into
+   *  MapLibre's `load` handler or the deadline's timer. */
+  private runLayersBuiltCallback(callback: () => void): void {
+    try {
+      callback()
+    } catch (err) {
+      logger.error('[MapRenderer] a callback waiting for the globe layers failed:', err)
+    }
+  }
+
+  /**
+   * Show the labels, borders and terrain `read` returns, once this
+   * globe's layers are built (`whenLayersBuilt`): for a panel added to a
+   * layout, which shows what the primary shows. `read` is called then,
+   * not now, so a Tools press in between counts.
+   *
+   * Each toggle is independent of what the others changed, since none
+   * asks `isStyleLoaded()` (`styleParsed`), so the order here is free.
+   * Terrain goes through `toggleTerrain`, the one place MapLibre's mesh
+   * and the earth layer's effects sphere change together.
+   */
+  seedOverlays(read: () => { labels: boolean; borders: boolean; terrain: boolean }): void {
+    this.whenLayersBuilt(() => {
+      const want = read()
+      this.toggleLabels(want.labels)
+      this.toggleBoundaries(want.borders)
+      this.toggleTerrain(want.terrain)
+    })
+  }
+
+  /** `buildGlobeLayers`' work, once it has decided to build. */
+  private addGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void {
     if (this.styleDeadline) {
       clearTimeout(this.styleDeadline)
       this.styleDeadline = null
@@ -766,6 +838,11 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    // Terrain turned on before this layer existed, which `toggleTerrain`
+    // allows from the moment the style parses: a Tools press, or
+    // `?terrain=on`, while sources are still loading. MapLibre already
+    // draws the mesh, so the effects sphere must be inflated to cover it.
+    if (this.terrainEnabled) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
 
     // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
@@ -1007,9 +1084,37 @@ export class MapRenderer implements GlobeRenderer {
   private readonly labelOnlyIds = ['country-labels', 'city-labels', 'ocean-labels']
   private readonly boundaryOnlyIds = ['coastline-halo', 'coastline', 'boundaries-halo', 'boundaries']
 
+  /**
+   * Whether MapLibre has parsed this globe's style, which is all the
+   * overlay toggles need: `setLayoutProperty` and `setTerrain` check
+   * nothing else (`Style._checkLoaded`), and throw until it holds.
+   *
+   * Not `isStyleLoaded()`, which the toggles used to ask. That is
+   * `Style.loaded()`: parsed, *and* no source waiting to reload, *and*
+   * every source's tiles in. So it was false
+   *  - after any toggle that changed a vector layer, until the next frame
+   *    and then until that source's tiles were back, because
+   *    `setLayoutProperty` marks the layer's source for reload
+   *    (`Style._updateLayer`). Labels turned on refused the borders and
+   *    terrain asked for after them, which is how a panel added to a
+   *    layout came up without them, and how `?labels=on&borders=on`
+   *    lost the borders;
+   *  - while any tile was loading, most of the time on a spinning globe;
+   *  - for good when `openmaptiles` cannot be reached, the case
+   *    `buildGlobeLayers`' deadline exists for.
+   *
+   * MapLibre sets the parsed flag and creates the style's sources and
+   * layers in one step (`Style._load`), so a layer this style always
+   * declares being there is the flag, read through public API. The
+   * style is an object handed to the constructor, parsed a frame later.
+   */
+  private styleParsed(): boolean {
+    return this.map?.getLayer('background') !== undefined
+  }
+
   /** Show or hide label layers only (country, city, ocean names). */
   toggleLabels(visible?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
+    if (!this.map || !this.styleParsed()) return false
     // Not `string`: MapLibre 6 types `getLayoutProperty` as the property's
     // real type, and `visibility` can be an expression as well as
     // 'visible' / 'none'. The comparison below is unchanged — an
@@ -1026,7 +1131,7 @@ export class MapRenderer implements GlobeRenderer {
 
   /** Show or hide boundary + coastline lines. */
   toggleBoundaries(visible?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
+    if (!this.map || !this.styleParsed()) return false
     let current: VisibilitySpecification | undefined
     try { current = this.map.getLayoutProperty('boundaries', 'visibility') } catch { /* style not ready */ }
     const show = visible ?? (current === 'none' || current === undefined)
@@ -1078,9 +1183,9 @@ export class MapRenderer implements GlobeRenderer {
 
   /** Toggle 3D terrain elevation. Useful for topography/geology datasets. */
   toggleTerrain(enabled?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
+    if (!this.map || !this.styleParsed()) return false
     this.terrainEnabled = enabled ?? !this.terrainEnabled
-    const exaggeration = 5
+    const exaggeration = TERRAIN_EXAGGERATION
     if (this.terrainEnabled) {
       this.map.setTerrain({ source: 'terrain-dem', exaggeration })
       this.earthLayer?.setTerrainExaggeration(exaggeration)
@@ -2298,6 +2403,8 @@ export class MapRenderer implements GlobeRenderer {
       clearTimeout(this.styleDeadline)
       this.styleDeadline = null
     }
+    // Nothing will build them now; what waited would only be held.
+    this.layersBuiltCallbacks = []
     // Before map.remove(): the unsubscribe closures capture `map`, so
     // dropping the reference first would strand the handlers.
     this.clearLatLngCallbacks()

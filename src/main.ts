@@ -3288,27 +3288,19 @@ class InteractiveSphere {
       // Seed the new viewports with the current toolbar state so
       // they visually match the primary's labels/borders/terrain.
       // We read state from the DOM button classes rather than
-      // querying a renderer, since the new renderers may still be
-      // mid-style-load when this fires. MapLibre queues layer
-      // operations internally until the style is ready, so
-      // dispatching the toggle now is safe.
-      const labelsActive = document.getElementById('tools-menu-labels')?.classList.contains('active') ?? false
-      const bordersActive = document.getElementById('tools-menu-borders')?.classList.contains('active') ?? false
-      const terrainActive = document.getElementById('tools-menu-terrain')?.classList.contains('active') ?? false
+      // querying a renderer, and when the seed runs rather than now:
+      // it waits for the new globe's layers (`seedOverlays`, on its
+      // `load` or the deadline when `load` never comes), and a Tools
+      // press in that wait must not be undone by a reading taken
+      // before it.
+      const toolActive = (id: string): boolean =>
+        document.getElementById(id)?.classList.contains('active') ?? false
       for (let i = oldCount; i < newCount; i++) {
-        const newRenderer = this.viewports.getRendererAt(i)
-        if (!newRenderer) continue
-        const map = newRenderer.getMap()
-        const applyOverlayState = () => {
-          newRenderer.toggleLabels?.(labelsActive)
-          newRenderer.toggleBoundaries?.(bordersActive)
-          if (terrainActive) newRenderer.toggleTerrain?.(true)
-        }
-        if (map && map.isStyleLoaded()) {
-          applyOverlayState()
-        } else {
-          map?.once('load', applyOverlayState)
-        }
+        this.viewports.getRendererAt(i)?.seedOverlays(() => ({
+          labels: toolActive('tools-menu-labels'),
+          borders: toolActive('tools-menu-borders'),
+          terrain: toolActive('tools-menu-terrain'),
+        }))
       }
     }
     // Layout change can affect whether a panel's legend is a
