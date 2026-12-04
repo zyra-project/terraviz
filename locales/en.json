@@ -2224,7 +2224,7 @@
   "volume.chip.heights": "Heights ×{factor} · {bottom}–{top} km",
   "volume.chip.heightsSpoken": "Heights ×{factor}, {bottom} to {top} km",
   "volume.chip.opacity": "Opacity ×{factor}",
-  "volume.colorbar.blends": "On the globe, colours blend through the 3D layers and with the ground behind, so one pixel may not match one value on this bar. Pointing reads one grid cell: the one that shows most there.",
+  "volume.colorbar.blends": "On the globe, colours blend through the 3D layers and with the ground behind, so one pixel may not match one value on this bar. Pointing reads one grid cell: the one where the layer shows most along your line of sight.",
   "volume.colorbar.legendImage": "Enlarge the legend for {title}",
   "volume.colorbar.opacityPalette": "How see-through the 3D layer is follows this bar's transparency, a drawing choice: it does not mean more of anything.",
   "volume.colorbar.opacityValue": "Colour shows the value. How solid the 3D layer looks follows how much of it lies along each line of sight.",
