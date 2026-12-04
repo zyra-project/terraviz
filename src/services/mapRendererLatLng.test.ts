@@ -33,6 +33,7 @@ interface FakeMap {
   unproject: (p: [number, number]) => { lng: number; lat: number }
   handlers: Map<string, Set<(e: unknown) => void>>
   fire: (type: string, e: unknown) => void
+  triggerRepaint: ReturnType<typeof vi.fn>
   moving: boolean
 }
 
@@ -55,6 +56,7 @@ function fakeMap(): FakeMap {
       for (const fn of handlers.get(type) ?? []) fn(e)
     },
     getCanvas: () => ({ clientWidth: 400, clientHeight: 200 }),
+    triggerRepaint: vi.fn(),
     moving: false,
     isMoving(this: FakeMap) {
       return this.moving
@@ -222,6 +224,87 @@ describe('the readout over a volume', () => {
     settle(map)
     settle(map)
     expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a tap once, its mouse events counted as the finger’s', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      const { map, renderer, pickVolume } = withVolume(() => pick)
+      renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+      // A tap, then the mouse events a browser sends after one, which
+      // say nothing of where they came from.
+      map.fire('touchstart', { type: 'touchstart', ...at(100, 50) })
+      map.fire('touchend', { type: 'touchend', ...at(100, 50) })
+      vi.advanceTimersByTime(300)
+      map.fire('mousemove', { type: 'mousemove', ...at(100, 50) })
+      map.fire('mouseup', { type: 'mouseup', ...at(100, 50) })
+      expect(pickVolume).toHaveBeenCalledTimes(1)
+      // The next move of this globe reads there once, then nothing more:
+      // a sibling's lockstep moves it every frame.
+      settle(map)
+      settle(map)
+      settle(map)
+      expect(pickVolume).toHaveBeenCalledTimes(2)
+      // A mouse moved well after the tap rests where it is again.
+      vi.advanceTimersByTime(2000)
+      map.fire('mousemove', { type: 'mousemove', ...at(120, 60) })
+      settle(map)
+      settle(map)
+      expect(pickVolume).toHaveBeenCalledTimes(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('takes the browser’s word for where a mouse event came from', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    try {
+      const { map, renderer, pickVolume } = withVolume(() => pick)
+      renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+      const from = (firesTouchEvents: boolean) => ({ sourceCapabilities: { firesTouchEvents } })
+      // A tap's mouse event, a second after it: still the finger's.
+      vi.advanceTimersByTime(5000)
+      map.fire('mousemove', { type: 'mousemove', originalEvent: from(true), ...at(100, 50) })
+      settle(map)
+      settle(map)
+      expect(pickVolume).toHaveBeenCalledTimes(2)
+      // A real mouse straight after a touch: a resting place.
+      map.fire('touchend', { type: 'touchend', ...at(100, 50) })
+      map.fire('mousemove', { type: 'mousemove', originalEvent: from(false), ...at(120, 60) })
+      settle(map)
+      settle(map)
+      expect(pickVolume).toHaveBeenCalledTimes(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('forgets where a finger lifted though no volume showed then', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const inner = renderer as unknown as { volume: unknown }
+    const volume = inner.volume
+    inner.volume = null
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('touchmove', { type: 'touchmove', ...at(100, 50) })
+    settle(map)
+    // A volume appears, and the camera moves to frame it.
+    inner.volume = volume
+    settle(map)
+    expect(pickVolume).not.toHaveBeenCalled()
+  })
+
+  it('asks for a frame when a move ends outside one', () => {
+    // `stop()` ends an ease with a `moveend` and requests no repaint, so
+    // a still globe would never read again.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('moveend', {})
+    expect(map.triggerRepaint).not.toHaveBeenCalled()
+    map.fire('mousemove', at(100, 50))
+    map.fire('moveend', {})
+    expect(map.triggerRepaint).toHaveBeenCalledTimes(1)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
   })
 
   it('reads a volume where a mouse drag let go, not where it started', () => {

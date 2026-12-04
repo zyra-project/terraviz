@@ -665,6 +665,15 @@ export class MapRenderer implements GlobeRenderer {
    */
   private static readonly STYLE_READY_DEADLINE_MS = 8_000
 
+  /**
+   * How long after a touch a mouse event counts as the finger's, where
+   * the browser does not say (`sourceCapabilities`). A tap's mouse
+   * events follow it at once, or after the 300 ms a page that can be
+   * zoomed waits for a second tap, so a second covers both; a mouse
+   * moved within it on a device with both is read as a finger, once.
+   */
+  private static readonly TOUCH_MOUSE_MS = 1_000
+
   private globeLayersBuilt = false
   private styleDeadline: ReturnType<typeof setTimeout> | null = null
 
@@ -1227,6 +1236,11 @@ export class MapRenderer implements GlobeRenderer {
    * drag. And a finger's is read once and forgotten: it has no resting
    * place, and kept, every later move of this globe (a sibling panel's
    * lockstep, each frame) would read at a point nobody is touching.
+   * That includes the mouse events a browser sends after a tap, which
+   * count as the finger's (`firesTouchEvents` where the browser says, or
+   * within `TOUCH_MOUSE_MS` of a touch). A `moveend` outside a frame
+   * (`stop()`) asks for one, or the read would wait for whatever
+   * repaints next, which on a still globe may be nothing.
    */
   setLatLngCallbacks(
     onUpdate: (lat: number, lng: number, volume?: VolumeReadout) => void,
@@ -1239,6 +1253,21 @@ export class MapRenderer implements GlobeRenderer {
     let rest: { x: number; y: number; touch: boolean } | null = null
     /** A camera move ended and its last frame is not painted yet. */
     let due = false
+    /** When a finger last touched the canvas, `performance.now()`. */
+    let touchedAt = -Infinity
+
+    /** Whether a pointer event came from a finger: a touch, or the
+     *  mouse events a browser sends after a tap. */
+    const byFinger = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent): boolean => {
+      if (e.type === 'touchmove') return true
+      const caps = (e.originalEvent as { sourceCapabilities?: { firesTouchEvents?: boolean } } | undefined)
+        ?.sourceCapabilities
+      if (caps) return caps.firesTouchEvents === true
+      return performance.now() - touchedAt < MapRenderer.TOUCH_MOUSE_MS
+    }
+    const touched = () => {
+      touchedAt = performance.now()
+    }
 
     const read = (e: { point: { x: number; y: number }; lngLat: maplibregl.LngLat }) => {
       // A volume first, and off the globe too: a column can rise past the
@@ -1260,22 +1289,26 @@ export class MapRenderer implements GlobeRenderer {
       onUpdate(e.lngLat.lat, e.lngLat.lng, null)
     }
     const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
-      rest = { x: e.point.x, y: e.point.y, touch: e.type === 'touchmove' }
+      if (e.type === 'touchmove') touched()
+      rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
       if (this.volume && rest.touch && map.isMoving()) return
       read(e)
     }
     const released = (e: maplibregl.MapMouseEvent) => {
-      rest = { x: e.point.x, y: e.point.y, touch: false }
+      rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
     }
     const settled = () => {
       due = true
+      if (this.volume && rest) map.triggerRepaint()
     }
     const painted = () => {
       if (!due) return
       due = false
       const at = rest
+      // Forgotten whether or not a volume shows now, or the next one
+      // would be read once where a finger lifted before it appeared.
+      if (at?.touch) rest = null
       if (!at || !this.volume) return
-      if (at.touch) rest = null
       read({ point: at, lngLat: map.unproject([at.x, at.y]) })
     }
     const out = () => {
@@ -1284,6 +1317,8 @@ export class MapRenderer implements GlobeRenderer {
     }
     map.on('mousemove', move)
     map.on('touchmove', move)
+    map.on('touchstart', touched)
+    map.on('touchend', touched)
     map.on('mouseup', released)
     map.on('mouseout', out)
     map.on('moveend', settled)
@@ -1291,6 +1326,8 @@ export class MapRenderer implements GlobeRenderer {
     this.latLngUnsubscribe = () => {
       map.off('mousemove', move)
       map.off('touchmove', move)
+      map.off('touchstart', touched)
+      map.off('touchend', touched)
       map.off('mouseup', released)
       map.off('mouseout', out)
       map.off('moveend', settled)

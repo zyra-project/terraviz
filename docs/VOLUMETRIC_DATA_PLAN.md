@@ -1640,7 +1640,8 @@ unit-tested rather than held only by the parity harness:
   the picture the person sees. A mouse drag moves no pointer event
   (MapLibre takes them while it drags), so the release is what records
   where the pointer rests. A finger is read once where it lifted and
-  then forgotten, since nothing is resting there afterwards. The
+  then forgotten, since nothing is resting there afterwards, and the
+  mouse events a browser sends after a tap count as the finger's. The
   readout is not taken while a finger is moving the camera, where each
   read can wait for the GPU. Promoting another panel moves the strip
   to the new primary globe and hides it until the pointer moves.
