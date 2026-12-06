@@ -15,6 +15,20 @@ inherit one node-wide notice. This revision replaces that with a
 library of named notices that datasets are assigned to, with none by
 default.
 
+**Revised again 2026-12-06** after Shannon's review on
+[#548](https://github.com/zyra-project/terraviz/pull/548):
+- **Undecided datasets.** A node option shows the default notice on
+  datasets nobody has decided for, and the publish rule is enforced
+  on the server.
+- **Tours.** The strip survives a tour on a small screen.
+- **The output page.** The public output page and the Second Life
+  exhibit carry the notice.
+- **GSL's wording.** Seed data and figures use GSL's dataset-scoped
+  wording rather than the rapidrefresh site-wide text.
+
+Her answers to the open questions are recorded under
+[Open questions](#open-questions).
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -84,7 +98,7 @@ away. Where this plan says "notice", read "disclaimer".
 | *Nice:* VR | A label on the in-VR HUD, with the full text on a press | 3 |
 | *Nice:* publisher portal | The notice library card with a live preview, a notice picker in the dataset form and markers in the dataset list, rather than a visitor banner on every portal page (see [Portal](#publisher-portal)) | 1 |
 | *Nice:* a caveat in chat answers | An app-authored line under the answer, not a prompt instruction | 3 |
-| *(Thread)* Minimise to a warning icon | Icon plus label by default, icon-only below ~400 px, always with an accessible name. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
+| *(Thread)* Minimise to a warning icon | Collapsed to one line of icon plus label (two lines on a narrow screen), always with an accessible name. Not icon-only, which says too little to be conspicuous. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
 | *(Thread)* Vary per dataset, beside licensing | Assigned per dataset, in the dataset form's licensing section | 1 |
 | *(Review)* The public output page | A caption outside Second Life, the notice on the exhibit card, and a node setting that keeps noticed datasets off the output page (see [The output page](#the-output-page-and-second-life)) | 1d |
 | *(Review)* A dataset nobody decided for must not show nothing | A node option that shows the default notice on undecided datasets, and a server-side publish rule (see [Undecided datasets](#undecided-datasets-the-nodes-choice)) | 1 |
@@ -504,9 +518,9 @@ itself `role="button"` (it toggles the info body), and a button
 nested in a button is invalid markup, unreachable for many assistive
 technologies.
 
-![Figure 1: desktop globe view with a data notice, steady state. The notice strip, with a flask icon and the label "Research use only", sits on top of the dataset info panel at bottom left, with a Read notice control. Top centre is left free for the first-visit privacy banner.](images/data-notice/01-globe-desktop.svg)
+![Figure 1: desktop globe view with a data notice, steady state. The notice strip, with a flask icon and the label "RESEARCH PURPOSES ONLY", sits on top of the dataset info panel at bottom left, with a Read notice control. Top centre is left free for the first-visit privacy banner.](images/data-notice/01-globe-desktop.svg)
 
-![Figure 2: the strip's states. Collapsed; expanded with the full GSL wording; only the strip when the Dataset info preference is off; a narrow embed showing the icon and the word Notice; and a phone in portrait with the strip on the info panel and the playback controls above it.](images/data-notice/02-strip-states.svg)
+![Figure 2: the strip's states. Collapsed; expanded with GSL's dataset-scoped wording; only the strip when the Dataset info preference is off; a narrow embed with the label on two lines; and a phone in portrait with the strip on the info panel and the playback controls above it.](images/data-notice/02-strip-states.svg)
 
 - **Anatomy.** The notice's icon (see [The icon](#the-icon)), drawn as
   inline SVG rather than an emoji, whose presentation varies by
@@ -522,11 +536,14 @@ technologies.
   strip pushes them rather than covering them. The expanded text gets
   a `max-height` and scrolls, so the strip plus an open info body
   can't run off a short screen.
-- **Small viewports.** At ≤ 600 px or in a short embed, the label
-  truncates. Below ~400 px wide it drops to the icon and "Notice ▸",
-  with the full label in the button's accessible name. Icon-only, as
-  the thread suggested, is the floor, not the default (see the table
-  below).
+- **Small viewports.** The label is never truncated or replaced.
+  Below ~400 px wide, "Read notice" shortens to "▸" (the words stay in
+  the button's accessible name), and the label wraps to a second line
+  if it must; 40 characters fit in two lines at 320 CSS px. The first
+  revision truncated the label at ≤ 600 px and dropped it for the
+  word "Notice" below 400. GSL's real label, 22 capitals, showed why
+  that's wrong: "RESEARCH PURPOSES ON…" reads as something else, and
+  "Notice" says nothing about which notice it is.
 
 ### Why not the alternatives
 
@@ -534,7 +551,7 @@ technologies.
 |---|---|---|---|---|
 | Persistent top banner | A permanent band across the most valuable strip of the screen; stacks with the privacy banner and the catalog tabs (#133) | No | Yes | Rejected: this is the "takes over the screen" outcome |
 | Modal on load | Blocks everything | Per load | A non-dismissible modal makes an embed unusable | Rejected |
-| Icon only | Minimal | Depends | Yes | Rejected as the default. A sighted visitor can't tell what a lone icon means without trying it, and it is unlikely to satisfy "conspicuous" in counsel's sense. Kept as the narrow-viewport floor |
+| Icon only | Minimal | Depends | Yes | Rejected, as the default and as a narrow-viewport floor. A sighted visitor can't tell what a lone icon means without trying it, and it is unlikely to satisfy "conspicuous" in counsel's sense. The narrow floor is the icon and the label on two lines |
 | Watermark on the canvas | Covers data; not text to a screen reader | Yes | Yes | Rejected on screen. Reconsidered for **screenshots**, where it is the only form that travels (Phase 4) |
 | Tools → Credits entry | None | No | Hidden by embed mode | Not always visible, and needs navigation |
 | **Strip on the info panel** *(recommended)* | One line collapsed | Yes | Yes (embed keeps the info panel) | Recommended |
@@ -646,10 +663,10 @@ turns up the rest. Seven places add `.hidden` to the panel:
 
 - The strip shows while **any** visible panel's dataset carries a
   notice, not only the panel the info panel is describing. Panels
-  sharing a notice are grouped: "Research use only · panels 2, 3".
+  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2, 3".
 - Each panel with a notice carries the notice's icon on its viewport
   indicator, and `globeLabel` adds the label to the globe's accessible
-  name ("Panel 2 of 4: HRRR Smoke, Research use only"). A panel with
+  name ("Panel 2 of 4: HRRR Smoke, RESEARCH PURPOSES ONLY"). A panel with
   no notice carries nothing, which is how a research run beside an
   operational one reads at a glance.
 - Panels with different notices are listed one per line in the
@@ -674,7 +691,7 @@ a node that mixes research and operational products, it is also how a
 visitor tells them apart. A catalog filter on it (a predicate in
 `datasetFilter`) is a small later addition.
 
-![Figure 3: left, three catalog cards; a research smoke run carries a flask marker reading "Research use only", an operational satellite product carries none, and a soil moisture dataset carries a circled exclamation marker reading "Provisional". Right, two globes; panel 2's indicator carries the flask, and the info panel, describing panel 1, still shows the strip reading "Research use only, panel 2".](images/data-notice/03-catalog-and-panels.svg)
+![Figure 3: left, three catalog cards; a research smoke run carries a flask marker reading "RESEARCH PURPOSES ONLY", an operational satellite product carries none, and a soil moisture dataset carries a circled exclamation marker reading "Provisional". Right, two globes; panel 2's indicator carries the flask, and the info panel, describing panel 1, still shows the strip reading "RESEARCH PURPOSES ONLY, panel 2".](images/data-notice/03-catalog-and-panels.svg)
 
 ### Embed mode and direct links
 
@@ -767,7 +784,7 @@ first ([Phase 0](#phase-0--fix-133)).
 | Concern | Decision |
 |---|---|
 | Role | A disclosure: `<button aria-expanded aria-controls="data-notice-text">`. The full text is a plain region, not a live region |
-| Name | "Research use only. Show the full notice", from the translated template and the operator's label |
+| Name | "RESEARCH PURPOSES ONLY. Show the full notice", from the translated template and the operator's label |
 | Icon | `aria-hidden` and never the only signal: the label and the accessible name always say what the notice is. Drawn with `currentColor`, so `forced-colors` repaints it with the text |
 | Text | Written with `textContent`, carrying `dir="auto"` and `lang` from the notice (`""` when unset), the way `writeNodeLine` writes the tagline |
 | Announcement | Once per wording per page, with the dataset-loaded announcement: "HRRR Smoke carries a notice: <full text>". After that, the label alone is appended. Never repeated on repaint |
@@ -777,7 +794,7 @@ first ([Phase 0](#phase-0--fix-133)).
 | Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
 | Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
 | RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its own direction from `dir="auto"` |
-| Operator text in capitals | Shown as entered (#547). The portal hint notes that sentence case is easier to read and is read more naturally by some screen readers. A hint, never an edit |
+| Operator text in capitals | Shown as entered. GSL's wording uses capitals on purpose, for the two points that need the emphasis (Shannon, #548). The portal hint mentions once that sentence case is easier to read; it is information, never an edit. 1b checks NVDA, JAWS and VoiceOver on GSL's text, since a screen reader can spell out a short capitalised word ("NO") letter by letter |
 
 ### Localisation
 
@@ -814,7 +831,7 @@ a fixed line rendered by `chatUI`, not an instruction to the model.**
   the Communications Clearance route that a prompt change triggers
   doesn't fire.
 
-The line itself: "*Research use only* — this dataset carries a notice.
+The line itself: "*RESEARCH PURPOSES ONLY* — this dataset carries a notice.
 **Read it**", where the button expands the strip. No new LLM call is
 made, so `docs/AGENT_SDK_EVALUATION.md` and
 `docs/LLM_INTEGRATION_OPPORTUNITIES.md` are unaffected.
@@ -870,7 +887,7 @@ placeholder globe is not the data the notice describes.
   a permanent strip across their working surface would be noise they
   learn to ignore. The preview and the markers answer the question an
   author actually has ("what will visitors see on this dataset?").
-  Shannon may see it differently; recorded as an open question.
+  Shannon agreed on #548.
 
 ---
 
@@ -895,6 +912,21 @@ itself recommends.
 
 Four PRs, in this order. The first can merge dark, since nothing
 renders until the second.
+
+**Seed data.** Fixtures, screenshot scenes and this plan's figures use
+a single notice, GSL's dataset-scoped wording as Shannon supplied it
+on #548, with the icon `research`:
+
+- Label: `RESEARCH PURPOSES ONLY` (22 characters)
+- Text (244 characters): `PLEASE NOTE: This dataset is for
+  RESEARCH PURPOSES ONLY. It should not be used to make decisions
+  related to the safety of life and property. There is NO GUARANTEE
+  that the data will be updated or that this product will continue to
+  be available.`
+
+Never the rapidrefresh wording, which speaks for "the information on
+this website" and doesn't fit a notice attached to one dataset on a
+mixed node.
 
 **1a. Data, API and wire.**
 - `src/types/data-notice.ts`: type, limits, `parseDataNotice`, and a
@@ -1036,8 +1068,8 @@ results, and the HUD line and text panel in VR, as described above.
 ### Phase 4 — the notice travels with the data
 
 These are the places a visitor takes the data *off* the page, where a
-notice that exists only on screen is lost. Each is for Shannon to
-want or not:
+notice that exists only on screen is lost. Shannon wants them, in
+this order:
 
 - **Screenshots** (`screenshotService`): a caption strip with the
   label and text when noticed data is captured. This is where a
@@ -1045,9 +1077,9 @@ want or not:
 - **Zip downloads** (`zipDownloadService`): a `NOTICE.txt` beside the
   data.
 - **Share text** (`shareService`): the label appended.
-- **Desktop offline downloads:** the Rust `DownloadedDataset` index
-  stores `title` but no metadata, so an offline view would lose the
-  notice. Carry it in the index (`Desktop App Engineer` review).
+- **Desktop offline downloads,** last: the Rust `DownloadedDataset`
+  index stores `title` but no metadata, so an offline view would lose
+  the notice. Carry it in the index (`Desktop App Engineer` review).
 - **Parked:** the ISO 19115 `useLimitation` crosswalk. (The Second
   Life exhibit card, parked here before, is now part of 1d.)
 
@@ -1086,54 +1118,58 @@ want or not:
 
 ## Open questions
 
-Resolved:
+Resolved, with who answered and where:
 
-1. **Scope of the GSL notice** *(answered 2026-12-06 by the
-   maintainer).* It covers only datasets built on research-grade data.
-   Operational datasets from NODD, SOS and similar sources may need no
-   notice or a different warning. This revision is built on that
-   answer: a library of named notices, assigned per dataset, none by
-   default.
+1. **Scope of the GSL notice.** It covers only datasets built on
+   research-grade data; operational datasets from NODD, SOS and
+   similar sources may need no notice or a different one. The
+   maintainer answered it first, and Shannon confirmed it on #548.
+2. **A second wording today?** No. The research notice is the only
+   one, so seed data and screenshots use a single notice (Shannon).
+3. **Require a decision before publishing?** Yes, enforced on the
+   server (Shannon). With the node's undecided option on, the default
+   notice satisfies the rule (the maintainer); see
+   [Undecided datasets](#undecided-datasets-the-nodes-choice).
+4. **Preselect a notice for new datasets?** Yes in the form, and the
+   default also covers datasets created outside it, through the node
+   option (Shannon).
+5. **Who may take a notice off a dataset?** An editor or admin, with
+   the audit row recording who and when (Shannon).
+6. **Re-expansion cadence.** Once per wording per browser (Shannon).
+   She will come back if counsel asks for once per visit.
+7. **Screenshots, downloads and shares?** Yes: screenshots first, then
+   `NOTICE.txt` in zip downloads; the label is enough on share text;
+   the desktop offline index can follow (Shannon). Phase 4 is ordered
+   that way.
+8. **A "learn more" link?** Not for v1. Later, an admin-set `https`
+   URL on the library entry (Shannon).
+9. **Portal: preview and markers instead of a banner?** Yes (Shannon).
+10. **Language.** Set by the operator on each notice, `en` by default
+    (Shannon).
+11. **The icon.** The flask for GSL's research notice. If counsel
+    prefers the circled exclamation, that is a setting on GSL's side
+    (Shannon).
+12. **Naming on the wire.** `dataNotice` (the maintainer; Shannon is
+    content with it).
+13. **The output page.** A caption outside Second Life, the notice on
+    the exhibit card, and a node setting to refuse noticed datasets
+    (the maintainer, choosing among the options in Shannon's review).
 
-For Shannon (#547):
+Still open:
 
-2. **Is there a second wording today**, for example for operational
-   NODD products, or is the research notice the only one for now? This
-   decides the seed data and the screenshots, not the design.
-3. **Require a decision before publishing** on a node with notices
-   (proposed)? The other choice is to leave it optional and rely on
-   the *Not decided* filter.
-4. **Preselect a notice for new datasets?** The proposal is that the
-   entry marked *Preselect* is chosen in the form only; the API and
-   imports set the notice explicitly or get none.
-5. **Who may take a notice off a dataset?** The proposal is an editor
-   or admin.
-6. **Re-expansion cadence.** Once per wording per browser (proposed),
-   once per visit, or on every dataset load?
-7. **Should screenshots, downloads and shares carry the notice**
-   (Phase 4)?
-8. **Is a "learn more" link wanted** (NWS-style, to a product
-   description page)? It would be a later field.
-9. **The portal:** is the preview and markers approach acceptable in
-   place of a banner on portal pages?
-10. **Language:** should the text's language be set by the operator,
-    or default to English?
-11. **The icon:** is the flask right for GSL's research notice, or
-    would counsel prefer the plainer circled exclamation? Either is in
-    the set; this only decides what GSL picks.
+14. **Mirrored rows** (for the maintainer): show the origin's notice
+    only (proposed), or also let a local admin add a local notice to a
+    peer's dataset? Mirrored rows aren't edited locally today, so the
+    second is a new capability.
+15. **Feed propagation** (with the Federation Reviewer): touch
+    `updated_at` on the rows whose resolved notice changes (proposed),
+    or document a full resync? To settle before the feed goes live.
+16. **Does GSL refuse noticed datasets on the output page?** Its call
+    once 1d ships; the plan recommends *allow* for a node whose exhibit
+    shows research data.
 
-For the maintainer:
-
-12. **Mirrored rows:** show the origin's notice only (proposed), or
-    also let a local admin add a local notice to a peer's dataset?
-    Mirrored rows aren't edited locally today, so the second is a new
-    capability.
-13. **Feed propagation:** touch `updated_at` on the rows that
-    reference a reworded notice (proposed), or document a full
-    resync? Settle it with the Federation Reviewer before the feed
-    goes live.
-14. **Naming on the wire:** `dataNotice` (proposed, neutral) or
-    `disclaimer` (the issue's term)?
+And one check before 1d ships: the user-agent token each supported
+Second Life viewer sends, verified in-world.
 
 ---
 
