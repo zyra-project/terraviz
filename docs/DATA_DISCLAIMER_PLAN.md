@@ -26,7 +26,7 @@ default.
 - **GSL's wording.** Seed data and figures use GSL's dataset-scoped
   wording rather than the rapidrefresh site-wide text.
 
-Her answers to the open questions are recorded under
+His answers to the open questions are recorded under
 [Open questions](#open-questions).
 
 The issue calls it a *disclaimer*. This plan calls the feature a
@@ -1137,7 +1137,7 @@ Resolved, with who answered and where:
 5. **Who may take a notice off a dataset?** An editor or admin, with
    the audit row recording who and when (Shannon).
 6. **Re-expansion cadence.** Once per wording per browser (Shannon).
-   She will come back if counsel asks for once per visit.
+   He will come back if counsel asks for once per visit.
 7. **Screenshots, downloads and shares?** Yes: screenshots first, then
    `NOTICE.txt` in zip downloads; the label is enough on share text;
    the desktop offline index can follow (Shannon). Phase 4 is ordered
