@@ -35,12 +35,16 @@ away. Where this plan says "notice", read "disclaimer".
   datasets are untouched. The reasons are under
   [Where it lives](#where-it-lives-a-node-library-assigned-per-dataset).
 - **Forgetting is the risk that opt-in creates, and the plan guards
-  against it.** On a node with notices, the dataset form asks for an
-  explicit choice before publishing ("Research use only" or "No
-  notice"). Existing datasets show as *not decided* until someone
-  chooses. An admin can assign a notice to many datasets at once. A
-  notice still in use can't be deleted, and only an editor can take a
-  notice off a dataset.
+  against it.** A node can show its default notice on every dataset
+  nobody has decided for, so *No notice* becomes the explicit
+  exception; GSL will turn this on. Without that option, the server
+  refuses to publish a dataset on a node with notices until someone
+  chooses a notice or *No notice*, whether the publish comes from the
+  portal, the CLI or an import. Either way nothing reaches visitors
+  showing nothing by accident. Existing datasets show as *not decided*,
+  an admin can assign a notice to many datasets at once, a notice in
+  use can't be deleted, and only an editor can take a notice off a
+  dataset.
 - **The server puts the resolved notice on each dataset record**
   (`WireDataset.dataNotice`). Every entry point already fetches the
   dataset to show it, so the notice arrives with the data. There is no
@@ -78,6 +82,7 @@ away. Where this plan says "notice", read "disclaimer".
 | *Nice:* a caveat in chat answers | An app-authored line under the answer, not a prompt instruction | 3 |
 | *(Thread)* Minimise to a warning icon | Icon plus label by default, icon-only below ~400 px, always with an accessible name. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
 | *(Thread)* Vary per dataset, beside licensing | Assigned per dataset, in the dataset form's licensing section | 1 |
+| *(Review)* A dataset nobody decided for must not show nothing | A node option that shows the default notice on undecided datasets, and a server-side publish rule (see [Undecided datasets](#undecided-datasets-the-nodes-choice)) | 1 |
 
 ---
 
@@ -90,7 +95,9 @@ notice applies only to datasets built on research-grade data;
 operational datasets from NODD, and SOS content, need no notice or a
 different one. So the node keeps a library of named notices, each
 dataset refers to one of them or to none, and nothing is assigned
-until someone assigns it.
+until someone assigns it. What an *undecided* dataset shows meanwhile
+is the node's choice: nothing, or the node's default notice
+([below](#undecided-datasets-the-nodes-choice)).
 
 The ways to give a dataset its notice:
 
@@ -99,7 +106,7 @@ The ways to give a dataset its notice:
 | **One node-wide notice** | Changes everywhere at once | Wrongly carry the research notice | Not possible | Rejected: GSL's notice doesn't cover every dataset |
 | **Inherit the node notice, with opt-out** (this plan's first draft) | Changes at once for inheriting datasets | Each needs an editor to opt it out, so the common case becomes the exception | Free text per dataset, which fixes that wording in place | Superseded by the answer above |
 | **Copy text on create** (the thread's first proposal) | Each dataset keeps its old text until someone edits it | Fine, if nothing is copied | Copy different text | Rejected: fixes legal wording at each dataset's creation date |
-| **Library of named notices, referenced per dataset** *(recommended)* | Changes at once for every dataset referencing it | No notice unless assigned | Another library entry | Recommended |
+| **Library of named notices, referenced per dataset** *(recommended)* | Changes at once for every dataset referencing it | No notice unless assigned, or marked *No notice* where the node shows its default on undecided datasets | Another library entry | Recommended |
 
 **Reference rather than copy** is the part of the first draft that
 survives. A legal notice is revised centrally: counsel rewords one
@@ -119,7 +126,9 @@ sends only the fields in its metadata template
 (`cli/zyra-publish-from-dispatch.ts`). A notice assigned to that
 dataset in the portal survives every re-publish, so GSL's HRRR runs
 are assigned once and stay assigned. `METADATA_TEMPLATE_ALLOWED_FIELDS`
-does not gain the field.
+does not gain the field. The publish rule below doesn't reach them
+either: it runs on the draft-to-published step (`publishDataset`), and
+a run PATCHes a dataset that already exists through `updateDataset`.
 
 > **A finding along the way.** Licence and attribution are stored,
 > validated in the portal, and serialized on the wire
@@ -155,7 +164,9 @@ export interface DataNotice {
   /** The full notice, shown verbatim as one paragraph. ≤ 600 characters. */
   text: string
   /** BCP 47 tag for the text, so a screen reader on a Spanish UI reads
-   *  English wording in an English voice. `null` writes `lang=""`. */
+   *  English wording in an English voice. Set on each notice by the
+   *  operator, `en` by default. `null` only on a peer's notice that
+   *  sent none, which writes `lang=""`. */
   lang: string | null
   /** Which icon the strip draws (see "The icon"): 'research' (flask),
    *  'notice' (circled exclamation, the default) or 'info' (circled i).
@@ -168,19 +179,20 @@ export interface DataNotice {
   format and bidi characters, blank-drawing letters and lone
   surrogates). The text is one paragraph: a pasted line break becomes
   a space through `cleanDisplayLineInput`, as the display lines
-  already do. The rapidrefresh wording is about 270 characters, so
-  600 leaves room for a second organisation's longer statement
-  without inviting an essay into a strip.
+  already do. GSL's dataset-scoped wording is 244 characters, so 600
+  leaves room for a second organisation's longer statement without
+  inviting an essay into a strip.
 - **Widen only.** As with the display lines, a stored value is
   re-checked on every read, and the portal sends the whole notice on
   every save. Tightening a rule later would let the next save quietly
   clear a legally required notice.
 - **Plain text.** No markdown and no links in v1. Links in operator
   text are a phishing surface on a page visitors trust, and plain
-  text goes through `textContent` with no sanitizer involved. An
-  optional "learn more" URL (NWS links each experimental product to
-  its product description document) is a reasonable later field. It
-  is recorded as an open question.
+  text goes through `textContent` with no sanitizer involved. A
+  "learn more" link (NWS links each experimental product to its
+  product description document) isn't needed for v1. Its later shape
+  is an admin-set `https` URL on the library entry, sent as `url` in
+  the wire object, which is additive.
 - **`parseDataNotice(value): DataNotice | null`** is fail-closed: a
   malformed value is no notice, never a partial one. The SPA runs the
   same parse on what arrives, because a static snapshot or a peer may
@@ -193,9 +205,10 @@ CREATE TABLE data_notices (
   id          TEXT PRIMARY KEY,            -- ULID
   label       TEXT NOT NULL,               -- ≤ 40, unique ignoring case
   text        TEXT NOT NULL,               -- ≤ 600, one paragraph
-  lang        TEXT,                        -- BCP 47, or NULL
+  lang        TEXT NOT NULL DEFAULT 'en',  -- BCP 47
   icon        TEXT NOT NULL DEFAULT 'notice',  -- research | notice | info
-  is_default  INTEGER NOT NULL DEFAULT 0,  -- preselected for a new dataset in the form
+  is_default  INTEGER NOT NULL DEFAULT 0,  -- the default: preselected in the form, and
+                                           -- shown on undecided datasets if the node says so
   created_by  TEXT NOT NULL,
   created_at  TEXT NOT NULL,
   updated_by  TEXT NOT NULL,
@@ -208,11 +221,20 @@ CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE i
 
 ALTER TABLE datasets ADD COLUMN data_notice_id TEXT REFERENCES data_notices(id);
 ALTER TABLE datasets ADD COLUMN data_notice_decided_at TEXT;
+ALTER TABLE datasets ADD COLUMN data_notice_decided_by TEXT REFERENCES publishers(id);
+
+ALTER TABLE node_settings ADD COLUMN data_notice_undecided TEXT;  -- 'none' | 'default'; NULL is 'none'
+ALTER TABLE node_settings ADD COLUMN data_notice_output TEXT;     -- 'allow' | 'refuse'; NULL is 'allow'
 ```
 
-0028's note applies to the two `ALTER`s: SQLite splices an added
-column onto the last column line of the stored `CREATE TABLE` text, so
-no trailing comment goes there.
+0028's note applies to every `ALTER`: SQLite splices an added column
+onto the last column line of the stored `CREATE TABLE` text, so the
+migration itself carries no trailing comment on those lines (the
+comments above are for this plan). The two `node_settings` columns sit
+beside `embed_policy_json` (0057) rather than in `features_json`,
+because feature toggles fail open to *on*, and these two must default
+to the plan's behaviour when unset. `data_notice_output` is the output
+page's setting ([below](#the-output-page-and-second-life)).
 
 The first draft stored a single notice as a `node_settings` column. A
 library needs a table:
@@ -239,19 +261,60 @@ legally required notice is an admin's decision.
 **`data_notice_decided_at` separates "no notice" from "nobody has
 decided".** `data_notice_id` set means that notice; `NULL` with a
 decision means an explicit *No notice*; `NULL` with no decision means
-undecided. Every dataset that exists when a node's first notice is
-created starts undecided, which gives the portal a worklist rather
-than a silent default. A node whose library stays empty never sees any
-of this.
+undecided. `data_notice_decided_by` records who chose, beside when.
+Every dataset that exists when a node's first notice is created starts
+undecided, which gives the portal a worklist. A node whose library
+stays empty never sees any of this.
+
+### Undecided datasets: the node's choice
+
+An undecided dataset shows nothing unless the node says otherwise.
+That leaves every dataset that exists when a node creates its first
+notice unwarned until someone triages it, and a dataset created
+through the API, the CLI or an import with no choice is undecided too.
+For a safety-of-life notice that is the wrong way to fail (Shannon's
+review, point 1), so the node chooses:
+
+| `data_notice_undecided` | An undecided dataset shows | *No notice* means |
+|---|---|---|
+| `none` *(default, and when unset)* | nothing | the same as undecided, on screen |
+| `default` | the library's default notice | the explicit exception, made per dataset or in bulk |
+
+- **GSL turns it on.** Its research notice is the default entry, every
+  dataset carries it until someone marks it *No notice*, and the bulk
+  assign drawer clears operational datasets in a few passes.
+- **It needs a default.** Turning the option on without a default
+  entry is refused (409 `no_default_notice`). While it is on, the
+  default entry can't be unmarked or deleted (409 `default_in_use`):
+  marking another entry as the default moves it in one write, and the
+  option comes off first if the library is to have no default.
+- **The card counts both.** The default entry's usage reads "assigned
+  to 12 datasets, and shown on 180 undecided ones", each count linking
+  to the filtered dataset list.
+- **This node's rows only.** A peer's dataset carries the peer's
+  notice or none ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)).
+  A node's default never applies to someone else's data.
+- **It counts as a choice at publish.** With the option on, the
+  publish rule (below) is met by the default, so an import or a CLI
+  publish that sends no choice goes through and shows the default.
+  With it off, the same publish is refused. Either way the dataset
+  carries a notice or the publish fails; neither path is silent.
+- **Turning it on or off, moving the default, or rewording the default
+  while it is on** changes the resolved notice of every undecided row.
+  The same write touches those rows' `updated_at`, as a rewording does
+  ([below](#two-federation-subtleties)).
+- **Admin-only and audited**, through the existing `node_settings.update`
+  event.
 
 ### Resolution: what ends up on the wire
 
 | Dataset | Row's origin | `dataNotice` on the wire |
 |---|---|---|
 | Assigned a notice | this node | that notice, as the library holds it now |
-| No notice (decided or undecided) | this node | absent |
-| Mirrored from a peer that sent a notice | peer | the origin's notice ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)) |
-| Mirrored from a peer that sent none | peer | absent *(open question: may a local notice be added?)* |
+| Marked *No notice* | this node | absent |
+| Undecided, option `none` | this node | absent |
+| Undecided, option `default` | this node | the default notice, as the library holds it now |
+| Mirrored from a peer | peer | whatever the peer sent, stored with the rest of its record ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)) |
 
 ---
 
@@ -261,9 +324,11 @@ of this.
 
 `serializeDataset` reads the notice off the row. The queries behind
 its four callers (the catalog, `datasets/:id`, the preview route and
-the federation feed) fetch it with a `LEFT JOIN data_notices`, so the
-serializer stays pure and the notice arrives in the same query as the
-data it describes. The field is an object so a later `url` is
+the federation feed) fetch it with two `LEFT JOIN`s on `data_notices`:
+the assigned entry, and the default entry for an undecided row when
+`node_settings.data_notice_undecided` is `default`, that setting read
+by a scalar subquery in the same statement. The serializer stays pure
+and the notice arrives in the same query as the data it describes. The field is an object so a later `url` is
 additive, and it is omitted when absent, as the licence fields are.
 
 - `public/schema/v1/dataset.schema.json`: an optional `dataNotice`
@@ -310,10 +375,30 @@ the text), so this response is unchanged.
   the ids, and busts the snapshot once. This is the bulk path for
   triaging a node's existing datasets.
 - **Dataset create and update** accept `data_notice_id` (an id or
-  `null`) and stamp `data_notice_decided_at`. An unknown id is a field
-  error. Changing an assigned notice to `null` needs
-  `content.publish.any` (editor or admin), and the write records who
-  made the choice and when.
+  `null`) and stamp `data_notice_decided_at` and `data_notice_decided_by`.
+  An unknown id is a field error. Changing an assigned notice to `null`
+  needs `content.publish.any` (editor or admin), and the update's
+  `dataset.update` audit row carries the old and new notice with who
+  and when.
+- **The publish rule is a server rule.** `publishDataset` refuses the
+  draft-to-published step with a field error (`data_notice`,
+  `required`, 400, the shape the licence rule returns) when the
+  library has at least one entry, the row has no decision, and the
+  node's undecided option is not `default`. It is added to
+  `validateForPublish` (`functions/api/v1/_lib/validators.ts`), which
+  stays pure: `publishDataset` reads the library count and the option
+  and passes them in, as it already reads the row. A check only in the
+  form would be bypassed by a CLI or service-token publish. Scheduled
+  runs are unaffected, since they never take that step.
+- **The CLI and imports send the choice.** The CLI's dataset fields
+  gain `data_notice_id` (`none` for *No notice*), and `import-snapshot`
+  gains `--data-notice <id|none>` for the rows it imports, so an
+  operator can import SOS content as *No notice* in one run. On a node
+  whose option is `default` they may leave it out.
+- **The node option** is saved through `PUT /api/v1/publish/node-settings`,
+  which already takes `{ embedding }` alone from the Embedding card:
+  it gains `{ dataNotices: { undecided, output } }`, admin-only, with
+  the 409s above.
 - Every notice write and every assignment busts `catalog:snapshot:v2`,
   and a reworded notice touches the rows that reference it (below).
 
@@ -339,18 +424,21 @@ extend.
    text until its next full sync. (The no-cursor catalog is fine,
    since its snapshot is rebuilt.) References make the fix bounded:
    the notice update touches `updated_at` on exactly the rows that
-   reference it, in the same batch, so the feed carries them. That is
+   reference it, in the same batch, so the feed carries them. The
+   undecided option widens "the rows that reference it" to the
+   undecided rows whenever the default is involved. That is
    the recommendation, to confirm with the Federation Reviewer, since
    `updated_at` may wake jobs keyed on it. The feed is gated off in
    production (federation-scoping.md, 2026-11-02 amendment), so this
    lands before it matters.
 2. **Mirrored rows ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)).**
-   A peer's row arrives with its resolved notice. The mirror step
-   stores it in a column of its own (`origin_data_notice_json`), not
-   as a library reference. The wording belongs to the peer, and a
-   local admin editing a local entry must not change what a peer's
-   dataset says. The column is added in Phase 2, when the code that
-   reads it lands, following 0058's rule against columns nothing reads.
+   A peer's rows are stored whole, as the wire carried them, in
+   `federated_datasets.payload_json` (0058), and that table is never
+   joined with `datasets`. So a peer's `dataNotice` is mirrored as the
+   peer sent it, with no migration, and no local library entry, local
+   default or local admin can change what a peer's dataset says. The
+   first revision of this plan proposed an `origin_data_notice_json`
+   column on `datasets`, which misread where mirrored rows live.
 
 ### Failure modes, honestly
 
@@ -365,12 +453,15 @@ extend.
   its catalog, and a one-off failure isn't mistaken for "no notices".
 - **Under-warning: the failure mode opt-in creates.** A research
   dataset nobody assigned shows nothing, and looks fine. The guards:
-  publishing needs an explicit decision, existing datasets are listed
-  as *not decided*, bulk assignment makes triage a few minutes' work,
-  a notice in use can't be deleted, and only an editor can take a
-  notice off a dataset. What remains is a person deliberately marking
-  a research dataset *No notice*, which is a decision the audit trail
-  records with who and when.
+  the node option shows the default on undecided datasets; without it,
+  the server refuses to publish without a decision; existing datasets
+  are listed as *not decided*; bulk assignment makes triage a few
+  minutes' work; a notice in use can't be deleted; and only an editor
+  can take a notice off a dataset. What remains is a person
+  deliberately marking a research dataset *No notice*, which the audit
+  trail records with who and when. On a node with the option off,
+  datasets published before the first notice still show nothing until
+  triaged; the *Not decided* filter is their worklist.
 - **A peer that strips the field** before re-serving a mirrored row
   defeats it. That is out of any node's control.
 
@@ -638,28 +729,34 @@ placeholder globe is not the data the notice describes.
   card. Each entry has a label (counter at 40), the text (counter at
   600), an optional language, the icon (three choices, each shown in a
   sample strip, with *Circled exclamation* selected for a new entry),
-  *Preselect for new datasets*, a usage
+  *Default* (preselected in the form), a usage
   count that links to the dataset list filtered to that notice, and a
   **live preview rendered by the SPA's own module**, collapsed and
   expanded, so what the admin approves is pixel-for-pixel what
   visitors get. Delete is disabled while a notice is in use and says
   how many datasets use it. *Assign to datasets…* opens a drawer with
   catalog search (reusing the Events tab's `dataset-search.ts`) to
-  give many datasets that notice, or *No notice*, at once. The hint
-  carries the sentence-case advice and says a change reaches visitors
-  within about five minutes.
+  give many datasets that notice, or *No notice*, at once. Above the
+  entries, the node's choice for undecided datasets: *Show nothing* or
+  *Show the default notice*, with the count of undecided datasets it
+  affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)).
+  The hint carries the sentence-case advice and says a change reaches
+  visitors within about five minutes.
 - **The dataset form** (Phase 1). A *Data notice* select in *Licensing
   & attribution*: *No notice* plus each library entry, with the chosen
-  text previewed beneath. A new dataset starts on the preselected
-  entry, if there is one; that is the thread's "populates new
-  datasets", as a reference rather than a copy. On a node with a
-  library, the readiness checklist requires a choice before
-  publishing, as it requires a licence. Changing an assigned notice to
-  *No notice* needs an editor or admin, and authors see why. On a node
-  whose library is empty, the field doesn't appear.
+  text previewed beneath. A new dataset starts on the default entry,
+  if there is one; that is the thread's "populates new datasets", as a
+  reference rather than a copy. On a node with a library, the
+  readiness checklist shows the server's publish rule as an item, as
+  it shows the licence rule; the server is what enforces it. Changing
+  an assigned notice to *No notice* needs an editor or admin, and
+  authors see why. On a node whose library is empty, the field
+  doesn't appear.
 - **The dataset list and detail** (Phase 1) show each dataset's
   notice, with a filter for each notice, *No notice* and *Not
-  decided*. The last is the worklist for a node's existing datasets.
+  decided*. The last is the worklist for a node's existing datasets,
+  and reads *Not decided (showing the default)* when the node's option
+  is on.
 - **Not a visitor banner on every portal page**, as #547's
   nice-to-have imagines. The portal's audience writes the notice, and
   a permanent strip across their working surface would be noise they
@@ -694,8 +791,9 @@ renders until the second.
 **1a. Data, API and wire.**
 - `src/types/data-notice.ts`: type, limits, `parseDataNotice`, and a
   test.
-- `migrations/catalog/0062_data_notices.sql` (the library table and
-  the two dataset columns) and `schema/catalog-schema.sql`.
+- `migrations/catalog/0062_data_notices.sql` (the library table, the
+  three dataset columns and the two `node_settings` columns) and
+  `schema/catalog-schema.sql`.
 - `functions/api/v1/_lib/data-notice-store.ts` (new): library reads
   and writes with usage counts, validation, the assignment batch, and
   touching referencing rows on a rewording.
@@ -703,8 +801,13 @@ renders until the second.
   and `data-notices/assign.ts` (new): the routes above, with the 503
   without 0062, audit rows with previous and new text, and snapshot
   busts.
-- Dataset mutations: `data_notice_id`, `data_notice_decided_at`, and
-  the editor gate on removal.
+- Dataset mutations: `data_notice_id`, the decision stamp (when and
+  who), and the editor gate on removal. `validators.ts`: the publish
+  rule in `validateForPublish`, fed by `publishDataset`.
+- `publish/node-settings.ts`: `dataNotices.undecided` and
+  `dataNotices.output`, with `no_default_notice` and `default_in_use`.
+- `cli/`: `data_notice_id` among the dataset fields, and
+  `import-snapshot --data-notice`.
 - `catalog-store.ts` and the detail, preview and feed queries: the
   join, with a missing-table fallback. `dataset-serializer.ts`: the
   field.
@@ -718,8 +821,11 @@ renders until the second.
   with a notice, without one, and on a database without 0062; the
   routes (admin-only writes, field errors, `notice_in_use`, migration
   missing, audit, busts); assignment (bulk cap, the editor gate on
-  removal, the decision stamp); and that a rewording touches exactly
-  the referencing rows.
+  removal, the decision stamp); that a rewording touches exactly the
+  referencing rows, and the undecided rows when the default is
+  involved; the publish rule (refused undecided with the option off,
+  allowed with it on, no rule on an empty library, never applied to an
+  update); and the resolution table row by row.
 
 **1b. The public SPA.**
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
@@ -765,19 +871,22 @@ it):
 - The full text is readable in place.
 - Rewording a notice shows on a newly loaded page, on every dataset
   that uses it, within about five minutes, with no rebuild.
-- A notice in use can't be deleted, and a research dataset can't be
-  published on a node with notices without a choice being made.
+- A notice in use can't be deleted. With the undecided option off, a
+  dataset can't be published on a node with notices without a choice,
+  through the portal, the CLI or the API. With it on, an undecided
+  dataset shows the default notice.
 
 ### Phase 2 — mirrored datasets carry their origin's notice
 
-- `migrations/catalog/0063_origin_data_notice.sql`: one column on
-  `datasets` (`origin_data_notice_json`). The federation mirror's
-  apply step stores a peer's notice there, and the serializer and
-  resolution table serve it.
-- Small, and it can wait: the feed is gated off in production, and no
-  peer serves notices until Phase 1 is deployed somewhere.
-- **Review:** a migration on `datasets` and federation code, both
-  high-scrutiny (see [Review routing](#review-routing)).
+- **No migration.** The subscriber stores each peer row whole in
+  `federated_datasets.payload_json`, so a peer's `dataNotice` is
+  already kept once Phase 1 is deployed on the peer.
+- What remains is reading it: wherever mirrored rows are first shown
+  to visitors, the notice goes through `parseDataNotice` and the same
+  strip. Nothing shows mirrored rows yet, so this phase lands with
+  whatever first does.
+- **Review:** federation code, high-scrutiny (see
+  [Review routing](#review-routing)).
 
 ### Phase 3 — Orbit and VR
 
@@ -899,7 +1008,7 @@ reviewed it.
 | Touches | Reviewer(s) | Phase |
 |---|---|---|
 | `src/ui/**`, `src/styles/**` | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 3 |
-| `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer` (migration first: CI applies migrations to remote D1 on push to `main`) | 1a, 2 |
+| `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer` (migration first: CI applies migrations to remote D1 on push to `main`) | 1a |
 | `dataset-serializer.ts`, `catalog-store.ts`, `public/schema/v1/**`, `docs/protocol/**`, `docs/CATALOG_FEDERATION_PROTOCOL.md`, a migration on `datasets`, `docs/EMBED_URL_GRAMMAR.md`, `src/services/dataService.ts` inbound copy, the federation mirror | `TerraViz Federation Reviewer` | 1a, 1b, 2 |
 | `functions/api/v1/publish/**` | `Application Security Engineer`, `API Platform Engineer`, plus `Code Reviewer` | 1a |
 | `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c |
@@ -915,9 +1024,9 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 | Phase | New | Changed |
 |---|---|---|
 | 0 | — | `src/ui/disclosureBanner.ts`, `src/styles/browse.css`, scenes |
-| 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
+| 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
-| 2 | `migrations/catalog/0063_origin_data_notice.sql` | federation mirror apply, serializer |
+| 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
 | 4 | — | `screenshotService.ts`, `zipDownloadService.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs` |
