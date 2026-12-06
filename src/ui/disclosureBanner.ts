@@ -224,15 +224,17 @@ function wireBannerHandlers(): void {
 
   document
     .getElementById('disclosure-banner-settings')
-    ?.addEventListener('click', (ev) => {
+    ?.addEventListener('click', () => {
       // Opening settings counts as engagement — dismiss the banner
       // so the user isn't pestered by it after they've acted. The
       // dialog takes focus, and returns it on close to where it was
-      // before the banner: the button that opened it is gone.
-      const trigger = ev.currentTarget as HTMLElement
+      // before the banner, since the button that opened it goes with
+      // the banner. Where that is unknown (a mouse click in Safari,
+      // whose buttons take no focus, or focus that never left
+      // <body>), it is given nothing rather than the removed button.
       const back = focusBeforeNotice
       dismiss({ restoreFocus: false })
-      openPrivacyUI(back?.isConnected ? back : trigger)
+      openPrivacyUI(back?.isConnected ? back : null)
     }, { once: true })
 }
 

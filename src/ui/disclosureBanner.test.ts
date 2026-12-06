@@ -16,12 +16,12 @@ import { closePrivacyUI, disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 
-/** Force the window to a viewport size for the duration of the test.
- *  The stubs are torn down by `vi.unstubAllGlobals()` in afterEach
- *  (vi.restoreAllMocks alone does NOT reset stubGlobal stubs). */
 /** announcePolite writes on the next frame. */
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()))
 
+/** Force the window to a viewport size for the duration of the test.
+ *  The stubs are torn down by `vi.unstubAllGlobals()` in afterEach
+ *  (vi.restoreAllMocks alone does NOT reset stubGlobal stubs). */
 function setViewport(width: number, height: number): void {
   vi.stubGlobal('innerWidth', width)
   vi.stubGlobal('innerHeight', height)
