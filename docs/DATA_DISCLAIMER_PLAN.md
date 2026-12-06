@@ -1064,6 +1064,7 @@ it, and Shannon's review):
 
 The app-authored caveat in `chatUI` for load actions and analysis
 results, and the HUD line and text panel in VR, as described above.
+VR waiting until this phase is acceptable to GSL (Shannon, on #548).
 
 ### Phase 4 — the notice travels with the data
 
