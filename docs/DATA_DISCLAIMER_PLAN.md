@@ -56,6 +56,10 @@ away. Where this plan says "notice", read "disclaimer".
   opens expanded the first time a visitor meets each wording, and is
   compact after that. It is not a top banner, a modal or a lone icon;
   the reasons are in [the UI section](#ui-design).
+- **The output page and Second Life carry it too.** The public output
+  page draws a caption in an ordinary browser, the Second Life exhibit
+  shows the notice from its card, and a node can keep noticed datasets
+  off the output page entirely.
 - **Orbit's caveat is written by the app, not by the model.** It is a
   fixed, translated line under any answer that offers, loads or
   measures a dataset with a notice. The operator's and peers' text
@@ -82,6 +86,7 @@ away. Where this plan says "notice", read "disclaimer".
 | *Nice:* a caveat in chat answers | An app-authored line under the answer, not a prompt instruction | 3 |
 | *(Thread)* Minimise to a warning icon | Icon plus label by default, icon-only below ~400 px, always with an accessible name. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
 | *(Thread)* Vary per dataset, beside licensing | Assigned per dataset, in the dataset form's licensing section | 1 |
+| *(Review)* The public output page | A caption outside Second Life, the notice on the exhibit card, and a node setting that keeps noticed datasets off the output page (see [The output page](#the-output-page-and-second-life)) | 1d |
 | *(Review)* A dataset nobody decided for must not show nothing | A node option that shows the default notice on undecided datasets, and a server-side publish rule (see [Undecided datasets](#undecided-datasets-the-nodes-choice)) | 1 |
 
 ---
@@ -681,6 +686,72 @@ it. One honest limit: a host page can crop its `<iframe>` so the
 bottom-start corner is off-screen. No node can prevent that, and the
 grammar says so.
 
+### The output page and Second Life
+
+`/output/output?dataset=<id>` is the web output page: a 2:1 picture of
+the globe that a Second Life globe uses as its texture, and also a
+public address anyone can open or embed
+(`docs/SECOND_LIFE_COMPAT.md` §7). It fetches the same dataset record
+the app does (`webDataset.ts`), so the notice reaches it once 1a
+ships. What it lacks is anywhere to show it: the page is a texture,
+with no chrome by design. Shannon's review (point 4) asked for a
+caption when the page is opened in an ordinary browser, or a node
+setting that refuses noticed datasets. The plan does both, plus the
+exhibit card:
+
+| Where the page is | What carries the notice |
+|---|---|
+| An ordinary browser, or a site embedding the page | A caption on the page |
+| A Second Life viewer | The exhibit's floating text and *About*, from the exhibit card. Not the page: whatever the page draws is painted onto the sphere |
+| A node that refuses noticed datasets on the output page | Nothing needs to: the page shows the idle Earth, and the exhibit card marks the dataset not showable |
+| A desktop output window (an SOS sphere, a dome) | Unchanged: the operator sees the notice in the control window, and an installation uses its own signage ([Non-goals](#non-goals)) |
+
+- **The caption.** A band along the bottom of the page with the icon,
+  the label and the full text, always expanded, carrying
+  `role="note"`, the notice's `lang` and `dir="auto"`. It is drawn in
+  the letterbox under the picture when `fit=contain` leaves room, and
+  over the picture's bottom edge when it doesn't. It has no "Read
+  notice" control because the output page has no translated strings
+  (its bundle stays clear of the i18n runtime), so everything it shows
+  is the operator's own text. It sits above the debug HUD.
+- **Not in a Second Life viewer.** The page leaves the caption out when
+  its user agent says it is running in a Second Life viewer's media
+  browser. Of the signals that could say so, the user agent is the one
+  a site embedding the page can't set. A URL parameter could be copied
+  by anyone, and `fit=fill`, which Second Life uses, is one. The exact
+  token is **unverified**: the viewer's media code sets its browser
+  user agent to include the viewer's version (`setBrowserUserAgent`),
+  but what Linden Lab's viewer and Firestorm actually send has to be
+  checked in-world before 1d ships. A viewer the check misses gets the
+  caption on its sphere, which is ugly but never a missing notice.
+- **The exhibit card.** `GET /api/exhibit/v1/datasets/{id}` gains
+  `noticeLabel` and `noticeText`, empty strings when there is none (the
+  card's convention for an absent value). The notice is sent whole and
+  never cut, ahead of the abstract, which takes what's left of the
+  2,048-byte budget. A notice that can't fit whole (600 characters of a
+  non-Latin script can pass 1,800 bytes) is sent as its label alone,
+  and *About* points to the dataset's page for the text. The info
+  script puts the label on the floating text after the title, and the
+  full notice first in *About*. Scripts already rezzed ignore the new
+  keys and keep working, but show no notice until they are updated, so
+  on a node whose exhibit shows noticed datasets, updating them is part
+  of turning notices on.
+- **The refuse setting.** `node_settings.data_notice_output`, `allow` by
+  default or `refuse`, shown on the notice library card as *Show
+  datasets with a notice on the output page*. With `refuse`, the page
+  reads the record, finds a notice, and shows the idle Earth instead
+  of loading the media, and the exhibit card sets `showable: false` so
+  an in-world script doesn't offer the dataset. This is enforced by the
+  node's own surfaces, not by access control: the record and the media
+  stay public, because the app needs them, so a third party could
+  still build a page that shows them. What it guarantees is that this
+  node's own output page and exhibit never show a noticed dataset.
+
+Whether to refuse is GSL's call. For a node whose exhibit shows
+research data, *allow* with the card and the caption is the useful
+setting; *refuse* is for a node whose counsel wants research data off
+textures entirely.
+
 ### Coexisting with the privacy banner (and #133)
 
 The privacy banner sits top-centre and the strip bottom-start, so
@@ -774,7 +845,9 @@ placeholder globe is not the data the notice describes.
   give many datasets that notice, or *No notice*, at once. Above the
   entries, the node's choice for undecided datasets: *Show nothing* or
   *Show the default notice*, with the count of undecided datasets it
-  affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)).
+  affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)),
+  and *Show datasets with a notice on the output page*
+  ([The output page](#the-output-page-and-second-life)).
   The hint carries the sentence-case advice and says a change reaches
   visitors within about five minutes.
 - **The dataset form** (Phase 1). A *Data notice* select in *Licensing
@@ -820,7 +893,7 @@ itself recommends.
 
 ### Phase 1 — notices, assigned per dataset, end to end
 
-Three PRs, in this order. The first can merge dark, since nothing
+Four PRs, in this order. The first can merge dark, since nothing
 renders until the second.
 
 **1a. Data, API and wire.**
@@ -901,8 +974,31 @@ renders until the second.
   field and the filtered list, and a smoke assertion that assigning a
   notice in the form shows it in the preview.
 
+**1d. The output page and the exhibit card.** After 1b, and before a
+node whose exhibit shows research datasets turns notices on.
+- `src/output/webDataset.ts`: returns the parsed notice beside the
+  `MirroredDataset`, rather than adding it to the protocol type the
+  desktop link shares. `src/output/webNotice.ts` (new): the caption,
+  and the viewer check as a pure function. `webOutput.ts`: shows the
+  caption and applies the refuse setting. `output.html`, `output.css`.
+- `functions/api/v1/_lib/exhibit-reads.ts`: `noticeLabel` and
+  `noticeText`, the budget rule, and `showable` under `refuse`. The
+  card's query resolves the notice the way the catalog does, undecided
+  default included.
+- `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and its
+  README: the label on the floating text, the notice first in *About*.
+- `docs/SECOND_LIFE_COMPAT.md` (the card's shape) and
+  `docs/EMBED_URL_GRAMMAR.md` (the output page keeps the caption, and
+  no parameter removes it).
+- **Tests:** the caption decision (with and without a notice, viewer
+  or not, letterbox room or not); the refuse setting on the page and
+  on `showable`; a card with a 600-character notice in a three-byte
+  script, which must keep the notice whole and drop to the label only
+  if it can't; and a screenshot scene of the output page with a
+  notice.
+
 **Phase 1 acceptance** (#547's own list, as the answer above scopes
-it):
+it, and Shannon's review):
 - Empty library: no `dataNotice` on any record, nothing rendered, no
   new field in the form, and screenshot diffs against `main` are empty.
 - A notice assigned to a dataset: the strip on the default globe,
@@ -912,6 +1008,9 @@ it):
 - The full text is readable in place.
 - Rewording a notice shows on a newly loaded page, on every dataset
   that uses it, within about five minutes, with no rebuild.
+- The output page shows the caption in a browser and not in a Second
+  Life viewer, the exhibit card carries the notice, and with `refuse`
+  neither shows a noticed dataset.
 - A notice in use can't be deleted. With the undecided option off, a
   dataset can't be published on a node with notices without a choice,
   through the portal, the CLI or the API. With it on, an undecided
@@ -949,9 +1048,8 @@ want or not:
 - **Desktop offline downloads:** the Rust `DownloadedDataset` index
   stores `title` but no metadata, so an offline view would lose the
   notice. Carry it in the index (`Desktop App Engineer` review).
-- **Parked:** the Second Life exhibit card (it already reads dataset
-  records, so it could show the field) and the ISO 19115
-  `useLimitation` crosswalk.
+- **Parked:** the ISO 19115 `useLimitation` crosswalk. (The Second
+  Life exhibit card, parked here before, is now part of 1d.)
 
 ---
 
@@ -959,11 +1057,12 @@ want or not:
 
 - **The idle Earth.** With no dataset loaded, the screen shows NASA's
   Blue Marble basemap, not the node's data, so the notice doesn't
-  show there. *(To confirm with Shannon.)*
-- **Output windows and the web output page** (`src/output/`, SOS
-  spheres, domes, Second Life). They render a texture for a physical
-  surface with no chrome by design. The operator sees the notice in
-  the control window; a physical installation uses its own signage.
+  show there (confirmed by Shannon).
+- **Desktop output windows** (SOS spheres, domes, projector rigs).
+  They render a texture for a physical surface with no chrome by
+  design. The operator sees the notice in the control window; a
+  physical installation uses its own signage. The web output page and
+  Second Life are covered ([above](#the-output-page-and-second-life)).
 - **A visitor acknowledgement or click-through.** Acknowledgement
   ("I agree") is a terms-of-use mechanism with consent semantics,
   well beyond a notice. If counsel requires it, that is a separate
@@ -1048,10 +1147,12 @@ reviewed it.
 
 | Touches | Reviewer(s) | Phase |
 |---|---|---|
-| `src/ui/**`, `src/styles/**` | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 3 |
+| `src/ui/**`, `src/styles/**`, the output page's caption | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 1d, 3 |
 | `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer` (migration first: CI applies migrations to remote D1 on push to `main`) | 1a |
 | `dataset-serializer.ts`, `catalog-store.ts`, `public/schema/v1/**`, `docs/protocol/**`, `docs/CATALOG_FEDERATION_PROTOCOL.md`, a migration on `datasets`, `docs/EMBED_URL_GRAMMAR.md`, `src/services/dataService.ts` inbound copy, the federation mirror | `TerraViz Federation Reviewer` | 1a, 1b, 2 |
 | `functions/api/v1/publish/**` | `Application Security Engineer`, `API Platform Engineer`, plus `Code Reviewer` | 1a |
+| The exhibit reads (`exhibit-reads.ts`), whose shapes rezzed scripts depend on | `API Platform Engineer` | 1d |
+| The output page (`src/output/webOutput.ts`, `webDataset.ts`) | `TerraViz Federation Reviewer` (the embed grammar's readers) | 1d |
 | `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c |
 | `src-tauri/**` (offline index) | `Desktop App Engineer` | 4 |
 | Any other code | `Code Reviewer` | all |
@@ -1068,6 +1169,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
+| 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
 | 4 | — | `screenshotService.ts`, `zipDownloadService.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs` |
