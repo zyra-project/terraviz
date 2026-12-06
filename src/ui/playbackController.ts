@@ -177,9 +177,13 @@ const ARROW_OWNERS = [EDITABLE, 'video[controls], audio[controls]', MOVABLE_POIN
  *  link sits in rather than acting somewhere else. */
 const SPACE_OWNERS = [ARROW_OWNERS, 'button, a[href], summary', byRole(SPACE_OWNER_ROLES)].join(', ')
 
-/** Places whose keys are their own: a dialog, and the open browse
- *  panel, whose catalog views (graph, map, timeline) take the arrows. */
-const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden)'
+/** Places whose keys are their own: a dialog, the open browse panel,
+ *  whose catalog views (graph, map, timeline) take the arrows, and the
+ *  first-launch privacy banner, which scrolls from its buttons when its
+ *  height cap is reached. Without it, with a video loaded (a first visit
+ *  through a shared `/dataset/…` link), Home, End and the arrows on
+ *  "Got it" drove the dataset rather than the banner. */
+const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden), #disclosure-banner'
 
 /** The parts of a `KeyboardEvent` the decision reads. */
 export type ShortcutKeyEvent = Pick<

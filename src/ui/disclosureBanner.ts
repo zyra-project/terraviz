@@ -229,10 +229,16 @@ function wireBannerHandlers(): void {
       // so the user isn't pestered by it after they've acted. The
       // dialog takes focus, and returns it on close to where it was
       // before the banner, since the button that opened it goes with
-      // the banner. Where that is unknown (a mouse click in Safari,
-      // whose buttons take no focus, or focus that never left
-      // <body>), it is given nothing rather than the removed button.
-      const back = focusBeforeNotice
+      // the banner. A press that moves no focus (a mouse click in
+      // Safari, whose buttons take none, or a screen reader that
+      // activates without moving it) records no return point, and
+      // focus is then still where it was: that is where it goes back.
+      // Otherwise the dialog is given nothing, not the removed button.
+      const active = document.activeElement
+      const back = focusBeforeNotice ??
+        (active instanceof HTMLElement && active !== document.body && !active.closest('#disclosure-banner')
+          ? active
+          : null)
       dismiss({ restoreFocus: false })
       openPrivacyUI(back?.isConnected ? back : null)
     }, { once: true })

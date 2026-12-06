@@ -1124,7 +1124,12 @@ and the tabs stay put.
   they are on screen. Dismissing the banner from the keyboard used to
   drop focus to `<body>` while the catalog moved up under it. Now it
   returns focus to where it was before entering the notice, and so
-  does the privacy dialog when opened from the banner.
+  does the privacy dialog when opened from the banner. A press that
+  moves no focus (a Safari click, a screen reader activating in place)
+  returns it to where focus still is. The banner is also a key-owning
+  region for the page's playback keys, so with a video loaded (a first
+  visit through a shared `/dataset/…` link) Home, End and the arrows
+  on its buttons are the banner's, not the dataset's.
 - **The announcement.** Separately, and a bug of its own: the banner
   was an `aria-live` region, which is read when its content changes,
   and it arrived with its content already in it, so a screen reader
@@ -1166,6 +1171,30 @@ title and the start of its search box. And at the 1.5× UI scale on a
 screen 320–360 px wide, the small-screen badge touches the Catalog
 pill's edge.
 
+One gap is this change's own, and also left for later. At large text in
+the empty catalog, the half-window cap can leave "Got it" below the
+fold inside the banner on load. The reviewer's sweep (601–1366 px wide,
+481–820 tall) found this at 46 of 160 overflowing sizes at a 40 px font
+and 2 of 45 at 32 px. Only the platform scrollbar says there is more,
+and macOS, iOS and Android hide it by default. It is a usability
+problem rather than a WCAG failure: a wheel, touch or the scrollbar
+reaches the button, and Tab does. Every cue tried that changes the
+banner's style after load broke keyboard scrolling of it in Chromium,
+which is the Level A requirement:
+
+| Cue tried | Keyboard failures (of 11 sizes) |
+|---|---|
+| Buttons stuck to the banner's foot | 6, all at 40 px |
+| A bottom fade, toggled as more lies below | 2 |
+| The fade kept, its height varied by scroll position | 6 |
+| The same, updated only after scrolling stops | 5 |
+
+A fade fixed from load kept keyboard scrolling working, but it fades
+"Got it" too, once scrolled to the end. A cue that changes nothing on
+the banner itself, such as a hint beside it, is still open. So is a
+taller cap: at 32 px, the sizes that hide "Got it" fit with the catalog
+still getting 93–136 px.
+
 - **Tests:**
   - Unit tests for `publishLayoutPx`: rounding, box, the observer's
     write on the next frame, the window, no box then a box, no
@@ -1176,9 +1205,12 @@ pill's edge.
     out, absent for the badge and present once it expands); its place
     after the skip link; focus returned on dismissal, through the
     badge, and through the privacy dialog, and not to a control that
-    has gone; the announcement deferred, said once, not said after
-    dismissal, said on expansion in place of the badge's line; and the
-    region carrying no `aria-live`.
+    has gone, and to the focus a press left in place; the announcement
+    deferred, said once, not said after dismissal, said on expansion in
+    place of the badge's line; and the region carrying no `aria-live`.
+  - For the playback keys: Home, End and the arrows on a button inside
+    the banner are left to the banner, while the same button outside
+    it steps the dataset.
   - Two gating smoke checks on a first-launch `?catalog=true`. At
     1440×900 and 1280×720: the banner starts below the tabs and
     overlaps no visible control; Help's controls, at least one of them
@@ -1514,7 +1546,7 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 
 | Phase | New | Changed |
 |---|---|---|
-| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
+| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/ui/playbackController.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |

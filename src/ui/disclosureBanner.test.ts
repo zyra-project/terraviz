@@ -10,6 +10,7 @@ import {
   resetDisclosureForTests,
   isSmallViewport,
   BANNER_HEIGHT_VAR,
+
   announceDisclosureBanner,
 } from './disclosureBanner'
 import { closePrivacyUI, disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
@@ -502,6 +503,18 @@ describe('disclosureBanner — place in reading order, and focus', () => {
     settings.click()
     expect(isPrivacyUIOpen()).toBe(true)
     // The button that opened the dialog is gone with the banner.
+    closePrivacyUI()
+    expect(document.activeElement).toBe(search)
+  })
+
+  // A mouse click in Safari, or a screen reader activating the button,
+  // moves no focus into the notice: focus is still where it was.
+  it('returns focus to where it was when the press moved none', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    ;(document.getElementById('disclosure-banner-settings') as HTMLButtonElement).click()
+    expect(isPrivacyUIOpen()).toBe(true)
     closePrivacyUI()
     expect(document.activeElement).toBe(search)
   })
