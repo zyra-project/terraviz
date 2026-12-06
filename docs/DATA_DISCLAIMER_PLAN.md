@@ -898,27 +898,68 @@ closes #547's acceptance criteria.
 
 ### Phase 0 — fix #133
 
-The banner moves below the tabs; the tabs stay put. While the tabs are
-on screen, `catalogTabsUI.ts` publishes their measured bottom edge as
-`--catalog-tabs-bottom` on `<html>`, kept current by a `ResizeObserver`
-and the window's `resize`, and clears it when they hide.
-`privacy-ui.css` puts the banner's top at that edge, or at the safe-area
-inset where it is lower. The edge is measured rather than derived,
-because the tabs' height follows the browser's font size as well as
-`--ui-scale`.
+The banner moves below the tabs, the catalog starts below the banner,
+and the tabs stay put.
 
-#133 itself recommends the opposite, pushing the tabs below the banner
-while it shows. Tried first, that covered the browse panel's search box
-with the tabs and moved them back up on dismiss; anything a visitor
-learns to find under their thumb should not move. Outside catalog mode
-nothing is published and the banner sits where it always has. The
-small-viewport badge, at top-start, never overlapped.
+- **The tabs' edge.** While the tabs are on screen, `catalogTabsUI.ts`
+  publishes their measured bottom edge as `--catalog-tabs-bottom` on
+  `<html>`, and clears it when they hide. `privacy-ui.css` derives the
+  banner's top edge from it (`--disclosure-banner-top`, or the
+  safe-area inset where that is lower).
+- **The catalog's room.** While the full banner is up, `disclosureBanner.ts`
+  publishes its measured height as `--disclosure-banner-height`. In
+  the empty catalog, where the browse panel is the whole page,
+  `browse.css` pads the panel down to the banner's bottom edge. Over
+  the globe the banner covers nothing a visitor needs, and no room is
+  made there.
+- **Short windows.** On a phone on its side or a short embed, the room
+  would push the filters and toolbar past the bottom edge, where the
+  panel's `overflow: hidden` clips them. So while the banner is up the
+  panel scrolls as a whole and the card grid keeps a row's height.
+  Where everything fits, these two rules change nothing.
+- **The layer.** The banner was at 850, above the Help dialog
+  (640/650), so it floated over a modal that had taken the page. It
+  and the badge are now at 630: above the browse panel (500) and the
+  controls pinned over it (600), below every dialog. The banner's
+  height is capped to the space below its top edge and scrolls past
+  that, so a large text size on a short window cannot push "Got it"
+  off screen.
 
-- **Tests:** unit tests for the published edge (shown, resized,
-  rotated, hidden, rebuilt, no `ResizeObserver`); a gating smoke check
-  that, on a first-launch `?catalog=true`, the banner starts below the
-  tabs at desktop and phone widths and dismissing it leaves the tabs
-  where they were. No new scene: `catalog-landing` already captures it.
+Both measurements go through one helper, `publishLayoutPx` in
+`domUtils.ts`: a `ResizeObserver` on the element's border box, the
+window's `resize` as a backstop for a move with no resize, and no write
+when the value is unchanged. Both are measured rather than derived,
+because both follow the browser's font size as well as `--ui-scale`.
+The banner publishes its height, not its bottom edge: CSS already knows
+its top, and a height cannot go stale when the banner moves without
+resizing.
+
+The order matters, and two designs were tried first:
+
+| Design | What went wrong |
+|---|---|
+| #133's suggestion: push the tabs below the banner while it shows | The tabs covered the search box, and moved back up on dismiss. Anything a visitor learns to find under their thumb should not move |
+| Banner below the tabs, nothing else | Review found the banner over the search box at 1280–1440 px wide, over the filter chips at 601–800 px, and over the Help dialog |
+| Banner below the tabs, catalog below the banner | This design. The catalog's content moves up once, when the visitor dismisses the banner, a change they asked for |
+
+Outside catalog mode nothing is published and the banner sits where it
+always has. The small-viewport badge, at top-start, overlaps neither the
+tabs nor any control.
+
+- **Tests:** unit tests for `publishLayoutPx` (rounding, box, the
+  observer and the window, no box then a box, no repeated write, stop,
+  no `ResizeObserver`); for the tabs' edge (shown, resized, moved,
+  hidden, rebuilt, shown twice, no box then a box); and for the
+  banner's height (shown and resized, cleared on each way out, absent
+  for the badge and present once it expands). Two gating smoke checks
+  on a first-launch `?catalog=true`. At 1440×900 and 1280×720: the
+  banner starts below the tabs and overlaps no visible control, Help's
+  controls draw over it, the Sphere tab takes a click with it up, and
+  dismissing it leaves the tabs where they were. At 390×844: the badge
+  is off the tabs, and tapping it opens the banner below them, covering
+  nothing, with focus on an on-screen "Got it". Removing the room
+  fails both checks, and restoring the old layer fails the Help step.
+  No new scene: `catalog-landing` already captures it.
 - **Review:** `Section 508 Accessibility Specialist`, and the `Code
   Reviewer` for the smoke check.
 
@@ -1216,7 +1257,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 
 | Phase | New | Changed |
 |---|---|---|
-| 0 | — | `src/ui/catalogTabsUI.ts`, `src/styles/privacy-ui.css`, `scripts/screenshots/smoke.ts` |
+| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |

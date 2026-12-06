@@ -113,12 +113,14 @@ describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#1
   let box = { bottom: 62.3, height: 46 }
   /** The callback of the one ResizeObserver the control creates. */
   let resize: (() => void) | null = null
+  let observed: Element[] = []
   let disconnects = 0
 
   beforeEach(() => {
     setupDom()
     box = { bottom: 62.3, height: 46 }
     resize = null
+    observed = []
     disconnects = 0
     const real = HTMLElement.prototype.getBoundingClientRect
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -127,7 +129,7 @@ describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#1
     })
     vi.stubGlobal('ResizeObserver', class {
       constructor(cb: () => void) { resize = cb }
-      observe(): void {}
+      observe(target: Element): void { observed.push(target) }
       disconnect(): void { disconnects += 1 }
     })
     initCatalogTabs({ onSelectCatalog: vi.fn(), onSelectSphere: vi.fn() })
@@ -194,5 +196,33 @@ describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#1
     vi.stubGlobal('ResizeObserver', undefined)
     showCatalogTabs()
     expect(edge()).toBe('63px')
+  })
+
+  it('observes the control itself', () => {
+    showCatalogTabs()
+    expect(observed).toEqual([document.getElementById('catalog-tabs')])
+  })
+
+  it('publishes the edge once a control shown without a box gets one', () => {
+    box = { bottom: 0, height: 0 }
+    showCatalogTabs()
+    expect(edge()).toBe('')
+    box = { bottom: 62.3, height: 46 }
+    resize!()
+    expect(edge()).toBe('63px')
+  })
+
+  it('keeps one watcher when shown twice', () => {
+    const add = vi.spyOn(window, 'addEventListener')
+    const remove = vi.spyOn(window, 'removeEventListener')
+    showCatalogTabs()
+    showCatalogTabs()
+    expect(disconnects).toBe(1)
+    hideCatalogTabs()
+    expect(disconnects).toBe(2)
+    const resizes = (spy: typeof add) => spy.mock.calls.filter(([type]) => type === 'resize').length
+    expect(resizes(add)).toBe(2)
+    expect(resizes(remove)).toBe(2)
+    expect(edge()).toBe('')
   })
 })

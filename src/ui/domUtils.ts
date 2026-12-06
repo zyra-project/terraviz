@@ -104,3 +104,50 @@ const pendingAnnouncements = new WeakMap<HTMLElement, string[]>()
 /** One line per globe in the largest layout, which is the most one
  *  check can have to say at once. */
 const MAX_ANNOUNCEMENT_LINES = 4
+
+/**
+ * Keep a custom property on `<html>` set to one measurement of `el`'s
+ * box, in whole CSS pixels rounded up, until the returned function is
+ * called, which stops watching and removes the property. While `el`
+ * has no box (`display: none`, or not yet laid out) the property is
+ * absent, so a stylesheet reading it falls back to its default.
+ *
+ * For layout facts CSS cannot derive: the catalog tabs' bottom edge
+ * (`catalogTabsUI`) and the first-launch privacy banner's height
+ * (`disclosureBanner`), both of which follow the browser's font size
+ * as well as `--ui-scale`, so a constant would be wrong exactly for
+ * the people who enlarged their text (#133).
+ *
+ * A `ResizeObserver` catches every change of `el`'s size. The
+ * window's `resize` is a backstop for a change of position alone,
+ * which no observer reports and which only a measurement of an edge
+ * can see (a media query moving a fixed element, say). A value equal
+ * to the one already written is not written again, since a resize
+ * fires on every frame of a drag.
+ */
+export function publishLayoutPx(
+  el: HTMLElement,
+  name: string,
+  read: (box: DOMRect) => number,
+): () => void {
+  const root = document.documentElement.style
+  // `undefined` until the first measurement, so that one always writes.
+  let written: string | null | undefined
+  const update = (): void => {
+    const box = el.getBoundingClientRect()
+    const value = box.height > 0 ? `${Math.ceil(read(box))}px` : null
+    if (value === written) return
+    written = value
+    if (value === null) root.removeProperty(name)
+    else root.setProperty(name, value)
+  }
+  update()
+  const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+  observer?.observe(el, { box: 'border-box' })
+  window.addEventListener('resize', update)
+  return () => {
+    observer?.disconnect()
+    window.removeEventListener('resize', update)
+    root.removeProperty(name)
+  }
+}

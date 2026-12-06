@@ -9,6 +9,7 @@ import {
   disposeDisclosureBanner,
   resetDisclosureForTests,
   isSmallViewport,
+  BANNER_HEIGHT_VAR,
 } from './disclosureBanner'
 import { disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
 import { resetForTests, __peek } from '../analytics/emitter'
@@ -304,5 +305,68 @@ describe('disclosureBanner — pulse settle timer', () => {
     // T=8000: the *new* timer fires normally on its own schedule.
     vi.advanceTimersByTime(2000)
     expect(badge.classList.contains('disclosure-badge--pulse')).toBe(false)
+  })
+})
+
+describe('disclosureBanner — publishes its height for the catalog\'s room', () => {
+  /** The banner's height, as layout would report it. */
+  let height = 80.4
+  let resize: (() => void) | null = null
+  let disconnects = 0
+
+  beforeEach(() => {
+    height = 80.4
+    resize = null
+    disconnects = 0
+    const real = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.id !== 'disclosure-banner') return real.call(this)
+      return { top: 70, bottom: 70 + height, height, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb }
+      observe(): void {}
+      disconnect(): void { disconnects += 1 }
+    })
+  })
+
+  const published = (): string => document.documentElement.style.getPropertyValue(BANNER_HEIGHT_VAR)
+
+  it('publishes the full banner\'s height, rounded up, while it is shown', () => {
+    showDisclosureBannerIfNeeded()
+    expect(published()).toBe('81px')
+    // A larger text size wraps the banner onto more lines.
+    height = 122
+    resize!()
+    expect(published()).toBe('122px')
+  })
+
+  it('clears the height when the banner is dismissed', () => {
+    showDisclosureBannerIfNeeded()
+    ;(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement).click()
+    expect(published()).toBe('')
+    expect(disconnects).toBe(1)
+  })
+
+  it('clears the height when Privacy settings dismisses the banner', () => {
+    showDisclosureBannerIfNeeded()
+    ;(document.getElementById('disclosure-banner-settings') as HTMLButtonElement).click()
+    expect(published()).toBe('')
+  })
+
+  it('clears the height on dispose', () => {
+    showDisclosureBannerIfNeeded()
+    disposeDisclosureBanner()
+    expect(published()).toBe('')
+    expect(disconnects).toBe(1)
+  })
+
+  it('publishes nothing for the badge, and the banner\'s height once it expands', () => {
+    setViewport(390, 844)
+    showDisclosureBannerIfNeeded()
+    expect(document.getElementById('disclosure-badge')).not.toBeNull()
+    expect(published()).toBe('')
+    ;(document.getElementById('disclosure-badge') as HTMLButtonElement).click()
+    expect(published()).toBe('81px')
   })
 })

@@ -1708,6 +1708,37 @@ body.catalog-empty #browse-overlay {
     border-inline-start: none;
 }
 
+/* While the first-launch privacy banner is up, the catalog starts
+   below it. The banner is pinned top-centre over a page whose search
+   box, filters and cards begin at the top, and wherever it sat it
+   covered one of them (the tabs, before #133; the search box and the
+   filters once it moved below the tabs). Room is made only here,
+   where the catalog is the whole page: over the globe it covers
+   nothing a visitor needs. The content moves up once, when the
+   visitor dismisses the banner, a change they asked for. The top
+   edge is `privacy-ui.css`'s token and the height is measured
+   (`disclosureBanner.ts`), since the banner's text wraps differently
+   at every width and text size. The phone's header keeps its own
+   clearance below: it holds the absolutely placed Help button. */
+body.catalog-empty:has(> #disclosure-banner) #browse-overlay {
+    padding-top: calc(var(--disclosure-banner-top) + var(--disclosure-banner-height, 0px));
+}
+
+/* On a short window (a phone on its side, a short embed) the room
+   pushes the filters and the toolbar past the bottom edge, where
+   `#browse-inner`'s `overflow: hidden` would clip them out of reach.
+   So while the banner is up the panel scrolls as a whole, and the
+   card grid keeps a row's height rather than shrinking to nothing.
+   Where everything fits, which is every desktop size, neither rule
+   changes anything: the panel does not overflow and the grid is
+   already taller than the floor. */
+body.catalog-empty:has(> #disclosure-banner) #browse-inner {
+    overflow-y: auto;
+}
+body.catalog-empty:has(> #disclosure-banner) #browse-grid {
+    min-height: calc(8rem * var(--ui-scale));
+}
+
 /* Catalog mode at desktop widths — the overlay spans the whole
    viewport so the filter rail's single-column stack leaves a lot
    of unused space to the right of each section. Lay the typed-

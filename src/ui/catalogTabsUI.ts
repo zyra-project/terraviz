@@ -25,17 +25,17 @@
  * viewport pixels. The first-launch privacy banner is pinned to the
  * same top-centre spot and is the higher layer, so it used to hide
  * the control entirely (#133). It now sits just below this edge
- * (`privacy-ui.css`), and the control never moves, so dismissing the
- * banner shifts nothing. The edge is **measured**, not derived from
- * the CSS, because the control's height follows the browser's font
- * size as well as `--ui-scale`, and a constant would be wrong exactly
- * for the people who enlarged their text. Kept current by a
- * `ResizeObserver` and the window's `resize` (a rotation can move the
- * control without resizing it).
+ * (`privacy-ui.css`), and the control never moves for it. The edge
+ * is **measured** (`publishLayoutPx`), not derived from the CSS,
+ * because the control's height follows the browser's font size as
+ * well as `--ui-scale`. The window's `resize` matters here: the
+ * phone-portrait media query moves the control up without resizing
+ * it, which no `ResizeObserver` reports. The property name appears
+ * in this module, in `privacy-ui.css`, and in the smoke check.
  */
 
 import { t, tAttr } from '../i18n'
-import { escapeHtml } from './domUtils'
+import { escapeHtml, publishLayoutPx } from './domUtils'
 
 export interface CatalogTabsCallbacks {
   /** User clicked the Catalog tab — open the browse panel and
@@ -52,41 +52,20 @@ const HOST_ID = 'catalog-tabs'
  *  while it is on screen. Absent otherwise. */
 export const TABS_BOTTOM_VAR = '--catalog-tabs-bottom'
 
-/** Stops keeping `TABS_BOTTOM_VAR` current. Null while not watching. */
+/** Stops keeping `TABS_BOTTOM_VAR` current, and clears it. Null while
+ *  not watching. */
 let stopWatchingEdge: (() => void) | null = null
-
-/** Write the control's bottom edge, or clear it when the control has
- *  no box (hidden, or `display: none` from a stylesheet such as
- *  embed mode's). */
-function publishEdge(host: HTMLElement): void {
-  const rect = host.getBoundingClientRect()
-  const root = document.documentElement.style
-  if (rect.height > 0) {
-    root.setProperty(TABS_BOTTOM_VAR, `${Math.ceil(rect.bottom)}px`)
-  } else {
-    root.removeProperty(TABS_BOTTOM_VAR)
-  }
-}
 
 /** Publish the edge now and keep it current. */
 function watchEdge(host: HTMLElement): void {
   unwatchEdge()
-  publishEdge(host)
-  const update = (): void => publishEdge(host)
-  const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
-  observer?.observe(host)
-  window.addEventListener('resize', update)
-  stopWatchingEdge = () => {
-    observer?.disconnect()
-    window.removeEventListener('resize', update)
-  }
+  stopWatchingEdge = publishLayoutPx(host, TABS_BOTTOM_VAR, (box) => box.bottom)
 }
 
 /** Stop watching and clear the edge. Idempotent. */
 function unwatchEdge(): void {
   stopWatchingEdge?.()
   stopWatchingEdge = null
-  document.documentElement.style.removeProperty(TABS_BOTTOM_VAR)
 }
 
 /**

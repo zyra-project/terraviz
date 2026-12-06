@@ -32,7 +32,7 @@
 import { emit } from '../analytics'
 import { openPrivacyUI } from './privacyUI'
 import { t, tAttr, tHtml } from '../i18n'
-import { announcePolite } from './domUtils'
+import { announcePolite, publishLayoutPx } from './domUtils'
 
 const STORAGE_KEY = 'sos-disclosure-seen'
 
@@ -48,6 +48,25 @@ const SMALL_VIEWPORT_HEIGHT = 480
 const PULSE_DURATION_MS = 6000
 
 let mounted = false
+
+/** Custom property on `<html>` holding the full banner's height (px)
+ *  while it is on screen. Absent otherwise, and while only the badge
+ *  shows. The catalog reads it to start below the banner
+ *  (`browse.css`), which sits at a top edge CSS already knows
+ *  (`--disclosure-banner-top`), so only the height is measured. */
+export const BANNER_HEIGHT_VAR = '--disclosure-banner-height'
+
+/** Stops keeping `BANNER_HEIGHT_VAR` current, and clears it. Null
+ *  while the full banner is not on screen. */
+let stopWatchingHeight: (() => void) | null = null
+
+/** Remove whichever form is on screen and stop measuring it. */
+function removeBannerAndBadge(): void {
+  stopWatchingHeight?.()
+  stopWatchingHeight = null
+  document.getElementById('disclosure-banner')?.remove()
+  document.getElementById('disclosure-badge')?.remove()
+}
 /** Tracks the badge's pulse-settle setTimeout so dispose / dismiss
  *  / expand paths can cancel it. Without this, a stale callback
  *  from a previous show could later fire after a new badge has
@@ -127,6 +146,8 @@ function buildBanner(): HTMLElement {
     </div>
   `
   document.body.appendChild(banner)
+  stopWatchingHeight?.()
+  stopWatchingHeight = publishLayoutPx(banner, BANNER_HEIGHT_VAR, (box) => box.height)
   return banner
 }
 
@@ -196,8 +217,7 @@ function dismiss(): void {
     key: 'disclosure_seen',
     value_class: 'dismissed',
   })
-  document.getElementById('disclosure-banner')?.remove()
-  document.getElementById('disclosure-badge')?.remove()
+  removeBannerAndBadge()
   mounted = false
 }
 
@@ -244,8 +264,7 @@ export function showDisclosureBannerIfNeeded(): boolean {
 /** Tear down. Idempotent. Exposed for tests. */
 export function disposeDisclosureBanner(): void {
   clearPulseTimer()
-  document.getElementById('disclosure-banner')?.remove()
-  document.getElementById('disclosure-badge')?.remove()
+  removeBannerAndBadge()
   mounted = false
 }
 

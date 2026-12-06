@@ -71,6 +71,61 @@ interface Check {
   run: (page: Page) => Promise<void>
 }
 
+/** Wait until the banner's published height and the tabs' published
+ *  edge both match the layout at a new width: a weaker signal than the
+ *  assertions that follow, since it says the change was seen, not that
+ *  anything used it. */
+async function waitForBannerLayout(page: Page, width: number, where: string): Promise<void> {
+  try {
+    await page.waitForFunction(
+      // No helper functions in here: the runner's transform names them
+      // with a `__name` the page does not have.
+      (w) => {
+        const root = document.documentElement.style
+        const t = document.getElementById('catalog-tabs')?.getBoundingClientRect()
+        const b = document.getElementById('disclosure-banner')?.getBoundingClientRect()
+        return window.innerWidth === w && !!t && !!b &&
+          root.getPropertyValue('--catalog-tabs-bottom') === `${Math.ceil(t.bottom)}px` &&
+          root.getPropertyValue('--disclosure-banner-height') === `${Math.ceil(b.height)}px`
+      },
+      width,
+      { timeout: 5_000 },
+    )
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      throw new AssertionError(`${where}: the published tab edge and banner height did not follow the resize`)
+    }
+    throw err
+  }
+}
+
+/** The privacy banner starts below the catalog tabs and overlaps no
+ *  visible control outside itself (#133). */
+async function assertBannerClear(page: Page, where: string): Promise<void> {
+  const r = await page.evaluate(() => {
+    const banner = document.getElementById('disclosure-banner')
+    const tabs = document.getElementById('catalog-tabs')
+    if (!banner || !tabs) return null
+    const b = banner.getBoundingClientRect()
+    const covered: string[] = []
+    const focusable = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    for (const el of document.querySelectorAll<HTMLElement>(focusable)) {
+      if (banner.contains(el)) continue
+      const e = el.getBoundingClientRect()
+      if (e.width === 0 || e.height === 0 || getComputedStyle(el).visibility === 'hidden') continue
+      if (e.right <= b.left || e.left >= b.right || e.bottom <= b.top || e.top >= b.bottom) continue
+      covered.push(el.id ? `#${el.id}` : `${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 30)}"`)
+    }
+    return { tabsBottom: tabs.getBoundingClientRect().bottom, bannerTop: b.top, covered }
+  })
+  assert(r, `${where}: both the tabs and the banner should be in the page`)
+  assert(
+    r.bannerTop >= r.tabsBottom,
+    `${where}: the banner should start below the tabs (tabs end at ${r.tabsBottom}, banner starts at ${r.bannerTop})`,
+  )
+  assert(r.covered.length === 0, `${where}: the banner covers ${r.covered.join(', ')}`)
+}
+
 const checks: Check[] = [
   {
     name: 'catalog search narrows the result grid',
@@ -119,11 +174,13 @@ const checks: Check[] = [
   },
   {
     // #133: on a catalog-mode first launch the privacy banner, the
-    // higher layer, covered the Catalog/Sphere tabs completely. The
-    // banner now sits below the tabs' measured edge. The resize to a
-    // phone checks the edge is followed when the tabs move and the
-    // banner rewraps, and the dismissal checks that the tabs never move.
-    name: 'the first-launch privacy banner leaves the catalog tabs uncovered',
+    // higher layer, covered the Catalog/Sphere tabs completely. It now
+    // sits below the tabs, and the catalog starts below it, so it
+    // covers no control at all; the Help dialog draws over it; and the
+    // tabs never move. Playwright's click refuses an element something
+    // else would receive the click for, so clicking Sphere with the
+    // banner up is itself the proof that nothing covers the tab.
+    name: 'the first-launch privacy banner covers no catalog control',
     fixtures: catalogFixtures(),
     async run(page) {
       await gotoApp(page, '/?catalog=true')
@@ -131,46 +188,82 @@ const checks: Check[] = [
       const banner = page.locator('#disclosure-banner')
       await tabs.waitFor({ state: 'visible' })
       await banner.waitFor({ state: 'visible' })
+      await page.locator('#browse-search').waitFor({ state: 'visible' })
 
-      const clear = async (where: string): Promise<{ y: number; height: number }> => {
-        const t = await tabs.boundingBox()
-        const b = await banner.boundingBox()
-        assert(t && b, `${where}: both the tabs and the banner should have a box`)
-        assert(
-          b.y >= t.y + t.height,
-          `${where}: the banner should start below the tabs ` +
-            `(tabs end at ${t.y + t.height}, banner starts at ${b.y})`,
-        )
-        return { y: t.y, height: t.height }
-      }
+      await assertBannerClear(page, '1440x900')
 
-      await clear('desktop')
-      await page.setViewportSize({ width: 390, height: 844 })
-      // Wait for the published edge to catch up with where the tabs now
-      // are (a weaker signal than the assertion: it says the resize was
-      // seen, not that the banner used it).
-      await page
-        .waitForFunction(
-          () => {
-            const t = document.getElementById('catalog-tabs')?.getBoundingClientRect()
-            const edge = document.documentElement.style.getPropertyValue('--catalog-tabs-bottom')
-            return window.innerWidth === 390 && !!t && edge === `${Math.ceil(t.bottom)}px`
-          },
-          undefined,
-          { timeout: 5_000 },
-        )
-        .catch(() => {
-          throw new AssertionError('phone: the tabs\' published edge did not follow the resize')
-        })
-      const phone = await clear('phone')
+      await page.setViewportSize({ width: 1280, height: 720 })
+      await waitForBannerLayout(page, 1280, '1280x720')
+      await assertBannerClear(page, '1280x720')
+      const before = await tabs.boundingBox()
+
+      // The Help dialog is modal; the banner is not, so it draws under.
+      await page.locator('#help-trigger-browse').click()
+      await page.locator('#help-panel').waitFor({ state: 'visible' })
+      const buried = await page.evaluate(() => {
+        const notice = document.getElementById('disclosure-banner')
+        const out: string[] = []
+        for (const el of document.querySelectorAll<HTMLElement>('#help-panel button, #help-panel a[href], #help-panel input, #help-panel select, #help-panel textarea')) {
+          const r = el.getBoundingClientRect()
+          if (r.width === 0 || r.height === 0) continue
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+          if (hit && notice?.contains(hit)) out.push(el.id || (el.textContent ?? '').trim())
+        }
+        return out
+      })
+      assert(buried.length === 0, `1280x720: the banner covers Help's controls: ${buried.join(', ')}`)
+      await page.keyboard.press('Escape')
+      await page.locator('#help-panel').waitFor({ state: 'hidden' })
+
+      await page.locator('#catalog-tab-sphere').click()
+      assert(
+        (await page.locator('#catalog-tab-sphere').getAttribute('aria-pressed')) === 'true',
+        'the Sphere tab should take a click with the banner up',
+      )
 
       await page.locator('#disclosure-banner-dismiss').click()
       await banner.waitFor({ state: 'detached' })
       const after = await tabs.boundingBox()
       assert(
-        after && after.y === phone.y && after.height === phone.height,
-        `dismissing the banner should not move the tabs (before ${JSON.stringify(phone)}, after ${JSON.stringify(after)})`,
+        before && after && after.x === before.x && after.y === before.y,
+        `neither the banner nor its dismissal should move the tabs (before ${JSON.stringify(before)}, after ${JSON.stringify(after)})`,
       )
+    },
+  },
+  {
+    // The phone's half of #133: a small screen gets the shield badge
+    // first, which must not sit on the tabs, and tapping it opens the
+    // banner below them with focus on "Got it", on screen.
+    name: 'on a phone the privacy badge opens a banner below the catalog tabs',
+    fixtures: catalogFixtures(),
+    async run(page) {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await gotoApp(page, '/?catalog=true')
+      const tabs = page.locator('#catalog-tabs')
+      const badge = page.locator('#disclosure-badge')
+      await tabs.waitFor({ state: 'visible' })
+      await badge.waitFor({ state: 'visible' })
+      await page.locator('#browse-search').waitFor({ state: 'visible' })
+
+      const t = await tabs.boundingBox()
+      const b = await badge.boundingBox()
+      assert(t && b, 'phone: both the tabs and the badge should have a box')
+      assert(
+        b.x + b.width <= t.x || b.y >= t.y + t.height,
+        `phone: the badge should not sit on the tabs (tabs ${JSON.stringify(t)}, badge ${JSON.stringify(b)})`,
+      )
+
+      await badge.click()
+      await page.locator('#disclosure-banner').waitFor({ state: 'visible' })
+      await waitForBannerLayout(page, 390, 'phone')
+      await assertBannerClear(page, 'phone')
+      const focus = await page.evaluate(() => {
+        const el = document.activeElement
+        const r = el?.getBoundingClientRect()
+        return { id: el?.id ?? '', onScreen: !!r && r.top >= 0 && r.bottom <= window.innerHeight }
+      })
+      assert(focus.id === 'disclosure-banner-dismiss', `phone: focus should move to "Got it", not #${focus.id}`)
+      assert(focus.onScreen, 'phone: "Got it" should be on screen')
     },
   },
   {

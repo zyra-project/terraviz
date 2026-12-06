@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { announcePolite } from './domUtils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { announcePolite, publishLayoutPx } from './domUtils'
 import { until } from '../test-utils'
 
 const lines = (live: HTMLElement) => Array.from(live.children, (el) => el.textContent)
@@ -50,5 +50,121 @@ describe('announcePolite', () => {
   it('does nothing where the page has no live region', () => {
     document.body.innerHTML = ''
     expect(() => announcePolite('anything')).not.toThrow()
+  })
+})
+
+describe('publishLayoutPx', () => {
+  const NAME = '--test-edge'
+  let el: HTMLElement
+  /** The element's box, as layout would report it. jsdom does no
+   *  layout, so the test sets it; a zero height is "no box". */
+  let box = { bottom: 62.3, height: 46 }
+  /** The callback and options of the one ResizeObserver created. */
+  let resize: (() => void) | null = null
+  let observed: { target: Element; options?: ResizeObserverOptions }[] = []
+  let disconnects = 0
+  /** Every publisher a test starts, stopped after it, so one test's
+   *  window listener cannot write into the next. */
+  let stops: (() => void)[] = []
+  const publish = (read: (b: DOMRect) => number): (() => void) => {
+    const stop = publishLayoutPx(el, NAME, read)
+    stops.push(stop)
+    return stop
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="thing"></div>'
+    el = document.getElementById('thing')!
+    box = { bottom: 62.3, height: 46 }
+    resize = null
+    observed = []
+    disconnects = 0
+    vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => (
+      { top: box.bottom - box.height, bottom: box.bottom, height: box.height, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    ))
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb }
+      observe(target: Element, options?: ResizeObserverOptions): void { observed.push({ target, options }) }
+      disconnect(): void { disconnects += 1 }
+    })
+  })
+
+  afterEach(() => {
+    for (const stop of stops) stop()
+    stops = []
+    document.documentElement.style.removeProperty(NAME)
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const value = (): string => document.documentElement.style.getPropertyValue(NAME)
+
+  it('writes the measurement at once, rounded up to a whole pixel', () => {
+    publish((b) => b.bottom)
+    expect(value()).toBe('63px')
+  })
+
+  it('observes the element\'s border box', () => {
+    publish((b) => b.height)
+    expect(observed).toEqual([{ target: el, options: { box: 'border-box' } }])
+  })
+
+  it('follows a resize the observer reports', () => {
+    publish((b) => b.height)
+    box = { bottom: 90, height: 64.2 }
+    resize!()
+    expect(value()).toBe('65px')
+  })
+
+  it('follows a window resize that moves the element without resizing it', () => {
+    publish((b) => b.bottom)
+    box = { bottom: 54, height: 46 }
+    window.dispatchEvent(new Event('resize'))
+    expect(value()).toBe('54px')
+  })
+
+  it('leaves the property absent while the element has no box, and writes it once it has one', () => {
+    box = { bottom: 0, height: 0 }
+    publish((b) => b.bottom)
+    expect(value()).toBe('')
+    box = { bottom: 62.3, height: 46 }
+    resize!()
+    expect(value()).toBe('63px')
+    box = { bottom: 0, height: 0 }
+    resize!()
+    expect(value()).toBe('')
+  })
+
+  it('does not write a value equal to the one already written', () => {
+    publish((b) => b.bottom)
+    // A marker only a write would replace.
+    document.documentElement.style.setProperty(NAME, 'marker')
+    box = { bottom: 62.9, height: 46 }
+    resize!()
+    window.dispatchEvent(new Event('resize'))
+    expect(value()).toBe('marker')
+    box = { bottom: 70, height: 46 }
+    resize!()
+    expect(value()).toBe('70px')
+  })
+
+  it('stops watching and removes the property when stopped', () => {
+    const stop = publish((b) => b.bottom)
+    stop()
+    expect(value()).toBe('')
+    expect(disconnects).toBe(1)
+    box = { bottom: 90, height: 46 }
+    window.dispatchEvent(new Event('resize'))
+    expect(value()).toBe('')
+  })
+
+  it('measures once, and follows the window, where ResizeObserver is unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    publish((b) => b.bottom)
+    expect(value()).toBe('63px')
+    box = { bottom: 54, height: 46 }
+    window.dispatchEvent(new Event('resize'))
+    expect(value()).toBe('54px')
   })
 })
