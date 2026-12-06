@@ -602,6 +602,41 @@ strip**, with the dataset's title in the strip's accessible name. The
 preference still declutters; it just isn't a way to hide a required
 notice. The tooltip on that toggle says so.
 
+### Everything else that hides the info panel
+
+The preference is one of several things that hide `#info-panel`, and
+the strip is the panel's child, so each would take the notice with it.
+Shannon's review found the tours; reading `src/main.ts` at `48337e7`
+turns up the rest. Seven places add `.hidden` to the panel:
+
+| Method | When | With a noticed dataset on screen |
+|---|---|---|
+| `loadDatasetForTour`, `runTourFromFile` | a tour runs at ≤ 768 px wide | **strip only** (today: the notice vanishes) |
+| `applyDatasetInfoVisibility` | *Dataset info* is off | strip only (above) |
+| `renderInfoPanel`, `onViewportPrimaryChange` | the panel being described is empty, in a multi-globe layout | strip only, if another panel's dataset carries a notice |
+| `unloadForTour`, `goHome` | everything is unloaded | hidden: there is nothing to warn about |
+
+- **One way to hide it.** The seven call sites go through one method,
+  `setInfoPanelMode('full' | 'strip' | 'hidden')`, and `hidden` becomes
+  `strip` whenever a visible panel's dataset carries a notice. The
+  decision is a pure function in `dataNoticeUI.ts`, since `main.ts`
+  exports nothing to test. A unit test reads `src/` and fails on any
+  other code that hides `#info-panel` directly, so the eighth call
+  site, written in a year by someone who never read this plan, can't
+  quietly bring the bug back.
+- **Where the strip goes during a tour on a small screen.** The tour
+  controls sit bottom-centre, with the playback controls lifted above
+  them in portrait (`tour.css`). A strip left at bottom-start would
+  sit under the tour controls on a phone. So in tour mode at ≤ 768 px
+  it docks above that stack, full width, with its offset following
+  the playback controls through the `ResizeObserver` pattern the chat
+  trigger already uses. It sits above a tour's own overlays in the
+  stacking order, so an author's caption or image can't cover it.
+- **Collapsed during a tour unless this is first contact.** The
+  first-contact rule still applies: a tour that loads a noticed
+  dataset the visitor hasn't seen shows the full text once. A tour's
+  narration can wait for one paragraph.
+
 ### Multi-globe layouts
 
 - The strip shows while **any** visible panel's dataset carries a
@@ -831,9 +866,10 @@ renders until the second.
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
   re-parse on the way in. (A `legacy` catalog source has no notices,
   which is right: it serves SOS content.)
-- `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory
-  and announcement. `datasetLoader.ts` mounts it, and the info panel
-  keeps the strip under the Dataset info preference.
+- `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
+  announcement, and the info-panel mode decision. `datasetLoader.ts`
+  mounts it. `main.ts`: the seven call sites through
+  `setInfoPanelMode`. `tour.css`: the strip's place in tour mode.
 - `viewportManager.ts`: indicator icon, the `globeLabel` addition and
   the any-panel rule. `browseUI.ts`, `heroPanelUI.ts`, and the
   Map/Timeline tooltips: catalog markers.
@@ -844,9 +880,14 @@ renders until the second.
   announcement once per wording, and the preference interaction.
   Screenshot scenes for a dataset with a notice (collapsed and
   expanded, desktop and mobile), a catalog card, an embed, a 2-up
-  layout with one panel noticed, and a tour (to check the tour UI
-  doesn't cover the strip). A smoke assertion that the strip is
-  present and expands by keyboard.
+  layout with one panel noticed, and a tour that loads a noticed
+  dataset, taken at 375 × 812 and 812 × 375 as well as desktop, since
+  the tour hides the panel only at ≤ 768 px and a desktop-only scene
+  would pass with the bug in. A unit test for every row of the table
+  in [Everything else that hides the info panel](#everything-else-that-hides-the-info-panel),
+  and the test that nothing else hides the panel. A smoke assertion
+  that the strip is present and expands by keyboard, and one that it
+  is still present during a tour at phone width.
 
 **1c. The portal.**
 - `src/ui/publisher/components/data-notice-card.ts` (new), mounted by
@@ -1025,7 +1066,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 |---|---|---|
 | 0 | — | `src/ui/disclosureBanner.ts`, `src/styles/browse.css`, scenes |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
-| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
+| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
