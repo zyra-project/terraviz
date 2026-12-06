@@ -3,7 +3,7 @@
 <!-- Wireframe for docs/DATA_DISCLAIMER_PLAN.md, figure 1. Low fidelity by intent: positions follow the app's real chrome, styling does not. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 720" width="840" height="720" role="img" aria-labelledby="t d">
   <title id="t">Figure 1: desktop globe view with a data notice, steady state</title>
-  <desc id="d">The globe fills the window. The dataset info panel sits bottom left, and a one-line notice strip with a flask icon and the label "Research use only" sits on top of it, with a "Read notice" control. Top centre is left free for the first-visit privacy banner.</desc>
+  <desc id="d">The globe fills the window. The dataset info panel sits bottom left, and a one-line notice strip with a flask icon and the label "RESEARCH PURPOSES ONLY" sits on top of it, with a "Read notice" control. Top centre is left free for the first-visit privacy banner.</desc>
   <defs>
     <style>
       .page { fill: #ffffff; }
@@ -95,7 +95,7 @@
   <path d="M42 468h328a8 8 0 0 1 8 8v20H34v-20a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
   <path d="M42 468h-0a8 8 0 0 0-8 8v20h4v-28z" fill="#ffcc66"/>
   <use href="#research" x="46" y="472" width="20" height="20" style="color:#ffcc66"/>
-  <text class="notice" x="72" y="487">Research use only</text>
+  <text class="notice" x="72" y="487">RESEARCH PURPOSES ONLY</text>
   <text class="t" x="366" y="487" text-anchor="end" text-decoration="underline">Read notice ▸</text>
   <line x1="42" y1="496" x2="370" y2="496" stroke="#3b4659"/>
   <text class="t" x="46" y="522" font-size="13.5">HRRR-Smoke — Near-Surface Smoke</text>

@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The Zyra Project -->
 <!-- Wireframe for docs/DATA_DISCLAIMER_PLAN.md, figure 2. Low fidelity by intent. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 640" width="840" height="640" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 664" width="840" height="664" role="img" aria-labelledby="t d">
   <title id="t">Figure 2: the notice strip's states, and a phone</title>
-  <desc id="d">Four states of the info panel's notice strip: collapsed; expanded with the full GSL wording; only the strip when the Dataset info preference is off; and a narrow embed showing the icon and the word Notice. Beside them, a phone in portrait with the strip on the info panel and the playback controls lifted above it.</desc>
+  <desc id="d">Four states of the info panel's notice strip: collapsed; expanded with GSL’s dataset-scoped wording; only the strip when the Dataset info preference is off; and a narrow embed with the label wrapped onto two lines. Beside them, a phone in portrait with the strip on the info panel and the playback controls lifted above it.</desc>
   <defs>
     <style>
       .page { fill: #ffffff; }
@@ -32,7 +32,7 @@
     </symbol>
   </defs>
 
-  <rect class="page" width="840" height="640"/>
+  <rect class="page" width="840" height="664"/>
   <text class="f h" x="20" y="30">2 · The strip’s states, close up</text>
 
   <!-- (a) Collapsed -->
@@ -43,7 +43,7 @@
     <path d="M8 0h364a8 8 0 0 1 8 8v20H0V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
     <path d="M8 0a8 8 0 0 0-8 8v20h4V0z" fill="#ffcc66"/>
     <use href="#research" x="12" y="4" width="20" height="20" style="color:#ffcc66"/>
-    <text class="f notice" x="38" y="19">Research use only</text>
+    <text class="f notice" x="38" y="19">RESEARCH PURPOSES ONLY</text>
     <text class="f t" x="368" y="19" text-anchor="end" text-decoration="underline">Read notice ▸</text>
     <line x1="8" y1="28" x2="372" y2="28" stroke="#3b4659"/>
     <text class="f t" x="12" y="51">HRRR-Smoke — Near-Surface Smoke</text>
@@ -52,27 +52,27 @@
 
   <!-- (b) Expanded -->
   <text class="f cap" x="20" y="184">b · Expanded: first contact with this wording, or after Read notice</text>
-  <rect class="stage" x="20" y="192" width="400" height="206" rx="8"/>
+  <rect class="stage" x="20" y="192" width="400" height="190" rx="8"/>
   <g transform="translate(30 202)">
-    <rect class="glass" width="380" height="186" rx="8"/>
-    <path d="M8 0h364a8 8 0 0 1 8 8v142H0V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.08"/>
-    <path d="M8 0a8 8 0 0 0-8 8v142h4V0z" fill="#ffcc66"/>
+    <rect class="glass" width="380" height="170" rx="8"/>
+    <path d="M8 0h364a8 8 0 0 1 8 8v126H0V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.08"/>
+    <path d="M8 0a8 8 0 0 0-8 8v126h4V0z" fill="#ffcc66"/>
     <use href="#research" x="12" y="4" width="20" height="20" style="color:#ffcc66"/>
-    <text class="f notice" x="38" y="19">Research use only</text>
+    <text class="f notice" x="38" y="19">RESEARCH PURPOSES ONLY</text>
     <text class="f t" x="368" y="19" text-anchor="end" text-decoration="underline">Hide notice ▾</text>
-    <text class="f body" x="38" y="42">PLEASE NOTE: The information on this</text>
-    <text class="f body" x="38" y="58">website is for RESEARCH PURPOSES ONLY.</text>
-    <text class="f body" x="38" y="74">No data from this site should be used to</text>
-    <text class="f body" x="38" y="90">make decisions related to the safety of life</text>
-    <text class="f body" x="38" y="106">and property. There is no guarantee that data</text>
-    <text class="f body" x="38" y="122">will be updated or that any product will</text>
-    <text class="f body" x="38" y="138">continue to be available</text>
-    <line x1="8" y1="150" x2="372" y2="150" stroke="#3b4659"/>
-    <text class="f t" x="12" y="173">HRRR-Smoke — Near-Surface Smoke</text>
-    <text class="f t2" x="366" y="172" text-anchor="end" font-size="11">▼</text>
+    <text class="f body" x="38" y="42">PLEASE NOTE: This dataset is for RESEARCH</text>
+    <text class="f body" x="38" y="58">PURPOSES ONLY. It should not be used to make</text>
+    <text class="f body" x="38" y="74">decisions related to the safety of life and</text>
+    <text class="f body" x="38" y="90">property. There is NO GUARANTEE that the data</text>
+    <text class="f body" x="38" y="106">will be updated or that this product will</text>
+    <text class="f body" x="38" y="122">continue to be available.</text>
+    <line x1="8" y1="134" x2="372" y2="134" stroke="#3b4659"/>
+    <text class="f t" x="12" y="157">HRRR-Smoke — Near-Surface Smoke</text>
+    <text class="f t2" x="366" y="156" text-anchor="end" font-size="11">▼</text>
   </g>
-  <text class="f n" x="20" y="418">Shown as the operator wrote it. Focus stays on the button, and no timer</text>
-  <text class="f n" x="20" y="434">collapses it. The text scrolls inside a maximum height on short screens.</text>
+  <text class="f n" x="20" y="402">Shown as the operator wrote it, capitals included. Focus stays</text>
+  <text class="f n" x="20" y="418">on the button, and no timer collapses it. The text scrolls inside a</text>
+  <text class="f n" x="20" y="434">maximum height on short screens.</text>
 
   <!-- (c) Dataset info off -->
   <text class="f cap" x="20" y="470">c · “Dataset info” turned off: the strip stays</text>
@@ -82,24 +82,26 @@
     <path d="M8 0h364a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
     <path d="M8 0a8 8 0 0 0-8 8v12a8 8 0 0 0 8 8h-4V0z" fill="#ffcc66"/>
     <use href="#research" x="12" y="4" width="20" height="20" style="color:#ffcc66"/>
-    <text class="f notice" x="38" y="19">Research use only</text>
+    <text class="f notice" x="38" y="19">RESEARCH PURPOSES ONLY</text>
     <text class="f t" x="368" y="19" text-anchor="end" text-decoration="underline">Read notice ▸</text>
   </g>
   <text class="f n" x="20" y="546">The dataset’s title moves into the button’s accessible name.</text>
 
   <!-- (d) Narrow embed -->
   <text class="f cap" x="20" y="582">d · Narrow embed (≤ 400 px wide)</text>
-  <rect class="stage" x="20" y="590" width="220" height="44" rx="8"/>
-  <g transform="translate(30 598)">
-    <rect class="glass" width="140" height="28" rx="8"/>
-    <path d="M8 0h124a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
-    <path d="M8 0a8 8 0 0 0-8 8v12a8 8 0 0 0 8 8h-4V0z" fill="#ffcc66"/>
-    <use href="#research" x="12" y="4" width="20" height="20" style="color:#ffcc66"/>
-    <text class="f notice" x="38" y="19">Notice</text>
-    <text class="f t" x="128" y="19" text-anchor="end">▸</text>
+  <rect class="stage" x="20" y="590" width="230" height="62" rx="8"/>
+  <g transform="translate(30 600)">
+    <rect class="glass" width="210" height="42" rx="8"/>
+    <path d="M8 0h194a8 8 0 0 1 8 8v26a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
+    <path d="M8 0a8 8 0 0 0-8 8v26a8 8 0 0 0 8 8h-4V0z" fill="#ffcc66"/>
+    <use href="#research" x="12" y="11" width="20" height="20" style="color:#ffcc66"/>
+    <text class="f notice" x="38" y="18">RESEARCH PURPOSES</text>
+    <text class="f notice" x="38" y="34">ONLY</text>
+    <text class="f t" x="198" y="26" text-anchor="end">▸</text>
   </g>
-  <text class="f n" x="252" y="609">The full label stays in the</text>
-  <text class="f n" x="252" y="625">button’s accessible name.</text>
+  <text class="f n" x="264" y="609">The label wraps; it is never cut short. “Read</text>
+  <text class="f n" x="264" y="625">notice” becomes ▸, its words kept in the</text>
+  <text class="f n" x="264" y="641">button’s accessible name.</text>
 
   <!-- Phone portrait -->
   <text class="f cap" x="520" y="62">e · Phone, portrait</text>
@@ -128,7 +130,7 @@
     <path d="M8 0h190a8 8 0 0 1 8 8v20H0V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
     <path d="M8 0a8 8 0 0 0-8 8v20h4V0z" fill="#ffcc66"/>
     <use href="#research" x="10" y="5" width="18" height="18" style="color:#ffcc66"/>
-    <text class="f notice" x="34" y="19" font-size="12.5">Research use only</text>
+    <text class="f notice" x="32" y="19" style="font-size:10.5px">RESEARCH PURPOSES ONLY</text>
     <text class="f t" x="196" y="19" text-anchor="end">▸</text>
     <line x1="8" y1="28" x2="198" y2="28" stroke="#3b4659"/>
     <text class="f t" x="10" y="50" font-size="12.5">HRRR-Smoke — Near-Su…</text>

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The Zyra Project -->
 <!-- Icon comparison for docs/DATA_DISCLAIMER_PLAN.md, figure 4. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 290" width="840" height="290" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 302" width="840" height="302" role="img" aria-labelledby="t d">
   <title id="t">Figure 4: icon options for the notice</title>
   <desc id="d">Four candidate icons, each shown large and in a sample strip. A warning triangle, not recommended because it reads as an active hazard alert on a weather globe. A flask, recommended for research notices. A circled exclamation mark, recommended as the default for other notices. A circled i, for informational notices only.</desc>
   <defs>
@@ -44,12 +44,12 @@
     </symbol>
   </defs>
 
-  <rect class="page" width="840" height="290"/>
+  <rect class="page" width="840" height="302"/>
   <text class="f h" x="20" y="30">4 · Which icon</text>
 
   <!-- Triangle -->
   <g transform="translate(20 48)">
-    <rect class="tile-no" width="192" height="230" rx="10"/>
+    <rect class="tile-no" width="192" height="242" rx="10"/>
     <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
     <use href="#triangle" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
     <text class="f name" x="12" y="106">Warning triangle</text>
@@ -57,14 +57,15 @@
     <text class="f n" x="12" y="146">Reads as an active hazard,</text>
     <text class="f n" x="12" y="162">the symbol weather alerts use,</text>
     <text class="f n" x="12" y="178">on a globe showing hazards.</text>
-    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
-    <use href="#triangle" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
-    <text class="f notice" x="44" y="209">Research use only</text>
+    <rect class="stage" x="12" y="188" width="168" height="44" rx="6"/>
+    <use href="#triangle" x="22" y="202" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="206" style="font-size:12px">RESEARCH PURPOSES</text>
+    <text class="f notice" x="44" y="222" style="font-size:12px">ONLY</text>
   </g>
 
   <!-- Flask -->
   <g transform="translate(224 48)">
-    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="tile" width="192" height="242" rx="10"/>
     <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
     <use href="#research" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
     <text class="f name" x="12" y="106">Flask</text>
@@ -72,14 +73,15 @@
     <text class="f n" x="12" y="146">Says “experimental”: the icon</text>
     <text class="f n" x="12" y="162">for labs and preview features</text>
     <text class="f n" x="12" y="178">across the web.</text>
-    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
-    <use href="#research" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
-    <text class="f notice" x="44" y="209">Research use only</text>
+    <rect class="stage" x="12" y="188" width="168" height="44" rx="6"/>
+    <use href="#research" x="22" y="202" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="206" style="font-size:12px">RESEARCH PURPOSES</text>
+    <text class="f notice" x="44" y="222" style="font-size:12px">ONLY</text>
   </g>
 
   <!-- Circled exclamation -->
   <g transform="translate(428 48)">
-    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="tile" width="192" height="242" rx="10"/>
     <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
     <use href="#notice" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
     <text class="f name" x="12" y="106">Circled exclamation</text>
@@ -87,14 +89,14 @@
     <text class="f n" x="12" y="146">“Important, read this”: the</text>
     <text class="f n" x="12" y="162">icon GOV.UK’s warning text</text>
     <text class="f n" x="12" y="178">component uses.</text>
-    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
-    <use href="#notice" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
-    <text class="f notice" x="44" y="209">Provisional</text>
+    <rect class="stage" x="12" y="188" width="168" height="44" rx="6"/>
+    <use href="#notice" x="22" y="202" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="215">Provisional</text>
   </g>
 
   <!-- Circled i -->
   <g transform="translate(632 48)">
-    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="tile" width="192" height="242" rx="10"/>
     <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
     <use href="#info" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
     <text class="f name" x="12" y="106">Circled i</text>
@@ -102,8 +104,8 @@
     <text class="f n" x="12" y="146">Too quiet for safety-of-life</text>
     <text class="f n" x="12" y="162">wording, and easily read as</text>
     <text class="f n" x="12" y="178">“dataset info”.</text>
-    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
-    <use href="#info" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
-    <text class="f notice" x="44" y="209">NOAA Open Data</text>
+    <rect class="stage" x="12" y="188" width="168" height="44" rx="6"/>
+    <use href="#info" x="22" y="202" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="215">NOAA Open Data</text>
   </g>
 </svg>
