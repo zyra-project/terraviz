@@ -904,39 +904,61 @@ and the tabs stay put.
 - **The tabs' edge.** While the tabs are on screen, `catalogTabsUI.ts`
   publishes their measured bottom edge as `--catalog-tabs-bottom` on
   `<html>`, and clears it when they hide. `privacy-ui.css` derives the
-  banner's top edge from it (`--disclosure-banner-top`, or the
-  safe-area inset where that is lower).
+  banner's top edge from it (`--disclosure-banner-top`): that edge, or
+  the safe-area inset, whichever is further down.
 - **The catalog's room.** While the full banner is up, `disclosureBanner.ts`
   publishes its measured height as `--disclosure-banner-height`. In
   the empty catalog, where the browse panel is the whole page,
   `browse.css` pads the panel down to the banner's bottom edge. Over
   the globe the banner covers nothing a visitor needs, and no room is
   made there.
-- **Short windows.** On a phone on its side or a short embed, the room
-  would push the filters and toolbar past the bottom edge, where the
-  panel's `overflow: hidden` clips them. So while the banner is up the
-  panel scrolls as a whole and the card grid keeps a row's height.
-  Where everything fits, these two rules change nothing.
-- **The layer.** The banner was at 850, above the Help dialog
-  (640/650), so it floated over a modal that had taken the page. It
-  and the badge are now at 630: above the browse panel (500) and the
-  controls pinned over it (600), below every dialog. The banner's
-  height is capped to the space below its top edge and scrolls past
-  that, so a large text size on a short window cannot push "Got it"
-  off screen.
-
+- **Short windows.** Where the catalog does not fit the window, it now
+  scrolls as a whole, and the card grid keeps a row's height. Before,
+  the panel's `overflow: hidden` clipped the filters and toolbar out of
+  reach and the grid shrank to 0 px: on a phone on its side, at large
+  text sizes, and under the banner's room. These rules hold whether
+  the banner is up or not. Made conditional on the banner, a panel the
+  visitor had scrolled stayed scrolled after dismissal, with no way to
+  scroll it back. Where everything fits they change nothing. The
+  Graph, Map and Timeline canvases keep their 320 px floor, so on a
+  short window those views scroll too.
+- **The layer and the cap.** The banner was at 850, above the Help
+  dialog (640/650), so it floated over a modal that had taken the page.
+  It and the badge are now at 630: above the browse panel (500) and the
+  panels and buttons pinned over it (600), below every modal dialog. A
+  tour's transport bar (700) also draws over it. The banner's height is
+  capped to the space below its top edge, and in the empty catalog to
+  half the window. With large text on a short window it otherwise left
+  the catalog 16–19 px. Past the cap the banner scrolls, with its
+  buttons stuck to its foot, so "Got it" is always in view.
+- **Reading order and focus.** The banner and badge were appended last
+  in `<body>`, about 630 Tab stops from the catalog's search box. They
+  now go right after the skip link, first in reading and focus order as
+  they are on screen. Dismissing the banner from the keyboard used to
+  drop focus to `<body>` while the catalog moved up under it. Now it
+  returns focus to where it was before entering the notice, and so
+  does the privacy dialog when opened from the banner.
 - **The announcement.** Separately, and a bug of its own: the banner
   was an `aria-live` region, which is read when its content changes,
   and it arrived with its content already in it, so a screen reader
   heard nothing at launch. It is now a labelled region with no
-  `aria-live`, and its text is announced through the page's
-  `#a11y-announcer` when it appears, at launch and when the badge
-  expands (where focus lands on "Got it").
+  `aria-live`, and its text, after the region's name ("Privacy notice:
+  …"), goes through the page's `#a11y-announcer`. At launch that waits
+  until the loading screen starts to fade (`announceDisclosureBanner`,
+  called from `main.ts`). The line is about ten seconds of speech, and
+  said as the banner is built it would be cut off by the loading
+  screen's assertive "Ready" and the search box taking focus. The badge's
+  launch line waits too. Expanding the badge announces the banner at
+  once, since focus lands on "Got it".
 
 Both measurements go through one helper, `publishLayoutPx` in
 `domUtils.ts`: a `ResizeObserver` on the element's border box, the
 window's `resize` as a backstop for a move with no resize, and no write
-when the value is unchanged. Both are measured rather than derived,
+when the value is unchanged. The observer's writes wait for the next
+animation frame. Written inside the callback, the tabs' new edge
+resized the capped banner in the same delivery, and the browser
+reported a "ResizeObserver loop" page error, which the app's error
+capture would send as telemetry. Both are measured rather than derived,
 because both follow the browser's font size as well as `--ui-scale`.
 The banner publishes its height, not its bottom edge: CSS already knows
 its top, and a height cannot go stale when the banner moves without
@@ -951,27 +973,38 @@ The order matters, and two designs were tried first:
 | Banner below the tabs, catalog below the banner | This design. The catalog's content moves up once, when the visitor dismisses the banner, a change they asked for |
 
 Outside catalog mode nothing is published and the banner sits where it
-always has. The small-viewport badge, at top-start, overlaps neither the
-tabs nor any control.
+always has. Two gaps there predate this change and are left for later.
+On `/` at 800–1024 px wide the banner still covers the browse panel's
+title and the start of its search box. And at the 1.5× UI scale on a
+screen 320–360 px wide, the small-screen badge touches the Catalog
+pill's edge.
 
-- **Tests:** unit tests for `publishLayoutPx` (rounding, box, the
-  observer and the window, no box then a box, no repeated write, stop,
-  no `ResizeObserver`); for the tabs' edge (shown, resized, moved,
-  hidden, rebuilt, shown twice, no box then a box); and for the
-  banner's height (shown and resized, cleared on each way out, absent
-  for the badge and present once it expands). Two gating smoke checks
-  on a first-launch `?catalog=true`. At 1440×900 and 1280×720: the
-  banner starts below the tabs and overlaps no visible control, Help's
-  controls draw over it, the Sphere tab takes a click with it up, and
-  dismissing it leaves the tabs where they were. At 390×844: the badge
-  is off the tabs, and tapping it opens the banner below them, covering
-  nothing, with focus on an on-screen "Got it". Removing the room
-  fails both checks, and restoring the old layer fails the Help step.
-  Unit tests for the announcement at launch and on expansion, and for
-  the region carrying no `aria-live`.
-  No new scene: `catalog-landing` already captures it.
+- **Tests:**
+  - Unit tests for `publishLayoutPx`: rounding, box, the observer's
+    write on the next frame, the window, no box then a box, no
+    repeated write, stop with a frame pending, no `ResizeObserver`.
+  - For the tabs' edge: shown, resized, moved, hidden, rebuilt, shown
+    twice, no box then a box.
+  - For the banner: its height (shown and resized, cleared on each way
+    out, absent for the badge and present once it expands); its place
+    after the skip link; focus returned on dismissal, through the
+    badge, and through the privacy dialog, and not to a control that
+    has gone; the announcement deferred, said once, not said after
+    dismissal, said on expansion in place of the badge's line; and the
+    region carrying no `aria-live`.
+  - Two gating smoke checks on a first-launch `?catalog=true`. At
+    1440×900 and 1280×720: the banner starts below the tabs and
+    overlaps no visible control; Help's controls, at least one of them
+    in the banner's area, draw over it; the Sphere tab takes a click
+    with it up; and back in the catalog, dismissing it leaves the tabs
+    where they were, gives the catalog its room back and clears the
+    height. At 390×844: the badge is off the tabs, and tapping it opens
+    the banner below them, covering nothing, with focus on an on-screen
+    "Got it". Removing the room fails both checks, and restoring the
+    old layer fails the Help step.
+  - No new scene: `catalog-landing` already captures it.
 - **Review:** `Section 508 Accessibility Specialist`, and the `Code
-  Reviewer` for the smoke check.
+  Reviewer` for the smoke check and `main.ts`.
 
 ### Phase 1 — notices, assigned per dataset, end to end
 
@@ -1267,7 +1300,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 
 | Phase | New | Changed |
 |---|---|---|
-| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `scripts/screenshots/smoke.ts` |
+| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |

@@ -18,11 +18,18 @@
  *
  * The banner does not block the app — it's a non-modal strip at the
  * top of the viewport, a labelled region a screen reader can jump to.
- * Its text is announced through the app-wide `#a11y-announcer` when
- * it appears, without stealing focus. It used to be its own
- * `aria-live` region, which announced nothing: a live region is read
- * when its content changes, and this one arrived with its content
- * already in it and never changed.
+ * It is placed right after the skip link, so it comes first in
+ * reading and focus order as it does on screen; it used to be
+ * appended last, about 630 Tab stops from the catalog's search box.
+ * Its text is announced through the app-wide `#a11y-announcer`,
+ * without stealing focus: at launch once the loading screen has had
+ * its last word (`announceDisclosureBanner`, from `main.ts`), and
+ * when the badge expands. It used to be its own `aria-live` region,
+ * which announced nothing: a live region is read when its content
+ * changes, and this one arrived with its content already in it and
+ * never changed. Dismissing it returns focus to where it was before
+ * it entered the notice, since the catalog's content moves up at the
+ * same moment.
  *
  * On small viewports (≤ 600 px wide OR ≤ 480 px tall — typical for
  * embedded iframe demos and phones) the full banner would dominate
@@ -70,6 +77,35 @@ function removeBannerAndBadge(): void {
   stopWatchingHeight = null
   document.getElementById('disclosure-banner')?.remove()
   document.getElementById('disclosure-badge')?.remove()
+}
+
+/** True from show until the launch announcement is made, or until
+ *  the notice is expanded (which announces itself) or goes away. */
+let launchAnnouncementPending = false
+
+/** Where focus was before it entered the banner or the badge. */
+let focusBeforeNotice: HTMLElement | null = null
+
+/** Put the notice right after the skip link, so it comes first in
+ *  reading and focus order, as it does on screen. Still a child of
+ *  `<body>`, which `browse.css`'s `:has(> #disclosure-banner)` needs. */
+function placeNotice(el: HTMLElement): void {
+  const skip = document.querySelector('body > .skip-link')
+  if (skip) skip.after(el)
+  else document.body.prepend(el)
+  el.addEventListener('focusin', (ev) => {
+    const from = ev.relatedTarget
+    if (from instanceof HTMLElement && !el.contains(from)) focusBeforeNotice = from
+  })
+}
+
+/** Return focus to where it was before the notice took it, if that
+ *  element is still on screen. Otherwise leave it: the browser goes
+ *  on from where the notice was, which is now the top of the page. */
+function restoreFocus(): void {
+  const target = focusBeforeNotice
+  focusBeforeNotice = null
+  if (target?.isConnected && target.getClientRects().length > 0) target.focus()
 }
 /** Tracks the badge's pulse-settle setTimeout so dispose / dismiss
  *  / expand paths can cancel it. Without this, a stale callback
@@ -148,14 +184,16 @@ function buildBanner(): HTMLElement {
       >${tHtml('disclosureBanner.dismiss')}</button>
     </div>
   `
-  document.body.appendChild(banner)
+  placeNotice(banner)
   stopWatchingHeight?.()
   stopWatchingHeight = publishLayoutPx(banner, BANNER_HEIGHT_VAR, (box) => box.height)
-  // Said once, on both paths here: at launch on a large screen, and
-  // when the badge expands, where focus lands on "Got it" and would
-  // otherwise read the button without the notice it dismisses.
-  announcePolite(t('disclosureBanner.announce.banner', { text: t('disclosureBanner.text') }))
   return banner
+}
+
+/** The full banner's announcement: its own text, after the region's
+ *  name. */
+function announceBanner(): void {
+  announcePolite(t('disclosureBanner.announce.banner', { text: t('disclosureBanner.text') }))
 }
 
 /** Build + attach the small-viewport badge (pulsing shield icon).
@@ -172,7 +210,7 @@ function buildBadge(): HTMLElement {
       <path d="M8.5 12 L11 14.5 L15.5 9.5" stroke="white" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   `
-  document.body.appendChild(badge)
+  placeNotice(badge)
   return badge
 }
 
@@ -188,10 +226,13 @@ function wireBannerHandlers(): void {
     .getElementById('disclosure-banner-settings')
     ?.addEventListener('click', (ev) => {
       // Opening settings counts as engagement — dismiss the banner
-      // so the user isn't pestered by it after they've acted.
+      // so the user isn't pestered by it after they've acted. The
+      // dialog takes focus, and returns it on close to where it was
+      // before the banner: the button that opened it is gone.
       const trigger = ev.currentTarget as HTMLElement
-      dismiss()
-      openPrivacyUI(trigger)
+      const back = focusBeforeNotice
+      dismiss({ restoreFocus: false })
+      openPrivacyUI(back?.isConnected ? back : trigger)
     }, { once: true })
 }
 
@@ -212,11 +253,16 @@ function expandBadgeToBanner(): void {
   if (focusTarget instanceof HTMLElement) {
     focusTarget.focus()
   }
+  // Focus lands on "Got it", which would be read without the notice
+  // it dismisses. The visitor asked for this, so it is said now, and
+  // replaces the badge's launch announcement if that is still to come.
+  launchAnnouncementPending = false
+  announceBanner()
 }
 
 /** Dismiss: persist, emit, remove DOM. Tolerates either form
  *  (banner or badge) being live. */
-function dismiss(): void {
+function dismiss({ restoreFocus: restore = true } = {}): void {
   clearPulseTimer()
   markSeen()
   emit({
@@ -224,8 +270,13 @@ function dismiss(): void {
     key: 'disclosure_seen',
     value_class: 'dismissed',
   })
+  const banner = document.getElementById('disclosure-banner')
+  const hadFocus = !!banner && banner.contains(document.activeElement)
   removeBannerAndBadge()
+  launchAnnouncementPending = false
   mounted = false
+  if (hadFocus && restore) restoreFocus()
+  focusBeforeNotice = null
 }
 
 /**
@@ -237,15 +288,12 @@ export function showDisclosureBannerIfNeeded(): boolean {
   if (mounted) return false
   if (hasSeenDisclosure()) return false
   mounted = true
+  focusBeforeNotice = null
+  launchAnnouncementPending = true
 
   if (isSmallViewport()) {
     const badge = buildBadge()
     badge.addEventListener('click', () => expandBadgeToBanner(), { once: true })
-    // Make the badge discoverable to screen-reader users, as the
-    // full banner announces itself. Without this, AT users would
-    // only learn about the privacy notice if they happened to tab
-    // onto the badge.
-    announcePolite(t('disclosureBanner.announce'))
     // Settle the pulse after a few seconds even if the user
     // doesn't tap — pulse is for attention on first appearance,
     // not for steady nagging. Capture the badge in the closure so
@@ -266,10 +314,33 @@ export function showDisclosureBannerIfNeeded(): boolean {
   return true
 }
 
+/**
+ * Announce the notice on screen, once: the banner's text, or for the
+ * badge where it is and what it opens. Without the badge's line, a
+ * screen-reader user would learn of the notice only by tabbing onto
+ * it.
+ *
+ * Not said at show time, because the notice is built during boot, and
+ * a polite line said then (about ten seconds of speech for the
+ * banner) is cut off by what follows within the second: the loading
+ * screen's assertive "Ready" and the catalog search box taking focus.
+ * `main.ts` calls this as the loading screen starts to fade, after
+ * both. A no-op when nothing is pending, so later calls (each dataset
+ * load hides the loading screen again) say nothing.
+ */
+export function announceDisclosureBanner(): void {
+  if (!launchAnnouncementPending) return
+  launchAnnouncementPending = false
+  if (document.getElementById('disclosure-banner')) announceBanner()
+  else if (document.getElementById('disclosure-badge')) announcePolite(t('disclosureBanner.announce'))
+}
+
 /** Tear down. Idempotent. Exposed for tests. */
 export function disposeDisclosureBanner(): void {
   clearPulseTimer()
   removeBannerAndBadge()
+  launchAnnouncementPending = false
+  focusBeforeNotice = null
   mounted = false
 }
 

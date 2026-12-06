@@ -1724,18 +1724,42 @@ body.catalog-empty:has(> #disclosure-banner) #browse-overlay {
     padding-top: calc(var(--disclosure-banner-top) + var(--disclosure-banner-height, 0px));
 }
 
-/* On a short window (a phone on its side, a short embed) the room
-   pushes the filters and the toolbar past the bottom edge, where
-   `#browse-inner`'s `overflow: hidden` would clip them out of reach.
-   So while the banner is up the panel scrolls as a whole, and the
-   card grid keeps a row's height rather than shrinking to nothing.
-   Where everything fits, which is every desktop size, neither rule
-   changes anything: the panel does not overflow and the grid is
-   already taller than the floor. */
-body.catalog-empty:has(> #disclosure-banner) #browse-inner {
+/* With large text on a short window the banner could take nearly all
+   of it and leave the catalog a sliver: 16 px of a 568 px phone at a
+   32 px font. Here it takes at most half the window, and scrolls
+   past that (`privacy-ui.css`); "Got it" scrolls into view when it
+   takes focus. Only in the empty catalog, where the banner's room
+   comes out of the catalog's share. */
+body.catalog-empty .disclosure-banner {
+    max-height: min(calc(100vh - var(--disclosure-banner-top) - calc(0.5rem * var(--ui-scale))), 50vh);
+    max-height: min(calc(100dvh - var(--disclosure-banner-top) - calc(0.5rem * var(--ui-scale))), 50dvh);
+}
+/* When that cap makes the banner scroll, its buttons stay at its foot
+   and the text scrolls under them, so "Got it" is never hidden inside
+   the banner. The fill is the page's own, which is what shows through
+   the banner's glass here, so the row cannot be seen as a box. */
+body.catalog-empty .disclosure-banner-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--color-bg, #0a0a0a);
+    /* Fills the banner's bottom padding too, which the row sticks
+       above and the text would otherwise show through. */
+    box-shadow: 0 calc(0.7rem * var(--ui-scale)) 0 var(--color-bg, #0a0a0a);
+}
+
+/* Where the catalog does not fit the window, the panel scrolls as a
+   whole, and the card grid keeps a row's height rather than shrinking
+   to nothing. Without these, `#browse-inner`'s `overflow: hidden`
+   clipped the filters and toolbar out of reach and the grid went to
+   0 px: on a phone on its side, a short embed, at large text sizes,
+   and under the banner's room. Where everything fits, neither rule
+   changes anything. The Graph, Map and Timeline canvases keep their
+   own floor (320 px), so on a short window those views scroll too,
+   and the wheel over a map or graph zooms it rather than the page. */
+body.catalog-empty #browse-inner {
     overflow-y: auto;
 }
-body.catalog-empty:has(> #disclosure-banner) #browse-grid {
+body.catalog-empty #browse-grid {
     min-height: calc(8rem * var(--ui-scale));
 }
 

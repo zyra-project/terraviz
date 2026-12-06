@@ -7,6 +7,9 @@ import { until } from '../test-utils'
 
 const lines = (live: HTMLElement) => Array.from(live.children, (el) => el.textContent)
 
+/** The observer's writes wait for the next animation frame. */
+const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()))
+
 describe('announcePolite', () => {
   let live: HTMLElement
   beforeEach(() => {
@@ -110,11 +113,33 @@ describe('publishLayoutPx', () => {
     expect(observed).toEqual([{ target: el, options: { box: 'border-box' } }])
   })
 
-  it('follows a resize the observer reports', () => {
+  it('follows a resize the observer reports', async () => {
     publish((b) => b.height)
     box = { bottom: 90, height: 64.2 }
     resize!()
+    await nextFrame()
     expect(value()).toBe('65px')
+  })
+
+  it('writes an observed resize on the next frame, not inside the observer', async () => {
+    publish((b) => b.height)
+    box = { bottom: 90, height: 64.2 }
+    resize!()
+    resize!()
+    // A write here could resize another observed element in the same
+    // delivery: the browser's "ResizeObserver loop" error.
+    expect(value()).toBe('46px')
+    await nextFrame()
+    expect(value()).toBe('65px')
+  })
+
+  it('drops a pending frame when stopped', async () => {
+    const stop = publish((b) => b.height)
+    box = { bottom: 90, height: 64.2 }
+    resize!()
+    stop()
+    await nextFrame()
+    expect(value()).toBe('')
   })
 
   it('follows a window resize that moves the element without resizing it', () => {
@@ -124,28 +149,32 @@ describe('publishLayoutPx', () => {
     expect(value()).toBe('54px')
   })
 
-  it('leaves the property absent while the element has no box, and writes it once it has one', () => {
+  it('leaves the property absent while the element has no box, and writes it once it has one', async () => {
     box = { bottom: 0, height: 0 }
     publish((b) => b.bottom)
     expect(value()).toBe('')
     box = { bottom: 62.3, height: 46 }
     resize!()
+    await nextFrame()
     expect(value()).toBe('63px')
     box = { bottom: 0, height: 0 }
     resize!()
+    await nextFrame()
     expect(value()).toBe('')
   })
 
-  it('does not write a value equal to the one already written', () => {
+  it('does not write a value equal to the one already written', async () => {
     publish((b) => b.bottom)
     // A marker only a write would replace.
     document.documentElement.style.setProperty(NAME, 'marker')
     box = { bottom: 62.9, height: 46 }
     resize!()
+    await nextFrame()
     window.dispatchEvent(new Event('resize'))
     expect(value()).toBe('marker')
     box = { bottom: 70, height: 46 }
     resize!()
+    await nextFrame()
     expect(value()).toBe('70px')
   })
 

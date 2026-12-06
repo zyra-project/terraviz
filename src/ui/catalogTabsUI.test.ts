@@ -10,6 +10,9 @@ import {
   TABS_BOTTOM_VAR,
 } from './catalogTabsUI'
 
+/** The observer's writes wait for the next animation frame. */
+const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()))
+
 function setupDom(): void {
   document.body.innerHTML = `
     <div id="container">
@@ -152,11 +155,12 @@ describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#1
     expect(edge()).toBe('63px')
   })
 
-  it('follows a resize of the control', () => {
+  it('follows a resize of the control', async () => {
     showCatalogTabs()
     // A larger browser font size makes the tabs taller.
     box = { bottom: 80.1, height: 64 }
     resize!()
+    await nextFrame()
     expect(edge()).toBe('81px')
   })
 
@@ -203,12 +207,13 @@ describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#1
     expect(observed).toEqual([document.getElementById('catalog-tabs')])
   })
 
-  it('publishes the edge once a control shown without a box gets one', () => {
+  it('publishes the edge once a control shown without a box gets one', async () => {
     box = { bottom: 0, height: 0 }
     showCatalogTabs()
     expect(edge()).toBe('')
     box = { bottom: 62.3, height: 46 }
     resize!()
+    await nextFrame()
     expect(edge()).toBe('63px')
   })
 

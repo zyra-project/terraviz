@@ -10,14 +10,18 @@ import {
   resetDisclosureForTests,
   isSmallViewport,
   BANNER_HEIGHT_VAR,
+  announceDisclosureBanner,
 } from './disclosureBanner'
-import { disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
+import { closePrivacyUI, disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 
 /** Force the window to a viewport size for the duration of the test.
  *  The stubs are torn down by `vi.unstubAllGlobals()` in afterEach
  *  (vi.restoreAllMocks alone does NOT reset stubGlobal stubs). */
+/** announcePolite writes on the next frame. */
+const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()))
+
 function setViewport(width: number, height: number): void {
   vi.stubGlobal('innerWidth', width)
   vi.stubGlobal('innerHeight', height)
@@ -121,13 +125,37 @@ describe('disclosureBanner — a11y shape', () => {
     expect(banner.hasAttribute('aria-live')).toBe(false)
   })
 
-  it('announces its text through #a11y-announcer when it appears', async () => {
-    showDisclosureBannerIfNeeded()
-    // announcePolite writes on the next frame.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  it('says nothing while it is built, and its text when the page is ready', async () => {
     const live = document.getElementById('a11y-announcer')!
-    expect(live.textContent).toMatch(/privacy notice/i)
+    showDisclosureBannerIfNeeded()
+    await nextFrame()
+    // Said during boot, the line would be cut off by the loading
+    // screen's assertive "Ready" and the search box's autofocus.
+    expect(live.textContent).toBe('')
+    announceDisclosureBanner()
+    await nextFrame()
+    expect(live.textContent).toMatch(/^privacy notice/i)
     expect(live.textContent).toContain('anonymous usage events')
+  })
+
+  it('announces once, however often the loading screen hides', async () => {
+    const live = document.getElementById('a11y-announcer')!
+    showDisclosureBannerIfNeeded()
+    announceDisclosureBanner()
+    await nextFrame()
+    live.textContent = ''
+    announceDisclosureBanner()
+    await nextFrame()
+    expect(live.textContent).toBe('')
+  })
+
+  it('announces nothing once the banner is gone', async () => {
+    const live = document.getElementById('a11y-announcer')!
+    showDisclosureBannerIfNeeded()
+    ;(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement).click()
+    announceDisclosureBanner()
+    await nextFrame()
+    expect(live.textContent).toBe('')
   })
 
   it('links to the canonical /privacy page', () => {
@@ -233,28 +261,29 @@ describe('disclosureBanner — small-viewport badge', () => {
 
   it('mounts a polite announcement to #a11y-announcer so AT users discover the badge', async () => {
     setViewport(500, 400)
-
-    // jsdom runs requestAnimationFrame synchronously via setTimeout(0),
-    // so the announcement lands on the next microtask tick.
     showDisclosureBannerIfNeeded()
-
-    // Allow the rAF callback inside announcePolite to run.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    announceDisclosureBanner()
+    await nextFrame()
 
     const live = document.getElementById('a11y-announcer')!
     expect(live.textContent).toMatch(/privacy notice/i)
     expect(live.textContent).toMatch(/shield/i)
   })
 
-  it('announces the banner\'s text when the badge expands', async () => {
+  it('announces the banner\'s text when the badge expands, and not the badge\'s line after it', async () => {
     setViewport(500, 400)
     showDisclosureBannerIfNeeded()
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     ;(document.getElementById('disclosure-badge') as HTMLButtonElement).click()
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    await nextFrame()
     const live = document.getElementById('a11y-announcer')!
     expect(live.textContent).toContain('anonymous usage events')
     expect(live.textContent).not.toMatch(/shield/i)
+    // The launch line, had the loading screen not faded yet, is now
+    // the wrong one: the badge is gone.
+    live.textContent = ''
+    announceDisclosureBanner()
+    await nextFrame()
+    expect(live.textContent).toBe('')
   })
 
   it('expanding the badge moves focus to the dismiss button so keyboard users do not lose context', () => {
@@ -354,12 +383,13 @@ describe('disclosureBanner — publishes its height for the catalog\'s room', ()
 
   const published = (): string => document.documentElement.style.getPropertyValue(BANNER_HEIGHT_VAR)
 
-  it('publishes the full banner\'s height, rounded up, while it is shown', () => {
+  it('publishes the full banner\'s height, rounded up, while it is shown', async () => {
     showDisclosureBannerIfNeeded()
     expect(published()).toBe('81px')
     // A larger text size wraps the banner onto more lines.
     height = 122
     resize!()
+    await nextFrame()
     expect(published()).toBe('122px')
   })
 
@@ -390,5 +420,89 @@ describe('disclosureBanner — publishes its height for the catalog\'s room', ()
     expect(published()).toBe('')
     ;(document.getElementById('disclosure-badge') as HTMLButtonElement).click()
     expect(published()).toBe('81px')
+  })
+})
+
+describe('disclosureBanner — place in reading order, and focus', () => {
+  it('sits right after the skip link, first in reading and focus order', () => {
+    document.body.insertAdjacentHTML('afterbegin', '<a href="#container" class="skip-link">Skip</a>')
+    document.body.insertAdjacentHTML('beforeend', '<div id="ui"><button id="later">Later</button></div>')
+    showDisclosureBannerIfNeeded()
+    const skip = document.querySelector('.skip-link')!
+    expect(skip.nextElementSibling?.id).toBe('disclosure-banner')
+    expect(document.getElementById('disclosure-banner')!.parentElement).toBe(document.body)
+  })
+
+  it('goes first in <body> where there is no skip link, and so does the badge', () => {
+    setViewport(390, 844)
+    showDisclosureBannerIfNeeded()
+    expect(document.body.firstElementChild?.id).toBe('disclosure-badge')
+  })
+
+  /** A control outside the notice, laid out as far as the restore's
+   *  visibility check can tell (jsdom gives every element no boxes). */
+  function controlOnScreen(id: string): HTMLButtonElement {
+    document.body.insertAdjacentHTML('beforeend', `<button id="${id}">x</button>`)
+    const el = document.getElementById(id) as HTMLButtonElement
+    vi.spyOn(el, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    return el
+  }
+
+  it('returns focus to where it was before the notice when "Got it" dismisses it', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    const gotIt = document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement
+    gotIt.focus()
+    gotIt.click()
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('returns focus to where it was before the badge, after the badge expands and is dismissed', () => {
+    setViewport(390, 844)
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    const badge = document.getElementById('disclosure-badge') as HTMLButtonElement
+    badge.focus()
+    badge.click()
+    expect(document.activeElement?.id).toBe('disclosure-banner-dismiss')
+    ;(document.activeElement as HTMLButtonElement).click()
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('leaves focus alone when it was not in the banner', () => {
+    const search = controlOnScreen('search')
+    const other = controlOnScreen('other')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    ;(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement).focus()
+    other.focus()
+    ;(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement).click()
+    expect(document.activeElement).toBe(other)
+  })
+
+  it('does not send focus to a control that has gone from the page', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    const gotIt = document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement
+    gotIt.focus()
+    search.remove()
+    gotIt.click()
+    expect(document.activeElement).not.toBe(search)
+  })
+
+  it('hands Privacy settings the control focus came from, for the dialog to return to', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    const settings = document.getElementById('disclosure-banner-settings') as HTMLButtonElement
+    settings.focus()
+    settings.click()
+    expect(isPrivacyUIOpen()).toBe(true)
+    // The button that opened the dialog is gone with the banner.
+    closePrivacyUI()
+    expect(document.activeElement).toBe(search)
   })
 })

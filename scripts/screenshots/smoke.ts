@@ -72,10 +72,22 @@ interface Check {
 }
 
 /** Wait until the banner's published height and the tabs' published
- *  edge both match the layout at a new width: a weaker signal than the
- *  assertions that follow, since it says the change was seen, not that
+ *  edge both match the layout at a width: a weaker signal than the
+ *  assertions that follow, since it says the layout was seen, not that
  *  anything used it. */
 async function waitForBannerLayout(page: Page, width: number, where: string): Promise<void> {
+  const read = () => page.evaluate(() => {
+    const root = document.documentElement.style
+    const t = document.getElementById('catalog-tabs')?.getBoundingClientRect()
+    const b = document.getElementById('disclosure-banner')?.getBoundingClientRect()
+    return {
+      width: window.innerWidth,
+      tabsBottom: t ? `${Math.ceil(t.bottom)}px` : null,
+      tabsVar: root.getPropertyValue('--catalog-tabs-bottom'),
+      bannerHeight: b ? `${Math.ceil(b.height)}px` : null,
+      bannerVar: root.getPropertyValue('--disclosure-banner-height'),
+    }
+  })
   try {
     await page.waitForFunction(
       // No helper functions in here: the runner's transform names them
@@ -93,7 +105,9 @@ async function waitForBannerLayout(page: Page, width: number, where: string): Pr
     )
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw new AssertionError(`${where}: the published tab edge and banner height did not follow the resize`)
+      throw new AssertionError(
+        `${where}: the published tab edge and banner height did not match the layout: ${JSON.stringify(await read())}`,
+      )
     }
     throw err
   }
@@ -190,6 +204,7 @@ const checks: Check[] = [
       await banner.waitFor({ state: 'visible' })
       await page.locator('#browse-search').waitFor({ state: 'visible' })
 
+      await waitForBannerLayout(page, 1440, '1440x900')
       await assertBannerClear(page, '1440x900')
 
       await page.setViewportSize({ width: 1280, height: 720 })
@@ -200,18 +215,25 @@ const checks: Check[] = [
       // The Help dialog is modal; the banner is not, so it draws under.
       await page.locator('#help-trigger-browse').click()
       await page.locator('#help-panel').waitFor({ state: 'visible' })
-      const buried = await page.evaluate(() => {
+      const help = await page.evaluate(() => {
         const notice = document.getElementById('disclosure-banner')
-        const out: string[] = []
+        const b = notice?.getBoundingClientRect()
+        let overlapping = 0
+        const buried: string[] = []
         for (const el of document.querySelectorAll<HTMLElement>('#help-panel button, #help-panel a[href], #help-panel input, #help-panel select, #help-panel textarea')) {
           const r = el.getBoundingClientRect()
-          if (r.width === 0 || r.height === 0) continue
+          if (r.width === 0 || r.height === 0 || !b) continue
+          if (r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom) continue
+          overlapping += 1
           const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-          if (hit && notice?.contains(hit)) out.push(el.id || (el.textContent ?? '').trim())
+          if (hit && notice?.contains(hit)) buried.push(el.id || (el.textContent ?? '').trim())
         }
-        return out
+        return { overlapping, buried }
       })
-      assert(buried.length === 0, `1280x720: the banner covers Help's controls: ${buried.join(', ')}`)
+      // Without an overlap the step proves nothing: a shorter guide or
+      // a taller window would leave Help clear of the banner anyway.
+      assert(help.overlapping > 0, '1280x720: no Help control shares the banner\'s area, so the layering is untested')
+      assert(help.buried.length === 0, `1280x720: the banner covers Help's controls: ${help.buried.join(', ')}`)
       await page.keyboard.press('Escape')
       await page.locator('#help-panel').waitFor({ state: 'hidden' })
 
@@ -220,14 +242,31 @@ const checks: Check[] = [
         (await page.locator('#catalog-tab-sphere').getAttribute('aria-pressed')) === 'true',
         'the Sphere tab should take a click with the banner up',
       )
+      // And back, so the dismissal happens where the room is made.
+      await page.locator('#catalog-tab-catalog').click()
+      await page.waitForFunction(() => document.body.classList.contains('catalog-empty'), undefined, { timeout: 5_000 })
+      await waitForBannerLayout(page, 1280, 'back in the catalog')
+      const atDismissal = await tabs.boundingBox()
+      const searchBefore = await page.locator('#browse-search').boundingBox()
+      assert(
+        before && atDismissal && atDismissal.x === before.x && atDismissal.y === before.y,
+        `the tabs should not move with the banner up (before ${JSON.stringify(before)}, now ${JSON.stringify(atDismissal)})`,
+      )
 
       await page.locator('#disclosure-banner-dismiss').click()
       await banner.waitFor({ state: 'detached' })
       const after = await tabs.boundingBox()
       assert(
-        before && after && after.x === before.x && after.y === before.y,
-        `neither the banner nor its dismissal should move the tabs (before ${JSON.stringify(before)}, after ${JSON.stringify(after)})`,
+        atDismissal && after && after.x === atDismissal.x && after.y === atDismissal.y,
+        `dismissing the banner should not move the tabs (before ${JSON.stringify(atDismissal)}, after ${JSON.stringify(after)})`,
       )
+      const searchAfter = await page.locator('#browse-search').boundingBox()
+      assert(
+        searchBefore && searchAfter && searchAfter.y < searchBefore.y,
+        `dismissing the banner should give its room back to the catalog (search at ${searchBefore?.y}, then ${searchAfter?.y})`,
+      )
+      const leftover = await page.evaluate(() => document.documentElement.style.getPropertyValue('--disclosure-banner-height'))
+      assert(leftover === '', `the banner's height should be cleared on dismissal, not ${leftover}`)
     },
   },
   {

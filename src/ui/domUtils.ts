@@ -118,12 +118,19 @@ const MAX_ANNOUNCEMENT_LINES = 4
  * as well as `--ui-scale`, so a constant would be wrong exactly for
  * the people who enlarged their text (#133).
  *
- * A `ResizeObserver` catches every change of `el`'s size. The
- * window's `resize` is a backstop for a change of position alone,
- * which no observer reports and which only a measurement of an edge
- * can see (a media query moving a fixed element, say). A value equal
- * to the one already written is not written again, since a resize
- * fires on every frame of a drag.
+ * A `ResizeObserver` catches every change of `el`'s size. Its writes
+ * wait for the next animation frame: a write from inside the
+ * observer's callback can resize another observed element in the
+ * same delivery, and when that element is shallower in the tree the
+ * browser reports "ResizeObserver loop completed with undelivered
+ * notifications" as a page error, which the app's error capture
+ * sends as telemetry. (The privacy banner's height cap reads the
+ * tabs' edge, so changing the UI scale with the banner up did
+ * exactly that.) The window's `resize` writes at once, and is a
+ * backstop for a change of position alone, which no observer
+ * reports and which only a measurement of an edge can see. A value
+ * equal to the one already written is not written again, since a
+ * resize fires on every frame of a drag.
  */
 export function publishLayoutPx(
   el: HTMLElement,
@@ -142,10 +149,20 @@ export function publishLayoutPx(
     else root.setProperty(name, value)
   }
   update()
-  const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null
+  let frame: number | null = null
+  const updateNextFrame = (): void => {
+    if (frame !== null) return
+    frame = requestAnimationFrame(() => {
+      frame = null
+      update()
+    })
+  }
+  const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNextFrame) : null
   observer?.observe(el, { box: 'border-box' })
   window.addEventListener('resize', update)
   return () => {
+    if (frame !== null) cancelAnimationFrame(frame)
+    frame = null
     observer?.disconnect()
     window.removeEventListener('resize', update)
     root.removeProperty(name)

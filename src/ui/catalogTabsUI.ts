@@ -28,10 +28,12 @@
  * (`privacy-ui.css`), and the control never moves for it. The edge
  * is **measured** (`publishLayoutPx`), not derived from the CSS,
  * because the control's height follows the browser's font size as
- * well as `--ui-scale`. The window's `resize` matters here: the
- * phone-portrait media query moves the control up without resizing
- * it, which no `ResizeObserver` reports. The property name appears
- * in this module, in `privacy-ui.css`, and in the smoke check.
+ * well as `--ui-scale`. The window's `resize` matters here: a move
+ * alone, with no change of size, is what no `ResizeObserver` reports
+ * (the phone-portrait media query both moves the control up and
+ * shrinks it, so there the observer fires as well). The property
+ * name appears in this module, in `privacy-ui.css`, and in the smoke
+ * check.
  */
 
 import { t, tAttr } from '../i18n'

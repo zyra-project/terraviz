@@ -305,12 +305,15 @@
     --disclosure-banner-top: calc(max(var(--catalog-tabs-bottom, 0px), var(--safe-top)) + calc(0.5rem * var(--ui-scale)));
 }
 
-/* Below the modal layers (the Help panel at 640/650, the privacy
-   panel at 900) and above the browse overlay (500) and the controls
-   pinned over it (600): a non-modal notice must not float over a
-   dialog that has taken the page. Its height is capped to the space
-   below its top edge, so a large text size on a short window scrolls
-   the banner rather than pushing "Got it" off the screen.
+/* Below every modal dialog (Help at 640/650, the privacy panel at
+   900) and above the browse overlay (500) and the panels and buttons
+   pinned over it at 600: a non-modal notice must not float over a
+   dialog that has taken the page. A tour's transport bar (700) also
+   draws over it, at the bottom of the window, which they share only
+   when the banner fills a short one. Its height is capped to the
+   space below its top edge (in the empty catalog, to half the window:
+   `browse.css`), so a large text size on a short window scrolls the
+   banner rather than pushing "Got it" off the screen.
    `disclosureBanner.ts` publishes its height as
    --disclosure-banner-height for the catalog's room. */
 .disclosure-banner {
