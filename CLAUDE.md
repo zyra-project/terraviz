@@ -407,7 +407,7 @@ npm run screenshots:smoke   # gating interaction tests (search, Orbit, nav)
 | `src/services/orbitCharacter/orbitFlight.ts` | Flight system + scale presets for the Orbit character |
 | `src/services/orbitCharacter/orbitTrails.ts` | Sub-sphere distance-based sparkle-wake trails |
 | `src/services/orbitCharacter/orbitTypes.ts` | Shared types for the Orbit character |
-| `src/ui/catalogTabsUI.ts` | Catalog ↔ Sphere segmented control |
+| `src/ui/catalogTabsUI.ts` | Catalog ↔ Sphere segmented control. While shown it publishes its measured bottom edge as `--catalog-tabs-bottom` on `<html>`, which the first-launch privacy banner (`privacy-ui.css`) sits below: the banner is the higher layer at the same top-centre spot and hid the tabs entirely (#133). The banner moves, not the tabs, so dismissing it shifts nothing; measured rather than derived because the tabs' height follows the browser's font size |
 | `src/ui/catalogGraphUI.ts` | Catalog Graph view — UI mount + cytoscape.js wiring (consumes `catalogGraph.ts`) |
 | `src/ui/catalogMapUI.ts` | Catalog Map view — UI mount + MapLibre wiring (consumes `catalogMap.ts`) |
 | `src/ui/catalogTimelineUI.ts` | Catalog Timeline view — UI mount + SVG wiring (consumes `catalogTimeline.ts`) |

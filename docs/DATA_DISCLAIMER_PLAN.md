@@ -898,15 +898,29 @@ closes #547's acceptance criteria.
 
 ### Phase 0 — fix #133
 
-`disclosureBanner.ts` adds `body.disclosure-banner-visible` on show
-(banner and badge) and removes it on dismiss and dispose.
-`browse.css` offsets `.catalog-tabs` below the banner while it is set,
-with the existing portrait-mobile split. This is the remediation #133
-itself recommends.
+The banner moves below the tabs; the tabs stay put. While the tabs are
+on screen, `catalogTabsUI.ts` publishes their measured bottom edge as
+`--catalog-tabs-bottom` on `<html>`, kept current by a `ResizeObserver`
+and the window's `resize`, and clears it when they hide.
+`privacy-ui.css` puts the banner's top at that edge, or at the safe-area
+inset where it is lower. The edge is measured rather than derived,
+because the tabs' height follows the browser's font size as well as
+`--ui-scale`.
 
-- **Tests:** banner unit tests assert the class lifecycle; a first-launch
-  `?catalog=true` screenshot scene, desktop and mobile.
-- **Review:** `Section 508 Accessibility Specialist`.
+#133 itself recommends the opposite, pushing the tabs below the banner
+while it shows. Tried first, that covered the browse panel's search box
+with the tabs and moved them back up on dismiss; anything a visitor
+learns to find under their thumb should not move. Outside catalog mode
+nothing is published and the banner sits where it always has. The
+small-viewport badge, at top-start, never overlapped.
+
+- **Tests:** unit tests for the published edge (shown, resized,
+  rotated, hidden, rebuilt, no `ResizeObserver`); a gating smoke check
+  that, on a first-launch `?catalog=true`, the banner starts below the
+  tabs at desktop and phone widths and dismissing it leaves the tabs
+  where they were. No new scene: `catalog-landing` already captures it.
+- **Review:** `Section 508 Accessibility Specialist`, and the `Code
+  Reviewer` for the smoke check.
 
 ### Phase 1 — notices, assigned per dataset, end to end
 
@@ -1202,7 +1216,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 
 | Phase | New | Changed |
 |---|---|---|
-| 0 | — | `src/ui/disclosureBanner.ts`, `src/styles/browse.css`, scenes |
+| 0 | — | `src/ui/catalogTabsUI.ts`, `src/styles/privacy-ui.css`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |

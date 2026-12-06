@@ -292,9 +292,17 @@
 
 /* --- Disclosure banner --- */
 
+/* `top` sits below the catalog's Catalog/Sphere tabs while they are
+   on screen (#133): both are pinned top-centre, and this banner, the
+   higher layer, used to hide them completely on a catalog-mode first
+   launch. `catalogTabsUI.ts` publishes the tabs' measured bottom edge
+   as --catalog-tabs-bottom, absent when they aren't shown, so outside
+   catalog mode this is the banner's old position (the safe area plus
+   0.5rem). The tabs never move, so dismissing the banner shifts
+   nothing. */
 .disclosure-banner {
     position: fixed;
-    top: calc(calc(0.5rem * var(--ui-scale)) + var(--safe-top));
+    top: calc(max(var(--catalog-tabs-bottom, 0px), var(--safe-top)) + calc(0.5rem * var(--ui-scale)));
     left: 50%;
     transform: translateX(-50%);
     max-width: min(calc(640px * var(--ui-scale)), calc(100vw - calc(1rem * var(--ui-scale))));

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   hideCatalogTabs,
   initCatalogTabs,
   setActiveCatalogTab,
   showCatalogTabs,
+  TABS_BOTTOM_VAR,
 } from './catalogTabsUI'
 
 function setupDom(): void {
@@ -103,5 +104,95 @@ describe('catalogTabsUI', () => {
     initCatalogTabs({ onSelectCatalog: vi.fn(), onSelectSphere: vi.fn() })
     initCatalogTabs({ onSelectCatalog: vi.fn(), onSelectSphere: vi.fn() })
     expect(document.querySelectorAll('#catalog-tabs').length).toBe(1)
+  })
+})
+
+describe('catalogTabsUI — publishes its bottom edge for the privacy banner (#133)', () => {
+  /** The control's box, as layout would report it. jsdom does no
+   *  layout, so the test sets it; a zero height is "no box". */
+  let box = { bottom: 62.3, height: 46 }
+  /** The callback of the one ResizeObserver the control creates. */
+  let resize: (() => void) | null = null
+  let disconnects = 0
+
+  beforeEach(() => {
+    setupDom()
+    box = { bottom: 62.3, height: 46 }
+    resize = null
+    disconnects = 0
+    const real = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.id !== 'catalog-tabs') return real.call(this)
+      return { top: box.bottom - box.height, bottom: box.bottom, height: box.height, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb }
+      observe(): void {}
+      disconnect(): void { disconnects += 1 }
+    })
+    initCatalogTabs({ onSelectCatalog: vi.fn(), onSelectSphere: vi.fn() })
+  })
+
+  afterEach(() => {
+    hideCatalogTabs()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const edge = (): string => document.documentElement.style.getPropertyValue(TABS_BOTTOM_VAR)
+
+  it('publishes nothing while hidden', () => {
+    expect(edge()).toBe('')
+  })
+
+  it('publishes the measured bottom edge, rounded up, once shown', () => {
+    showCatalogTabs()
+    expect(edge()).toBe('63px')
+  })
+
+  it('follows a resize of the control', () => {
+    showCatalogTabs()
+    // A larger browser font size makes the tabs taller.
+    box = { bottom: 80.1, height: 64 }
+    resize!()
+    expect(edge()).toBe('81px')
+  })
+
+  it('follows a window resize that moves the control without resizing it', () => {
+    showCatalogTabs()
+    // Phone portrait pins the control at 0.5rem rather than 1rem.
+    box = { bottom: 54, height: 46 }
+    window.dispatchEvent(new Event('resize'))
+    expect(edge()).toBe('54px')
+  })
+
+  it('clears the edge, and stops watching, when hidden', () => {
+    showCatalogTabs()
+    hideCatalogTabs()
+    expect(edge()).toBe('')
+    expect(disconnects).toBe(1)
+    box = { bottom: 90, height: 46 }
+    window.dispatchEvent(new Event('resize'))
+    expect(edge()).toBe('')
+  })
+
+  it('publishes nothing when a stylesheet gives the shown control no box', () => {
+    // embed.css hides the control outside catalog mode with display: none.
+    box = { bottom: 0, height: 0 }
+    showCatalogTabs()
+    expect(edge()).toBe('')
+  })
+
+  it('clears the edge when the control is rebuilt', () => {
+    showCatalogTabs()
+    initCatalogTabs({ onSelectCatalog: vi.fn(), onSelectSphere: vi.fn() })
+    expect(edge()).toBe('')
+    expect(disconnects).toBe(1)
+  })
+
+  it('measures once where ResizeObserver is unavailable', () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    showCatalogTabs()
+    expect(edge()).toBe('63px')
   })
 })

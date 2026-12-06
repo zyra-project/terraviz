@@ -118,6 +118,62 @@ const checks: Check[] = [
     },
   },
   {
+    // #133: on a catalog-mode first launch the privacy banner, the
+    // higher layer, covered the Catalog/Sphere tabs completely. The
+    // banner now sits below the tabs' measured edge. The resize to a
+    // phone checks the edge is followed when the tabs move and the
+    // banner rewraps, and the dismissal checks that the tabs never move.
+    name: 'the first-launch privacy banner leaves the catalog tabs uncovered',
+    fixtures: catalogFixtures(),
+    async run(page) {
+      await gotoApp(page, '/?catalog=true')
+      const tabs = page.locator('#catalog-tabs')
+      const banner = page.locator('#disclosure-banner')
+      await tabs.waitFor({ state: 'visible' })
+      await banner.waitFor({ state: 'visible' })
+
+      const clear = async (where: string): Promise<{ y: number; height: number }> => {
+        const t = await tabs.boundingBox()
+        const b = await banner.boundingBox()
+        assert(t && b, `${where}: both the tabs and the banner should have a box`)
+        assert(
+          b.y >= t.y + t.height,
+          `${where}: the banner should start below the tabs ` +
+            `(tabs end at ${t.y + t.height}, banner starts at ${b.y})`,
+        )
+        return { y: t.y, height: t.height }
+      }
+
+      await clear('desktop')
+      await page.setViewportSize({ width: 390, height: 844 })
+      // Wait for the published edge to catch up with where the tabs now
+      // are (a weaker signal than the assertion: it says the resize was
+      // seen, not that the banner used it).
+      await page
+        .waitForFunction(
+          () => {
+            const t = document.getElementById('catalog-tabs')?.getBoundingClientRect()
+            const edge = document.documentElement.style.getPropertyValue('--catalog-tabs-bottom')
+            return window.innerWidth === 390 && !!t && edge === `${Math.ceil(t.bottom)}px`
+          },
+          undefined,
+          { timeout: 5_000 },
+        )
+        .catch(() => {
+          throw new AssertionError('phone: the tabs\' published edge did not follow the resize')
+        })
+      const phone = await clear('phone')
+
+      await page.locator('#disclosure-banner-dismiss').click()
+      await banner.waitFor({ state: 'detached' })
+      const after = await tabs.boundingBox()
+      assert(
+        after && after.y === phone.y && after.height === phone.height,
+        `dismissing the banner should not move the tabs (before ${JSON.stringify(phone)}, after ${JSON.stringify(after)})`,
+      )
+    },
+  },
+  {
     // The page-wide playback shortcuts once took Space everywhere but a
     // text field and cancelled it, video or not, so no focused button
     // could be pressed with it; this fails against that handler. With no
