@@ -1,0 +1,109 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+<!-- Icon comparison for docs/DATA_DISCLAIMER_PLAN.md, figure 4. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 290" width="840" height="290" role="img" aria-labelledby="t d">
+  <title id="t">Figure 4: icon options for the notice</title>
+  <desc id="d">Four candidate icons, each shown large and in a sample strip. A warning triangle, not recommended because it reads as an active hazard alert on a weather globe. A flask, recommended for research notices. A circled exclamation mark, recommended as the default for other notices. A circled i, for informational notices only.</desc>
+  <defs>
+    <style>
+      .page { fill: #ffffff; }
+      .tile { fill: #ffffff; stroke: #d5dbe3; stroke-width: 1.2; }
+      .tile-no { fill: #fff8f7; stroke: #e2a39b; stroke-width: 1.2; stroke-dasharray: 5 4; }
+      .stage { fill: #0b1120; }
+      .glass { fill: #1b2333; stroke: #3b4659; stroke-width: 1; }
+      .f { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .h { fill: #1f2733; font-size: 15px; font-weight: 700; }
+      .name { fill: #1f2733; font-size: 13px; font-weight: 700; }
+      .no { fill: #b03a2e; font-size: 12px; font-weight: 700; }
+      .yes { fill: #1e7a46; font-size: 12px; font-weight: 700; }
+      .meh { fill: #4a5568; font-size: 12px; font-weight: 700; }
+      .n { fill: #4a5568; font-size: 12px; }
+      .notice { fill: #ffcc66; font-size: 12.5px; font-weight: 600; }
+      .ico { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .icof { fill: currentColor; stroke: none; }
+    </style>
+    <symbol id="triangle" viewBox="0 0 24 24">
+      <path class="ico" d="M12 3.6 2.6 19.8h18.8Z"/>
+      <path class="ico" d="M12 9.6v4.6"/>
+      <circle class="icof" cx="12" cy="17" r="1.1"/>
+    </symbol>
+    <symbol id="research" viewBox="0 0 24 24">
+      <path class="ico" d="M8.5 3h7"/>
+      <path class="ico" d="M10 3v6.2L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 9.2V3"/>
+      <path class="ico" d="M7.4 15h9.2"/>
+    </symbol>
+    <symbol id="notice" viewBox="0 0 24 24">
+      <circle class="ico" cx="12" cy="12" r="9"/>
+      <path class="ico" d="M12 7.5V13"/>
+      <circle class="icof" cx="12" cy="16.6" r="1.2"/>
+    </symbol>
+    <symbol id="info" viewBox="0 0 24 24">
+      <circle class="ico" cx="12" cy="12" r="9"/>
+      <path class="ico" d="M12 11v5.5"/>
+      <circle class="icof" cx="12" cy="7.6" r="1.2"/>
+    </symbol>
+  </defs>
+
+  <rect class="page" width="840" height="290"/>
+  <text class="f h" x="20" y="30">4 · Which icon</text>
+
+  <!-- Triangle -->
+  <g transform="translate(20 48)">
+    <rect class="tile-no" width="192" height="230" rx="10"/>
+    <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
+    <use href="#triangle" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
+    <text class="f name" x="12" y="106">Warning triangle</text>
+    <text class="f no" x="12" y="126">Not recommended</text>
+    <text class="f n" x="12" y="146">Reads as an active hazard,</text>
+    <text class="f n" x="12" y="162">the symbol weather alerts use,</text>
+    <text class="f n" x="12" y="178">on a globe showing hazards.</text>
+    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
+    <use href="#triangle" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="209">Research use only</text>
+  </g>
+
+  <!-- Flask -->
+  <g transform="translate(224 48)">
+    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
+    <use href="#research" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
+    <text class="f name" x="12" y="106">Flask</text>
+    <text class="f yes" x="12" y="126">For research notices</text>
+    <text class="f n" x="12" y="146">Says “experimental”: the icon</text>
+    <text class="f n" x="12" y="162">for labs and preview features</text>
+    <text class="f n" x="12" y="178">across the web.</text>
+    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
+    <use href="#research" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="209">Research use only</text>
+  </g>
+
+  <!-- Circled exclamation -->
+  <g transform="translate(428 48)">
+    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
+    <use href="#notice" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
+    <text class="f name" x="12" y="106">Circled exclamation</text>
+    <text class="f yes" x="12" y="126">The default</text>
+    <text class="f n" x="12" y="146">“Important, read this”: the</text>
+    <text class="f n" x="12" y="162">icon GOV.UK’s warning text</text>
+    <text class="f n" x="12" y="178">component uses.</text>
+    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
+    <use href="#notice" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="209">Provisional</text>
+  </g>
+
+  <!-- Circled i -->
+  <g transform="translate(632 48)">
+    <rect class="tile" width="192" height="230" rx="10"/>
+    <rect class="stage" x="12" y="12" width="168" height="70" rx="8"/>
+    <use href="#info" x="76" y="27" width="40" height="40" style="color:#ffcc66"/>
+    <text class="f name" x="12" y="106">Circled i</text>
+    <text class="f meh" x="12" y="126">Informational notices only</text>
+    <text class="f n" x="12" y="146">Too quiet for safety-of-life</text>
+    <text class="f n" x="12" y="162">wording, and easily read as</text>
+    <text class="f n" x="12" y="178">“dataset info”.</text>
+    <rect class="stage" x="12" y="188" width="168" height="32" rx="6"/>
+    <use href="#info" x="22" y="196" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="44" y="209">NOAA Open Data</text>
+  </g>
+</svg>

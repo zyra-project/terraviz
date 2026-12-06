@@ -76,7 +76,7 @@ away. Where this plan says "notice", read "disclaimer".
 | *Nice:* VR | A label on the in-VR HUD, with the full text on a press | 3 |
 | *Nice:* publisher portal | The notice library card with a live preview, a notice picker in the dataset form and markers in the dataset list, rather than a visitor banner on every portal page (see [Portal](#publisher-portal)) | 1 |
 | *Nice:* a caveat in chat answers | An app-authored line under the answer, not a prompt instruction | 3 |
-| *(Thread)* Minimise to a warning icon | Icon plus label by default, icon-only below ~400 px, always with an accessible name | 1 |
+| *(Thread)* Minimise to a warning icon | Icon plus label by default, icon-only below ~400 px, always with an accessible name. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
 | *(Thread)* Vary per dataset, beside licensing | Assigned per dataset, in the dataset form's licensing section | 1 |
 
 ---
@@ -157,6 +157,10 @@ export interface DataNotice {
   /** BCP 47 tag for the text, so a screen reader on a Spanish UI reads
    *  English wording in an English voice. `null` writes `lang=""`. */
   lang: string | null
+  /** Which icon the strip draws (see "The icon"): 'research' (flask),
+   *  'notice' (circled exclamation, the default) or 'info' (circled i).
+   *  Any other value reads as 'notice', so the set can grow. */
+  icon: 'research' | 'notice' | 'info'
 }
 ```
 
@@ -190,6 +194,7 @@ CREATE TABLE data_notices (
   label       TEXT NOT NULL,               -- ≤ 40, unique ignoring case
   text        TEXT NOT NULL,               -- ≤ 600, one paragraph
   lang        TEXT,                        -- BCP 47, or NULL
+  icon        TEXT NOT NULL DEFAULT 'notice',  -- research | notice | info
   is_default  INTEGER NOT NULL DEFAULT 0,  -- preselected for a new dataset in the form
   created_by  TEXT NOT NULL,
   created_at  TEXT NOT NULL,
@@ -262,7 +267,11 @@ data it describes. The field is an object so a later `url` is
 additive, and it is omitted when absent, as the licence fields are.
 
 - `public/schema/v1/dataset.schema.json`: an optional `dataNotice`
-  with `label`, `text` (`maxLength` 600) and `lang`.
+  with `label`, `text` (`maxLength` 600), `lang` and `icon`. `icon` is
+  a **string, not an `enum`**, documented with its three known values
+  and the rule that a reader treats any other value as `notice`. The
+  protocol's own rule makes a new value for a closed enum a version
+  bump, and a fourth icon shouldn't cost one.
 - `docs/protocol/CHANGELOG.md`: an **additive** v1 entry. A reader
   that ignores it misreads nothing; it just shows no notice, which is
   the one property an old reader can't be blamed for.
@@ -399,41 +408,16 @@ itself `role="button"` (it toggles the info body), and a button
 nested in a button is invalid markup, unreachable for many assistive
 technologies.
 
-Desktop, data loaded, collapsed (the steady state):
+![Figure 1: desktop globe view with a data notice, steady state. The notice strip, with a flask icon and the label "Research use only", sits on top of the dataset info panel at bottom left, with a Read notice control. Top centre is left free for the first-visit privacy banner.](images/data-notice/01-globe-desktop.svg)
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ ⌂  40.0°N 105.3°W                               2026-12-06 12Z    ?  │
-│                                                                      │
-│                              ( globe )                               │
-│                                                                      │
-│  ◉ Orbit                                              ┌───────────┐  │
-│ ┌──────────────────────────────────────────┐          │ ⏮ ⏪ ▶ ⏩ ⏭ │  │
-│ │ ⚠ Research use only        Read notice ▸ │          │ ━━━●━━━━━ │  │
-│ │ HRRR Smoke — Near Surface              ▼ │          └───────────┘  │
-│ └──────────────────────────────────────────┘                         │
-└──────────────────────────────────────────────────────────────────────┘
-```
+![Figure 2: the strip's states. Collapsed; expanded with the full GSL wording; only the strip when the Dataset info preference is off; a narrow embed showing the icon and the word Notice; and a phone in portrait with the strip on the info panel and the playback controls above it.](images/data-notice/02-strip-states.svg)
 
-Expanded (on first contact with this wording, or on activation):
-
-```
- ┌──────────────────────────────────────────┐
- │ ⚠ Research use only        Hide notice ▾ │
- │   PLEASE NOTE: The information on this   │
- │   website is for RESEARCH PURPOSES ONLY. │
- │   No data from this site should be used  │
- │   to make decisions related to the       │
- │   safety of life and property. There is  │
- │   no guarantee that data will be …       │
- │ HRRR Smoke — Near Surface              ▼ │
- └──────────────────────────────────────────┘
-```
-
-- **Anatomy.** An inline SVG caution glyph (not the ⚠ emoji, whose
-  presentation varies by platform, the reason the transport buttons
-  carry `︎`), the operator's label (or "Data notice"), and a
-  "Read notice" / "Hide notice" toggle. Amber for caution rather than an error red, so it doesn't read as
+- **Anatomy.** The notice's icon (see [The icon](#the-icon)), drawn as
+  inline SVG rather than an emoji, whose presentation varies by
+  platform (the reason the transport buttons carry U+FE0E). Then the
+  operator's label, or "Data notice" for a peer's notice without one,
+  and a "Read notice" / "Hide notice" toggle. Drawn in the existing
+  `warning` token (`#ffcc66`), not an error red, so it doesn't read as
   a broken dataset.
 - **Growth is already handled.** The chat trigger and, in portrait,
   the playback controls track the info panel's height through the
@@ -443,7 +427,7 @@ Expanded (on first contact with this wording, or on activation):
   a `max-height` and scrolls, so the strip plus an open info body
   can't run off a short screen.
 - **Small viewports.** At ≤ 600 px or in a short embed, the label
-  truncates. Below ~400 px wide it drops to the glyph and "Notice ▸",
+  truncates. Below ~400 px wide it drops to the icon and "Notice ▸",
   with the full label in the button's accessible name. Icon-only, as
   the thread suggested, is the floor, not the default (see the table
   below).
@@ -454,10 +438,53 @@ Expanded (on first contact with this wording, or on activation):
 |---|---|---|---|---|
 | Persistent top banner | A permanent band across the most valuable strip of the screen; stacks with the privacy banner and the catalog tabs (#133) | No | Yes | Rejected: this is the "takes over the screen" outcome |
 | Modal on load | Blocks everything | Per load | A non-dismissible modal makes an embed unusable | Rejected |
-| Icon only | Minimal | Depends | Yes | Rejected as the default. A lone ⚠ reads as "something is broken"; a sighted visitor can't tell what it means without trying it; and it is unlikely to satisfy "conspicuous" in counsel's sense. Kept as the narrow-viewport floor |
+| Icon only | Minimal | Depends | Yes | Rejected as the default. A sighted visitor can't tell what a lone icon means without trying it, and it is unlikely to satisfy "conspicuous" in counsel's sense. Kept as the narrow-viewport floor |
 | Watermark on the canvas | Covers data; not text to a screen reader | Yes | Yes | Rejected on screen. Reconsidered for **screenshots**, where it is the only form that travels (Phase 4) |
 | Tools → Credits entry | None | No | Hidden by embed mode | Not always visible, and needs navigation |
 | **Strip on the info panel** *(recommended)* | One line collapsed | Yes | Yes (embed keeps the info panel) | Recommended |
+
+### The icon
+
+**Not the warning triangle.** On most sites a ⚠ is a fair default. On
+this one it says the wrong thing. The triangle is the general hazard
+sign (ISO 7010's W001) and the symbol weather apps commonly put on
+severe-weather alerts, and this app is a globe that shows smoke plumes,
+hurricanes and fire weather. A triangle beside "HRRR-Smoke" reads as
+*there is a smoke hazard*, not *this product is experimental*. It
+describes the content when the notice is about the data's fitness for
+use. Repeated on every research dataset, it also trains visitors to
+stop seeing it, the fatigue a notice can least afford.
+
+**Recommended: the icon is part of each notice, chosen from a fixed
+set of three.**
+
+![Figure 4: four candidate icons, large and in a sample strip. The warning triangle, not recommended. A flask, for research notices. A circled exclamation mark, the default. A circled i, for informational notices only.](images/data-notice/04-icon-options.svg)
+
+| Value | Icon | Use it for | Why |
+|---|---|---|---|
+| `research` | Flask | Research and experimental products: GSL's notice | The established icon for "experimental": Google Labs, GitHub's feature previews and Material's `science` symbol all use a flask. It says exactly what GSL's wording says, before anyone reads it |
+| `notice` *(default)* | Circled exclamation | Any other notice: provisional data, use limitations, a partner's terms | "Important, read this" without "danger": GOV.UK's warning text component, a pattern built for legal-weight notices, uses it |
+| `info` | Circled i | Informational notes only, such as a pointer to the official source | Too quiet for safety-of-life wording, and next to a dataset it can read as "more about this dataset", so it isn't the default |
+
+- **Why per notice, not one icon for all.** On a node that mixes
+  products, the icon is what tells notices apart where there is no
+  room for a label: the multi-globe panel indicator carries the icon
+  alone (figure 3), and a catalog card's marker is cut down. With one
+  icon for everything, a visitor can't tell whether panel 2 is
+  experimental or provisional without opening it.
+- **One colour, many shapes.** Every notice uses the `warning` token.
+  The colour says *this is a notice*; the shape says which kind. A
+  second colour per kind would be one more thing to learn, and amber
+  versus red would read as severity, which the app has no basis to
+  judge.
+- **A fixed set, never an upload.** An uploaded SVG is a script
+  surface, and a raster logo is clutter that means nothing to a
+  visitor. The values name meanings, not shapes, so a glyph can be
+  redrawn without touching data.
+- **The icon never carries meaning alone.** It is `aria-hidden`, and
+  the label and accessible name always say what it is, so a screen
+  reader user, or anyone who doesn't know the flask convention, loses
+  nothing (WCAG 1.1.1, 1.4.1).
 
 ### First contact and returning visitors
 
@@ -489,7 +516,7 @@ notice. The tooltip on that toggle says so.
 - The strip shows while **any** visible panel's dataset carries a
   notice, not only the panel the info panel is describing. Panels
   sharing a notice are grouped: "Research use only · panels 2, 3".
-- Each panel with a notice carries the glyph on its viewport
+- Each panel with a notice carries the notice's icon on its viewport
   indicator, and `globeLabel` adds the label to the globe's accessible
   name ("Panel 2 of 4: HRRR Smoke, Research use only"). A panel with
   no notice carries nothing, which is how a research run beside an
@@ -515,6 +542,8 @@ the compliant one: the label is information they can use to choose. On
 a node that mixes research and operational products, it is also how a
 visitor tells them apart. A catalog filter on it (a predicate in
 `datasetFilter`) is a small later addition.
+
+![Figure 3: left, three catalog cards; a research smoke run carries a flask marker reading "Research use only", an operational satellite product carries none, and a soil moisture dataset carries a circled exclamation marker reading "Provisional". Right, two globes; panel 2's indicator carries the flask, and the info panel, describing panel 1, still shows the strip reading "Research use only, panel 2".](images/data-notice/03-catalog-and-panels.svg)
 
 ### Embed mode and direct links
 
@@ -542,11 +571,12 @@ first ([Phase 0](#phase-0--fix-133)).
 |---|---|
 | Role | A disclosure: `<button aria-expanded aria-controls="data-notice-text">`. The full text is a plain region, not a live region |
 | Name | "Research use only. Show the full notice", from the translated template and the operator's label |
+| Icon | `aria-hidden` and never the only signal: the label and the accessible name always say what the notice is. Drawn with `currentColor`, so `forced-colors` repaints it with the text |
 | Text | Written with `textContent`, carrying `dir="auto"` and `lang` from the notice (`""` when unset), the way `writeNodeLine` writes the tagline |
 | Announcement | Once per wording per page, with the dataset-loaded announcement: "HRRR Smoke carries a notice: <full text>". After that, the label alone is appended. Never repeated on repaint |
 | Focus | Never moved by the strip. Expanding and collapsing keep focus on the button |
 | Timing | No timers and no auto-collapse; any pulse respects `prefers-reduced-motion` and stops after first show |
-| Contrast | Label ≥ 4.5:1 on the glass surface, glyph ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
+| Contrast | Label ≥ 4.5:1 on the glass surface, icon ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
 | Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
 | Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
 | RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its own direction from `dir="auto"` |
@@ -596,7 +626,7 @@ made, so `docs/AGENT_SDK_EVALUATION.md` and
 
 `vrHud` already draws a warning `notice` under the title (for a
 dataset that didn't load). The data notice takes a second line, the
-label with the glyph. A press on it opens the full text on a
+label with its icon. A press on it opens the full text on a
 `CanvasTexture` panel, the pattern `vrTourOverlay` uses. The
 dataset-missing notice keeps priority on its line, since a grey
 placeholder globe is not the data the notice describes.
@@ -606,7 +636,9 @@ placeholder globe is not the data the notice describes.
 - **The notice library card on `/publish/node-profile`** (Phase 1).
   Admins edit it; others see it read-only, as with the Embedding
   card. Each entry has a label (counter at 40), the text (counter at
-  600), an optional language, *Preselect for new datasets*, a usage
+  600), an optional language, the icon (three choices, each shown in a
+  sample strip, with *Circled exclamation* selected for a new entry),
+  *Preselect for new datasets*, a usage
   count that links to the dataset list filtered to that notice, and a
   **live preview rendered by the SPA's own module**, collapsed and
   expanded, so what the admin approves is pixel-for-pixel what
@@ -680,8 +712,9 @@ renders until the second.
   `docs/CATALOG_FEDERATION_PROTOCOL.md`, `docs/CATALOG_DATA_MODEL.md`,
   `docs/BACKEND_MODULES.md` rows, `scripts/build-protocol-schemas.ts`
   if the schema is generated there.
-- **Tests:** validator edge cases (limits, forbidden characters,
-  widen-only reads, duplicate labels, one default); the serializer
+- **Tests:** validator edge cases (limits, forbidden characters, an
+  unknown `icon` read as `notice`, widen-only reads, duplicate labels,
+  one default); the serializer
   with a notice, without one, and on a database without 0062; the
   routes (admin-only writes, field errors, `notice_in_use`, migration
   missing, audit, busts); assignment (bulk cap, the editor gate on
@@ -695,7 +728,7 @@ renders until the second.
 - `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory
   and announcement. `datasetLoader.ts` mounts it, and the info panel
   keeps the strip under the Dataset info preference.
-- `viewportManager.ts`: indicator glyph, the `globeLabel` addition and
+- `viewportManager.ts`: indicator icon, the `globeLabel` addition and
   the any-panel rule. `browseUI.ts`, `heroPanelUI.ts`, and the
   Map/Timeline tooltips: catalog markers.
 - `src/styles/data-notice.css` (new), `locales/en.json`,
@@ -836,18 +869,21 @@ For Shannon (#547):
    place of a banner on portal pages?
 10. **Language:** should the text's language be set by the operator,
     or default to English?
+11. **The icon:** is the flask right for GSL's research notice, or
+    would counsel prefer the plainer circled exclamation? Either is in
+    the set; this only decides what GSL picks.
 
 For the maintainer:
 
-11. **Mirrored rows:** show the origin's notice only (proposed), or
+12. **Mirrored rows:** show the origin's notice only (proposed), or
     also let a local admin add a local notice to a peer's dataset?
     Mirrored rows aren't edited locally today, so the second is a new
     capability.
-12. **Feed propagation:** touch `updated_at` on the rows that
+13. **Feed propagation:** touch `updated_at` on the rows that
     reference a reworded notice (proposed), or document a full
     resync? Settle it with the Federation Reviewer before the feed
     goes live.
-13. **Naming on the wire:** `dataNotice` (proposed, neutral) or
+14. **Naming on the wire:** `dataNotice` (proposed, neutral) or
     `disclaimer` (the issue's term)?
 
 ---
