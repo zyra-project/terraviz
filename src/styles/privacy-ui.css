@@ -323,9 +323,22 @@
     max-height: calc(100dvh - var(--disclosure-banner-top) - calc(0.5rem * var(--ui-scale)));
     overflow-y: auto;
     overscroll-behavior: contain;
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: min(calc(640px * var(--ui-scale)), calc(100vw - calc(1rem * var(--ui-scale))));
+    /* Centred by its margins, not by `left: 50%` and a transform.
+       Transformed, it took no keyboard scrolling at some sizes once
+       its height cap made it scroll (Chromium, headed and headless,
+       700–1024 px wide at a 32 px font): from "Got it", Home, the
+       arrows and End did nothing, and the start of the text was out
+       of reach. The untransformed banner, here and on phones,
+       scrolled at every size tried. A fixed box at `left: 50%` also
+       sized itself to the right half of the window, and the `50vw`
+       keeps that footprint: wider, the banner covers the Help button
+       at 601–700 px and the browse panel's close button at 800 px.
+       The empty catalog, which makes room for it, lets it take its
+       full width (`browse.css`). */
+    inset-inline: 0;
+    margin-inline: auto;
+    width: fit-content;
+    max-width: min(calc(640px * var(--ui-scale)), calc(100vw - calc(1rem * var(--ui-scale))), 50vw);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -408,7 +421,8 @@
     .disclosure-banner {
         inset-inline-start: calc(0.5rem * var(--ui-scale));
         inset-inline-end: calc(0.5rem * var(--ui-scale));
-        transform: none;
+        margin-inline: 0;
+        width: auto;
         max-width: none;
     }
     .disclosure-banner-actions {

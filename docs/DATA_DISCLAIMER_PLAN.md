@@ -1096,8 +1096,28 @@ and the tabs stay put.
   tour's transport bar (700) also draws over it. The banner's height is
   capped to the space below its top edge, and in the empty catalog to
   half the window. With large text on a short window it otherwise left
-  the catalog 16–19 px. Past the cap the banner scrolls, with its
-  buttons stuck to its foot, so "Got it" is always in view.
+  the catalog 16–19 px. Past the cap the banner scrolls, text and
+  buttons together: a focused button scrolls into view, and from one
+  the arrow keys scroll the banner. A buttons row stuck to its foot was
+  tried and dropped: it hid the end of the text with nothing to say
+  there was more.
+- **Width and keyboard scrolling.** The banner was centred with
+  `left: 50%` and a transform. Review found that, once capped, it took
+  no keyboard scrolling at some sizes: from "Got it", Home, the arrows
+  and End did nothing, so the start of the text was out of keyboard
+  reach (WCAG 2.1.1). This is Chromium, headed and headless, with no
+  handler cancelling the keys. In a sweep of overflowing cases (601–1366
+  px wide, 24–40 px fonts), the transformed banner failed 4 of 16, all
+  at 32 px. Centred by its margins instead, it failed none: 0 of 11 in
+  the catalog, and 0 of 5 on `/` at 40 px. Keys pressed in the first
+  second and a half after load can still miss, whatever the layout.
+  The transform also hid a sizing bug: a fixed box at `left: 50%` takes
+  the right half of the window, so between 601 and 1279 px the banner
+  was half the window wide, not 640 px. Outside the empty catalog it
+  keeps that footprint (`max-width` includes `50vw`): wider, it covers
+  the Help button at 601–700 px and the browse panel's close button at
+  800 px. The empty catalog makes room for it, so there it takes its
+  full width and is 80 px tall rather than 100–140.
 - **Reading order and focus.** The banner and badge were appended last
   in `<body>`, about 630 Tab stops from the catalog's search box. They
   now go right after the skip link, first in reading and focus order as
@@ -1169,6 +1189,10 @@ pill's edge.
     the banner below them, covering nothing, with focus on an on-screen
     "Got it". Removing the room fails both checks, and restoring the
     old layer fails the Help step.
+  - Keyboard scrolling of the capped banner was checked by hand, with
+    the sweeps above, not by a gating check. One was written and
+    dropped: the old banner's failure depends on timing, and the check
+    passed against it in the smoke runner while the sweeps caught it.
   - No new scene: `catalog-landing` already captures it.
 - **Review:** `Section 508 Accessibility Specialist`, and the `Code
   Reviewer` for the smoke check and `main.ts`.
