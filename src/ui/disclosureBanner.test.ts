@@ -111,12 +111,23 @@ describe('disclosureBanner — Privacy settings shortcut', () => {
 })
 
 describe('disclosureBanner — a11y shape', () => {
-  it('labels itself as a polite live region', () => {
+  it('is a labelled region, not a live region', () => {
     showDisclosureBannerIfNeeded()
     const banner = document.getElementById('disclosure-banner')!
     expect(banner.getAttribute('role')).toBe('region')
-    expect(banner.getAttribute('aria-live')).toBe('polite')
     expect(banner.getAttribute('aria-label')).toMatch(/privacy/i)
+    // A live region created with its content already in it is never
+    // announced; the announcer below does that job.
+    expect(banner.hasAttribute('aria-live')).toBe(false)
+  })
+
+  it('announces its text through #a11y-announcer when it appears', async () => {
+    showDisclosureBannerIfNeeded()
+    // announcePolite writes on the next frame.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const live = document.getElementById('a11y-announcer')!
+    expect(live.textContent).toMatch(/privacy notice/i)
+    expect(live.textContent).toContain('anonymous usage events')
   })
 
   it('links to the canonical /privacy page', () => {
@@ -233,6 +244,17 @@ describe('disclosureBanner — small-viewport badge', () => {
     const live = document.getElementById('a11y-announcer')!
     expect(live.textContent).toMatch(/privacy notice/i)
     expect(live.textContent).toMatch(/shield/i)
+  })
+
+  it('announces the banner\'s text when the badge expands', async () => {
+    setViewport(500, 400)
+    showDisclosureBannerIfNeeded()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    ;(document.getElementById('disclosure-badge') as HTMLButtonElement).click()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const live = document.getElementById('a11y-announcer')!
+    expect(live.textContent).toContain('anonymous usage events')
+    expect(live.textContent).not.toMatch(/shield/i)
   })
 
   it('expanding the badge moves focus to the dismiss button so keyboard users do not lose context', () => {

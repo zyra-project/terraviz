@@ -17,8 +17,12 @@
  * (and, eventually, that users aren't silently bouncing off it).
  *
  * The banner does not block the app — it's a non-modal strip at the
- * top of the viewport with `aria-live="polite"` so screen readers
- * announce it without stealing focus.
+ * top of the viewport, a labelled region a screen reader can jump to.
+ * Its text is announced through the app-wide `#a11y-announcer` when
+ * it appears, without stealing focus. It used to be its own
+ * `aria-live` region, which announced nothing: a live region is read
+ * when its content changes, and this one arrived with its content
+ * already in it and never changed.
  *
  * On small viewports (≤ 600 px wide OR ≤ 480 px tall — typical for
  * embedded iframe demos and phones) the full banner would dominate
@@ -121,7 +125,6 @@ function buildBanner(): HTMLElement {
   // internally), so plain t() is safe here. innerHTML below is
   // string-level: every translated value flows through tHtml/tAttr.
   banner.setAttribute('aria-label', t('disclosureBanner.aria'))
-  banner.setAttribute('aria-live', 'polite')
   banner.innerHTML = `
     <p class="disclosure-banner-text">${tHtml('disclosureBanner.text')}</p>
     <div class="disclosure-banner-actions">
@@ -148,6 +151,10 @@ function buildBanner(): HTMLElement {
   document.body.appendChild(banner)
   stopWatchingHeight?.()
   stopWatchingHeight = publishLayoutPx(banner, BANNER_HEIGHT_VAR, (box) => box.height)
+  // Said once, on both paths here: at launch on a large screen, and
+  // when the badge expands, where focus lands on "Got it" and would
+  // otherwise read the button without the notice it dismisses.
+  announcePolite(t('disclosureBanner.announce.banner', { text: t('disclosureBanner.text') }))
   return banner
 }
 
@@ -234,12 +241,10 @@ export function showDisclosureBannerIfNeeded(): boolean {
   if (isSmallViewport()) {
     const badge = buildBadge()
     badge.addEventListener('click', () => expandBadgeToBanner(), { once: true })
-    // Make the badge discoverable to screen-reader users. The
-    // full banner is itself an aria-live region (it's a text
-    // region the visitor was meant to read); the badge is just
-    // a button, so it defers to the app-wide #a11y-announcer.
-    // Without this, AT users would only learn about the privacy
-    // notice if they happened to tab onto the badge.
+    // Make the badge discoverable to screen-reader users, as the
+    // full banner announces itself. Without this, AT users would
+    // only learn about the privacy notice if they happened to tab
+    // onto the badge.
     announcePolite(t('disclosureBanner.announce'))
     // Settle the pulse after a few seconds even if the user
     // doesn't tap — pulse is for attention on first appearance,

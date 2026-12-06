@@ -925,6 +925,14 @@ and the tabs stay put.
   that, so a large text size on a short window cannot push "Got it"
   off screen.
 
+- **The announcement.** Separately, and a bug of its own: the banner
+  was an `aria-live` region, which is read when its content changes,
+  and it arrived with its content already in it, so a screen reader
+  heard nothing at launch. It is now a labelled region with no
+  `aria-live`, and its text is announced through the page's
+  `#a11y-announcer` when it appears, at launch and when the badge
+  expands (where focus lands on "Got it").
+
 Both measurements go through one helper, `publishLayoutPx` in
 `domUtils.ts`: a `ResizeObserver` on the element's border box, the
 window's `resize` as a backstop for a move with no resize, and no write
@@ -959,6 +967,8 @@ tabs nor any control.
   is off the tabs, and tapping it opens the banner below them, covering
   nothing, with focus on an on-screen "Got it". Removing the room
   fails both checks, and restoring the old layer fails the Help step.
+  Unit tests for the announcement at launch and on expansion, and for
+  the region carrying no `aria-live`.
   No new scene: `catalog-landing` already captures it.
 - **Review:** `Section 508 Accessibility Specialist`, and the `Code
   Reviewer` for the smoke check.

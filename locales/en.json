@@ -417,6 +417,7 @@
   "credits.section.loadedPanel": "Loaded — Panel {n}",
   "credits.title": "Credits",
   "disclosureBanner.announce": "Privacy notice available. A shield button in the top-left opens the details.",
+  "disclosureBanner.announce.banner": "Privacy notice at the top of the page: {text}",
   "disclosureBanner.aria": "Privacy notice",
   "disclosureBanner.badge.aria": "Privacy notice — tap for details",
   "disclosureBanner.dismiss": "Got it",
