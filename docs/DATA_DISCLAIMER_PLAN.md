@@ -29,6 +29,13 @@ default.
 His answers to the open questions are recorded under
 [Open questions](#open-questions).
 
+**Revised a third time 2026-12-06** with the Federation Reviewer's
+answer to how a changed notice reaches peers: touch `updated_at` on
+the rows whose notice changed, under the conditions in
+[Propagating a change](#propagating-a-change-touching-updated_at), and
+at the costs listed there. The review also reshaped the wire field:
+its own type, no schema length limit, and last in the record.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -189,10 +196,21 @@ export interface DataNotice {
   lang: string | null
   /** Which icon the strip draws (see "The icon"): 'research' (flask),
    *  'notice' (circled exclamation, the default) or 'info' (circled i).
-   *  Any other value reads as 'notice', so the set can grow. */
+   *  An unknown value is ignored as if absent, and absent draws
+   *  'notice', so the set can grow. The notice itself is never dropped
+   *  over its icon. */
   icon: 'research' | 'notice' | 'info'
 }
 ```
+
+- **The wire has its own type.** `DataNotice` is the parsed,
+  in-memory shape. What the serializer emits is a separate
+  `WireDataNotice { text: string; label?: string; lang?: string;
+  icon?: string }`: optional fields are omitted rather than `null`,
+  the serializer's convention, and `icon` is a plain string. The
+  schema is generated from the TypeScript types, and a literal union
+  there would come out as a closed `enum`, which would make a fourth
+  icon a breaking change (Federation Reviewer).
 
 - **Characters.** It reuses `DISPLAY_LINE_FORBIDDEN_CHARS` (control,
   format and bidi characters, blank-drawing letters and lone
@@ -200,7 +218,10 @@ export interface DataNotice {
   a space through `cleanDisplayLineInput`, as the display lines
   already do. GSL's dataset-scoped wording is 244 characters, so 600
   leaves room for a second organisation's longer statement without
-  inviting an essay into a strip.
+  inviting an essay into a strip. The limits are the producer's:
+  they live in `parseDataNotice` and the data-model doc, never in
+  `/schema/v1`, where a reader validating against a later, wider limit
+  would refuse records this node sends.
 - **Widen only.** As with the display lines, a stored value is
   re-checked on every read, and the portal sends the whole notice on
   every save. Tightening a rule later would let the next save quietly
@@ -241,6 +262,7 @@ CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE i
 ALTER TABLE datasets ADD COLUMN data_notice_id TEXT REFERENCES data_notices(id);
 ALTER TABLE datasets ADD COLUMN data_notice_decided_at TEXT;
 ALTER TABLE datasets ADD COLUMN data_notice_decided_by TEXT REFERENCES publishers(id);
+CREATE INDEX idx_datasets_data_notice ON datasets(data_notice_id);
 
 ALTER TABLE node_settings ADD COLUMN data_notice_undecided TEXT;  -- 'none' | 'default'; NULL is 'none'
 ALTER TABLE node_settings ADD COLUMN data_notice_output TEXT;     -- 'allow' | 'refuse'; NULL is 'allow'
@@ -253,7 +275,9 @@ comments above are for this plan). The two `node_settings` columns sit
 beside `embed_policy_json` (0057) rather than in `features_json`,
 because feature toggles fail open to *on*, and these two must default
 to the plan's behaviour when unset. `data_notice_output` is the output
-page's setting ([below](#the-output-page-and-second-life)).
+page's setting ([below](#the-output-page-and-second-life)). The index
+serves the usage counts, the touch on a rewording, and the
+foreign-key check when a notice is deleted.
 
 The first draft stored a single notice as a `node_settings` column. A
 library needs a table:
@@ -321,7 +345,7 @@ review, point 1), so the node chooses:
 - **Turning it on or off, moving the default, or rewording the default
   while it is on** changes the resolved notice of every undecided row.
   The same write touches those rows' `updated_at`, as a rewording does
-  ([below](#two-federation-subtleties)).
+  ([below](#propagating-a-change-touching-updated_at)).
 - **Admin-only and audited**, through the existing `node_settings.update`
   event.
 
@@ -350,19 +374,63 @@ by a scalar subquery in the same statement. The serializer stays pure
 and the notice arrives in the same query as the data it describes. The field is an object so a later `url` is
 additive, and it is omitted when absent, as the licence fields are.
 
+- **Name the joined columns.** `data_notices` shares `id`,
+  `created_at` and `updated_at` with `datasets`, and every one of these
+  readers selects `*`. Unqualified, an `ORDER BY` or `WHERE` on those
+  names fails as ambiguous; qualified, a `SELECT *` can still hand the
+  serializer the notice's `id` or `updated_at` in place of the
+  dataset's, and the feed cursor with them. So the queries select
+  `datasets.*` and alias each notice column (`dn.label AS notice_label`,
+  and so on). A test holds that a row with a notice keeps the dataset's
+  `id`, `created_at` and `updated_at`.
+- **The feed's join stays in its store.** The federation scoping doc's
+  first directive keeps D1 out of the route, so the join and the
+  subquery go in `federation-feed-d1.ts`, and the `FederationFeedStore`
+  contract in `federation-feed.ts` says rows arrive with their notice
+  resolved, which a store on another backend then has to do too.
+- **Last in the record.** Three Second Life scripts already rezzed
+  in-world read a record by byte position, including fields before
+  `createdAt`, and can't be updated (`docs/protocol/README.md`). A
+  600-character notice beside the licence fields would push those
+  fields out of their byte budgets, so `dataNotice` is appended after
+  every existing field, and the order tests in
+  `dataset-serializer.test.ts` and `exhibit.test.ts` pin it there.
+- **Only the resolved notice goes out.** `data_notice_id`,
+  `data_notice_decided_at` and `data_notice_decided_by` never reach the
+  wire, and a test says so.
+- **Absence claims nothing.** A record without `dataNotice` says the
+  origin attached no notice, not that the data is fit for any use. The
+  protocol doc says so in those words.
 - `public/schema/v1/dataset.schema.json`: an optional `dataNotice`
-  with `label`, `text` (`maxLength` 600), `lang` and `icon`. `icon` is
-  a **string, not an `enum`**, documented with its three known values
-  and the rule that a reader treats any other value as `notice`. The
+  with `label`, `text`, `lang` and `icon`, regenerated from
+  `WireDataNotice` by `scripts/build-protocol-schemas.ts`.
+  `catalog.schema.json` and `feed.schema.json` regenerate in the same
+  run, since both inline the dataset record. There is **no
+  `maxLength`**: the generator runs with `jsDoc: 'none'` and can't
+  emit one, and published it would turn this plan's widen-only rule
+  into a break for any reader that validates. `icon` is a **string,
+  not an `enum`**, documented with its three known values. The
   protocol's own rule makes a new value for a closed enum a version
-  bump, and a fourth icon shouldn't cost one.
+  bump, and a fourth icon shouldn't cost one. The same rule tells a
+  reader to refuse a value it does not know, so the field's
+  documentation carves out the exception: an unknown `icon` is ignored
+  as if absent, and the notice is still shown.
 - `docs/protocol/CHANGELOG.md`: an **additive** v1 entry. A reader
   that ignores it misreads nothing; it just shows no notice, which is
-  the one property an old reader can't be blamed for.
+  the one property an old reader can't be blamed for. The entry also
+  records a **behaviour change**: `updatedAt` now moves when a dataset's
+  notice changes, though none of the dataset's own fields did
+  ([below](#propagating-a-change-touching-updated_at)). It says that
+  deploying 1a needs no resync, since no row holds a notice until one
+  is assigned and an assignment touches the row; and the icon rule
+  above.
 - `docs/CATALOG_FEDERATION_PROTOCOL.md` and `docs/CATALOG_DATA_MODEL.md`:
   the field and its resolution rule, cross-linked in the same commit.
+- `docs/CATALOG_DATA_MODEL.md` gains a row under what bumps
+  `updated_at`: a change to the dataset's resolved notice.
 - The WordPress plugin regenerates `src/Contract/*` (CLAUDE.md's rule
-  for any `public/schema/v1/**` change).
+  for any `public/schema/v1/**` change), and someone checks whether it
+  shows `updatedAt` or syncs with `?since=`, which the touch affects.
 - **Metadata crosswalk (parked).** The standard field for this is ISO
   19115 `MD_Constraints/useLimitation` ("not to be used for
   navigation"). A STAC or ISO export could map `dataNotice.text`
@@ -391,8 +459,10 @@ the text), so this response is unchanged.
 - **`POST /api/v1/publish/data-notices/assign`**, with body
   `{ datasetIds, noticeId }` (`noticeId: null` for *No notice*). It is
   admin-only and capped per call (500), writes one audit row listing
-  the ids, and busts the snapshot once. This is the bulk path for
-  triaging a node's existing datasets.
+  the ids, stamps `updated_at` on every row whose resolved notice
+  changes, and busts the snapshot once. This is the bulk path for
+  triaging a node's existing datasets. (The single-dataset path already
+  stamps `updated_at` through `updateDataset`.)
 - **Dataset create and update** accept `data_notice_id` (an id or
   `null`) and stamp `data_notice_decided_at` and `data_notice_decided_by`.
   An unknown id is a field error. Changing an assigned notice to `null`
@@ -418,8 +488,9 @@ the text), so this response is unchanged.
   which already takes `{ embedding }` alone from the Embedding card:
   it gains `{ dataNotices: { undecided, output } }`, admin-only, with
   the 409s above.
-- Every notice write and every assignment busts `catalog:snapshot:v2`,
-  and a reworded notice touches the rows that reference it (below).
+- Every notice write, every assignment and every change to the node
+  option busts `catalog:snapshot:v2`, and each touches the rows whose
+  resolved notice it changes (below).
 
 ### How fast a change reaches visitors
 
@@ -435,29 +506,123 @@ reloads takes up to an hour. If that matters, the Orbit availability
 re-check (`watchForOrbitWithdrawal`) is a ready periodic read to
 extend.
 
-### Two federation subtleties
+### Propagating a change: touching `updated_at`
 
-1. **Rewording a notice changes the resolved text of every dataset
-   that references it, without changing those rows.** An incremental
-   feed subscriber, or a `?since=` syncer, would then keep the old
-   text until its next full sync. (The no-cursor catalog is fine,
-   since its snapshot is rebuilt.) References make the fix bounded:
-   the notice update touches `updated_at` on exactly the rows that
-   reference it, in the same batch, so the feed carries them. The
-   undecided option widens "the rows that reference it" to the
-   undecided rows whenever the default is involved. That is
-   the recommendation, to confirm with the Federation Reviewer, since
-   `updated_at` may wake jobs keyed on it. The feed is gated off in
-   production (federation-scoping.md, 2026-11-02 amendment), so this
-   lands before it matters.
-2. **Mirrored rows ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)).**
-   A peer's rows are stored whole, as the wire carried them, in
-   `federated_datasets.payload_json` (0058), and that table is never
-   joined with `datasets`. So a peer's `dataNotice` is mirrored as the
-   peer sent it, with no migration, and no local library entry, local
-   default or local admin can change what a peer's dataset says. The
-   first revision of this plan proposed an `origin_data_notice_json`
-   column on `datasets`, which misread where mirrored rows live.
+Rewording a notice changes the resolved text of every dataset that
+uses it without changing those rows. An incremental feed subscriber,
+or a `?since=` syncer, would keep the old text until its next full
+sync. (The no-cursor catalog is fine, since its snapshot is rebuilt.)
+So any write that changes a row's resolved notice also touches that
+row's `updated_at`, in the same batch, and the feed carries the row
+again.
+
+The Federation Reviewer confirmed this over the alternatives (open
+question 14). The feed reads in `(updated_at, id)` order with a strict
+tuple comparison and stops 30 seconds short of now, so a touched row
+only ever moves forward past a subscriber's cursor, and 500 rows
+sharing one timestamp page cleanly by id. The subscriber upserts by
+`(peer_id, remote_id)`, so redelivery is idempotent and over-touching
+costs only bandwidth. And the protocol already resends this way:
+`docs/protocol/README.md` restamps `updated_at` on a version bump and
+tells operators to touch held rows after a serializer fix.
+
+**The touch has to be exact.** Four conditions, each a way the old
+text could otherwise stay on a peer:
+
+1. **Every write that changes a resolved notice touches.** A change
+   to a notice's `label`, `text`, `lang` or `icon` (all four are on the
+   wire; a save that changes none of them touches nothing), the bulk
+   assign, moving the default, and turning the undecided option on or
+   off. The single-dataset path already does, through `updateDataset`.
+2. **The rows are chosen in SQL, in the same batch as the write.** A
+   list read beforehand misses a dataset assigned between the read and
+   the write, which then keeps the old text on peers. For a rewording:
+
+   ```sql
+   UPDATE datasets SET updated_at = ?1
+   WHERE data_notice_id = ?2
+      OR (?3 = 1                       -- the edited notice is the default
+          AND data_notice_id IS NULL AND data_notice_decided_at IS NULL
+          AND (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default')
+   ```
+
+3. **The time is bound as `new Date().toISOString()`**, the form every
+   writer of `datasets.updated_at` uses. The cursor compares strings,
+   and SQLite's `datetime('now')` form (`2026-12-06 16:00:00`) sorts
+   before same-day ISO strings, so rows stamped that way would land
+   behind every cursor already past that day and never be delivered.
+4. **A deploy that changes resolution touches nothing**, such as a
+   change to the parse or the later `url` field. Each one's CHANGELOG
+   entry asks peers for one full resync, as an earlier serializer
+   change's entry already does. Phase 1a needs none (above).
+
+Touching only the rows the feed serves (`FEED_VISIBLE_PREDICATE`) is
+optional: a draft, hidden or retracted row already moves `updated_at`
+when it becomes visible, so skipping them is safe and keeps their dates
+honest.
+
+**Volume.** The subscriber pulls 100 rows a page and 8 pages a pull,
+so a touch larger than 800 rows finishes over several pulls, resuming
+from the saved cursor. On the Workers Free plan's 50-query budget the
+page limit has to drop and a large touch takes many pulls: slower, not
+wrong. A 600-character notice in a three-byte script adds about 1.9 KB
+a row, well inside the page and row caps.
+
+**What the touch costs.** `updated_at` also means "this row was
+edited", and other readers use it that way. These costs are accepted:
+
+| Reader | What a touch does to it |
+|---|---|
+| `WireDataset.updatedAt` | Moves with none of the dataset's own fields changing. A behaviour change, recorded in the CHANGELOG and in `CATALOG_DATA_MODEL.md`. The SPA doesn't read it; the WordPress plugin is unchecked |
+| The Zyra acquisition soft-pass (`cli/lib/zyra-acquire-softpass.ts`) | For a real-time row with no `end_time`, `updated_at` is the staleness clock. A touch resets it, so a sustained download outage soft-passes instead of escalating for up to its stale-after window after a notice change |
+| STAC Item `properties.updated` (`stac-builders.ts`) | Moves with no STAC-visible change, so harvesters fetch again |
+| The STAC history guard (`stac-history.ts`) | Compares `updated_at` among the columns it checks. A touch landing between its read and its batch makes the history insert match nothing; the data write goes ahead and that one history entry is lost. Narrow, but permanent |
+| The portal's *Updated* column and the overview's activity list | Hundreds of rows read "updated today" after a rewording |
+| A subscriber's full sync already running | Rows it hadn't reached jump past its end, and it may flag its sweep. If the peer also withdrew rows for real, the sweep waits for an operator. Nothing is lost, and with no real withdrawals it clears on the next sync |
+| A future mass-edit detector (`docs/protocol/README.md`, "Watch for mass edits") | A legitimate rewording has exactly that shape. The detector should treat a change confined to `dataNotice` as expected |
+
+The two STAC rows go to the Scientific Data Steward and the soft-pass
+row to the Zyra workflow owner, as follow-ups rather than blockers.
+
+**The alternatives**, and why not:
+
+- **Notices by reference**: the record carries `dataNoticeId` and the
+  text comes from an envelope map or a second endpoint. A dataset
+  fetched alone (`GET /datasets/:id`) would arrive without its notice,
+  notice changes would need a second ordered stream merged under the
+  cursor, and the subscriber would need a table, so Phase 2 would need
+  a migration after all.
+- **A version number on each notice** propagates nothing without a
+  redelivery.
+- **Documenting a full resync**: the feed is open, with no list of
+  subscribers, so a node can't reach its peers, and they would keep
+  superseded wording with no end date. It stays only as the backstop
+  for deploys that change resolution (condition 4).
+- **A separate feed-position column** (`feed_at`), which the feed and
+  `?since=` would order by while `updatedAt` keeps meaning "row
+  edited". This removes the soft-pass, STAC and portal costs, at the
+  price of a migration on `datasets`, a replacement index, every writer
+  moving it, and a new cursor version. It is a decision for the whole
+  feed, not for notices, and cheapest while the feed is gated off. If
+  the maintainer wants it, it should be settled before the feed goes
+  live, outside #547, and this plan's touch becomes a write to that
+  column instead.
+
+The feed is gated off in production (federation-scoping.md, 2026-11-02
+amendment), so all of this lands before it matters.
+
+### Mirrored rows
+
+A peer's rows are stored whole, as the wire carried them, in
+`federated_datasets.payload_json` (0058), unknown fields included, and
+that table is never joined with `datasets`. So a peer's `dataNotice` is
+mirrored as the peer sent it, with no migration, and no local library
+entry, local default or local admin can change what a peer's dataset
+says. The first revision of this plan proposed an
+`origin_data_notice_json` column on `datasets`, which misread where
+mirrored rows live. Two caveats: existing mirrors pick up a peer's
+notices only because the peer touches the rows; and a row the peer's
+feed is holding keeps the notice it had when it was held.
 
 ### Failure modes, honestly
 
@@ -467,9 +632,11 @@ extend.
   time out.
 - **A database without 0062.** The queries must not name the table or
   columns before they exist. The read falls back on a missing-table or
-  missing-column error only (the pattern `node-profile-store.ts` uses
-  for its late columns), so a fork that deploys before migrating keeps
-  its catalog, and a one-off failure isn't mistaken for "no notices".
+  missing-column error only, so a fork that deploys before migrating
+  keeps its catalog, and a one-off failure isn't mistaken for "no
+  notices". `node-profile-store.ts` is the pattern, but it matches only
+  `no such column`; a join on a missing table fails with `no such
+  table`, so this check matches both.
 - **Under-warning: the failure mode opt-in creates.** A research
   dataset nobody assigned shows nothing, and looks fine. The guards:
   the node option shows the default on undecided datasets; without it,
@@ -1047,21 +1214,35 @@ mixed node.
 - `cli/`: `data_notice_id` among the dataset fields, and
   `import-snapshot --data-notice`.
 - `catalog-store.ts` and the detail, preview and feed queries: the
-  join, with a missing-table fallback. `dataset-serializer.ts`: the
-  field.
-- `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`,
-  `docs/CATALOG_FEDERATION_PROTOCOL.md`, `docs/CATALOG_DATA_MODEL.md`,
-  `docs/BACKEND_MODULES.md` rows, `scripts/build-protocol-schemas.ts`
-  if the schema is generated there.
+  join, with named columns and a missing-table fallback; the feed's in
+  `federation-feed-d1.ts`, and the resolved-notice line in the
+  `FederationFeedStore` contract. `dataset-serializer.ts`:
+  `WireDataNotice`, appended last.
+- The touch: in `data-notice-store.ts`, the assign route and the node
+  option write, chosen in SQL in the same batch, stamped in ISO form.
+- `public/schema/v1/dataset.schema.json`, `catalog.schema.json` and
+  `feed.schema.json`, regenerated by `scripts/build-protocol-schemas.ts`
+  (its target list needs no change). `docs/protocol/CHANGELOG.md` (the
+  field, the `updatedAt` behaviour change, no resync at deploy, the
+  icon rule), `docs/protocol/README.md` (absence claims nothing),
+  `docs/CATALOG_FEDERATION_PROTOCOL.md`, `docs/CATALOG_DATA_MODEL.md`
+  (the field and the `updated_at` row), `docs/BACKEND_MODULES.md` rows.
 - **Tests:** validator edge cases (limits, forbidden characters, an
   unknown `icon` read as `notice`, widen-only reads, duplicate labels,
   one default); the serializer
   with a notice, without one, and on a database without 0062; the
   routes (admin-only writes, field errors, `notice_in_use`, migration
-  missing, audit, busts); assignment (bulk cap, the editor gate on
-  removal, the decision stamp); that a rewording touches exactly the
-  referencing rows, and the undecided rows when the default is
-  involved; the publish rule (refused undecided with the option off,
+  missing on both a missing column and a missing table, audit, busts);
+  assignment (bulk cap, the editor gate on removal, the decision
+  stamp); that a rewording touches exactly the referencing rows, and
+  the undecided rows when the default is involved, that a save
+  changing none of the four fields touches nothing, that bulk assign
+  and the option write touch, and that every touch is an ISO string;
+  end to end through the feed, with a cursor already past the rows, a
+  rewording, and the next page carrying the new text; a row with a
+  notice keeping the dataset's `id`, `created_at` and `updated_at`;
+  `dataNotice` last in the record, with the existing order pins
+  unchanged; the decision columns never on the wire; the publish rule (refused undecided with the option off,
   allowed with it on, no rule on an empty library, never applied to an
   update); and the resolution table row by row.
 
@@ -1150,11 +1331,14 @@ it, and Shannon's review):
 
 - **No migration.** The subscriber stores each peer row whole in
   `federated_datasets.payload_json`, so a peer's `dataNotice` is
-  already kept once Phase 1 is deployed on the peer.
+  already kept once Phase 1 is deployed on the peer, by subscribers on
+  older builds too. Existing mirrors pick it up because the peer
+  touches the rows ([Mirrored rows](#mirrored-rows)).
 - What remains is reading it: wherever mirrored rows are first shown
   to visitors, the notice goes through `parseDataNotice` and the same
-  strip. Nothing shows mirrored rows yet, so this phase lands with
-  whatever first does.
+  strip, attributed to the peer, since its label is the peer's
+  untrusted text. Nothing shows mirrored rows yet, so this phase lands
+  with whatever first does.
 - **Review:** federation code, high-scrutiny (see
   [Review routing](#review-routing)).
 
@@ -1253,16 +1437,20 @@ Resolved, with who answered and where:
 13. **The output page.** A caption outside Second Life, the notice on
     the exhibit card, and a node setting to refuse noticed datasets
     (the maintainer, choosing among the options in Shannon's review).
+14. **Feed propagation.** Touch `updated_at` on the rows whose resolved
+    notice changes, under four conditions and at the costs listed in
+    [Propagating a change](#propagating-a-change-touching-updated_at)
+    (the Federation Reviewer). Whether `updatedAt` should instead keep
+    meaning "row edited", with a separate feed-position column, is a
+    decision for the whole feed, outside this plan.
 
-Still open:
+Still open (the previous revision numbered mirrored rows 14 and feed
+propagation 15):
 
-14. **Mirrored rows** (for the maintainer): show the origin's notice
+15. **Mirrored rows** (for the maintainer): show the origin's notice
     only (proposed), or also let a local admin add a local notice to a
     peer's dataset? Mirrored rows aren't edited locally today, so the
     second is a new capability.
-15. **Feed propagation** (with the Federation Reviewer): touch
-    `updated_at` on the rows whose resolved notice changes (proposed),
-    or document a full resync? To settle before the feed goes live.
 16. **Does GSL refuse noticed datasets on the output page?** Its call
     once 1d ships; the plan recommends *allow* for a node whose exhibit
     shows research data.
@@ -1289,10 +1477,12 @@ reviewed it.
 | The exhibit reads (`exhibit-reads.ts`), whose shapes rezzed scripts depend on | `API Platform Engineer` | 1d |
 | The output page (`src/output/webOutput.ts`, `webDataset.ts`) | `TerraViz Federation Reviewer` (the embed grammar's readers) | 1d |
 | `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c |
+| The touch's side effects on STAC (`stac-history.ts`, `stac-builders.ts`) | `Scientific Data Steward`, as a follow-up | 1a |
 | `src-tauri/**` (offline index) | `Desktop App Engineer` | 4 |
 | Any other code | `Code Reviewer` | all |
 
-The WordPress plugin's `src/Contract/*` regeneration follows 1a.
+The WordPress plugin's `src/Contract/*` regeneration follows 1a, with
+a check of whether it shows `updatedAt` or syncs with `?since=`.
 
 ---
 
@@ -1301,7 +1491,7 @@ The WordPress plugin's `src/Contract/*` regeneration follows 1a.
 | Phase | New | Changed |
 |---|---|---|
 | 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
-| 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail, preview and feed queries, `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/dataset.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
+| 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
