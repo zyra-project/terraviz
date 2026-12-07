@@ -24,15 +24,31 @@ what they cannot read are in use. [`README.md`](README.md)
   operational decision making" (`docs/DATA_DISCLAIMER_PLAN.md`):
   `{ text, label?, lang?, icon? }`, all strings, with `text` required
   inside it. `dataset.schema.json`, `catalog.schema.json` and
-  `feed.schema.json` regenerate with it. It is appended after every
-  existing field, so the order the Second Life scripts read by
-  position is unchanged. A reader that ignores it misreads nothing; it
-  shows no notice. **Absence claims nothing:** a record without
-  `dataNotice` says the origin attached no notice, not that the data
-  is fit for any use ([`README.md`](README.md) §Showing Mirrored Rows).
-  The schema carries no length limits: the producer's rules (`label`
-  40, `text` 600 characters, one paragraph, `lang` a BCP 47 tag) are in
+  `feed.schema.json` regenerate with it. In the catalog and record
+  responses it is appended after every existing field, so the order
+  the Second Life scripts read by position is unchanged; the signed
+  feed's body is RFC 8785 canonical JSON, whose keys are sorted, so
+  position means nothing there and nothing reads it by position. A
+  reader that ignores it misreads nothing; it shows no notice.
+  **Absence claims nothing:** a record without `dataNotice` says the
+  origin attached no notice, not that the data is fit for any use
+  ([`README.md`](README.md) §Showing Mirrored Rows).
+- **Inside the object, only `text` is required.** No `label` means the
+  origin gave no short name: show the text under a heading of the
+  reader's own ("Data notice"), never another notice's label. No
+  `lang` means the language is not stated: mark the text's language
+  unknown (`lang=""` in HTML) rather than taking the page's.
+- **The schema carries no length limits, and a reader enforces none.**
+  This node's rules (`label` 40, `text` 600, counted in UTF-16 code
+  units, one paragraph, `lang` a BCP 47 tag) are the producer's, in
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md), and may widen.
+  So a reader shows a notice past them whole (it may fold a long one
+  behind a disclosure), reads a `label` or `lang` it cannot use as
+  absent, removes characters the display-line rule forbids (a line
+  break becoming a space), and drops the notice only when no `text`
+  remains. Refusing what is longer than today's limits would drop a
+  notice a later node, or another implementation, is required to
+  show.
 - **`icon` is an open string, and the one a reader ignores rather than
   refuses.** The known values are `research`, `notice` (the default)
   and `info`. A value a reader does not know is treated as absent,

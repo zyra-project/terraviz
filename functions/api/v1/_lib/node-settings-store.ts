@@ -151,8 +151,10 @@ export async function getStoredEmbedPolicyJson(db: D1Database): Promise<string |
 /**
  * The node's data-notice options (0062): `undecided` is what a dataset
  * nobody has decided for shows (`none`, or the library's `default`),
- * and `output` whether the output page shows datasets that carry a
- * notice (`allow`) or leaves them off (`refuse`).
+ * and `output` whether the output page will show datasets that carry a
+ * notice (`allow`) or leave them off (`refuse`). `output` is stored
+ * from 1a and enforced by the output page from Phase 1d; until then it
+ * changes nothing a visitor sees.
  */
 export interface DataNoticeOptions {
   undecided: DataNoticeUndecided

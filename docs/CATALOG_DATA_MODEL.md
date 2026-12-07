@@ -462,18 +462,24 @@ CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE i
 -- On node_settings: what an undecided dataset shows, and whether the
 -- output page shows datasets that carry a notice.
 -- data_notice_undecided  'none' | 'default'   (NULL is 'none')
--- data_notice_output     'allow' | 'refuse'   (NULL is 'allow')
+-- data_notice_output     'allow' | 'refuse'   (NULL is 'allow'; stored
+--                        from 1a, enforced by the output page from 1d)
 ```
 
 **Bounds**, the producer's and deliberately absent from
-`/schema/v1` so they can widen: `label` 40 characters, `text` 600, both
+`/schema/v1` so they can widen: `label` 40 characters, `text` 600
+(both counted in UTF-16 code units, JavaScript's `length`, so a
+character outside the Basic Multilingual Plane counts as two), both
 under the display lines' character rule
 (`src/types/node-profile-lines.ts`: no control, format or bidi
 characters, so the text is one paragraph); `lang` a BCP 47 tag of at
 most 35 characters; `icon` one of the three values. The rules live in
 `src/types/data-notice.ts`, shared by the API and the portal. They
 **widen only**: a stored notice is re-checked on every read, so a
-tighter rule would hide a notice that was valid when saved.
+tighter rule would hide a notice that was valid when saved. They bind
+this node's writes and its read-back of its own notices, never a
+reader's: a notice arriving from a peer, or from this node through a
+static snapshot, is read leniently (below).
 
 **Resolution.** What goes on the wire for one of this node's datasets:
 
@@ -498,11 +504,22 @@ other field (Second Life scripts read records by position;
 dataNotice?: { text: string; label?: string; lang?: string; icon?: string }
 ```
 
-Optional members are omitted rather than `null`. `icon` is an open
-string: a reader treats a value it does not know as absent (which
-draws `notice`) and still shows the notice. **Absence claims nothing:**
-a record without `dataNotice` says the origin attached no notice, not
-that the data is fit for any use.
+It is last in the catalog and record responses; the signed feed's
+canonical JSON sorts keys, so there it falls where `d` sorts. Optional
+members are omitted rather than `null`, and only `text` is required.
+No `label`: the origin gave no short name, and a reader shows the text
+under its own heading ("Data notice"). No `lang`: the language is not
+stated, and a reader marks it unknown (`lang=""`) rather than taking
+the page's. `icon` is an open string: a reader treats a value it does
+not know as absent (which draws `notice`) and still shows the notice.
+
+**A reader is lenient.** It enforces none of the bounds above, which
+may widen: it shows a longer notice whole (folding it behind a
+disclosure if it likes), reads a `label` or `lang` it cannot use as
+absent, removes characters the display-line rule forbids (a line break
+becoming a space), and drops the notice only when no `text` remains.
+**Absence claims nothing:** a record without `dataNotice` says the
+origin attached no notice, not that the data is fit for any use.
 
 **What moves `updated_at`.** Besides an edit of the row itself, a
 change to its *resolved* notice, so a subscriber holding the old
@@ -516,7 +533,10 @@ wording is sent the row again past its cursor
 | Creating a default, or moving the default, while the option is on | the undecided datasets |
 | Turning `data_notice_undecided` on or off while a default exists | the undecided datasets |
 
-The rows are chosen in SQL in the same batch as the write, and stamped
+The rows are chosen in SQL in the same batch as the write (the
+assignment and the dataset write by `RESOLVED_DATA_NOTICE_ID_SQL`
+itself; the library and option writes by the one case each can
+change, held to the read path by tests), and stamped
 in the ISO form every writer of `datasets.updated_at` uses
 (`new Date().toISOString()`), since the feed cursor compares strings.
 A deploy that changes how notices resolve touches nothing, and its

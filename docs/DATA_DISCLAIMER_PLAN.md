@@ -42,9 +42,24 @@ wording, the plan now says what the code does:
 - **One join, not two.** The read path resolves the notice id first
   (`RESOLVED_DATA_NOTICE_ID_SQL` in `catalog-store.ts`: the assigned
   id, else the default for an undecided row when the option is on) and
-  joins `data_notices` once on it. The writes reuse the same
-  expression to choose the rows they touch, so a write and the read
-  path cannot disagree.
+  joins `data_notices` once on it. The bulk assignment uses the same
+  expression to choose the rows it touches, and the dataset write uses
+  it for the removal guard. The library and option writes restate the
+  rule for the one case each can change (rows assigned the entry, or
+  undecided rows while the default shows), and tests hold each
+  restatement to the read path.
+- **Readers are lenient; `parseDataNotice` is the producer's.** The
+  fail-closed parse binds this node's writes and its read-back of its
+  own notices, where widen-only keeps it safe. A reader, the public
+  app's inbound copy in 1b and the mirror in Phase 2, cannot hold
+  another producer, or a later build of this one, to today's bounds
+  without dropping a notice it may be required to show. So a reader
+  enforces no length, reads an unusable `label` or `lang` as absent,
+  removes forbidden characters, and drops a notice only when no text
+  remains ([`protocol/CHANGELOG.md`](protocol/CHANGELOG.md)). This
+  settles a contradiction the Federation Reviewer raised between
+  "the SPA runs the same parse" and "the bounds may widen", in favour
+  of widening; it is the maintainer's to reverse.
 - **`"none"` is *No notice* on the wire; `null` is not.** A read gives
   an undecided dataset and one marked *No notice* the same
   `data_notice_id: null`, so a form that saves every field it read
@@ -70,6 +85,23 @@ wording, the plan now says what the code does:
 - **The decision stamp moves only when the choice does,** so the
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
+- **The bulk assign is whole or nothing, and safe to retry.** An
+  unknown dataset is named by its index (`datasetIds[N]`), a notice
+  deleted before the batch is refused as unknown, `assigned` counts
+  distinct datasets, and sending the same body again repeats only the
+  decision stamp.
+- **Which audit rows are in the batch.** The library writes and the
+  bulk assign write theirs in the same batch as the change, with the
+  previous wording, or each dataset's previous choice and the notice
+  it showed. A single dataset's choice (`dataset.create`,
+  `dataset.update`) and the node options (`node_settings.update`,
+  `{ previous, next }`) are audited after the write, best effort, like
+  the rest of the publisher API. No visitor sees a notice before 1b,
+  so 1a's record is of decisions, not yet of what visitors were shown.
+- **The publisher API returns the decision.** Dataset responses on
+  `/api/v1/publish/datasets` carry `data_notice_id`,
+  `data_notice_decided_at` and `data_notice_decided_by`, which the
+  public wire never does.
 - **`dataNotices` needs both keys** on `PUT node-settings`, since the
   section is replaced whole. Its one 409 is `no_default_notice`;
   `default_in_use` is the library routes'. The condition is in the
@@ -223,8 +255,9 @@ a run PATCHes a dataset that already exists through `updateDataset`.
 The module is shared by the publish API, the portal form, the
 serializer and the SPA's inbound copy. That's the pattern
 `node-profile-lines.ts` and `color-scale.ts` follow, so the form never
-sends what the API refuses and the SPA never shows what the API would
-have refused.
+sends what the API refuses. The SPA reads more leniently than the API
+writes (below), since a notice may come from a peer or a later build
+held to wider bounds.
 
 ```ts
 export interface DataNotice {
@@ -281,9 +314,14 @@ export interface DataNotice {
   is an admin-set `https` URL on the library entry, sent as `url` in
   the wire object, which is additive.
 - **`parseDataNotice(value): DataNotice | null`** is fail-closed: a
-  malformed value is no notice, never a partial one. The SPA runs the
-  same parse on what arrives, because a static snapshot or a peer may
-  send anything (the stance `parseColorScale` takes).
+  malformed value is no notice, never a partial one. It is the
+  producer's: this node's read-back of what it stored. A reader (the
+  SPA's inbound copy, the mirror) uses a lenient parse, added with
+  1b: no length limit, an unusable `label` or `lang` read as absent,
+  forbidden characters removed, and a notice dropped only when no
+  text remains. Still a parse, because a static snapshot or a peer may
+  send anything, but one that never drops a notice for being longer
+  than today's limits ([`protocol/CHANGELOG.md`](protocol/CHANGELOG.md)).
 
 ### The library and the assignment (migration `0062`)
 
@@ -1201,7 +1239,8 @@ mixed node.
 
 **1b. The public SPA.**
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
-  re-parse on the way in. (A `legacy` catalog source has no notices,
+  re-parse on the way in, with the lenient reader parse (added to
+  `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
   which is right: it serves SOS content.)
 - `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
   announcement, and the info-panel mode decision. `datasetLoader.ts`
@@ -1288,8 +1327,8 @@ it, and Shannon's review):
   older builds too. Existing mirrors pick it up because the peer
   touches the rows ([Mirrored rows](#mirrored-rows)).
 - What remains is reading it: wherever mirrored rows are first shown
-  to visitors, the notice goes through `parseDataNotice` and the same
-  strip, attributed to the peer, since its label is the peer's
+  to visitors, the notice goes through the lenient reader parse (1b)
+  and the same strip, attributed to the peer, since its label is the peer's
   untrusted text. Nothing shows mirrored rows yet, so this phase lands
   with whatever first does.
 - **Review:** federation code, high-scrutiny (see
@@ -1407,6 +1446,21 @@ propagation 15):
 16. **Does GSL refuse noticed datasets on the output page?** Its call
     once 1d ships; the plan recommends *allow* for a node whose exhibit
     shows research data.
+17. **How far the removal gate reaches** (for the maintainer, raised
+    building 1a). Two paths let an author end up without a notice an
+    editor assigned, and 1a leaves both open. Swapping one notice for
+    another is an author's to make, so an author can trade a strict
+    notice for a milder one; the plan only ever said *taking one off*
+    needs an editor. And with the undecided option off, an author can
+    delete a draft (or retract a dataset and recreate it) and save the
+    new row as *No notice*, since nothing showed on the new row
+    before. Closing the first means a rule about which notice may
+    replace which; closing the second means remembering a decision
+    past its row. Both are audited, so neither is silent.
+
+Follow-ups 1a leaves for 1c: an undecided filter on the publisher
+datasets list (`?notice=undecided`), so the portal's triage view can
+list what the bulk assign is for without paging the whole catalog.
 
 And one check before 1d ships: the user-agent token each supported
 Second Life viewer sends, verified in-world.

@@ -394,9 +394,11 @@ export const DATA_NOTICE_COLUMNS =
   'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
 
 /** The id of the notice a `datasets` row resolves to, or NULL for none:
- *  the rule above as one expression. Shared by the join and by every
- *  write that has to know whether it changes a row's resolved notice
- *  (`data-notice-store.ts`), so the two can never disagree. */
+ *  the rule above as one expression. Shared by the join, the bulk
+ *  assignment's touch (`data-notice-store.ts`) and the dataset write's
+ *  removal guard (`dataset-mutations.ts`). The library and option
+ *  writes restate the rule for the one case each can change, and tests
+ *  hold those restatements to this. */
 export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
       datasets.data_notice_id,
       CASE WHEN datasets.data_notice_decided_at IS NULL

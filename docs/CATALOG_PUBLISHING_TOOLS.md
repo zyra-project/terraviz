@@ -805,16 +805,22 @@ write `audit_events` rows with `subject_kind = 'publisher'` and a
 
 Data-notice writes gate on the same strict `isAdmin`, so a service
 token cannot change a notice an operator may be legally required to
-show. Each writes its `audit_events` row in the same D1 batch as the
-change, with `subject_kind = 'data_notice'`: `data_notice.create`
-(the wording), `data_notice.update` and `data_notice.delete` (the
-wording as it was, read inside the batch), and `data_notice.assign`
-(the notice, and what each dataset named resolved to before). A single
-dataset's choice is recorded on its `dataset.create` or
+show. Each library write and the bulk assign writes its `audit_events`
+row in the same D1 batch as the change, with `subject_kind =
+'data_notice'`: `data_notice.create` (the wording),
+`data_notice.update` and `data_notice.delete` (the wording as it was,
+read inside the batch), and `data_notice.assign` (the notice, and for
+each dataset named its previous choice and the notice it showed).
+The rows below are audited after the write, best effort, like the rest
+of the publisher API. A single dataset's choice is recorded on its
+`dataset.create` or
 `dataset.update` row as `dataNotice: { from, to, shownBefore }`
 (each side an id, `none` or `undecided`; `shownBefore` the notice
 visitors saw, an undecided dataset's default included), and the node
-options on `node_settings.update` as `dataNotices`.
+options on `node_settings.update` as `dataNotices: { previous, next }`.
+Dataset responses on the publisher API carry the decision columns
+(`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);
+the public wire carries only the resolved `dataNotice`.
 
 ## Cross-publisher collaboration
 

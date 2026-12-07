@@ -91,9 +91,12 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   one (a reader refuses a value it does not know) would drop a notice
   an operator may be legally required to show. So a reader treats an
   unknown `icon` as absent, which draws `notice`, and shows the notice.
-  The known values are `research`, `notice` and `info`; the rest of the
-  record's semantics, and the producer's length limits, which the
-  schema leaves out so they can widen, are in
+  The known values are `research`, `notice` and `info`. The same
+  reasoning makes the reader lenient about the rest of the object: it
+  enforces none of the producer's length limits, which the schema
+  leaves out so they can widen, reads a `label` or `lang` it cannot
+  use as absent, and drops a notice only when it has no `text`
+  ([`CHANGELOG.md`](CHANGELOG.md)). The record's semantics are in
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md).
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.

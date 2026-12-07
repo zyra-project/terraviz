@@ -330,6 +330,12 @@ migration to keep it.
   and a reader that does not know a value draws the default and still
   shows the notice ([`protocol/README.md`](protocol/README.md)
   §Design choices).
+- **A peer's notice is not held to this node's bounds.** They are the
+  producer's and may widen, so a subscriber shows a longer notice
+  whole, reads a `label` or `lang` it cannot use as absent (its own
+  heading; language unknown), removes forbidden characters, and drops
+  the notice only when no `text` remains
+  ([`protocol/CHANGELOG.md`](protocol/CHANGELOG.md)).
 
 ## Failure modes the protocol has to survive
 

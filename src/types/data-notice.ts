@@ -8,8 +8,11 @@
  * that puts the resolved notice on a dataset record
  * (`functions/api/v1/_lib/dataset-serializer.ts`), and, from Phase 1b
  * and 1c, the portal form and the public app's inbound copy. One module
- * so the form never sends what the API refuses, and the app never shows
- * what the API would have refused.
+ * so the form never sends what the API refuses. The app reads more
+ * leniently than the API writes: `parseDataNotice` is this node's
+ * read-back of its own notices, and a reader of other nodes' records
+ * (added with 1b) enforces no bound, since the bounds may widen
+ * (`docs/protocol/CHANGELOG.md`).
  *
  * A node keeps a small library of named notices, and each dataset
  * refers to one of them or to none. The wording is the operator's and
@@ -34,7 +37,9 @@
 
 import { hasOnlyDisplayLineChars } from './node-profile-lines'
 
-/** The collapsed strip's label: GSL's `RESEARCH PURPOSES ONLY` is 22. */
+/** The collapsed strip's label: GSL's `RESEARCH PURPOSES ONLY` is 22.
+ *  Every bound here is in UTF-16 code units (`String.length`), so a
+ *  character outside the Basic Multilingual Plane counts as two. */
 export const DATA_NOTICE_LABEL_MAX_LEN = 40
 
 /** The full notice. GSL's dataset-scoped wording is 244 characters;
@@ -115,8 +120,12 @@ function usableText(raw: string): string | null {
 }
 
 /**
- * A notice from anything that claims to be one: a wire record's
- * `dataNotice`, or a library row read back from storage. Fail-closed:
+ * This node's own notice, read back from storage or from the record it
+ * serves: the producer's parse, held to the producer's bounds, which is
+ * safe because they only widen. Not for a notice from another node or
+ * a static snapshot, which a reader parses leniently (1b): refusing a
+ * notice longer than today's bounds would drop one a later producer is
+ * required to show. Fail-closed:
  * a value with no usable text, or with a label or language that is
  * present and unusable, is no notice, never a partial one. The one
  * exception is `icon`, which a reader ignores when it does not know it
