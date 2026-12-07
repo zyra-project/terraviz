@@ -538,10 +538,13 @@ describe('second-life exhibit scripts', () => {
     // Every object the record can carry comes after it, so no key nested
     // in one can be taken for a field the record lacks. probingInfo is the
     // one a publisher writes freely, and the fixture's holds a "period".
-    for (const key of ['probingInfo', 'boundingBox', 'renderEncoding', 'colorScale', 'frames', 'enriched']) {
+    for (const key of ['probingInfo', 'boundingBox', 'renderEncoding', 'colorScale', 'frames', 'enriched', 'dataNotice']) {
       expect(keys.indexOf(key), `${key} is in the fixture's record`).toBeGreaterThan(-1)
       expect(keys.indexOf(key), `${key} after createdAt`).toBeGreaterThan(end)
     }
+    // The notice is the record's last key, so a long one adds bytes only
+    // after every field any copy reads (docs/DATA_DISCLAIMER_PLAN.md).
+    expect(keys[keys.length - 1]).toBe('dataNotice')
     for (const key of keys.slice(0, end)) {
       const value = sent[key]
       const flat = typeof value !== 'object' || value === null
@@ -1338,5 +1341,11 @@ function fullRow(): DatasetRow {
     frame_source_filenames_ref: 'r2:datasets/x/frames.json',
     content_digest: null,
     source_digest: 'abc',
+    // The longest notice the library allows, in a script at three bytes
+    // a character: it has to come after everything a rezzed copy reads.
+    notice_label: 'RESEARCH PURPOSES ONLY',
+    notice_text: '€'.repeat(600),
+    notice_lang: 'en',
+    notice_icon: 'research',
   }
 }

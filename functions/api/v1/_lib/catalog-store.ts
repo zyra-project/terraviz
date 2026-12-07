@@ -188,6 +188,26 @@ export interface DatasetRow {
    * can re-verify before encoding. NULL on rows that never went
    * through the source-upload flow. */
   source_digest: string | null
+  /** The data notice assigned to the row (0062): a `data_notices.id`,
+   *  or NULL for none. With `data_notice_decided_at` NULL as well, the
+   *  row is undecided. Optional because a database without 0062 has
+   *  none of the three. None of them ever reaches the wire; only the
+   *  resolved notice below does. */
+  data_notice_id?: string | null
+  data_notice_decided_at?: string | null
+  data_notice_decided_by?: string | null
+  /** The notice the row resolves to, joined in by the public readers
+   *  ({@link DATA_NOTICE_JOIN}): the assigned entry, or the library's
+   *  default on an undecided row when the node shows it. Absent on a
+   *  database without 0062 and on readers that do not join it; all
+   *  four NULL when the row resolves to no notice. Aliased because
+   *  `data_notices` shares `id`, `created_at` and `updated_at` with
+   *  `datasets`, and an unaliased notice column would replace the
+   *  dataset's. */
+  notice_label?: string | null
+  notice_text?: string | null
+  notice_lang?: string | null
+  notice_icon?: string | null
 }
 
 export interface DecorationRows {
@@ -356,6 +376,59 @@ export async function upsertNodeIdentity(
  */
 export const PUBLIC_DATASET_PREDICATE = "visibility = 'public' AND is_hidden = 0 AND retracted_at IS NULL AND published_at IS NOT NULL"
 
+/**
+ * The columns and join that resolve each dataset's data notice (0062,
+ * `docs/DATA_DISCLAIMER_PLAN.md` §Resolution): the assigned library
+ * entry; for an undecided row (no notice and no decision), the
+ * library's default entry when `node_settings.data_notice_undecided`
+ * is `'default'`; otherwise none. One join on one resolved id, so the
+ * four columns always come from the same entry. Both subqueries are
+ * uncorrelated, so SQLite evaluates each once per statement.
+ *
+ * In the same statement as the row, so a notice cannot fail to load
+ * while its dataset loads. A query using it selects `datasets.*` and
+ * qualifies `id`, `created_at` and `updated_at`, which the two tables
+ * share.
+ */
+export const DATA_NOTICE_COLUMNS =
+  'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
+export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = COALESCE(
+      datasets.data_notice_id,
+      CASE WHEN datasets.data_notice_decided_at IS NULL
+            AND (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
+           THEN (SELECT id FROM data_notices WHERE is_default = 1)
+      END)`
+
+/** `SELECT datasets.*[, notice columns][, extra] FROM datasets[ JOIN …]`,
+ *  with the notice joined in or not. `extra` is further select-list
+ *  items, such as the feed's `feed_visible`. */
+export function selectDatasetsSql(withNotices: boolean, extra?: string): string {
+  const columns = ['datasets.*', ...(withNotices ? [DATA_NOTICE_COLUMNS] : []), ...(extra ? [extra] : [])]
+  return `SELECT ${columns.join(', ')} FROM datasets${withNotices ? ` ${DATA_NOTICE_JOIN}` : ''}`
+}
+
+/** True for the error a database without 0062 gives a query that names
+ *  its table or columns: `no such table: data_notices`, or `no such
+ *  column: …data_notice…`. Nothing broader, so a one-off failure is
+ *  never mistaken for "this node has no notices". */
+export function isMissingDataNoticeSchema(err: unknown): boolean {
+  return err instanceof Error && /no such (?:table|column):?[^\n]*data_notice/i.test(err.message)
+}
+
+/**
+ * Run a read with the notice joined in, and again without it only if
+ * the database has not run 0062, so a fork that deploys before
+ * migrating keeps its catalog.
+ */
+export async function withDataNotices<T>(run: (withNotices: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true)
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) return run(false)
+    throw err
+  }
+}
+
 export async function listPublicDatasets(
   db: D1Database,
   options: { since?: string } = {},
@@ -385,17 +458,18 @@ export async function listPublicDatasets(
   const where = [PUBLIC_DATASET_PREDICATE]
   const binds: unknown[] = []
   if (since) {
-    where.push('updated_at > ?')
+    where.push('datasets.updated_at > ?')
     binds.push(since)
   }
-  const sql = `
-    SELECT * FROM datasets
-    WHERE ${where.join(' AND ')}
-    ORDER BY weight DESC, id ASC
-  `
-  const stmt = db.prepare(sql).bind(...binds)
-  const result = await stmt.all<DatasetRow>()
-  return result.results ?? []
+  return withDataNotices(async withNotices => {
+    const sql = `
+      ${selectDatasetsSql(withNotices)}
+      WHERE ${where.join(' AND ')}
+      ORDER BY weight DESC, datasets.id ASC
+    `
+    const result = await db.prepare(sql).bind(...binds).all<DatasetRow>()
+    return result.results ?? []
+  })
 }
 
 /** Single dataset by id. Honors the same visibility filter as the list. */
@@ -403,14 +477,33 @@ export async function getPublicDataset(
   db: D1Database,
   id: string,
 ): Promise<DatasetRow | null> {
-  return db
-    .prepare(
-      `SELECT * FROM datasets
-       WHERE id = ? AND ${PUBLIC_DATASET_PREDICATE}
-       LIMIT 1`,
-    )
-    .bind(id)
-    .first<DatasetRow>()
+  return withDataNotices(withNotices =>
+    db
+      .prepare(
+        `${selectDatasetsSql(withNotices)}
+         WHERE datasets.id = ? AND ${PUBLIC_DATASET_PREDICATE}
+         LIMIT 1`,
+      )
+      .bind(id)
+      .first<DatasetRow>(),
+  )
+}
+
+/**
+ * Any dataset by id, published or not, with its notice: the preview
+ * route's read, which serves drafts to a holder of a preview token and
+ * so must show the notice a visitor will see once it is published.
+ */
+export async function getDatasetWithNotice(
+  db: D1Database,
+  id: string,
+): Promise<DatasetRow | null> {
+  return withDataNotices(withNotices =>
+    db
+      .prepare(`${selectDatasetsSql(withNotices)} WHERE datasets.id = ? LIMIT 1`)
+      .bind(id)
+      .first<DatasetRow>(),
+  )
 }
 
 /**
