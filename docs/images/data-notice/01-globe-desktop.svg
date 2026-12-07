@@ -1,0 +1,133 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+<!-- Wireframe for docs/DATA_DISCLAIMER_PLAN.md, figure 1. Low fidelity by intent: positions follow the app's real chrome, styling does not. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 720" width="840" height="720" role="img" aria-labelledby="t d">
+  <title id="t">Figure 1: desktop globe view with a data notice, steady state</title>
+  <desc id="d">The globe fills the window. The dataset info panel sits bottom left, and a one-line notice strip with a flask icon and the label "RESEARCH PURPOSES ONLY" sits on top of it, with a "Read notice" control. Top centre is left free for the first-visit privacy banner.</desc>
+  <defs>
+    <style>
+      .page { fill: #ffffff; }
+      .screen { fill: #0b1120; stroke: #2a3446; stroke-width: 1.5; }
+      .glass { fill: #1b2333; stroke: #3b4659; stroke-width: 1; }
+      .t { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #dfe6f0; font-size: 13px; }
+      .t2 { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9aa7b8; font-size: 12px; }
+      .notice { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #ffcc66; font-size: 13px; font-weight: 600; }
+      .h { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2733; font-size: 15px; font-weight: 700; }
+      .n { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2733; font-size: 13px; }
+      .nb { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2733; font-size: 13px; font-weight: 700; }
+      .mk { fill: #0e7c86; }
+      .mkt { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #ffffff; font-size: 12px; font-weight: 700; text-anchor: middle; }
+      .lead { stroke: #0e7c86; stroke-width: 1.5; fill: none; }
+      .ghost { fill: none; stroke: #5c6b80; stroke-width: 1.2; stroke-dasharray: 5 4; }
+      .ghostt { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #7d8a9c; font-size: 12px; text-anchor: middle; }
+      .grat { fill: none; stroke: #ffffff; stroke-opacity: 0.07; }
+      .ico { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <radialGradient id="globe" cx="0.42" cy="0.38" r="0.7">
+      <stop offset="0" stop-color="#2f5578"/>
+      <stop offset="1" stop-color="#101f33"/>
+    </radialGradient>
+    <symbol id="research" viewBox="0 0 24 24">
+      <path class="ico" d="M8.5 3h7"/>
+      <path class="ico" d="M10 3v6.2L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 9.2V3"/>
+      <path class="ico" d="M7.4 15h9.2"/>
+    </symbol>
+  </defs>
+
+  <rect class="page" width="840" height="720"/>
+  <text class="h" x="20" y="30">1 · Desktop: a dataset with a notice, steady state</text>
+
+  <!-- Screen -->
+  <rect class="screen" x="20" y="48" width="800" height="500" rx="10"/>
+
+  <!-- Globe with a data overlay -->
+  <circle cx="420" cy="290" r="176" fill="url(#globe)"/>
+  <ellipse class="grat" cx="420" cy="290" rx="176" ry="62"/>
+  <ellipse class="grat" cx="420" cy="290" rx="176" ry="124"/>
+  <ellipse class="grat" cx="420" cy="290" rx="62" ry="176"/>
+  <ellipse class="grat" cx="420" cy="290" rx="124" ry="176"/>
+  <line class="grat" x1="244" y1="290" x2="596" y2="290"/>
+  <line class="grat" x1="420" y1="114" x2="420" y2="466"/>
+  <ellipse cx="372" cy="238" rx="64" ry="30" fill="#e8a35a" fill-opacity="0.32" transform="rotate(-18 372 238)"/>
+  <ellipse cx="418" cy="254" rx="44" ry="20" fill="#e8a35a" fill-opacity="0.28" transform="rotate(-10 418 254)"/>
+  <ellipse cx="340" cy="262" rx="30" ry="14" fill="#f0c27a" fill-opacity="0.30"/>
+
+  <!-- Top left: home, coordinates -->
+  <rect class="glass" x="34" y="62" width="34" height="32" rx="6"/>
+  <path d="M43 80 51 72 59 80M46 78v8h10v-8" fill="none" stroke="#c9d3df" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect class="glass" x="76" y="62" width="128" height="32" rx="6"/>
+  <text class="t2" x="140" y="82" text-anchor="middle">40.0°N 105.3°W</text>
+
+  <!-- Top centre: first-visit privacy banner position, shown as a ghost -->
+  <rect class="ghost" x="262" y="60" width="316" height="38" rx="8"/>
+  <text class="ghostt" x="420" y="83">first-visit privacy banner (unchanged)</text>
+
+  <!-- Top right: time label, help -->
+  <rect class="glass" x="646" y="62" width="122" height="32" rx="6"/>
+  <text class="t2" x="707" y="82" text-anchor="middle">2026-12-06 12Z</text>
+  <circle class="glass" cx="794" cy="78" r="16"/>
+  <text class="t" x="794" y="83" text-anchor="middle" font-weight="700">?</text>
+
+  <!-- Bottom right: Tools bar above the playback transport -->
+  <rect class="glass" x="672" y="436" width="136" height="32" rx="8"/>
+  <text class="t2" x="708" y="456" text-anchor="middle">Browse</text>
+  <line x1="738" y1="444" x2="738" y2="460" stroke="#3b4659"/>
+  <text class="t2" x="772" y="456" text-anchor="middle">Tools ▾</text>
+  <rect class="glass" x="600" y="476" width="208" height="62" rx="8"/>
+  <rect x="616" y="486" width="22" height="20" rx="4" fill="#2a3446"/>
+  <rect x="644" y="486" width="22" height="20" rx="4" fill="#2a3446"/>
+  <rect x="672" y="486" width="28" height="20" rx="4" fill="#3a4a63"/>
+  <path d="M682 490v12l9-6z" fill="#dfe6f0"/>
+  <rect x="706" y="486" width="22" height="20" rx="4" fill="#2a3446"/>
+  <rect x="734" y="486" width="22" height="20" rx="4" fill="#2a3446"/>
+  <rect x="762" y="486" width="22" height="20" rx="4" fill="#2a3446"/>
+  <line x1="614" y1="522" x2="794" y2="522" stroke="#4a5870" stroke-width="3" stroke-linecap="round"/>
+  <line x1="614" y1="522" x2="690" y2="522" stroke="#8fb3d9" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="690" cy="522" r="6" fill="#dfe6f0"/>
+
+  <!-- Bottom left: Orbit trigger, above the info panel -->
+  <rect class="glass" x="34" y="430" width="96" height="30" rx="15"/>
+  <circle cx="54" cy="445" r="8" fill="#8fb3d9"/>
+  <text class="t2" x="70" y="449">Ask Orbit</text>
+
+  <!-- Bottom left: the info panel with the notice strip on top -->
+  <rect class="glass" x="34" y="468" width="344" height="70" rx="8"/>
+  <path d="M42 468h328a8 8 0 0 1 8 8v20H34v-20a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
+  <path d="M42 468h-0a8 8 0 0 0-8 8v20h4v-28z" fill="#ffcc66"/>
+  <use href="#research" x="46" y="472" width="20" height="20" style="color:#ffcc66"/>
+  <text class="notice" x="72" y="487">RESEARCH PURPOSES ONLY</text>
+  <text class="t" x="366" y="487" text-anchor="end" text-decoration="underline">Read notice ▸</text>
+  <line x1="42" y1="496" x2="370" y2="496" stroke="#3b4659"/>
+  <text class="t" x="46" y="522" font-size="13.5">HRRR-Smoke — Near-Surface Smoke</text>
+  <text class="t2" x="364" y="521" text-anchor="end" font-size="11">▼</text>
+
+  <!-- Markers -->
+  <line class="lead" x1="378" y1="482" x2="392" y2="482"/>
+  <circle class="mk" cx="402" cy="482" r="10"/><text class="mkt" x="402" y="486">1</text>
+  <line class="lead" x1="378" y1="518" x2="392" y2="518"/>
+  <circle class="mk" cx="402" cy="518" r="10"/><text class="mkt" x="402" y="522">2</text>
+  <circle class="mk" cx="600" cy="79" r="10"/><text class="mkt" x="600" y="83">3</text>
+  <line class="lead" x1="130" y1="445" x2="146" y2="445"/>
+  <circle class="mk" cx="156" cy="445" r="10"/><text class="mkt" x="156" y="449">4</text>
+
+  <!-- Notes -->
+  <circle class="mk" cx="30" cy="586" r="10"/><text class="mkt" x="30" y="590">1</text>
+  <text class="nb" x="48" y="590">Notice strip</text>
+  <text class="n" x="48" y="609">The icon, the operator’s label and Read notice. On screen</text>
+  <text class="n" x="48" y="627">whenever this dataset is. It collapses but never goes away.</text>
+
+  <circle class="mk" cx="440" cy="586" r="10"/><text class="mkt" x="440" y="590">2</text>
+  <text class="nb" x="458" y="590">Dataset title row, unchanged</text>
+  <text class="n" x="458" y="609">It still opens the info body. The strip sits beside this</text>
+  <text class="n" x="458" y="627">button, not inside it.</text>
+
+  <circle class="mk" cx="30" cy="660" r="10"/><text class="mkt" x="30" y="664">3</text>
+  <text class="nb" x="48" y="664">Top centre stays free</text>
+  <text class="n" x="48" y="683">The first-visit privacy banner and the catalog tabs live</text>
+  <text class="n" x="48" y="701">there. The notice never competes with them.</text>
+
+  <circle class="mk" cx="440" cy="660" r="10"/><text class="mkt" x="440" y="664">4</text>
+  <text class="nb" x="458" y="664">Nothing is covered</text>
+  <text class="n" x="458" y="683">The Orbit button already follows the info panel’s height,</text>
+  <text class="n" x="458" y="701">so it moves up with the strip.</text>
+</svg>

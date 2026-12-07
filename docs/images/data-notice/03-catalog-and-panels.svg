@@ -1,0 +1,124 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+<!-- Wireframe for docs/DATA_DISCLAIMER_PLAN.md, figure 3. Low fidelity by intent. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 422" width="840" height="422" role="img" aria-labelledby="t d">
+  <title id="t">Figure 3: the notice in the catalog and across two globes</title>
+  <desc id="d">Left: three catalog cards. A research smoke run carries a flask marker reading "RESEARCH PURPOSES ONLY", an operational satellite product carries none, and a soil moisture dataset carries a circled exclamation marker reading "Provisional". Right: two globes side by side. Panel 2's indicator carries the flask. The info panel describes panel 1's dataset, and its notice strip still shows, reading "RESEARCH PURPOSES ONLY, panel 2".</desc>
+  <defs>
+    <style>
+      .page { fill: #ffffff; }
+      .screen { fill: #0b1120; stroke: #2a3446; stroke-width: 1.5; }
+      .glass { fill: #1b2333; stroke: #3b4659; stroke-width: 1; }
+      .f { font-family: Inter, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .t { fill: #dfe6f0; font-size: 13px; }
+      .tc { fill: #dfe6f0; font-size: 12.5px; font-weight: 600; }
+      .t2 { fill: #9aa7b8; font-size: 12px; }
+      .notice { fill: #ffcc66; font-size: 13px; font-weight: 600; }
+      .mark { fill: #ffcc66; font-size: 11.5px; font-weight: 600; }
+      .h { fill: #1f2733; font-size: 15px; font-weight: 700; }
+      .cap { fill: #1f2733; font-size: 13px; font-weight: 700; }
+      .n { fill: #4a5568; font-size: 12px; }
+      .ico { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .icof { fill: currentColor; stroke: none; }
+    </style>
+    <radialGradient id="globe" cx="0.42" cy="0.38" r="0.7">
+      <stop offset="0" stop-color="#2f5578"/>
+      <stop offset="1" stop-color="#101f33"/>
+    </radialGradient>
+    <symbol id="research" viewBox="0 0 24 24">
+      <path class="ico" d="M8.5 3h7"/>
+      <path class="ico" d="M10 3v6.2L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 9.2V3"/>
+      <path class="ico" d="M7.4 15h9.2"/>
+    </symbol>
+    <symbol id="notice" viewBox="0 0 24 24">
+      <circle class="ico" cx="12" cy="12" r="9"/>
+      <path class="ico" d="M12 7.5V13"/>
+      <circle class="icof" cx="12" cy="16.6" r="1.2"/>
+    </symbol>
+  </defs>
+
+  <rect class="page" width="840" height="422"/>
+  <text class="f h" x="20" y="30">3 · Before loading, and with several globes</text>
+
+  <!-- Catalog -->
+  <text class="f cap" x="20" y="62">Catalog: the label is on the card</text>
+  <rect class="screen" x="20" y="72" width="390" height="262" rx="10"/>
+
+  <!-- card 1: research -->
+  <g transform="translate(34 88)">
+    <rect class="glass" width="114" height="232" rx="8"/>
+    <rect x="1" y="1" width="112" height="96" rx="7" fill="#1d3550"/>
+    <ellipse cx="50" cy="44" rx="34" ry="16" fill="#e8a35a" fill-opacity="0.45" transform="rotate(-16 50 44)"/>
+    <ellipse cx="72" cy="56" rx="22" ry="10" fill="#e8a35a" fill-opacity="0.35"/>
+    <text class="f tc" x="10" y="120">HRRR-Smoke</text>
+    <text class="f tc" x="10" y="137">Near-Surface</text>
+    <text class="f t2" x="10" y="156">NOAA GSL</text>
+    <line x1="8" y1="170" x2="106" y2="170" stroke="#3b4659"/>
+    <use href="#research" x="9" y="178" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f mark" x="29" y="190">RESEARCH</text>
+    <text class="f mark" x="29" y="204">PURPOSES</text>
+    <text class="f mark" x="29" y="218">ONLY</text>
+  </g>
+
+  <!-- card 2: operational, no notice -->
+  <g transform="translate(160 88)">
+    <rect class="glass" width="114" height="232" rx="8"/>
+    <rect x="1" y="1" width="112" height="96" rx="7" fill="#24384a"/>
+    <circle cx="57" cy="48" r="34" fill="#3d6a8a"/>
+    <path d="M30 40c10-8 22-6 30 0s18 6 26-2" fill="none" stroke="#e9eef4" stroke-opacity="0.7" stroke-width="5" stroke-linecap="round"/>
+    <text class="f tc" x="10" y="120">GOES-East</text>
+    <text class="f tc" x="10" y="137">GeoColor</text>
+    <text class="f t2" x="10" y="156">NOAA NODD</text>
+  </g>
+
+  <!-- card 3: provisional -->
+  <g transform="translate(286 88)">
+    <rect class="glass" width="114" height="232" rx="8"/>
+    <rect x="1" y="1" width="112" height="96" rx="7" fill="#22362c"/>
+    <ellipse cx="56" cy="48" rx="40" ry="24" fill="#6dc96d" fill-opacity="0.35"/>
+    <ellipse cx="44" cy="44" rx="16" ry="10" fill="#c9a34a" fill-opacity="0.45"/>
+    <text class="f tc" x="10" y="120">Soil Moisture</text>
+    <text class="f tc" x="10" y="137">Daily</text>
+    <text class="f t2" x="10" y="156">Partner node</text>
+    <line x1="8" y1="170" x2="106" y2="170" stroke="#3b4659"/>
+    <use href="#notice" x="9" y="178" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f mark" x="29" y="190">Provisional</text>
+  </g>
+
+  <text class="f n" x="20" y="356">A research run beside an operational product: only the one that</text>
+  <text class="f n" x="20" y="372">needs a notice carries it. Each card shows its notice’s icon and label.</text>
+  <text class="f n" x="20" y="388">The card’s detail view has the full text.</text>
+
+  <!-- Two globes -->
+  <text class="f cap" x="432" y="62">Two globes: the panel that needs it says so</text>
+  <rect class="screen" x="432" y="72" width="388" height="262" rx="10"/>
+  <line x1="626" y1="73" x2="626" y2="333" stroke="#2a3446" stroke-width="1.5"/>
+  <circle cx="529" cy="166" r="70" fill="url(#globe)"/>
+  <path d="M480 150c12-10 30-8 40 0s26 8 36-2" fill="none" stroke="#e9eef4" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="723" cy="166" r="70" fill="url(#globe)"/>
+  <ellipse cx="700" cy="146" rx="32" ry="15" fill="#e8a35a" fill-opacity="0.34" transform="rotate(-18 700 146)"/>
+  <ellipse cx="728" cy="156" rx="22" ry="10" fill="#e8a35a" fill-opacity="0.30"/>
+  <!-- panel indicators -->
+  <rect class="glass" x="442" y="82" width="28" height="22" rx="5"/>
+  <text class="f t2" x="456" y="97" text-anchor="middle">1</text>
+  <rect class="glass" x="636" y="82" width="46" height="22" rx="5" stroke="#ffcc66"/>
+  <text class="f t2" x="649" y="97" text-anchor="middle">2</text>
+  <use href="#research" x="659" y="85" width="16" height="16" style="color:#ffcc66"/>
+  <!-- info panel, describing panel 1 -->
+  <g transform="translate(442 272)">
+    <rect class="glass" width="270" height="52" rx="8"/>
+    <path d="M8 0h254a8 8 0 0 1 8 8v14H0V8a8 8 0 0 1 8-8z" fill="#ffcc66" fill-opacity="0.10"/>
+    <path d="M8 0a8 8 0 0 0-8 8v14h4V0z" fill="#ffcc66"/>
+    <use href="#research" x="10" y="3" width="16" height="16" style="color:#ffcc66"/>
+    <text class="f notice" x="32" y="16" style="font-size:11.5px">RESEARCH PURPOSES ONLY · panel 2</text>
+    <text class="f t" x="262" y="16" text-anchor="end" font-size="12">▸</text>
+    <line x1="8" y1="22" x2="262" y2="22" stroke="#3b4659"/>
+    <text class="f t" x="10" y="42" font-size="12.5">GOES-East GeoColor</text>
+    <text class="f t2" x="258" y="41" text-anchor="end" font-size="10">▼</text>
+  </g>
+
+  <text class="f n" x="432" y="356">The info panel describes panel 1, an operational product. The strip</text>
+  <text class="f n" x="432" y="372">still shows, because panel 2 is on screen and needs a notice. Panel 2’s</text>
+  <text class="f n" x="432" y="388">indicator carries the icon, and its globe’s accessible name the label.</text>
+  <text class="f n" x="432" y="404">Panels with different notices get one line each when expanded.</text>
+</svg>
