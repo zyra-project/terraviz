@@ -45,12 +45,28 @@ wording, the plan now says what the code does:
   joins `data_notices` once on it. The writes reuse the same
   expression to choose the rows they touch, so a write and the read
   path cannot disagree.
+- **`"none"` is *No notice* on the wire; `null` is not.** A read gives
+  an undecided dataset and one marked *No notice* the same
+  `data_notice_id: null`, so a form that saves every field it read
+  would decide every undecided dataset it touched if `null` meant *No
+  notice*. So the API takes `"none"` (never a notice id, since ids are
+  ULIDs) for *No notice*, and `null` only takes an assigned notice off
+  (recorded as *No notice*); against no assigned notice it changes
+  nothing, and on create it leaves the dataset undecided.
 - **The removal gate counts what visitors saw.** Taking a notice off
   needs an editor or admin when the dataset showed one before the
   write: its assigned notice, or the default an undecided dataset
   shows while the option is on, a create included. Without the second
   half an author could clear the node's default by creating or saving
-  a dataset as *No notice*.
+  a dataset as *No notice*. The update holds the same rule in its
+  `WHERE`, so a notice assigned (or a default turned on) between the
+  read and the write is refused rather than overwritten.
+- **A service token may take a notice off only on create.** It holds
+  `content.publish.any`, which the plan's "editor or admin" did not
+  reckon with. On create it is the snapshot importer marking SOS
+  content *No notice*, which has to work; on a dataset that exists it
+  is refused, so a leaked token that cannot reword the library cannot
+  strip notices from the catalog one dataset at a time either.
 - **The decision stamp moves only when the choice does,** so the
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
@@ -58,9 +74,10 @@ wording, the plan now says what the code does:
   section is replaced whole. Its one 409 is `no_default_notice`;
   `default_in_use` is the library routes'. The condition is in the
   upsert itself, so a default deleted mid-write cannot slip through.
-- **The CLI** reads `"data_notice_id": "none"` in a metadata file as
-  *No notice*, and `import-snapshot --data-notice` applies to the rows
-  it creates, never to rows already imported.
+- **The CLI** sends a metadata file's `data_notice_id` as written, so
+  `"none"` is *No notice* there too, and `import-snapshot
+  --data-notice` applies to the rows it creates, never to rows already
+  imported.
 
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
@@ -489,12 +506,14 @@ the text), so this response is unchanged.
   changes, and busts the snapshot once. This is the bulk path for
   triaging a node's existing datasets. (The single-dataset path already
   stamps `updated_at` through `updateDataset`.)
-- **Dataset create and update** accept `data_notice_id` (an id or
-  `null`) and stamp `data_notice_decided_at` and `data_notice_decided_by`.
-  An unknown id is a field error. Changing an assigned notice to `null`
-  needs `content.publish.any` (editor or admin), and the update's
-  `dataset.update` audit row carries the old and new notice with who
-  and when.
+- **Dataset create and update** accept `data_notice_id` (an id, or
+  `"none"` for *No notice*) and stamp `data_notice_decided_at` and
+  `data_notice_decided_by`. `null` takes an assigned notice off and
+  otherwise changes nothing, so a row saved as it was read stays
+  undecided. An unknown id is a field error. Taking a notice off needs
+  `content.publish.any` (editor or admin; a service token only on
+  create), and the update's `dataset.update` audit row carries the old
+  and new notice, and the notice shown before, with who and when.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
   `required`, 400, the shape the licence rule returns) when the

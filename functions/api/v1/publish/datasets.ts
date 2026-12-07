@@ -12,9 +12,10 @@
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
  *        slug collisions by appending `-N`. `data_notice_id` (a
- *        notice id, or `null` for "No notice") is checked against the
- *        library and stamped with who chose it and when; left out,
- *        the dataset is undecided (`docs/DATA_DISCLAIMER_PLAN.md`).
+ *        notice id, or `"none"` for "No notice") is checked against
+ *        the library and stamped with who chose it and when; left out
+ *        or `null`, the dataset is undecided
+ *        (`docs/DATA_DISCLAIMER_PLAN.md`).
  *
  * Both routes assume the publish middleware has already attached
  * `context.data.publisher`.

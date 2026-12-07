@@ -35,7 +35,8 @@
 
 import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
-import type { DatasetRow } from './catalog-store'
+import { normalizeRole } from '../../../../src/types/publisher-roles'
+import { RESOLVED_DATA_NOTICE_ID_SQL, type DatasetRow } from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
@@ -139,14 +140,18 @@ export interface DraftCreateResult {
   ok: true
   dataset: DatasetRow
   /** Set when the write changed the dataset's data-notice choice, for
-   *  the route's audit row: each side a notice id, `none` ("No
-   *  notice") or `undecided`. */
+   *  the route's audit row. */
   dataNotice?: DataNoticeChange
 }
 
+/** A change to a dataset's data-notice choice: `from` and `to` are each
+ *  a notice id, `none` ("No notice") or `undecided`, and `shownBefore`
+ *  is the notice visitors were shown before the write (the assigned
+ *  one, or the default an undecided dataset showed), or null. */
 export interface DataNoticeChange {
   from: string
   to: string
+  shownBefore: string | null
 }
 export interface DraftCreateFailure {
   ok: false
@@ -400,25 +405,67 @@ function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_de
 }
 
 /**
+ * Whether `publisher` may take a data notice off a dataset: an editor
+ * or admin (`content.publish.any`), as the plan has it. A service token
+ * holds that capability too but is a machine credential, so it may do
+ * this only when creating a dataset (the snapshot importer marking SOS
+ * content "No notice"), never to a dataset that exists: a leaked token
+ * that cannot reword the library must not be able to strip a notice
+ * from the catalog one dataset at a time.
+ */
+function mayTakeNoticeOff(publisher: PublisherRow, creating: boolean): boolean {
+  if (!can(publisher, 'content.publish.any')) return false
+  return creating || normalizeRole(publisher.role) !== 'service'
+}
+
+/** What a create or update writes to the notice columns: the id to
+ *  record (null is "No notice"), stamped as a decision. */
+interface NoticeWrite {
+  id: string | null
+}
+
+type NoticeChoiceOutcome =
+  | DraftCreateFailure
+  | {
+      ok: true
+      /** Absent: the notice columns are left as they are. */
+      write?: NoticeWrite
+      /** The write records "No notice" for a caller who may not take a
+       *  notice off, allowed only because the dataset showed none when
+       *  read; the UPDATE re-checks that in SQL. */
+      guardRemoval?: boolean
+      change?: DataNoticeChange
+    }
+
+/**
  * Judge the `data_notice_id` a create or update was sent
- * (`docs/DATA_DISCLAIMER_PLAN.md` §API): the library must exist (503
- * `migration_missing` without 0062), the id must name an entry (a
- * field error), and only a caller holding `content.publish.any`
- * (editor, admin, service) may take a notice off a dataset. "Off"
- * means the dataset showed one before the write: its assigned notice,
- * or, while undecided (a create included), the default the node shows
- * on undecided datasets. `current` is the row before the write, null
- * on create. Returns the change for the audit row, or a failure.
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §API). An id assigns that notice and
+ * `'none'` records "No notice". `null` is the value a read returns for
+ * a dataset with no assigned notice, so it takes an assigned notice off
+ * (recorded as "No notice") and otherwise changes nothing: a row sent
+ * back as it was read keeps an undecided dataset undecided.
+ *
+ * The library must exist to record anything (503 `migration_missing`
+ * without 0062), an id must name an entry (a field error), and taking
+ * a notice off needs {@link mayTakeNoticeOff}. "Off" means the dataset
+ * showed one before the write: its assigned notice, or, while
+ * undecided (a create included), the default the node shows on
+ * undecided datasets. `current` is the row before the write, null on
+ * create.
  */
 async function checkDataNoticeChoice(
   db: D1Database,
   publisher: PublisherRow,
   body: DatasetDraftBody,
   current: DatasetRow | null,
-): Promise<DraftCreateFailure | { ok: true; change?: DataNoticeChange }> {
-  const chosen = body.data_notice_id
-  if (chosen === undefined) return { ok: true }
-  let state: { known: boolean; undecidedShowsDefault: boolean }
+): Promise<NoticeChoiceOutcome> {
+  const sent = body.data_notice_id
+  if (sent === undefined) return { ok: true }
+  // A null against no assigned notice changes nothing, and asks nothing
+  // of the database (a round trip on a node without 0062 keeps working).
+  if (sent === null && !current?.data_notice_id) return { ok: true }
+  const chosen: string | null = sent === null || sent === 'none' ? null : sent
+  let state: { known: boolean; undecidedShows: string | null }
   try {
     state = await readNoticeChoiceState(db, chosen)
   } catch (err) {
@@ -437,22 +484,45 @@ async function checkDataNoticeChoice(
     }
   }
   const before = noticeChoiceOf(current)
-  const showedNotice = before !== 'none' && (before !== 'undecided' || state.undecidedShowsDefault)
-  if (chosen === null && showedNotice && !can(publisher, 'content.publish.any')) {
-    return {
-      ok: false,
-      status: 403,
-      errors: [
-        {
-          field: 'data_notice_id',
-          code: 'forbidden',
-          message: 'Only an editor or admin can take the data notice off a dataset.',
-        },
-      ],
-    }
-  }
+  const shownBefore =
+    current?.data_notice_id ?? (before === 'undecided' ? state.undecidedShows : null)
+  const mayRemove = mayTakeNoticeOff(publisher, current === null)
+  if (chosen === null && shownBefore !== null && !mayRemove) return noticeRemovalForbidden()
   const after = chosen ?? 'none'
-  return { ok: true, change: after === before ? undefined : { from: before, to: after } }
+  return {
+    ok: true,
+    write: { id: chosen },
+    guardRemoval: chosen === null && !mayRemove,
+    change: after === before ? undefined : { from: before, to: after, shownBefore },
+  }
+}
+
+/** A write that failed on the notice's foreign key: the notice was
+ *  deleted between the check and the write. */
+function isNoticeForeignKeyFailure(err: unknown): boolean {
+  return /FOREIGN KEY constraint failed/i.test(err instanceof Error ? err.message : String(err))
+}
+
+function noticeRemovalForbidden(): DraftCreateFailure {
+  return {
+    ok: false,
+    status: 403,
+    errors: [
+      {
+        field: 'data_notice_id',
+        code: 'forbidden',
+        message: 'Only an editor or admin can take the data notice off a dataset.',
+      },
+    ],
+  }
+}
+
+function noticeGone(id: string): DraftCreateFailure {
+  return {
+    ok: false,
+    status: 400,
+    errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${id}.` }],
+  }
 }
 
 /**
@@ -509,10 +579,11 @@ export async function createDataset(
   // The notice columns (0062) are named only when the body makes a
   // choice, so a create that makes none still works on a database
   // without the migration. A choice is stamped with when and by whom.
-  const noticeChosen = body.data_notice_id !== undefined
+  const noticeWrite = noticeChoice.write
+  const noticeChosen = noticeWrite !== undefined
   const noticeColumns = noticeChosen ? ', data_notice_id, data_notice_decided_at, data_notice_decided_by' : ''
   const noticeMarks = noticeChosen ? ',?,?,?' : ''
-  await db
+  const insert = db
     .prepare(
       `INSERT INTO datasets (
          id, slug, origin_node, title, abstract, organization, format, data_ref,
@@ -606,9 +677,14 @@ export async function createDataset(
       now,
       null,
       publisher.id,
-      ...(noticeChosen ? [body.data_notice_id, now, publisher.id] : []),
+      ...(noticeWrite ? [noticeWrite.id, now, publisher.id] : []),
     )
-    .run()
+  try {
+    await insert.run()
+  } catch (err) {
+    if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
+    throw err
+  }
 
   await replaceDecorations(db, id, body)
 
@@ -875,16 +951,17 @@ export async function updateDataset(
   if (body.doi !== undefined) set('doi', body.doi)
   if (body.citation_text !== undefined) set('citation_text', body.citation_text)
   const now = new Date().toISOString()
-  if (body.data_notice_id !== undefined) {
+  const noticeWrite = noticeChoice.write
+  if (noticeWrite) {
     // The decision is stamped (when and by whom) only when it changes,
     // so the form's every-field save leaves the original decider. Each
     // SET expression reads the row as it was before the UPDATE.
     const changed = 'data_notice_decided_at IS NULL OR data_notice_id IS NOT ?'
     sets.push(`data_notice_decided_at = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_at END`)
-    binds.push(body.data_notice_id, now)
+    binds.push(noticeWrite.id, now)
     sets.push(`data_notice_decided_by = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_by END`)
-    binds.push(body.data_notice_id, publisher.id)
-    set('data_notice_id', body.data_notice_id)
+    binds.push(noticeWrite.id, publisher.id)
+    set('data_notice_id', noticeWrite.id)
   }
 
   // Pre-check the legacy_id partial unique index, mirroring the
@@ -985,6 +1062,13 @@ export async function updateDataset(
   if (needsTranscodingGuard) {
     whereSql += ' AND (transcoding IS NULL OR transcoding = 0)'
   }
+  // A caller who may not take a notice off was let record "No notice"
+  // because the dataset showed none when read. Hold that in the write:
+  // a notice assigned, or a default set, since the read leaves the row
+  // untouched and the caller is refused below.
+  if (noticeChoice.guardRemoval) {
+    whereSql += ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS NULL`
+  }
   // A workflow/publisher can change metadata between the SELECT and UPDATE.
   // Compare the inputs to merged validation atomically (IS is null-safe),
   // rather than applying a previously validated claim to a different row.
@@ -1003,10 +1087,25 @@ export async function updateDataset(
   }
 
   if (sets.length) {
-    const result = await db
-      .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
-      .bind(...binds, id, ...metadataBinds)
-      .run()
+    let result: D1Result
+    try {
+      result = await db
+        .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
+        .bind(...binds, id, ...metadataBinds)
+        .run()
+    } catch (err) {
+      if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
+      throw err
+    }
+    if (noticeChoice.guardRemoval && (result.meta?.changes ?? 0) === 0) {
+      // The guard alone can hold a row the other guards pass, so ask
+      // whether the dataset shows a notice now before blaming them.
+      const showing = await db
+        .prepare(`SELECT (${RESOLVED_DATA_NOTICE_ID_SQL}) AS shown FROM datasets WHERE id = ?`)
+        .bind(id)
+        .first<{ shown: string | null }>()
+      if (showing?.shown) return noticeRemovalForbidden()
+    }
     if (metadataTouched && (result.meta?.changes ?? 0) === 0) {
       // Preserve the existing transcode conflict envelope when that guard
       // failed; a stale source/metadata snapshot is a separate retry reason.

@@ -53,23 +53,6 @@ interface MeEnvelope {
   status: string
 }
 
-/**
- * A data-notice choice as the CLI takes it (`docs/DATA_DISCLAIMER_PLAN.md`):
- * a notice id, or `none` for an explicit "No notice", which the API
- * spells `null`. Notice ids are minted by the server as ULIDs, so
- * `none` can never be one. Anything else is passed through for the
- * server to judge.
- */
-export function dataNoticeChoice(value: unknown): unknown {
-  return value === 'none' ? null : value
-}
-
-/** A metadata file's `data_notice_id: "none"` sent as the API's null. */
-function withDataNoticeChoice(body: Record<string, unknown>): Record<string, unknown> {
-  if (!('data_notice_id' in body)) return body
-  return { ...body, data_notice_id: dataNoticeChoice(body.data_notice_id) }
-}
-
 function readBodyFile(ctx: CommandContext, path: string): Record<string, unknown> {
   const reader = ctx.readFile ?? ((p: string) => readFileSync(p, 'utf-8'))
   let raw: string
@@ -87,7 +70,7 @@ function readBodyFile(ctx: CommandContext, path: string): Record<string, unknown
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error(`${path} must contain a JSON object.`)
   }
-  return withDataNoticeChoice(parsed as Record<string, unknown>)
+  return parsed as Record<string, unknown>
 }
 
 function emitFailure(ctx: CommandContext, status: number, error: string, message?: string, errors?: Array<{ field: string; code: string; message: string }>): number {

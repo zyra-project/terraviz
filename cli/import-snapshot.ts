@@ -55,7 +55,7 @@
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { dataNoticeChoice, type CommandContext } from './commands'
+import type { CommandContext } from './commands'
 import { getString, getBool } from './lib/args'
 import {
   mapSnapshot,
@@ -315,7 +315,7 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
     ctx.stderr.write('--data-notice needs a value: a data notice id, or none for No notice.\n')
     return 2
   }
-  const dataNotice = dataNoticeRaw === undefined ? undefined : dataNoticeChoice(dataNoticeRaw)
+  const dataNotice: string | undefined = dataNoticeRaw
 
   if (reindex) {
     return runReindexAll(ctx, dryRun)
@@ -370,7 +370,7 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   summarisePlan(ctx, plan, alreadyImported, backfillCandidates, updateExisting)
   if (dataNotice !== undefined) {
     ctx.stdout.write(
-      `  data notice on new rows: ${dataNotice === null ? 'No notice' : String(dataNotice)}\n`,
+      `  data notice on new rows: ${dataNotice === 'none' ? 'No notice' : dataNotice}\n`,
     )
   }
 

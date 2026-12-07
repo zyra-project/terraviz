@@ -150,10 +150,14 @@ export interface DatasetDraftBody {
   legacy_id?: string
   /**
    * The dataset's data notice (`docs/DATA_DISCLAIMER_PLAN.md`): a
-   * library entry's id, or `null` for an explicit "No notice".
-   * Omission leaves the choice as it is, which on create is
-   * undecided. Checked for shape here; whether the id names an entry
-   * is the mutation's to check, against the database.
+   * library entry's id, or `'none'` for an explicit "No notice"
+   * (notice ids are server-minted ULIDs, so `'none'` is never one).
+   * `null` means no assigned notice, as a read returns it: it takes
+   * an assigned notice off (recorded as "No notice") and otherwise
+   * changes nothing, so a row read and sent back unchanged keeps an
+   * undecided dataset undecided. Omission leaves the choice as it is,
+   * which on create is undecided. Checked for shape here; whether the
+   * id names an entry is the mutation's to check.
    */
   data_notice_id?: string | null
 }
@@ -854,13 +858,13 @@ function validateStringArray(
   }
 }
 
-/** A data notice id: a non-empty string of at most 64 characters with
- *  no control characters, or `null` for "No notice". */
+/** A data notice id (a non-empty string of at most 64 characters with
+ *  no control characters), `'none'`, or `null`. */
 function validateDataNoticeId(value: unknown, errors: ValidationError[]): void {
   if (value === undefined || value === null) return
   if (typeof value !== 'string' || value.length === 0 || value.length > 64 || hasControlChars(value)) {
     errors.push(
-      err('data_notice_id', 'invalid', 'data_notice_id must be a data notice id, or null for No notice.'),
+      err('data_notice_id', 'invalid', 'data_notice_id must be a data notice id, or "none" for No notice.'),
     )
   }
 }

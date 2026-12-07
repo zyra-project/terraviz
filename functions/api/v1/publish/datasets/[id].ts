@@ -12,10 +12,13 @@
  * PUT → Patch metadata. Owner-scoped: only the row's publisher (or a
  *       privileged caller) may write; others get 404 from the
  *       ownership gate. `data_notice_id` changes the dataset's data
- *       notice; taking a notice off (`null` where one showed, the
- *       default an undecided dataset shows included) needs
- *       `content.publish.any`, else 403 on that field. The audit row
- *       carries the old and new choice.
+ *       notice: an id, or `"none"` for "No notice"; `null` takes an
+ *       assigned notice off and otherwise changes nothing. Taking a
+ *       notice off where one showed (the default an undecided dataset
+ *       shows included) needs an editor or admin, else 403 on that
+ *       field; a service token is refused here, since only creating a
+ *       dataset lets it. The audit row carries the old and new choice
+ *       and the notice shown before.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and

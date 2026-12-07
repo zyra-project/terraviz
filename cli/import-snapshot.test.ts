@@ -718,7 +718,7 @@ describe('runImportSnapshot --data-notice', () => {
   it('gives every created row the notice, and none means No notice', async () => {
     for (const [flag, expected, said] of [
       ['01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A'],
-      ['none', null, 'No notice'],
+      ['none', 'none', 'No notice'],
     ] as const) {
       const { client, handles } = fakeClient()
       const { ctx, out } = makeCtx(client, { 'data-notice': flag })
