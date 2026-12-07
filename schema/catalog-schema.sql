@@ -214,6 +214,21 @@ CREATE TABLE current_events (
   FOREIGN KEY (reviewed_by) REFERENCES publishers(id)
 );
 
+CREATE TABLE data_notices (
+  id          TEXT PRIMARY KEY,
+  label       TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  lang        TEXT NOT NULL DEFAULT 'en',
+  icon        TEXT NOT NULL DEFAULT 'notice',
+  is_default  INTEGER NOT NULL DEFAULT 0,
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_by  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  FOREIGN KEY (created_by) REFERENCES publishers(id),
+  FOREIGN KEY (updated_by) REFERENCES publishers(id)
+);
+
 CREATE TABLE dataset_categories (
   dataset_id  TEXT NOT NULL,
   facet       TEXT NOT NULL,                  -- e.g., "Theme", "Region"
@@ -338,7 +353,7 @@ CREATE TABLE datasets (
 
   published_at       TEXT,
   retracted_at       TEXT,
-  publisher_id       TEXT, legacy_id TEXT, color_table_ref TEXT, probing_info TEXT, bbox_n REAL, bbox_s REAL, bbox_w REAL, bbox_e REAL, celestial_body TEXT, radius_mi REAL, lon_origin REAL, is_flipped_in_y INTEGER, transcoding INTEGER, active_transcode_upload_id TEXT, frame_count INTEGER, frame_extension TEXT, frame_source_filenames_ref TEXT, render_encoding TEXT, color_scale TEXT, playback_fps REAL, bbox_provenance TEXT NOT NULL DEFAULT 'unknown' CHECK (bbox_provenance IN ('unknown', 'measured', 'declared_global', 'imported', 'inferred')), bbox_evidence TEXT CHECK (bbox_evidence IS NULL OR length(bbox_evidence) <= 2048), temporal_semantics TEXT NOT NULL DEFAULT 'unknown' CHECK (temporal_semantics IN ('unknown', 'represented', 'publication', 'schedule')), temporal_evidence TEXT CHECK (temporal_evidence IS NULL OR length(temporal_evidence) <= 2048), resource_kind TEXT NOT NULL DEFAULT 'unknown' CHECK (resource_kind IN ('unknown', 'product', 'presentation')),
+  publisher_id       TEXT, legacy_id TEXT, color_table_ref TEXT, probing_info TEXT, bbox_n REAL, bbox_s REAL, bbox_w REAL, bbox_e REAL, celestial_body TEXT, radius_mi REAL, lon_origin REAL, is_flipped_in_y INTEGER, transcoding INTEGER, active_transcode_upload_id TEXT, frame_count INTEGER, frame_extension TEXT, frame_source_filenames_ref TEXT, render_encoding TEXT, color_scale TEXT, playback_fps REAL, bbox_provenance TEXT NOT NULL DEFAULT 'unknown' CHECK (bbox_provenance IN ('unknown', 'measured', 'declared_global', 'imported', 'inferred')), bbox_evidence TEXT CHECK (bbox_evidence IS NULL OR length(bbox_evidence) <= 2048), temporal_semantics TEXT NOT NULL DEFAULT 'unknown' CHECK (temporal_semantics IN ('unknown', 'represented', 'publication', 'schedule')), temporal_evidence TEXT CHECK (temporal_evidence IS NULL OR length(temporal_evidence) <= 2048), resource_kind TEXT NOT NULL DEFAULT 'unknown' CHECK (resource_kind IN ('unknown', 'product', 'presentation')), data_notice_id TEXT REFERENCES data_notices(id), data_notice_decided_at TEXT, data_notice_decided_by TEXT REFERENCES publishers(id),
   FOREIGN KEY (publisher_id) REFERENCES publishers(id)
 );
 
@@ -471,7 +486,7 @@ CREATE TABLE node_settings (
   -- ISO 8601. No trailing comment here: SQLite's ALTER ... ADD COLUMN
   -- splices new columns onto the last column-def line of the stored
   -- CREATE TABLE text (see 0028's note).
-  updated_at    TEXT NOT NULL, embed_policy_json TEXT,
+  updated_at    TEXT NOT NULL, embed_policy_json TEXT, data_notice_undecided TEXT, data_notice_output TEXT,
   FOREIGN KEY (updated_by) REFERENCES publishers(id)
 );
 
@@ -658,6 +673,9 @@ CREATE UNIQUE INDEX idx_current_events_feed_external
 CREATE INDEX idx_current_events_origin_node ON current_events(origin_node);
 CREATE INDEX idx_current_events_owner ON current_events(owner_id);
 CREATE INDEX idx_current_events_status      ON current_events(status, created_at);
+CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE is_default = 1;
+CREATE UNIQUE INDEX idx_data_notices_label ON data_notices(lower(label));
+CREATE INDEX idx_datasets_data_notice ON datasets(data_notice_id);
 CREATE INDEX idx_datasets_federation_feed ON datasets (visibility, is_hidden, origin_node, updated_at, id);
 CREATE UNIQUE INDEX idx_datasets_legacy_id
   ON datasets(legacy_id)
