@@ -1279,7 +1279,8 @@ mixed node.
 
 **1d. The output page and the exhibit card.** After 1b, and before a
 node whose exhibit shows research datasets turns notices on.
-- `src/output/webDataset.ts`: returns the parsed notice beside the
+- `src/output/webDataset.ts`: returns the notice, read with the
+  lenient reader parse (1b), beside the
   `MirroredDataset`, rather than adding it to the protocol type the
   desktop link shares. `src/output/webNotice.ts` (new): the caption,
   and the viewer check as a pure function. `webOutput.ts`: shows the

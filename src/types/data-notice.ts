@@ -9,10 +9,11 @@
  * (`functions/api/v1/_lib/dataset-serializer.ts`), and, from Phase 1b
  * and 1c, the portal form and the public app's inbound copy. One module
  * so the form never sends what the API refuses. The app reads more
- * leniently than the API writes: `parseDataNotice` is this node's
- * read-back of its own notices, and a reader of other nodes' records
- * (added with 1b) enforces no bound, since the bounds may widen
- * (`docs/protocol/CHANGELOG.md`).
+ * leniently than the API writes: `parseDataNotice` is the store's and
+ * the serializer's read-back of stored columns, and every reader of a
+ * served record, this node's own included (added with 1b), enforces no
+ * bound, since the bounds may widen and a desktop build or a cached
+ * page may read a node built later (`docs/protocol/CHANGELOG.md`).
  *
  * A node keeps a small library of named notices, and each dataset
  * refers to one of them or to none. The wording is the operator's and
@@ -20,7 +21,9 @@
  *
  * **Characters.** Label and text reuse the display lines' rule
  * (`DISPLAY_LINE_FORBIDDEN_CHARS` in `node-profile-lines.ts`): no
- * control, format or bidi characters, no letters that draw as blanks,
+ * control or format characters (bidi controls included) except ZWNJ,
+ * ZWJ and the marks LRM, RLM and ALM, which Persian, Indic scripts,
+ * emoji and right-to-left text need; no letters that draw as blanks;
  * no lone surrogates. The text is one paragraph, since line breaks are
  * control characters; the portal turns a pasted break into a space
  * before it sends.
@@ -62,15 +65,15 @@ export const DEFAULT_DATA_NOTICE_LANG = 'en'
 /** A notice as the app holds it once parsed. */
 export interface DataNotice {
   /** Short label for the collapsed strip, shown verbatim. Required in
-   *  this node's library and unique there ignoring case. `null` only on
-   *  a peer's notice that sent none, which shows the app's translated
-   *  default ("Data notice"). */
+   *  this node's library and unique there ignoring case. `null` when a
+   *  record sent none, or one a reader could not use, which shows the
+   *  app's translated default ("Data notice"). */
   label: string | null
   /** The full notice, shown verbatim as one paragraph. */
   text: string
   /** BCP 47 tag for the text, so a screen reader reads the operator's
-   *  wording in its own language's voice. `null` only on a peer's
-   *  notice that sent none, which writes `lang=""`. */
+   *  wording in its own language's voice. `null` when a record sent
+   *  none, or one a reader could not use, which writes `lang=""`. */
   lang: string | null
   /** Which icon the strip draws. */
   icon: DataNoticeIcon
@@ -120,10 +123,12 @@ function usableText(raw: string): string | null {
 }
 
 /**
- * This node's own notice, read back from storage or from the record it
- * serves: the producer's parse, held to the producer's bounds, which is
- * safe because they only widen. Not for a notice from another node or
- * a static snapshot, which a reader parses leniently (1b): refusing a
+ * This node's own notice, read back from storage by the store and the
+ * serializer: the producer's parse, held to the producer's bounds,
+ * which is safe because they only widen (a rollback past a widening is
+ * the exception: the older serializer would serve none for a notice
+ * saved under the wider rule). Not for any reader of a served record,
+ * this node's own included, which parses leniently (1b): refusing a
  * notice longer than today's bounds would drop one a later producer is
  * required to show. Fail-closed:
  * a value with no usable text, or with a label or language that is
@@ -132,8 +137,7 @@ function usableText(raw: string): string | null {
  * (so the set can grow without a schema version); the notice is still
  * shown, with the default icon.
  *
- * An empty or absent label or language reads as absent, the shape a
- * peer's notice may take.
+ * An empty or absent label or language reads as absent.
  */
 export function parseDataNotice(value: unknown): DataNotice | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null

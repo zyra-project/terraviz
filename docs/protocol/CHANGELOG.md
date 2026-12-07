@@ -44,9 +44,12 @@ what they cannot read are in use. [`README.md`](README.md)
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md), and may widen.
   So a reader shows a notice past them whole (it may fold a long one
   behind a disclosure), reads a `label` or `lang` it cannot use as
-  absent, removes characters the display-line rule forbids (a line
-  break becoming a space), and drops the notice only when no `text`
-  remains. Refusing what is longer than today's limits would drop a
+  absent, removes the characters the display-line rule forbids (listed
+  in Unicode terms in the data model; the breaks become a space), and
+  drops the notice only when no `text` remains after that and
+  trimming. A reader isolates the label and text it shows (`dir="auto"`
+  or `<bdi>`) and draws a peer's attribution outside them
+  ([`README.md`](README.md) §Showing Mirrored Rows). Refusing what is longer than today's limits would drop a
   notice a later node, or another implementation, is required to
   show.
 - **`icon` is an open string, and the one a reader ignores rather than

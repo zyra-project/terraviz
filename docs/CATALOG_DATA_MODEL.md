@@ -469,10 +469,15 @@ CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE i
 **Bounds**, the producer's and deliberately absent from
 `/schema/v1` so they can widen: `label` 40 characters, `text` 600
 (both counted in UTF-16 code units, JavaScript's `length`, so a
-character outside the Basic Multilingual Plane counts as two), both
-under the display lines' character rule
-(`src/types/node-profile-lines.ts`: no control, format or bidi
-characters, so the text is one paragraph); `lang` a BCP 47 tag of at
+character outside the Basic Multilingual Plane counts as two, after
+trimming), both under the display lines' character rule
+(`src/types/node-profile-lines.ts`), so the text is one paragraph. In
+Unicode terms that rule forbids general categories Cc, Cs, Zl, Zp and
+Cf, except U+061C (ALM) and U+200C–U+200F (ZWNJ, ZWJ, LRM, RLM), which
+right-to-left text, Persian, Indic scripts and emoji need, plus the
+blank-drawing U+034F, U+115F, U+1160, U+2800, U+3164 and U+FFA0. Of
+those, tab, LF, VT, FF, CR, U+0085, U+2028 and U+2029 become a space
+when a line is cleaned and the rest are removed; `lang` a BCP 47 tag of at
 most 35 characters; `icon` one of the three values. The rules live in
 `src/types/data-notice.ts`, shared by the API and the portal. They
 **widen only**: a stored notice is re-checked on every read, so a
@@ -515,9 +520,13 @@ not know as absent (which draws `notice`) and still shows the notice.
 
 **A reader is lenient.** It enforces none of the bounds above, which
 may widen: it shows a longer notice whole (folding it behind a
-disclosure if it likes), reads a `label` or `lang` it cannot use as
-absent, removes characters the display-line rule forbids (a line break
-becoming a space), and drops the notice only when no `text` remains.
+disclosure if it likes; a long `label` may be clipped on screen if the
+whole of it stays reachable), reads a `label` or `lang` it cannot use
+as absent, removes characters the display-line rule above forbids (the
+breaks it lists becoming a space), and drops the notice only when no
+`text` remains after that and trimming. A reader that must cap what it
+stores caps the whole row: it never keeps a row with its notice
+stripped off.
 **Absence claims nothing:** a record without `dataNotice` says the
 origin attached no notice, not that the data is fit for any use.
 

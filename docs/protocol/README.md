@@ -95,8 +95,11 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   reasoning makes the reader lenient about the rest of the object: it
   enforces none of the producer's length limits, which the schema
   leaves out so they can widen, reads a `label` or `lang` it cannot
-  use as absent, and drops a notice only when it has no `text`
-  ([`CHANGELOG.md`](CHANGELOG.md)). The record's semantics are in
+  use as absent, removes the characters the display-line rule forbids,
+  and drops a notice only when no `text` remains after that
+  ([`CHANGELOG.md`](CHANGELOG.md) states the rule;
+  [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md) lists the
+  characters). The record's semantics are in
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md).
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.
@@ -649,7 +652,13 @@ yet. A subscriber that does show them follows these rules.
   off: a node's default notice never applies to someone else's data.
   Show a peer's notice with the row, attributed to that peer, in its
   words and language (`lang`), as untrusted plain text like the rest
-  of the row.
+  of the row. The attribution is the subscriber's own text, drawn
+  outside the peer's label and never inserted into it, since a label
+  can claim anything. Isolate the label and the text from what
+  surrounds them (an element of their own with `dir="auto"`, or
+  `<bdi>`): right-to-left text, or the RLM and LRM the character rule
+  keeps, would otherwise reorder digits and punctuation around the
+  attribution.
 - **Removing a peer removes its rows.**
   `DELETE /api/v1/publish/federation/peers/:id` drops every row
   mirrored from that peer in one call. That is the response to a
