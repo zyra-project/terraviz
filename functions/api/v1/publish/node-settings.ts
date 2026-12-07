@@ -49,11 +49,13 @@
  *       default exists) so peers receive the change, and busts the
  *       catalog snapshot. 503 `migration_missing` for a `dataNotices`
  *       write without 0062. The response is the GET shape.
+ *       Every response, errors included, is `private, no-store`.
  *
  * Writes are **admin-only** (`isAdmin`, stricter than the node
  * profile's `isPrivileged`) — a service token must not be able to
  * flip node-level features or open the node to framing. Writes are
- * audit-logged (`node_settings.update`) and bust every cache that
+ * audit-logged (`node_settings.update`; the data-notice options as
+ * `dataNotices: { previous, next }`) and bust every cache that
  * carries either section: effective features, the public node-profile
  * payload (which ships the feature map to the SPA), and the effective
  * embedding policy the root middleware reads.
@@ -79,6 +81,7 @@ import {
   type NodeSettingsUpdate,
 } from '../_lib/node-settings-store'
 import { DataNoticeMigrationMissingError } from '../_lib/data-notice-store'
+import { isMissingDataNoticeSchema } from '../_lib/catalog-store'
 import { invalidateSnapshot } from '../_lib/snapshot'
 import { bustNodeProfileCache, type FieldError } from '../_lib/node-profile-store'
 import { validateEmbedPolicyInput, type EmbedPolicy } from '../../../../src/types/node-embedding'
@@ -87,11 +90,17 @@ import { writeAuditEvent } from '../_lib/audit-store'
 
 const CONTENT_TYPE = 'application/json; charset=utf-8'
 
-function jsonError(status: number, error: string, message: string): Response {
-  return new Response(JSON.stringify({ error, message }), {
+/** Every answer here is about one signed-in admin's request, errors
+ *  included, so none may be cached by anyone. */
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': CONTENT_TYPE },
+    headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
   })
+}
+
+function jsonError(status: number, error: string, message: string): Response {
+  return json(status, { error, message })
 }
 
 /** The stored policy as enforced, with any problem reading it, or
@@ -107,12 +116,15 @@ async function readEmbedding(
   }
 }
 
-/** The data-notice options, or `undefined` on a database without 0062. */
+/** The data-notice options, or `undefined` on a database without 0062.
+ *  Any other failure is thrown: answering it as "no library" would hide
+ *  the node's options from the portal and drop them from the audit. */
 async function readDataNoticeOptions(db: D1Database): Promise<DataNoticeOptions | undefined> {
   try {
     return await getStoredDataNoticeOptions(db)
-  } catch {
-    return undefined
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) return undefined
+    throw err
   }
 }
 
@@ -121,22 +133,16 @@ async function settingsResponse(db: D1Database): Promise<Response> {
   const row = await getNodeSettings(db)
   const embedding = await readEmbedding(db)
   const dataNotices = await readDataNoticeOptions(db)
-  return new Response(
-    JSON.stringify({
-      features: featuresFromRow(row),
-      // Left out, not null, when the policy cannot be read at all.
-      embedding: embedding?.policy,
-      embeddingProblem: embedding?.problem,
-      // Left out without 0062, which the portal reads as no library.
-      dataNotices,
-      updatedBy: row?.updated_by ?? null,
-      updatedAt: row?.updated_at ?? null,
-    }),
-    {
-      status: 200,
-      headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
-    },
-  )
+  return json(200, {
+    features: featuresFromRow(row),
+    // Left out, not null, when the policy cannot be read at all.
+    embedding: embedding?.policy,
+    embeddingProblem: embedding?.problem,
+    // Left out without 0062, which the portal reads as no library.
+    dataNotices,
+    updatedBy: row?.updated_by ?? null,
+    updatedAt: row?.updated_at ?? null,
+  })
 }
 
 /** Validate whichever sections the body carries. At least one is
@@ -200,12 +206,7 @@ export const onRequestPut: PagesFunction<CatalogEnv> = async context => {
   }
 
   const validation = validateSettingsInput(body)
-  if (!validation.ok) {
-    return new Response(JSON.stringify({ errors: validation.errors }), {
-      status: 400,
-      headers: { 'Content-Type': CONTENT_TYPE },
-    })
-  }
+  if (!validation.ok) return json(400, { errors: validation.errors })
 
   const update = validation.value
   if (update.embedding && (await readEmbedding(context.env.CATALOG_DB)) === undefined) {
@@ -215,15 +216,14 @@ export const onRequestPut: PagesFunction<CatalogEnv> = async context => {
       'Apply catalog migration 0057 before saving an embedding policy.',
     )
   }
+  // The options as they were, for the audit row. Read before the write,
+  // so a write landing in between can blur which save changed what; the
+  // library's own writes audit in their batch, these options do not.
+  const dataNoticesBefore = update.dataNotices ? await readDataNoticeOptions(context.env.CATALOG_DB) : undefined
   try {
     await setNodeSettings(context.env.CATALOG_DB, publisher, update)
   } catch (err) {
-    if (err instanceof NoDefaultNoticeError) {
-      return new Response(JSON.stringify({ error: 'no_default_notice', message: err.message }), {
-        status: 409,
-        headers: { 'Content-Type': CONTENT_TYPE },
-      })
-    }
+    if (err instanceof NoDefaultNoticeError) return json(409, { error: 'no_default_notice', message: err.message })
     if (err instanceof DataNoticeMigrationMissingError) {
       return jsonError(503, 'migration_missing', 'Apply catalog migration 0062 before saving data-notice options.')
     }
@@ -234,7 +234,7 @@ export const onRequestPut: PagesFunction<CatalogEnv> = async context => {
   const metadata: Record<string, unknown> = {}
   if (update.features) metadata.disabled = disabledKeys(update.features)
   if (update.embedding) metadata.embedding = update.embedding
-  if (update.dataNotices) metadata.dataNotices = update.dataNotices
+  if (update.dataNotices) metadata.dataNotices = { previous: dataNoticesBefore ?? null, next: update.dataNotices }
   await writeAuditEvent(context.env.CATALOG_DB, {
     actor_kind: 'publisher',
     actor_id: publisher.id,

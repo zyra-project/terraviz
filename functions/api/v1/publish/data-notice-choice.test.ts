@@ -540,10 +540,39 @@ describe('the node option', () => {
     expect(res.res.status).toBe(200)
     expect(res.body.dataNotices).toEqual({ undecided: 'default', output: 'refuse' })
     expect(audits(sqlite, 'node_settings.update').at(-1)?.metadata.dataNotices).toEqual({
-      undecided: 'default',
-      output: 'refuse',
+      previous: { undecided: 'none', output: 'allow' },
+      next: { undecided: 'default', output: 'refuse' },
     })
     expect(kv._store.has(SNAPSHOT_KEY)).toBe(false)
+  })
+
+  it('marks every answer private and uncacheable, errors included', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const answers = [
+      (await put(env, { dataNotices: { undecided: 'always' } })).res, // 400
+      (await put(env, { dataNotices: { undecided: 'default', output: 'allow' } })).res, // 409
+      (await put(env, { dataNotices: { undecided: 'none', output: 'allow' } }, EDITOR)).res, // 403
+      (await put(setup({ before0062: true }).env, { dataNotices: { undecided: 'none', output: 'allow' } })).res, // 503
+      (await put(env, { dataNotices: { undecided: 'none', output: 'allow' } })).res, // 200
+    ]
+    expect(answers.map(r => r.status)).toEqual([400, 409, 403, 503, 200])
+    for (const r of answers) expect(r.headers.get('Cache-Control'), String(r.status)).toBe('private, no-store')
+  })
+
+  it('reads a missing schema as no options, and throws anything else rather than hiding them', async () => {
+    const { env } = setup()
+    const db = env.CATALOG_DB
+    const failing = {
+      ...db,
+      prepare(sql: string) {
+        if (sql.includes('data_notice_undecided, data_notice_output')) throw new Error('D1_ERROR: Network connection lost.')
+        return db.prepare(sql)
+      },
+    }
+    await expect(
+      onGetSettings(ctx({ env: { ...env, CATALOG_DB: failing as typeof db }, method: 'GET', url: 'https://localhost/api/v1/publish/node-settings' })),
+    ).rejects.toThrow(/Network connection lost/)
   })
 
   it('touches exactly the undecided rows when it flips, in ISO form, and none when it does not', async () => {
