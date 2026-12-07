@@ -7,7 +7,11 @@
  * Flips a draft to published. Runs the stricter
  * `validateForPublish` rule set (see `validators.ts`); on success
  * stamps `published_at` and invalidates the KV catalog snapshot so
- * the next public read sees the change.
+ * the next public read sees the change. That includes the data-notice
+ * rule (`docs/DATA_DISCLAIMER_PLAN.md`): on a node whose library holds
+ * a notice, a dataset with no decision is refused (400, field
+ * `data_notice`, code `required`) unless the node shows its default on
+ * undecided datasets.
  *
  * Community publishers can only publish their own rows; staff see
  * everything. 404 — same as GET — when the row isn't visible.

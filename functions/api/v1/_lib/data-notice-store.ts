@@ -205,6 +205,31 @@ export async function dataNoticeExists(db: D1Database, id: string): Promise<bool
   })
 }
 
+/**
+ * What a dataset write needs to judge a `data_notice_id` it was sent,
+ * in one read: whether the id names an entry (always true for `null`,
+ * "No notice"), and whether an undecided dataset would show the
+ * default. Throws {@link DataNoticeMigrationMissingError} without
+ * 0062, so a write naming a notice is refused rather than failing on
+ * a missing column.
+ */
+export async function readNoticeChoiceState(
+  db: D1Database,
+  noticeId: string | null,
+): Promise<{ known: boolean; undecidedShowsDefault: boolean }> {
+  return guard(async () => {
+    const row = await db
+      .prepare(
+        `SELECT (? IS NULL OR EXISTS (SELECT 1 FROM data_notices WHERE id = ?)) AS known,
+                (${UNDECIDED_OPTION_SQL} = 'default'
+                 AND EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)) AS shows_default`,
+      )
+      .bind(noticeId, noticeId)
+      .first<{ known: number; shows_default: number | null }>()
+    return { known: row?.known === 1, undecidedShowsDefault: row?.shows_default === 1 }
+  })
+}
+
 // --- writes --------------------------------------------------------------
 
 export interface DataNoticeFieldErrorOut {

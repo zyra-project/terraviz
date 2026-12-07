@@ -148,6 +148,26 @@ export interface DatasetDraftBody {
    * publisher created by hand.
    */
   legacy_id?: string
+  /**
+   * The dataset's data notice (`docs/DATA_DISCLAIMER_PLAN.md`): a
+   * library entry's id, or `null` for an explicit "No notice".
+   * Omission leaves the choice as it is, which on create is
+   * undecided. Checked for shape here; whether the id names an entry
+   * is the mutation's to check, against the database.
+   */
+  data_notice_id?: string | null
+}
+
+/**
+ * What the publish rule reads besides the row (`validateForPublish`):
+ * how many entries the node's data-notice library holds, whether an
+ * undecided dataset would show the default, and whether this row has
+ * a decision. `publishDataset` reads them; the validator stays pure.
+ */
+export interface PublishNoticeContext {
+  libraryCount: number
+  undecidedShowsDefault: boolean
+  decided: boolean
 }
 
 export interface TourDraftBody {
@@ -834,6 +854,17 @@ function validateStringArray(
   }
 }
 
+/** A data notice id: a non-empty string of at most 64 characters with
+ *  no control characters, or `null` for "No notice". */
+function validateDataNoticeId(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined || value === null) return
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || hasControlChars(value)) {
+    errors.push(
+      err('data_notice_id', 'invalid', 'data_notice_id must be a data notice id, or null for No notice.'),
+    )
+  }
+}
+
 /**
  * Validate the body of `POST /publish/datasets` (create draft).
  * Required: title, format. Slug is optional (will be derived).
@@ -886,6 +917,7 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateOptionalString('doi', body.doi, 200, errors)
   validateOptionalString('citation_text', body.citation_text, 4000, errors)
   validateLegacyId(body.legacy_id, errors)
+  validateDataNoticeId(body.data_notice_id, errors)
   return errors
 }
 
@@ -936,6 +968,7 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   validateUrlField('license_url', body.license_url, errors)
   validateOptionalString('license_statement', body.license_statement, 4000, errors)
   validateLegacyId(body.legacy_id, errors)
+  validateDataNoticeId(body.data_notice_id, errors)
   return errors
 }
 
@@ -943,8 +976,20 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
  * Stricter validation run by the publish handler before flipping
  * `published_at`. Requires the full Phase-3 required set: title,
  * slug, format, data_ref, visibility, license.
+ *
+ * With `notice`, also the data-notice rule
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §Undecided datasets): on a node
+ * whose library holds an entry, a dataset nobody has decided for may
+ * not go public showing nothing, so it needs a decision (a notice, or
+ * an explicit "No notice") unless the node shows its default on
+ * undecided datasets. A server rule, so a CLI or service-token
+ * publish meets it too. Never applied to an update: only the publish
+ * step passes `notice`.
  */
-export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
+export function validateForPublish(
+  body: DatasetDraftBody,
+  notice?: PublishNoticeContext,
+): ValidationError[] {
   const errors: ValidationError[] = []
   validateTitle(body.title, errors)
   // A row stored before refs were validated must not be published as is.
@@ -966,6 +1011,15 @@ export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
         'license',
         'required',
         'Either license_spdx or license_statement must be set to publish.',
+      ),
+    )
+  }
+  if (notice && notice.libraryCount > 0 && !notice.decided && !notice.undecidedShowsDefault) {
+    errors.push(
+      err(
+        'data_notice',
+        'required',
+        'Choose a data notice for this dataset, or No notice, before publishing.',
       ),
     )
   }

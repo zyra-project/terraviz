@@ -2,10 +2,11 @@
 // Copyright 2026 The Zyra Project
 
 /**
- * /api/v1/publish/node-settings — the per-node feature toggles and
- * the embedding policy (which sites may frame the public app).
+ * /api/v1/publish/node-settings — the per-node feature toggles, the
+ * embedding policy (which sites may frame the public app) and the
+ * data-notice options (`docs/DATA_DISCLAIMER_PLAN.md`).
  *
- * GET → `{ features, embedding, updatedBy, updatedAt }`: the effective
+ * GET → `{ features, embedding, dataNotices, updatedBy, updatedAt }`: the effective
  *       feature map (all keys, defaults filled) and the embedding
  *       policy (`{ mode, origins }`, `any` when never set). Any
  *       signed-in publisher may read it — gated pages render their
@@ -18,11 +19,15 @@
  *       `embedding` is absent on a database that has not applied
  *       migration 0057, which the portal reads as "this node has no
  *       policy yet" and hides the card.
+ *       `dataNotices` is `{ undecided: 'none' | 'default', output:
+ *       'allow' | 'refuse' }`, the defaults when never set, and absent
+ *       on a database without migration 0062.
  *       `updatedBy` / `updatedAt` describe the row: whichever section
  *       was saved last.
- * PUT → Replace one section or both. Body:
- *       `{ features?: { <key>: boolean, ... }, embedding?: { mode, origins } }`
- *       — at least one; with neither, a 400 field error on the
+ * PUT → Replace one section or more. Body:
+ *       `{ features?: { <key>: boolean, ... }, embedding?: { mode, origins },
+ *          dataNotices?: { undecided, output } }`
+ *       — at least one; with none, a 400 field error on the
  *       pseudo-field `body`. An unknown top-level key is ignored.
  *       Each section given is **replaced whole**, and a section left
  *       out is untouched, so the two portal cards save independently.
@@ -36,8 +41,14 @@
  *       way the rest of the API names list entries
  *       (`embedding.origins[2]`), with a code from
  *       `EmbedOriginErrorCode` or `duplicate`. 503 `migration_missing`
- *       for an `embedding` write on a database without 0057. The
- *       response is the GET shape.
+ *       for an `embedding` write on a database without 0057.
+ *       `dataNotices` needs both keys. `undecided: 'default'` with no
+ *       default entry in the library is 409 `no_default_notice` and
+ *       writes nothing; turning `undecided` on or off touches every
+ *       undecided dataset's `updated_at` in the same batch (while a
+ *       default exists) so peers receive the change, and busts the
+ *       catalog snapshot. 503 `migration_missing` for a `dataNotices`
+ *       write without 0062. The response is the GET shape.
  *
  * Writes are **admin-only** (`isAdmin`, stricter than the node
  * profile's `isPrivileged`) — a service token must not be able to
@@ -57,12 +68,18 @@ import {
   embedPolicyFromStored,
   featuresFromRow,
   getNodeSettings,
+  getStoredDataNoticeOptions,
   getStoredEmbedPolicyJson,
+  NoDefaultNoticeError,
   setNodeSettings,
+  validateDataNoticeOptionsInput,
   validateFeaturesInput,
+  type DataNoticeOptions,
   type EmbedPolicyProblem,
   type NodeSettingsUpdate,
 } from '../_lib/node-settings-store'
+import { DataNoticeMigrationMissingError } from '../_lib/data-notice-store'
+import { invalidateSnapshot } from '../_lib/snapshot'
 import { bustNodeProfileCache, type FieldError } from '../_lib/node-profile-store'
 import { validateEmbedPolicyInput, type EmbedPolicy } from '../../../../src/types/node-embedding'
 import { isAdmin } from '../_lib/publisher-store'
@@ -90,16 +107,28 @@ async function readEmbedding(
   }
 }
 
-/** The GET / PUT response: both sections, defaults filled. */
+/** The data-notice options, or `undefined` on a database without 0062. */
+async function readDataNoticeOptions(db: D1Database): Promise<DataNoticeOptions | undefined> {
+  try {
+    return await getStoredDataNoticeOptions(db)
+  } catch {
+    return undefined
+  }
+}
+
+/** The GET / PUT response: every section, defaults filled. */
 async function settingsResponse(db: D1Database): Promise<Response> {
   const row = await getNodeSettings(db)
   const embedding = await readEmbedding(db)
+  const dataNotices = await readDataNoticeOptions(db)
   return new Response(
     JSON.stringify({
       features: featuresFromRow(row),
       // Left out, not null, when the policy cannot be read at all.
       embedding: embedding?.policy,
       embeddingProblem: embedding?.problem,
+      // Left out without 0062, which the portal reads as no library.
+      dataNotices,
       updatedBy: row?.updated_by ?? null,
       updatedAt: row?.updated_at ?? null,
     }),
@@ -118,10 +147,13 @@ function validateSettingsInput(
   const body = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
   const hasFeatures = 'features' in body
   const hasEmbedding = 'embedding' in body
-  if (!hasFeatures && !hasEmbedding) {
+  const hasDataNotices = 'dataNotices' in body
+  if (!hasFeatures && !hasEmbedding && !hasDataNotices) {
     return {
       ok: false,
-      errors: [{ field: 'body', code: 'required', message: 'Send `features`, `embedding`, or both.' }],
+      errors: [
+        { field: 'body', code: 'required', message: 'Send `features`, `embedding`, `dataNotices`, or more than one.' },
+      ],
     }
   }
   const errors: FieldError[] = []
@@ -135,6 +167,11 @@ function validateSettingsInput(
     const embedding = validateEmbedPolicyInput(body.embedding)
     if (embedding.ok) value.embedding = embedding.value
     else errors.push(...embedding.errors)
+  }
+  if (hasDataNotices) {
+    const dataNotices = validateDataNoticeOptionsInput(body.dataNotices)
+    if (dataNotices.ok) value.dataNotices = dataNotices.value
+    else errors.push(...dataNotices.errors)
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, value }
 }
@@ -178,12 +215,26 @@ export const onRequestPut: PagesFunction<CatalogEnv> = async context => {
       'Apply catalog migration 0057 before saving an embedding policy.',
     )
   }
-  await setNodeSettings(context.env.CATALOG_DB, publisher, update)
+  try {
+    await setNodeSettings(context.env.CATALOG_DB, publisher, update)
+  } catch (err) {
+    if (err instanceof NoDefaultNoticeError) {
+      return new Response(JSON.stringify({ error: 'no_default_notice', message: err.message }), {
+        status: 409,
+        headers: { 'Content-Type': CONTENT_TYPE },
+      })
+    }
+    if (err instanceof DataNoticeMigrationMissingError) {
+      return jsonError(503, 'migration_missing', 'Apply catalog migration 0062 before saving data-notice options.')
+    }
+    throw err
+  }
 
   // Metadata names only the sections this write replaced.
   const metadata: Record<string, unknown> = {}
   if (update.features) metadata.disabled = disabledKeys(update.features)
   if (update.embedding) metadata.embedding = update.embedding
+  if (update.dataNotices) metadata.dataNotices = update.dataNotices
   await writeAuditEvent(context.env.CATALOG_DB, {
     actor_kind: 'publisher',
     actor_id: publisher.id,
@@ -200,6 +251,9 @@ export const onRequestPut: PagesFunction<CatalogEnv> = async context => {
   await bustNodeFeaturesCache(context.env.CATALOG_KV)
   await bustNodeProfileCache(context.env.CATALOG_KV)
   await bustNodeEmbeddingCache(context.env.CATALOG_KV)
+  // The undecided option changes what the catalog serves for every
+  // undecided dataset.
+  if (update.dataNotices) await invalidateSnapshot(context.env)
 
   return settingsResponse(context.env.CATALOG_DB)
 }

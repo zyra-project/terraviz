@@ -6,7 +6,9 @@
  * (`migrations/catalog/0037_node_settings.sql`) — the per-node
  * feature toggles, and since 0057 the embedding policy
  * (`src/types/node-embedding.ts`): which sites may frame the public
- * app.
+ * app, and since 0062 the data-notice options
+ * (`docs/DATA_DISCLAIMER_PLAN.md`): what an undecided dataset shows,
+ * and whether the output page shows datasets that carry a notice.
  *
  * Mirrors `node-profile-store.ts`: pure data access + body
  * validation; authorisation lives in the route handler (admin-only
@@ -52,6 +54,8 @@ import {
 import type { CatalogEnv } from './env'
 import type { FieldError } from './node-profile-store'
 import type { PublisherRow } from './publisher-store'
+import { isMissingDataNoticeSchema } from './catalog-store'
+import { DataNoticeMigrationMissingError, type DataNoticeUndecided } from './data-notice-store'
 
 /** KV key for the effective feature map. Bump on shape changes. */
 export const NODE_FEATURES_CACHE_KEY = 'node-features:v1'
@@ -144,6 +148,39 @@ export async function getStoredEmbedPolicyJson(db: D1Database): Promise<string |
   return row?.embed_policy_json ?? null
 }
 
+/**
+ * The node's data-notice options (0062): `undecided` is what a dataset
+ * nobody has decided for shows (`none`, or the library's `default`),
+ * and `output` whether the output page shows datasets that carry a
+ * notice (`allow`) or leaves them off (`refuse`).
+ */
+export interface DataNoticeOptions {
+  undecided: DataNoticeUndecided
+  output: 'allow' | 'refuse'
+}
+
+/**
+ * The stored data-notice options, NULL and anything unrecognised read
+ * as the defaults (`none`, `allow`). Its own query for the reason the
+ * embedding policy has one ({@link getStoredEmbedPolicyJson}): a node
+ * running this code before 0062 must keep its feature reads. Throws on
+ * a missing column.
+ */
+export async function getStoredDataNoticeOptions(db: D1Database): Promise<DataNoticeOptions> {
+  const row = await db
+    .prepare(
+      `SELECT data_notice_undecided, data_notice_output
+         FROM node_settings
+        WHERE id = 1
+        LIMIT 1`,
+    )
+    .first<{ data_notice_undecided: string | null; data_notice_output: string | null }>()
+  return {
+    undecided: row?.data_notice_undecided === 'default' ? 'default' : 'none',
+    output: row?.data_notice_output === 'refuse' ? 'refuse' : 'allow',
+  }
+}
+
 /** Parse a stored row's `features_json` into a complete map.
  *  Corrupt JSON degrades to all-enabled rather than failing the read. */
 export function featuresFromRow(row: NodeSettingsRow | null): FeatureMap {
@@ -190,6 +227,17 @@ export function embedPolicyFromStored(json: string | null): {
 export interface NodeSettingsUpdate {
   features?: FeatureMap
   embedding?: EmbedPolicy
+  dataNotices?: DataNoticeOptions
+}
+
+/** Thrown by {@link setNodeSettings} for `dataNotices.undecided:
+ *  'default'` while the library has no default entry. Nothing is
+ *  written. */
+export class NoDefaultNoticeError extends Error {
+  constructor() {
+    super('Mark a notice as the default before showing it on undecided datasets.')
+    this.name = 'NoDefaultNoticeError'
+  }
 }
 
 /**
@@ -205,6 +253,16 @@ export interface NodeSettingsUpdate {
  * 0057 column and keeps working on a node that has not applied it
  * ({@link getStoredEmbedPolicyJson}). The column names are fixed
  * strings chosen here, never input; every value is bound.
+ *
+ * A `dataNotices` write is one batch with the rows it affects. Turning
+ * `undecided` on or off changes the resolved notice of every
+ * undecided dataset while the library has a default, so those rows'
+ * `updated_at` is touched in the same batch (chosen in SQL, before the
+ * option changes) and peers receive them again. Turning it on with no
+ * default entry writes nothing and throws {@link NoDefaultNoticeError}:
+ * the upsert carries that condition itself, so a default deleted
+ * between a check and the write cannot slip through. Without 0062 it
+ * throws {@link DataNoticeMigrationMissingError}.
  */
 export async function setNodeSettings(
   db: D1Database,
@@ -225,15 +283,56 @@ export async function setNodeSettings(
     columns.push('embed_policy_json')
     values.push(JSON.stringify(update.embedding))
   }
-  const sets = [...columns, 'updated_by', 'updated_at'].map(column => `${column} = excluded.${column}`)
-  await db
-    .prepare(
-      `INSERT INTO node_settings (id, ${[...columns, 'updated_by', 'updated_at'].join(', ')})
-       VALUES (1, ${[...columns, 'updated_by', 'updated_at'].map(() => '?').join(', ')})
-       ON CONFLICT(id) DO UPDATE SET ${sets.join(', ')}`,
-    )
-    .bind(...values, publisher.id, now)
-    .run()
+  if (update.dataNotices) {
+    columns.push('data_notice_undecided', 'data_notice_output')
+    values.push(update.dataNotices.undecided, update.dataNotices.output)
+  }
+  const allColumns = [...columns, 'updated_by', 'updated_at']
+  const sets = allColumns.map(column => `${column} = excluded.${column}`)
+  const marks = allColumns.map(() => '?').join(', ')
+  if (!update.dataNotices) {
+    await db
+      .prepare(
+        `INSERT INTO node_settings (id, ${allColumns.join(', ')})
+         VALUES (1, ${marks})
+         ON CONFLICT(id) DO UPDATE SET ${sets.join(', ')}`,
+      )
+      .bind(...values, publisher.id, now)
+      .run()
+  } else {
+    const undecided = update.dataNotices.undecided
+    let results: D1Result[]
+    try {
+      results = await db.batch([
+        // Before the option changes: the undecided rows whose resolved
+        // notice it changes (all of them, while a default exists).
+        db
+          .prepare(
+            `UPDATE datasets SET updated_at = ?
+              WHERE data_notice_id IS NULL AND data_notice_decided_at IS NULL
+                AND (CASE WHEN (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
+                          THEN 'default' ELSE 'none' END) <> ?
+                AND EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)`,
+          )
+          .bind(now, undecided),
+        // The WHERE keeps the upsert from writing `default` with no
+        // default entry; SQLite needs a WHERE on INSERT ... SELECT
+        // before ON CONFLICT in any case.
+        db
+          .prepare(
+            `INSERT INTO node_settings (id, ${allColumns.join(', ')})
+             SELECT 1, ${marks}
+              WHERE ? <> 'default' OR EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)
+             ON CONFLICT(id) DO UPDATE SET ${sets.join(', ')}`,
+          )
+          .bind(...values, publisher.id, now, undecided),
+      ])
+    } catch (err) {
+      if (isMissingDataNoticeSchema(err)) throw new DataNoticeMigrationMissingError()
+      throw err
+    }
+    if ((results[1]?.meta?.changes ?? 0) === 0) throw new NoDefaultNoticeError()
+  }
   const row = await getNodeSettings(db)
   if (!row) throw new Error('node_settings upsert did not persist')
   return row
@@ -299,6 +398,51 @@ export function validateFeaturesInput(
     if (rec[key] === false) value[key] = false
   }
   return { ok: true, value }
+}
+
+/**
+ * Validate the `dataNotices` section of a node-settings body:
+ * `{ undecided: 'none' | 'default', output: 'allow' | 'refuse' }`,
+ * both keys required, since the section is replaced whole and a
+ * missing key silently written back to its default would undo a
+ * choice the caller never mentioned.
+ */
+export function validateDataNoticeOptionsInput(
+  raw: unknown,
+): { ok: true; value: DataNoticeOptions } | { ok: false; errors: FieldError[] } {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      errors: [
+        {
+          field: 'dataNotices',
+          code: 'invalid',
+          message: '`dataNotices` must be an object: `{ undecided, output }`.',
+        },
+      ],
+    }
+  }
+  const rec = raw as Record<string, unknown>
+  const errors: FieldError[] = []
+  if (rec.undecided !== 'none' && rec.undecided !== 'default') {
+    errors.push({
+      field: 'dataNotices.undecided',
+      code: 'invalid',
+      message: '`dataNotices.undecided` must be `none` or `default`.',
+    })
+  }
+  if (rec.output !== 'allow' && rec.output !== 'refuse') {
+    errors.push({
+      field: 'dataNotices.output',
+      code: 'invalid',
+      message: '`dataNotices.output` must be `allow` or `refuse`.',
+    })
+  }
+  if (errors.length > 0) return { ok: false, errors }
+  return {
+    ok: true,
+    value: { undecided: rec.undecided as DataNoticeUndecided, output: rec.output as 'allow' | 'refuse' },
+  }
 }
 
 /** The keys currently disabled — audit metadata + log lines. */

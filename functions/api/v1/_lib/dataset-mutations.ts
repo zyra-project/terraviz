@@ -55,6 +55,11 @@ import {
   type EmbedDatasetJobPayload,
 } from './embed-dataset-job'
 import { deleteEmbedding } from './vectorize-store'
+import {
+  DataNoticeMigrationMissingError,
+  readNoticeChoiceState,
+  readPublishNoticeState,
+} from './data-notice-store'
 
 /**
  * Optional dependencies the mutation functions accept so the route
@@ -133,6 +138,15 @@ async function enqueueDeleteEmbedding(
 export interface DraftCreateResult {
   ok: true
   dataset: DatasetRow
+  /** Set when the write changed the dataset's data-notice choice, for
+   *  the route's audit row: each side a notice id, `none` ("No
+   *  notice") or `undecided`. */
+  dataNotice?: DataNoticeChange
+}
+
+export interface DataNoticeChange {
+  from: string
+  to: string
 }
 export interface DraftCreateFailure {
   ok: false
@@ -378,6 +392,69 @@ function checkLegacyIdAllowed(
   }
 }
 
+/** A row's data-notice choice as the audit records it: the notice id,
+ *  `none` for an explicit "No notice", or `undecided`. */
+function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null): string {
+  if (row?.data_notice_id) return row.data_notice_id
+  return row?.data_notice_decided_at ? 'none' : 'undecided'
+}
+
+/**
+ * Judge the `data_notice_id` a create or update was sent
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §API): the library must exist (503
+ * `migration_missing` without 0062), the id must name an entry (a
+ * field error), and only a caller holding `content.publish.any`
+ * (editor, admin, service) may take a notice off a dataset. "Off"
+ * means the dataset showed one before the write: its assigned notice,
+ * or, while undecided (a create included), the default the node shows
+ * on undecided datasets. `current` is the row before the write, null
+ * on create. Returns the change for the audit row, or a failure.
+ */
+async function checkDataNoticeChoice(
+  db: D1Database,
+  publisher: PublisherRow,
+  body: DatasetDraftBody,
+  current: DatasetRow | null,
+): Promise<DraftCreateFailure | { ok: true; change?: DataNoticeChange }> {
+  const chosen = body.data_notice_id
+  if (chosen === undefined) return { ok: true }
+  let state: { known: boolean; undecidedShowsDefault: boolean }
+  try {
+    state = await readNoticeChoiceState(db, chosen)
+  } catch (err) {
+    if (!(err instanceof DataNoticeMigrationMissingError)) throw err
+    return {
+      ok: false,
+      status: 503,
+      errors: [{ field: 'data_notice_id', code: 'migration_missing', message: err.message }],
+    }
+  }
+  if (!state.known) {
+    return {
+      ok: false,
+      status: 400,
+      errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${chosen}.` }],
+    }
+  }
+  const before = noticeChoiceOf(current)
+  const showedNotice = before !== 'none' && (before !== 'undecided' || state.undecidedShowsDefault)
+  if (chosen === null && showedNotice && !can(publisher, 'content.publish.any')) {
+    return {
+      ok: false,
+      status: 403,
+      errors: [
+        {
+          field: 'data_notice_id',
+          code: 'forbidden',
+          message: 'Only an editor or admin can take the data notice off a dataset.',
+        },
+      ],
+    }
+  }
+  const after = chosen ?? 'none'
+  return { ok: true, change: after === before ? undefined : { from: before, to: after } }
+}
+
 /**
  * Insert a new draft dataset. Returns either the inserted row
  * (`ok: true`) or a 4xx outcome with validation errors.
@@ -394,6 +471,8 @@ export async function createDataset(
   if (legacyIdGate) return legacyIdGate
 
   const db = env.CATALOG_DB!
+  const noticeChoice = await checkDataNoticeChoice(db, publisher, body, null)
+  if (!noticeChoice.ok) return noticeChoice
   const desiredSlug = body.slug ?? deriveSlug(body.title!)
   const slug = await ensureUniqueSlug(db, desiredSlug)
 
@@ -427,6 +506,12 @@ export async function createDataset(
     }
   }
 
+  // The notice columns (0062) are named only when the body makes a
+  // choice, so a create that makes none still works on a database
+  // without the migration. A choice is stamped with when and by whom.
+  const noticeChosen = body.data_notice_id !== undefined
+  const noticeColumns = noticeChosen ? ', data_notice_id, data_notice_decided_at, data_notice_decided_by' : ''
+  const noticeMarks = noticeChosen ? ',?,?,?' : ''
   await db
     .prepare(
       `INSERT INTO datasets (
@@ -440,8 +525,8 @@ export async function createDataset(
          celestial_body, radius_mi, lon_origin, is_flipped_in_y,
          render_encoding, color_scale, playback_fps,
          bbox_provenance, bbox_evidence, temporal_semantics, temporal_evidence, resource_kind,
-         schema_version, created_at, updated_at, published_at, publisher_id
-       ) VALUES (?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         schema_version, created_at, updated_at, published_at, publisher_id${noticeColumns}
+       ) VALUES (?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${noticeMarks})`,
     )
     .bind(
       id,
@@ -521,6 +606,7 @@ export async function createDataset(
       now,
       null,
       publisher.id,
+      ...(noticeChosen ? [body.data_notice_id, now, publisher.id] : []),
     )
     .run()
 
@@ -530,7 +616,7 @@ export async function createDataset(
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: row! }
+  return { ok: true, dataset: row!, ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}) }
 }
 
 function resolveMetadataEvidence(
@@ -643,6 +729,9 @@ export async function updateDataset(
   }
   const metadataErrors = validateMetadataAnnotations(mergedMetadata)
   if (metadataErrors.length) return { ok: false, status: 400, errors: metadataErrors }
+
+  const noticeChoice = await checkDataNoticeChoice(db, publisher, body, currentMetadata)
+  if (!noticeChoice.ok) return noticeChoice
 
   // Asset-coupled field guard: refuse `format` or `data_ref`
   // mutations while the row is mid-transcode. Without these an
@@ -785,6 +874,18 @@ export async function updateDataset(
   if (body.rights_holder !== undefined) set('rights_holder', body.rights_holder)
   if (body.doi !== undefined) set('doi', body.doi)
   if (body.citation_text !== undefined) set('citation_text', body.citation_text)
+  const now = new Date().toISOString()
+  if (body.data_notice_id !== undefined) {
+    // The decision is stamped (when and by whom) only when it changes,
+    // so the form's every-field save leaves the original decider. Each
+    // SET expression reads the row as it was before the UPDATE.
+    const changed = 'data_notice_decided_at IS NULL OR data_notice_id IS NOT ?'
+    sets.push(`data_notice_decided_at = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_at END`)
+    binds.push(body.data_notice_id, now)
+    sets.push(`data_notice_decided_by = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_by END`)
+    binds.push(body.data_notice_id, publisher.id)
+    set('data_notice_id', body.data_notice_id)
+  }
 
   // Pre-check the legacy_id partial unique index, mirroring the
   // createDataset path. Without this pre-check a duplicate value
@@ -858,7 +959,7 @@ export async function updateDataset(
     set('slug', unique)
   }
 
-  set('updated_at', new Date().toISOString())
+  set('updated_at', now)
 
   // SQL-level atomic guard for the format/data_ref check above.
   // The JS pre-check fails fast with a clear error message in
@@ -961,7 +1062,7 @@ export async function updateDataset(
     await invalidateSnapshot(env)
     await enqueueEmbed(deps, env, id)
   }
-  return { ok: true, dataset: after! }
+  return { ok: true, dataset: after!, ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}) }
 }
 
 /**
@@ -1015,6 +1116,8 @@ export async function publishDataset(
     }
   }
 
+  // The data-notice rule's inputs (no library before 0062, so no rule).
+  const noticeState = await readPublishNoticeState(db)
   const errors = validateForPublish({
     title: row.title,
     slug: row.slug,
@@ -1028,6 +1131,9 @@ export async function publishDataset(
     legend_ref: row.legend_ref ?? undefined,
     caption_ref: row.caption_ref ?? undefined,
     color_table_ref: row.color_table_ref ?? undefined,
+  }, {
+    ...noticeState,
+    decided: row.data_notice_id != null || row.data_notice_decided_at != null,
   })
   if (errors.length) return { ok: false, status: 400, errors }
 

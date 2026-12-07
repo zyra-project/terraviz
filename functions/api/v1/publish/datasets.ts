@@ -11,7 +11,10 @@
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
- *        slug collisions by appending `-N`.
+ *        slug collisions by appending `-N`. `data_notice_id` (a
+ *        notice id, or `null` for "No notice") is checked against the
+ *        library and stamped with who chose it and when; left out,
+ *        the dataset is undecided (`docs/DATA_DISCLAIMER_PLAN.md`).
  *
  * Both routes assume the publish middleware has already attached
  * `context.data.publisher`.
@@ -130,6 +133,7 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
       slug: result.dataset.slug,
       format: result.dataset.format,
       visibility: result.dataset.visibility,
+      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
     },
   )
   return new Response(JSON.stringify({ dataset: result.dataset }), {

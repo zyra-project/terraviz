@@ -11,7 +11,11 @@
  *       offer the mutation controls.
  * PUT → Patch metadata. Owner-scoped: only the row's publisher (or a
  *       privileged caller) may write; others get 404 from the
- *       ownership gate.
+ *       ownership gate. `data_notice_id` changes the dataset's data
+ *       notice; taking a notice off (`null` where one showed, the
+ *       default an undecided dataset shows included) needs
+ *       `content.publish.any`, else 403 on that field. The audit row
+ *       carries the old and new choice.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and
@@ -144,7 +148,12 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     publisher,
     'dataset.update',
     id,
-    { fields: Object.keys(body as Record<string, unknown>).sort() },
+    {
+      fields: Object.keys(body as Record<string, unknown>).sort(),
+      // The old and new notice when the choice changed; who and when
+      // are the audit row's own actor and time.
+      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
+    },
   )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
