@@ -53,6 +53,23 @@ interface MeEnvelope {
   status: string
 }
 
+/**
+ * A data-notice choice as the CLI takes it (`docs/DATA_DISCLAIMER_PLAN.md`):
+ * a notice id, or `none` for an explicit "No notice", which the API
+ * spells `null`. Notice ids are minted by the server as ULIDs, so
+ * `none` can never be one. Anything else is passed through for the
+ * server to judge.
+ */
+export function dataNoticeChoice(value: unknown): unknown {
+  return value === 'none' ? null : value
+}
+
+/** A metadata file's `data_notice_id: "none"` sent as the API's null. */
+function withDataNoticeChoice(body: Record<string, unknown>): Record<string, unknown> {
+  if (!('data_notice_id' in body)) return body
+  return { ...body, data_notice_id: dataNoticeChoice(body.data_notice_id) }
+}
+
 function readBodyFile(ctx: CommandContext, path: string): Record<string, unknown> {
   const reader = ctx.readFile ?? ((p: string) => readFileSync(p, 'utf-8'))
   let raw: string
@@ -70,7 +87,7 @@ function readBodyFile(ctx: CommandContext, path: string): Record<string, unknown
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error(`${path} must contain a JSON object.`)
   }
-  return parsed as Record<string, unknown>
+  return withDataNoticeChoice(parsed as Record<string, unknown>)
 }
 
 function emitFailure(ctx: CommandContext, status: number, error: string, message?: string, errors?: Array<{ field: string; code: string; message: string }>): number {
@@ -698,7 +715,9 @@ Commands:
   publish <metadata.json> [--draft-only]
                                       Create a draft and (unless --draft-only)
                                       flip it to published
-  update <id> <metadata.json>         Patch dataset metadata
+  update <id> <metadata.json>         Patch dataset metadata. In a metadata
+                                      file, "data_notice_id": "none" marks
+                                      the dataset No notice
   retract <id>                        Retract a dataset
   preview <id> [--ttl=<seconds>]      Mint a short-lived preview URL
 
@@ -753,12 +772,17 @@ Commands:
                                       catalog census. Defaults: public/assets.
 
   import-snapshot [--list=<path>] [--enriched=<path>] [--crosswalk=<path>]
-                  [--dry-run]
+                  [--data-notice=<id|none>] [--dry-run]
                                       One-shot bulk import of the legacy SOS
                                       catalog snapshot. Idempotent — re-running
                                       skips rows whose legacy_id is already
                                       published. Always run with --dry-run
                                       first to see the plan.
+                                      --data-notice gives every row it creates
+                                      that data notice, or No notice with
+                                      "none"; a node with notices refuses to
+                                      publish undecided rows unless it shows
+                                      its default on them.
                                       --crosswalk defaults to the committed
                                       public/assets/sos-enrichment-crosswalk.json
                                       stable-ID mapping; no title fallback.

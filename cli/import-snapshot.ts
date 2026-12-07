@@ -38,6 +38,15 @@
  * (commit 1d/H) requires a dry-run pass before running the live
  * import.
  *
+ * `--data-notice=<id|none>` gives every row the importer creates that
+ * data notice, or "No notice" (`docs/DATA_DISCLAIMER_PLAN.md`), so an
+ * operator can import SOS content as No notice in one run. On a node
+ * whose library holds a notice and whose option does not show the
+ * default on undecided datasets, the publish step refuses rows sent
+ * without one. Rows already imported are left as they are, the
+ * `--update-existing` backfill included: a decision made since is not
+ * the importer's to overwrite.
+ *
  * Inputs default to the snapshot files committed under
  * `public/assets/`; `--list`, `--enriched`, and `--crosswalk` override paths so
  * a self-hosting operator can point the importer at a fork of the
@@ -46,7 +55,7 @@
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { CommandContext } from './commands'
+import { dataNoticeChoice, type CommandContext } from './commands'
 import { getString, getBool } from './lib/args'
 import {
   mapSnapshot,
@@ -301,6 +310,12 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   const dryRun = getBool(ctx.args.options, 'dry-run')
   const reindex = getBool(ctx.args.options, 'reindex')
   const updateExisting = getBool(ctx.args.options, 'update-existing')
+  const dataNoticeRaw = ctx.args.options['data-notice']
+  if (dataNoticeRaw !== undefined && (typeof dataNoticeRaw !== 'string' || dataNoticeRaw === '')) {
+    ctx.stderr.write('--data-notice needs a value: a data notice id, or none for No notice.\n')
+    return 2
+  }
+  const dataNotice = dataNoticeRaw === undefined ? undefined : dataNoticeChoice(dataNoticeRaw)
 
   if (reindex) {
     return runReindexAll(ctx, dryRun)
@@ -353,6 +368,11 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   }
 
   summarisePlan(ctx, plan, alreadyImported, backfillCandidates, updateExisting)
+  if (dataNotice !== undefined) {
+    ctx.stdout.write(
+      `  data notice on new rows: ${dataNotice === null ? 'No notice' : String(dataNotice)}\n`,
+    )
+  }
 
   if (dryRun) {
     ctx.stdout.write('\nDry run — no rows will be imported. Re-run without --dry-run to apply.\n')
@@ -416,6 +436,7 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
     const created = await ctx.client.createDataset<DatasetEnvelope>({
       ...draft,
       legacy_id: legacyId,
+      ...(dataNotice !== undefined ? { data_notice_id: dataNotice } : {}),
     })
     if (!created.ok) {
       counts.failedCreate++

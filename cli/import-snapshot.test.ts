@@ -713,3 +713,55 @@ describe('runImportSnapshot --update-existing (3b/C)', () => {
     expect(out.text()).toContain('Dry run')
   })
 })
+
+describe('runImportSnapshot --data-notice', () => {
+  it('gives every created row the notice, and none means No notice', async () => {
+    for (const [flag, expected, said] of [
+      ['01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A'],
+      ['none', null, 'No notice'],
+    ] as const) {
+      const { client, handles } = fakeClient()
+      const { ctx, out } = makeCtx(client, { 'data-notice': flag })
+      expect(await runImportSnapshot(ctx)).toBe(0)
+      expect(handles.createDataset).toHaveBeenCalledTimes(2)
+      for (const [body] of handles.createDataset.mock.calls) {
+        expect((body as Record<string, unknown>).data_notice_id).toBe(expected)
+      }
+      expect(out.text()).toContain(`data notice on new rows: ${said}`)
+    }
+  })
+
+  it('sends no choice without the flag, so the node decides what an undecided row shows', async () => {
+    const { client, handles } = fakeClient()
+    const { ctx, out } = makeCtx(client)
+    expect(await runImportSnapshot(ctx)).toBe(0)
+    for (const [body] of handles.createDataset.mock.calls) {
+      expect('data_notice_id' in (body as Record<string, unknown>)).toBe(false)
+    }
+    expect(out.text()).not.toContain('data notice on new rows')
+  })
+
+  it('leaves rows already imported alone, the --update-existing backfill included', async () => {
+    const { client, handles } = fakeClient({
+      existing: [{ id: 'DS_SALINITY', legacy_id: 'INTERNAL_SOS_811' }],
+    })
+    const { ctx } = makeCtx(
+      client,
+      { 'update-existing': true, 'data-notice': 'none' },
+      { snapshot: { datasets: [AUX_SNAPSHOT_FIXTURE.datasets[0]] } },
+    )
+    expect(await runImportSnapshot(ctx)).toBe(0)
+    expect(handles.updateDataset).toHaveBeenCalledTimes(1)
+    expect('data_notice_id' in (handles.updateDataset.mock.calls[0][1] as Record<string, unknown>)).toBe(false)
+  })
+
+  it('refuses the flag without a value before making any API call', async () => {
+    for (const flag of [true, ''] as const) {
+      const { client, handles } = fakeClient()
+      const { ctx, err } = makeCtx(client, { 'data-notice': flag })
+      expect(await runImportSnapshot(ctx)).toBe(2)
+      expect(handles.list).not.toHaveBeenCalled()
+      expect(err.text()).toContain('--data-notice needs a value')
+    }
+  })
+})
