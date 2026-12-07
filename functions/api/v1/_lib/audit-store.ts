@@ -42,6 +42,7 @@ export type AuditSubjectKind =
   | 'blog_post'
   | 'youtube_channel'
   | 'video_source'
+  | 'data_notice'
 
 /**
  * `action` is a free-form, dotted token recording *what happened*.
@@ -86,6 +87,12 @@ export type AuditAction =
   | 'node_profile.update'
   | 'node_profile.logo_update'
   | 'node_settings.update'
+  // Written by data-notice-store.ts in the same batch as the change,
+  // not through writeAuditEvent: the previous wording is read in SQL.
+  | 'data_notice.create'
+  | 'data_notice.update'
+  | 'data_notice.delete'
+  | 'data_notice.assign'
   | 'blog.create'
   | 'blog.update'
   | 'blog.publish'

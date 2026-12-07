@@ -392,12 +392,18 @@ export const PUBLIC_DATASET_PREDICATE = "visibility = 'public' AND is_hidden = 0
  */
 export const DATA_NOTICE_COLUMNS =
   'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
-export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = COALESCE(
+
+/** The id of the notice a `datasets` row resolves to, or NULL for none:
+ *  the rule above as one expression. Shared by the join and by every
+ *  write that has to know whether it changes a row's resolved notice
+ *  (`data-notice-store.ts`), so the two can never disagree. */
+export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
       datasets.data_notice_id,
       CASE WHEN datasets.data_notice_decided_at IS NULL
             AND (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
            THEN (SELECT id FROM data_notices WHERE is_default = 1)
       END)`
+export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
 
 /** `SELECT datasets.*[, notice columns][, extra] FROM datasets[ JOIN …]`,
  *  with the notice joined in or not. `extra` is further select-list

@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The node's data-notice library (0062, `docs/DATA_DISCLAIMER_PLAN.md`):
+ * reads with usage counts, the admin writes, and the bulk assignment.
+ * The rules for a notice's fields are `src/types/data-notice.ts`; how a
+ * row resolves to a notice is `catalog-store.ts`
+ * (`RESOLVED_DATA_NOTICE_ID_SQL`), which every write here reuses so a
+ * write and the read path can never disagree about what changed.
+ *
+ * Three properties carry the correctness, each one a way an old
+ * wording could otherwise stay in front of someone:
+ *
+ * - **Every write touches the rows whose resolved notice it changes**,
+ *   so the federation feed and `?since=` syncers carry them again
+ *   (§Propagating a change). The rows are chosen **in SQL, in the same
+ *   batch** as the write, so a dataset assigned between a read and the
+ *   write cannot be missed, and the comparison with the stored wording
+ *   is made inside the batch too, so two admins saving at once cannot
+ *   leave a change untouched. A save that changes none of `label`,
+ *   `text`, `lang` and `icon` touches nothing.
+ * - **The time is `new Date().toISOString()`**, the form every writer
+ *   of `datasets.updated_at` uses. The feed compares strings, and
+ *   SQLite's `datetime('now')` form sorts behind same-day ISO strings,
+ *   which would put a touched row behind every cursor already past it.
+ * - **The audit row is written in the same batch as the change**, and
+ *   reads the previous wording in SQL before the change applies, so
+ *   the node's record of which wording visitors were shown, and when,
+ *   cannot lose an entry. (Most of the publisher API audits
+ *   best-effort after the write; this record is the one a federal lab
+ *   is most likely to be asked for.)
+ *
+ * The node's undecided option is read inside the same statements
+ * (`node_settings.data_notice_undecided`); the routes that change it
+ * are in `publish/node-settings.ts`.
+ *
+ * Every function throws {@link DataNoticeMigrationMissingError} on a
+ * database without 0062, which the routes answer with 503
+ * `migration_missing`.
+ */
+
+import {
+  DATA_NOTICE_ICONS,
+  parseDataNotice,
+  validateDataNoticeFields,
+  type DataNoticeFieldError,
+  type DataNoticeFields,
+} from '../../../../src/types/data-notice'
+import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL } from './catalog-store'
+import { newUlid } from './ulid'
+
+/** The most datasets one assignment may name (the plan's cap). */
+export const DATA_NOTICE_ASSIGN_MAX = 500
+
+export type DataNoticeUndecided = 'none' | 'default'
+
+export interface DataNoticeRow {
+  id: string
+  label: string
+  text: string
+  lang: string
+  icon: string
+  is_default: number
+  created_by: string
+  created_at: string
+  updated_by: string
+  updated_at: string
+}
+
+/** A library entry as the publish API returns it. */
+export interface DataNoticeEntry {
+  id: string
+  label: string
+  text: string
+  lang: string
+  icon: string
+  isDefault: boolean
+  /** Datasets assigned this notice, drafts included: the count that
+   *  blocks a delete. */
+  usage: number
+  createdBy: string
+  createdAt: string
+  updatedBy: string
+  updatedAt: string
+  /** Present when the stored entry no longer passes the shared rules,
+   *  so visitors are shown nothing for it. Only a hand edit of the row
+   *  can cause it; the portal says so and offers a save. */
+  problem?: 'unreadable'
+}
+
+export class DataNoticeMigrationMissingError extends Error {
+  constructor() {
+    super('Apply catalog migration 0062 before using data notices.')
+    this.name = 'DataNoticeMigrationMissingError'
+  }
+}
+
+async function guard<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) throw new DataNoticeMigrationMissingError()
+    throw err
+  }
+}
+
+/** The node's undecided option as stored, with NULL (never set) and
+ *  anything unrecognised read as `none`. */
+const UNDECIDED_OPTION_SQL = "(SELECT data_notice_undecided FROM node_settings WHERE id = 1)"
+
+/** True in SQL for an undecided row: no notice and no decision. */
+const UNDECIDED_ROW_SQL = 'datasets.data_notice_id IS NULL AND datasets.data_notice_decided_at IS NULL'
+
+function toEntry(row: DataNoticeRow & { usage: number }): DataNoticeEntry {
+  const entry: DataNoticeEntry = {
+    id: row.id,
+    label: row.label,
+    text: row.text,
+    lang: row.lang,
+    icon: row.icon,
+    isDefault: row.is_default === 1,
+    usage: row.usage,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedBy: row.updated_by,
+    updatedAt: row.updated_at,
+  }
+  const readable =
+    parseDataNotice({ label: row.label, text: row.text, lang: row.lang, icon: row.icon }) !== null &&
+    (DATA_NOTICE_ICONS as readonly string[]).includes(row.icon)
+  if (!readable) entry.problem = 'unreadable'
+  return entry
+}
+
+const ENTRY_SQL = `SELECT n.*, (SELECT COUNT(*) FROM datasets WHERE data_notice_id = n.id) AS usage
+  FROM data_notices AS n`
+
+export async function readUndecidedOption(db: D1Database): Promise<DataNoticeUndecided> {
+  return guard(async () => {
+    const row = await db
+      .prepare('SELECT data_notice_undecided AS value FROM node_settings WHERE id = 1')
+      .first<{ value: string | null }>()
+    return row?.value === 'default' ? 'default' : 'none'
+  })
+}
+
+/** The library, default first then by label, and how many datasets
+ *  nobody has decided for (what the undecided option affects). */
+export async function listDataNotices(
+  db: D1Database,
+): Promise<{ notices: DataNoticeEntry[]; undecidedDatasets: number }> {
+  return guard(async () => {
+    const [rows, undecided] = await db.batch([
+      db.prepare(`${ENTRY_SQL} ORDER BY n.is_default DESC, lower(n.label) ASC, n.id ASC`),
+      db.prepare(`SELECT COUNT(*) AS n FROM datasets WHERE ${UNDECIDED_ROW_SQL}`),
+    ])
+    return {
+      notices: ((rows.results ?? []) as Array<DataNoticeRow & { usage: number }>).map(toEntry),
+      undecidedDatasets: Number((undecided.results?.[0] as { n: number } | undefined)?.n ?? 0),
+    }
+  })
+}
+
+export async function getDataNotice(db: D1Database, id: string): Promise<DataNoticeEntry | null> {
+  return guard(async () => {
+    const row = await db
+      .prepare(`${ENTRY_SQL} WHERE n.id = ?`)
+      .bind(id)
+      .first<DataNoticeRow & { usage: number }>()
+    return row ? toEntry(row) : null
+  })
+}
+
+/**
+ * What the publish rule needs (`validateForPublish`): how many notices
+ * the library holds, and whether an undecided dataset would show the
+ * default. The second is true only with the option on **and** a
+ * default entry present, so a library left without a default can
+ * never let an undecided dataset publish showing nothing.
+ */
+export async function readPublishNoticeState(
+  db: D1Database,
+): Promise<{ libraryCount: number; undecidedShowsDefault: boolean }> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM data_notices) AS library_count,
+                (${UNDECIDED_OPTION_SQL} = 'default'
+                 AND EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)) AS shows_default`,
+      )
+      .first<{ library_count: number; shows_default: number | null }>()
+    return { libraryCount: Number(row?.library_count ?? 0), undecidedShowsDefault: row?.shows_default === 1 }
+  } catch (err) {
+    // No 0062: no library, so the rule has nothing to enforce.
+    if (isMissingDataNoticeSchema(err)) return { libraryCount: 0, undecidedShowsDefault: false }
+    throw err
+  }
+}
+
+export async function dataNoticeExists(db: D1Database, id: string): Promise<boolean> {
+  return guard(async () => {
+    const row = await db.prepare('SELECT 1 AS one FROM data_notices WHERE id = ?').bind(id).first()
+    return row != null
+  })
+}
+
+// --- writes --------------------------------------------------------------
+
+export interface DataNoticeFieldErrorOut {
+  field: string
+  code: string
+  message: string
+}
+
+export type DataNoticeWriteResult =
+  | { ok: true; notice: DataNoticeEntry }
+  | { ok: false; status: 400 | 409; errors: DataNoticeFieldErrorOut[] }
+  | { ok: false; status: 404 | 409; error: string; message: string; count?: number }
+
+export interface DataNoticeInput extends DataNoticeFields {
+  /** Undefined on an update leaves the flag as it is. */
+  isDefault: boolean | undefined
+}
+
+/** A create or update body checked: the shared field rules plus
+ *  `isDefault`, which must be a boolean when present. */
+export function validateDataNoticeInput(
+  raw: unknown,
+): { ok: true; value: DataNoticeInput } | { ok: false; errors: Array<DataNoticeFieldError | DataNoticeFieldErrorOut> } {
+  const body = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
+  const fields = validateDataNoticeFields(body)
+  const errors: Array<DataNoticeFieldError | DataNoticeFieldErrorOut> = fields.ok ? [] : [...fields.errors]
+  if (body.isDefault !== undefined && typeof body.isDefault !== 'boolean') {
+    errors.push({ field: 'isDefault', code: 'invalid', message: '`isDefault` must be true or false.' })
+  }
+  if (!fields.ok || errors.length > 0) return { ok: false, errors }
+  return { ok: true, value: { ...fields.value, isDefault: body.isDefault as boolean | undefined } }
+}
+
+function labelTaken(): DataNoticeWriteResult {
+  return {
+    ok: false,
+    status: 409,
+    errors: [{ field: 'label', code: 'label_taken', message: 'Another notice already has this label.' }],
+  }
+}
+
+function isLabelConflict(err: unknown): boolean {
+  return err instanceof Error && /UNIQUE constraint failed[^\n]*(idx_data_notices_label|data_notices\.label)/i.test(err.message)
+}
+
+/** A label already used by another entry, compared the way the unique
+ *  index compares (SQLite's lower(), which folds ASCII only). */
+async function labelInUse(db: D1Database, label: string, exceptId: string | null): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 AS one FROM data_notices WHERE lower(label) = lower(?) AND id IS NOT ?')
+    .bind(label, exceptId)
+    .first()
+  return row != null
+}
+
+/** The four wire fields of an entry, as an SQL JSON object read from
+ *  the stored row (`n`), for an audit row's `previous`. */
+const STORED_WORDING_JSON = `json_object('label', n.label, 'text', n.text, 'lang', n.lang, 'icon', n.icon,
+  'isDefault', json(CASE WHEN n.is_default = 1 THEN 'true' ELSE 'false' END))`
+
+function wordingJson(v: DataNoticeFields, isDefault: boolean): string {
+  return JSON.stringify({ label: v.label, text: v.text, lang: v.lang, icon: v.icon, isDefault })
+}
+
+/** True in SQL when the stored entry `?id` differs from the bound
+ *  wording in any of the four fields that reach the wire. Binds, in
+ *  order: id, label, text, lang, icon. */
+const WORDING_CHANGED_SQL = `EXISTS (SELECT 1 FROM data_notices AS w WHERE w.id = ?
+  AND (w.label IS NOT ? OR w.text IS NOT ? OR w.lang IS NOT ? OR w.icon IS NOT ?))`
+
+export async function createDataNotice(
+  db: D1Database,
+  publisherId: string,
+  input: DataNoticeInput,
+): Promise<DataNoticeWriteResult> {
+  return guard(async () => {
+    if (await labelInUse(db, input.label, null)) return labelTaken()
+    const id = newUlid()
+    const now = new Date().toISOString()
+    const isDefault = input.isDefault === true
+    const statements: D1PreparedStatement[] = []
+    if (isDefault) {
+      // Moving the default changes what every undecided row resolves
+      // to while the node shows it: touch them, before the move.
+      statements.push(
+        db
+          .prepare(
+            `UPDATE datasets SET updated_at = ?
+             WHERE ${UNDECIDED_ROW_SQL} AND ${UNDECIDED_OPTION_SQL} = 'default'`,
+          )
+          .bind(now),
+        db
+          .prepare('UPDATE data_notices SET is_default = 0, updated_by = ?, updated_at = ? WHERE is_default = 1')
+          .bind(publisherId, now),
+      )
+    }
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO data_notices (id, label, text, lang, icon, is_default, created_by, created_at, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, input.label, input.text, input.lang, input.icon, isDefault ? 1 : 0, publisherId, now, publisherId, now),
+      db
+        .prepare(
+          `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+           VALUES (?, 'publisher', ?, 'data_notice.create', 'data_notice', ?, json_object('next', json(?)), ?)`,
+        )
+        .bind(newUlid(), publisherId, id, wordingJson(input, isDefault), now),
+    )
+    try {
+      await db.batch(statements)
+    } catch (err) {
+      if (isLabelConflict(err)) return labelTaken()
+      throw err
+    }
+    return { ok: true, notice: (await getDataNotice(db, id))! }
+  })
+}
+
+export async function updateDataNotice(
+  db: D1Database,
+  publisherId: string,
+  id: string,
+  input: DataNoticeInput,
+): Promise<DataNoticeWriteResult> {
+  return guard(async () => {
+    const current = await getDataNotice(db, id)
+    if (!current) return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
+    if (await labelInUse(db, input.label, id)) return labelTaken()
+    const isDefault = input.isDefault ?? current.isDefault
+    if (current.isDefault && !isDefault && (await readUndecidedOption(db)) === 'default') {
+      return defaultInUse()
+    }
+    const now = new Date().toISOString()
+    const wording = [id, input.label, input.text, input.lang, input.icon]
+    const statements: D1PreparedStatement[] = [
+      // The audit row first, so `previous` is the stored wording. It is
+      // written only if the guarded UPDATE below can apply, so a refused
+      // write leaves no audit row.
+      db
+        .prepare(
+          `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+           SELECT ?, 'publisher', ?, 'data_notice.update', 'data_notice', n.id,
+                  json_object('previous', ${STORED_WORDING_JSON}, 'next', json(?)), ?
+           FROM data_notices AS n
+           WHERE n.id = ? AND NOT (n.is_default = 1 AND ? = 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
+        )
+        .bind(newUlid(), publisherId, wordingJson(input, isDefault), now, id, isDefault ? 1 : 0),
+      // Touches, before the change, so they compare against what is
+      // stored. Rows assigned this notice, when its wording changes:
+      db
+        .prepare(`UPDATE datasets SET updated_at = ? WHERE data_notice_id = ? AND ${WORDING_CHANGED_SQL}`)
+        .bind(now, id, ...wording),
+      // Undecided rows, when this entry is the default after the write
+      // and the node shows it, and either the wording changes or the
+      // entry was not the default before (the default moves here):
+      db
+        .prepare(
+          `UPDATE datasets SET updated_at = ?
+           WHERE ${UNDECIDED_ROW_SQL} AND ${UNDECIDED_OPTION_SQL} = 'default' AND ? = 1
+             AND (${WORDING_CHANGED_SQL}
+                  OR EXISTS (SELECT 1 FROM data_notices WHERE id = ? AND is_default = 0))`,
+        )
+        .bind(now, isDefault ? 1 : 0, ...wording, id),
+    ]
+    if (isDefault && !current.isDefault) {
+      statements.push(
+        db
+          .prepare('UPDATE data_notices SET is_default = 0, updated_by = ?, updated_at = ? WHERE is_default = 1 AND id != ?')
+          .bind(publisherId, now, id),
+      )
+    }
+    // Guarded in SQL as well as above: unmarking the default while the
+    // node shows it on undecided datasets is refused even if the option
+    // was switched on between the check and this batch.
+    statements.push(
+      db
+        .prepare(
+          `UPDATE data_notices SET label = ?, text = ?, lang = ?, icon = ?, is_default = ?, updated_by = ?, updated_at = ?
+           WHERE id = ? AND NOT (is_default = 1 AND ? = 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
+        )
+        .bind(input.label, input.text, input.lang, input.icon, isDefault ? 1 : 0, publisherId, now, id, isDefault ? 1 : 0),
+    )
+    let results: D1Result[]
+    try {
+      results = await db.batch(statements)
+    } catch (err) {
+      if (isLabelConflict(err)) return labelTaken()
+      throw err
+    }
+    if ((results[results.length - 1].meta?.changes ?? 0) === 0) {
+      // The guard refused it after the checks passed: the option came on
+      // in between. No audit row was written, and the default stayed
+      // where it was; at most the touch re-sent rows assigned this
+      // notice, which costs peers a redelivery and nothing else.
+      if (!(await getDataNotice(db, id))) {
+        return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
+      }
+      return defaultInUse()
+    }
+    return { ok: true, notice: (await getDataNotice(db, id))! }
+  })
+}
+
+function defaultInUse(): DataNoticeWriteResult {
+  return {
+    ok: false,
+    status: 409,
+    error: 'default_in_use',
+    message:
+      'This notice is shown on every dataset nobody has decided for. Mark another notice as the default, ' +
+      'or set undecided datasets to show nothing, first.',
+  }
+}
+
+export async function deleteDataNotice(
+  db: D1Database,
+  publisherId: string,
+  id: string,
+): Promise<DataNoticeWriteResult | { ok: true; deleted: true }> {
+  return guard(async () => {
+    const current = await getDataNotice(db, id)
+    if (!current) return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
+    if (current.usage > 0) return noticeInUse(current.usage)
+    if (current.isDefault && (await readUndecidedOption(db)) === 'default') return defaultInUse()
+    const now = new Date().toISOString()
+    const guardSql = (t: string) => `NOT (${t}.is_default = 1 AND ${UNDECIDED_OPTION_SQL} = 'default')`
+    let results: D1Result[]
+    try {
+      results = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+             SELECT ?, 'publisher', ?, 'data_notice.delete', 'data_notice', n.id,
+                    json_object('previous', ${STORED_WORDING_JSON}), ?
+             FROM data_notices AS n
+             WHERE n.id = ? AND ${guardSql('n')}
+               AND NOT EXISTS (SELECT 1 FROM datasets WHERE data_notice_id = n.id)`,
+          )
+          .bind(newUlid(), publisherId, now, id),
+        db.prepare(`DELETE FROM data_notices WHERE id = ? AND ${guardSql('data_notices')}`).bind(id),
+      ])
+    } catch (err) {
+      // The foreign key: a dataset was assigned it after the count.
+      if (err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) {
+        return noticeInUse((await getDataNotice(db, id))?.usage ?? 1)
+      }
+      throw err
+    }
+    if ((results[1].meta?.changes ?? 0) === 0) return defaultInUse()
+    return { ok: true, deleted: true }
+  })
+}
+
+function noticeInUse(count: number): DataNoticeWriteResult {
+  return {
+    ok: false,
+    status: 409,
+    error: 'notice_in_use',
+    message: `${count} dataset${count === 1 ? ' uses' : 's use'} this notice. Give them another notice, or No notice, before deleting it.`,
+    count,
+  }
+}
+
+// --- assignment ----------------------------------------------------------
+
+export type AssignResult =
+  | { ok: true; assigned: number }
+  | { ok: false; status: 400; errors: DataNoticeFieldErrorOut[] }
+
+/** The body of an assignment: `{ datasetIds, noticeId }`, `noticeId`
+ *  null for "No notice". Ids are deduplicated. */
+export function validateAssignInput(
+  raw: unknown,
+): { ok: true; datasetIds: string[]; noticeId: string | null } | { ok: false; errors: DataNoticeFieldErrorOut[] } {
+  const body = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
+  const errors: DataNoticeFieldErrorOut[] = []
+  let datasetIds: string[] = []
+  if (!Array.isArray(body.datasetIds) || body.datasetIds.some(v => typeof v !== 'string' || !v)) {
+    errors.push({ field: 'datasetIds', code: 'invalid', message: '`datasetIds` must be an array of dataset ids.' })
+  } else {
+    datasetIds = [...new Set(body.datasetIds as string[])]
+    if (datasetIds.length === 0) {
+      errors.push({ field: 'datasetIds', code: 'required', message: 'Name at least one dataset.' })
+    } else if (datasetIds.length > DATA_NOTICE_ASSIGN_MAX) {
+      errors.push({
+        field: 'datasetIds',
+        code: 'too_many',
+        message: `Assign at most ${DATA_NOTICE_ASSIGN_MAX} datasets at a time.`,
+      })
+    }
+  }
+  if (!('noticeId' in body) || (body.noticeId !== null && (typeof body.noticeId !== 'string' || !body.noticeId))) {
+    errors.push({
+      field: 'noticeId',
+      code: 'invalid',
+      message: '`noticeId` must be a notice id, or null for No notice.',
+    })
+  }
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, datasetIds, noticeId: body.noticeId as string | null }
+}
+
+/**
+ * Give many datasets one notice, or "No notice", at once: the triage
+ * path for a node's existing datasets. Stamps the decision (when and
+ * who) on every row named, touches `updated_at` only on rows whose
+ * resolved notice changes, and writes one audit row naming every
+ * dataset with what it resolved to before. All in one batch; the ids
+ * travel as one JSON array, so the cap is not limited by D1's bound
+ * parameters.
+ */
+export async function assignDataNotice(
+  db: D1Database,
+  publisherId: string,
+  datasetIds: string[],
+  noticeId: string | null,
+): Promise<AssignResult> {
+  return guard(async () => {
+    const ids = JSON.stringify(datasetIds)
+    const known = await db
+      .prepare('SELECT id FROM datasets WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(ids)
+      .all<{ id: string }>()
+    const found = new Set((known.results ?? []).map(r => r.id))
+    const unknown = datasetIds.filter(id => !found.has(id))
+    const errors: DataNoticeFieldErrorOut[] = []
+    if (unknown.length > 0) {
+      errors.push({
+        field: 'datasetIds',
+        code: 'unknown',
+        message: `No dataset with id ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''}.`,
+      })
+    }
+    if (noticeId !== null && !(await dataNoticeExists(db, noticeId))) {
+      errors.push({ field: 'noticeId', code: 'unknown', message: `No notice with id ${noticeId}.` })
+    }
+    if (errors.length > 0) return { ok: false, status: 400, errors }
+
+    const now = new Date().toISOString()
+    await db.batch([
+      // Before the change: each row's previous decision, for the record.
+      db
+        .prepare(
+          `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+           SELECT ?, 'publisher', ?, 'data_notice.assign', 'data_notice', ?,
+                  json_object('noticeId', ?, 'previous', json_group_object(id,
+                    CASE WHEN data_notice_id IS NOT NULL THEN data_notice_id
+                         WHEN data_notice_decided_at IS NOT NULL THEN 'none'
+                         ELSE 'undecided' END)), ?
+           FROM datasets WHERE id IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(newUlid(), publisherId, noticeId, noticeId, now, ids),
+      // Every SET expression reads the row as it was, so the touch
+      // compares the old resolved notice with the new assignment.
+      db
+        .prepare(
+          `UPDATE datasets SET
+             updated_at = CASE WHEN ${RESOLVED_DATA_NOTICE_ID_SQL} IS NOT ? THEN ? ELSE updated_at END,
+             data_notice_id = ?,
+             data_notice_decided_at = ?,
+             data_notice_decided_by = ?
+           WHERE id IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(noticeId, now, noticeId, now, publisherId, ids),
+    ])
+    return { ok: true, assigned: datasetIds.length }
+  })
+}
