@@ -214,6 +214,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
+| Data notice | `data_notice_id` names a library entry, or `null` for *No notice*; stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows its default on undecided datasets (field `data_notice`, code `required`). Taking a notice off needs an editor or admin ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
@@ -790,6 +791,8 @@ columns and the review-queue rows are the Phase 6 target.
 | Issue a read-side `dataset_grant` | ✓ | ✓ if owner | — | — |
 | Manage federation peers | ✓ | — | — | — |
 | Manage user accounts (Users tab) | ✓ | — | — | — |
+| Manage data notices: the library, bulk assignment, the node's undecided and output options | ✓ | — | — | — |
+| Take a dataset's data notice off (*No notice* where one showed, the default an undecided dataset shows included) | ✓ | — (editor, `content.publish.any`) | — | — |
 | View audit log for a dataset | ✓ | ✓ if owner | ✓ | — |
 | View audit log node-wide | ✓ | — | — | — |
 
@@ -799,6 +802,17 @@ column (`INTEGER NOT NULL DEFAULT 0`) is kept as a synced mirror of
 strict `isAdmin` (`role === 'admin'`, excluding service tokens) and
 write `audit_events` rows with `subject_kind = 'publisher'` and a
 `publisher.{approve,reject,suspend,reactivate,role_change}` action.
+
+Data-notice writes gate on the same strict `isAdmin`, so a service
+token cannot change a notice an operator may be legally required to
+show. Each writes its `audit_events` row in the same D1 batch as the
+change, with `subject_kind = 'data_notice'`: `data_notice.create`
+(the wording), `data_notice.update` and `data_notice.delete` (the
+wording as it was, read inside the batch), and `data_notice.assign`
+(the notice, and what each dataset named resolved to before). A single
+dataset's choice is recorded on its `dataset.create` or
+`dataset.update` row as `dataNotice: { from, to }`, and the node
+options on `node_settings.update` as `dataNotices`.
 
 ## Cross-publisher collaboration
 

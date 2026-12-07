@@ -36,6 +36,32 @@ the rows whose notice changed, under the conditions in
 at the costs listed there. The review also reshaped the wire field:
 its own type, no schema length limit, and last in the record.
 
+**Phase 1a implemented 2026-12-07** (data, API, wire, CLI). Where the
+code settled something this plan left open, or differs from its
+wording, the plan now says what the code does:
+- **One join, not two.** The read path resolves the notice id first
+  (`RESOLVED_DATA_NOTICE_ID_SQL` in `catalog-store.ts`: the assigned
+  id, else the default for an undecided row when the option is on) and
+  joins `data_notices` once on it. The writes reuse the same
+  expression to choose the rows they touch, so a write and the read
+  path cannot disagree.
+- **The removal gate counts what visitors saw.** Taking a notice off
+  needs an editor or admin when the dataset showed one before the
+  write: its assigned notice, or the default an undecided dataset
+  shows while the option is on, a create included. Without the second
+  half an author could clear the node's default by creating or saving
+  a dataset as *No notice*.
+- **The decision stamp moves only when the choice does,** so the
+  form's every-field save keeps the original decider. The bulk assign
+  stamps every row it names, since that is a fresh decision.
+- **`dataNotices` needs both keys** on `PUT node-settings`, since the
+  section is replaced whole. Its one 409 is `no_default_notice`;
+  `default_in_use` is the library routes'. The condition is in the
+  upsert itself, so a default deleted mid-write cannot slip through.
+- **The CLI** reads `"data_notice_id": "none"` in a metadata file as
+  *No notice*, and `import-snapshot --data-notice` applies to the rows
+  it creates, never to rows already imported.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -367,10 +393,10 @@ review, point 1), so the node chooses:
 
 `serializeDataset` reads the notice off the row. The queries behind
 its four callers (the catalog, `datasets/:id`, the preview route and
-the federation feed) fetch it with two `LEFT JOIN`s on `data_notices`:
-the assigned entry, and the default entry for an undecided row when
-`node_settings.data_notice_undecided` is `default`, that setting read
-by a scalar subquery in the same statement. The serializer stays pure
+the federation feed) fetch it with one `LEFT JOIN` on `data_notices`,
+on the resolved id: the assigned entry, else the default entry for an
+undecided row when `node_settings.data_notice_undecided` is `default`,
+that setting read by a scalar subquery in the same statement. The serializer stays pure
 and the notice arrives in the same query as the data it describes. The field is an object so a later `url` is
 additive, and it is omitted when absent, as the licence fields are.
 
@@ -1112,7 +1138,9 @@ mixed node.
   who), and the editor gate on removal. `validators.ts`: the publish
   rule in `validateForPublish`, fed by `publishDataset`.
 - `publish/node-settings.ts`: `dataNotices.undecided` and
-  `dataNotices.output`, with `no_default_notice` and `default_in_use`.
+  `dataNotices.output`, with `no_default_notice` (`default_in_use` is
+  the library routes', which refuse unmarking or deleting the default
+  while the option is on).
 - `cli/`: `data_notice_id` among the dataset fields, and
   `import-snapshot --data-notice`.
 - `catalog-store.ts` and the detail, preview and feed queries: the

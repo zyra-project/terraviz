@@ -300,6 +300,37 @@ work — "U.S. Government Work" isn't an SPDX identifier),
 `license_spdx` is null. The frontend treats null SPDX as "see
 license_statement" and shows the statement verbatim.
 
+## Data notices across peers
+
+A dataset may carry an operator's **data notice** (`dataNotice`:
+`{ text, label?, lang?, icon? }`), such as "for research purposes
+only, not for operational decision making"
+([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md); the field, its
+bounds and its resolution rule are in
+[`CATALOG_DATA_MODEL.md`](CATALOG_DATA_MODEL.md#data-notices)). It
+travels like the licence: inline in the record, resolved by the origin
+from its own notice library, and stored with the rest of the row in
+`federated_datasets.payload_json`, so a subscriber needs no table or
+migration to keep it.
+
+- **It follows the dataset, not the node showing it.** A subscriber
+  shows a peer's notice, attributed to that peer, in its words and
+  language, wherever it shows the row, and never puts its own notice
+  in place of a peer's. A node's default notice applies only to its
+  own datasets.
+- **Absence claims nothing.** A record without `dataNotice` says the
+  origin attached no notice, not that the data is fit for any use.
+- **A rewording reaches peers through `updated_at`.** When an origin
+  rewords a notice, assigns one, or changes what its undecided
+  datasets show, it moves the `updated_at` of every row whose resolved
+  notice changed, so the feed sends those rows again past each
+  subscriber's cursor (§Sync protocol). A pull that changes only
+  `dataNotice` on many rows is that, not a mass edit.
+- **An unknown `icon` is ignored, not refused.** It is an open string,
+  and a reader that does not know a value draws the default and still
+  shows the notice ([`protocol/README.md`](protocol/README.md)
+  §Design choices).
+
 ## Failure modes the protocol has to survive
 
 | Failure | Behaviour |

@@ -17,6 +17,42 @@ migration note. The first such bump waits until readers that skip
 what they cannot read are in use. [`README.md`](README.md)
 §Versioning states the rule.
 
+## v1 (additive, plus one behaviour change) — unreleased
+
+- **The dataset record gains optional `dataNotice`**, an operator's
+  notice about the data, such as "for research purposes only, not for
+  operational decision making" (`docs/DATA_DISCLAIMER_PLAN.md`):
+  `{ text, label?, lang?, icon? }`, all strings, with `text` required
+  inside it. `dataset.schema.json`, `catalog.schema.json` and
+  `feed.schema.json` regenerate with it. It is appended after every
+  existing field, so the order the Second Life scripts read by
+  position is unchanged. A reader that ignores it misreads nothing; it
+  shows no notice. **Absence claims nothing:** a record without
+  `dataNotice` says the origin attached no notice, not that the data
+  is fit for any use ([`README.md`](README.md) §Showing Mirrored Rows).
+  The schema carries no length limits: the producer's rules (`label`
+  40, `text` 600 characters, one paragraph, `lang` a BCP 47 tag) are in
+  [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md), and may widen.
+- **`icon` is an open string, and the one a reader ignores rather than
+  refuses.** The known values are `research`, `notice` (the default)
+  and `info`. A value a reader does not know is treated as absent,
+  which draws `notice`, and the notice is still shown: dropping a
+  required notice over its icon would be the wrong failure. A new icon
+  is therefore additive, not a version bump.
+- **Behaviour change: `updatedAt` moves when a dataset's notice
+  changes**, though none of the dataset's own fields did: when the
+  notice it uses is reworded, when one is assigned or taken off, and,
+  for a dataset nobody decided for, when the node starts or stops
+  showing its default notice on such datasets, or that default changes.
+  That is how a subscriber holding the old wording receives the new:
+  the touched rows are delivered again past its cursor. A change
+  confined to `dataNotice` across many rows is expected, not a mass
+  edit.
+- **After deploying:** no resync. No row carries a notice until an
+  operator creates one and assigns it (or turns on the default for
+  undecided datasets), and each of those writes touches the rows it
+  changes.
+
 ## v1 (behaviour change, no schema change) — unreleased
 
 - **`thumbnailLink`, `legendLink`, `closedCaptionLink` and
