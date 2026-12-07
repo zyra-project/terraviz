@@ -1104,7 +1104,12 @@ export async function updateDataset(
         .prepare(`SELECT (${RESOLVED_DATA_NOTICE_ID_SQL}) AS shown FROM datasets WHERE id = ?`)
         .bind(id)
         .first<{ shown: string | null }>()
-      if (showing?.shown) return noticeRemovalForbidden()
+      // Gone since the read: nothing was written, so neither the route's
+      // audit row nor a 200 may claim otherwise.
+      if (!showing) {
+        return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
+      }
+      if (showing.shown) return noticeRemovalForbidden()
     }
     if (metadataTouched && (result.meta?.changes ?? 0) === 0) {
       // Preserve the existing transcode conflict envelope when that guard

@@ -86,10 +86,12 @@ wording, the plan now says what the code does:
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
 - **The bulk assign is whole or nothing, and safe to retry.** An
-  unknown dataset is named by its index (`datasetIds[N]`), a notice
-  deleted before the batch is refused as unknown, `assigned` counts
-  distinct datasets, and sending the same body again repeats only the
-  decision stamp.
+  unknown dataset is named by its index (`datasetIds[N]`), and so is
+  one deleted between the check and the batch, which then writes
+  nothing; a notice deleted before the batch is refused as unknown.
+  The cap is on the array as sent, `assigned` counts distinct
+  datasets, and sending the same body again repeats only the decision
+  stamp.
 - **Which audit rows are in the batch.** The library writes and the
   bulk assign write theirs in the same batch as the change, with the
   previous wording, or each dataset's previous choice and the notice
@@ -1459,9 +1461,18 @@ propagation 15):
     replace which; closing the second means remembering a decision
     past its row. Both are audited, so neither is silent.
 
-Follow-ups 1a leaves for 1c: an undecided filter on the publisher
-datasets list (`?notice=undecided`), so the portal's triage view can
-list what the bulk assign is for without paging the whole catalog.
+Follow-ups 1a leaves for 1c:
+- An undecided filter on the publisher datasets list
+  (`?notice=undecided`), so the portal's triage view can list what the
+  bulk assign is for without paging the whole catalog.
+- **The dataset form sends `data_notice_id` only when its select
+  changed.** A read gives an undecided dataset `null`, and `null` sent
+  back takes an assigned notice off. An editor's form loaded before
+  another admin assigned a notice would otherwise send `null` on its
+  next save and remove that notice, and the server would allow it,
+  since an editor may take one off. The server cannot tell a stale
+  `null` from a meant one; the form can, by sending only what the
+  editor changed.
 
 And one check before 1d ships: the user-agent token each supported
 Second Life viewer sends, verified in-world.

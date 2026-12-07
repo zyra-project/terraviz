@@ -121,6 +121,15 @@ function updatedAt(sqlite: Database.Database): Record<string, string> {
   return Object.fromEntries(rows.map(r => [r.id, r.updated_at]))
 }
 
+/** Every row's `updated_at` set to a fixed past instant, then read: the
+ *  `before` of a touch test. Without it a touch in the same millisecond
+ *  as the setup's own writes reads as no touch, which a loaded runner
+ *  hits. */
+function backdated(sqlite: Database.Database): Record<string, string> {
+  sqlite.prepare("UPDATE datasets SET updated_at = '2000-01-01T00:00:00.000Z'").run()
+  return updatedAt(sqlite)
+}
+
 function audits(sqlite: Database.Database, action: string): Array<{ actor_id: string; subject_id: string | null; metadata: any }> {
   return (
     sqlite
@@ -258,7 +267,7 @@ describe('creating a notice', () => {
     const decided = (await create(env, { label: 'Other', text: 'O.' })).body.notice
     await assign(env, { datasetIds: [D(0)], noticeId: decided.id })
     setUndecided(sqlite, 'default')
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await create(env, { label: 'Provisional', text: 'P.', isDefault: true })
     const after = updatedAt(sqlite)
     expect(after[D(0)]).toBe(before[D(0)])
@@ -270,7 +279,7 @@ describe('creating a notice', () => {
 
   it('touches nothing for a new default while undecided datasets show nothing', async () => {
     const { env, sqlite } = setup({ count: 2 })
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await create(env, { ...RESEARCH, isDefault: true })
     expect(updatedAt(sqlite)).toEqual(before)
   })
@@ -290,7 +299,7 @@ describe('rewording a notice', () => {
 
   it('touches exactly the datasets assigned it, in ISO form', async () => {
     const { env, sqlite, other } = await library()
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     const { res, body } = await update(env, other.id, { label: 'Provisional', text: 'Reworded.' })
     expect(res.status).toBe(200)
     expect(body.notice.text).toBe('Reworded.')
@@ -303,7 +312,7 @@ describe('rewording a notice', () => {
   it('also touches the undecided datasets when the default is reworded and they show it', async () => {
     const { env, sqlite, research } = await library()
     setUndecided(sqlite, 'default')
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await update(env, research.id, { ...RESEARCH, text: 'Reworded research notice.' })
     const after = updatedAt(sqlite)
     for (const id of [D(0), D(3)]) expect(after[id], id).not.toBe(before[id])
@@ -312,7 +321,7 @@ describe('rewording a notice', () => {
 
   it('leaves the undecided datasets when they show nothing', async () => {
     const { env, sqlite, research } = await library()
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await update(env, research.id, { ...RESEARCH, text: 'Reworded research notice.' })
     expect(updatedAt(sqlite)[D(3)]).toBe(before[D(3)])
   })
@@ -323,7 +332,7 @@ describe('rewording a notice', () => {
     ['icon', { icon: 'info' }],
   ])('touches on a change to the %s alone, since all four reach the wire', async (_f, change) => {
     const { env, sqlite, research } = await library()
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await update(env, research.id, { ...RESEARCH, ...change })
     expect(updatedAt(sqlite)[D(0)]).not.toBe(before[D(0)])
   })
@@ -331,7 +340,7 @@ describe('rewording a notice', () => {
   it('touches nothing for a save that changes no wording', async () => {
     const { env, sqlite, research } = await library()
     setUndecided(sqlite, 'default')
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     const { res } = await update(env, research.id, { ...RESEARCH, lang: 'en' })
     expect(res.status).toBe(200)
     expect(updatedAt(sqlite)).toEqual(before)
@@ -340,7 +349,7 @@ describe('rewording a notice', () => {
   it('touches the undecided datasets when the default moves to it', async () => {
     const { env, sqlite, other } = await library()
     setUndecided(sqlite, 'default')
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     await update(env, other.id, { label: 'Provisional', text: 'P.', isDefault: true })
     const after = updatedAt(sqlite)
     expect(after[D(3)]).not.toBe(before[D(3)])
@@ -361,6 +370,20 @@ describe('rewording a notice', () => {
     expect(kept.body.notice).toMatchObject({ text: 'Reworded.', lang: 'es-MX', icon: 'info' })
     const reset = await update(env, other.id, { label: 'Provisional', text: 'Reworded.', lang: null, icon: null })
     expect(reset.body.notice).toMatchObject({ lang: 'en', icon: 'notice' })
+  })
+
+  it('keeps a lang and icon another admin set since the read, when the body leaves them out', async () => {
+    const { env, sqlite, other } = await library()
+    const racing = raceBefore(
+      env,
+      sqlite,
+      'INSERT INTO audit_events',
+      `UPDATE data_notices SET lang = 'fr', icon = 'info' WHERE id = '${other.id}'`,
+    )
+    const { res, body } = await update(racing, other.id, { label: 'Provisional', text: 'Reworded.' })
+    expect(res.status).toBe(200)
+    expect(body.notice).toMatchObject({ text: 'Reworded.', lang: 'fr', icon: 'info' })
+    expect(audits(sqlite, 'data_notice.update').at(-1)?.metadata.next).toMatchObject({ lang: 'fr', icon: 'info' })
   })
 
   it('does not move back a default another admin moved, when isDefault is left out', async () => {
@@ -401,6 +424,16 @@ describe('rewording a notice', () => {
     sqlite.prepare("UPDATE datasets SET data_notice_id = NULL WHERE data_notice_id = ?").run(other.id)
     const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM data_notices WHERE id = '${other.id}'`)
     expect((await update(racing, other.id, { label: 'Provisional', text: 'Reworded.' })).res.status).toBe(404)
+    expect(audits(sqlite, 'data_notice.update')).toEqual([])
+  })
+
+  it('leaves the default where it was when the notice made the default is deleted mid-write', async () => {
+    const { env, sqlite, research, other } = await library()
+    sqlite.prepare("UPDATE datasets SET data_notice_id = NULL WHERE data_notice_id = ?").run(other.id)
+    const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM data_notices WHERE id = '${other.id}'`)
+    const { res } = await update(racing, other.id, { label: 'Provisional', text: 'P.', isDefault: true })
+    expect(res.status).toBe(404)
+    expect(sqlite.prepare('SELECT id FROM data_notices WHERE is_default = 1').all()).toEqual([{ id: research.id }])
     expect(audits(sqlite, 'data_notice.update')).toEqual([])
   })
 
@@ -497,7 +530,7 @@ describe('assigning in bulk', () => {
     const { env, sqlite } = setup({ count: 3 })
     const research = (await create(env, { ...RESEARCH, isDefault: true })).body.notice
     setUndecided(sqlite, 'default')
-    const before = updatedAt(sqlite)
+    const before = backdated(sqlite)
     // D(0) and D(1) already show the default as undecided rows, so
     // assigning it to them changes nothing anyone sees.
     const { res, body } = await assign(env, { datasetIds: [D(0), D(1), D(0)], noticeId: research.id })
@@ -577,6 +610,17 @@ describe('assigning in bulk', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
   })
 
+  it('refuses a dataset deleted between the check and the batch, assigning nothing', async () => {
+    const { env, sqlite } = setup({ count: 3 })
+    const research = (await create(env)).body.notice
+    const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM datasets WHERE id = '${D(1)}'`)
+    const res = await assign(racing, { datasetIds: [D(0), D(1), D(2)], noticeId: research.id })
+    expect(res.res.status).toBe(400)
+    expect(res.body.errors).toEqual([expect.objectContaining({ field: 'datasetIds[1]', code: 'unknown' })])
+    expect(audits(sqlite, 'data_notice.assign')).toEqual([])
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
+  })
+
   it('counts each dataset once, however often it is named', async () => {
     const { env } = setup({ count: 2 })
     const { body } = await assign(env, { datasetIds: [D(0), D(1), D(0)], noticeId: null })
@@ -595,6 +639,12 @@ describe('assigning in bulk', () => {
     const many = Array.from({ length: DATA_NOTICE_ASSIGN_MAX + 1 }, (_, i) => `ID${i}`)
     const res = await assign(env, { datasetIds: many, noticeId: null })
     expect(res.body.errors[0]).toMatchObject({ field: 'datasetIds', code: 'too_many' })
+    // The cap is on the array as sent, checked first, so an oversized
+    // body costs one error, not one per entry.
+    const junk = await assign(env, { datasetIds: Array(10_000).fill(1), noticeId: null })
+    expect(junk.body.errors).toEqual([expect.objectContaining({ field: 'datasetIds', code: 'too_many' })])
+    const repeated = await assign(env, { datasetIds: Array(DATA_NOTICE_ASSIGN_MAX + 1).fill(D(0)), noticeId: null })
+    expect(repeated.body.errors).toEqual([expect.objectContaining({ field: 'datasetIds', code: 'too_many' })])
   })
 
   it('takes the full cap in one call, past D1’s bound-parameter limit', async () => {

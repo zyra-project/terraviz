@@ -366,6 +366,18 @@ describe('changing the choice on update', () => {
     expect(noticeColumns(sqlite, id).data_notice_decided_at).toBeNull()
   })
 
+  it('answers 404 for a dataset deleted between the read and a guarded write', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, AUTHOR)
+    const racing = raceBefore(env, sqlite, 'UPDATE datasets SET', `DELETE FROM datasets WHERE id = '${id}'`)
+    expect(await updateDataset(racing as never, AUTHOR, id, { data_notice_id: 'none' })).toMatchObject({
+      ok: false,
+      status: 404,
+      errors: [{ field: 'id', code: 'not_found' }],
+    })
+  })
+
   it('refuses a notice deleted between the check and the update as an unknown id', async () => {
     const { sqlite, env } = setup()
     addNotice(sqlite, 'N1')
