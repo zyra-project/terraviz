@@ -6,8 +6,11 @@
  * reads with usage counts, the admin writes, and the bulk assignment.
  * The rules for a notice's fields are `src/types/data-notice.ts`; how a
  * row resolves to a notice is `catalog-store.ts`
- * (`RESOLVED_DATA_NOTICE_ID_SQL`), which every write here reuses so a
- * write and the read path can never disagree about what changed.
+ * (`RESOLVED_DATA_NOTICE_ID_SQL`). The assignment reuses that expression
+ * to decide which rows it touches. The library writes restate the rule
+ * for the one case each can change (rows assigned the entry, or
+ * undecided rows while the node shows the default), and tests hold each
+ * restatement to the read path.
  *
  * Three properties carry the correctness, each one a way an old
  * wording could otherwise stay in front of someone:
@@ -245,8 +248,13 @@ export type DataNoticeWriteResult =
   | { ok: false; status: 404 | 409; error: string; message: string; count?: number }
 
 export interface DataNoticeInput extends DataNoticeFields {
-  /** Undefined on an update leaves the flag as it is. */
+  /** Undefined on an update leaves the flag as it is, in the write as
+   *  well as the check, so a default moved by another admin since the
+   *  read is not moved back. */
   isDefault: boolean | undefined
+  /** Whether the body named `lang` and `icon`. An update that leaves
+   *  one out keeps the stored value; a create takes the default. */
+  given: { lang: boolean; icon: boolean }
 }
 
 /** A create or update body checked: the shared field rules plus
@@ -261,7 +269,14 @@ export function validateDataNoticeInput(
     errors.push({ field: 'isDefault', code: 'invalid', message: '`isDefault` must be true or false.' })
   }
   if (!fields.ok || errors.length > 0) return { ok: false, errors }
-  return { ok: true, value: { ...fields.value, isDefault: body.isDefault as boolean | undefined } }
+  return {
+    ok: true,
+    value: {
+      ...fields.value,
+      isDefault: body.isDefault as boolean | undefined,
+      given: { lang: body.lang !== undefined, icon: body.icon !== undefined },
+    },
+  }
 }
 
 function labelTaken(): DataNoticeWriteResult {
@@ -274,6 +289,25 @@ function labelTaken(): DataNoticeWriteResult {
 
 function isLabelConflict(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed[^\n]*(idx_data_notices_label|data_notices\.label)/i.test(err.message)
+}
+
+/** The one-default index: another write made a notice the default
+ *  between this write's read and its batch. */
+function isDefaultConflict(err: unknown): boolean {
+  return err instanceof Error && /UNIQUE constraint failed[^\n]*(idx_data_notices_default|data_notices\.is_default)/i.test(err.message)
+}
+
+function defaultConflict(): DataNoticeWriteResult {
+  return {
+    ok: false,
+    status: 409,
+    error: 'default_conflict',
+    message: 'Another notice became the default while this was being saved. Reload and try again.',
+  }
+}
+
+function notFound(id: string): DataNoticeWriteResult {
+  return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
 }
 
 /** A label already used by another entry, compared the way the unique
@@ -291,8 +325,17 @@ async function labelInUse(db: D1Database, label: string, exceptId: string | null
 const STORED_WORDING_JSON = `json_object('label', n.label, 'text', n.text, 'lang', n.lang, 'icon', n.icon,
   'isDefault', json(CASE WHEN n.is_default = 1 THEN 'true' ELSE 'false' END))`
 
-function wordingJson(v: DataNoticeFields, isDefault: boolean): string {
+function wordingJson(v: StoredWording, isDefault: boolean): string {
   return JSON.stringify({ label: v.label, text: v.text, lang: v.lang, icon: v.icon, isDefault })
+}
+
+/** The four wire fields as stored, which an update keeps for a field
+ *  the body left out, whether or not it still passes the rules. */
+interface StoredWording {
+  label: string
+  text: string
+  lang: string
+  icon: string
 }
 
 /** True in SQL when the stored entry `?id` differs from the bound
@@ -345,6 +388,7 @@ export async function createDataNotice(
       await db.batch(statements)
     } catch (err) {
       if (isLabelConflict(err)) return labelTaken()
+      if (isDefaultConflict(err)) return defaultConflict()
       throw err
     }
     return { ok: true, notice: (await getDataNotice(db, id))! }
@@ -359,14 +403,24 @@ export async function updateDataNotice(
 ): Promise<DataNoticeWriteResult> {
   return guard(async () => {
     const current = await getDataNotice(db, id)
-    if (!current) return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
+    if (!current) return notFound(id)
     if (await labelInUse(db, input.label, id)) return labelTaken()
-    const isDefault = input.isDefault ?? current.isDefault
-    if (current.isDefault && !isDefault && (await readUndecidedOption(db)) === 'default') {
+    if (current.isDefault && input.isDefault === false && (await readUndecidedOption(db)) === 'default') {
       return defaultInUse()
     }
+    const v: StoredWording = {
+      label: input.label,
+      text: input.text,
+      lang: input.given.lang ? input.lang : current.lang,
+      icon: input.given.icon ? input.icon : current.icon,
+    }
+    // The flag as sent: null leaves `is_default` as stored, so every
+    // statement below reads "is the default after this write" as
+    // `COALESCE(flag, is_default)`, and only an explicit false can be
+    // refused for unmarking the default the node shows.
+    const flag = input.isDefault === undefined ? null : input.isDefault ? 1 : 0
     const now = new Date().toISOString()
-    const wording = [id, input.label, input.text, input.lang, input.icon]
+    const wording = [id, v.label, v.text, v.lang, v.icon]
     const statements: D1PreparedStatement[] = [
       // The audit row first, so `previous` is the stored wording. It is
       // written only if the guarded UPDATE below can apply, so a refused
@@ -375,11 +429,13 @@ export async function updateDataNotice(
         .prepare(
           `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
            SELECT ?, 'publisher', ?, 'data_notice.update', 'data_notice', n.id,
-                  json_object('previous', ${STORED_WORDING_JSON}, 'next', json(?)), ?
+                  json_object('previous', ${STORED_WORDING_JSON},
+                              'next', json_object('label', ?, 'text', ?, 'lang', ?, 'icon', ?,
+                                'isDefault', json(CASE WHEN COALESCE(?, n.is_default) = 1 THEN 'true' ELSE 'false' END))), ?
            FROM data_notices AS n
-           WHERE n.id = ? AND NOT (n.is_default = 1 AND ? = 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
+           WHERE n.id = ? AND NOT (n.is_default = 1 AND ? IS 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
         )
-        .bind(newUlid(), publisherId, wordingJson(input, isDefault), now, id, isDefault ? 1 : 0),
+        .bind(newUlid(), publisherId, v.label, v.text, v.lang, v.icon, flag, now, id, flag),
       // Touches, before the change, so they compare against what is
       // stored. Rows assigned this notice, when its wording changes:
       db
@@ -391,13 +447,16 @@ export async function updateDataNotice(
       db
         .prepare(
           `UPDATE datasets SET updated_at = ?
-           WHERE ${UNDECIDED_ROW_SQL} AND ${UNDECIDED_OPTION_SQL} = 'default' AND ? = 1
+           WHERE ${UNDECIDED_ROW_SQL} AND ${UNDECIDED_OPTION_SQL} = 'default'
+             AND COALESCE(?, (SELECT is_default FROM data_notices WHERE id = ?)) = 1
              AND (${WORDING_CHANGED_SQL}
                   OR EXISTS (SELECT 1 FROM data_notices WHERE id = ? AND is_default = 0))`,
         )
-        .bind(now, isDefault ? 1 : 0, ...wording, id),
+        .bind(now, flag, id, ...wording, id),
     ]
-    if (isDefault && !current.isDefault) {
+    if (flag === 1) {
+      // Made the default: whichever entry holds the flag now gives it
+      // up, read in the batch rather than from the check above.
       statements.push(
         db
           .prepare('UPDATE data_notices SET is_default = 0, updated_by = ?, updated_at = ? WHERE is_default = 1 AND id != ?')
@@ -410,26 +469,27 @@ export async function updateDataNotice(
     statements.push(
       db
         .prepare(
-          `UPDATE data_notices SET label = ?, text = ?, lang = ?, icon = ?, is_default = ?, updated_by = ?, updated_at = ?
-           WHERE id = ? AND NOT (is_default = 1 AND ? = 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
+          `UPDATE data_notices SET label = ?, text = ?, lang = ?, icon = ?, is_default = COALESCE(?, is_default),
+                  updated_by = ?, updated_at = ?
+           WHERE id = ? AND NOT (is_default = 1 AND ? IS 0 AND ${UNDECIDED_OPTION_SQL} = 'default')`,
         )
-        .bind(input.label, input.text, input.lang, input.icon, isDefault ? 1 : 0, publisherId, now, id, isDefault ? 1 : 0),
+        .bind(v.label, v.text, v.lang, v.icon, flag, publisherId, now, id, flag),
     )
     let results: D1Result[]
     try {
       results = await db.batch(statements)
     } catch (err) {
       if (isLabelConflict(err)) return labelTaken()
+      if (isDefaultConflict(err)) return defaultConflict()
       throw err
     }
     if ((results[results.length - 1].meta?.changes ?? 0) === 0) {
-      // The guard refused it after the checks passed: the option came on
-      // in between. No audit row was written, and the default stayed
-      // where it was; at most the touch re-sent rows assigned this
-      // notice, which costs peers a redelivery and nothing else.
-      if (!(await getDataNotice(db, id))) {
-        return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
-      }
+      // Deleted since the read, or the guard refused it after the checks
+      // passed: the option came on in between. No audit row was written,
+      // and the default stayed where it was; at most the touch re-sent
+      // rows assigned this notice, which costs peers a redelivery and
+      // nothing else.
+      if (!(await getDataNotice(db, id))) return notFound(id)
       return defaultInUse()
     }
     return { ok: true, notice: (await getDataNotice(db, id))! }
@@ -454,7 +514,7 @@ export async function deleteDataNotice(
 ): Promise<DataNoticeWriteResult | { ok: true; deleted: true }> {
   return guard(async () => {
     const current = await getDataNotice(db, id)
-    if (!current) return { ok: false, status: 404, error: 'not_found', message: `Notice ${id} not found.` }
+    if (!current) return notFound(id)
     if (current.usage > 0) return noticeInUse(current.usage)
     if (current.isDefault && (await readUndecidedOption(db)) === 'default') return defaultInUse()
     const now = new Date().toISOString()
@@ -481,7 +541,11 @@ export async function deleteDataNotice(
       }
       throw err
     }
-    if ((results[1].meta?.changes ?? 0) === 0) return defaultInUse()
+    if ((results[1].meta?.changes ?? 0) === 0) {
+      // Deleted by someone else since the read, or the guard refused it.
+      if (!(await getDataNotice(db, id))) return notFound(id)
+      return defaultInUse()
+    }
     return { ok: true, deleted: true }
   })
 }
@@ -502,21 +566,40 @@ export type AssignResult =
   | { ok: true; assigned: number }
   | { ok: false; status: 400; errors: DataNoticeFieldErrorOut[] }
 
+/** The longest id an assignment accepts, the cap a dataset write puts
+ *  on `data_notice_id`. Real ids are 26-character ULIDs. */
+const ASSIGN_ID_MAX_LEN = 64
+
+/** An id-shaped string: 1 to {@link ASSIGN_ID_MAX_LEN} characters with
+ *  no control character. Anything else cannot name a row, so it is
+ *  refused before the database is asked. */
+function isIdShaped(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= ASSIGN_ID_MAX_LEN && !/\p{Cc}/u.test(v)
+}
+
 /** The body of an assignment: `{ datasetIds, noticeId }`, `noticeId`
- *  null for "No notice". Ids are deduplicated. */
+ *  null for "No notice". `datasetIds` comes back as sent, so an error
+ *  can name its index; the cap counts distinct ids, and the assignment
+ *  itself names each once. */
 export function validateAssignInput(
   raw: unknown,
 ): { ok: true; datasetIds: string[]; noticeId: string | null } | { ok: false; errors: DataNoticeFieldErrorOut[] } {
   const body = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
   const errors: DataNoticeFieldErrorOut[] = []
   let datasetIds: string[] = []
-  if (!Array.isArray(body.datasetIds) || body.datasetIds.some(v => typeof v !== 'string' || !v)) {
+  if (!Array.isArray(body.datasetIds)) {
     errors.push({ field: 'datasetIds', code: 'invalid', message: '`datasetIds` must be an array of dataset ids.' })
   } else {
-    datasetIds = [...new Set(body.datasetIds as string[])]
+    body.datasetIds.forEach((v, i) => {
+      if (!isIdShaped(v)) {
+        errors.push({ field: `datasetIds[${i}]`, code: 'invalid', message: 'Not a dataset id.' })
+      }
+    })
+    datasetIds = body.datasetIds as string[]
+    const distinct = new Set(datasetIds).size
     if (datasetIds.length === 0) {
       errors.push({ field: 'datasetIds', code: 'required', message: 'Name at least one dataset.' })
-    } else if (datasetIds.length > DATA_NOTICE_ASSIGN_MAX) {
+    } else if (distinct > DATA_NOTICE_ASSIGN_MAX) {
       errors.push({
         field: 'datasetIds',
         code: 'too_many',
@@ -524,7 +607,7 @@ export function validateAssignInput(
       })
     }
   }
-  if (!('noticeId' in body) || (body.noticeId !== null && (typeof body.noticeId !== 'string' || !body.noticeId))) {
+  if (!('noticeId' in body) || (body.noticeId !== null && !isIdShaped(body.noticeId))) {
     errors.push({
       field: 'noticeId',
       code: 'invalid',
@@ -540,9 +623,15 @@ export function validateAssignInput(
  * path for a node's existing datasets. Stamps the decision (when and
  * who) on every row named, touches `updated_at` only on rows whose
  * resolved notice changes, and writes one audit row naming every
- * dataset with what it resolved to before. All in one batch; the ids
- * travel as one JSON array, so the cap is not limited by D1's bound
- * parameters.
+ * dataset with its previous choice and the notice it showed. All in
+ * one batch; the ids travel as one JSON array, so the cap is not
+ * limited by D1's bound parameters.
+ *
+ * Whole or nothing: an unknown dataset or notice refuses the lot with
+ * an error naming it, and a notice deleted between the check and the
+ * batch is refused the same way. Sending the same body again repeats
+ * the decision stamp and changes nothing else, so a retry after a
+ * lost response is safe. `assigned` counts the distinct datasets.
  */
 export async function assignDataNotice(
   db: D1Database,
@@ -551,53 +640,64 @@ export async function assignDataNotice(
   noticeId: string | null,
 ): Promise<AssignResult> {
   return guard(async () => {
-    const ids = JSON.stringify(datasetIds)
+    const distinct = [...new Set(datasetIds)]
+    const ids = JSON.stringify(distinct)
     const known = await db
       .prepare('SELECT id FROM datasets WHERE id IN (SELECT value FROM json_each(?))')
       .bind(ids)
       .all<{ id: string }>()
     const found = new Set((known.results ?? []).map(r => r.id))
-    const unknown = datasetIds.filter(id => !found.has(id))
     const errors: DataNoticeFieldErrorOut[] = []
-    if (unknown.length > 0) {
-      errors.push({
-        field: 'datasetIds',
-        code: 'unknown',
-        message: `No dataset with id ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''}.`,
-      })
-    }
-    if (noticeId !== null && !(await dataNoticeExists(db, noticeId))) {
-      errors.push({ field: 'noticeId', code: 'unknown', message: `No notice with id ${noticeId}.` })
-    }
+    datasetIds.forEach((id, i) => {
+      if (!found.has(id)) {
+        errors.push({ field: `datasetIds[${i}]`, code: 'unknown', message: `No dataset with id ${id}.` })
+      }
+    })
+    if (noticeId !== null && !(await dataNoticeExists(db, noticeId))) errors.push(unknownNotice(noticeId))
     if (errors.length > 0) return { ok: false, status: 400, errors }
 
     const now = new Date().toISOString()
-    await db.batch([
-      // Before the change: each row's previous decision, for the record.
-      db
-        .prepare(
-          `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
-           SELECT ?, 'publisher', ?, 'data_notice.assign', 'data_notice', ?,
-                  json_object('noticeId', ?, 'previous', json_group_object(id,
-                    CASE WHEN data_notice_id IS NOT NULL THEN data_notice_id
-                         WHEN data_notice_decided_at IS NOT NULL THEN 'none'
-                         ELSE 'undecided' END)), ?
-           FROM datasets WHERE id IN (SELECT value FROM json_each(?))`,
-        )
-        .bind(newUlid(), publisherId, noticeId, noticeId, now, ids),
-      // Every SET expression reads the row as it was, so the touch
-      // compares the old resolved notice with the new assignment.
-      db
-        .prepare(
-          `UPDATE datasets SET
-             updated_at = CASE WHEN ${RESOLVED_DATA_NOTICE_ID_SQL} IS NOT ? THEN ? ELSE updated_at END,
-             data_notice_id = ?,
-             data_notice_decided_at = ?,
-             data_notice_decided_by = ?
-           WHERE id IN (SELECT value FROM json_each(?))`,
-        )
-        .bind(noticeId, now, noticeId, now, publisherId, ids),
-    ])
-    return { ok: true, assigned: datasetIds.length }
+    try {
+      await db.batch([
+        // Before the change: what each row had chosen, and the notice it
+        // showed (the default, for an undecided row while the option is
+        // on), so the record says what visitors saw until now.
+        db
+          .prepare(
+            `INSERT INTO audit_events (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+             SELECT ?, 'publisher', ?, 'data_notice.assign', 'data_notice', ?,
+                    json_object('noticeId', ?, 'previous', json_group_object(id, json_object(
+                      'choice', CASE WHEN data_notice_id IS NOT NULL THEN data_notice_id
+                                     WHEN data_notice_decided_at IS NOT NULL THEN 'none'
+                                     ELSE 'undecided' END,
+                      'shown', ${RESOLVED_DATA_NOTICE_ID_SQL}))), ?
+             FROM datasets WHERE id IN (SELECT value FROM json_each(?))`,
+          )
+          .bind(newUlid(), publisherId, noticeId, noticeId, now, ids),
+        // Every SET expression reads the row as it was, so the touch
+        // compares the old resolved notice with the new assignment.
+        db
+          .prepare(
+            `UPDATE datasets SET
+               updated_at = CASE WHEN ${RESOLVED_DATA_NOTICE_ID_SQL} IS NOT ? THEN ? ELSE updated_at END,
+               data_notice_id = ?,
+               data_notice_decided_at = ?,
+               data_notice_decided_by = ?
+             WHERE id IN (SELECT value FROM json_each(?))`,
+          )
+          .bind(noticeId, now, noticeId, now, publisherId, ids),
+      ])
+    } catch (err) {
+      // The foreign key: the notice was deleted after the check.
+      if (noticeId !== null && err instanceof Error && /FOREIGN KEY constraint failed/i.test(err.message)) {
+        return { ok: false, status: 400, errors: [unknownNotice(noticeId)] }
+      }
+      throw err
+    }
+    return { ok: true, assigned: distinct.length }
   })
+}
+
+function unknownNotice(id: string): DataNoticeFieldErrorOut {
+  return { field: 'noticeId', code: 'unknown', message: `No notice with id ${id}.` }
 }

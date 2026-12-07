@@ -8,15 +8,22 @@
  * first notice.
  *
  * Body `{ datasetIds: string[], noticeId: string | null }`, at most 500
- * ids (`DATA_NOTICE_ASSIGN_MAX`; duplicates are counted once);
- * `noticeId: null` is an explicit "No notice". Every dataset named gets
- * the choice and a decision stamp (when and who); `updated_at` moves
- * only on those whose resolved notice changes, so peers receive them
- * again. One audit row names every dataset with what it resolved to
- * before, written in the same batch.
+ * distinct ids (`DATA_NOTICE_ASSIGN_MAX`; a repeated id is assigned
+ * once), each at most 64 characters with no control character;
+ * `noticeId: null` is an explicit "No notice" (no form round trip sends
+ * this body, so null cannot be ambiguous here as it is on a dataset
+ * write). Every dataset named gets the choice and a decision stamp
+ * (when and who); `updated_at` moves only on those whose resolved
+ * notice changes, so peers receive them again. One audit row names
+ * every dataset with its previous choice and the notice it showed,
+ * written in the same batch.
  *
- * 200 `{ assigned }`. 400 `{ errors }` for a malformed body, an unknown
- * dataset id (none is assigned) or an unknown notice. Admin-only, like
+ * 200 `{ assigned }`, the distinct datasets assigned. Whole or nothing:
+ * 400 `{ errors }` for a malformed body (`datasetIds[N]` for a bad id),
+ * an unknown dataset (`datasetIds[N]` for each index naming one; none is
+ * assigned) or an unknown notice, a notice deleted before the batch
+ * included. Sending the same body again repeats only the decision
+ * stamp, so a retry after a lost response is safe. Admin-only, like
  * every library write; a single dataset's notice is also set through the
  * dataset form, where an editor may change it. 503 `migration_missing`
  * without 0062. Busts the catalog snapshot once.

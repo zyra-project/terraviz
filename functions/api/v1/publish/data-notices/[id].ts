@@ -6,19 +6,25 @@
  * library (`docs/DATA_DISCLAIMER_PLAN.md`).
  *
  * PUT    → Replace the entry's wording. Body `{ label, text, lang?,
- *          icon?, isDefault? }`, the whole notice (the portal sends it
- *          on every save); `isDefault` left out keeps the flag as it is,
- *          `true` moves the default here. Every dataset using the notice
+ *          icon?, isDefault? }`. `lang` or `icon` left out keeps the
+ *          stored value, and sent as `null` resets it to the default;
+ *          `isDefault` left out keeps the flag as it is when written,
+ *          not as it was read, and `true` takes the default from
+ *          whichever entry holds it then. Every dataset using the notice
  *          changes at once, and each one whose resolved notice changes
  *          is touched so peers receive it again; a save that changes
  *          none of `label`, `text`, `lang` and `icon` touches nothing.
- *          200 `{ notice }`. 400 / 409 `{ errors }` as for POST, 404, and
- *          409 `default_in_use` for `isDefault: false` on the default
- *          while undecided datasets show it.
+ *          200 `{ notice }`. 400 / 409 `{ errors }` as for POST, 404
+ *          (deleted since the read included), and 409 `default_in_use`
+ *          for `isDefault: false` on the default while undecided
+ *          datasets show it, even if they began showing it after the
+ *          read.
  * DELETE → Remove an entry no dataset uses. 200 `{ deleted: true }`.
  *          409 `notice_in_use` with `count` while any dataset (draft or
- *          not) is assigned it; 409 `default_in_use` for the default
- *          while undecided datasets show it; 404.
+ *          not) is assigned it, the assignment racing the delete
+ *          included; 409 `default_in_use` for the default while
+ *          undecided datasets show it; 404, including for an entry
+ *          someone else deleted first.
  *
  * Admin-only, audited in the same batch as the change, and every write
  * busts the catalog snapshot. 503 `migration_missing` without 0062.

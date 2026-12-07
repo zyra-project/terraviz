@@ -133,6 +133,25 @@ function setUndecided(sqlite: Database.Database, value: 'none' | 'default' | nul
   sqlite.prepare('UPDATE node_settings SET data_notice_undecided = ? WHERE id = 1').run(value)
 }
 
+/** `env` with `action` run against the database just before the first
+ *  statement starting `prefix` is prepared: another admin's write
+ *  landing between a route's read and its batch. */
+function raceBefore(env: Env, sqlite: Database.Database, prefix: string, action: string): Env {
+  let done = false
+  const db = env.CATALOG_DB
+  const racing = {
+    ...db,
+    prepare(sql: string) {
+      if (!done && sql.trimStart().startsWith(prefix)) {
+        done = true
+        sqlite.exec(action)
+      }
+      return db.prepare(sql)
+    },
+  }
+  return { ...env, CATALOG_DB: racing as typeof db }
+}
+
 describe('reading the library', () => {
   it('is empty on a new node, and counts every dataset as undecided', async () => {
     const { env } = setup({ count: 3 })
@@ -335,6 +354,56 @@ describe('rewording a notice', () => {
     expect(body.notice.isDefault).toBe(true)
   })
 
+  it('keeps a stored lang and icon the body leaves out, and resets one sent as null', async () => {
+    const { env, other } = await library()
+    await update(env, other.id, { label: 'Provisional', text: 'P.', lang: 'es-MX', icon: 'info' })
+    const kept = await update(env, other.id, { label: 'Provisional', text: 'Reworded.' })
+    expect(kept.body.notice).toMatchObject({ text: 'Reworded.', lang: 'es-MX', icon: 'info' })
+    const reset = await update(env, other.id, { label: 'Provisional', text: 'Reworded.', lang: null, icon: null })
+    expect(reset.body.notice).toMatchObject({ lang: 'en', icon: 'notice' })
+  })
+
+  it('does not move back a default another admin moved, when isDefault is left out', async () => {
+    const { env, sqlite, research, other } = await library()
+    // Read while `other` is not the default; written after it became one.
+    const racing = raceBefore(
+      env,
+      sqlite,
+      'INSERT INTO audit_events',
+      `UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = '${other.id}'`,
+    )
+    const { res, body } = await update(racing, other.id, { label: 'Provisional', text: 'Reworded.' })
+    expect(res.status).toBe(200)
+    expect(body.notice.isDefault).toBe(true)
+    expect(audits(sqlite, 'data_notice.update').at(-1)?.metadata.next.isDefault).toBe(true)
+    expect(sqlite.prepare('SELECT id FROM data_notices WHERE is_default = 1').all()).toEqual([{ id: other.id }])
+    void research
+  })
+
+  it('takes the default back from whichever entry holds it at write time', async () => {
+    const { env, sqlite, research, other } = await library()
+    const third = (await create(env, { label: 'Third', text: 'T.' })).body.notice
+    // Read while `research` is the default; written after `third` took it.
+    const racing = raceBefore(
+      env,
+      sqlite,
+      'INSERT INTO audit_events',
+      `UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = '${third.id}'`,
+    )
+    const { res } = await update(racing, research.id, { ...RESEARCH, isDefault: true })
+    expect(res.status).toBe(200)
+    expect(sqlite.prepare('SELECT id FROM data_notices WHERE is_default = 1').all()).toEqual([{ id: research.id }])
+    void other
+  })
+
+  it('answers 404 for a notice deleted between the read and the write', async () => {
+    const { env, sqlite, other } = await library()
+    sqlite.prepare("UPDATE datasets SET data_notice_id = NULL WHERE data_notice_id = ?").run(other.id)
+    const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM data_notices WHERE id = '${other.id}'`)
+    expect((await update(racing, other.id, { label: 'Provisional', text: 'Reworded.' })).res.status).toBe(404)
+    expect(audits(sqlite, 'data_notice.update')).toEqual([])
+  })
+
   it('refuses to unmark the default while undecided datasets show it, and audits nothing', async () => {
     const { env, sqlite, research } = await library()
     setUndecided(sqlite, 'default')
@@ -406,6 +475,15 @@ describe('deleting a notice', () => {
     expect(((await res.json()) as any).error).toBe('default_in_use')
   })
 
+  it('answers 404, not default_in_use, for a notice someone else deleted first', async () => {
+    const { env, sqlite } = setup()
+    const notice = (await create(env)).body.notice
+    const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM data_notices WHERE id = '${notice.id}'`)
+    const res = await onRequestDelete(ctx({ env: racing, method: 'DELETE', path: `/${notice.id}`, id: notice.id }))
+    expect(res.status).toBe(404)
+    expect(audits(sqlite, 'data_notice.delete')).toEqual([])
+  })
+
   it('refuses non-admins, and a missing notice', async () => {
     const { env } = setup()
     const id = (await create(env)).body.notice.id
@@ -452,19 +530,57 @@ describe('assigning in bulk', () => {
     expect(rows[2]).toEqual({
       actor_id: ADMIN.id,
       subject_id: null,
-      metadata: { noticeId: null, previous: { [D(0)]: research.id, [D(1)]: 'none', [D(2)]: 'undecided' } },
+      metadata: {
+        noticeId: null,
+        previous: {
+          [D(0)]: { choice: research.id, shown: research.id },
+          [D(1)]: { choice: 'none', shown: null },
+          [D(2)]: { choice: 'undecided', shown: null },
+        },
+      },
     })
   })
 
-  it('refuses the whole call for an unknown dataset or notice', async () => {
+  it('records the default an undecided dataset showed as what it showed', async () => {
+    const { env, sqlite } = setup({ count: 1 })
+    const research = (await create(env, { ...RESEARCH, isDefault: true })).body.notice
+    setUndecided(sqlite, 'default')
+    await assign(env, { datasetIds: [D(0)], noticeId: null })
+    expect(audits(sqlite, 'data_notice.assign')[0].metadata.previous).toEqual({
+      [D(0)]: { choice: 'undecided', shown: research.id },
+    })
+  })
+
+  it('refuses the whole call for an unknown dataset or notice, naming each unknown index', async () => {
     const { env, sqlite } = setup({ count: 2 })
     const research = (await create(env)).body.notice
-    const one = await assign(env, { datasetIds: [D(0), 'MISSING'], noticeId: research.id })
+    const one = await assign(env, { datasetIds: ['MISSING', D(0), 'GONE', 'MISSING'], noticeId: research.id })
     expect(one.res.status).toBe(400)
-    expect(one.body.errors[0]).toMatchObject({ field: 'datasetIds', code: 'unknown' })
+    expect(one.body.errors.map((e: any) => [e.field, e.code])).toEqual([
+      ['datasetIds[0]', 'unknown'],
+      ['datasetIds[2]', 'unknown'],
+      ['datasetIds[3]', 'unknown'],
+    ])
     const two = await assign(env, { datasetIds: [D(0)], noticeId: 'MISSING' })
     expect(two.body.errors[0]).toMatchObject({ field: 'noticeId', code: 'unknown' })
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
+  })
+
+  it('refuses a notice deleted between the check and the batch as unknown, assigning nothing', async () => {
+    const { env, sqlite } = setup({ count: 2 })
+    const research = (await create(env)).body.notice
+    const racing = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM data_notices WHERE id = '${research.id}'`)
+    const res = await assign(racing, { datasetIds: [D(0), D(1)], noticeId: research.id })
+    expect(res.res.status).toBe(400)
+    expect(res.body.errors).toEqual([expect.objectContaining({ field: 'noticeId', code: 'unknown' })])
+    expect(audits(sqlite, 'data_notice.assign')).toEqual([])
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
+  })
+
+  it('counts each dataset once, however often it is named', async () => {
+    const { env } = setup({ count: 2 })
+    const { body } = await assign(env, { datasetIds: [D(0), D(1), D(0)], noticeId: null })
+    expect(body.assigned).toBe(2)
   })
 
   it('refuses a malformed body and more than the cap', async () => {
@@ -472,6 +588,10 @@ describe('assigning in bulk', () => {
     for (const body of [{}, { datasetIds: 'x', noticeId: null }, { datasetIds: [], noticeId: null }, { datasetIds: [D(0)] }, { datasetIds: [1], noticeId: null }]) {
       expect((await assign(env, body)).res.status, JSON.stringify(body)).toBe(400)
     }
+    // Ids that cannot name a row are refused by index, and a notice id
+    // the same way, before the database is asked.
+    const shapes = await assign(env, { datasetIds: [D(0), 'x'.repeat(65), 'a\u0007b', ''], noticeId: 'n\u0000' })
+    expect(shapes.body.errors.map((e: any) => e.field)).toEqual(['datasetIds[1]', 'datasetIds[2]', 'datasetIds[3]', 'noticeId'])
     const many = Array.from({ length: DATA_NOTICE_ASSIGN_MAX + 1 }, (_, i) => `ID${i}`)
     const res = await assign(env, { datasetIds: many, noticeId: null })
     expect(res.body.errors[0]).toMatchObject({ field: 'datasetIds', code: 'too_many' })
@@ -480,9 +600,29 @@ describe('assigning in bulk', () => {
   it('takes the full cap in one call, past D1’s bound-parameter limit', async () => {
     const { env, sqlite } = setup({ count: 120 })
     const ids = Array.from({ length: 120 }, (_, i) => D(i))
-    const { res } = await assign(env, { datasetIds: ids, noticeId: null })
+    // Count every statement's bound parameters: D1 refuses more than
+    // 100, and the in-memory shim would not.
+    const db = env.CATALOG_DB
+    const bound: number[] = []
+    const counting = {
+      ...db,
+      prepare(sql: string) {
+        const stmt = db.prepare(sql)
+        const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
+          Object.assign(Object.create(s), {
+            bind(...values: unknown[]) {
+              bound.push(values.length)
+              return wrap(s.bind(...values))
+            },
+          })
+        return wrap(stmt)
+      },
+    }
+    const { res } = await assign({ ...env, CATALOG_DB: counting as typeof db }, { datasetIds: ids, noticeId: null })
     expect(res.status).toBe(200)
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 120 })
+    expect(bound.length).toBeGreaterThan(0)
+    expect(Math.max(...bound)).toBeLessThanOrEqual(100)
   })
 
   it('is admin-only', async () => {
