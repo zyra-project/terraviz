@@ -763,9 +763,12 @@ Commands:
                                       first to see the plan.
                                       --data-notice gives every row it creates
                                       that data notice, or No notice with
-                                      "none"; a node with notices refuses to
+                                      "none". A node with notices refuses to
                                       publish undecided rows unless it shows
-                                      its default on them.
+                                      its default on them, so without the
+                                      flag such a run is refused before any
+                                      row is created, and the node's notices
+                                      are listed.
                                       --crosswalk defaults to the committed
                                       public/assets/sos-enrichment-crosswalk.json
                                       stable-ID mapping; no title fallback.

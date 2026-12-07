@@ -142,6 +142,7 @@ const CROSSWALK_FIXTURE: SnapshotCrosswalk = {
 }
 
 interface FakeClientHandles {
+  listDataNotices: ReturnType<typeof vi.fn>
   list: ReturnType<typeof vi.fn>
   createDataset: ReturnType<typeof vi.fn>
   publishDataset: ReturnType<typeof vi.fn>
@@ -161,6 +162,12 @@ interface FakeClientOptions {
   /** Override `updateDataset` to fail with 503 for these dataset ids
    * (3b/C — exercises the `--update-existing` backfill failure path). */
   updateFailFor?: Set<string>
+  /** The node's data-notice library; empty by default. */
+  notices?: Array<{ id: string; label: string; isDefault: boolean }>
+  /** The library read failing with this status and error code. */
+  libraryError?: { status: number; error: string }
+  /** The node's undecided option; `none` by default. */
+  undecided?: 'none' | 'default'
 }
 
 function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; handles: FakeClientHandles } {
@@ -279,8 +286,21 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
     }
   })
 
+  const listDataNotices = vi.fn(async () =>
+    opts.libraryError
+      ? { ok: false as const, status: opts.libraryError.status, error: opts.libraryError.error, message: 'refused' }
+      : { ok: true as const, status: 200, body: { notices: opts.notices ?? [], undecidedDatasets: 0 } },
+  )
+  const getNodeSettings = vi.fn(async () => ({
+    ok: true as const,
+    status: 200,
+    body: { dataNotices: { undecided: opts.undecided ?? 'none', output: 'allow' } },
+  }))
+
   const stub = {
     serverUrl: 'http://localhost:8788',
+    listDataNotices,
+    getNodeSettings,
     list,
     createDataset,
     publishDataset,
@@ -289,7 +309,7 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
   }
   return {
     client: stub as unknown as TerravizClient,
-    handles: { list, createDataset, publishDataset, reindexDataset, updateDataset },
+    handles: { listDataNotices, list, createDataset, publishDataset, reindexDataset, updateDataset },
   }
 }
 
@@ -714,13 +734,15 @@ describe('runImportSnapshot --update-existing (3b/C)', () => {
   })
 })
 
+const NOTICE = { id: '01JNOTICE0000000000000000A', label: 'RESEARCH PURPOSES ONLY', isDefault: false }
+
 describe('runImportSnapshot --data-notice', () => {
   it('gives every created row the notice, and none means No notice', async () => {
     for (const [flag, expected, said] of [
       ['01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A', '01JNOTICE0000000000000000A'],
       ['none', 'none', 'No notice'],
     ] as const) {
-      const { client, handles } = fakeClient()
+      const { client, handles } = fakeClient({ notices: [NOTICE] })
       const { ctx, out } = makeCtx(client, { 'data-notice': flag })
       expect(await runImportSnapshot(ctx)).toBe(0)
       expect(handles.createDataset).toHaveBeenCalledTimes(2)
@@ -753,6 +775,72 @@ describe('runImportSnapshot --data-notice', () => {
     expect(await runImportSnapshot(ctx)).toBe(0)
     expect(handles.updateDataset).toHaveBeenCalledTimes(1)
     expect('data_notice_id' in (handles.updateDataset.mock.calls[0][1] as Record<string, unknown>)).toBe(false)
+  })
+
+  it('refuses, before creating anything, a run the publish step would refuse row by row', async () => {
+    for (const dryRun of [false, true]) {
+      const { client, handles } = fakeClient({ notices: [NOTICE] })
+      const { ctx, err } = makeCtx(client, dryRun ? { 'dry-run': true } : {})
+      expect(await runImportSnapshot(ctx)).toBe(2)
+      expect(handles.createDataset).not.toHaveBeenCalled()
+      expect(err.text()).toContain('publishing these rows would be refused')
+      expect(err.text()).toContain(`${NOTICE.id}  ${NOTICE.label}`)
+    }
+  })
+
+  it('goes ahead without the flag while the node shows its default on undecided datasets', async () => {
+    const { client, handles } = fakeClient({ notices: [{ ...NOTICE, isDefault: true }], undecided: 'default' })
+    const { ctx, out } = makeCtx(client)
+    expect(await runImportSnapshot(ctx)).toBe(0)
+    expect(handles.createDataset).toHaveBeenCalledTimes(2)
+    expect(out.text()).toContain(`the node shows its default (${NOTICE.label})`)
+  })
+
+  it('refuses the option on with no default entry, since an undecided row then shows nothing', async () => {
+    const { client, handles } = fakeClient({ notices: [NOTICE], undecided: 'default' })
+    const { ctx } = makeCtx(client)
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(handles.createDataset).not.toHaveBeenCalled()
+  })
+
+  it('refuses an id the library does not hold, listing what it does', async () => {
+    const { client, handles } = fakeClient({ notices: [{ ...NOTICE, isDefault: true }] })
+    const { ctx, err } = makeCtx(client, { 'data-notice': 'NOPE' })
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain('--data-notice=NOPE is not a data notice on this node')
+    expect(err.text()).toContain(`${NOTICE.id}  ${NOTICE.label} (default)`)
+  })
+
+  it('needs no flag and no library on a node without 0062, and refuses a flag there', async () => {
+    const libraryError = { status: 503, error: 'migration_missing' }
+    const plain = fakeClient({ libraryError })
+    expect(await runImportSnapshot(makeCtx(plain.client).ctx)).toBe(0)
+    const flagged = fakeClient({ libraryError })
+    const { ctx, err } = makeCtx(flagged.client, { 'data-notice': 'none' })
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(flagged.handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain('migration 0062')
+  })
+
+  it('refuses a run when the library cannot be read', async () => {
+    const { client, handles } = fakeClient({ libraryError: { status: 500, error: 'internal' } })
+    const { ctx, err } = makeCtx(client)
+    expect(await runImportSnapshot(ctx)).toBe(1)
+    expect(handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain("Could not read the node's data notices (500)")
+  })
+
+  it('asks nothing of the library when no row is new', async () => {
+    const { client, handles } = fakeClient({
+      notices: [NOTICE],
+      existing: [
+        { id: 'DS_A', legacy_id: 'INTERNAL_SOS_768' },
+        { id: 'DS_B', legacy_id: 'INTERNAL_SOS_770' },
+      ],
+    })
+    expect(await runImportSnapshot(makeCtx(client).ctx)).toBe(0)
+    expect(handles.listDataNotices).not.toHaveBeenCalled()
   })
 
   it('refuses the flag without a value before making any API call', async () => {

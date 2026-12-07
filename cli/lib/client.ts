@@ -123,6 +123,17 @@ export class TerravizClient {
     return this.request<T>('PUT', '/api/v1/publish/node-identity', body)
   }
 
+  /** The node's data-notice library (`{ notices, undecidedDatasets }`),
+   *  readable by any publisher. 503 `migration_missing` without 0062. */
+  listDataNotices<T = unknown>(): Promise<Result<T>> {
+    return this.request<T>('GET', '/api/v1/publish/data-notices')
+  }
+
+  /** The node's settings, of which the CLI reads `dataNotices`. */
+  getNodeSettings<T = unknown>(): Promise<Result<T>> {
+    return this.request<T>('GET', '/api/v1/publish/node-settings')
+  }
+
   list<T = unknown>(query: {
     status?: 'draft' | 'published' | 'retracted'
     limit?: number

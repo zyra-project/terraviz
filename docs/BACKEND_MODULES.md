@@ -47,11 +47,11 @@ Phase 2 opt-in public projection:
 |---|---|
 | `cli/commands.ts` | Command implementations for the `terraviz` CLI |
 | `cli/import-events.ts` | `terraviz import-events` — ingest current events from NASA EONET into the catalog as proposed events (`docs/CURRENT_EVENTS_PLAN.md` §9) |
-| `cli/import-snapshot.ts` | `terraviz import-snapshot` — one-shot bulk importer for the legacy SOS catalog snapshot. `--data-notice=<id\|none>` gives every row it creates that data notice or *No notice* (`docs/DATA_DISCLAIMER_PLAN.md`), and leaves rows already imported, the `--update-existing` backfill included, as they are |
+| `cli/import-snapshot.ts` | `terraviz import-snapshot` — one-shot bulk importer for the legacy SOS catalog snapshot. `--data-notice=<id\|none>` gives every row it creates that data notice or *No notice* (`docs/DATA_DISCLAIMER_PLAN.md`), and leaves rows already imported, the `--update-existing` backfill included, as they are. Before creating anything (dry run included) it reads the node's notice library and undecided option, and refuses a run whose rows the publish step would refuse without the flag, or one naming an id the library does not hold, listing the library, so no run leaves a draft behind per row |
 | `cli/init-node.ts` | `terraviz init-node` — provision (or update) this node's identity |
 | `cli/lib/args.ts` | Hand-rolled argv parser for the `terraviz` CLI |
 | `cli/lib/asset-fetch.ts` | HTTP fetch helper for the Phase 3b asset migration |
-| `cli/lib/client.ts` | Thin HTTP client wrapping fetch + the Access auth headers |
+| `cli/lib/client.ts` | Thin HTTP client wrapping fetch + the Access auth headers. Includes the two reads the importer's data-notice check needs, `listDataNotices` and `getNodeSettings` |
 | `cli/lib/config.ts` | Resolve the CLI's runtime configuration: server URL + auth |
 | `cli/lib/eonet.ts` | Pure NASA EONET → current-event mapper for `terraviz import-events` + the refresh route. Synthesizes a readable summary (category + coords + time) when EONET gives none, and picks a public source page — falling back to a public NASA Worldview imagery deep-link when the only source is auth-walled (IRWIN/JTWC) (`docs/CURRENT_EVENTS_PLAN.md` §9) |
 | `cli/lib/ffmpeg-hls.ts` | FFmpeg HLS encoder wrapper — multi-rendition equirectangular |

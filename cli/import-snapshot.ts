@@ -43,7 +43,11 @@
  * operator can import SOS content as No notice in one run. On a node
  * whose library holds a notice and whose option does not show the
  * default on undecided datasets, the publish step refuses rows sent
- * without one. Rows already imported are left as they are, the
+ * without one, so before creating anything the importer reads the
+ * library and the option and refuses that run whole, dry run included,
+ * rather than leaving a draft behind for every row. An id the library
+ * does not hold is refused the same way, and both refusals list the
+ * library. Rows already imported are left as they are, the
  * `--update-existing` backfill included: a decision made since is not
  * the importer's to overwrite.
  *
@@ -301,6 +305,87 @@ function summarisePlan(
   }
 }
 
+interface NoticeLibraryEnvelope {
+  notices?: Array<{ id: string; label: string; isDefault: boolean }>
+}
+interface NodeSettingsEnvelope {
+  dataNotices?: { undecided?: string }
+}
+
+/**
+ * Whether the run's new rows can be published as `--data-notice` leaves
+ * them (`docs/DATA_DISCLAIMER_PLAN.md` §The publish rule), asked of the
+ * node before anything is created: null to go ahead, or the exit code
+ * after saying why not. Without this the publish step would refuse each
+ * row after its draft was created, leaving one stranded draft per row.
+ * An unreadable library is refused too (exit 1), since the importer
+ * cannot tell the run would succeed; a node without 0062 has no
+ * library, so only a run that names a notice is refused there.
+ */
+async function checkDataNoticeRun(
+  ctx: CommandContext,
+  dataNotice: string | undefined,
+  newRows: number,
+): Promise<number | null> {
+  if (newRows === 0) return null
+  const lib = await ctx.client.listDataNotices<NoticeLibraryEnvelope>()
+  if (!lib.ok) {
+    if (lib.status === 503 && lib.error === 'migration_missing') {
+      if (dataNotice === undefined) return null
+      ctx.stderr.write(
+        'This node has not applied catalog migration 0062, so it has no data notices: drop --data-notice. ' +
+          'No rows were imported.\n',
+      )
+      return 2
+    }
+    ctx.stderr.write(
+      `Could not read the node's data notices (${lib.status}): ${lib.error}` +
+        (lib.message ? ` — ${lib.message}` : '') +
+        '. No rows were imported.\n',
+    )
+    return 1
+  }
+  const notices = lib.body.notices ?? []
+  if (dataNotice === 'none') return null
+  if (dataNotice !== undefined) {
+    if (notices.some(n => n.id === dataNotice)) return null
+    ctx.stderr.write(`--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`)
+    writeLibrary(ctx, notices)
+    return 2
+  }
+  if (notices.length === 0) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok) {
+    ctx.stderr.write(
+      `Could not read the node's settings (${settings.status}): ${settings.error}` +
+        (settings.message ? ` — ${settings.message}` : '') +
+        '. No rows were imported.\n',
+    )
+    return 1
+  }
+  const fallback = settings.body.dataNotices?.undecided === 'default' ? notices.find(n => n.isDefault) : undefined
+  if (fallback) {
+    ctx.stdout.write(`  data notice on new rows: none chosen; the node shows its default (${fallback.label})\n`)
+    return null
+  }
+  ctx.stderr.write(
+    `This node's data-notice library holds ${notices.length} notice${notices.length === 1 ? '' : 's'} and ` +
+      'shows none on undecided datasets, so publishing these rows would be refused. ' +
+      'Re-run with --data-notice=<id> or --data-notice=none. No rows were imported.\n',
+  )
+  writeLibrary(ctx, notices)
+  return 2
+}
+
+function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {
+  if (notices.length === 0) {
+    ctx.stderr.write('  The library is empty: use --data-notice=none.\n')
+    return
+  }
+  ctx.stderr.write('  Data notices on this node:\n')
+  for (const n of notices) ctx.stderr.write(`    ${n.id}  ${n.label}${n.isDefault ? ' (default)' : ''}\n`)
+}
+
 export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   const listPath = resolve(getString(ctx.args.options, 'list') ?? DEFAULT_LIST_PATH)
   const enrichedPath = resolve(
@@ -373,6 +458,9 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
       `  data notice on new rows: ${dataNotice === 'none' ? 'No notice' : dataNotice}\n`,
     )
   }
+  const newRows = plan.outcomes.filter(o => o.kind === 'ok' && !index.has(o.row.legacyId)).length
+  const refused = await checkDataNoticeRun(ctx, dataNotice, newRows)
+  if (refused !== null) return refused
 
   if (dryRun) {
     ctx.stdout.write('\nDry run — no rows will be imported. Re-run without --dry-run to apply.\n')

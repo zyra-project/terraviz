@@ -77,7 +77,11 @@ wording, the plan now says what the code does:
 - **The CLI** sends a metadata file's `data_notice_id` as written, so
   `"none"` is *No notice* there too, and `import-snapshot
   --data-notice` applies to the rows it creates, never to rows already
-  imported.
+  imported. The importer reads the library and the option before it
+  creates anything, and refuses a run the publish rule would refuse
+  row by row, which would otherwise leave a draft behind for every
+  row. It also refuses an id the library does not hold, listing the
+  library either way.
 
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
