@@ -335,10 +335,15 @@ async function replaceDecorations(
   // a present field overwrites. The CLI sends the full set on each
   // PUT so a partial patch on the wire never silently drops rows it
   // didn't include.
+  //
+  // Each list is deduplicated first: the tables' primary keys refuse a
+  // repeat, and that refusal would come after the dataset row has been
+  // written, failing the request with no audit row for a write that
+  // landed (a notice taken off included).
   if (body.categories !== undefined) {
     await db.prepare('DELETE FROM dataset_categories WHERE dataset_id = ?').bind(id).run()
     for (const [facet, values] of Object.entries(body.categories ?? {})) {
-      for (const v of values) {
+      for (const v of new Set(values)) {
         await db
           .prepare(
             'INSERT INTO dataset_categories (dataset_id, facet, value) VALUES (?, ?, ?)',
@@ -350,7 +355,7 @@ async function replaceDecorations(
   }
   if (body.keywords !== undefined) {
     await db.prepare('DELETE FROM dataset_keywords WHERE dataset_id = ?').bind(id).run()
-    for (const k of body.keywords ?? []) {
+    for (const k of new Set(body.keywords ?? [])) {
       await db
         .prepare('INSERT INTO dataset_keywords (dataset_id, keyword) VALUES (?, ?)')
         .bind(id, k)
@@ -359,7 +364,7 @@ async function replaceDecorations(
   }
   if (body.tags !== undefined) {
     await db.prepare('DELETE FROM dataset_tags WHERE dataset_id = ?').bind(id).run()
-    for (const t of body.tags ?? []) {
+    for (const t of new Set(body.tags ?? [])) {
       await db
         .prepare('INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, ?)')
         .bind(id, t)
@@ -723,7 +728,7 @@ export async function createDataset(
         {
           field: 'data_notice_id',
           code: 'concurrent_update',
-          message: "The node's default data notice changed while saving. Reload and retry.",
+          message: "The node's default data notice changed while saving. Nothing was saved; send the request again.",
         },
       ],
     }
@@ -1218,9 +1223,10 @@ export async function updateDataset(
     }
     if (expected && (result.meta?.changes ?? 0) === 0) {
       // Nothing was written, and no other guard accounts for it: the
-      // notice moved and moved back between the read and the write (a
-      // default turned on then off), so the dataset reads as it did. Not
-      // a success either way: the edit was not applied.
+      // notice had moved when the write ran and moved back before the
+      // re-read above (a default turned on, then off), so the dataset
+      // reads as it did. Not a success: the edit was not applied. Sending
+      // the same request again is safe, since the row is as judged.
       return {
         ok: false,
         status: 409,
@@ -1228,7 +1234,7 @@ export async function updateDataset(
           {
             field: 'data_notice_id',
             code: 'concurrent_update',
-            message: "The dataset's data notice changed while saving. Reload and retry.",
+            message: "The dataset's data notice changed while saving. Nothing was saved; send the request again.",
           },
         ],
       }

@@ -168,6 +168,9 @@ interface FakeClientOptions {
   libraryError?: { status: number; error: string }
   /** The node's undecided option; `none` by default. */
   undecided?: 'none' | 'default'
+  /** Node settings as a build from before data notices answers them,
+   *  with no `dataNotices` key. */
+  settingsBeforeNotices?: boolean
 }
 
 function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; handles: FakeClientHandles } {
@@ -294,7 +297,9 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
   const getNodeSettings = vi.fn(async () => ({
     ok: true as const,
     status: 200,
-    body: { dataNotices: { undecided: opts.undecided ?? 'none', output: 'allow' } },
+    body: opts.settingsBeforeNotices
+      ? { features: {} }
+      : { dataNotices: { undecided: opts.undecided ?? 'none', output: 'allow' } },
   }))
 
   const stub = {
@@ -832,16 +837,24 @@ describe('runImportSnapshot --data-notice', () => {
       { status: 404, error: 'non_json_response' },
       { status: 200, error: 'non_json_response' },
     ]) {
-      const plain = fakeClient({ libraryError })
+      const plain = fakeClient({ libraryError, settingsBeforeNotices: true })
       const said = makeCtx(plain.client)
       expect(await runImportSnapshot(said.ctx)).toBe(0)
       expect(plain.handles.createDataset).toHaveBeenCalledTimes(2)
       expect(said.out.text()).toContain(`this node has no data-notice library (${libraryError.status})`)
-      const flagged = fakeClient({ libraryError })
+      const flagged = fakeClient({ libraryError, settingsBeforeNotices: true })
       const { ctx, err } = makeCtx(flagged.client, { 'data-notice': 'none' })
       expect(await runImportSnapshot(ctx)).toBe(2)
       expect(flagged.handles.createDataset).not.toHaveBeenCalled()
       expect(err.text()).toContain('a build from before data notices')
+
+      // The same answer from a node whose settings name data notices is
+      // a current node whose library read was blocked: a failure.
+      const current = fakeClient({ libraryError })
+      const blocked = makeCtx(current.client)
+      expect(await runImportSnapshot(blocked.ctx)).toBe(1)
+      expect(current.handles.createDataset).not.toHaveBeenCalled()
+      expect(blocked.err.text()).toContain(`Could not read the node's data notices (${libraryError.status})`)
     }
   })
 

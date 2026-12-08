@@ -7,8 +7,12 @@
  * Each method returns either `{ ok: true, status, body }` or
  * `{ ok: false, status, error, errors? }` so command handlers don't
  * need to throw — the CLI's exit-code mapping is "0 if ok, 1 if
- * not". Validation errors (400) come back with a populated
- * `errors` array; everything else carries a single `error` string.
+ * not". A refusal naming fields (a 400, and the 403 or 409 a data
+ * notice choice can draw) comes back with a populated `errors` array
+ * and `error: "http_error"`; everything else carries a single `error`
+ * string. Branch on `errors[].code` rather than the status: a create
+ * answers 409 both for a `legacy_id` already imported, which is final,
+ * and for `concurrent_update`, which is safe to send again.
  *
  * The client is generic over the response body type; commands cast
  * to the shape they expect. Cloudflare Pages Functions always emit
@@ -127,7 +131,9 @@ export class TerravizClient {
   }
 
   /** The node's data-notice library (`{ notices, undecidedDatasets }`),
-   *  readable by any publisher. 503 `migration_missing` without 0062. */
+   *  readable by any publisher. 503 `migration_missing` without 0062; a
+   *  build from before data notices has no such route (a 404, or the
+   *  app's page as `non_json_response`). */
   listDataNotices<T = unknown>(): Promise<Result<T>> {
     return this.request<T>('GET', '/api/v1/publish/data-notices')
   }

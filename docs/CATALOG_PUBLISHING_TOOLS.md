@@ -214,13 +214,15 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
-| Data notice | `data_notice_id` names a library entry, or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows its default on undecided datasets (field `data_notice`, code `required`). Taking a notice off needs an editor or admin, or a service token creating the dataset. A write that makes a choice is refused, with nothing written, when what it was judged against changed since its read (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update` ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
+| Data notice | `data_notice_id` names a library entry, or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows its default on undecided datasets (field `data_notice`, code `required`). Taking a notice off needs an editor or admin, or a service token creating the dataset. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Both use the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
 of `{ errors: [{ field, code, message }] }`; the form binds these
-to the corresponding inputs and surfaces them inline. The same
-shape is consumed by the authoring CLI (see below).
+to the corresponding inputs and surfaces them inline. A refusal tied
+to a field that is not a validation error, such as the data notice's
+403 and 409, uses the same body. The same shape is consumed by the
+authoring CLI (see below).
 
 Two cross-cutting policies sit on top of the per-field rules:
 

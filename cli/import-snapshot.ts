@@ -121,8 +121,8 @@ function readJson<T>(ctx: CommandContext, path: string): T {
  * next import-snapshot run to silently skip the row as
  * "already imported" — yet the draft is stuck and the operator
  * never sees the chip in the SPA. By filtering to status=published
- * the importer surfaces the 409 from createDataset on the next
- * run instead, which prints the existing draft id and gives the
+ * the importer surfaces the `legacy_id` 409 from createDataset on the
+ * next run instead, which prints the existing draft id and gives the
  * operator something actionable to clean up (raised by the 1d/L
  * Copilot review).
  */
@@ -331,7 +331,7 @@ async function checkDataNoticeRun(
   if (newRows === 0) return null
   const lib = await ctx.client.listDataNotices<NoticeLibraryEnvelope>()
   if (!lib.ok) {
-    const absent = libraryAbsence(lib)
+    const absent = await libraryAbsence(ctx, lib)
     if (absent) {
       if (dataNotice === undefined) {
         // Said, because it rests on reading an error as an old node, and a
@@ -398,12 +398,25 @@ async function checkDataNoticeRun(
  * notice to show and no rule refusing an undecided row, so a run making
  * no choice is fine. An error status with a body that is not JSON (an
  * Access or firewall page) is a failure, not an old build.
+ *
+ * A missing route is an inference, so `build` is confirmed before it is
+ * believed: the node-settings route predates data notices, and a build
+ * that has them names `dataNotices` in its answer. Anything else there
+ * (the key present, or the read failing) leaves it a failure, since a
+ * current node whose library read was blocked on its way would
+ * otherwise proceed and strand a draft per row.
  */
-function libraryAbsence(lib: { status: number; error: string }): 'migration' | 'build' | null {
+async function libraryAbsence(
+  ctx: CommandContext,
+  lib: { status: number; error: string },
+): Promise<'migration' | 'build' | null> {
   if (lib.status === 503 && lib.error === 'migration_missing') return 'migration'
-  if (lib.status === 404) return 'build'
-  if (lib.error === 'non_json_response' && lib.status >= 200 && lib.status < 300) return 'build'
-  return null
+  const routeMissing =
+    lib.status === 404 || (lib.error === 'non_json_response' && lib.status >= 200 && lib.status < 300)
+  if (!routeMissing) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok || typeof settings.body !== 'object' || settings.body === null) return null
+  return 'dataNotices' in settings.body ? null : 'build'
 }
 
 function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {

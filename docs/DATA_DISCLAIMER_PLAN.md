@@ -89,9 +89,10 @@ wording, the plan now says what the code does:
   the removal gate no longer passes, else 409 `concurrent_update` on
   `data_notice_id`. Without this, a save sending back the notice it
   read would restore it over another admin's change, with a fresh
-  decision stamp and no change in the audit row. A change undone
-  before the write lands (a default turned on, then off) is refused
-  too, since the write did not land. A create that makes
+  decision stamp and no change in the audit row. A change in place
+  when the write ran and undone before the server looked again (a
+  default turned on, then off) is refused too, since nothing was
+  written; sending the same request again is safe. A create that makes
   a choice holds the default an undecided dataset shows the same way
   (`INSERT … SELECT … WHERE`), since a new dataset is undecided until
   it lands, and is refused with nothing written by the same rule:
@@ -102,7 +103,10 @@ wording, the plan now says what the code does:
   reckon with. On create it is the snapshot importer marking SOS
   content *No notice*, which has to work; on a dataset that exists it
   is refused, so a leaked token that cannot reword the library cannot
-  strip notices from the catalog one dataset at a time either.
+  take a notice off a dataset in place. It can still delete a dataset
+  and create it again as *No notice*, slug and `legacy_id` included,
+  since the gate reads only the row being written (found in review;
+  question 17).
 - **The decision stamp moves only when the choice does,** so the
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
@@ -1642,6 +1646,19 @@ propagation 15):
     before. Closing the first means a rule about which notice may
     replace which; closing the second means remembering a decision
     past its row. Both are audited, so neither is silent.
+    The security review of the 1a follow-ups widened both. A service
+    token reaches further than an author: it can swap the strictest
+    notice for the mildest on every dataset, and delete a dataset and
+    create it again as *No notice* with the option **on**, since its
+    create exemption reads only the new row. Assigning an entry the
+    library holds but cannot read (a hand-edited row the read path
+    drops) is a removal the gate does not see. And with the option off,
+    an author can mark undecided datasets *No notice* before an admin
+    turns the default on, keeping them out of it; no delete is needed.
+    The audit rows for a single dataset's choice are written after the
+    write, best effort (above), so "audited" holds unless that write
+    fails; a repeated tag, which used to fail it on purpose, no longer
+    does.
 
 Follow-ups 1a leaves for 1c:
 - An undecided filter on the publisher datasets list
@@ -1654,7 +1671,15 @@ Follow-ups 1a leaves for 1c:
   next save and remove that notice, and the server would allow it,
   since an editor may take one off. The server cannot tell a stale
   `null` from a meant one; the form can, by sending only what the
-  editor changed.
+  editor changed. The WordPress plugin's `PublishClient.php` needs the
+  same rule if it ever saves a dataset it read.
+- **The form reads the notice refusals.** A choice can draw a 403
+  `forbidden` or a 409 `concurrent_update` on `data_notice_id`, in the
+  field envelope (`src/ui/publisher/api.ts` sends only 400 and 409 to
+  the form's validation path today, and `sectionForField` maps neither
+  `data_notice_id` nor `metadata`). On `concurrent_update` the form
+  offers to save again rather than to reload, since the race was in
+  the server's own read and a reload would discard the edit.
 
 And one check before 1d ships: the user-agent token each supported
 Second Life viewer sends, verified in-world.

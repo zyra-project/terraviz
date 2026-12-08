@@ -544,6 +544,45 @@ describe('changing the choice on update', () => {
     expect(audits(sqlite, 'dataset.update')).toHaveLength(before)
   })
 
+  it('audits a notice taken off when the body repeats a tag, keyword or category', async () => {
+    // A repeat would fail on the decoration tables' keys after the row
+    // was written, ending the request before its audit row.
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    const res = await onUpdateDataset(
+      ctx({
+        env,
+        method: 'PUT',
+        url: `https://localhost/api/v1/publish/datasets/${id}`,
+        id,
+        publisher: EDITOR,
+        body: { data_notice_id: 'none', tags: ['t', 't'], keywords: ['k', 'k'], categories: { Theme: ['Air', 'Air'] } },
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(noticeColumns(sqlite, id).data_notice_id).toBeNull()
+    const [audit] = audits(sqlite, 'dataset.update')
+    expect(audit.metadata.dataNotice).toEqual({ from: 'N1', to: 'none', shownBefore: 'N1' })
+    expect(sqlite.prepare('SELECT tag FROM dataset_tags WHERE dataset_id = ?').all(id)).toEqual([{ tag: 't' }])
+    expect(sqlite.prepare('SELECT keyword FROM dataset_keywords WHERE dataset_id = ?').all(id)).toEqual([{ keyword: 'k' }])
+    expect(sqlite.prepare('SELECT value FROM dataset_categories WHERE dataset_id = ?').all(id)).toEqual([{ value: 'Air' }])
+
+    // And on create, where the dataset is new.
+    setUndecided(sqlite, 'none')
+    const created = await onCreateDataset(
+      ctx({
+        env,
+        method: 'POST',
+        url: 'https://localhost/api/v1/publish/datasets',
+        publisher: EDITOR,
+        body: { ...DRAFT, data_notice_id: 'none', tags: ['t', 't'] },
+      }),
+    )
+    expect(created.status).toBe(201)
+    expect(audits(sqlite, 'dataset.create').at(-1)?.metadata.dataNotice).toEqual({ from: 'undecided', to: 'none', shownBefore: null })
+  })
+
   it('refuses a write whose notice moved and moved back, since nothing was written', async () => {
     const { sqlite, env } = setup()
     addNotice(sqlite, 'D1', { isDefault: true })
