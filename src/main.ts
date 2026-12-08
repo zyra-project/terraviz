@@ -2450,8 +2450,11 @@ class InteractiveSphere {
 
     const screen = document.getElementById('loading-screen')
     if (screen) {
+      // `role="alert"`: the screen is not a live region, and this
+      // replaces its status line, so without it a screen reader hears
+      // nothing and nothing takes focus. An alert is read as it is added.
       screen.innerHTML = `
-        <div style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
+        <div role="alert" style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
           <div style="font-size:2.5rem;margin-bottom:0.75rem;" aria-hidden="true">&#x1F30D;</div>
           <h1 style="font-size:1.1rem;margin:0 0 0.75rem;color:#fff;">WebGL 2 is not available</h1>
           <p style="font-size:0.8rem;line-height:1.5;color:#aaa;margin:0 0 1.25rem;">
@@ -2493,18 +2496,20 @@ class InteractiveSphere {
       if (screen) {
         // Said through the status line alone (`#loading-status`). The
         // screen itself is not a live region and is never marked busy:
-        // it was both, and clearing the flag here had NVDA in Chrome
-        // read the whole screen again just as the catalog's search box
-        // took focus, which cut it off.
+        // it was both, and NVDA in Chrome was heard to skip and start
+        // over here, most likely because clearing the flag had the
+        // screen read again just as the catalog's search box took focus.
         this.setLoadingStatus('Ready', 100)
         this.loadingHideTimer = setTimeout(() => {
           this.loadingHideTimer = null
           screen.style.opacity = ''
           screen.classList.add('fade-out')
-          // The first-launch privacy notice is said now, after the
-          // catalog search box's autofocus (200 ms), which would cut it
-          // off if it were said while the notice is built during boot.
-          // Once only; a no-op on every later hide.
+          // The first-launch privacy notice is said now rather than
+          // while it is built during boot, where the catalog search
+          // box taking focus would cut it off. That focus normally
+          // lands first (200 ms after the browse panel is drawn,
+          // against this timer's 300 ms). Once only; a no-op on every
+          // later hide.
           announceDisclosureBanner()
           // The screen's own fade only: `transitionend` bubbles, and the
           // progress fill and the tagline transition inside it too, so
@@ -2525,7 +2530,11 @@ class InteractiveSphere {
   /** Update the loading screen status message and progress bar. */
   private setLoadingStatus(message: string, progress?: number): void {
     const statusEl = document.getElementById('loading-status')
-    if (statusEl) statusEl.textContent = message
+    // The status line is the screen's only live region. A progress
+    // tick repeats the same line many times, and a write replaces the
+    // text node even when the words match, which a screen reader may
+    // read again, so only a new line is written.
+    if (statusEl && statusEl.textContent !== message) statusEl.textContent = message
     if (progress !== undefined) {
       const track = document.querySelector('.loading-progress-track')
       if (track) track.setAttribute('aria-valuenow', String(Math.round(progress)))
@@ -4482,6 +4491,10 @@ class InteractiveSphere {
     syncToolsMenuState({ labels: false, borders: false, terrain: false, autoRotate: false })
     this.clearDatasetUrl('push')
 
+    // Said here, as the dataset loads say theirs: the screen comes
+    // back with its status line already written, and a live region
+    // shown with its text in it is not read out.
+    this.announce('Loading Earth\u2026')
     this.showLoadingScreen('Loading Earth\u2026', 20)
     if (this.renderer) {
       const cloudUrl = CLOUD_TEXTURE_URL

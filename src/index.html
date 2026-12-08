@@ -22,11 +22,12 @@
 <body>
     <a href="#container" class="skip-link" data-i18n="app.skipLink">Skip to globe visualization</a>
 
-    <!-- Not a live region, and never aria-busy: only #loading-status
-         below is announced. When the screen was a live region marked
-         busy, clearing the flag had NVDA in Chrome read the whole screen
-         again, title and all, just as the catalog's search box took
-         focus, which cut it off (src/main.ts, setLoading). -->
+    <!-- Not a live region, and never aria-busy: #loading-status below
+         is its only live region. The screen was an assertive live region
+         marked busy, and at the end of loading NVDA in Chrome was heard
+         to skip and start over, most likely because clearing the flag
+         had the screen read again just as the catalog's search box took
+         focus (src/main.ts, setLoading). -->
     <div id="loading-screen">
         <div class="loading-globe" aria-hidden="true">
             <div class="loading-globe-inner"></div>
