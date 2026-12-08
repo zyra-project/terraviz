@@ -177,9 +177,13 @@ const ARROW_OWNERS = [EDITABLE, 'video[controls], audio[controls]', MOVABLE_POIN
  *  link sits in rather than acting somewhere else. */
 const SPACE_OWNERS = [ARROW_OWNERS, 'button, a[href], summary', byRole(SPACE_OWNER_ROLES)].join(', ')
 
-/** Places whose keys are their own: a dialog, and the open browse
- *  panel, whose catalog views (graph, map, timeline) take the arrows. */
-const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden)'
+/** Places whose keys are their own: a dialog, the open browse panel,
+ *  whose catalog views (graph, map, timeline) take the arrows, and the
+ *  first-launch privacy banner, which scrolls from its buttons when its
+ *  height cap is reached. Without it, with a video loaded (a first visit
+ *  through a shared `/dataset/…` link), Home, End and the arrows on
+ *  "Got it" drove the dataset rather than the banner. */
+const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden), #disclosure-banner'
 
 /** The parts of a `KeyboardEvent` the decision reads. */
 export type ShortcutKeyEvent = Pick<
@@ -203,7 +207,8 @@ export type ShortcutKeyEvent = Pick<
  *     handler before this one already took it. That includes the
  *     globe: MapLibre takes the arrows on a focused map to pan it, so
  *     there they move the view and step nothing;
- *   - focus is inside a dialog or the open browse panel;
+ *   - focus is inside a dialog, the open browse panel or the
+ *     first-launch privacy banner;
  *   - for Space, focus is on something it acts on or belongs to;
  *   - for the others, focus is in a field, a media player or a widget
  *     that moves by arrow (a list, a menu, a tab list, a slider).

@@ -19,10 +19,25 @@
  * touch the URL, body classes, or browse-panel visibility — those
  * live in `main.ts` so the state machine has a single source of
  * truth.
+ *
+ * It does publish one layout fact: while the control is on screen,
+ * `--catalog-tabs-bottom` on `<html>` holds its bottom edge, in
+ * viewport pixels. The first-launch privacy banner is pinned to the
+ * same top-centre spot and is the higher layer, so it used to hide
+ * the control entirely (#133). It now sits just below this edge
+ * (`privacy-ui.css`), and the control never moves for it. The edge
+ * is **measured** (`publishLayoutPx`), not derived from the CSS,
+ * because the control's height follows the browser's font size as
+ * well as `--ui-scale`. The window's `resize` matters here: a move
+ * alone, with no change of size, is what no `ResizeObserver` reports
+ * (the phone-portrait media query both moves the control up and
+ * shrinks it, so there the observer fires as well). The property
+ * name appears in this module, in `privacy-ui.css`, and in the smoke
+ * check.
  */
 
 import { t, tAttr } from '../i18n'
-import { escapeHtml } from './domUtils'
+import { escapeHtml, publishLayoutPx } from './domUtils'
 
 export interface CatalogTabsCallbacks {
   /** User clicked the Catalog tab — open the browse panel and
@@ -34,6 +49,26 @@ export interface CatalogTabsCallbacks {
 }
 
 const HOST_ID = 'catalog-tabs'
+
+/** Custom property on `<html>` holding the control's bottom edge (px)
+ *  while it is on screen. Absent otherwise. */
+export const TABS_BOTTOM_VAR = '--catalog-tabs-bottom'
+
+/** Stops keeping `TABS_BOTTOM_VAR` current, and clears it. Null while
+ *  not watching. */
+let stopWatchingEdge: (() => void) | null = null
+
+/** Publish the edge now and keep it current. */
+function watchEdge(host: HTMLElement): void {
+  unwatchEdge()
+  stopWatchingEdge = publishLayoutPx(host, TABS_BOTTOM_VAR, (box) => box.bottom)
+}
+
+/** Stop watching and clear the edge. Idempotent. */
+function unwatchEdge(): void {
+  stopWatchingEdge?.()
+  stopWatchingEdge = null
+}
 
 /**
  * Mount the segmented control under `#ui`. Always rebuilds the
@@ -47,6 +82,7 @@ export function initCatalogTabs(callbacks: CatalogTabsCallbacks): void {
 
   const existing = document.getElementById(HOST_ID)
   if (existing) existing.remove()
+  unwatchEdge()
 
   const host = document.createElement('div')
   host.id = HOST_ID
@@ -89,12 +125,16 @@ function getHost(): HTMLElement | null {
 
 /** Reveal the tab control. */
 export function showCatalogTabs(): void {
-  getHost()?.classList.remove('hidden')
+  const host = getHost()
+  if (!host) return
+  host.classList.remove('hidden')
+  watchEdge(host)
 }
 
 /** Hide the tab control without unmounting. */
 export function hideCatalogTabs(): void {
   getHost()?.classList.add('hidden')
+  unwatchEdge()
 }
 
 /**
