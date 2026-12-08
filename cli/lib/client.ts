@@ -12,8 +12,11 @@
  *
  * The client is generic over the response body type; commands cast
  * to the shape they expect. Cloudflare Pages Functions always emit
- * JSON for these endpoints, so a non-JSON 5xx body collapses to a
- * synthetic `error: "non_json_response"` envelope.
+ * JSON for these endpoints, so a body that is not JSON, whatever its
+ * status, collapses to a synthetic `error: "non_json_response"`
+ * envelope with the real status. That includes a 2xx: a path no
+ * function serves gets the app's own page, which is how
+ * `import-snapshot` recognises a node too old to have a route.
  */
 
 import { authHeaders, type CliConfig } from './config'

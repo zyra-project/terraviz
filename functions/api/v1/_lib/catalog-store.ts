@@ -393,12 +393,6 @@ export const PUBLIC_DATASET_PREDICATE = "visibility = 'public' AND is_hidden = 0
 export const DATA_NOTICE_COLUMNS =
   'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
 
-/** The id of the notice a `datasets` row resolves to, or NULL for none:
- *  the rule above as one expression. Shared by the join, the bulk
- *  assignment's touch (`data-notice-store.ts`) and the dataset write's
- *  removal guard (`dataset-mutations.ts`). The library and option
- *  writes restate the rule for the one case each can change, and tests
- *  hold those restatements to this. */
 /** The id of the notice an undecided dataset shows, or NULL for none:
  *  the default entry while the node's option is `default`. Part of
  *  {@link RESOLVED_DATA_NOTICE_ID_SQL}, and read on its own by a write
@@ -408,6 +402,13 @@ export const DATA_NOTICE_COLUMNS =
 export const UNDECIDED_DATA_NOTICE_ID_SQL = `(CASE WHEN (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
            THEN (SELECT id FROM data_notices WHERE is_default = 1)
       END)`
+
+/** The id of the notice a `datasets` row resolves to, or NULL for none:
+ *  the rule at {@link DATA_NOTICE_COLUMNS} as one expression. Shared by the join, the bulk
+ *  assignment's touch (`data-notice-store.ts`) and the dataset write's
+ *  removal guard (`dataset-mutations.ts`). The library and option
+ *  writes restate the rule for the one case each can change, and tests
+ *  hold those restatements to this. */
 export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
       datasets.data_notice_id,
       CASE WHEN datasets.data_notice_decided_at IS NULL

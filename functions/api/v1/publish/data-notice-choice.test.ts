@@ -543,6 +543,28 @@ describe('changing the choice on update', () => {
     expect(res.status).toBe(409)
     expect(audits(sqlite, 'dataset.update')).toHaveLength(before)
   })
+
+  it('refuses a write whose notice moved and moved back, since nothing was written', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'D1', { isDefault: true })
+    const id = await make(env, ADMIN)
+    // The default is turned on before the write, so the write's guard
+    // holds the row back, and off again before the re-read, which finds
+    // the dataset as it was read.
+    const aba = raceBefore(
+      raceBefore(env, sqlite, 'UPDATE datasets SET', "UPDATE node_settings SET data_notice_undecided = 'default'"),
+      sqlite,
+      'SELECT data_notice_id AS id',
+      "UPDATE node_settings SET data_notice_undecided = 'none'",
+    )
+    expect(await updateDataset(aba as never, EDITOR, id, { title: 'Moved back', data_notice_id: 'none' })).toMatchObject({
+      ok: false,
+      status: 409,
+      errors: [{ field: 'data_notice_id', code: 'concurrent_update' }],
+    })
+    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: null, data_notice_decided_at: null })
+    expect(sqlite.prepare('SELECT title FROM datasets WHERE id = ?').get(id)).toEqual({ title: DRAFT.title })
+  })
 })
 
 describe('the publish rule', () => {

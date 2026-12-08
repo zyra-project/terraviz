@@ -419,9 +419,21 @@ function mayTakeNoticeOff(publisher: PublisherRow, creating: boolean): boolean {
 }
 
 /** What a create or update writes to the notice columns: the id to
- *  record (null is "No notice"), stamped as a decision. */
+ *  record (null is "No notice"), stamped as a decision, and what the
+ *  write must hold to land. */
 interface NoticeWrite {
   id: string | null
+  /** The choice and the shown notice as read, which the write holds (an
+   *  update in its WHERE, a create as the default an undecided dataset
+   *  shows). `change`, the audit row and the removal gate are judged
+   *  from them, so a write landing after another writer changed either
+   *  would record the wrong change, or none, or take a notice off that
+   *  the gate would refuse. Required, so no write can go unguarded. */
+  expect: { id: string | null; decided: boolean; shown: string | null }
+  /** The write records "No notice" for a caller who may not take a
+   *  notice off, allowed only because the dataset showed none when
+   *  read; a refused write is answered 403 rather than 409. */
+  guardRemoval: boolean
 }
 
 type NoticeChoiceOutcome =
@@ -430,19 +442,7 @@ type NoticeChoiceOutcome =
       ok: true
       /** Absent: the notice columns are left as they are. */
       write?: NoticeWrite
-      /** The write records "No notice" for a caller who may not take a
-       *  notice off, allowed only because the dataset showed none when
-       *  read; a refused write is answered 403 rather than 409. */
-      guardRemoval?: boolean
       change?: DataNoticeChange
-      /** Whenever the notice columns are written: the choice and the
-       *  shown notice as read, which the write holds (an update in its
-       *  WHERE, a create as the default an undecided dataset shows).
-       *  `change`, the audit row and the removal gate are judged from
-       *  them, so a write landing after another writer changed either
-       *  would record the wrong change, or none, or take a notice off
-       *  that the gate would refuse. */
-      expect?: { id: string | null; decided: boolean; shown: string | null }
     }
 
 /**
@@ -499,14 +499,16 @@ async function checkDataNoticeChoice(
   const after = chosen ?? 'none'
   return {
     ok: true,
-    write: { id: chosen },
-    guardRemoval: chosen === null && !mayRemove,
-    change: after === before ? undefined : { from: before, to: after, shownBefore },
-    expect: {
-      id: current?.data_notice_id ?? null,
-      decided: current?.data_notice_decided_at != null,
-      shown: shownBefore,
+    write: {
+      id: chosen,
+      expect: {
+        id: current?.data_notice_id ?? null,
+        decided: current?.data_notice_decided_at != null,
+        shown: shownBefore,
+      },
+      guardRemoval: chosen === null && !mayRemove,
     },
+    change: after === before ? undefined : { from: before, to: after, shownBefore },
   }
 }
 
@@ -599,10 +601,11 @@ export async function createDataset(
   // A new dataset is undecided until this lands, so the notice it showed
   // before the choice is the node's undecided default, and the removal
   // gate and the audit row were judged against that default as read.
-  // The insert holds it, as an update holds its row: a default turned on
-  // or moved since the read leaves nothing written, and the caller is
-  // refused below (403 when the gate no longer passes, else 409).
-  const noticeExpect = noticeChosen ? noticeChoice.expect : undefined
+  // The insert holds it, as an update holds its row: a default turned
+  // on, off or moved since the read leaves nothing written, and the
+  // caller is refused below (403 when the gate no longer passes, else
+  // 409).
+  const noticeExpect = noticeWrite?.expect
   const noticeGuard = noticeExpect ? `\n       WHERE ${UNDECIDED_DATA_NOTICE_ID_SQL} IS ?` : ''
   const insert = db
     .prepare(
@@ -712,7 +715,7 @@ export async function createDataset(
     const held = await db
       .prepare(`SELECT ${UNDECIDED_DATA_NOTICE_ID_SQL} AS shown`)
       .first<{ shown: string | null }>()
-    if (noticeChoice.guardRemoval && held?.shown) return noticeRemovalForbidden()
+    if (noticeWrite?.guardRemoval && held?.shown) return noticeRemovalForbidden()
     return {
       ok: false,
       status: 409,
@@ -1109,7 +1112,7 @@ export async function updateDataset(
   // the caller is refused below (403 when the gate no longer passes,
   // else 409), rather than overwriting it unaudited.
   const noticeBinds: unknown[] = []
-  const expected = noticeChoice.expect
+  const expected = noticeWrite?.expect
   if (expected) {
     whereSql +=
       ' AND data_notice_id IS ? AND (data_notice_decided_at IS NOT NULL) = ?' +
@@ -1160,7 +1163,7 @@ export async function updateDataset(
       if (!held) {
         return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
       }
-      if (noticeChoice.guardRemoval && held.shown) return noticeRemovalForbidden()
+      if (noticeWrite?.guardRemoval && held.shown) return noticeRemovalForbidden()
       if (held.id !== expected.id || Boolean(held.decided) !== expected.decided || held.shown !== expected.shown) {
         return {
           ok: false,
@@ -1209,6 +1212,23 @@ export async function updateDataset(
               `a concurrent upload stamped the row between the freshness check ` +
               `and the apply step. Wait for the "Transcoding…" badge to clear, ` +
               `then retry.`,
+          },
+        ],
+      }
+    }
+    if (expected && (result.meta?.changes ?? 0) === 0) {
+      // Nothing was written, and no other guard accounts for it: the
+      // notice moved and moved back between the read and the write (a
+      // default turned on then off), so the dataset reads as it did. Not
+      // a success either way: the edit was not applied.
+      return {
+        ok: false,
+        status: 409,
+        errors: [
+          {
+            field: 'data_notice_id',
+            code: 'concurrent_update',
+            message: "The dataset's data notice changed while saving. Reload and retry.",
           },
         ],
       }

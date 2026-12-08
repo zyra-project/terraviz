@@ -333,7 +333,14 @@ async function checkDataNoticeRun(
   if (!lib.ok) {
     const absent = libraryAbsence(lib)
     if (absent) {
-      if (dataNotice === undefined) return null
+      if (dataNotice === undefined) {
+        // Said, because it rests on reading an error as an old node, and a
+        // dry run should show that reading before anything is created.
+        ctx.stdout.write(
+          `  data notice on new rows: none chosen; this node has no data-notice library (${lib.status})\n`,
+        )
+        return null
+      }
       ctx.stderr.write(
         (absent === 'migration'
           ? 'This node has not applied catalog migration 0062, so it has no data notices'
@@ -349,7 +356,7 @@ async function checkDataNoticeRun(
     )
     return 1
   }
-  const notices = lib.body.notices ?? []
+  const notices = lib.body?.notices ?? []
   if (dataNotice === 'none') return null
   if (dataNotice !== undefined) {
     if (notices.some(n => n.id === dataNotice)) return null
@@ -367,7 +374,7 @@ async function checkDataNoticeRun(
     )
     return 1
   }
-  const fallback = settings.body.dataNotices?.undecided === 'default' ? notices.find(n => n.isDefault) : undefined
+  const fallback = settings.body?.dataNotices?.undecided === 'default' ? notices.find(n => n.isDefault) : undefined
   if (fallback) {
     ctx.stdout.write(`  data notice on new rows: none chosen; the node shows its default (${fallback.label})\n`)
     return null
@@ -387,8 +394,10 @@ async function checkDataNoticeRun(
  * (503 `migration_missing`). `build`: the node runs a build from before
  * data notices, which has no such route, so the request is a 404 or
  * falls through to the app's own page (a 2xx that is not JSON, Pages'
- * answer for a path no function serves). Either way the node shows no
- * notice and publishes no row by one, so a run making no choice is fine.
+ * answer for a path no function serves). Either way the node has no
+ * notice to show and no rule refusing an undecided row, so a run making
+ * no choice is fine. An error status with a body that is not JSON (an
+ * Access or firewall page) is a failure, not an old build.
  */
 function libraryAbsence(lib: { status: number; error: string }): 'migration' | 'build' | null {
   if (lib.status === 503 && lib.error === 'migration_missing') return 'migration'

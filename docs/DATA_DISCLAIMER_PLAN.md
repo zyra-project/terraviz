@@ -89,7 +89,9 @@ wording, the plan now says what the code does:
   the removal gate no longer passes, else 409 `concurrent_update` on
   `data_notice_id`. Without this, a save sending back the notice it
   read would restore it over another admin's change, with a fresh
-  decision stamp and no change in the audit row. A create that makes
+  decision stamp and no change in the audit row. A change undone
+  before the write lands (a default turned on, then off) is refused
+  too, since the write did not land. A create that makes
   a choice holds the default an undecided dataset shows the same way
   (`INSERT … SELECT … WHERE`), since a new dataset is undecided until
   it lands, and is refused with nothing written by the same rule:

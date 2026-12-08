@@ -833,8 +833,10 @@ describe('runImportSnapshot --data-notice', () => {
       { status: 200, error: 'non_json_response' },
     ]) {
       const plain = fakeClient({ libraryError })
-      expect(await runImportSnapshot(makeCtx(plain.client).ctx)).toBe(0)
+      const said = makeCtx(plain.client)
+      expect(await runImportSnapshot(said.ctx)).toBe(0)
       expect(plain.handles.createDataset).toHaveBeenCalledTimes(2)
+      expect(said.out.text()).toContain(`this node has no data-notice library (${libraryError.status})`)
       const flagged = fakeClient({ libraryError })
       const { ctx, err } = makeCtx(flagged.client, { 'data-notice': 'none' })
       expect(await runImportSnapshot(ctx)).toBe(2)
@@ -850,6 +852,8 @@ describe('runImportSnapshot --data-notice', () => {
       { status: 500, error: 'internal' },
       { status: 502, error: 'non_json_response' },
       { status: 503, error: 'unavailable' },
+      { status: 401, error: 'non_json_response' },
+      { status: 403, error: 'non_json_response' },
     ]) {
       const { client, handles } = fakeClient({ libraryError })
       const { ctx, err } = makeCtx(client)
