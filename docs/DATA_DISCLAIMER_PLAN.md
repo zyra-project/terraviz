@@ -73,9 +73,16 @@ wording, the plan now says what the code does:
   write: its assigned notice, or the default an undecided dataset
   shows while the option is on, a create included. Without the second
   half an author could clear the node's default by creating or saving
-  a dataset as *No notice*. The update holds the same rule in its
-  `WHERE`, so a notice assigned (or a default turned on) between the
-  read and the write is refused rather than overwritten.
+  a dataset as *No notice*.
+- **An update holds the notice it read.** Its `WHERE` requires the
+  dataset's choice and the notice it shows to be what the route read,
+  since the removal gate and the audit row's change were both judged
+  against them. A notice assigned or taken off, or a default set or
+  moved, between the read and the write refuses it: 403 when the
+  removal gate no longer passes, else 409 `concurrent_update` on
+  `data_notice_id`. Without this, a save sending back the notice it
+  read would restore it over another admin's change, with a fresh
+  decision stamp and no change in the audit row.
 - **A service token may take a notice off only on create.** It holds
   `content.publish.any`, which the plan's "editor or admin" did not
   reckon with. On create it is the snapshot importer marking SOS

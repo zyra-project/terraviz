@@ -433,6 +433,62 @@ describe('changing the choice on update', () => {
     ])
     expect(rows[0].metadata.fields).toEqual(['data_notice_id'])
   })
+
+  it('refuses a write whose notice changed since the read, rather than overwriting it unaudited', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N2')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    const read = noticeColumns(sqlite, id)
+    const concurrent = (action: string) => raceBefore(env, sqlite, 'UPDATE datasets SET', action)
+    const assignN2 = `UPDATE datasets SET data_notice_id = 'N2' WHERE id = '${id}'`
+    const conflict = { ok: false, status: 409, errors: [{ field: 'data_notice_id', code: 'concurrent_update' }] }
+
+    // Read with N1, written after another admin assigned N2: sending N1
+    // back would restore it, stamp a new decision and record no change.
+    expect(await updateDataset(concurrent(assignN2) as never, ADMIN, id, { title: 'Raced', data_notice_id: 'N1' })).toMatchObject(conflict)
+    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: 'N2', data_notice_decided_at: read.data_notice_decided_at })
+    expect(sqlite.prepare('SELECT title FROM datasets WHERE id = ?').get(id)).toEqual({ title: DRAFT.title })
+
+    // An editor taking it off: the audit would name N1 as what came off.
+    sqlite.prepare("UPDATE datasets SET data_notice_id = 'N1' WHERE id = ?").run(id)
+    expect(await updateDataset(concurrent(assignN2) as never, EDITOR, id, { data_notice_id: 'none' })).toMatchObject(conflict)
+    expect(noticeColumns(sqlite, id).data_notice_id).toBe('N2')
+
+    // An undecided dataset whose shown default moved: the audit would
+    // name the old default as what visitors saw.
+    addNotice(sqlite, 'D1', { isDefault: true })
+    addNotice(sqlite, 'D2')
+    setUndecided(sqlite, 'default')
+    const undecided = await make(env, ADMIN)
+    const moveDefault = "UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D2'"
+    expect(await updateDataset(concurrent(moveDefault) as never, ADMIN, undecided, { data_notice_id: 'N1' })).toMatchObject(conflict)
+    expect(noticeColumns(sqlite, undecided)).toMatchObject({ data_notice_id: null, data_notice_decided_at: null })
+
+    // Assigned without a stamp since the read (a hand edit), showing the
+    // same default: only the id moved.
+    const handEdit = `UPDATE datasets SET data_notice_id = 'D2' WHERE id = '${undecided}'`
+    expect(await updateDataset(concurrent(handEdit) as never, ADMIN, undecided, { data_notice_id: 'N1' })).toMatchObject(conflict)
+    expect(noticeColumns(sqlite, undecided).data_notice_id).toBe('D2')
+
+    // Given No notice since the read, while undecided datasets show
+    // nothing: only the decision moved, and the audit would say the
+    // dataset was undecided.
+    setUndecided(sqlite, 'none')
+    sqlite.prepare('UPDATE datasets SET data_notice_id = NULL WHERE id = ?').run(undecided)
+    const decideNone = `UPDATE datasets SET data_notice_decided_at = '${OLD}' WHERE id = '${undecided}'`
+    expect(await updateDataset(concurrent(decideNone) as never, ADMIN, undecided, { data_notice_id: 'N1' })).toMatchObject(conflict)
+    expect(noticeColumns(sqlite, undecided)).toMatchObject({ data_notice_id: null, data_notice_decided_at: OLD })
+
+    // Through the route, a refused write leaves no audit row.
+    const before = audits(sqlite, 'dataset.update').length
+    const racing = concurrent(`UPDATE datasets SET data_notice_id = 'N1' WHERE id = '${id}'`)
+    const res = await onUpdateDataset(
+      ctx({ env: racing, method: 'PUT', url: `https://localhost/api/v1/publish/datasets/${id}`, id, publisher: ADMIN, body: { data_notice_id: 'N2' } }),
+    )
+    expect(res.status).toBe(409)
+    expect(audits(sqlite, 'dataset.update')).toHaveLength(before)
+  })
 })
 
 describe('the publish rule', () => {

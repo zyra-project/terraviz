@@ -432,9 +432,15 @@ type NoticeChoiceOutcome =
       write?: NoticeWrite
       /** The write records "No notice" for a caller who may not take a
        *  notice off, allowed only because the dataset showed none when
-       *  read; the UPDATE re-checks that in SQL. */
+       *  read; a refused write is answered 403 rather than 409. */
       guardRemoval?: boolean
       change?: DataNoticeChange
+      /** On an update that writes the notice columns: the choice and
+       *  the shown notice as read, which the UPDATE holds in its WHERE.
+       *  `change` and the audit row are computed from them, so a write
+       *  landing after another writer changed either would record the
+       *  wrong change, or none. */
+      expect?: { id: string | null; decided: boolean; shown: string | null }
     }
 
 /**
@@ -494,6 +500,9 @@ async function checkDataNoticeChoice(
     write: { id: chosen },
     guardRemoval: chosen === null && !mayRemove,
     change: after === before ? undefined : { from: before, to: after, shownBefore },
+    ...(current
+      ? { expect: { id: current.data_notice_id ?? null, decided: current.data_notice_decided_at != null, shown: shownBefore } }
+      : {}),
   }
 }
 
@@ -1062,12 +1071,19 @@ export async function updateDataset(
   if (needsTranscodingGuard) {
     whereSql += ' AND (transcoding IS NULL OR transcoding = 0)'
   }
-  // A caller who may not take a notice off was let record "No notice"
-  // because the dataset showed none when read. Hold that in the write:
-  // a notice assigned, or a default set, since the read leaves the row
-  // untouched and the caller is refused below.
-  if (noticeChoice.guardRemoval) {
-    whereSql += ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS NULL`
+  // The notice as read must still be the notice when the row is
+  // written: the change the audit row records, and the removal gate,
+  // were both judged against it. A notice assigned or taken off, or a
+  // default set or moved, since the read leaves the row untouched, and
+  // the caller is refused below (403 when the gate no longer passes,
+  // else 409), rather than overwriting it unaudited.
+  const noticeBinds: unknown[] = []
+  const expected = noticeChoice.expect
+  if (expected) {
+    whereSql +=
+      ' AND data_notice_id IS ? AND (data_notice_decided_at IS NOT NULL) = ?' +
+      ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS ?`
+    noticeBinds.push(expected.id, expected.decided ? 1 : 0, expected.shown)
   }
   // A workflow/publisher can change metadata between the SELECT and UPDATE.
   // Compare the inputs to merged validation atomically (IS is null-safe),
@@ -1091,25 +1107,42 @@ export async function updateDataset(
     try {
       result = await db
         .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
-        .bind(...binds, id, ...metadataBinds)
+        .bind(...binds, id, ...noticeBinds, ...metadataBinds)
         .run()
     } catch (err) {
       if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
       throw err
     }
-    if (noticeChoice.guardRemoval && (result.meta?.changes ?? 0) === 0) {
-      // The guard alone can hold a row the other guards pass, so ask
-      // whether the dataset shows a notice now before blaming them.
-      const showing = await db
-        .prepare(`SELECT (${RESOLVED_DATA_NOTICE_ID_SQL}) AS shown FROM datasets WHERE id = ?`)
+    if (expected && (result.meta?.changes ?? 0) === 0) {
+      // The notice guard alone can hold a row the other guards pass, so
+      // ask what the dataset holds now before blaming them.
+      const held = await db
+        .prepare(
+          `SELECT data_notice_id AS id, data_notice_decided_at IS NOT NULL AS decided,
+                  (${RESOLVED_DATA_NOTICE_ID_SQL}) AS shown
+           FROM datasets WHERE id = ?`,
+        )
         .bind(id)
-        .first<{ shown: string | null }>()
+        .first<{ id: string | null; decided: number; shown: string | null }>()
       // Gone since the read: nothing was written, so neither the route's
       // audit row nor a 200 may claim otherwise.
-      if (!showing) {
+      if (!held) {
         return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
       }
-      if (showing.shown) return noticeRemovalForbidden()
+      if (noticeChoice.guardRemoval && held.shown) return noticeRemovalForbidden()
+      if (held.id !== expected.id || Boolean(held.decided) !== expected.decided || held.shown !== expected.shown) {
+        return {
+          ok: false,
+          status: 409,
+          errors: [
+            {
+              field: 'data_notice_id',
+              code: 'concurrent_update',
+              message: "The dataset's data notice changed while saving. Reload and retry.",
+            },
+          ],
+        }
+      }
     }
     if (metadataTouched && (result.meta?.changes ?? 0) === 0) {
       // Preserve the existing transcode conflict envelope when that guard
