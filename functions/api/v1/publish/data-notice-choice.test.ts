@@ -238,6 +238,60 @@ describe('choosing a notice on create', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets').get()).toEqual({ n: 0 })
   })
 
+  it('holds the default it read in the insert: one turned on or moved since is refused, with nothing written', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'D1', { isDefault: true })
+    addNotice(sqlite, 'D2')
+    const datasets = () => sqlite.prepare('SELECT COUNT(*) AS n FROM datasets').get()
+    const concurrent = (action: string) => raceBefore(env, sqlite, 'INSERT INTO datasets', action)
+    const turnOn = "UPDATE node_settings SET data_notice_undecided = 'default'"
+    const conflict = { ok: false, status: 409, errors: [{ field: 'data_notice_id', code: 'concurrent_update' }] }
+
+    // Read with nothing shown on undecided datasets, so the gate let an
+    // author mark it No notice; by the insert, the default shows, and an
+    // author may not take it off.
+    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'none' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
+    expect(datasets()).toEqual({ n: 0 })
+
+    // An editor may take it off, but the audit row would say nothing was
+    // shown before; so may a choice of a notice, for the same reason.
+    setUndecided(sqlite, 'none')
+    expect(await createDataset(concurrent(turnOn) as never, EDITOR, { ...DRAFT, data_notice_id: 'none' })).toMatchObject(conflict)
+    setUndecided(sqlite, 'none')
+    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject(conflict)
+    expect(datasets()).toEqual({ n: 0 })
+
+    // Read with D1 as the default, inserted after it moved to D2.
+    const moveDefault = "UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D2'"
+    expect(await createDataset(concurrent(moveDefault) as never, ADMIN, { ...DRAFT, data_notice_id: 'none' })).toMatchObject(conflict)
+    expect(datasets()).toEqual({ n: 0 })
+
+    // A create that makes no choice is not held: it records nothing.
+    const turnOff = "UPDATE node_settings SET data_notice_undecided = 'none'"
+    expect(await createDataset(concurrent(turnOff) as never, AUTHOR, DRAFT)).toMatchObject({ ok: true })
+    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: null })).toMatchObject({ ok: true })
+
+    // Through the route, a refused create leaves no audit row.
+    setUndecided(sqlite, 'none')
+    const before = audits(sqlite, 'dataset.create').length
+    const res = await onCreateDataset(
+      ctx({
+        env: concurrent(turnOn),
+        method: 'POST',
+        url: 'https://localhost/api/v1/publish/datasets',
+        publisher: AUTHOR,
+        body: { ...DRAFT, data_notice_id: 'none' },
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect(audits(sqlite, 'dataset.create')).toHaveLength(before)
+    expect(datasets()).toEqual({ n: 2 })
+  })
+
   it('records the choice in the create audit row', async () => {
     const { sqlite, env } = setup()
     addNotice(sqlite, 'N1')

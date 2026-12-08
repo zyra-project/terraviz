@@ -81,15 +81,20 @@ wording, the plan now says what the code does:
   shows while the option is on, a create included. Without the second
   half an author could clear the node's default by creating or saving
   a dataset as *No notice*.
-- **An update holds the notice it read.** Its `WHERE` requires the
-  dataset's choice and the notice it shows to be what the route read,
-  since the removal gate and the audit row's change were both judged
-  against them. A notice assigned or taken off, or a default set or
-  moved, between the read and the write refuses it: 403 when the
-  removal gate no longer passes, else 409 `concurrent_update` on
+- **A write holds the notice it read.** An update's `WHERE` requires
+  the dataset's choice and the notice it shows to be what the route
+  read, since the removal gate and the audit row's change were both
+  judged against them. A notice assigned or taken off, or a default
+  set or moved, between the read and the write refuses it: 403 when
+  the removal gate no longer passes, else 409 `concurrent_update` on
   `data_notice_id`. Without this, a save sending back the notice it
   read would restore it over another admin's change, with a fresh
-  decision stamp and no change in the audit row.
+  decision stamp and no change in the audit row. A create that makes
+  a choice holds the default an undecided dataset shows the same way
+  (`INSERT … SELECT … WHERE`), since a new dataset is undecided until
+  it lands, and is refused with nothing written by the same rule:
+  without it, an author could mark a dataset *No notice* in the moment
+  an admin turned the default on (found in review).
 - **A service token may take a notice off only on create.** It holds
   `content.publish.any`, which the plan's "editor or admin" did not
   reckon with. On create it is the snapshot importer marking SOS
@@ -129,7 +134,9 @@ wording, the plan now says what the code does:
   creates anything, and refuses a run the publish rule would refuse
   row by row, which would otherwise leave a draft behind for every
   row. It also refuses an id the library does not hold, listing the
-  library either way.
+  library either way. Against a node with no library, without 0062
+  or on a build from before data notices, it needs no flag and
+  refuses one.
 
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that

@@ -823,12 +823,40 @@ describe('runImportSnapshot --data-notice', () => {
     expect(err.text()).toContain('migration 0062')
   })
 
+  it('reads a node from before data notices as one without a library, and refuses a flag there', async () => {
+    // Such a build has no data-notices route: a 404, or the request falls
+    // through to the app's own page, which the client reports as a 200
+    // that is not JSON.
+    for (const libraryError of [
+      { status: 404, error: 'not_found' },
+      { status: 404, error: 'non_json_response' },
+      { status: 200, error: 'non_json_response' },
+    ]) {
+      const plain = fakeClient({ libraryError })
+      expect(await runImportSnapshot(makeCtx(plain.client).ctx)).toBe(0)
+      expect(plain.handles.createDataset).toHaveBeenCalledTimes(2)
+      const flagged = fakeClient({ libraryError })
+      const { ctx, err } = makeCtx(flagged.client, { 'data-notice': 'none' })
+      expect(await runImportSnapshot(ctx)).toBe(2)
+      expect(flagged.handles.createDataset).not.toHaveBeenCalled()
+      expect(err.text()).toContain('a build from before data notices')
+    }
+  })
+
   it('refuses a run when the library cannot be read', async () => {
-    const { client, handles } = fakeClient({ libraryError: { status: 500, error: 'internal' } })
-    const { ctx, err } = makeCtx(client)
-    expect(await runImportSnapshot(ctx)).toBe(1)
-    expect(handles.createDataset).not.toHaveBeenCalled()
-    expect(err.text()).toContain("Could not read the node's data notices (500)")
+    // A body that is not JSON on an error status is a failing node, not
+    // an old one, and so is a 503 that is not the missing migration.
+    for (const libraryError of [
+      { status: 500, error: 'internal' },
+      { status: 502, error: 'non_json_response' },
+      { status: 503, error: 'unavailable' },
+    ]) {
+      const { client, handles } = fakeClient({ libraryError })
+      const { ctx, err } = makeCtx(client)
+      expect(await runImportSnapshot(ctx)).toBe(1)
+      expect(handles.createDataset).not.toHaveBeenCalled()
+      expect(err.text()).toContain(`Could not read the node's data notices (${libraryError.status})`)
+    }
   })
 
   it('asks nothing of the library when no row is new', async () => {

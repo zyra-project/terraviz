@@ -319,8 +319,9 @@ interface NodeSettingsEnvelope {
  * after saying why not. Without this the publish step would refuse each
  * row after its draft was created, leaving one stranded draft per row.
  * An unreadable library is refused too (exit 1), since the importer
- * cannot tell the run would succeed; a node without 0062 has no
- * library, so only a run that names a notice is refused there.
+ * cannot tell the run would succeed; a node without one
+ * ({@link libraryAbsence}) needs no choice, so only a run that names a
+ * notice is refused there.
  */
 async function checkDataNoticeRun(
   ctx: CommandContext,
@@ -330,11 +331,14 @@ async function checkDataNoticeRun(
   if (newRows === 0) return null
   const lib = await ctx.client.listDataNotices<NoticeLibraryEnvelope>()
   if (!lib.ok) {
-    if (lib.status === 503 && lib.error === 'migration_missing') {
+    const absent = libraryAbsence(lib)
+    if (absent) {
       if (dataNotice === undefined) return null
       ctx.stderr.write(
-        'This node has not applied catalog migration 0062, so it has no data notices: drop --data-notice. ' +
-          'No rows were imported.\n',
+        (absent === 'migration'
+          ? 'This node has not applied catalog migration 0062, so it has no data notices'
+          : 'This node runs a build from before data notices, so it has none') +
+          ': drop --data-notice. No rows were imported.\n',
       )
       return 2
     }
@@ -375,6 +379,22 @@ async function checkDataNoticeRun(
   )
   writeLibrary(ctx, notices)
   return 2
+}
+
+/**
+ * Why a failed library read means the node has no library, or null when
+ * it is a real failure. `migration`: the route exists and 0062 does not
+ * (503 `migration_missing`). `build`: the node runs a build from before
+ * data notices, which has no such route, so the request is a 404 or
+ * falls through to the app's own page (a 2xx that is not JSON, Pages'
+ * answer for a path no function serves). Either way the node shows no
+ * notice and publishes no row by one, so a run making no choice is fine.
+ */
+function libraryAbsence(lib: { status: number; error: string }): 'migration' | 'build' | null {
+  if (lib.status === 503 && lib.error === 'migration_missing') return 'migration'
+  if (lib.status === 404) return 'build'
+  if (lib.error === 'non_json_response' && lib.status >= 200 && lib.status < 300) return 'build'
+  return null
 }
 
 function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {

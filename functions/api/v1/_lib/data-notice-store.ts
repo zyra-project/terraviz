@@ -50,7 +50,7 @@ import {
   type DataNoticeFieldError,
   type DataNoticeFields,
 } from '../../../../src/types/data-notice'
-import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL } from './catalog-store'
+import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_NOTICE_ID_SQL } from './catalog-store'
 import { newUlid } from './ulid'
 
 /** The most datasets one assignment may name (the plan's cap). */
@@ -225,8 +225,7 @@ export async function readNoticeChoiceState(
     const row = await db
       .prepare(
         `SELECT (? IS NULL OR EXISTS (SELECT 1 FROM data_notices WHERE id = ?)) AS known,
-                CASE WHEN ${UNDECIDED_OPTION_SQL} = 'default'
-                     THEN (SELECT id FROM data_notices WHERE is_default = 1) END AS undecided_shows`,
+                ${UNDECIDED_DATA_NOTICE_ID_SQL} AS undecided_shows`,
       )
       .bind(noticeId, noticeId)
       .first<{ known: number; undecided_shows: string | null }>()

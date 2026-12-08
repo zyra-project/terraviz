@@ -36,7 +36,7 @@
 import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
 import { normalizeRole } from '../../../../src/types/publisher-roles'
-import { RESOLVED_DATA_NOTICE_ID_SQL, type DatasetRow } from './catalog-store'
+import { RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_NOTICE_ID_SQL, type DatasetRow } from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
@@ -435,11 +435,13 @@ type NoticeChoiceOutcome =
        *  read; a refused write is answered 403 rather than 409. */
       guardRemoval?: boolean
       change?: DataNoticeChange
-      /** On an update that writes the notice columns: the choice and
-       *  the shown notice as read, which the UPDATE holds in its WHERE.
-       *  `change` and the audit row are computed from them, so a write
-       *  landing after another writer changed either would record the
-       *  wrong change, or none. */
+      /** Whenever the notice columns are written: the choice and the
+       *  shown notice as read, which the write holds (an update in its
+       *  WHERE, a create as the default an undecided dataset shows).
+       *  `change`, the audit row and the removal gate are judged from
+       *  them, so a write landing after another writer changed either
+       *  would record the wrong change, or none, or take a notice off
+       *  that the gate would refuse. */
       expect?: { id: string | null; decided: boolean; shown: string | null }
     }
 
@@ -500,9 +502,11 @@ async function checkDataNoticeChoice(
     write: { id: chosen },
     guardRemoval: chosen === null && !mayRemove,
     change: after === before ? undefined : { from: before, to: after, shownBefore },
-    ...(current
-      ? { expect: { id: current.data_notice_id ?? null, decided: current.data_notice_decided_at != null, shown: shownBefore } }
-      : {}),
+    expect: {
+      id: current?.data_notice_id ?? null,
+      decided: current?.data_notice_decided_at != null,
+      shown: shownBefore,
+    },
   }
 }
 
@@ -592,6 +596,14 @@ export async function createDataset(
   const noticeChosen = noticeWrite !== undefined
   const noticeColumns = noticeChosen ? ', data_notice_id, data_notice_decided_at, data_notice_decided_by' : ''
   const noticeMarks = noticeChosen ? ',?,?,?' : ''
+  // A new dataset is undecided until this lands, so the notice it showed
+  // before the choice is the node's undecided default, and the removal
+  // gate and the audit row were judged against that default as read.
+  // The insert holds it, as an update holds its row: a default turned on
+  // or moved since the read leaves nothing written, and the caller is
+  // refused below (403 when the gate no longer passes, else 409).
+  const noticeExpect = noticeChosen ? noticeChoice.expect : undefined
+  const noticeGuard = noticeExpect ? `\n       WHERE ${UNDECIDED_DATA_NOTICE_ID_SQL} IS ?` : ''
   const insert = db
     .prepare(
       `INSERT INTO datasets (
@@ -606,7 +618,7 @@ export async function createDataset(
          render_encoding, color_scale, playback_fps,
          bbox_provenance, bbox_evidence, temporal_semantics, temporal_evidence, resource_kind,
          schema_version, created_at, updated_at, published_at, publisher_id${noticeColumns}
-       ) VALUES (?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${noticeMarks})`,
+       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${noticeMarks}${noticeGuard}`,
     )
     .bind(
       id,
@@ -687,12 +699,31 @@ export async function createDataset(
       null,
       publisher.id,
       ...(noticeWrite ? [noticeWrite.id, now, publisher.id] : []),
+      ...(noticeExpect ? [noticeExpect.shown] : []),
     )
+  let inserted: D1Result
   try {
-    await insert.run()
+    inserted = await insert.run()
   } catch (err) {
     if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
     throw err
+  }
+  if (noticeExpect && (inserted.meta?.changes ?? 0) === 0) {
+    const held = await db
+      .prepare(`SELECT ${UNDECIDED_DATA_NOTICE_ID_SQL} AS shown`)
+      .first<{ shown: string | null }>()
+    if (noticeChoice.guardRemoval && held?.shown) return noticeRemovalForbidden()
+    return {
+      ok: false,
+      status: 409,
+      errors: [
+        {
+          field: 'data_notice_id',
+          code: 'concurrent_update',
+          message: "The node's default data notice changed while saving. Reload and retry.",
+        },
+      ],
+    }
   }
 
   await replaceDecorations(db, id, body)

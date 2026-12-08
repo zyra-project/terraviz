@@ -399,11 +399,19 @@ export const DATA_NOTICE_COLUMNS =
  *  removal guard (`dataset-mutations.ts`). The library and option
  *  writes restate the rule for the one case each can change, and tests
  *  hold those restatements to this. */
+/** The id of the notice an undecided dataset shows, or NULL for none:
+ *  the default entry while the node's option is `default`. Part of
+ *  {@link RESOLVED_DATA_NOTICE_ID_SQL}, and read on its own by a write
+ *  judging a choice (`readNoticeChoiceState`) and by the create that
+ *  holds what it read (`dataset-mutations.ts`), since a new dataset is
+ *  undecided until its insert lands. Uncorrelated: it names no row. */
+export const UNDECIDED_DATA_NOTICE_ID_SQL = `(CASE WHEN (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
+           THEN (SELECT id FROM data_notices WHERE is_default = 1)
+      END)`
 export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
       datasets.data_notice_id,
       CASE WHEN datasets.data_notice_decided_at IS NULL
-            AND (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
-           THEN (SELECT id FROM data_notices WHERE is_default = 1)
+           THEN ${UNDECIDED_DATA_NOTICE_ID_SQL}
       END)`
 export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
 
