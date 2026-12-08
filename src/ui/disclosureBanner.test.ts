@@ -10,10 +10,10 @@ import {
   resetDisclosureForTests,
   isSmallViewport,
   BANNER_HEIGHT_VAR,
-
   announceDisclosureBanner,
 } from './disclosureBanner'
 import { closePrivacyUI, disposePrivacyUI, isPrivacyUIOpen } from './privacyUI'
+import { playbackShortcutFor } from './playbackController'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 
@@ -507,8 +507,8 @@ describe('disclosureBanner — place in reading order, and focus', () => {
     expect(document.activeElement).toBe(search)
   })
 
-  // A mouse click in Safari, or a screen reader activating the button,
-  // moves no focus into the notice: focus is still where it was.
+  // A screen reader activating the button moves no focus into the
+  // notice: focus is still where it was.
   it('returns focus to where it was when the press moved none', () => {
     const search = controlOnScreen('search')
     showDisclosureBannerIfNeeded()
@@ -517,5 +517,57 @@ describe('disclosureBanner — place in reading order, and focus', () => {
     expect(isPrivacyUIOpen()).toBe(true)
     closePrivacyUI()
     expect(document.activeElement).toBe(search)
+  })
+
+  // A mouse press in Safari clears focus to <body> in its mousedown
+  // default, before the click: what pointerdown saw is all there is.
+  function safariClick(button: HTMLButtonElement, focused: HTMLElement): void {
+    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    focused.blur()
+    button.click()
+  }
+
+  it('returns focus to the control a Safari mouse press cleared, from Privacy settings', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    safariClick(document.getElementById('disclosure-banner-settings') as HTMLButtonElement, search)
+    expect(isPrivacyUIOpen()).toBe(true)
+    closePrivacyUI()
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('returns focus to the control a Safari mouse press cleared, from "Got it"', () => {
+    const search = controlOnScreen('search')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    safariClick(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement, search)
+    expect(document.getElementById('disclosure-banner')).toBeNull()
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('prefers where focus is now to where it was on an earlier visit to the banner', () => {
+    const search = controlOnScreen('search')
+    const card = controlOnScreen('card')
+    showDisclosureBannerIfNeeded()
+    search.focus()
+    ;(document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement).focus()
+    card.focus()
+    // A screen reader activates Privacy settings without moving focus.
+    ;(document.getElementById('disclosure-banner-settings') as HTMLButtonElement).click()
+    closePrivacyUI()
+    expect(document.activeElement).toBe(card)
+  })
+
+  // The playback keys leave the banner's by its id: renaming it would
+  // hand Home, End and the arrows on "Got it" back to the dataset.
+  it('keeps Home, End and the arrows on its buttons from the playback keys', () => {
+    showDisclosureBannerIfNeeded()
+    const gotIt = document.getElementById('disclosure-banner-dismiss') as HTMLButtonElement
+    const outside = controlOnScreen('outside')
+    const press = (key: string, target: Element) =>
+      playbackShortcutFor({ key, target, defaultPrevented: false, isComposing: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
+    expect(press('Home', outside)).not.toBeNull()
+    for (const key of ['Home', 'End', 'ArrowLeft', 'ArrowRight']) expect(press(key, gotIt), key).toBeNull()
   })
 })

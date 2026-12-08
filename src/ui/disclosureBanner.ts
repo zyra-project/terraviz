@@ -97,6 +97,22 @@ function placeNotice(el: HTMLElement): void {
     const from = ev.relatedTarget
     if (from instanceof HTMLElement && !el.contains(from)) focusBeforeNotice = from
   })
+  // A mouse press in Safari, whose buttons take no focus on click,
+  // clears focus to <body> in its mousedown default (WebKit does this
+  // on purpose for a click on a link or button), so by the click there
+  // is neither a focusin nor a focused control left to read. Pointerdown
+  // comes before that, in the capture phase before any handler inside.
+  el.addEventListener('pointerdown', () => {
+    const here = focusOutside(el)
+    if (here) focusBeforeNotice = here
+  }, true)
+}
+
+/** The focused element, when it is a control outside the notice:
+ *  null for <body>, nothing focused, or focus inside the notice. */
+function focusOutside(notice: Element): HTMLElement | null {
+  const active = document.activeElement
+  return active instanceof HTMLElement && active !== document.body && !notice.contains(active) ? active : null
 }
 
 /** Return focus to where it was before the notice took it, if that
@@ -227,18 +243,17 @@ function wireBannerHandlers(): void {
     ?.addEventListener('click', () => {
       // Opening settings counts as engagement — dismiss the banner
       // so the user isn't pestered by it after they've acted. The
-      // dialog takes focus, and returns it on close to where it was
-      // before the banner, since the button that opened it goes with
-      // the banner. A press that moves no focus (a mouse click in
-      // Safari, whose buttons take none, or a screen reader that
-      // activates without moving it) records no return point, and
-      // focus is then still where it was: that is where it goes back.
-      // Otherwise the dialog is given nothing, not the removed button.
-      const active = document.activeElement
-      const back = focusBeforeNotice ??
-        (active instanceof HTMLElement && active !== document.body && !active.closest('#disclosure-banner')
-          ? active
-          : null)
+      // dialog takes focus, and returns it on close to where the
+      // visitor was, since the button that opened it goes with the
+      // banner. That is focus outside the banner now, when there is
+      // some (a screen reader that activates without moving focus),
+      // which beats a return point recorded on an earlier visit to the
+      // banner. Otherwise it is the return point: where focus was
+      // before it entered the banner, or before a mouse press cleared it
+      // (Safari). Failing both the dialog is given nothing, not the
+      // removed button.
+      const banner = document.getElementById('disclosure-banner')
+      const back = (banner && focusOutside(banner)) ?? focusBeforeNotice
       dismiss({ restoreFocus: false })
       openPrivacyUI(back?.isConnected ? back : null)
     }, { once: true })
@@ -279,7 +294,11 @@ function dismiss({ restoreFocus: restore = true } = {}): void {
     value_class: 'dismissed',
   })
   const banner = document.getElementById('disclosure-banner')
-  const hadFocus = !!banner && banner.contains(document.activeElement)
+  // Focus in the banner goes with it. So does focus a mouse press on
+  // its button cleared to <body> (Safari), which has a return point
+  // only when that press recorded one.
+  const active = document.activeElement
+  const hadFocus = !!banner && (banner.contains(active) || active === document.body || active === null)
   removeBannerAndBadge()
   launchAnnouncementPending = false
   mounted = false

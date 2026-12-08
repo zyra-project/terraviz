@@ -1124,9 +1124,14 @@ and the tabs stay put.
   they are on screen. Dismissing the banner from the keyboard used to
   drop focus to `<body>` while the catalog moved up under it. Now it
   returns focus to where it was before entering the notice, and so
-  does the privacy dialog when opened from the banner. A press that
-  moves no focus (a Safari click, a screen reader activating in place)
-  returns it to where focus still is. The banner is also a key-owning
+  does the privacy dialog when opened from the banner. A screen reader
+  activating a button in place moves no focus, and focus returns to
+  where it still is. A mouse press in Safari clears focus to `<body>`
+  before the click, so the banner records where focus was on
+  `pointerdown`, which comes first; that covers "Got it" as well as
+  Privacy settings. Unit tests model the press; it has not been tried
+  in Safari itself. The dialog returns focus only to a control still on
+  screen, else to the Tools button. The banner is also a key-owning
   region for the page's playback keys, so with a video loaded (a first
   visit through a shared `/dataset/…` link) Home, End and the arrows
   on its buttons are the banner's, not the dataset's.

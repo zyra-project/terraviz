@@ -207,7 +207,8 @@ export type ShortcutKeyEvent = Pick<
  *     handler before this one already took it. That includes the
  *     globe: MapLibre takes the arrows on a focused map to pan it, so
  *     there they move the view and step nothing;
- *   - focus is inside a dialog or the open browse panel;
+ *   - focus is inside a dialog, the open browse panel or the
+ *     first-launch privacy banner;
  *   - for Space, focus is on something it acts on or belongs to;
  *   - for the others, focus is in a field, a media player or a widget
  *     that moves by arrow (a list, a menu, a tab list, a slider).
