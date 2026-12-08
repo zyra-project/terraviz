@@ -130,10 +130,29 @@ describe('the splash markup and stylesheet', () => {
   const html = readFileSync(resolve(process.cwd(), 'src/index.html'), 'utf8')
   const css = readFileSync(resolve(process.cwd(), 'src/styles/loading.css'), 'utf8')
 
+  /** A live region by attribute or by a role that implies one. */
+  const LIVE = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"], [role="marquee"], [role="timer"]'
+  const splash = (): Element =>
+    new DOMParser().parseFromString(html, 'text/html').getElementById('loading-screen')!
+
   it('starts the subtitle held back, and never announced', () => {
-    const tag = html.match(/<div class="loading-subtitle"[^>]*>/)?.[0] ?? ''
-    expect(tag).toContain(`${SPLASH_TAGLINE_PENDING_ATTR}="pending"`)
-    expect(tag).toContain('aria-live="off"')
+    const subtitle = splash().querySelector('.loading-subtitle')!
+    expect(subtitle.getAttribute(SPLASH_TAGLINE_PENDING_ATTR)).toBe('pending')
+    // Outside every live region, so the swap to the node's own line
+    // is not read out.
+    expect(subtitle.closest(LIVE)).toBeNull()
+  })
+
+  it('says only its status line, and is never marked busy', () => {
+    // The screen was a live region marked busy, and clearing the flag
+    // at the end of loading had NVDA in Chrome read all of it again
+    // just as the search box took focus, which cut it off.
+    const screen = splash()
+    expect(screen.matches(LIVE)).toBe(false)
+    expect(screen.closest(LIVE)).toBeNull()
+    expect([...screen.querySelectorAll(LIVE)].map(e => e.id)).toEqual(['loading-status'])
+    expect(screen.hasAttribute('aria-busy')).toBe(false)
+    expect(screen.querySelector('[aria-busy]')).toBeNull()
   })
 
   it('hides it while pending, and reveals it by itself as a safety net', () => {

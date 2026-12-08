@@ -2491,17 +2491,20 @@ class InteractiveSphere {
     if (!isLoading) {
       const screen = document.getElementById('loading-screen')
       if (screen) {
-        screen.setAttribute('aria-busy', 'false')
+        // Said through the status line alone (`#loading-status`). The
+        // screen itself is not a live region and is never marked busy:
+        // it was both, and clearing the flag here had NVDA in Chrome
+        // read the whole screen again just as the catalog's search box
+        // took focus, which cut it off.
         this.setLoadingStatus('Ready', 100)
         this.loadingHideTimer = setTimeout(() => {
           this.loadingHideTimer = null
           screen.style.opacity = ''
           screen.classList.add('fade-out')
-          // The first-launch privacy notice is said now, after this
-          // screen's assertive "Ready" and the catalog search box's
-          // autofocus (200 ms), either of which would cut it off if
-          // it were said while the notice is built during boot. Once
-          // only; a no-op on every later hide.
+          // The first-launch privacy notice is said now, after the
+          // catalog search box's autofocus (200 ms), which would cut it
+          // off if it were said while the notice is built during boot.
+          // Once only; a no-op on every later hide.
           announceDisclosureBanner()
           // The screen's own fade only: `transitionend` bubbles, and the
           // progress fill and the tagline transition inside it too, so
