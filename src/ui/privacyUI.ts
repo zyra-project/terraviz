@@ -367,8 +367,12 @@ export function openPrivacyUI(triggeredBy?: HTMLElement | null): void {
   backdrop?.classList.remove('hidden')
   panel?.setAttribute('aria-hidden', 'false')
   backdrop?.setAttribute('aria-hidden', 'false')
+  // Opened again while open (a screen reader's browse cursor can reach
+  // the banner's button behind a dialog it does not treat as modal):
+  // keep the first trigger, since focus is now inside this dialog and
+  // a control in it is no place to return to once it closes.
+  if (!isOpen) lastTrigger = triggeredBy ?? null
   isOpen = true
-  lastTrigger = triggeredBy ?? null
   // Focus the currently-selected radio so keyboard users land inside
   // the dialog on the right option.
   const selected = document.querySelector<HTMLInputElement>(
@@ -377,7 +381,11 @@ export function openPrivacyUI(triggeredBy?: HTMLElement | null): void {
   selected?.focus()
 }
 
-/** Close the panel and return focus to whatever opened it. */
+/** Close the panel and return focus to whatever opened it, if that is
+ *  still on screen. A trigger that has gone (the banner's own button,
+ *  or a control the banner handed over that the page has since removed
+ *  or hidden) sends focus to the Tools button instead, rather than
+ *  leaving it on <body>, where the next Tab starts from the top. */
 export function closePrivacyUI(): void {
   const panel = document.getElementById('privacy-ui-panel')
   const backdrop = document.getElementById('privacy-ui-backdrop')
@@ -386,8 +394,11 @@ export function closePrivacyUI(): void {
   panel?.setAttribute('aria-hidden', 'true')
   backdrop?.setAttribute('aria-hidden', 'true')
   isOpen = false
-  lastTrigger?.focus()
+  const back = lastTrigger
   lastTrigger = null
+  if (!back) return
+  if (back.isConnected && back.getClientRects().length > 0) back.focus()
+  else document.getElementById('tools-menu-toggle')?.focus()
 }
 
 /** Whether the panel is currently open. Used by tests. */

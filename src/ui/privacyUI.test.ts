@@ -84,15 +84,42 @@ describe('privacyUI — open / close', () => {
     expect(isPrivacyUIOpen()).toBe(false)
   })
 
-  it('returns focus to the trigger on close', () => {
+  function triggerOnScreen(id: string): HTMLButtonElement {
     const trigger = document.createElement('button')
-    trigger.id = 'fake-trigger'
+    trigger.id = id
     document.body.appendChild(trigger)
+    vi.spyOn(trigger, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    return trigger
+  }
+
+  it('returns focus to the trigger on close', () => {
+    const trigger = triggerOnScreen('fake-trigger')
     const focusSpy = vi.spyOn(trigger, 'focus')
 
     openPrivacyUI(trigger)
     closePrivacyUI()
     expect(focusSpy).toHaveBeenCalled()
+  })
+
+  it('sends focus to the Tools button when the trigger has gone', () => {
+    const trigger = triggerOnScreen('fake-trigger')
+    const tools = triggerOnScreen('tools-menu-toggle')
+    openPrivacyUI(trigger)
+    trigger.remove()
+    closePrivacyUI()
+    expect(document.activeElement).toBe(tools)
+    tools.remove()
+  })
+
+  it('keeps the first trigger when opened again while open', () => {
+    const first = triggerOnScreen('first-trigger')
+    openPrivacyUI(first)
+    const radio = document.querySelector<HTMLElement>('input[name="privacy-ui-tier"]:checked')!
+    expect(document.activeElement).toBe(radio)
+    openPrivacyUI(radio)
+    closePrivacyUI()
+    expect(document.activeElement).toBe(first)
+    first.remove()
   })
 
   it('traps Tab + Shift-Tab focus inside the dialog', () => {

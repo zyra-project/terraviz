@@ -61,7 +61,7 @@ import { buildHistogram } from './services/datasetStats'
 import { DEFAULT_DISPLAY, type ColorScaleDisplay } from './services/colorScaleDisplay'
 import { RENDER_ENCODING_DATA_LUMA } from './types/color-scale'
 import { initHelpUI, setActiveDataset as setHelpActiveDataset, setFeedbackEnabled as setHelpFeedbackEnabled } from './ui/helpUI'
-import { showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
+import { announceDisclosureBanner, showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
 import {
   createFetchTransport,
   emit,
@@ -2497,6 +2497,12 @@ class InteractiveSphere {
           this.loadingHideTimer = null
           screen.style.opacity = ''
           screen.classList.add('fade-out')
+          // The first-launch privacy notice is said now, after this
+          // screen's assertive "Ready" and the catalog search box's
+          // autofocus (200 ms), either of which would cut it off if
+          // it were said while the notice is built during boot. Once
+          // only; a no-op on every later hide.
+          announceDisclosureBanner()
           // The screen's own fade only: `transitionend` bubbles, and the
           // progress fill and the tagline transition inside it too, so
           // one of theirs would otherwise end the fade early.
