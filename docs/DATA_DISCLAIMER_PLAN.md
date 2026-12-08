@@ -36,6 +36,13 @@ the rows whose notice changed, under the conditions in
 at the costs listed there. The review also reshaped the wire field:
 its own type, no schema length limit, and last in the record.
 
+**Phase 0 shipped 2026-12-08** in
+[#549](https://github.com/zyra-project/terraviz/pull/549): #133 is
+fixed, and the first-launch banner is announced to screen readers. The
+maintainer heard it read reasonably in NVDA with Chrome. Not tried:
+JAWS, VoiceOver, and the Safari mouse-click focus return outside unit
+tests. What it left for later is under [Phase 0](#phase-0--fix-133).
+
 **Phase 1a implemented 2026-12-07** (data, API, wire, CLI). Where the
 code settled something this plan left open, or differs from its
 wording, the plan now says what the code does:
