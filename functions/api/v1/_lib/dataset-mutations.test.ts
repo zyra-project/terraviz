@@ -400,22 +400,18 @@ describe('metadata provenance persistence and PATCH merge', () => {
       // so the pending lifecycle comparison must still detect this race.
       expect(await publishDataset(env, id)).toMatchObject({ ok: true })
       sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
-      const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
-      const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
-        const statement = prepare(sql)
-        if (sql.startsWith('UPDATE datasets SET')) {
-          const bind = statement.bind.bind(statement)
-          vi.spyOn(statement, 'bind').mockImplementation((...values) => {
-            const bound = bind(...values)
-            const run = bound.run.bind(bound)
-            vi.spyOn(bound, 'run').mockImplementation(async () => {
-              expect(await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).toBe(1)
-              return run()
-            })
-            return bound
-          })
+      // The stamp lands after the metadata read and just before the
+      // update's batch runs (the UPDATE runs in a batch, between reads of
+      // the identity columns the audit records).
+      const batch = env.CATALOG_DB.batch.bind(env.CATALOG_DB)
+      let stamped = false
+      const spy = vi.spyOn(env.CATALOG_DB, 'batch').mockImplementation(async statements => {
+        const sqls = statements.map(st => (st as unknown as { __sql: string }).__sql)
+        if (!stamped && sqls.some(sql => sql.startsWith('UPDATE datasets SET'))) {
+          stamped = true
+          expect(await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).toBe(1)
         }
-        return statement
+        return batch(statements)
       })
       try {
         expect(await updateDataset(env, PUBLISHER, id, { ...patch, title: 'Must not persist', tags: ['not-written'] }))
@@ -1366,15 +1362,7 @@ describe('deleteDataset', () => {
     const result = await deleteDataset(env as never, ADMIN, created.dataset.id, {
       jobQueue: queue,
     })
-    // What identified the row and the notice it showed, for the audit
-    // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
-    expect(result).toEqual({
-      ok: true,
-      deleted_id: created.dataset.id,
-      slug: 'disposable-draft',
-      legacy_id: null,
-      notice: { choice: 'undecided', shown: null },
-    })
+    expect(result).toEqual({ ok: true, deleted_id: created.dataset.id })
     expect(await getDatasetForPublisher(env.CATALOG_DB, ADMIN, created.dataset.id)).toBeNull()
     expect(queue.records).toEqual([
       { name: DELETE_EMBEDDING_JOB_NAME, payload: { dataset_id: created.dataset.id } },

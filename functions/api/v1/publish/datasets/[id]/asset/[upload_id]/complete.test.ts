@@ -23,6 +23,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import type Database from 'better-sqlite3'
 import { onRequestPost as completeHandler } from './complete'
 import { asD1, makeKV, seedFixtures } from '../../../../../_lib/test-helpers'
 import type { PublisherRow } from '../../../../../_lib/publisher-store'
@@ -169,6 +170,15 @@ async function readJson<T>(res: Response): Promise<T> {
 
 const HELLO_BYTES = new TextEncoder().encode('hello world')
 
+/** The metadata of each `dataset.update` audit row for `datasetId`. */
+function dataAudits(sqlite: Database.Database, datasetId: string): unknown[] {
+  return (
+    sqlite
+      .prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.update' AND subject_id = ? ORDER BY rowid`)
+      .all(datasetId) as Array<{ metadata_json: string }>
+  ).map(r => JSON.parse(r.metadata_json))
+}
+
 describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
   it('atomically applies the dataset row and marks upload completed', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: true })
@@ -238,6 +248,21 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
 
     // Snapshot was invalidated because the dataset is currently published.
     expect(await kv.get(SNAPSHOT_KEY)).toBeNull()
+
+    // The data change is audited with the ref, the digest (the same for
+    // the same bytes on any row) and the notice the row resolves to, so
+    // data given to another row by upload can be followed
+    // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    expect(dataAudits(sqlite, datasetId)).toEqual([
+      {
+        fields: ['data_ref'],
+        reason: 'asset_complete',
+        upload_id: 'UP-DATA',
+        data_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+        digest: HELLO_DIGEST,
+        notice: { choice: 'undecided', shown: null },
+      },
+    ])
   })
 
   it('flips thumbnail_ref and merges into auxiliary_digests', async () => {
@@ -271,6 +296,8 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     expect(aux.thumbnail).toBe(HELLO_DIGEST)
     // Existing legend digest survives the merge.
     expect(aux.legend).toBeDefined()
+    // Only a change of the dataset's data is audited here.
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
   })
 
   it('flips sphere_thumbnail_ref under auxiliary_digests.sphere_thumbnail', async () => {
@@ -328,6 +355,9 @@ describe('POST .../asset/{upload_id}/complete — Stream', () => {
     expect(dataset.data_ref).toBe('stream:abc123def456')
     expect(dataset.source_digest).toBe(OTHER_DIGEST)
     expect(dataset.content_digest).toBeNull()
+    expect(dataAudits(sqlite, datasetId)).toMatchObject([
+      { reason: 'asset_complete', upload_id: 'UP-STREAM', data_ref: 'stream:abc123def456', digest: OTHER_DIGEST },
+    ])
   })
 
   it('returns 202 transcode_in_progress when Stream is still processing', async () => {

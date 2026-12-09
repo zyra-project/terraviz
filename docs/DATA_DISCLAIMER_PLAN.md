@@ -637,18 +637,33 @@ the text), so this response is unchanged.
 - **Every dataset audit row records the row's notice** (question 19).
   `dataset.create`, `.update`, `.publish`, `.retract` and `.delete`
   carry `notice: { choice, shown }`: the choice (an id, `none` or
-  `undecided`) and the notice visitors were shown, the default an
-  undecided dataset shows included. It is read as the audit row is
-  written, just after the step, except for a delete, which reads it
-  in the delete's own batch, since the row is gone by then. A delete
-  also records the slug and `legacy_id` of the row it removed, a
-  create its `legacy_id`, and an update the slug, `data_ref`,
-  `legacy_id`, `visibility` and `is_hidden` it changed, before and
-  after (`changed`), counting only the columns the write was sent.
-  Those are the values a row keeps only the latest of, and the ones
-  that tie a row to the row that took its place. Without 0062 there
-  is no notice to record and the field is left out; a failed read
-  costs the field, never the audit row.
+  `undecided`) and the notice the row resolves to, the default an
+  undecided dataset shows included. That is what a visitor reaching
+  the row would be shown, not what anyone saw: a draft, hidden or
+  deleted row has no visitors, and an entry the library cannot read
+  shows nothing. It is read as the audit row is written, just after
+  the step. Each row also records the values a dataset keeps only the
+  latest of, which are what tie a row to the one that took its place:
+  - **A delete writes its audit row in its own batch**, from the row
+    it deletes and under the same guard, so the row exists exactly
+    when the delete happens and a delete that cannot write it does not
+    happen. It records the slug, `legacy_id`, title and `data_ref`
+    with the notice. Every other dataset audit row is still written
+    after its write, best effort; moving them into their batches is
+    1b's.
+  - **A create** records its `legacy_id` and `data_ref` with its slug.
+  - **An update** records `changed`: the slug, `data_ref`,
+    `legacy_id`, `visibility` and `is_hidden` it changed, before and
+    after, read either side of the UPDATE in its own batch, so no
+    other writer's change is put down to it. An update whose row is
+    deleted before it lands answers 404 and writes no audit row.
+  - **An upload of a dataset's data** records the new `data_ref` and
+    the upload's digest, which is the same for the same bytes on any
+    row (`dataset.update`, `reason: 'asset_complete'`). A video's data
+    changes on `/transcode-complete`, whose row names the upload.
+
+  Without 0062 there is no notice to record and the field is left out;
+  a failed read costs the field, never the audit row.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
   `required`, 400, the shape the licence rule returns) when the
@@ -1756,26 +1771,31 @@ Decided after 1a (16 and 18 are still open, below):
 19. **The gate reads only the row being written.** Accepted, and made
     visible in the audit: decided by the maintainer on 2026-12-09,
     choosing the third of the options below. Every dataset audit row
-    records the notice of the row it touches; a delete also records
-    the slug and `legacy_id` of the row it removed, read in its own
-    batch, and an update the identity columns it changed, before and
-    after (see [Publish API](#publish-api)). A reviewer can follow a
-    dataset from a row with a notice to a row without one. Nothing
-    refuses the step.
+    records the notice of the row it touches, and the values that tie
+    it to another row: a delete, written in its own batch, the slug,
+    `legacy_id`, title and data of the row it removed; an update the
+    identity columns it changed, before and after; an upload of a
+    dataset's data its digest (see [Publish API](#publish-api)). A
+    reviewer can follow a dataset from a row with a notice to a row
+    without one. Nothing refuses the step.
 
     As raised by the security review of 1a's decisions: a caller who
     may not take a notice off can still move a dataset onto a row
     without one. With the undecided option off, a service token (or an
     author, for their own rows) can delete a draft or retracted
     dataset that held a notice and create it again as *No notice*,
-    slug and `legacy_id` included, since nothing shows on a new row
-    then. With the option on or off, it can give a dataset's data and
-    title to a row marked *No notice* and retract or hide the
-    original. A published dataset's slug is locked (`slug_locked`,
-    which holds after a retract too), so moving the slug itself needs
-    the delete. The audit used to record these as ordinary edits:
-    `dataset.delete` named only the id, and a slug or data change did
-    not say which notice each row showed. Refusing the delete alone
+    with its slug and data (and its `legacy_id`, which only an admin
+    or a token may set), since nothing shows on a new row then. With
+    the option on or off, it can give a dataset's data and title to a
+    row marked *No notice*, by a PUT or an upload, and retract or hide
+    the original; and a token can move a `legacy_id`, which old links
+    and tour files resolve and nothing locks, from a published dataset
+    to such a row with two PUTs. A published dataset's slug is locked
+    (`slug_locked`, which holds after a retract too), so moving the
+    slug itself needs the delete. The audit used to record these as
+    ordinary edits, or not at all: `dataset.delete` named only the id,
+    a slug or data change did not say which notice each row showed,
+    and an upload wrote no audit row. Refusing the delete alone
     would not close it. The options weighed: tie a notice to what
     visitors reach (a slug or a data reference) rather than to the
     row, which is a model change; hold the gate on identity edits too

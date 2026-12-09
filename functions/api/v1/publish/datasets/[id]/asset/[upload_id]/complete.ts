@@ -30,7 +30,9 @@
  *      data, or `auxiliary_digests.<kind>` for auxiliary assets).
  *   5. Mark the asset_uploads row `completed`.
  *   6. Invalidate the KV catalog snapshot if the dataset is
- *      currently published — same rule as `updateDataset`.
+ *      currently published — same rule as `updateDataset`. A `data`
+ *      upload applied here writes a `dataset.update` audit row with the
+ *      new ref and digest (a video's is audited on /transcode-complete).
  *   7. Return the updated dataset row in the same envelope shape as
  *      `GET /api/v1/publish/datasets/{id}`.
  *
@@ -52,6 +54,7 @@ import {
   runBoundedPool,
 } from '../../../../../_lib/bounded-pool'
 import { invalidateSnapshot } from '../../../../../_lib/snapshot'
+import { writeDatasetAudit } from '../../../../../_lib/audit-store'
 import {
   buildContentAddressedFrameKey,
   buildFrameSourceFilenamesKey,
@@ -679,6 +682,22 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     .first<DatasetRow>()
   if (updated?.published_at && !updated.retracted_at) {
     await invalidateSnapshot(context.env)
+  }
+
+  // A dataset's data replaced by an upload is a step the audit must
+  // show: an upload is the portal's way to give one row another's data,
+  // and with the notice the audit writer adds and the digest, which is
+  // the same for the same bytes on any row, the move can be followed
+  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). A video's data
+  // changes later, on /transcode-complete, which audits it there.
+  if (upload.kind === 'data') {
+    await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.update', datasetId, {
+      fields: ['data_ref'],
+      reason: 'asset_complete',
+      upload_id: uploadId,
+      data_ref: upload.target_ref,
+      digest: verifiedDigest,
+    })
   }
 
   // Kick off sphere-thumbnail generation when the source asset is

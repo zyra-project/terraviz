@@ -96,6 +96,7 @@ export type AuditAction =
   | 'node_settings.update'
   // Written by data-notice-store.ts in the same batch as the change,
   // not through writeAuditEvent: the previous wording is read in SQL.
+  // `dataset.delete` above is written the same way, by deleteDataset.
   | 'data_notice.create'
   | 'data_notice.update'
   | 'data_notice.delete'
@@ -173,8 +174,9 @@ export async function writeAuditEvent(
 /**
  * Convenience builder for the dataset-mutation routes. Computes the
  * actor metadata from the publisher row and stamps `subject_kind:
- * 'dataset'` so the call sites stay terse. Every publisher-API dataset
- * mutation calls this directly.
+ * 'dataset'` so the call sites stay terse. The dataset routes call it
+ * after their write, best effort; the delete (`deleteDataset`) writes
+ * its own row in its batch instead.
  *
  * Every row it writes also records the dataset's data notice
  * (`notice`: the choice, and the notice visitors are shown), read here
@@ -185,19 +187,19 @@ export async function writeAuditEvent(
  * row's notice in the audit (`docs/DATA_DISCLAIMER_PLAN.md`, question
  * 19). It is read as this row is written, just after the step,
  * so a change landing between the two (itself audited) can show in it.
- * A delete passes the notice it read in its own batch instead, since
- * the row is gone by now. Without 0062, or with the row gone, there is
- * no notice to record and the field is left out; a failed read is
- * logged and costs the field, never the row.
+ * Without 0062, or with the row gone, there is no notice to record and
+ * the field is left out; a failed read is logged and costs the field,
+ * never the row. A delete writes its own row in its batch
+ * (`deleteDataset`), since its row is gone by the time this could run.
  */
 export async function writeDatasetAudit(
   db: D1Database,
   publisher: { id: string; role: string },
   action: AuditAction,
   datasetId: string,
-  metadata?: Record<string, unknown> & { notice?: DataNoticeAuditState },
+  metadata?: Record<string, unknown>,
 ): Promise<string | null> {
-  const notice = metadata?.notice ?? (await readNoticeForAudit(db, datasetId))
+  const notice = await readNoticeForAudit(db, datasetId)
   const recorded = notice ? { ...metadata, notice } : metadata
   return writeAuditEvent(db, {
     actor_kind: 'publisher',

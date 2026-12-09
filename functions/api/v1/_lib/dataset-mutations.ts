@@ -37,14 +37,11 @@ import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
 import { normalizeRole } from '../../../../src/types/publisher-roles'
 import {
-  DATA_NOTICE_STATE_COLUMNS,
+  DATA_NOTICE_CHOICE_SQL,
   RESOLVED_DATA_NOTICE_ID_SQL,
   UNDECIDED_DATA_NOTICE_ID_SQL,
-  dataNoticeAuditState,
   dataNoticeChoice,
   withDataNotices,
-  type DataNoticeAuditState,
-  type DataNoticeStateRow,
   type DatasetRow,
 } from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
@@ -161,27 +158,24 @@ export interface DraftCreateResult {
 /** The columns that decide which dataset a visitor reaches and whether
  *  they reach it. The row keeps only the new value, so an update's
  *  audit row records each one it changed, before and after: with the
- *  notice each row showed, that is how a dataset moved onto a row
+ *  notice each row resolves to, that is how a dataset moved onto a row
  *  without a notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`,
  *  question 19). */
 export const IDENTITY_COLUMNS = ['slug', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
-export type IdentityChanges = Partial<
-  Record<(typeof IDENTITY_COLUMNS)[number], { from: unknown; to: unknown }>
->
+type IdentityColumn = (typeof IDENTITY_COLUMNS)[number]
+export type IdentityChanges = Partial<Record<IdentityColumn, { from: unknown; to: unknown }>>
 
-/** The identity columns an update was sent that differ between
- *  `before` and `after`, or undefined when none does. Only columns in
- *  the body count, so a change another writer made between the two
- *  reads is not put down to this caller. */
+/** The identity columns that differ between `before` and `after`, or
+ *  undefined when none does. Both are read in the update's own batch,
+ *  either side of the UPDATE, so every difference is that write's and
+ *  none of another writer's is put down to it. */
 export function identityChanges(
-  body: DatasetDraftBody,
-  before: DatasetRow,
-  after: DatasetRow,
+  before: Pick<DatasetRow, IdentityColumn>,
+  after: Pick<DatasetRow, IdentityColumn>,
 ): IdentityChanges | undefined {
   const changed: IdentityChanges = {}
   for (const column of IDENTITY_COLUMNS) {
-    if (body[column] === undefined || before[column] === after[column]) continue
-    changed[column] = { from: before[column], to: after[column] }
+    if (before[column] !== after[column]) changed[column] = { from: before[column], to: after[column] }
   }
   return Object.keys(changed).length ? changed : undefined
 }
@@ -194,14 +188,6 @@ export interface DataNoticeChange {
   from: string
   to: string
   shownBefore: string | null
-}
-/** What a delete reports of the row it removed, for its audit row: the
- *  slug and legacy_id (a row created in its place can carry the same
- *  ones) and the notice it showed, absent without 0062. */
-export interface DeletedDataset {
-  slug: string
-  legacy_id: string | null
-  notice?: DataNoticeAuditState
 }
 export interface DraftCreateFailure {
   ok: false
@@ -1203,13 +1189,24 @@ export async function updateDataset(
     }
   }
 
+  let changed: IdentityChanges | undefined
   if (sets.length) {
     let result: D1Result
+    // The identity columns either side of the UPDATE, in its batch, so
+    // the audit's before and after are this write's alone.
+    const readIdentity = () =>
+      db.prepare(`SELECT ${IDENTITY_COLUMNS.join(', ')} FROM datasets WHERE id = ?`).bind(id)
     try {
-      result = await db
-        .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
-        .bind(...binds, id, ...noticeBinds, ...metadataBinds)
-        .run()
+      const [before, updated, after] = await db.batch([
+        readIdentity(),
+        db
+          .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
+          .bind(...binds, id, ...noticeBinds, ...metadataBinds),
+        readIdentity(),
+      ])
+      result = updated
+      const [was, now] = [before.results?.[0], after.results?.[0]] as Array<Pick<DatasetRow, IdentityColumn> | undefined>
+      if ((updated.meta?.changes ?? 0) > 0 && was && now) changed = identityChanges(was, now)
     } catch (err) {
       if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
       throw err
@@ -1301,6 +1298,12 @@ export async function updateDataset(
         ],
       }
     }
+    if ((result.meta?.changes ?? 0) === 0) {
+      // No guard was set, so only `id` held the write back: the row was
+      // deleted since the read. Nothing was written, so neither a 200
+      // nor the route's audit row may claim otherwise (found in review).
+      return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
+    }
   }
   await replaceDecorations(db, id, body)
 
@@ -1318,7 +1321,6 @@ export async function updateDataset(
     await invalidateSnapshot(env)
     await enqueueEmbed(deps, env, id)
   }
-  const changed = after ? identityChanges(body, currentMetadata, after) : undefined
   return {
     ok: true,
     dataset: after!,
@@ -1531,6 +1533,8 @@ export async function retractDataset(
  * leak with the row. Visibility gating goes through
  * `getDatasetForPublisher`, so a community publisher can only
  * delete their own rows; staff / admin / service can delete any.
+ * Writes its own `dataset.delete` audit row in the delete's batch, so
+ * the route writes none.
  */
 export async function deleteDataset(
   env: CatalogEnv,
@@ -1538,7 +1542,7 @@ export async function deleteDataset(
   id: string,
   deps: MutationDeps = {},
 ): Promise<
-  | ({ ok: true; deleted_id: string } & DeletedDataset)
+  | { ok: true; deleted_id: string }
   | { ok: false; status: number; error: string; message: string }
 > {
   const db = env.CATALOG_DB!
@@ -1571,33 +1575,36 @@ export async function deleteDataset(
   // that became published or started transcoding between the
   // pre-read and this statement survives, and meta.changes tells
   // us to re-diagnose (PR #177 Copilot review, TOCTOU).
-  const deleteStmt = db
-    .prepare(
-      `DELETE FROM datasets
-        WHERE id = ?
-          AND (published_at IS NULL OR retracted_at IS NOT NULL)
-          AND (transcoding IS NULL OR transcoding = 0)`,
-    )
-    .bind(id)
-  // What the row was, read in the delete's own batch so it is the row
-  // deleted rather than the one read above. Once the row is gone its
-  // slug and legacy_id are what tie this delete to a row created in its
-  // place, and its notice what visitors were shown: the audit records
-  // all three (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
-  const { state, changes } = await withDataNotices(async withNotices => {
-    const [read, deleted] = await db.batch([
+  const guard = '(published_at IS NULL OR retracted_at IS NOT NULL) AND (transcoding IS NULL OR transcoding = 0)'
+  const now = new Date().toISOString()
+  const auditId = newUlid()
+  // The audit row is written from the row itself, in the delete's own
+  // batch and under the same guard, so it exists exactly when the row
+  // is deleted: a delete cannot land without it, which a best-effort
+  // write afterwards could not promise (found in review). Once the row
+  // is gone its slug, legacy_id, title and data_ref are what tie this
+  // delete to a row created in its place, and its notice is what the
+  // step took away (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+  // Without 0062 the batch is run again with no notice to record.
+  const changes = await withDataNotices(async withNotices => {
+    const notice = withNotices
+      ? `, 'notice', json_object('choice', ${DATA_NOTICE_CHOICE_SQL}, 'shown', ${RESOLVED_DATA_NOTICE_ID_SQL})`
+      : ''
+    const [, deleted] = await db.batch([
       db
         .prepare(
-          `SELECT datasets.slug, datasets.legacy_id${withNotices ? `, ${DATA_NOTICE_STATE_COLUMNS}` : ''}
-             FROM datasets WHERE datasets.id = ?`,
+          `INSERT INTO audit_events
+             (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
+           SELECT ?, 'publisher', ?, 'dataset.delete', 'dataset', datasets.id,
+                  json_object('slug', datasets.slug, 'legacy_id', datasets.legacy_id,
+                              'title', datasets.title, 'data_ref', datasets.data_ref${notice}),
+                  ?
+             FROM datasets WHERE datasets.id = ? AND ${guard}`,
         )
-        .bind(id),
-      deleteStmt,
+        .bind(auditId, publisher.id, now, id),
+      db.prepare(`DELETE FROM datasets WHERE id = ? AND ${guard}`).bind(id),
     ])
-    return {
-      state: (read.results?.[0] ?? null) as (Pick<DatasetRow, 'slug' | 'legacy_id'> & Partial<DataNoticeStateRow>) | null,
-      changes: deleted.meta?.changes ?? 0,
-    }
+    return deleted.meta?.changes ?? 0
   })
   if (changes === 0) {
     return {
@@ -1630,16 +1637,5 @@ export async function deleteDataset(
       }
     }
   }
-  // The batch read the row it deleted; the pre-read stands in only if a
-  // driver returned no rows for that read.
-  const was = state ?? row
-  return {
-    ok: true,
-    deleted_id: id,
-    slug: was.slug,
-    legacy_id: was.legacy_id ?? null,
-    ...(state && 'data_notice_shown' in state
-      ? { notice: dataNoticeAuditState(state as DataNoticeStateRow) }
-      : {}),
-  }
+  return { ok: true, deleted_id: id }
 }

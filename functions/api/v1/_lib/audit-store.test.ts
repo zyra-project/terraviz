@@ -176,18 +176,6 @@ describe('writeDatasetAudit: the notice', () => {
     })
   })
 
-  it('keeps a notice it is given and reads none', async () => {
-    // A delete hands over what its batch read, since its row is gone;
-    // here the row is still there, holding something else, so a read
-    // would show.
-    const { db, id } = withDataset({ id: 'N1', decided: true })
-    const prepare = vi.spyOn(db, 'prepare')
-    const given = { choice: 'none', shown: null }
-    const auditId = await writeDatasetAudit(db, PUB, 'dataset.delete', id, { slug: 'smoke', notice: given })
-    expect(prepare.mock.calls.map(([sql]) => sql.trimStart().split(/\s/)[0])).toEqual(['INSERT'])
-    expect(await metadataOf(db, auditId)).toEqual({ slug: 'smoke', notice: given })
-  })
-
   function failingRead(db: D1Database, message: string): D1Database {
     return {
       ...db,

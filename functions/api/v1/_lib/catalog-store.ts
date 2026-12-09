@@ -417,8 +417,8 @@ export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
 export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
 
 /** A `datasets` row's notice as a dataset audit row records it
- *  (`audit-store.ts`, and the delete that reads it as it deletes):
- *  the choice's two columns and the notice the row shows. Needs 0062. */
+ *  (`audit-store.ts`): the choice's two columns and the notice the row
+ *  resolves to. Needs 0062. */
 export const DATA_NOTICE_STATE_COLUMNS =
   `datasets.data_notice_id, datasets.data_notice_decided_at, (${RESOLVED_DATA_NOTICE_ID_SQL}) AS data_notice_shown`
 
@@ -428,6 +428,13 @@ export interface DataNoticeStateRow {
   data_notice_decided_at: string | null
   data_notice_shown: string | null
 }
+
+/** {@link dataNoticeChoice} as SQL over a `datasets` row, for the
+ *  delete's audit row, written in SQL in the delete's own batch. Tests
+ *  hold the two to the same answers. */
+export const DATA_NOTICE_CHOICE_SQL = `(CASE WHEN datasets.data_notice_id IS NOT NULL THEN datasets.data_notice_id
+           WHEN datasets.data_notice_decided_at IS NOT NULL THEN 'none'
+           ELSE 'undecided' END)`
 
 /** A row's data-notice choice as the audit records it: the notice id,
  *  `none` for an explicit "No notice", or `undecided`. Null is a row
@@ -440,8 +447,11 @@ export function dataNoticeChoice(
 }
 
 /** What a dataset audit row records of the notice (`notice` in its
- *  metadata): the choice, and the notice visitors were shown, which is
+ *  metadata): the choice, and the notice the row resolves to, which is
  *  the assigned one, the default an undecided dataset shows, or null.
+ *  That is what a visitor reaching the row would be shown, not what
+ *  anyone saw: a draft, hidden or deleted row has no visitors, and an
+ *  entry the library cannot read shows nothing.
  *  `docs/DATA_DISCLAIMER_PLAN.md`, question 19. */
 export interface DataNoticeAuditState {
   choice: string

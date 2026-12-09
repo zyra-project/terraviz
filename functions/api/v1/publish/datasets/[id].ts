@@ -23,14 +23,17 @@
  *       in this request is refused 409 `concurrent_update`, with
  *       nothing written; sending it again is safe. The audit row
  *       carries the old and new choice and the notice shown before,
- *       the notice shown after, and the slug, data, legacy_id and
- *       visibility before and after where the write changed them.
+ *       the notice the row resolves to after, and the slug, data,
+ *       legacy_id, visibility and is_hidden before and after where the
+ *       write changed them. 404 when the row is deleted before the
+ *       write lands.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and
- *       `transcode_in_progress` for rows mid-encode. The audit row
- *       records the deleted row's slug, legacy_id and notice, since a
- *       row created in its place can carry the same slug.
+ *       `transcode_in_progress` for rows mid-encode. The audit row is
+ *       written in the delete's own batch and records the deleted row's
+ *       slug, legacy_id, title, data_ref and notice, since a row created
+ *       in its place can carry the same ones.
  *
  * `publish`, `retract`, `preview` are sibling files under
  * [id]/ to keep each handler small.
@@ -164,10 +167,10 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
       // The old and new notice when the choice changed; who and when
       // are the audit row's own actor and time.
       ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
-      // The slug, data, legacy_id or visibility before and after, where
-      // this write changed them. With the notice the audit writer adds,
-      // that is how a dataset moved onto a row without a notice is
-      // followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+      // The slug, data, legacy_id, visibility or is_hidden before and
+      // after, where this write changed them. With the notice the audit
+      // writer adds, that is how a dataset moved onto a row without a
+      // notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
       ...(result.changed ? { changed: result.changed } : {}),
     },
   )
@@ -188,13 +191,8 @@ export const onRequestDelete: PagesFunction<CatalogEnv, 'id'> = async context =>
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
   const result = await deleteDataset(context.env, publisher, id, { jobQueue })
   if (!result.ok) return jsonError(result.status, result.error, result.message)
-  // The row is gone, so its audit row carries what identified it and
-  // the notice it showed, read in the delete's own batch.
-  await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.delete', id, {
-    slug: result.slug,
-    ...(result.legacy_id ? { legacy_id: result.legacy_id } : {}),
-    ...(result.notice ? { notice: result.notice } : {}),
-  })
+  // deleteDataset wrote the `dataset.delete` audit row in the delete's
+  // own batch, from the row it deleted.
   return new Response(JSON.stringify({ deleted_id: result.deleted_id }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE },
