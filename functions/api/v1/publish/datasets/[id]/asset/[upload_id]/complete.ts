@@ -136,46 +136,8 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     return jsonError(404, 'not_found', `Upload ${uploadId} not found.`)
   }
 
-  if (upload.status === 'completed') {
-    // Idempotent retry — the row was already applied. Re-read the
-    // dataset so the caller sees the latest persisted state — the
-    // initial load happens before the upload-status check, so it
-    // misses any background mutations (e.g. sphere-thumbnail
-    // generation against the just-applied asset, or the workflow's
-    // /transcode-complete callback flipping data_ref) that landed
-    // since.
-    //
-    // The `transcoding` boolean mirrors the success-path response
-    // shape so a client that retries /complete inside the
-    // transcoding window (the upload row is `completed` but the
-    // workflow hasn't fired /transcode-complete yet) still gets
-    // routed to the "transcoding" branch of the uploader UI rather
-    // than the "direct upload done" branch. Without this the
-    // asset-uploader would set `stage = 'done-direct'` and notify
-    // the parent with `mode: 'direct'`, which mis-paints the form
-    // state for a row that's actually still waiting on the GHA
-    // workflow.
-    const currentDataset =
-      (await getDatasetForPublisher(context.env.CATALOG_DB!, publisher, datasetId)) ?? dataset
-    return new Response(
-      JSON.stringify({
-        dataset: currentDataset,
-        upload,
-        idempotent: true,
-        transcoding: currentDataset.transcoding === 1,
-      }),
-      {
-        status: 200,
-        headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
-      },
-    )
-  }
-  if (upload.status === 'failed') {
-    return jsonError(
-      409,
-      'upload_failed',
-      `Upload ${uploadId} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
-    )
+  if (upload.status === 'completed' || upload.status === 'failed') {
+    return answerSettledUpload(context.env.CATALOG_DB!, publisher, dataset, upload)
   }
 
   // Phase 3pf image-sequence branch: a non-NULL `frame_count` on
@@ -676,6 +638,19 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     verifiedDigest,
     now,
   )
+  if (!applied.applied) {
+    // Another call settled the upload while this one verified it: it
+    // completed it (and applied and audited it), or a digest mismatch
+    // failed it. Nothing was written here, so answer as a call arriving
+    // after either would, and enqueue nothing (found in review: this
+    // answered 200 "completed" for an upload another call had failed).
+    // An upload that is gone went with its dataset.
+    const settled = await getAssetUpload(context.env.CATALOG_DB!, uploadId)
+    if (!settled || settled.dataset_id !== datasetId) {
+      return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+    }
+    return answerSettledUpload(context.env.CATALOG_DB!, publisher, dataset, settled)
+  }
 
   // Read the updated row so we can return it + decide whether the
   // public catalog snapshot needs invalidation.
@@ -695,8 +670,9 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
   // changes later, on /transcode-complete, which audits it there. Only
   // the call that applied the upload writes the row, so a duplicate
   // /complete adds none. The digest is recorded under the column it was
-  // written to: an R2 object's `content_digest` was recomputed here,
-  // a Stream upload's `source_digest` is the publisher's claim.
+  // written to: an R2 object's `content_digest` was recomputed here
+  // (except under MOCK_R2, which only a loopback host honours), a
+  // Stream upload's `source_digest` is the publisher's claim.
   if (upload.kind === 'data' && applied.applied) {
     const digestColumn = upload.target === 'stream' ? 'source_digest' : 'content_digest'
     await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.update', datasetId, {
@@ -1064,6 +1040,57 @@ async function handleFrameSourceComplete(
     }),
     {
       status: 202,
+      headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
+    },
+  )
+}
+
+/**
+ * The answer for an upload another call has already settled: a
+ * completed one is an idempotent success, a failed one a 409. Used
+ * when a call arrives after the upload settled and when one loses the
+ * race to settle it.
+ *
+ * Idempotent retry — the row was already applied. Re-read the dataset
+ * so the caller sees the latest persisted state: the initial load
+ * happens before the upload-status check, so it misses any background
+ * mutations (e.g. sphere-thumbnail generation against the just-applied
+ * asset, or the workflow's /transcode-complete callback flipping
+ * data_ref) that landed since.
+ *
+ * The `transcoding` boolean mirrors the success-path response shape so
+ * a client that retries /complete inside the transcoding window (the
+ * upload row is `completed` but the workflow hasn't fired
+ * /transcode-complete yet) still gets routed to the "transcoding"
+ * branch of the uploader UI rather than the "direct upload done"
+ * branch. Without this the asset-uploader would set `stage =
+ * 'done-direct'` and notify the parent with `mode: 'direct'`, which
+ * mis-paints the form state for a row that's actually still waiting on
+ * the GHA workflow.
+ */
+async function answerSettledUpload(
+  db: D1Database,
+  publisher: PublisherData['publisher'],
+  dataset: DatasetRow,
+  upload: AssetUploadRow,
+): Promise<Response> {
+  if (upload.status === 'failed') {
+    return jsonError(
+      409,
+      'upload_failed',
+      `Upload ${upload.id} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
+    )
+  }
+  const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
+  return new Response(
+    JSON.stringify({
+      dataset: currentDataset,
+      upload,
+      idempotent: true,
+      transcoding: currentDataset.transcoding === 1,
+    }),
+    {
+      status: 200,
       headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
     },
   )

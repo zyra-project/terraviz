@@ -765,11 +765,14 @@ export async function applyAssetToDataset(
  * guard so a duplicate /complete call inside a tight retry window
  * is still a no-op (idempotent).
  *
- * Says what the batch did, for the audit row: `applied` only when the
- * dataset row was written **and** this call is the one that completed
- * the upload, so a duplicate call, or a dataset deleted before the
- * write (its uploads go with it), audits nothing. `previousDataRef` is
- * the row's data before the write, read inside the same transaction.
+ * The dataset row is written only while the upload is still pending,
+ * checked in the same statement, so a duplicate call that passed the
+ * route's own pending check after another call completed the upload
+ * writes nothing at all. `applied` says this call wrote the row (and
+ * so completed the upload); a duplicate, or a dataset deleted before
+ * the write, applied nothing and is audited by nobody.
+ * `previousDataRef` is the row's data before the write, read inside
+ * the same transaction.
  */
 export async function applyAssetAndMarkCompleted(
   db: D1Database,
@@ -778,9 +781,9 @@ export async function applyAssetAndMarkCompleted(
   verifiedDigest: string,
   now: string,
 ): Promise<{ applied: boolean; previousDataRef: string | null }> {
-  const [before, dataset, completed] = await db.batch([
+  const [before, dataset] = await db.batch([
     db.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).bind(datasetId),
-    buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now),
+    buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true }),
     db
       .prepare(
         `UPDATE asset_uploads
@@ -791,15 +794,17 @@ export async function applyAssetAndMarkCompleted(
   ])
   const previous = (before.results?.[0] as { data_ref?: string | null } | undefined)?.data_ref ?? null
   return {
-    applied: (dataset.meta?.changes ?? 0) > 0 && (completed.meta?.changes ?? 0) > 0,
+    applied: (dataset.meta?.changes ?? 0) > 0,
     previousDataRef: previous,
   }
 }
 
-/** Every `datasets` column a `data` upload's apply writes
+/** The `datasets` columns a `data` upload's apply writes
  *  (`buildApplyAssetStatement`), for its audit row: the data, both
- *  digests (one set, the other cleared) and the four source-metadata
- *  columns it resets when the bytes are another source's. */
+ *  digests (one set, the other cleared) and the source-metadata
+ *  columns it resets when the bytes are another source's, whose names
+ *  come from the reset itself. `updated_at` is left out, as every
+ *  audit row's `fields` leaves it out. */
 export function dataUploadColumns(): string[] {
   return ['data_ref', 'content_digest', 'source_digest', ...Object.keys(SOURCE_METADATA_DEFAULTS)].sort()
 }
@@ -1259,7 +1264,17 @@ function buildApplyAssetStatement(
   upload: AssetUploadRow,
   verifiedDigest: string,
   now: string,
+  options: { onlyWhilePending?: boolean } = {},
 ): D1PreparedStatement {
+  // With `onlyWhilePending` the row is written only while the upload is
+  // still pending, read in the same statement: a duplicate /complete
+  // that passed the route's own check after another call completed the
+  // upload then writes nothing, rather than putting that upload's data
+  // back over a change made since (found in review).
+  const pending = options.onlyWhilePending
+    ? " AND EXISTS (SELECT 1 FROM asset_uploads WHERE id = ? AND status = 'pending')"
+    : ''
+  const pendingBinds = options.onlyWhilePending ? [upload.id] : []
   if (upload.kind === 'data') {
     const metadata = sourceMetadataReset(verifiedDigest)
     if (upload.target === 'stream') {
@@ -1271,9 +1286,9 @@ function buildApplyAssetStatement(
                  source_digest = ?,
                  content_digest = NULL,
                  updated_at = ?
-           WHERE id = ?`,
+           WHERE id = ?${pending}`,
         )
-        .bind(upload.target_ref, ...metadata.binds, verifiedDigest, now, datasetId)
+        .bind(upload.target_ref, ...metadata.binds, verifiedDigest, now, datasetId, ...pendingBinds)
     }
     return db
       .prepare(
@@ -1283,9 +1298,9 @@ function buildApplyAssetStatement(
                content_digest = ?,
                source_digest = NULL,
                updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ?${pending}`,
       )
-      .bind(upload.target_ref, ...metadata.binds, verifiedDigest, now, datasetId)
+      .bind(upload.target_ref, ...metadata.binds, verifiedDigest, now, datasetId, ...pendingBinds)
   }
 
   // Auxiliary asset — stamp `*_ref` + atomically merge into the
@@ -1300,23 +1315,11 @@ function buildApplyAssetStatement(
          SET ${refColumn} = ?,
              auxiliary_digests = json_set(COALESCE(auxiliary_digests, '{}'), '${jsonPath}', ?),
              updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ?${pending}`,
     )
-    .bind(upload.target_ref, verifiedDigest, now, datasetId)
+    .bind(upload.target_ref, verifiedDigest, now, datasetId, ...pendingBinds)
 }
 
-/** Trusted upload boundary: invalidate source-bound facts atomically when
- * replacing an attached source, not when merely changing its encoding/ref.
- * Equal source/content digests prove byte identity; an absent digest does not.
- * First attachment preserves metadata authored for that pending source.
- * Transcode completion/rollback only move representations; they must not
- * invalidate a same-source re-encode. New-source stamps clear early (even on
- * published rows), preferring temporarily unknown facts to stale evidence.
- * resource_kind survives uploads within a product; explicit publisher source/
- * format PATCHes can designate a different product and reset it separately.
- * Keep future raw bounds/time SQL writers equally explicit about invalidation:
- * the schema cannot distinguish omitted assertions from same-value reassertions.
- */
 const SOURCE_METADATA_DEFAULTS = {
   bbox_provenance: "'unknown'", bbox_evidence: 'NULL',
   temporal_semantics: "'unknown'", temporal_evidence: 'NULL',

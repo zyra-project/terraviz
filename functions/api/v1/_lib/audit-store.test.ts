@@ -13,7 +13,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { writeAuditEvent, writeDatasetAudit } from './audit-store'
+import { AUDIT_TEXT_MAX, boundAuditText, writeAuditEvent, writeDatasetAudit } from './audit-store'
 import { asD1, seedFixtures } from './test-helpers'
 
 function makeDb() {
@@ -218,5 +218,40 @@ describe('writeDatasetAudit: the notice', () => {
     } finally {
       error.mockRestore()
     }
+  })
+})
+
+describe('boundAuditText', () => {
+  it('keeps a string up to the bound whole and cuts a longer one, marked', () => {
+    const whole = 'a'.repeat(AUDIT_TEXT_MAX)
+    expect(boundAuditText(whole)).toBe(whole)
+    expect(boundAuditText(whole + 'bc')).toBe(`${whole}… [2 more characters]`)
+  })
+
+  it('walks objects and arrays and leaves other values alone', () => {
+    const long = 'x'.repeat(AUDIT_TEXT_MAX + 5)
+    expect(boundAuditText({ changed: { title: { from: long, to: 'Smoke' } }, fields: [long], n: 3, ok: true, none: null })).toEqual({
+      changed: { title: { from: `${'x'.repeat(AUDIT_TEXT_MAX)}… [5 more characters]`, to: 'Smoke' } },
+      fields: [`${'x'.repeat(AUDIT_TEXT_MAX)}… [5 more characters]`],
+      n: 3,
+      ok: true,
+      none: null,
+    })
+  })
+
+  it('does not split a surrogate pair at the cut', () => {
+    const value = 'a'.repeat(AUDIT_TEXT_MAX - 1) + '😀' + 'b'
+    const cut = boundAuditText(value)
+    expect(cut).toBe(`${'a'.repeat(AUDIT_TEXT_MAX - 1)}… [3 more characters]`)
+  })
+
+  it('bounds what writeDatasetAudit records', async () => {
+    const sqlite = seedFixtures({ count: 1 })
+    const db = asD1(sqlite)
+    const { id } = sqlite.prepare('SELECT id FROM datasets LIMIT 1').get() as { id: string }
+    await writeDatasetAudit(db, { id: 'P', role: 'admin' }, 'dataset.update', id, { title: 'T'.repeat(500_000) })
+    const row = sqlite.prepare('SELECT metadata_json FROM audit_events').get() as { metadata_json: string }
+    expect(row.metadata_json.length).toBeLessThan(2 * AUDIT_TEXT_MAX)
+    expect(JSON.parse(row.metadata_json).title).toMatch(/… \[498976 more characters\]$/)
   })
 })

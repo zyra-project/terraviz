@@ -943,6 +943,15 @@ describe('what the audit records of each row (question 19)', () => {
     expect(audits(sqlite, 'dataset.delete')[0].metadata.notice).toEqual({ choice: 'N2', shown: 'N2' })
   })
 
+  it('answers 404, and audits nothing, when the row was deleted after its first read', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    const gone = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM datasets WHERE id = '${id}'`)
+    expect((await del(gone, id)).status).toBe(404)
+    // The racing delete was not this call's, and wrote no row here.
+    expect(audits(sqlite, 'dataset.delete')).toEqual([])
+  })
+
   it('writes the audit row exactly when the row is deleted', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
@@ -1057,6 +1066,52 @@ describe('what the audit records of each row (question 19)', () => {
       const res = await put(gone, id, body)
       expect({ guard, status: res.status }).toEqual({ guard, status: 404 })
     }
+    expect(audits(sqlite, 'dataset.update')).toEqual([])
+  })
+
+  it('keeps the audit rows small when the row holds a title stored before titles were bounded', async () => {
+    const { sqlite, env } = setup()
+    const padded = 'Smoke' + ' '.repeat(1_100_000)
+    const marked = `${padded.slice(0, 1024)}… [${padded.length - 1024} more characters]`
+    // A move away from the padded title: the title's before and after
+    // would have made the row about the size D1 refuses, and the move
+    // would have landed with no audit row (found in review).
+    const moved = await make(env, ADMIN)
+    sqlite.prepare('UPDATE datasets SET title = ? WHERE id = ?').run(padded, moved)
+    expect((await put(env, moved, { slug: 'smoke-moved', title: 'Smoke' })).status).toBe(200)
+    const update = sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.update'`).get() as { metadata_json: string }
+    expect(update.metadata_json.length).toBeLessThan(5000)
+    expect(JSON.parse(update.metadata_json).changed.title).toEqual({ from: marked, to: 'Smoke' })
+    // The delete writes its row in SQL, cut the same way.
+    const deleted = await make(env, ADMIN)
+    sqlite.prepare('UPDATE datasets SET title = ? WHERE id = ?').run(padded, deleted)
+    expect((await del(env, deleted)).status).toBe(200)
+    const row = sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.delete'`).get() as { metadata_json: string }
+    expect(row.metadata_json.length).toBeLessThan(5000)
+    expect(JSON.parse(row.metadata_json).title).toBe(marked)
+  })
+
+  it('refuses, and audits nothing, when the write changed no row and no guard explains it', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    // No guard can hold back a write to a row that is there, so the
+    // count is faked: what is pinned is that an unexplained 0 is
+    // refused rather than answered 200 with an audit row.
+    const db = env.CATALOG_DB
+    const silent = {
+      ...db,
+      async batch(statements: Parameters<typeof db.batch>[0]) {
+        const results = await db.batch(statements)
+        return results.map((result, i) =>
+          (statements[i] as unknown as { __sql: string }).__sql.startsWith('UPDATE datasets SET')
+            ? { ...result, meta: { ...result.meta, changes: 0 } }
+            : result,
+        )
+      },
+    }
+    const res = await put({ ...env, CATALOG_DB: silent as typeof db }, id, { title: 'Renamed' })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ errors: [{ field: 'id', code: 'concurrent_update' }] })
     expect(audits(sqlite, 'dataset.update')).toEqual([])
   })
 

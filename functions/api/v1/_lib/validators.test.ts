@@ -218,6 +218,21 @@ describe('validateDraftCreate', () => {
     ).toContain('too_long')
   })
 
+  it('bounds a title with the spaces around it, which the 200-character rule does not count', () => {
+    // Stored as sent, so a padded title could reach the size of a row.
+    const padded = 'Smoke' + ' '.repeat(1100)
+    for (const errors of [validateDraftCreate({ title: padded, format: 'video/mp4' }), validateDraftUpdate({ title: padded })]) {
+      expect(errors).toContainEqual(expect.objectContaining({ field: 'title', code: 'too_long' }))
+    }
+    // \v and \f are whitespace to trim() but control characters, refused
+    // wherever they are.
+    expect(validateDraftUpdate({ title: 'Smoke\v' })).toContainEqual(expect.objectContaining({ field: 'title', code: 'invalid_characters' }))
+    expect(validateDraftUpdate({ title: '\fSmoke' })).toContainEqual(expect.objectContaining({ field: 'title', code: 'invalid_characters' }))
+    // A title with a few stray spaces is still fine.
+    expect(validateDraftUpdate({ title: '  Smoke  ' })).toEqual([])
+    expect(validateDraftUpdate({ title: 'Smoke' + ' '.repeat(1019) })).toEqual([])
+  })
+
   it('accepts a valid minimal payload', () => {
     expect(validateDraftCreate({ title: 'Hello world', format: 'video/mp4' })).toEqual([])
   })
@@ -247,6 +262,19 @@ describe('validateDraftCreate', () => {
       abstract: '<script>alert(1)</script>',
     })
     expect(errs.some(e => e.field === 'abstract' && e.code === 'unsafe_html')).toBe(true)
+  })
+
+  it('bounds category facet names and their number', () => {
+    // A facet name too large for D1 failed the decorations write after
+    // the row had changed, so the change landed with no audit row.
+    for (const facet of ['F'.repeat(81), '', 'Theme\u0000']) {
+      expect(validateDraftUpdate({ categories: { [facet]: ['x'] } })).toContainEqual(
+        expect.objectContaining({ field: 'categories', code: 'invalid_facet' }),
+      )
+    }
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`Facet ${i}`, []]))
+    expect(validateDraftUpdate({ categories: many })).toContainEqual(expect.objectContaining({ field: 'categories', code: 'too_many' }))
+    expect(validateDraftUpdate({ categories: { ['F'.repeat(80)]: ['x'], Theme: [] } })).toEqual([])
   })
 
   it('caps categories at 6 entries', () => {

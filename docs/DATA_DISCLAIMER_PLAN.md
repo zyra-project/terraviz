@@ -661,17 +661,51 @@ the text), so this response is unchanged.
     listing them let a padded body make the audit row too large to
     write while the change itself landed (found in review). An update
     whose row is deleted before it lands answers 404, whichever guard
-    held it back, and writes no audit row.
-  - **An upload of a dataset's data** records every column it writes,
-    the `data_ref` it replaced and the digest, under the column it
-    went to: `content_digest` recomputed from an R2 object, or
-    `source_digest`, a Stream upload's claim (`dataset.update`,
-    `reason: 'asset_complete'`). Only the call that applied the upload
-    writes it. A video's data changes on `/transcode-complete`, whose
-    row records the new `data_ref` and the `source_digest` the
-    transcode runner checked. A digest is the same for the same bytes
-    on any row, which is how a video is followed: its `data_ref` names
-    the row it was encoded for.
+    held it back, and writes no audit row; one that changed no row for
+    any other reason is refused 409 rather than answered 200.
+  - **An upload of a dataset's data** records every column it writes
+    and the digest, under the column it went to: `content_digest`
+    recomputed from an R2 object, or `source_digest`, a Stream upload's
+    claim (`dataset.update`, `reason: 'asset_complete'`). The row is
+    written only while the upload is pending, so a duplicate call
+    writes nothing, not even the data. A video's data changes on
+    `/transcode-complete`, whose row records the `source_digest` as
+    claimed at upload (the runner re-hashes the source before encoding,
+    a check the route does not see). A digest is the same for the same
+    bytes on any row, which is how a video is followed: its `data_ref`
+    names the row it was encoded for. It follows the same bytes and no
+    more: one byte changed, or an image sequence's files renamed (its
+    digest is its frame list's), gives a new digest, and such a move is
+    followed by the actor and the order of the rows (a delete, then a
+    create), which every row records.
+  - **A move of a dataset's data is recorded one way**: an update, an
+    upload and a transcode each record `changed.data_ref: { from, to }`
+    when they change it, and a create or delete records the row's
+    `data_ref` as it stood.
+  - **No audit row is too large to write.** Any string a dataset audit
+    row records is cut at 1,024 characters and marked with how much
+    was dropped (the delete's in SQL, the same way). A title is also
+    refused above 1,024 characters with the spaces around it, which
+    the 200-character rule does not count; before that, a padded title
+    could make an update's row too large to write while the move it
+    recorded landed (found in review).
+  - **Not covered: bytes replaced under an unchanged key.** A data
+    upload's object key is the dataset's id and the claimed digest, not
+    the upload's, and the presigned PUT signs no checksum, so anyone who
+    may edit a row can mint an upload for the digest the row already
+    holds, put other bytes there and never call `/complete`: the row
+    serves them with no column changed and no audit row, and its
+    recorded digest no longer describes them (found in review). That is
+    the asset pipeline's to close (a per-upload staging key copied into
+    place at `/complete`, or a mint refused when the key exists), and
+    until it is, a digest names what was verified at upload, not what
+    is served now.
+  - **Still after the write:** every dataset audit row but the delete's
+    is written after its write, so a failure between the two (a D1
+    error, a Worker cut off) leaves the change unaudited. The bounds
+    above, and bounded category facet names, remove the ways review
+    found for a caller to cause that; moving the rows into their
+    writes' batches is 1b's.
 
   Without 0062 there is no notice to record and the field is left out;
   a failed read costs the field, never the audit row.
@@ -1784,11 +1818,13 @@ Decided after 1a (16 and 18 are still open, below):
     choosing the third of the options below. Every dataset audit row
     records the notice of the row it touches, and the values that tie
     it to another row: a delete, written in its own batch, the slug,
-    `legacy_id`, title and data of the row it removed; an update the
+    `legacy_id`, title, data and digests of the row it removed; a
+    create its slug, title, `legacy_id` and data; an update the
     identity columns it changed, before and after; an upload of a
-    dataset's data its digest (see [Publish API](#publish-api)). A
-    reviewer can follow a dataset from a row with a notice to a row
-    without one. Nothing refuses the step.
+    dataset's data, and a transcode, the data it replaced and the
+    digest (see [Publish API](#publish-api)). A reviewer can follow a
+    dataset from a row with a notice to a row without one. Nothing
+    refuses the step.
 
     As raised by the security review of 1a's decisions: a caller who
     may not take a notice off can still move a dataset onto a row

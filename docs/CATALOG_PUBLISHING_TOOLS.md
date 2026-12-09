@@ -833,17 +833,26 @@ either side of the UPDATE in its batch, and `fields`, the draft fields
 the body named (other keys are counted as `ignoredFields`, so a padded
 body cannot make the row too large to write). A data upload applied by
 `/asset/{upload_id}/complete` records a `dataset.update` row
-(`reason: 'asset_complete'`) with every column it writes, the
-`data_ref` it replaced as `changed.data_ref`, and the digest under
-the column it went to:
-`content_digest`, recomputed from an R2 object, or `source_digest`,
-the publisher's claim for a Stream upload. A duplicate call writes no
-second row. A video's data is audited on `/transcode-complete`, with
-its new `data_ref` and the `source_digest` the transcode runner
-checked. A digest is the same for the same bytes on any row, so that
-is how data moved onto a row whose `data_ref` names the row is
-matched. That is how a dataset moved onto a row without a notice is
-followed, a step the removal gate does not refuse
+(`reason: 'asset_complete'`) with every column it writes and the
+digest under the column it went to: `content_digest`, recomputed from
+an R2 object, or `source_digest`, the publisher's claim for a Stream
+upload. The dataset row is written only while the upload is still
+pending, so a duplicate call writes nothing and audits nothing. A
+video's data is audited on `/transcode-complete`, with its
+`source_digest` as claimed at upload (the runner re-hashes the source
+before encoding, a check the route does not see). Every write that moves
+a dataset's data records it as `changed.data_ref: { from, to }` (an
+update, an upload, a transcode), and a create or delete records the
+row's `data_ref` as it stood, so an operator following a dataset
+queries both `$.data_ref` and `$.changed.data_ref`. A digest is the
+same for the same bytes on any row, so that is how data moved onto a
+row whose `data_ref` names the row is matched; it follows the same
+bytes and nothing more, so a move by someone avoiding it (a byte
+changed, an image sequence's files renamed) is followed by the actor
+and the order of the rows instead. Any string an audit
+row records is cut at 1,024 characters and marked, so no row is too
+large to write. That is how a dataset moved onto a row without a
+notice is followed, a step the removal gate does not refuse
 (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
 Dataset responses on the publisher API carry the decision columns
 (`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);

@@ -200,7 +200,7 @@ export async function writeDatasetAudit(
   metadata?: Record<string, unknown>,
 ): Promise<string | null> {
   const notice = await readNoticeForAudit(db, datasetId)
-  const recorded = notice ? { ...metadata, notice } : metadata
+  const recorded = boundAuditText(notice ? { ...metadata, notice } : metadata)
   return writeAuditEvent(db, {
     actor_kind: 'publisher',
     actor_id: publisher.id,
@@ -209,6 +209,31 @@ export async function writeDatasetAudit(
     subject_id: datasetId,
     metadata_json: recorded ? JSON.stringify(recorded) : null,
   })
+}
+
+/** The longest string a dataset audit row keeps whole. A row's own
+ *  values are recorded, and a value stored before its validator was
+ *  tightened, or one a validator measures after trimming, can be large
+ *  enough to make the row too large to write; since `writeAuditEvent`
+ *  swallows that failure, the change it records would land unaudited
+ *  (found in review, through a title padded with spaces). */
+export const AUDIT_TEXT_MAX = 1024
+
+/** `value` with every string longer than {@link AUDIT_TEXT_MAX} cut to
+ *  that length and marked with how much was dropped, so a cut value
+ *  never reads as whole. Objects and arrays are walked; anything else
+ *  is kept. A cut that would split a surrogate pair stops before it. */
+export function boundAuditText<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (value.length <= AUDIT_TEXT_MAX) return value
+    const end = /[\uD800-\uDBFF]/.test(value[AUDIT_TEXT_MAX - 1]) ? AUDIT_TEXT_MAX - 1 : AUDIT_TEXT_MAX
+    return `${value.slice(0, end)}… [${value.length - end} more characters]` as T
+  }
+  if (Array.isArray(value)) return value.map(boundAuditText) as T
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, boundAuditText(v)])) as T
+  }
+  return value
 }
 
 async function readNoticeForAudit(db: D1Database, datasetId: string): Promise<DataNoticeAuditState | undefined> {

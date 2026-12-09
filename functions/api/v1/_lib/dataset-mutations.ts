@@ -45,6 +45,7 @@ import {
   type DatasetRow,
 } from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
+import { AUDIT_TEXT_MAX } from './audit-store'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
 import {
@@ -1310,6 +1311,17 @@ export async function updateDataset(
         ],
       }
     }
+    if ((result.meta?.changes ?? 0) === 0) {
+      // Every guard above answers for a write it held back. One added to
+      // the WHERE clause without its own answer lands here, refused,
+      // rather than in a 200 and an audit row for a write that never
+      // happened (found in review).
+      return {
+        ok: false,
+        status: 409,
+        errors: [{ field: 'id', code: 'concurrent_update', message: 'The dataset changed while saving. Nothing was saved; reload and retry.' }],
+      }
+    }
   }
   await replaceDecorations(db, id, body)
 
@@ -1528,6 +1540,15 @@ export async function retractDataset(
   return { ok: true, dataset: after! }
 }
 
+/** SQL for `column` as a dataset audit row records it: cut to
+ *  {@link AUDIT_TEXT_MAX} characters and marked, as `boundAuditText`
+ *  cuts a value in TypeScript. `column` is a fixed name, never input. */
+function auditText(column: string): string {
+  return `(CASE WHEN length(${column}) > ${AUDIT_TEXT_MAX}` +
+    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || (length(${column}) - ${AUDIT_TEXT_MAX}) || ' more characters]'` +
+    ` ELSE ${column} END)`
+}
+
 /**
  * Hard-delete a dataset — the cleanup path the Z0 spike drafts
  * surfaced the need for (tours have had one since 3pt/G).
@@ -1593,7 +1614,9 @@ export async function deleteDataset(
   // names its row, so a re-upload is matched by its digest), and its
   // notice is what the step took away (`docs/DATA_DISCLAIMER_PLAN.md`,
   // question 19).
-  // Without 0062 the batch is run again with no notice to record.
+  // Without 0062 the batch is run again with no notice to record. Each
+  // value is cut as `writeDatasetAudit` cuts it, since a row too large
+  // to write would hold the delete back.
   const changes = await withDataNotices(async withNotices => {
     const notice = withNotices
       ? `, 'notice', json_object('choice', ${DATA_NOTICE_CHOICE_SQL}, 'shown', ${RESOLVED_DATA_NOTICE_ID_SQL})`
@@ -1604,10 +1627,10 @@ export async function deleteDataset(
           `INSERT INTO audit_events
              (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
            SELECT ?, 'publisher', ?, 'dataset.delete', 'dataset', datasets.id,
-                  json_object('slug', datasets.slug, 'legacy_id', datasets.legacy_id,
-                              'title', datasets.title, 'data_ref', datasets.data_ref,
-                              'content_digest', datasets.content_digest,
-                              'source_digest', datasets.source_digest${notice}),
+                  json_object('slug', ${auditText('datasets.slug')}, 'legacy_id', ${auditText('datasets.legacy_id')},
+                              'title', ${auditText('datasets.title')}, 'data_ref', ${auditText('datasets.data_ref')},
+                              'content_digest', ${auditText('datasets.content_digest')},
+                              'source_digest', ${auditText('datasets.source_digest')}${notice}),
                   ?
              FROM datasets WHERE datasets.id = ? AND ${guard}`,
         )
@@ -1617,6 +1640,12 @@ export async function deleteDataset(
     return deleted.meta?.changes ?? 0
   })
   if (changes === 0) {
+    // A row another call deleted first is gone, not in conflict: 404,
+    // as an update whose row vanished answers (found in review).
+    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+    if (!present) {
+      return { ok: false, status: 404, error: 'not_found', message: `Dataset ${id} not found.` }
+    }
     return {
       ok: false,
       status: 409,

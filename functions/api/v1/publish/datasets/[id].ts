@@ -22,16 +22,18 @@
  *       whose notice moved between the server's own read and its write
  *       in this request is refused 409 `concurrent_update`, with
  *       nothing written; sending it again is safe. The audit row
- *       carries the old and new choice, the notice it resolved to before,
- *       the notice the row resolves to after, the draft fields the body
- *       named (other keys only counted), and the slug, title, data,
- *       legacy_id, visibility and is_hidden before and after where the
- *       write changed them. 404 when the row is deleted before the
- *       write lands.
+ *       carries the notice the row resolves to after the write; the
+ *       old and new choice and the notice it resolved to before, when
+ *       the choice changed; the draft fields the body named (other keys
+ *       only counted); and the slug, title, data, legacy_id, visibility
+ *       and is_hidden before and after, where the write changed them.
+ *       404 when the row is deleted before the write lands; 409
+ *       `concurrent_update` for any other write that changed no row.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and
- *       `transcode_in_progress` for rows mid-encode. The audit row is
+ *       `transcode_in_progress` for rows mid-encode; 404 for a row
+ *       another call deleted first. The audit row is
  *       written in the delete's own batch and records the deleted row's
  *       slug, legacy_id, title, data_ref, digests and notice, since a
  *       row created in its place can carry the same ones.
@@ -146,6 +148,9 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as UpdateContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
+  // What the audit row records of the body, worked out before the write
+  // so nothing between the write and its audit row walks a large body.
+  const named = auditedDraftFields(body as Record<string, unknown>)
   const result = await updateDataset(
     context.env,
     publisher,
@@ -167,7 +172,7 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     {
       // The draft fields the body named; keys the write ignores are
       // counted, not listed, so the row stays small enough to write.
-      ...auditedDraftFields(body as Record<string, unknown>),
+      ...named,
       // The old and new notice when the choice changed; who and when
       // are the audit row's own actor and time.
       ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),

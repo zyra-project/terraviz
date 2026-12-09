@@ -282,6 +282,13 @@ export function deriveSlug(title: string): string {
   return base
 }
 
+/** The most a title may be with the whitespace around it, which the
+ *  200-character rule does not count. The title is stored as sent, so
+ *  without this a title padded with spaces could reach the size of a
+ *  row (found in review, where it made an audit row too large to
+ *  write). Generous enough that no title a person types reaches it. */
+const TITLE_RAW_MAX = 1024
+
 function validateTitle(title: unknown, errors: ValidationError[]): void {
   if (typeof title !== 'string') {
     errors.push(err('title', 'required', 'Title is required.'))
@@ -292,8 +299,13 @@ function validateTitle(title: unknown, errors: ValidationError[]): void {
     errors.push(err('title', 'too_short', 'Title must be at least 3 characters.'))
   } else if (trimmed.length > 200) {
     errors.push(err('title', 'too_long', 'Title must be at most 200 characters.'))
+  } else if (title.length > TITLE_RAW_MAX) {
+    errors.push(err('title', 'too_long', `Title must be at most ${TITLE_RAW_MAX} characters with the spaces around it.`))
   }
-  if (hasControlChars(trimmed)) {
+  // The whole title, not the trimmed one: `trim()` takes \v and \f as
+  // whitespace, so a title padded with them passed while each one
+  // grows six-fold in an audit row's JSON (found in review).
+  if (hasControlChars(title)) {
     errors.push(err('title', 'invalid_characters', 'Title contains control characters.'))
   }
 }
@@ -844,6 +856,11 @@ function validateTimeRange(body: DatasetDraftBody, errors: ValidationError[]): v
   // publish-readiness check will trip if they're not paired.
 }
 
+/** The most category facets a body may name. Six values at most are
+ *  allowed in all, so a body naming more facets than this is sending
+ *  empty ones. */
+const MAX_CATEGORY_FACETS = 32
+
 function validateCategories(value: unknown, errors: ValidationError[]): void {
   if (value == null) return
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -851,7 +868,23 @@ function validateCategories(value: unknown, errors: ValidationError[]): void {
     return
   }
   let total = 0
-  for (const [facet, values] of Object.entries(value as Record<string, unknown>)) {
+  const facets = Object.entries(value as Record<string, unknown>)
+  // Facet names were unbounded, and the decorations are written after
+  // the row: a facet name too large for D1 failed that write with the
+  // row already changed, so a move landed with a 500 and no audit row
+  // (found in review). The names are bounded like the values, and the
+  // facets in number, before anything is written.
+  if (facets.length > MAX_CATEGORY_FACETS) {
+    errors.push(err('categories', 'too_many', `Datasets may have at most ${MAX_CATEGORY_FACETS} category facets.`))
+    return
+  }
+  for (const [facet, values] of facets) {
+    if (facet.length === 0 || facet.length > 80 || hasControlChars(facet)) {
+      // Named `categories`, not after the facet, so the error does not
+      // echo a name it refused for its size.
+      errors.push(err('categories', 'invalid_facet', 'Each category facet name must be 1-80 characters, with no control characters.'))
+      continue
+    }
     if (facet === '__proto__' || facet === 'constructor') {
       errors.push(err(`categories.${facet}`, 'reserved', 'This category facet name is reserved.'))
       continue

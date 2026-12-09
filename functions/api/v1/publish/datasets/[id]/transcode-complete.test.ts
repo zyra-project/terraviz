@@ -360,6 +360,7 @@ describe('POST .../transcode-complete — happy path', () => {
 
   it('writes an audit_events row tagged transcode_complete with the upload_id', async () => {
     const { sqlite, datasetId, uploadId, env } = setupEnv()
+    const before = (sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string | null }).data_ref
     await transcodeComplete(ctx({ env, datasetId, body: { upload_id: uploadId, source_digest: DEFAULT_SOURCE_DIGEST } }))
     const audit = sqlite
       .prepare(
@@ -371,16 +372,19 @@ describe('POST .../transcode-complete — happy path', () => {
       fields: string[]
       reason: string
       upload_id: string
-      data_ref: string
       source_digest: string
+      changed: { data_ref: { from: string | null; to: string } }
     }
     expect(meta.reason).toBe('transcode_complete')
-    // The new data and the source's digest, which the runner checked:
-    // a video's data_ref names its row, so a re-upload elsewhere is
-    // matched by the digest (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    // The data it replaced and the new data, as every write that moves
+    // a dataset's data records them, and the source's digest, which the
+    // runner checked: a video's data_ref names its row, so a re-upload
+    // elsewhere is matched by the digest (`docs/DATA_DISCLAIMER_PLAN.md`,
+    // question 19).
     const row = sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string }
-    expect(meta.data_ref).toBe(row.data_ref)
-    expect(meta.data_ref).toBe(`r2:videos/${datasetId}/${uploadId}/master.m3u8`)
+    expect(meta.changed.data_ref).toEqual({ from: before, to: row.data_ref })
+    expect(row.data_ref).toBe(`r2:videos/${datasetId}/${uploadId}/master.m3u8`)
+    expect(before).not.toBe(row.data_ref)
     expect(meta.source_digest).toBe(DEFAULT_SOURCE_DIGEST)
     // Audit metadata lists every server-managed column
     // clearTranscoding mutates — PR #112 followup
@@ -434,6 +438,14 @@ describe('POST .../transcode-complete — happy path', () => {
     expect(row.frame_source_filenames_ref).toBe(
       `r2:uploads/${datasetId}/${uploadId}/source_filenames.json`,
     )
+    // The audit row lists the frame columns, which swap here too.
+    const audit = sqlite
+      .prepare(`SELECT metadata_json FROM audit_events WHERE subject_id = ? AND action = 'dataset.update'`)
+      .get(datasetId) as { metadata_json: string }
+    expect(JSON.parse(audit.metadata_json).fields).toEqual([
+      'data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest',
+      'frame_count', 'frame_extension', 'frame_source_filenames_ref',
+    ])
   })
 
   it('accepts a matching source_digest belt-and-suspenders check', async () => {
