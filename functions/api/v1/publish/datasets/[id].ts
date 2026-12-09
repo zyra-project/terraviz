@@ -15,10 +15,13 @@
  *       notice: an id, or `"none"` for "No notice"; `null` takes an
  *       assigned notice off and otherwise changes nothing. Taking a
  *       notice off where one showed (the default an undecided dataset
- *       shows included) needs an editor or admin, else 403 on that
- *       field; a service token is refused here, since only creating a
- *       dataset lets it. The audit row carries the old and new choice
- *       and the notice shown before.
+ *       shows included) needs an editor or admin signed in as
+ *       themselves, else 403 on that field (a service token never
+ *       may). An entry that shows visitors nothing is refused (400
+ *       `unreadable`) unless the dataset already holds it, and a write
+ *       whose notice moved since the read is refused 409
+ *       `concurrent_update`. The audit row carries the old and new
+ *       choice and the notice shown before.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and

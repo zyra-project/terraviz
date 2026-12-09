@@ -308,7 +308,9 @@ function summarisePlan(
 }
 
 interface NoticeLibraryEnvelope {
-  notices?: Array<{ id: string; label: string; isDefault: boolean }>
+  /** `problem: 'unreadable'` marks an entry that shows visitors nothing,
+   *  which the node refuses to assign. */
+  notices?: Array<{ id: string; label: string; isDefault: boolean; problem?: string }>
 }
 interface NodeSettingsEnvelope {
   dataNotices?: { undecided?: string }
@@ -365,8 +367,14 @@ async function checkDataNoticeRun(
   const notices = lib.body?.notices ?? []
   if (dataNotice === 'none') return checkNoNoticeRun(ctx, notices)
   if (dataNotice !== undefined) {
-    if (notices.some(n => n.id === dataNotice)) return null
-    ctx.stderr.write(`--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`)
+    const named = notices.find(n => n.id === dataNotice)
+    if (named && named.problem !== 'unreadable') return null
+    ctx.stderr.write(
+      named
+        ? `--data-notice=${dataNotice} can't be read, so it would show visitors nothing, and the node refuses ` +
+            'to assign it. An admin must save it again in the library, with every field. No rows were imported.\n'
+        : `--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`,
+    )
     writeLibrary(ctx, notices)
     return 2
   }
@@ -430,10 +438,12 @@ async function libraryAbsence(
  * notice takes off the default a node shows on undecided datasets, and
  * only an editor or admin signed in as themselves may do that, never a
  * service token (`docs/DATA_DISCLAIMER_PLAN.md`, the maintainer's
- * decision of 2026-12-09). The node refuses each such row before
- * writing it, so nothing is stranded either way; asking first turns a
- * run of identical refusals into one message. A read that fails leaves
- * the call to the node.
+ * decision of 2026-12-09). This command signs in with a service token
+ * (or the local dev bypass), so on a node showing its default the
+ * answer is normally no. The node refuses each such row before writing
+ * it, so nothing is stranded either way; asking first turns a run of
+ * identical refusals into one message. A read that fails leaves the
+ * call to the node, and `/me` is asked only when the default shows.
  */
 async function checkNoNoticeRun(
   ctx: CommandContext,
@@ -449,9 +459,11 @@ async function checkNoNoticeRun(
   if (mayTakeOff) return null
   ctx.stderr.write(
     `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
-      'No notice takes it off, which needs an editor or admin signed in as themselves, not a service token. ' +
-      "Turn the node's undecided option off for the import, or import without --data-notice and have an " +
-      'admin assign No notice afterwards. No rows were imported.\n',
+      'No notice takes it off, which only an editor or admin signed in as themselves may do, never a service ' +
+      'token. Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
+      "them No notice afterwards with the library's bulk assign. Turning the node's undecided option off " +
+      'for the import also works, but it changes what every undecided dataset on the node shows until it is ' +
+      'turned back on, and marks each of them changed both times. No rows were imported.\n',
   )
   return 2
 }
@@ -462,7 +474,10 @@ function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnv
     return
   }
   ctx.stderr.write('  Data notices on this node:\n')
-  for (const n of notices) ctx.stderr.write(`    ${n.id}  ${n.label}${n.isDefault ? ' (default)' : ''}\n`)
+  for (const n of notices) {
+    const marks = [n.isDefault ? 'default' : '', n.problem === 'unreadable' ? "can't be read" : ''].filter(Boolean)
+    ctx.stderr.write(`    ${n.id}  ${n.label}${marks.length > 0 ? ` (${marks.join('; ')})` : ''}\n`)
+  }
 }
 
 export async function runImportSnapshot(ctx: CommandContext): Promise<number> {

@@ -21,8 +21,9 @@
  * 200 `{ assigned }`, the distinct datasets assigned. Whole or nothing:
  * 400 `{ errors }` for a malformed body (`datasetIds[N]` for a bad id),
  * an unknown dataset (`datasetIds[N]` for each index naming one; none is
- * assigned) or an unknown notice, a notice deleted before the batch
- * included. Sending the same body again repeats only the decision
+ * assigned), an unknown notice (`unknown`, a notice deleted before the
+ * batch included), or one marked `unreadable`, which would show
+ * visitors nothing (`unreadable`). Sending the same body again repeats only the decision
  * stamp, so a retry after a lost response is safe. Admin-only, like
  * every library write; a single dataset's notice is also set through the
  * dataset form, where an editor may change it. 503 `migration_missing`

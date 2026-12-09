@@ -59,8 +59,8 @@ import { deleteEmbedding } from './vectorize-store'
 import {
   DataNoticeMigrationMissingError,
   readNoticeChoiceState,
-  unreadableNotice,
   readPublishNoticeState,
+  unreadableNotice,
 } from './data-notice-store'
 
 /**
@@ -460,8 +460,10 @@ type NoticeChoiceOutcome =
  * back as it was read keeps an undecided dataset undecided.
  *
  * The library must exist to record anything (503 `migration_missing`
- * without 0062), an id must name an entry (a field error), and taking
- * a notice off needs {@link mayTakeNoticeOff}. "Off" means the dataset
+ * without 0062), an id must name an entry (400 `unknown`) that shows
+ * visitors something (400 `unreadable`, unless the dataset already
+ * holds it), and taking a notice off needs {@link mayTakeNoticeOff}
+ * (403 `forbidden`). "Off" means the dataset
  * showed one before the write: its assigned notice, or, while
  * undecided (a create included), the default the node shows on
  * undecided datasets. `current` is the row before the write, null on
@@ -497,7 +499,11 @@ async function checkDataNoticeChoice(
       errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${chosen}.` }],
     }
   }
-  if (chosen !== null && state.entry === 'unreadable') {
+  // Only a change of assignment is refused: a row sent back with the
+  // entry it already holds changes nothing visitors see, and refusing
+  // it would block every other edit to that dataset until an admin
+  // repairs the library.
+  if (chosen !== null && state.entry === 'unreadable' && chosen !== current?.data_notice_id) {
     return { ok: false, status: 400, errors: [unreadableNotice('data_notice_id', chosen)] }
   }
   const before = noticeChoiceOf(current)

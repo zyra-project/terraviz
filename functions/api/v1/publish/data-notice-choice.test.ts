@@ -12,9 +12,10 @@
  * database without 0062 refuses a choice rather than failing on a
  * column; the decision is stamped (when and who) only when it changes;
  * only an editor or admin may take a notice off a dataset, including the
- * default an undecided dataset shows, and a service token only on
- * create, with the same rule held in the write against a notice
- * assigned since the read; the dataset's audit row carries the old and
+ * default an undecided dataset shows, and a service token never may,
+ * with the same rule held in the write against a notice assigned since
+ * the read; an entry that shows visitors nothing may not be assigned,
+ * though a row holding one may be sent back as it was; the dataset's audit row carries the old and
  * new choice and what was shown before; the publish rule refuses an
  * undecided dataset on a node with a library unless the node shows its
  * default, and never applies to an update; and the node option refuses
@@ -246,6 +247,25 @@ describe('choosing a notice on create', () => {
     const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
     expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'BAD' })).toMatchObject(unreadable)
     expect(noticeColumns(sqlite, id).data_notice_id).toBe('N1')
+  })
+
+  it('lets a row holding an unreadable entry be sent back as it was, and assigns one whose icon is unknown', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
+    sqlite.prepare(`UPDATE data_notices SET text = 'two' || char(10) || 'lines' WHERE id = 'N1'`).run()
+    // The portal sends the whole row on every save, so refusing the
+    // entry it already holds would block every edit to the dataset
+    // until an admin repairs the library.
+    expect(await updateDataset(env as never, AUTHOR, id, { title: 'Renamed', data_notice_id: 'N1' })).toMatchObject({
+      ok: true,
+    })
+    // An icon this build does not draw is shown with the default one,
+    // so the entry still shows visitors something.
+    addNotice(sqlite, 'NEW')
+    sqlite.prepare(`UPDATE data_notices SET icon = 'sparkle' WHERE id = 'NEW'`).run()
+    expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'NEW' })).toMatchObject({ ok: true })
+    expect(noticeColumns(sqlite, id).data_notice_id).toBe('NEW')
   })
 
   it('refuses a notice deleted between the check and the insert as an unknown id', async () => {

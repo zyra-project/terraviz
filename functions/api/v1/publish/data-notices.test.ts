@@ -191,6 +191,20 @@ describe('reading the library', () => {
     const body = (await (await onRequestGet(ctx({ env, method: 'GET' }))).json()) as any
     expect(body.notices[0]).toMatchObject({ id, problem: 'unreadable' })
   })
+
+  it('marks an icon this build does not draw apart from an entry that shows nothing', async () => {
+    const { env, sqlite } = setup()
+    const id = (await create(env)).body.notice.id
+    sqlite.prepare(`UPDATE data_notices SET icon = 'sparkle' WHERE id = ?`).run(id)
+    const read = async () => ((await (await onRequestGet(ctx({ env, method: 'GET' }))).json()) as any).notices[0]
+    // Shown with the default icon, so visitors still see it.
+    expect(await read()).toMatchObject({ id, problem: 'unknown-icon' })
+    // A language that is not a tag drops the notice, whatever the icon.
+    sqlite.prepare(`UPDATE data_notices SET lang = 'not a tag' WHERE id = ?`).run(id)
+    expect(await read()).toMatchObject({ id, problem: 'unreadable' })
+    sqlite.prepare(`UPDATE data_notices SET lang = 'en', icon = 'research' WHERE id = ?`).run(id)
+    expect(await read()).not.toHaveProperty('problem')
+  })
 })
 
 describe('creating a notice', () => {
@@ -296,6 +310,22 @@ describe('rewording a notice', () => {
     // D(3) stays undecided.
     return { ...s, research, other }
   }
+
+  it('refuses a save that would keep a broken stored language, and takes one that sends it', async () => {
+    const { env, sqlite, other } = await library()
+    sqlite.prepare(`UPDATE data_notices SET lang = 'not a tag' WHERE id = ?`).run(other.id)
+    const before = backdated(sqlite)
+    // Leaving `lang` out keeps the stored one, which shows visitors
+    // nothing: a 200 here would say the entry was repaired.
+    const kept = await update(env, other.id, { label: 'Provisional', text: 'Reworded.' })
+    expect(kept.res.status).toBe(400)
+    expect(kept.body.errors).toEqual([expect.objectContaining({ field: 'lang', code: 'invalid' })])
+    expect(audits(sqlite, 'data_notice.update')).toEqual([])
+    expect(updatedAt(sqlite)).toEqual(before)
+    const sent = await update(env, other.id, { label: 'Provisional', text: 'Reworded.', lang: 'en' })
+    expect(sent.res.status).toBe(200)
+    expect(sent.body.notice).not.toHaveProperty('problem')
+  })
 
   it('touches exactly the datasets assigned it, in ISO form', async () => {
     const { env, sqlite, other } = await library()
@@ -608,13 +638,9 @@ describe('assigning in bulk', () => {
     expect(res.body.errors).toEqual([expect.objectContaining({ field: 'noticeId', code: 'unreadable' })])
     expect(audits(sqlite, 'data_notice.assign')).toEqual([])
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
-    // An unknown icon is the library's mark too.
+    // Readable again but with an icon this build does not draw, it is
+    // shown with the default icon, so it assigns.
     sqlite.prepare(`UPDATE data_notices SET text = 'One line.', icon = 'sparkle' WHERE id = ?`).run(research.id)
-    expect((await assign(env, { datasetIds: [D(0)], noticeId: research.id })).body.errors).toEqual([
-      expect.objectContaining({ code: 'unreadable' }),
-    ])
-    // Saved readable again, it assigns.
-    sqlite.prepare(`UPDATE data_notices SET icon = 'research' WHERE id = ?`).run(research.id)
     expect((await assign(env, { datasetIds: [D(0)], noticeId: research.id })).res.status).toBe(200)
   })
 

@@ -109,14 +109,28 @@ wording, the plan now says what the code does:
   importer still marks new rows *No notice* while the node shows no
   default, since nothing showed on them before; while it shows one,
   `import-snapshot --data-notice=none` is refused up front, and the
-  node is imported with the option off or assigned *No notice*
-  afterwards by an admin.
+  rows are imported undecided and assigned *No notice* afterwards by
+  an admin (or imported with the option off). This closes
+  delete-and-recreate for a token only while the node shows its
+  default. With the option off nothing shows on a new row, so a token
+  is held to an author's rule there, and can still delete a draft or
+  retracted dataset that held a notice and create it again as *No
+  notice* (question 19).
 - **An entry the library cannot read cannot be assigned.** An entry a
-  hand edit has left unreadable (the library's `problem: 'unreadable'`)
-  shows visitors nothing, so assigning it would take a notice off
-  where the removal gate cannot see it. A dataset write and the bulk
-  assign refuse it as a field error, `unreadable` (found in review; the
-  maintainer, 2026-12-09, question 17).
+  hand edit has left without usable text, label or language (the
+  library's `problem: 'unreadable'`) shows visitors nothing, so
+  assigning it would take a notice off where the removal gate cannot
+  see it. A dataset write and the bulk assign refuse it as a field
+  error, `unreadable` (found in review; the maintainer, 2026-12-09,
+  question 17), except a dataset write naming the entry the dataset
+  already holds, which changes nothing visitors see: refusing it would
+  block every edit to that dataset, since the form sends every field.
+  An entry whose only fault is an icon this build does not draw is
+  marked `problem: 'unknown-icon'` and may be assigned, since a reader
+  draws it with the default icon. A library save that leaves `lang`
+  out keeps the stored one, so a stored language that is not a tag is
+  a field error on `lang` there, rather than a 200 that repaired
+  nothing.
 - **The decision stamp moves only when the choice does,** so the
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
@@ -593,10 +607,12 @@ the text), so this response is unchanged.
   `"none"` for *No notice*) and stamp `data_notice_decided_at` and
   `data_notice_decided_by`. `null` takes an assigned notice off and
   otherwise changes nothing, so a row saved as it was read stays
-  undecided. An unknown id is a field error. Taking a notice off needs
-  `content.publish.any` and is never a service token's (editor or
-  admin), and the update's `dataset.update` audit row carries the old
-  and new notice, and the notice shown before, with who and when.
+  undecided. An unknown id is a field error, and so is an entry that
+  shows visitors nothing (`unreadable`), unless the dataset already
+  holds it. Taking a notice off needs `content.publish.any` and is
+  never a service token's (editor or admin), and the update's
+  `dataset.update` audit row carries the old and new notice, and the
+  notice shown before, with who and when.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
   `required`, 400, the shape the licence rule returns) when the
@@ -1444,6 +1460,13 @@ mixed node.
   notice. Best effort was enough while the record was of decisions;
   from 1b it is a record of what visitors saw (the maintainer,
   2026-12-09).
+- **The publish rule reads the entry**, before visitors are shown one
+  (found reviewing 1a's decisions). It counts an undecided dataset as
+  showing the default whenever a default entry exists, even one marked
+  `unreadable`, and a draft assigned an entry a hand edit later broke
+  publishes as decided; both show visitors nothing. The rule should
+  ask what a reader would draw, through the check the write uses
+  (`noticeEntryState` in `data-notice-store.ts`).
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
   re-parse on the way in, with the lenient reader parse (added to
   `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
@@ -1651,9 +1674,12 @@ Decided after 1a (16 is still open, below):
 17. **How far the removal gate reaches.** Decided by the maintainer on
     2026-12-09, after the 1a reviews widened the question (the
     question as raised is kept below):
-    - A service token may never take a notice off, on create included,
-      which closes delete-and-recreate for tokens (done in 1a).
-    - An entry the library cannot read cannot be assigned (done in 1a).
+    - A service token may never take a notice off, on create included
+      (done in 1a). That closes delete-and-recreate for a token while
+      the node shows its default, not with the option off: question
+      19.
+    - An entry that shows visitors nothing cannot be assigned (done in
+      1a), though a dataset already holding one may be saved.
     - An author marking a dataset *No notice* when nothing showed,
       including after deleting and recreating it or before a default
       is turned on, is accepted: authors are trusted publishers, every
@@ -1665,14 +1691,14 @@ Decided after 1a (16 is still open, below):
       1b.
 
     As raised building 1a: two paths let an author end up without a
-    notice an editor assigned, and 1a leaves both open. Swapping one notice for
-    another is an author's to make, so an author can trade a strict
-    notice for a milder one; the plan only ever said *taking one off*
-    needs an editor. And with the undecided option off, an author can
-    delete a draft (or retract a dataset and recreate it) and save the
-    new row as *No notice*, since nothing showed on the new row
-    before. Closing the first means a rule about which notice may
-    replace which; closing the second means remembering a decision
+    notice an editor assigned, and 1a leaves both open. Swapping one
+    notice for another is an author's to make, so an author can trade
+    a strict notice for a milder one; the plan only ever said *taking
+    one off* needs an editor. And with the undecided option off, an
+    author can delete a draft (or retract a dataset and recreate it)
+    and save the new row as *No notice*, since nothing showed on the
+    new row before. Closing the first means a rule about which notice
+    may replace which; closing the second means remembering a decision
     past its row. Both are audited, so neither is silent.
     The security review of the 1a follow-ups widened both. A service
     token reaches further than an author: it can swap the strictest
@@ -1704,6 +1730,20 @@ And one the maintainer deferred from 17:
     second (the maintainer, 2026-12-09). The options weighed: an editor
     needed to replace an assigned notice, or notices ranked by
     strictness with only a move to a milder one needing an editor.
+
+And one the security review of the decisions found:
+
+19. **A token's delete of a dataset that showed a notice** (for the
+    maintainer). With the undecided option off, a service token can
+    delete a draft or retracted dataset that held a notice and create
+    it again as *No notice*, since nothing shows on a new row then;
+    the delete's audit row records only the dataset's id, so the
+    notice it had is lost from the record. The options: refuse that
+    delete for a caller who may not take a notice off (a service
+    token, or an author too), holding the notice in the delete's
+    `WHERE` the way the update holds it; or accept it and record the
+    deleted row's notice choice in the `dataset.delete` audit row, so
+    the step is at least visible.
 
 Follow-ups 1a leaves for 1c:
 - An undecided filter on the publisher datasets list

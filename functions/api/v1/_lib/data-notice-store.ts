@@ -44,7 +44,7 @@
  */
 
 import {
-  DATA_NOTICE_ICONS,
+  isDataNoticeIcon,
   parseDataNotice,
   validateDataNoticeFields,
   type DataNoticeFieldError,
@@ -87,10 +87,16 @@ export interface DataNoticeEntry {
   updatedBy: string
   updatedAt: string
   /** Present when the stored entry no longer passes the shared rules,
-   *  so visitors are shown nothing for it. Only a hand edit of the row
-   *  can cause it; the portal says so and offers a save. */
-  problem?: 'unreadable'
+   *  which only a hand edit of the row (or a later build's icon after a
+   *  downgrade) can cause; the portal says so and offers a save.
+   *  `unreadable`: no usable text, label or language, so visitors are
+   *  shown nothing for it and no write may assign it. `unknown-icon`:
+   *  an icon this build does not draw, so it is shown with the default
+   *  icon and may still be assigned. */
+  problem?: DataNoticeEntryProblem
 }
+
+export type DataNoticeEntryProblem = 'unreadable' | 'unknown-icon'
 
 export class DataNoticeMigrationMissingError extends Error {
   constructor() {
@@ -129,29 +135,33 @@ function toEntry(row: DataNoticeRow & { usage: number }): DataNoticeEntry {
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   }
-  if (!entryReadable(row)) entry.problem = 'unreadable'
+  const problem = entryProblem(row)
+  if (problem) entry.problem = problem
   return entry
 }
 
-/** Whether a stored entry still passes the shared rules: the library's
- *  `unreadable` marker, and the reason a write may not assign it. */
-function entryReadable(row: Pick<DataNoticeRow, 'label' | 'text' | 'lang' | 'icon'>): boolean {
-  return (
-    parseDataNotice({ label: row.label, text: row.text, lang: row.lang, icon: row.icon }) !== null &&
-    (DATA_NOTICE_ICONS as readonly string[]).includes(row.icon)
-  )
+/** What, if anything, is wrong with a stored entry: the library's
+ *  marker. Only `unreadable` stops a write assigning it, since the
+ *  public read drops such a notice (`parseDataNotice`), while an icon
+ *  it does not know it shows with the default. */
+function entryProblem(row: Pick<DataNoticeRow, 'label' | 'text' | 'lang' | 'icon'>): DataNoticeEntryProblem | null {
+  if (parseDataNotice({ label: row.label, text: row.text, lang: row.lang, icon: row.icon }) === null) {
+    return 'unreadable'
+  }
+  return isDataNoticeIcon(row.icon) ? null : 'unknown-icon'
 }
 
-/** A library entry as a write sees it: absent, present but marked
- *  `unreadable`, or one it may assign. */
+/** A library entry as a write sees it: absent, present but showing
+ *  visitors nothing (marked `unreadable`), or one it may assign. */
 export type NoticeEntryState = 'missing' | 'unreadable' | 'ok'
 
-function noticeEntryState(
-  row: { found: string | null; label: string | null; text: string | null; lang: string | null; icon: string | null } | null,
-): NoticeEntryState {
+const ENTRY_STATE_SQL = 'SELECT n.id IS NOT NULL AS found, n.label, n.text, n.lang, n.icon'
+type EntryStateRow = { found: number | null; label: string | null; text: string | null; lang: string | null; icon: string | null }
+
+function noticeEntryState(row: EntryStateRow | null): NoticeEntryState {
   if (!row?.found) return 'missing'
   const fields = { label: row.label ?? '', text: row.text ?? '', lang: row.lang ?? '', icon: row.icon ?? '' }
-  return entryReadable(fields) ? 'ok' : 'unreadable'
+  return entryProblem(fields) === 'unreadable' ? 'unreadable' : 'ok'
 }
 
 const ENTRY_SQL = `SELECT n.*, (SELECT COUNT(*) FROM datasets WHERE data_notice_id = n.id) AS usage
@@ -219,13 +229,11 @@ export async function readPublishNoticeState(
   }
 }
 
-const ENTRY_STATE_SQL = `SELECT n.id AS found, n.label, n.text, n.lang, n.icon`
-type EntryStateRow = { found: string | null; label: string | null; text: string | null; lang: string | null; icon: string | null }
-
 /** Whether `id` names an entry a write may assign. An entry marked
  *  `unreadable` shows visitors nothing, so assigning it would take a
  *  notice off where the removal gate cannot see it (found in review;
- *  the maintainer chose to refuse it, 2026-12-09). */
+ *  the maintainer chose to refuse it, 2026-12-09). One marked
+ *  `unknown-icon` is shown, and may be assigned. */
 export async function readNoticeEntryState(db: D1Database, id: string): Promise<NoticeEntryState> {
   return guard(async () => {
     const row = await db
@@ -434,6 +442,26 @@ export async function updateDataNotice(
   return guard(async () => {
     const current = await getDataNotice(db, id)
     if (!current) return notFound(id)
+    // A body that leaves `lang` out keeps the stored one, so a save of an
+    // entry whose language a hand edit broke would answer 200 and still
+    // show visitors nothing. Label and text are always sent; an icon
+    // kept this way is only drawn as the default.
+    if (
+      !input.given.lang &&
+      parseDataNotice({ label: input.label, text: input.text, lang: current.lang, icon: current.icon }) === null
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        errors: [
+          {
+            field: 'lang',
+            code: 'invalid',
+            message: 'The stored `lang` is not a BCP 47 language tag, so this notice shows visitors nothing. Send `lang` with the save.',
+          },
+        ],
+      }
+    }
     if (await labelInUse(db, input.label, id)) return labelTaken()
     if (current.isDefault && input.isDefault === false && (await readUndecidedOption(db)) === 'default') {
       return defaultInUse()
@@ -774,6 +802,6 @@ export function unreadableNotice(field: string, id: string): DataNoticeFieldErro
   return {
     field,
     code: 'unreadable',
-    message: `The data notice ${id} can't be read, so it would show visitors nothing. Save it again in the library first.`,
+    message: `The data notice ${id} can't be read, so it would show visitors nothing. An admin must save it again in the library, with every field, first.`,
   }
 }

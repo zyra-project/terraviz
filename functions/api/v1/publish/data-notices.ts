@@ -7,9 +7,11 @@
  *
  * GET  → `{ notices, undecidedDatasets }`: every entry, the default
  *        first, each with `usage` (datasets assigned it, drafts
- *        included) and `problem: 'unreadable'` when the stored entry no
- *        longer passes the shared rules; and how many datasets nobody
- *        has decided for. Any signed-in publisher may read it, since the
+ *        included) and a `problem` when the stored entry no longer
+ *        passes the shared rules: `unreadable` when it shows visitors
+ *        nothing (no write may assign it), `unknown-icon` when it is
+ *        drawn with the default icon; and how many datasets nobody has
+ *        decided for. Any signed-in publisher may read it, since the
  *        dataset form lists the notices.
  * POST → Create an entry. Body `{ label, text, lang?, icon?, isDefault? }`
  *        (`src/types/data-notice.ts`; `lang` defaults to `en`, `icon` to

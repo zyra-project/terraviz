@@ -142,6 +142,7 @@ const CROSSWALK_FIXTURE: SnapshotCrosswalk = {
 }
 
 interface FakeClientHandles {
+  me: ReturnType<typeof vi.fn>
   listDataNotices: ReturnType<typeof vi.fn>
   list: ReturnType<typeof vi.fn>
   createDataset: ReturnType<typeof vi.fn>
@@ -163,7 +164,7 @@ interface FakeClientOptions {
    * (3b/C — exercises the `--update-existing` backfill failure path). */
   updateFailFor?: Set<string>
   /** The node's data-notice library; empty by default. */
-  notices?: Array<{ id: string; label: string; isDefault: boolean }>
+  notices?: Array<{ id: string; label: string; isDefault: boolean; problem?: string }>
   /** The library read failing with this status and error code. */
   libraryError?: { status: number; error: string }
   /** The node's undecided option; `none` by default. */
@@ -171,8 +172,11 @@ interface FakeClientOptions {
   /** Node settings as a build from before data notices answers them,
    *  with no `dataNotices` key. */
   settingsBeforeNotices?: boolean
-  /** The caller's role; a service token by default, as the importer runs. */
-  role?: 'service' | 'editor'
+  /** The caller's role; a service token by default, as the importer
+   *  runs. Its capabilities follow the role matrix for the notice rule. */
+  role?: 'service' | 'admin' | 'author'
+  /** The `/me` read failing. */
+  meError?: boolean
 }
 
 function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; handles: FakeClientHandles } {
@@ -305,11 +309,16 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
   }))
 
   const role = opts.role ?? 'service'
-  const me = vi.fn(async () => ({
-    ok: true as const,
-    status: 200,
-    body: { role, capabilities: ['content.edit.any', 'content.publish.any'] },
-  }))
+  const capabilities = {
+    service: ['content.edit.any', 'content.publish.any', 'operator.manage'],
+    admin: ['content.edit.any', 'content.publish.any', 'operator.manage', 'users.manage'],
+    author: ['content.edit.own', 'content.publish.own'],
+  }[role]
+  const me = vi.fn(async () =>
+    opts.meError
+      ? { ok: false as const, status: 503, error: 'upstream_unavailable', message: 'D1 timeout' }
+      : { ok: true as const, status: 200, body: { role, capabilities } },
+  )
 
   const stub = {
     serverUrl: 'http://localhost:8788',
@@ -324,7 +333,7 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
   }
   return {
     client: stub as unknown as TerravizClient,
-    handles: { listDataNotices, list, createDataset, publishDataset, reindexDataset, updateDataset },
+    handles: { me, listDataNotices, list, createDataset, publishDataset, reindexDataset, updateDataset },
   }
 }
 
@@ -768,23 +777,53 @@ describe('runImportSnapshot --data-notice', () => {
     }
   })
 
-  it('refuses none up front for a service token while the node shows its default, and lets an editor', async () => {
+  it('refuses none up front for a service token or an author while the node shows its default, and lets an admin', async () => {
     const shown = { notices: [{ ...NOTICE, isDefault: true }], undecided: 'default' as const }
-    const token = fakeClient(shown)
-    const { ctx, err } = makeCtx(token.client, { 'data-notice': 'none' })
-    expect(await runImportSnapshot(ctx)).toBe(2)
-    expect(token.handles.createDataset).not.toHaveBeenCalled()
-    expect(err.text()).toContain(`shows its default data notice (${NOTICE.label})`)
-    expect(err.text()).toContain('not a service token')
+    for (const role of ['service', 'author'] as const) {
+      const refused = fakeClient({ ...shown, role })
+      const { ctx, err } = makeCtx(refused.client, { 'data-notice': 'none' })
+      expect(await runImportSnapshot(ctx), role).toBe(2)
+      expect(refused.handles.createDataset).not.toHaveBeenCalled()
+      expect(err.text()).toContain(`shows its default data notice (${NOTICE.label})`)
+      expect(err.text()).toContain('never a service token')
+      expect(err.text()).toContain('Import without --data-notice instead')
+    }
 
-    const editor = fakeClient({ ...shown, role: 'editor' })
-    expect(await runImportSnapshot(makeCtx(editor.client, { 'data-notice': 'none' }).ctx)).toBe(0)
-    expect(editor.handles.createDataset).toHaveBeenCalledTimes(2)
+    const admin = fakeClient({ ...shown, role: 'admin' })
+    expect(await runImportSnapshot(makeCtx(admin.client, { 'data-notice': 'none' }).ctx)).toBe(0)
+    expect(admin.handles.createDataset).toHaveBeenCalledTimes(2)
 
-    // With the default off, nothing shows on a new row, so the token may.
+    // With the default off, nothing shows on a new row, so the token may,
+    // and who is asking is not asked.
     const off = fakeClient({ notices: [{ ...NOTICE, isDefault: true }] })
     expect(await runImportSnapshot(makeCtx(off.client, { 'data-notice': 'none' }).ctx)).toBe(0)
     expect(off.handles.createDataset).toHaveBeenCalledTimes(2)
+    expect(off.handles.me).not.toHaveBeenCalled()
+  })
+
+  it('leaves none to the node when it cannot read who is asking', async () => {
+    const failed = fakeClient({
+      notices: [{ ...NOTICE, isDefault: true }],
+      undecided: 'default',
+      meError: true,
+    })
+    expect(await runImportSnapshot(makeCtx(failed.client, { 'data-notice': 'none' }).ctx)).toBe(0)
+    expect(failed.handles.me).toHaveBeenCalled()
+    expect(failed.handles.createDataset).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses a notice that shows visitors nothing before creating a row, and marks it in the list', async () => {
+    const broken = fakeClient({ notices: [{ ...NOTICE, problem: 'unreadable' }] })
+    const { ctx, err } = makeCtx(broken.client, { 'data-notice': NOTICE.id })
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(broken.handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain(`--data-notice=${NOTICE.id} can't be read`)
+    expect(err.text()).toContain(`${NOTICE.id}  ${NOTICE.label} (can't be read)`)
+
+    // An icon this build does not draw is shown with the default one.
+    const icon = fakeClient({ notices: [{ ...NOTICE, problem: 'unknown-icon' }] })
+    expect(await runImportSnapshot(makeCtx(icon.client, { 'data-notice': NOTICE.id }).ctx)).toBe(0)
+    expect(icon.handles.createDataset).toHaveBeenCalledTimes(2)
   })
 
   it('sends no choice without the flag, so the node decides what an undecided row shows', async () => {
