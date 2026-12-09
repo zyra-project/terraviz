@@ -59,6 +59,7 @@ import { deleteEmbedding } from './vectorize-store'
 import {
   DataNoticeMigrationMissingError,
   readNoticeChoiceState,
+  unreadableNotice,
   readPublishNoticeState,
 } from './data-notice-store'
 
@@ -412,15 +413,15 @@ function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_de
 /**
  * Whether `publisher` may take a data notice off a dataset: an editor
  * or admin (`content.publish.any`), as the plan has it. A service token
- * holds that capability too but is a machine credential, so it may do
- * this only when creating a dataset (the snapshot importer marking SOS
- * content "No notice"), never to a dataset that exists: a leaked token
- * that cannot reword the library must not be able to strip a notice
- * from the catalog one dataset at a time.
+ * holds that capability too but is a machine credential, so it never
+ * may, on create as well as on update: a create exemption let a leaked
+ * token delete a dataset and create it again as "No notice" (found in
+ * review; the maintainer dropped the exemption, 2026-12-09). A token
+ * may still mark a dataset "No notice" when nothing showed before,
+ * which is every new dataset while the node shows no default.
  */
-function mayTakeNoticeOff(publisher: PublisherRow, creating: boolean): boolean {
-  if (!can(publisher, 'content.publish.any')) return false
-  return creating || normalizeRole(publisher.role) !== 'service'
+function mayTakeNoticeOff(publisher: PublisherRow): boolean {
+  return can(publisher, 'content.publish.any') && normalizeRole(publisher.role) !== 'service'
 }
 
 /** What a create or update writes to the notice columns: the id to
@@ -478,7 +479,7 @@ async function checkDataNoticeChoice(
   // of the database (a round trip on a node without 0062 keeps working).
   if (sent === null && !current?.data_notice_id) return { ok: true }
   const chosen: string | null = sent === null || sent === 'none' ? null : sent
-  let state: { known: boolean; undecidedShows: string | null }
+  let state: Awaited<ReturnType<typeof readNoticeChoiceState>>
   try {
     state = await readNoticeChoiceState(db, chosen)
   } catch (err) {
@@ -489,17 +490,20 @@ async function checkDataNoticeChoice(
       errors: [{ field: 'data_notice_id', code: 'migration_missing', message: err.message }],
     }
   }
-  if (!state.known) {
+  if (state.entry === 'missing') {
     return {
       ok: false,
       status: 400,
       errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${chosen}.` }],
     }
   }
+  if (chosen !== null && state.entry === 'unreadable') {
+    return { ok: false, status: 400, errors: [unreadableNotice('data_notice_id', chosen)] }
+  }
   const before = noticeChoiceOf(current)
   const shownBefore =
     current?.data_notice_id ?? (before === 'undecided' ? state.undecidedShows : null)
-  const mayRemove = mayTakeNoticeOff(publisher, current === null)
+  const mayRemove = mayTakeNoticeOff(publisher)
   if (chosen === null && shownBefore !== null && !mayRemove) return noticeRemovalForbidden()
   const after = chosen ?? 'none'
   return {

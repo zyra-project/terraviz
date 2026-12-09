@@ -219,11 +219,33 @@ describe('choosing a notice on create', () => {
       status: 403,
       errors: [{ field: 'data_notice_id', code: 'forbidden' }],
     })
-    // An editor may, and so may a service token on create: the snapshot
-    // importer marking SOS content No notice.
-    for (const who of [EDITOR, SERVICE]) {
-      expect(await createDataset(env as never, who, { ...DRAFT, data_notice_id: 'none' })).toMatchObject({ ok: true })
-    }
+    // An editor may. A service token may not, on create either, or a
+    // leaked one could delete a dataset and create it again as No notice.
+    expect(await createDataset(env as never, EDITOR, { ...DRAFT, data_notice_id: 'none' })).toMatchObject({ ok: true })
+    expect(await createDataset(env as never, SERVICE, { ...DRAFT, data_notice_id: 'none' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
+    // With the default off nothing shows on a new row, so the snapshot
+    // importer's service token can still mark SOS content No notice.
+    setUndecided(sqlite, 'none')
+    expect(await createDataset(env as never, SERVICE, { ...DRAFT, data_notice_id: 'none' })).toMatchObject({ ok: true })
+  })
+
+  it('refuses an entry marked unreadable on create and update, since it would show visitors nothing', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'BAD')
+    sqlite.prepare(`UPDATE data_notices SET text = 'two' || char(10) || 'lines' WHERE id = 'BAD'`).run()
+    const unreadable = { ok: false, status: 400, errors: [{ field: 'data_notice_id', code: 'unreadable' }] }
+    // An author could otherwise take a notice off by swapping it for one
+    // visitors cannot be shown.
+    expect(await createDataset(env as never, AUTHOR, { ...DRAFT, data_notice_id: 'BAD' })).toMatchObject(unreadable)
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets').get()).toEqual({ n: 0 })
+    const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
+    expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'BAD' })).toMatchObject(unreadable)
+    expect(noticeColumns(sqlite, id).data_notice_id).toBe('N1')
   })
 
   it('refuses a notice deleted between the check and the insert as an unknown id', async () => {

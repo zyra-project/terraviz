@@ -98,15 +98,25 @@ wording, the plan now says what the code does:
   it lands, and is refused with nothing written by the same rule:
   without it, an author could mark a dataset *No notice* in the moment
   an admin turned the default on (found in review).
-- **A service token may take a notice off only on create.** It holds
+- **A service token may never take a notice off.** It holds
   `content.publish.any`, which the plan's "editor or admin" did not
-  reckon with. On create it is the snapshot importer marking SOS
-  content *No notice*, which has to work; on a dataset that exists it
-  is refused, so a leaked token that cannot reword the library cannot
-  take a notice off a dataset in place. It can still delete a dataset
-  and create it again as *No notice*, slug and `legacy_id` included,
-  since the gate reads only the row being written (found in review;
-  question 17).
+  reckon with, and is held to an author's rule instead. 1a first let
+  it on create, for the snapshot importer marking SOS content *No
+  notice*, but a leaked token could then delete a dataset and create
+  it again as *No notice*, slug and `legacy_id` included, since the
+  gate reads only the row being written (found in review). The
+  maintainer dropped the exemption (2026-12-09, question 17). The
+  importer still marks new rows *No notice* while the node shows no
+  default, since nothing showed on them before; while it shows one,
+  `import-snapshot --data-notice=none` is refused up front, and the
+  node is imported with the option off or assigned *No notice*
+  afterwards by an admin.
+- **An entry the library cannot read cannot be assigned.** An entry a
+  hand edit has left unreadable (the library's `problem: 'unreadable'`)
+  shows visitors nothing, so assigning it would take a notice off
+  where the removal gate cannot see it. A dataset write and the bulk
+  assign refuse it as a field error, `unreadable` (found in review; the
+  maintainer, 2026-12-09, question 17).
 - **The decision stamp moves only when the choice does,** so the
   form's every-field save keeps the original decider. The bulk assign
   stamps every row it names, since that is a fresh decision.
@@ -124,7 +134,9 @@ wording, the plan now says what the code does:
   `dataset.update`) and the node options (`node_settings.update`,
   `{ previous, next }`) are audited after the write, best effort, like
   the rest of the publisher API. No visitor sees a notice before 1b,
-  so 1a's record is of decisions, not yet of what visitors were shown.
+  so 1a's record is of decisions, not yet of what visitors were shown;
+  1b moves a single dataset's choice into its write's batch (the
+  maintainer, 2026-12-09).
 - **The publisher API returns the decision.** Dataset responses on
   `/api/v1/publish/datasets` carry `data_notice_id`,
   `data_notice_decided_at` and `data_notice_decided_by`, which the
@@ -582,8 +594,8 @@ the text), so this response is unchanged.
   `data_notice_decided_by`. `null` takes an assigned notice off and
   otherwise changes nothing, so a row saved as it was read stays
   undecided. An unknown id is a field error. Taking a notice off needs
-  `content.publish.any` (editor or admin; a service token only on
-  create), and the update's `dataset.update` audit row carries the old
+  `content.publish.any` and is never a service token's (editor or
+  admin), and the update's `dataset.update` audit row carries the old
   and new notice, and the notice shown before, with who and when.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
@@ -1426,6 +1438,12 @@ mixed node.
   update); and the resolution table row by row.
 
 **1b. The public SPA.**
+- **The dataset write audits its notice choice in its own batch**
+  (`dataset-mutations.ts` and the dataset routes), as the library
+  writes and the bulk assign already do, before any visitor is shown a
+  notice. Best effort was enough while the record was of decisions;
+  from 1b it is a record of what visitors saw (the maintainer,
+  2026-12-09).
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
   re-parse on the way in, with the lenient reader parse (added to
   `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
@@ -1624,20 +1642,30 @@ Resolved, with who answered and where:
     (the Federation Reviewer). Whether `updatedAt` should instead keep
     meaning "row edited", with a separate feed-position column, is a
     decision for the whole feed, outside this plan.
+15. **Mirrored rows.** The origin's notice only; a local admin cannot
+    add one to a peer's dataset, so no editing path for mirrored rows
+    is opened (the maintainer, 2026-12-09).
 
-Still open (the previous revision numbered mirrored rows 14 and feed
-propagation 15):
+Decided after 1a (16 is still open, below):
 
-15. **Mirrored rows** (for the maintainer): show the origin's notice
-    only (proposed), or also let a local admin add a local notice to a
-    peer's dataset? Mirrored rows aren't edited locally today, so the
-    second is a new capability.
-16. **Does GSL refuse noticed datasets on the output page?** Its call
-    once 1d ships; the plan recommends *allow* for a node whose exhibit
-    shows research data.
-17. **How far the removal gate reaches** (for the maintainer, raised
-    building 1a). Two paths let an author end up without a notice an
-    editor assigned, and 1a leaves both open. Swapping one notice for
+17. **How far the removal gate reaches.** Decided by the maintainer on
+    2026-12-09, after the 1a reviews widened the question (the
+    question as raised is kept below):
+    - A service token may never take a notice off, on create included,
+      which closes delete-and-recreate for tokens (done in 1a).
+    - An entry the library cannot read cannot be assigned (done in 1a).
+    - An author marking a dataset *No notice* when nothing showed,
+      including after deleting and recreating it or before a default
+      is turned on, is accepted: authors are trusted publishers, every
+      step is audited, and it keeps operational datasets (NODD, SOS)
+      markable *No notice* without an editor.
+    - Swaps between notices stay open while a library holds one
+      notice: question 18.
+    - A single dataset's choice is audited in its write's batch from
+      1b.
+
+    As raised building 1a: two paths let an author end up without a
+    notice an editor assigned, and 1a leaves both open. Swapping one notice for
     another is an author's to make, so an author can trade a strict
     notice for a milder one; the plan only ever said *taking one off*
     needs an editor. And with the undecided option off, an author can
@@ -1659,6 +1687,23 @@ propagation 15):
     write, best effort (above), so "audited" holds unless that write
     fails; a repeated tag, which used to fail it on purpose, no longer
     does.
+
+Still open:
+
+16. **Does GSL refuse noticed datasets on the output page?** Its call
+    once 1d ships; the plan recommends *allow* for a node whose exhibit
+    shows research data.
+
+And one the maintainer deferred from 17:
+
+18. **Swaps between notices** (for the maintainer). An author,
+    or a service token across the catalog, may replace a dataset's
+    notice with any other library entry, so a strict notice can be
+    traded for a milder one. GSL's library holds one notice, so there
+    is nothing to swap to; decide when any node's library holds a
+    second (the maintainer, 2026-12-09). The options weighed: an editor
+    needed to replace an assigned notice, or notices ranked by
+    strictness with only a move to a milder one needing an editor.
 
 Follow-ups 1a leaves for 1c:
 - An undecided filter on the publisher datasets list

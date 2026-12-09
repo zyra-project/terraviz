@@ -599,6 +599,25 @@ describe('assigning in bulk', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
   })
 
+  it('refuses an entry marked unreadable, which would show visitors nothing, assigning nothing', async () => {
+    const { env, sqlite } = setup({ count: 2 })
+    const research = (await create(env)).body.notice
+    sqlite.prepare(`UPDATE data_notices SET text = 'two' || char(10) || 'lines' WHERE id = ?`).run(research.id)
+    const res = await assign(env, { datasetIds: [D(0), D(1)], noticeId: research.id })
+    expect(res.res.status).toBe(400)
+    expect(res.body.errors).toEqual([expect.objectContaining({ field: 'noticeId', code: 'unreadable' })])
+    expect(audits(sqlite, 'data_notice.assign')).toEqual([])
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets WHERE data_notice_decided_at IS NOT NULL').get()).toEqual({ n: 0 })
+    // An unknown icon is the library's mark too.
+    sqlite.prepare(`UPDATE data_notices SET text = 'One line.', icon = 'sparkle' WHERE id = ?`).run(research.id)
+    expect((await assign(env, { datasetIds: [D(0)], noticeId: research.id })).body.errors).toEqual([
+      expect.objectContaining({ code: 'unreadable' }),
+    ])
+    // Saved readable again, it assigns.
+    sqlite.prepare(`UPDATE data_notices SET icon = 'research' WHERE id = ?`).run(research.id)
+    expect((await assign(env, { datasetIds: [D(0)], noticeId: research.id })).res.status).toBe(200)
+  })
+
   it('refuses a notice deleted between the check and the batch as unknown, assigning nothing', async () => {
     const { env, sqlite } = setup({ count: 2 })
     const research = (await create(env)).body.notice

@@ -47,7 +47,9 @@
  * library and the option and refuses that run whole, dry run included,
  * rather than leaving a draft behind for every row. An id the library
  * does not hold is refused the same way, and both refusals list the
- * library. Rows already imported are left as they are, the
+ * library. While the node shows its default on undecided datasets,
+ * `none` takes it off, which a service token may never do, so that run
+ * is refused up front too. Rows already imported are left as they are, the
  * `--update-existing` backfill included: a decision made since is not
  * the importer's to overwrite.
  *
@@ -311,6 +313,10 @@ interface NoticeLibraryEnvelope {
 interface NodeSettingsEnvelope {
   dataNotices?: { undecided?: string }
 }
+interface MeEnvelope {
+  role?: string
+  capabilities?: string[]
+}
 
 /**
  * Whether the run's new rows can be published as `--data-notice` leaves
@@ -357,7 +363,7 @@ async function checkDataNoticeRun(
     return 1
   }
   const notices = lib.body?.notices ?? []
-  if (dataNotice === 'none') return null
+  if (dataNotice === 'none') return checkNoNoticeRun(ctx, notices)
   if (dataNotice !== undefined) {
     if (notices.some(n => n.id === dataNotice)) return null
     ctx.stderr.write(`--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`)
@@ -417,6 +423,37 @@ async function libraryAbsence(
   const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
   if (!settings.ok || typeof settings.body !== 'object' || settings.body === null) return null
   return 'dataNotices' in settings.body ? null : 'build'
+}
+
+/**
+ * Whether `--data-notice=none` can go through: marking a new row No
+ * notice takes off the default a node shows on undecided datasets, and
+ * only an editor or admin signed in as themselves may do that, never a
+ * service token (`docs/DATA_DISCLAIMER_PLAN.md`, the maintainer's
+ * decision of 2026-12-09). The node refuses each such row before
+ * writing it, so nothing is stranded either way; asking first turns a
+ * run of identical refusals into one message. A read that fails leaves
+ * the call to the node.
+ */
+async function checkNoNoticeRun(
+  ctx: CommandContext,
+  notices: NonNullable<NoticeLibraryEnvelope['notices']>,
+): Promise<number | null> {
+  const fallback = notices.find(n => n.isDefault)
+  if (!fallback) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok || settings.body?.dataNotices?.undecided !== 'default') return null
+  const me = await ctx.client.me<MeEnvelope>()
+  if (!me.ok) return null
+  const mayTakeOff = me.body?.role !== 'service' && (me.body?.capabilities ?? []).includes('content.publish.any')
+  if (mayTakeOff) return null
+  ctx.stderr.write(
+    `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
+      'No notice takes it off, which needs an editor or admin signed in as themselves, not a service token. ' +
+      "Turn the node's undecided option off for the import, or import without --data-notice and have an " +
+      'admin assign No notice afterwards. No rows were imported.\n',
+  )
+  return 2
 }
 
 function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {

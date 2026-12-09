@@ -768,7 +768,10 @@ Commands:
                                       its default on them, so without the
                                       flag such a run is refused before any
                                       row is created, and the node's notices
-                                      are listed.
+                                      are listed. "none" needs an editor or
+                                      admin while the node shows its default
+                                      on undecided rows; a service token is
+                                      refused before any row is created.
                                       --crosswalk defaults to the committed
                                       public/assets/sos-enrichment-crosswalk.json
                                       stable-ID mapping; no title fallback.

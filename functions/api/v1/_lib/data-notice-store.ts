@@ -129,11 +129,29 @@ function toEntry(row: DataNoticeRow & { usage: number }): DataNoticeEntry {
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
   }
-  const readable =
+  if (!entryReadable(row)) entry.problem = 'unreadable'
+  return entry
+}
+
+/** Whether a stored entry still passes the shared rules: the library's
+ *  `unreadable` marker, and the reason a write may not assign it. */
+function entryReadable(row: Pick<DataNoticeRow, 'label' | 'text' | 'lang' | 'icon'>): boolean {
+  return (
     parseDataNotice({ label: row.label, text: row.text, lang: row.lang, icon: row.icon }) !== null &&
     (DATA_NOTICE_ICONS as readonly string[]).includes(row.icon)
-  if (!readable) entry.problem = 'unreadable'
-  return entry
+  )
+}
+
+/** A library entry as a write sees it: absent, present but marked
+ *  `unreadable`, or one it may assign. */
+export type NoticeEntryState = 'missing' | 'unreadable' | 'ok'
+
+function noticeEntryState(
+  row: { found: string | null; label: string | null; text: string | null; lang: string | null; icon: string | null } | null,
+): NoticeEntryState {
+  if (!row?.found) return 'missing'
+  const fields = { label: row.label ?? '', text: row.text ?? '', lang: row.lang ?? '', icon: row.icon ?? '' }
+  return entryReadable(fields) ? 'ok' : 'unreadable'
 }
 
 const ENTRY_SQL = `SELECT n.*, (SELECT COUNT(*) FROM datasets WHERE data_notice_id = n.id) AS usage
@@ -201,35 +219,45 @@ export async function readPublishNoticeState(
   }
 }
 
-export async function dataNoticeExists(db: D1Database, id: string): Promise<boolean> {
+const ENTRY_STATE_SQL = `SELECT n.id AS found, n.label, n.text, n.lang, n.icon`
+type EntryStateRow = { found: string | null; label: string | null; text: string | null; lang: string | null; icon: string | null }
+
+/** Whether `id` names an entry a write may assign. An entry marked
+ *  `unreadable` shows visitors nothing, so assigning it would take a
+ *  notice off where the removal gate cannot see it (found in review;
+ *  the maintainer chose to refuse it, 2026-12-09). */
+export async function readNoticeEntryState(db: D1Database, id: string): Promise<NoticeEntryState> {
   return guard(async () => {
-    const row = await db.prepare('SELECT 1 AS one FROM data_notices WHERE id = ?').bind(id).first()
-    return row != null
+    const row = await db
+      .prepare(`${ENTRY_STATE_SQL} FROM (SELECT 1) LEFT JOIN data_notices AS n ON n.id = ?`)
+      .bind(id)
+      .first<EntryStateRow>()
+    return noticeEntryState(row)
   })
 }
 
 /**
  * What a dataset write needs to judge a `data_notice_id` it was sent,
- * in one read: whether the id names an entry (always true for `null`,
- * "No notice"), and which notice an undecided dataset shows (the
- * default's id while the option is on and a default exists, else
- * null). Throws {@link DataNoticeMigrationMissingError} without 0062,
- * so a write naming a notice is refused rather than failing on a
- * missing column.
+ * in one read: the state of the entry it names (always `ok` for
+ * `null`, "No notice"; see {@link readNoticeEntryState}), and which
+ * notice an undecided dataset shows (the default's id while the option
+ * is on and a default exists, else null). Throws
+ * {@link DataNoticeMigrationMissingError} without 0062, so a write
+ * naming a notice is refused rather than failing on a missing column.
  */
 export async function readNoticeChoiceState(
   db: D1Database,
   noticeId: string | null,
-): Promise<{ known: boolean; undecidedShows: string | null }> {
+): Promise<{ entry: NoticeEntryState; undecidedShows: string | null }> {
   return guard(async () => {
     const row = await db
       .prepare(
-        `SELECT (? IS NULL OR EXISTS (SELECT 1 FROM data_notices WHERE id = ?)) AS known,
-                ${UNDECIDED_DATA_NOTICE_ID_SQL} AS undecided_shows`,
+        `${ENTRY_STATE_SQL}, ${UNDECIDED_DATA_NOTICE_ID_SQL} AS undecided_shows
+           FROM (SELECT 1) LEFT JOIN data_notices AS n ON n.id = ?`,
       )
-      .bind(noticeId, noticeId)
-      .first<{ known: number; undecided_shows: string | null }>()
-    return { known: row?.known === 1, undecidedShows: row?.undecided_shows ?? null }
+      .bind(noticeId)
+      .first<EntryStateRow & { undecided_shows: string | null }>()
+    return { entry: noticeId === null ? 'ok' : noticeEntryState(row), undecidedShows: row?.undecided_shows ?? null }
   })
 }
 
@@ -664,7 +692,11 @@ export async function assignDataNotice(
         errors.push({ field: `datasetIds[${i}]`, code: 'unknown', message: `No dataset with id ${id}.` })
       }
     })
-    if (noticeId !== null && !(await dataNoticeExists(db, noticeId))) errors.push(unknownNotice(noticeId))
+    if (noticeId !== null) {
+      const entry = await readNoticeEntryState(db, noticeId)
+      if (entry === 'missing') errors.push(unknownNotice(noticeId))
+      if (entry === 'unreadable') errors.push(unreadableNotice('noticeId', noticeId))
+    }
     if (errors.length > 0) return { ok: false, status: 400, errors }
 
     const now = new Date().toISOString()
@@ -734,4 +766,14 @@ export async function assignDataNotice(
 
 function unknownNotice(id: string): DataNoticeFieldErrorOut {
   return { field: 'noticeId', code: 'unknown', message: `No notice with id ${id}.` }
+}
+
+/** The field error for naming an entry marked `unreadable`, shared with
+ *  the dataset write so both say the same thing. */
+export function unreadableNotice(field: string, id: string): DataNoticeFieldErrorOut {
+  return {
+    field,
+    code: 'unreadable',
+    message: `The data notice ${id} can't be read, so it would show visitors nothing. Save it again in the library first.`,
+  }
 }

@@ -171,6 +171,8 @@ interface FakeClientOptions {
   /** Node settings as a build from before data notices answers them,
    *  with no `dataNotices` key. */
   settingsBeforeNotices?: boolean
+  /** The caller's role; a service token by default, as the importer runs. */
+  role?: 'service' | 'editor'
 }
 
 function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; handles: FakeClientHandles } {
@@ -302,8 +304,16 @@ function fakeClient(opts: FakeClientOptions = {}): { client: TerravizClient; han
       : { dataNotices: { undecided: opts.undecided ?? 'none', output: 'allow' } },
   }))
 
+  const role = opts.role ?? 'service'
+  const me = vi.fn(async () => ({
+    ok: true as const,
+    status: 200,
+    body: { role, capabilities: ['content.edit.any', 'content.publish.any'] },
+  }))
+
   const stub = {
     serverUrl: 'http://localhost:8788',
+    me,
     listDataNotices,
     getNodeSettings,
     list,
@@ -756,6 +766,25 @@ describe('runImportSnapshot --data-notice', () => {
       }
       expect(out.text()).toContain(`data notice on new rows: ${said}`)
     }
+  })
+
+  it('refuses none up front for a service token while the node shows its default, and lets an editor', async () => {
+    const shown = { notices: [{ ...NOTICE, isDefault: true }], undecided: 'default' as const }
+    const token = fakeClient(shown)
+    const { ctx, err } = makeCtx(token.client, { 'data-notice': 'none' })
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(token.handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain(`shows its default data notice (${NOTICE.label})`)
+    expect(err.text()).toContain('not a service token')
+
+    const editor = fakeClient({ ...shown, role: 'editor' })
+    expect(await runImportSnapshot(makeCtx(editor.client, { 'data-notice': 'none' }).ctx)).toBe(0)
+    expect(editor.handles.createDataset).toHaveBeenCalledTimes(2)
+
+    // With the default off, nothing shows on a new row, so the token may.
+    const off = fakeClient({ notices: [{ ...NOTICE, isDefault: true }] })
+    expect(await runImportSnapshot(makeCtx(off.client, { 'data-notice': 'none' }).ctx)).toBe(0)
+    expect(off.handles.createDataset).toHaveBeenCalledTimes(2)
   })
 
   it('sends no choice without the flag, so the node decides what an undecided row shows', async () => {
