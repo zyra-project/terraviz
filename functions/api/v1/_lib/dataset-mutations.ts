@@ -156,12 +156,13 @@ export interface DraftCreateResult {
 }
 
 /** The columns that decide which dataset a visitor reaches and whether
- *  they reach it. The row keeps only the new value, so an update's
- *  audit row records each one it changed, before and after: with the
- *  notice each row resolves to, that is how a dataset moved onto a row
- *  without a notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`,
- *  question 19). */
-export const IDENTITY_COLUMNS = ['slug', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
+ *  they reach it, and the title they know it by. The row keeps only
+ *  the new value, so an update's audit row records each one it
+ *  changed, before and after: with the notice each row resolves to,
+ *  that is how a dataset moved onto a row without a notice is followed
+ *  (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). Each is bounded by
+ *  its validator, so the audit row stays small. */
+export const IDENTITY_COLUMNS = ['slug', 'title', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
 type IdentityColumn = (typeof IDENTITY_COLUMNS)[number]
 export type IdentityChanges = Partial<Record<IdentityColumn, { from: unknown; to: unknown }>>
 
@@ -182,8 +183,8 @@ export function identityChanges(
 
 /** A change to a dataset's data-notice choice: `from` and `to` are each
  *  a notice id, `none` ("No notice") or `undecided`, and `shownBefore`
- *  is the notice visitors were shown before the write (the assigned
- *  one, or the default an undecided dataset showed), or null. */
+ *  is the notice the row resolved to before the write (the assigned
+ *  one, or the default an undecided dataset resolves to), or null. */
 export interface DataNoticeChange {
   from: string
   to: string
@@ -1205,8 +1206,8 @@ export async function updateDataset(
         readIdentity(),
       ])
       result = updated
-      const [was, now] = [before.results?.[0], after.results?.[0]] as Array<Pick<DatasetRow, IdentityColumn> | undefined>
-      if ((updated.meta?.changes ?? 0) > 0 && was && now) changed = identityChanges(was, now)
+      const [was, is] = [before.results?.[0], after.results?.[0]] as Array<Pick<DatasetRow, IdentityColumn> | undefined>
+      if ((updated.meta?.changes ?? 0) > 0 && was && is) changed = identityChanges(was, is)
     } catch (err) {
       if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
       throw err
@@ -1240,6 +1241,17 @@ export async function updateDataset(
             },
           ],
         }
+      }
+    }
+    if (!expected && (result.meta?.changes ?? 0) === 0) {
+      // Whichever guard held the write back, a row deleted since the
+      // read is a 404: nothing was written, so neither a 200, a 409
+      // asking for a retry, nor the route's audit row may claim
+      // otherwise (found in review). The notice path above asks this
+      // itself. A row that is still there is one a guard held back.
+      const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+      if (!present) {
+        return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
       }
     }
     if (metadataTouched && (result.meta?.changes ?? 0) === 0) {
@@ -1297,12 +1309,6 @@ export async function updateDataset(
           },
         ],
       }
-    }
-    if ((result.meta?.changes ?? 0) === 0) {
-      // No guard was set, so only `id` held the write back: the row was
-      // deleted since the read. Nothing was written, so neither a 200
-      // nor the route's audit row may claim otherwise (found in review).
-      return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
     }
   }
   await replaceDecorations(db, id, body)
@@ -1582,9 +1588,11 @@ export async function deleteDataset(
   // batch and under the same guard, so it exists exactly when the row
   // is deleted: a delete cannot land without it, which a best-effort
   // write afterwards could not promise (found in review). Once the row
-  // is gone its slug, legacy_id, title and data_ref are what tie this
-  // delete to a row created in its place, and its notice is what the
-  // step took away (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+  // is gone its slug, legacy_id, title, data_ref and digests are what
+  // tie this delete to a row created in its place (a video's data_ref
+  // names its row, so a re-upload is matched by its digest), and its
+  // notice is what the step took away (`docs/DATA_DISCLAIMER_PLAN.md`,
+  // question 19).
   // Without 0062 the batch is run again with no notice to record.
   const changes = await withDataNotices(async withNotices => {
     const notice = withNotices
@@ -1597,7 +1605,9 @@ export async function deleteDataset(
              (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
            SELECT ?, 'publisher', ?, 'dataset.delete', 'dataset', datasets.id,
                   json_object('slug', datasets.slug, 'legacy_id', datasets.legacy_id,
-                              'title', datasets.title, 'data_ref', datasets.data_ref${notice}),
+                              'title', datasets.title, 'data_ref', datasets.data_ref,
+                              'content_digest', datasets.content_digest,
+                              'source_digest', datasets.source_digest${notice}),
                   ?
              FROM datasets WHERE datasets.id = ? AND ${guard}`,
         )

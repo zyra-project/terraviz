@@ -163,6 +163,50 @@ export interface DatasetDraftBody {
 }
 
 /**
+ * Every field a dataset draft body can carry. A key not listed here is
+ * ignored by create and update, so the update's audit row records
+ * only these: recording the body's own keys let a caller pad the
+ * request with enough junk keys to make the audit row too large to
+ * write, with the change itself still committed.
+ */
+export const DATASET_DRAFT_FIELDS = [
+  'title', 'slug', 'abstract', 'organization', 'format', 'data_ref',
+  'thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref',
+  'probing_info', 'bounding_box', 'bbox_provenance', 'bbox_evidence',
+  'temporal_semantics', 'temporal_evidence', 'resource_kind',
+  'celestial_body', 'radius_mi', 'lon_origin', 'is_flipped_in_y',
+  'render_encoding', 'color_scale', 'playback_fps', 'website_link',
+  'start_time', 'end_time', 'period', 'weight', 'visibility', 'is_hidden',
+  'run_tour_on_load', 'license_spdx', 'license_url', 'license_statement',
+  'attribution_text', 'rights_holder', 'doi', 'citation_text',
+  'categories', 'keywords', 'tags', 'legacy_id', 'data_notice_id',
+] as const satisfies readonly (keyof DatasetDraftBody)[]
+
+/** Fails to compile when a field is added to `DatasetDraftBody`
+ *  without being listed in `DATASET_DRAFT_FIELDS`. A constraint rather
+ *  than a value, since an empty array is assignable to every array
+ *  type and so would check nothing. */
+type AssertNoneMissing<T extends never> = T
+type _DraftFieldsAreExhaustive = AssertNoneMissing<
+  Exclude<keyof DatasetDraftBody, (typeof DATASET_DRAFT_FIELDS)[number]>
+>
+
+const DRAFT_FIELD_SET: ReadonlySet<string> = new Set(DATASET_DRAFT_FIELDS)
+
+/**
+ * The fields a body names, as an audit row records them: the
+ * recognised keys, sorted, and how many others the body carried
+ * (ignored by the write, and counted rather than listed so the row
+ * stays bounded whatever the body holds).
+ */
+export function auditedDraftFields(body: Record<string, unknown>): { fields: string[]; ignoredFields?: number } {
+  const keys = Object.keys(body)
+  const fields = keys.filter(key => DRAFT_FIELD_SET.has(key)).sort()
+  const ignored = keys.length - fields.length
+  return ignored ? { fields, ignoredFields: ignored } : { fields }
+}
+
+/**
  * What the publish rule reads besides the row (`validateForPublish`):
  * how many entries the node's data-notice library holds, whether an
  * undecided dataset would show the default, and whether this row has

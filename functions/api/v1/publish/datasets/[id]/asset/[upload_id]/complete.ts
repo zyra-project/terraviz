@@ -31,8 +31,10 @@
  *   5. Mark the asset_uploads row `completed`.
  *   6. Invalidate the KV catalog snapshot if the dataset is
  *      currently published — same rule as `updateDataset`. A `data`
- *      upload applied here writes a `dataset.update` audit row with the
- *      new ref and digest (a video's is audited on /transcode-complete).
+ *      upload this call applied writes a `dataset.update` audit row with
+ *      the columns written, the old and new ref and the digest, under
+ *      the column it went to (a video's is audited on
+ *      /transcode-complete).
  *   7. Return the updated dataset row in the same envelope shape as
  *      `GET /api/v1/publish/datasets/{id}`.
  *
@@ -68,6 +70,7 @@ import { dispatchTranscode } from '../../../../../_lib/github-dispatch'
 import { mimeMatchesFormat } from '../../asset'
 import {
   applyAssetAndMarkCompleted,
+  dataUploadColumns,
   extForMime,
   getAssetUpload,
   markAssetUploadFailed,
@@ -666,7 +669,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     )
   }
 
-  await applyAssetAndMarkCompleted(
+  const applied = await applyAssetAndMarkCompleted(
     context.env.CATALOG_DB!,
     datasetId,
     upload,
@@ -689,14 +692,21 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
   // and with the notice the audit writer adds and the digest, which is
   // the same for the same bytes on any row, the move can be followed
   // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). A video's data
-  // changes later, on /transcode-complete, which audits it there.
-  if (upload.kind === 'data') {
+  // changes later, on /transcode-complete, which audits it there. Only
+  // the call that applied the upload writes the row, so a duplicate
+  // /complete adds none. The digest is recorded under the column it was
+  // written to: an R2 object's `content_digest` was recomputed here,
+  // a Stream upload's `source_digest` is the publisher's claim.
+  if (upload.kind === 'data' && applied.applied) {
+    const digestColumn = upload.target === 'stream' ? 'source_digest' : 'content_digest'
     await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.update', datasetId, {
-      fields: ['data_ref'],
+      fields: dataUploadColumns(),
       reason: 'asset_complete',
       upload_id: uploadId,
-      data_ref: upload.target_ref,
-      digest: verifiedDigest,
+      [digestColumn]: verifiedDigest,
+      ...(applied.previousDataRef !== upload.target_ref
+        ? { changed: { data_ref: { from: applied.previousDataRef, to: upload.target_ref } } }
+        : {}),
     })
   }
 

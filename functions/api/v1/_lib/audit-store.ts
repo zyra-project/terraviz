@@ -179,7 +179,7 @@ export async function writeAuditEvent(
  * its own row in its batch instead.
  *
  * Every row it writes also records the dataset's data notice
- * (`notice`: the choice, and the notice visitors are shown), read here
+ * (`notice`: the choice, and the notice the row resolves to), read here
  * so no call site can leave it out. The removal gate reads only the row
  * being written, so a dataset can be moved onto a row without a notice
  * (deleted and created again, or its data given to another row); the

@@ -813,28 +813,38 @@ row in the same D1 batch as the change, with `subject_kind =
 `data_notice.update` and `data_notice.delete` (the wording as it was,
 read inside the batch), and `data_notice.assign` (the notice, and for
 each dataset named its previous choice and the notice it showed).
-The rows below are audited after the write, best effort, like the rest
-of the publisher API. A single dataset's choice is recorded on its
-`dataset.create` or
+The single-dataset rows are audited after the write, best effort,
+like the rest of the publisher API, except the delete. A single
+dataset's choice is recorded on its `dataset.create` or
 `dataset.update` row as `dataNotice: { from, to, shownBefore }`
-(each side an id, `none` or `undecided`; `shownBefore` the notice
-visitors saw, an undecided dataset's default included), and the node
-options on `node_settings.update` as `dataNotices: { previous, next }`.
-Every `dataset.*` row also carries `notice: { choice, shown }`, the
-notice the row resolves to when the audit row is written, and the
-values a row keeps only the latest of. A delete writes its own
-`dataset.delete` row in the delete's batch, from the row it deletes,
-with its slug, `legacy_id`, title and `data_ref`, so no delete lands
-without it. A create records its `legacy_id` and `data_ref`. The PUT
-records `changed`, the slug, `data_ref`, `legacy_id`, `visibility`
-and `is_hidden` it changed, each `{ from, to }`, read either side of
-the UPDATE in its batch. A data upload applied by
-`/asset/{upload_id}/complete` records a `dataset.update` row with the
-new `data_ref` and the upload's digest (`reason: 'asset_complete'`);
-a video's data is audited on `/transcode-complete`. That is how a
-dataset moved onto a row without a notice is followed, a step the
-removal gate does not refuse (`docs/DATA_DISCLAIMER_PLAN.md`, question
-19).
+(each side an id, `none` or `undecided`; `shownBefore` the notice the
+row resolved to before the write, an undecided dataset's default
+included), and the node options on `node_settings.update` as
+`dataNotices: { previous, next }`. Every `dataset.*` row also carries
+`notice: { choice, shown }`, the notice the row resolves to when the
+audit row is written, and the values a row keeps only the latest of.
+A delete writes its own `dataset.delete` row in the delete's batch,
+from the row it deletes, with its slug, `legacy_id`, title,
+`data_ref`, `content_digest` and `source_digest`, so no delete lands
+without it. A create records its title, `legacy_id` and `data_ref`.
+The PUT records `changed`, the slug, title, `data_ref`, `legacy_id`,
+`visibility` and `is_hidden` it changed, each `{ from, to }`, read
+either side of the UPDATE in its batch, and `fields`, the draft fields
+the body named (other keys are counted as `ignoredFields`, so a padded
+body cannot make the row too large to write). A data upload applied by
+`/asset/{upload_id}/complete` records a `dataset.update` row
+(`reason: 'asset_complete'`) with every column it writes, the
+`data_ref` it replaced as `changed.data_ref`, and the digest under
+the column it went to:
+`content_digest`, recomputed from an R2 object, or `source_digest`,
+the publisher's claim for a Stream upload. A duplicate call writes no
+second row. A video's data is audited on `/transcode-complete`, with
+its new `data_ref` and the `source_digest` the transcode runner
+checked. A digest is the same for the same bytes on any row, so that
+is how data moved onto a row whose `data_ref` names the row is
+matched. That is how a dataset moved onto a row without a notice is
+followed, a step the removal gate does not refuse
+(`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
 Dataset responses on the publisher API carry the decision columns
 (`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);
 the public wire carries only the resolved `dataNotice`.

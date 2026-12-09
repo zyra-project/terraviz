@@ -764,6 +764,12 @@ export async function applyAssetToDataset(
  * The mark-completed UPDATE keeps its `WHERE status = 'pending'`
  * guard so a duplicate /complete call inside a tight retry window
  * is still a no-op (idempotent).
+ *
+ * Says what the batch did, for the audit row: `applied` only when the
+ * dataset row was written **and** this call is the one that completed
+ * the upload, so a duplicate call, or a dataset deleted before the
+ * write (its uploads go with it), audits nothing. `previousDataRef` is
+ * the row's data before the write, read inside the same transaction.
  */
 export async function applyAssetAndMarkCompleted(
   db: D1Database,
@@ -771,8 +777,9 @@ export async function applyAssetAndMarkCompleted(
   upload: AssetUploadRow,
   verifiedDigest: string,
   now: string,
-): Promise<void> {
-  await db.batch([
+): Promise<{ applied: boolean; previousDataRef: string | null }> {
+  const [before, dataset, completed] = await db.batch([
+    db.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).bind(datasetId),
     buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now),
     db
       .prepare(
@@ -782,6 +789,19 @@ export async function applyAssetAndMarkCompleted(
       )
       .bind(now, upload.id),
   ])
+  const previous = (before.results?.[0] as { data_ref?: string | null } | undefined)?.data_ref ?? null
+  return {
+    applied: (dataset.meta?.changes ?? 0) > 0 && (completed.meta?.changes ?? 0) > 0,
+    previousDataRef: previous,
+  }
+}
+
+/** Every `datasets` column a `data` upload's apply writes
+ *  (`buildApplyAssetStatement`), for its audit row: the data, both
+ *  digests (one set, the other cleared) and the four source-metadata
+ *  columns it resets when the bytes are another source's. */
+export function dataUploadColumns(): string[] {
+  return ['data_ref', 'content_digest', 'source_digest', ...Object.keys(SOURCE_METADATA_DEFAULTS)].sort()
 }
 
 /**
@@ -1297,11 +1317,13 @@ function buildApplyAssetStatement(
  * Keep future raw bounds/time SQL writers equally explicit about invalidation:
  * the schema cannot distinguish omitted assertions from same-value reassertions.
  */
+const SOURCE_METADATA_DEFAULTS = {
+  bbox_provenance: "'unknown'", bbox_evidence: 'NULL',
+  temporal_semantics: "'unknown'", temporal_evidence: 'NULL',
+}
+
 function sourceMetadataReset(digest: string): { sql: string; binds: string[] } {
-  const defaults = {
-    bbox_provenance: "'unknown'", bbox_evidence: 'NULL',
-    temporal_semantics: "'unknown'", temporal_evidence: 'NULL',
-  }
+  const defaults = SOURCE_METADATA_DEFAULTS
   return {
     sql: Object.entries(defaults).map(([field, fallback]) =>
       `${field} = CASE WHEN (data_ref = '' AND source_digest IS NULL AND content_digest IS NULL) OR source_digest = ? OR content_digest = ? THEN ${field} ELSE ${fallback} END`,

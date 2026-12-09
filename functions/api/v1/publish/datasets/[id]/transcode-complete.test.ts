@@ -371,8 +371,17 @@ describe('POST .../transcode-complete — happy path', () => {
       fields: string[]
       reason: string
       upload_id: string
+      data_ref: string
+      source_digest: string
     }
     expect(meta.reason).toBe('transcode_complete')
+    // The new data and the source's digest, which the runner checked:
+    // a video's data_ref names its row, so a re-upload elsewhere is
+    // matched by the digest (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    const row = sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string }
+    expect(meta.data_ref).toBe(row.data_ref)
+    expect(meta.data_ref).toBe(`r2:videos/${datasetId}/${uploadId}/master.m3u8`)
+    expect(meta.source_digest).toBe(DEFAULT_SOURCE_DIGEST)
     // Audit metadata lists every server-managed column
     // clearTranscoding mutates — PR #112 followup
     // (transcode-complete.ts audit completeness).

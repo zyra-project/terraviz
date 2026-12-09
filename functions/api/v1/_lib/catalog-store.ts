@@ -438,12 +438,14 @@ export const DATA_NOTICE_CHOICE_SQL = `(CASE WHEN datasets.data_notice_id IS NOT
 
 /** A row's data-notice choice as the audit records it: the notice id,
  *  `none` for an explicit "No notice", or `undecided`. Null is a row
- *  that does not exist yet (a create's "before"). */
+ *  that does not exist yet (a create's "before"). Tests on null, as
+ *  {@link DATA_NOTICE_CHOICE_SQL} does, so the rows the route reads
+ *  and the delete's SQL record agree on every row. */
 export function dataNoticeChoice(
   row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null,
 ): string {
-  if (row?.data_notice_id) return row.data_notice_id
-  return row?.data_notice_decided_at ? 'none' : 'undecided'
+  if (row?.data_notice_id != null) return row.data_notice_id
+  return row?.data_notice_decided_at != null ? 'none' : 'undecided'
 }
 
 /** What a dataset audit row records of the notice (`notice` in its

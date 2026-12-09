@@ -17,6 +17,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listMigrations, MIGRATIONS_DIR } from '../../../../scripts/lib/catalog-migrations'
 import {
+  DATA_NOTICE_CHOICE_SQL,
+  dataNoticeChoice,
   getDatasetWithNotice,
   getNodeIdentity,
   getPublicDataset,
@@ -262,5 +264,26 @@ describe('isMissingDataNoticeSchema', () => {
     })
     expect(out).toEqual([])
     expect(calls).toEqual([true, false])
+  })
+})
+
+describe('the data-notice choice in SQL and in TypeScript', () => {
+  it('names the same choice for every row state', () => {
+    const db = seedNotices()
+    const set = db.prepare('UPDATE datasets SET data_notice_id = ?, data_notice_decided_at = ? WHERE id = ?')
+    const states: Array<[string | null, string | null]> = [
+      [RESEARCH, '2026-02-01T00:00:00.000Z'], // assigned
+      [null, '2026-02-01T00:00:00.000Z'], // "No notice"
+      [null, null], // undecided
+      [RESEARCH, null], // assigned with no decision time (an imported row)
+      [null, ''], // a decision time that is set but empty
+    ]
+    for (const [notice, decidedAt] of states) {
+      set.run(notice, decidedAt, D0)
+      const row = db
+        .prepare(`SELECT data_notice_id, data_notice_decided_at, ${DATA_NOTICE_CHOICE_SQL} AS choice FROM datasets WHERE id = ?`)
+        .get(D0) as Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> & { choice: string }
+      expect({ notice, decidedAt, choice: dataNoticeChoice(row) }).toEqual({ notice, decidedAt, choice: row.choice })
+    }
   })
 })

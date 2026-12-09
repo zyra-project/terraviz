@@ -57,6 +57,7 @@ const SERVICE: PublisherRow = { ...ADMIN, id: 'PUB-SVC', email: 's@e', role: 'se
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const OLD = '2026-01-01T00:00:00.000Z'
+const DIGEST = 'sha256:' + 'a'.repeat(64)
 const DRAFT = {
   title: 'Smoke',
   format: 'image/png',
@@ -863,6 +864,8 @@ describe('what the audit records of each row (question 19)', () => {
     const { sqlite, env } = setup()
     addNotice(sqlite, 'N1')
     const id = await make(env, ADMIN, { data_notice_id: 'N1', legacy_id: 'INTERNAL_SOS_1' })
+    // The bytes' digest, which a re-upload elsewhere would carry too.
+    sqlite.prepare('UPDATE datasets SET content_digest = ? WHERE id = ?').run(DIGEST, id)
     expect((await del(env, id)).status).toBe(200)
     // Nothing shows on a new row while the node shows no default, so a
     // service token may create it again as "No notice": accepted, and
@@ -885,6 +888,8 @@ describe('what the audit records of each row (question 19)', () => {
           legacy_id: 'INTERNAL_SOS_1',
           title: 'Smoke',
           data_ref: 'url:https://example.com/smoke.png',
+          content_digest: DIGEST,
+          source_digest: null,
           notice: { choice: 'N1', shown: 'N1' },
         },
       },
@@ -894,6 +899,7 @@ describe('what the audit records of each row (question 19)', () => {
         subject_id: expect.not.stringMatching(id),
         metadata: {
           slug: 'smoke',
+          title: 'Smoke',
           legacy_id: 'INTERNAL_SOS_1',
           data_ref: 'url:https://example.com/smoke.png',
           format: 'image/png',
@@ -969,7 +975,7 @@ describe('what the audit records of each row (question 19)', () => {
     addNotice(sqlite, 'N1')
     const id = await make(env, ADMIN, { data_notice_id: 'N1' })
     const changed = await put(env, id, {
-      title: 'Smoke',
+      title: 'Smoke, renamed',
       slug: 'smoke-old',
       data_ref: 'url:https://example.com/other.png',
       legacy_id: 'INTERNAL_SOS_3',
@@ -981,6 +987,7 @@ describe('what the audit records of each row (question 19)', () => {
       fields: ['data_ref', 'is_hidden', 'legacy_id', 'slug', 'title', 'visibility'],
       changed: {
         slug: { from: 'smoke', to: 'smoke-old' },
+        title: { from: 'Smoke', to: 'Smoke, renamed' },
         data_ref: { from: 'url:https://example.com/smoke.png', to: 'url:https://example.com/other.png' },
         legacy_id: { from: null, to: 'INTERNAL_SOS_3' },
         visibility: { from: 'public', to: 'federated' },
@@ -1032,13 +1039,44 @@ describe('what the audit records of each row (question 19)', () => {
     expect(audits(sqlite, 'dataset.update')[1].metadata).not.toHaveProperty('changed')
   })
 
-  it('answers 404 and audits nothing when the row is deleted before an unguarded update lands', async () => {
+  it('answers 404 and audits nothing when the row is deleted before the update lands, whichever guard it carries', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const bodies = {
+      unguarded: { title: 'Renamed' },
+      // Source metadata: compared atomically, so the write is guarded.
+      metadata: { start_time: '2020-01-01T00:00:00Z' },
+      // A new data_ref: guarded on the transcode state as well.
+      data: { data_ref: 'url:https://example.com/other.png' },
+      // A notice: guarded on the notice as read.
+      notice: { data_notice_id: 'N1' },
+    }
+    for (const [guard, body] of Object.entries(bodies)) {
+      const id = await make(env, ADMIN)
+      const gone = raceBefore(env, sqlite, 'UPDATE datasets SET', `DELETE FROM datasets WHERE id = '${id}'`)
+      const res = await put(gone, id, body)
+      expect({ guard, status: res.status }).toEqual({ guard, status: 404 })
+    }
+    expect(audits(sqlite, 'dataset.update')).toEqual([])
+  })
+
+  it('records the draft fields a body named and only counts the keys it ignores', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
-    const gone = raceBefore(env, sqlite, 'UPDATE datasets SET', `DELETE FROM datasets WHERE id = '${id}'`)
-    const res = await put(gone, id, { title: 'Renamed' })
-    expect(res.status).toBe(404)
-    expect(audits(sqlite, 'dataset.update')).toEqual([])
+    // Enough junk keys to make the audit row too large to write, had
+    // they been listed: the move must still be audited.
+    const padding = Object.fromEntries(Array.from({ length: 20000 }, (_, i) => [`junk_${i}_${'x'.repeat(100)}`, 1]))
+    const res = await put(env, id, { ...padding, slug: 'smoke-moved' })
+    expect(res.status).toBe(200)
+    expect(audits(sqlite, 'dataset.update')[0].metadata).toEqual({
+      fields: ['slug'],
+      ignoredFields: 20000,
+      changed: { slug: { from: 'smoke', to: 'smoke-moved' } },
+      notice: { choice: 'undecided', shown: null },
+    })
+    // A body with nothing but draft fields counts nothing.
+    expect((await put(env, id, { title: 'Smoke' })).status).toBe(200)
+    expect(audits(sqlite, 'dataset.update')[1].metadata).not.toHaveProperty('ignoredFields')
   })
 
   it('records the notice after the step on publish, retract and a change of choice', async () => {
@@ -1070,6 +1108,8 @@ describe('what the audit records of each row (question 19)', () => {
       legacy_id: null,
       title: 'Smoke',
       data_ref: 'url:https://example.com/smoke.png',
+      content_digest: null,
+      source_digest: null,
     })
   })
 })

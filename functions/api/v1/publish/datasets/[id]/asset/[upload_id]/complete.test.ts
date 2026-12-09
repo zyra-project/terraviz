@@ -230,6 +230,7 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
       mime: 'image/png',
       claimed_digest: HELLO_DIGEST,
     })
+    const previous = (sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string }).data_ref
     const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-DATA' }))
     expect(res.status).toBe(200)
 
@@ -249,20 +250,76 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     // Snapshot was invalidated because the dataset is currently published.
     expect(await kv.get(SNAPSHOT_KEY)).toBeNull()
 
-    // The data change is audited with the ref, the digest (the same for
-    // the same bytes on any row) and the notice the row resolves to, so
-    // data given to another row by upload can be followed
-    // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
-    expect(dataAudits(sqlite, datasetId)).toEqual([
+    // The data change is audited with every column it wrote, the ref
+    // before and after, the digest under the column it went to (the
+    // same for the same bytes on any row) and the notice the row
+    // resolves to, so data given to another row by upload can be
+    // followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    expect(previous).not.toBe(dataset.data_ref)
+    const audited = [
       {
-        fields: ['data_ref'],
+        fields: [
+          'bbox_evidence', 'bbox_provenance', 'content_digest', 'data_ref',
+          'source_digest', 'temporal_evidence', 'temporal_semantics',
+        ],
         reason: 'asset_complete',
         upload_id: 'UP-DATA',
-        data_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
-        digest: HELLO_DIGEST,
+        content_digest: HELLO_DIGEST,
+        changed: { data_ref: { from: previous, to: dataset.data_ref } },
         notice: { choice: 'undecided', shown: null },
       },
-    ])
+    ]
+    expect(dataAudits(sqlite, datasetId)).toEqual(audited)
+
+    // A second call for the same upload applies nothing new and adds no
+    // second row.
+    const again = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-DATA' }))
+    expect(again.status).toBe(200)
+    expect(dataAudits(sqlite, datasetId)).toEqual(audited)
+  })
+
+  it('audits nothing when a duplicate call applies the upload a racing call completed', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    // The racing call completes the upload after this one's reads and
+    // before its batch: this call's dataset write lands, its completion
+    // does not, and the audit row is the racing call's to write.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'completed' WHERE id = 'UP-RACE'`).run()
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-RACE',
+      datasetId,
+      kind: 'data',
+      target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png',
+      claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-RACE' }))
+    expect(res.status).toBe(200)
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+  })
+
+  it('records no change of data_ref when the upload carries the ref the row already has', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const ref = `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`
+    sqlite.prepare(`UPDATE datasets SET data_ref = ?, format = 'image/png' WHERE id = ?`).run(ref, datasetId)
+    insertPending(sqlite, {
+      uploadId: 'UP-SAME', datasetId, kind: 'data', target: 'r2', target_ref: ref,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    expect((await completeHandler(ctx({ env, datasetId, uploadId: 'UP-SAME' }))).status).toBe(200)
+    const [row] = dataAudits(sqlite, datasetId) as Array<Record<string, unknown>>
+    expect(row).toMatchObject({ reason: 'asset_complete', content_digest: HELLO_DIGEST })
+    expect(row).not.toHaveProperty('changed')
   })
 
   it('flips thumbnail_ref and merges into auxiliary_digests', async () => {
@@ -355,9 +412,16 @@ describe('POST .../asset/{upload_id}/complete — Stream', () => {
     expect(dataset.data_ref).toBe('stream:abc123def456')
     expect(dataset.source_digest).toBe(OTHER_DIGEST)
     expect(dataset.content_digest).toBeNull()
-    expect(dataAudits(sqlite, datasetId)).toMatchObject([
-      { reason: 'asset_complete', upload_id: 'UP-STREAM', data_ref: 'stream:abc123def456', digest: OTHER_DIGEST },
-    ])
+    // A Stream upload's digest is the publisher's claim, recorded under
+    // the column it went to; nothing is said of content_digest.
+    const [streamAudit] = dataAudits(sqlite, datasetId) as Array<Record<string, unknown>>
+    expect(streamAudit).toMatchObject({
+      reason: 'asset_complete',
+      upload_id: 'UP-STREAM',
+      source_digest: OTHER_DIGEST,
+      changed: { data_ref: { to: 'stream:abc123def456' } },
+    })
+    expect(streamAudit).not.toHaveProperty('content_digest')
   })
 
   it('returns 202 transcode_in_progress when Stream is still processing', async () => {

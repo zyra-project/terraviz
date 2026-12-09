@@ -22,8 +22,9 @@
  *       whose notice moved between the server's own read and its write
  *       in this request is refused 409 `concurrent_update`, with
  *       nothing written; sending it again is safe. The audit row
- *       carries the old and new choice and the notice shown before,
- *       the notice the row resolves to after, and the slug, data,
+ *       carries the old and new choice, the notice it resolved to before,
+ *       the notice the row resolves to after, the draft fields the body
+ *       named (other keys only counted), and the slug, title, data,
  *       legacy_id, visibility and is_hidden before and after where the
  *       write changed them. 404 when the row is deleted before the
  *       write lands.
@@ -32,8 +33,8 @@
  *       409 `published` for live rows (retract first) and
  *       `transcode_in_progress` for rows mid-encode. The audit row is
  *       written in the delete's own batch and records the deleted row's
- *       slug, legacy_id, title, data_ref and notice, since a row created
- *       in its place can carry the same ones.
+ *       slug, legacy_id, title, data_ref, digests and notice, since a
+ *       row created in its place can carry the same ones.
  *
  * `publish`, `retract`, `preview` are sibling files under
  * [id]/ to keep each handler small.
@@ -43,6 +44,7 @@ import type { CatalogEnv } from '../../_lib/env'
 import type { PublisherData } from '../_middleware'
 import { writeDatasetAudit } from '../../_lib/audit-store'
 import { getDecorations } from '../../_lib/catalog-store'
+import { auditedDraftFields } from '../../_lib/validators'
 import {
   canMutateDataset,
   deleteDataset,
@@ -163,12 +165,14 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     'dataset.update',
     id,
     {
-      fields: Object.keys(body as Record<string, unknown>).sort(),
+      // The draft fields the body named; keys the write ignores are
+      // counted, not listed, so the row stays small enough to write.
+      ...auditedDraftFields(body as Record<string, unknown>),
       // The old and new notice when the choice changed; who and when
       // are the audit row's own actor and time.
       ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
-      // The slug, data, legacy_id, visibility or is_hidden before and
-      // after, where this write changed them. With the notice the audit
+      // The slug, title, data, legacy_id, visibility or is_hidden before
+      // and after, where this write changed them. With the notice the audit
       // writer adds, that is how a dataset moved onto a row without a
       // notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
       ...(result.changed ? { changed: result.changed } : {}),

@@ -348,10 +348,20 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   // atomically with the data_ref swap — HLS bundles don't
   // carry a single digest). PR #112 followup —
   // transcode-complete.ts audit completeness.
+  //
+  // It also records the new data_ref and the source's digest (an
+  // image sequence's is its frame list's), which the transcode runner
+  // re-hashed before encoding and the request had to match: the same
+  // bytes carry the same digest on any row, so with the notice the audit
+  // writer adds, a video moved onto another row by a delete and a
+  // fresh upload can be followed (`docs/DATA_DISCLAIMER_PLAN.md`,
+  // question 19).
   await writeDatasetAudit(db, publisher, 'dataset.update', id, {
     fields: ['data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest'],
     reason: 'transcode_complete',
     upload_id: validated.upload_id,
+    data_ref: dataRef,
+    source_digest: validated.source_digest,
   })
 
   return new Response(

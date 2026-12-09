@@ -647,20 +647,31 @@ the text), so this response is unchanged.
   - **A delete writes its audit row in its own batch**, from the row
     it deletes and under the same guard, so the row exists exactly
     when the delete happens and a delete that cannot write it does not
-    happen. It records the slug, `legacy_id`, title and `data_ref`
-    with the notice. Every other dataset audit row is still written
-    after its write, best effort; moving them into their batches is
-    1b's.
-  - **A create** records its `legacy_id` and `data_ref` with its slug.
-  - **An update** records `changed`: the slug, `data_ref`,
+    happen. It records the slug, `legacy_id`, title, `data_ref`,
+    `content_digest` and `source_digest` with the notice. Every other
+    dataset audit row is still written after its write, best effort;
+    moving them into their batches is 1b's.
+  - **A create** records its title, `legacy_id` and `data_ref` with its
+    slug.
+  - **An update** records `changed`: the slug, title, `data_ref`,
     `legacy_id`, `visibility` and `is_hidden` it changed, before and
     after, read either side of the UPDATE in its own batch, so no
-    other writer's change is put down to it. An update whose row is
-    deleted before it lands answers 404 and writes no audit row.
-  - **An upload of a dataset's data** records the new `data_ref` and
-    the upload's digest, which is the same for the same bytes on any
-    row (`dataset.update`, `reason: 'asset_complete'`). A video's data
-    changes on `/transcode-complete`, whose row names the upload.
+    other writer's change is put down to it. Its `fields` are the
+    draft fields the body named; any other key is only counted, since
+    listing them let a padded body make the audit row too large to
+    write while the change itself landed (found in review). An update
+    whose row is deleted before it lands answers 404, whichever guard
+    held it back, and writes no audit row.
+  - **An upload of a dataset's data** records every column it writes,
+    the `data_ref` it replaced and the digest, under the column it
+    went to: `content_digest` recomputed from an R2 object, or
+    `source_digest`, a Stream upload's claim (`dataset.update`,
+    `reason: 'asset_complete'`). Only the call that applied the upload
+    writes it. A video's data changes on `/transcode-complete`, whose
+    row records the new `data_ref` and the `source_digest` the
+    transcode runner checked. A digest is the same for the same bytes
+    on any row, which is how a video is followed: its `data_ref` names
+    the row it was encoded for.
 
   Without 0062 there is no notice to record and the field is left out;
   a failed read costs the field, never the audit row.
