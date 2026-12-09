@@ -19,8 +19,9 @@
  *       themselves, else 403 on that field (a service token never
  *       may). An entry that shows visitors nothing is refused (400
  *       `unreadable`) unless the dataset already holds it, and a write
- *       whose notice moved since the read is refused 409
- *       `concurrent_update`. The audit row carries the old and new
+ *       whose notice moved between the server's own read and its write
+ *       in this request is refused 409 `concurrent_update`, with
+ *       nothing written; sending it again is safe. The audit row carries the old and new
  *       choice and the notice shown before.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).

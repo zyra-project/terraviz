@@ -71,6 +71,17 @@ describe('parseDataNotice', () => {
     expect(parseDataNotice({ text: 'ㅤ' })).toBeNull()
   })
 
+  it('is no notice when the text or a label draws nothing, though each character is allowed', () => {
+    // Joiners, directional marks, combining marks and variation
+    // selectors pass the character rules, and alone show a blank.
+    for (const blank of ['\u200d\u200c', '\u200e\u200f\u061c', '\u0301\u0308', '\ufe0f', '\u200d \u0301']) {
+      expect(parseDataNotice({ text: blank }), JSON.stringify(blank)).toBeNull()
+      expect(parseDataNotice({ text: 'T', label: blank }), JSON.stringify(blank)).toBeNull()
+    }
+    // One visible character is enough, marks and all.
+    expect(parseDataNotice({ text: 'e\u0301' })?.text).toBe('e\u0301')
+  })
+
   it('accepts text at its bound, the bound measured after trimming', () => {
     const full = 'x'.repeat(DATA_NOTICE_TEXT_MAX_LEN)
     expect(parseDataNotice({ text: ` ${full} ` })?.text).toBe(full)
@@ -141,6 +152,15 @@ describe('validateDataNoticeFields', () => {
     expect(r.ok).toBe(false)
     if (!r.ok) {
       expect(r.errors.map(e => [e.field, e.code])).toEqual([
+        ['label', 'required'],
+        ['text', 'required'],
+      ])
+    }
+    // A value of characters that draw nothing is no value.
+    const blank = validateDataNoticeFields({ label: '\u200d\u200e', text: '\u0301\ufe0f' })
+    expect(blank.ok).toBe(false)
+    if (!blank.ok) {
+      expect(blank.errors.map(e => [e.field, e.code])).toEqual([
         ['label', 'required'],
         ['text', 'required'],
       ])

@@ -319,7 +319,7 @@ describe('rewording a notice', () => {
     // nothing: a 200 here would say the entry was repaired.
     const kept = await update(env, other.id, { label: 'Provisional', text: 'Reworded.' })
     expect(kept.res.status).toBe(400)
-    expect(kept.body.errors).toEqual([expect.objectContaining({ field: 'lang', code: 'invalid' })])
+    expect(kept.body.errors).toEqual([expect.objectContaining({ field: 'lang', code: 'required' })])
     expect(audits(sqlite, 'data_notice.update')).toEqual([])
     expect(updatedAt(sqlite)).toEqual(before)
     const sent = await update(env, other.id, { label: 'Provisional', text: 'Reworded.', lang: 'en' })

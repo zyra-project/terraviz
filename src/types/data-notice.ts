@@ -59,6 +59,15 @@ export const DATA_NOTICE_LANG_MAX_LEN = 35
 export const DATA_NOTICE_ICONS = ['research', 'notice', 'info'] as const
 export type DataNoticeIcon = (typeof DATA_NOTICE_ICONS)[number]
 
+/** What the publish API's library read marks on an entry whose stored
+ *  values no longer pass these rules (never sent to visitors):
+ *  `unreadable` shows visitors nothing and may not be assigned;
+ *  `unknown-icon` is drawn with the default icon and may be. The set
+ *  can grow, so a client shows a value it does not know as a warning
+ *  and leaves whether the entry may be assigned to the server. */
+export const DATA_NOTICE_ENTRY_PROBLEMS = ['unreadable', 'unknown-icon'] as const
+export type DataNoticeEntryProblem = (typeof DATA_NOTICE_ENTRY_PROBLEMS)[number]
+
 export const DEFAULT_DATA_NOTICE_ICON: DataNoticeIcon = 'notice'
 export const DEFAULT_DATA_NOTICE_LANG = 'en'
 
@@ -107,18 +116,32 @@ export function isDataNoticeLang(value: string): boolean {
   return value.length <= DATA_NOTICE_LANG_MAX_LEN && LANG_TAG.test(value)
 }
 
-/** A label as it may be shown: trimmed, non-empty, within its bound
- *  and free of forbidden characters, else null. */
+/** Whether a line draws something: at least one character outside the
+ *  combining marks, spaces, joiners and directional marks the character
+ *  rules allow, none of which draws anything alone. A line of only those
+ *  passes {@link hasOnlyDisplayLineChars} and shows a blank, so an
+ *  entry worded that way would pass every check and show visitors
+ *  nothing (found in review, before any notice was stored). */
+function drawsSomething(line: string): boolean {
+  return /[^\p{M}\p{Z}\u061C\u200C-\u200F]/u.test(line)
+}
+
+/** A label as it may be shown: trimmed, drawing something, within its
+ *  bound and free of forbidden characters, else null. */
 function usableLabel(raw: string): string | null {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > DATA_NOTICE_LABEL_MAX_LEN || !hasOnlyDisplayLineChars(trimmed)) return null
+  if (!drawsSomething(trimmed) || trimmed.length > DATA_NOTICE_LABEL_MAX_LEN || !hasOnlyDisplayLineChars(trimmed)) {
+    return null
+  }
   return trimmed
 }
 
 /** The text as it may be shown, by the same test, else null. */
 function usableText(raw: string): string | null {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > DATA_NOTICE_TEXT_MAX_LEN || !hasOnlyDisplayLineChars(trimmed)) return null
+  if (!drawsSomething(trimmed) || trimmed.length > DATA_NOTICE_TEXT_MAX_LEN || !hasOnlyDisplayLineChars(trimmed)) {
+    return null
+  }
   return trimmed
 }
 
@@ -255,6 +278,10 @@ function requiredLine(
           ? '`text` must be one paragraph of visible text, with no tabs, line breaks or invisible characters.'
           : '`label` must be a single line of visible text, with no tabs, line breaks or invisible characters.',
     })
+    return null
+  }
+  if (!drawsSomething(trimmed)) {
+    errors.push({ field, code: 'required', message: `\`${field}\` is required: it holds nothing visible.` })
     return null
   }
   return trimmed

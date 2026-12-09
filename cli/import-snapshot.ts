@@ -308,8 +308,9 @@ function summarisePlan(
 }
 
 interface NoticeLibraryEnvelope {
-  /** `problem: 'unreadable'` marks an entry that shows visitors nothing,
-   *  which the node refuses to assign. */
+  /** `problem` (`DATA_NOTICE_ENTRY_PROBLEMS`): `unreadable` marks an
+   *  entry that shows visitors nothing, which may not be assigned; any
+   *  other value, `unknown-icon` included, is left to the node. */
   notices?: Array<{ id: string; label: string; isDefault: boolean; problem?: string }>
 }
 interface NodeSettingsEnvelope {
@@ -371,8 +372,8 @@ async function checkDataNoticeRun(
     if (named && named.problem !== 'unreadable') return null
     ctx.stderr.write(
       named
-        ? `--data-notice=${dataNotice} can't be read, so it would show visitors nothing, and the node refuses ` +
-            'to assign it. An admin must save it again in the library, with every field. No rows were imported.\n'
+        ? `--data-notice=${dataNotice} can't be read, so it would show visitors nothing and can't be ` +
+            'assigned. An admin must save it again in the library, with every field. No rows were imported.\n'
         : `--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`,
     )
     writeLibrary(ctx, notices)
@@ -442,8 +443,10 @@ async function libraryAbsence(
  * (or the local dev bypass), so on a node showing its default the
  * answer is normally no. The node refuses each such row before writing
  * it, so nothing is stranded either way; asking first turns a run of
- * identical refusals into one message. A read that fails leaves the
- * call to the node, and `/me` is asked only when the default shows.
+ * identical refusals into one message. It exits 3, the CLI's code
+ * for an authorization refusal, where the importer's other refusals
+ * are 2. A read that fails leaves the call to the node, and `/me` is
+ * asked only when the default shows.
  */
 async function checkNoNoticeRun(
   ctx: CommandContext,
@@ -461,11 +464,9 @@ async function checkNoNoticeRun(
     `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
       'No notice takes it off, which only an editor or admin signed in as themselves may do, never a service ' +
       'token. Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
-      "them No notice afterwards with the library's bulk assign. Turning the node's undecided option off " +
-      'for the import also works, but it changes what every undecided dataset on the node shows until it is ' +
-      'turned back on, and marks each of them changed both times. No rows were imported.\n',
+      "them No notice afterwards with the library's bulk assign. No rows were imported.\n",
   )
-  return 2
+  return 3
 }
 
 function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {

@@ -14,10 +14,12 @@
  *          changes at once, and each one whose resolved notice changes
  *          is touched so peers receive it again; a save that changes
  *          none of `label`, `text`, `lang` and `icon` touches nothing.
- *          200 `{ notice }`. 400 / 409 `{ errors }` as for POST (and
- *          400 on `lang` when it is left out and the stored one is not
- *          a language tag, which would keep the entry showing nothing),
- *          404
+ *          200 `{ notice }`, which still carries `problem:
+ *          'unknown-icon'` if the stored icon is one this build does
+ *          not draw and `icon` was left out. 400 / 409 `{ errors }` as
+ *          for POST (and 400 `required` on `lang` when it is left out
+ *          and the stored one is not a language tag, which would keep
+ *          the entry showing nothing), 404
  *          (deleted since the read included), and 409 `default_in_use`
  *          for `isDefault: false` on the default while undecided
  *          datasets show it, even if they began showing it after the

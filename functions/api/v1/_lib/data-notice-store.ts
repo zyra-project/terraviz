@@ -47,6 +47,7 @@ import {
   isDataNoticeIcon,
   parseDataNotice,
   validateDataNoticeFields,
+  type DataNoticeEntryProblem,
   type DataNoticeFieldError,
   type DataNoticeFields,
 } from '../../../../src/types/data-notice'
@@ -95,8 +96,6 @@ export interface DataNoticeEntry {
    *  icon and may still be assigned. */
   problem?: DataNoticeEntryProblem
 }
-
-export type DataNoticeEntryProblem = 'unreadable' | 'unknown-icon'
 
 export class DataNoticeMigrationMissingError extends Error {
   constructor() {
@@ -456,7 +455,7 @@ export async function updateDataNotice(
         errors: [
           {
             field: 'lang',
-            code: 'invalid',
+            code: 'required',
             message: 'The stored `lang` is not a BCP 47 language tag, so this notice shows visitors nothing. Send `lang` with the save.',
           },
         ],

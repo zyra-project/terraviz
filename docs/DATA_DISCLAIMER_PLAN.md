@@ -110,12 +110,16 @@ wording, the plan now says what the code does:
   default, since nothing showed on them before; while it shows one,
   `import-snapshot --data-notice=none` is refused up front, and the
   rows are imported undecided and assigned *No notice* afterwards by
-  an admin (or imported with the option off). This closes
-  delete-and-recreate for a token only while the node shows its
-  default. With the option off nothing shows on a new row, so a token
-  is held to an author's rule there, and can still delete a draft or
+  an admin. (Importing with the option off is not offered: while it is
+  off, any author or token may mark every undecided dataset *No
+  notice*, and those stay that way when it is turned back on.) With
+  the option on this closes a token's delete-and-recreate. It does not
+  close the wider gap, since the gate reads only the row being
+  written: with the option off a token can still delete a draft or
   retracted dataset that held a notice and create it again as *No
-  notice* (question 19).
+  notice*, and with it on or off it can give a dataset's slug and
+  data to a row marked *No notice* and hide the original (question
+  19).
 - **An entry the library cannot read cannot be assigned.** An entry a
   hand edit has left without usable text, label or language (the
   library's `problem: 'unreadable'`) shows visitors nothing, so
@@ -125,6 +129,13 @@ wording, the plan now says what the code does:
   question 17), except a dataset write naming the entry the dataset
   already holds, which changes nothing visitors see: refusing it would
   block every edit to that dataset, since the form sends every field.
+  The check is made at the server's read and not held in the write, so
+  a hand edit landing between the two is an accepted residual: the
+  check is a TypeScript parse that cannot move into SQL, and no API
+  write can store an unreadable entry. Text or a label made only of
+  characters that draw nothing alone (joiners, directional marks,
+  combining marks) counts as empty, in the write rules and the parse
+  alike (found in review, before any notice was stored).
   An entry whose only fault is an icon this build does not draw is
   marked `problem: 'unknown-icon'` and may be assigned, since a reader
   draws it with the default icon. A library save that leaves `lang`
@@ -589,20 +600,28 @@ the text), so this response is unchanged.
 ### Publish API
 
 - **`GET /api/v1/publish/data-notices`** returns the library, each
-  entry with its usage count. Any publisher may read it, since the
-  dataset form needs the list. **`POST`**, **`PUT /:id`** and
-  **`DELETE /:id`** are admin-only. Errors are field-shaped (`label`,
-  `text`); a duplicate label is 409 `label_taken`, deleting a notice
-  in use is 409 `notice_in_use` with the count, and a database without
-  0062 is 503 `migration_missing`. Each write is audit-logged with the
-  previous and the new text, read in the same D1 batch as the write.
+  entry with its usage count and, when its stored values no longer
+  pass the rules, a `problem` (`DATA_NOTICE_ENTRY_PROBLEMS`):
+  `unreadable` shows visitors nothing and may not be assigned,
+  `unknown-icon` is drawn with the default icon and may be. A value a
+  client does not know is a warning; the server decides what may be
+  assigned. Any publisher may read it, since the dataset form needs
+  the list. **`POST`**, **`PUT /:id`** and **`DELETE /:id`** are
+  admin-only. Errors are field-shaped (`label`, `text`, `lang`,
+  `icon`); a `PUT` that leaves `lang` out while the stored one is not
+  a tag is 400 `required` on `lang`, a duplicate label is 409
+  `label_taken`, deleting a notice in use is 409 `notice_in_use` with
+  the count, and a database without 0062 is 503 `migration_missing`.
+  Each write is audit-logged with the previous and the new text, read
+  in the same D1 batch as the write.
 - **`POST /api/v1/publish/data-notices/assign`**, with body
   `{ datasetIds, noticeId }` (`noticeId: null` for *No notice*). It is
-  admin-only and capped per call (500), writes one audit row listing
-  the ids, stamps `updated_at` on every row whose resolved notice
-  changes, and busts the snapshot once. This is the bulk path for
-  triaging a node's existing datasets. (The single-dataset path already
-  stamps `updated_at` through `updateDataset`.)
+  admin-only and capped per call (500), refuses an entry marked
+  `unreadable` (400 `unreadable` on `noticeId`), writes one audit row
+  listing the ids, stamps `updated_at` on every row whose resolved
+  notice changes, and busts the snapshot once. This is the bulk path
+  for triaging a node's existing datasets. (The single-dataset path
+  already stamps `updated_at` through `updateDataset`.)
 - **Dataset create and update** accept `data_notice_id` (an id, or
   `"none"` for *No notice*) and stamp `data_notice_decided_at` and
   `data_notice_decided_by`. `null` takes an assigned notice off and
@@ -626,8 +645,12 @@ the text), so this response is unchanged.
 - **The CLI and imports send the choice.** The CLI's dataset fields
   gain `data_notice_id` (`none` for *No notice*), and `import-snapshot`
   gains `--data-notice <id|none>` for the rows it imports, so an
-  operator can import SOS content as *No notice* in one run. On a node
-  whose option is `default` they may leave it out.
+  operator can import SOS content as *No notice* in one run while the
+  node shows no default. On a node whose option is `default` they may
+  leave it out, and `none` is refused there, since it would take the
+  default off and the importer signs in with a service token: the
+  rows are imported undecided and an admin assigns them *No notice*
+  afterwards.
 - **The node option** is saved through `PUT /api/v1/publish/node-settings`,
   which already takes `{ embedding }` alone from the Embedding card:
   it gains `{ dataNotices: { undecided, output } }`, admin-only, with
@@ -1675,9 +1698,8 @@ Decided after 1a (16 is still open, below):
     2026-12-09, after the 1a reviews widened the question (the
     question as raised is kept below):
     - A service token may never take a notice off, on create included
-      (done in 1a). That closes delete-and-recreate for a token while
-      the node shows its default, not with the option off: question
-      19.
+      (done in 1a). That closes a token's delete-and-recreate while the
+      node shows its default, not the wider gap of question 19.
     - An entry that shows visitors nothing cannot be assigned (done in
       1a), though a dataset already holding one may be saved.
     - An author marking a dataset *No notice* when nothing showed,
@@ -1733,17 +1755,26 @@ And one the maintainer deferred from 17:
 
 And one the security review of the decisions found:
 
-19. **A token's delete of a dataset that showed a notice** (for the
-    maintainer). With the undecided option off, a service token can
-    delete a draft or retracted dataset that held a notice and create
-    it again as *No notice*, since nothing shows on a new row then;
-    the delete's audit row records only the dataset's id, so the
-    notice it had is lost from the record. The options: refuse that
-    delete for a caller who may not take a notice off (a service
-    token, or an author too), holding the notice in the delete's
-    `WHERE` the way the update holds it; or accept it and record the
-    deleted row's notice choice in the `dataset.delete` audit row, so
-    the step is at least visible.
+19. **The gate reads only the row being written** (for the
+    maintainer). A caller who may not take a notice off can still move
+    a dataset onto a row without one. With the undecided option off, a
+    service token (or an author, for their own rows) can delete a
+    draft or retracted dataset that held a notice and create it again
+    as *No notice*, since nothing shows on a new row then. With the
+    option on or off, it can rename a dataset's slug, give the old
+    slug, title and data to a row marked *No notice*, and retract or
+    hide the original, so `/dataset/<slug>` serves the same data with
+    no notice. The audit records ordinary edits: `dataset.delete`
+    names only the id, and a slug or data change does not say which
+    notice each row showed. Refusing the delete alone would not close
+    it. The options: tie a notice to what visitors reach (a slug or a
+    data reference) rather than to the row, which is a model change;
+    hold the gate on identity edits too (a slug or data change, a
+    retract, a hide or a delete by such a caller refused while the row
+    shows a notice); or accept it, as question 17 accepts an author's
+    steps, and record the resolved notice of every row such a step
+    touches, so it is visible in the audit. Found by the security
+    review of 1a's decisions.
 
 Follow-ups 1a leaves for 1c:
 - An undecided filter on the publisher datasets list

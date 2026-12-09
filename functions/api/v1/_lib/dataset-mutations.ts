@@ -415,10 +415,14 @@ function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_de
  * or admin (`content.publish.any`), as the plan has it. A service token
  * holds that capability too but is a machine credential, so it never
  * may, on create as well as on update: a create exemption let a leaked
- * token delete a dataset and create it again as "No notice" (found in
- * review; the maintainer dropped the exemption, 2026-12-09). A token
- * may still mark a dataset "No notice" when nothing showed before,
- * which is every new dataset while the node shows no default.
+ * token delete a dataset and create it again as "No notice" while the
+ * node showed its default (found in review; the maintainer dropped the
+ * exemption, 2026-12-09). A token may still mark a dataset "No notice"
+ * when nothing showed before, which is every new dataset while the
+ * node shows no default. The gate reads only the row being written, so
+ * a dataset moved onto a row without a notice (deleted and created
+ * again with the option off, or its slug and data given to another
+ * row) is not seen: `docs/DATA_DISCLAIMER_PLAN.md`, question 19.
  */
 function mayTakeNoticeOff(publisher: PublisherRow): boolean {
   return can(publisher, 'content.publish.any') && normalizeRole(publisher.role) !== 'service'
@@ -541,7 +545,9 @@ function noticeRemovalForbidden(): DraftCreateFailure {
       {
         field: 'data_notice_id',
         code: 'forbidden',
-        message: 'Only an editor or admin can take the data notice off a dataset.',
+        message:
+          'Only an editor or admin signed in as themselves can take the data notice off a dataset; a service ' +
+          'token never may. Leave it undecided and have an admin assign No notice.',
       },
     ],
   }
@@ -1187,7 +1193,7 @@ export async function updateDataset(
             {
               field: 'data_notice_id',
               code: 'concurrent_update',
-              message: "The dataset's data notice changed while saving. Reload and retry.",
+              message: "The dataset's data notice changed while saving. Nothing was saved; send the request again.",
             },
           ],
         }
