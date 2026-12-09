@@ -21,6 +21,13 @@
  * was rejected when in fact it landed.
  */
 
+import {
+  DATA_NOTICE_STATE_COLUMNS,
+  dataNoticeAuditState,
+  isMissingDataNoticeSchema,
+  type DataNoticeAuditState,
+  type DataNoticeStateRow,
+} from './catalog-store'
 import { newUlid } from './ulid'
 
 /** Distinct kinds of actor recognised by the schema. */
@@ -166,24 +173,58 @@ export async function writeAuditEvent(
 /**
  * Convenience builder for the dataset-mutation routes. Computes the
  * actor metadata from the publisher row and stamps `subject_kind:
- * 'dataset'` so the call sites stay terse. The four current
- * publisher-API dataset mutations call this directly.
+ * 'dataset'` so the call sites stay terse. Every publisher-API dataset
+ * mutation calls this directly.
+ *
+ * Every row it writes also records the dataset's data notice
+ * (`notice`: the choice, and the notice visitors are shown), read here
+ * so no call site can leave it out. The removal gate reads only the row
+ * being written, so a dataset can be moved onto a row without a notice
+ * (deleted and created again, or its data given to another row); the
+ * maintainer accepted that and asked that every such step show each
+ * row's notice in the audit (`docs/DATA_DISCLAIMER_PLAN.md`, question
+ * 19). It is read as this row is written, just after the step,
+ * so a change landing between the two (itself audited) can show in it.
+ * A delete passes the notice it read in its own batch instead, since
+ * the row is gone by now. Without 0062, or with the row gone, there is
+ * no notice to record and the field is left out; a failed read is
+ * logged and costs the field, never the row.
  */
 export async function writeDatasetAudit(
   db: D1Database,
   publisher: { id: string; role: string },
   action: AuditAction,
   datasetId: string,
-  metadata?: Record<string, unknown>,
+  metadata?: Record<string, unknown> & { notice?: DataNoticeAuditState },
 ): Promise<string | null> {
+  const notice = metadata?.notice ?? (await readNoticeForAudit(db, datasetId))
+  const recorded = notice ? { ...metadata, notice } : metadata
   return writeAuditEvent(db, {
     actor_kind: 'publisher',
     actor_id: publisher.id,
     action,
     subject_kind: 'dataset',
     subject_id: datasetId,
-    metadata_json: metadata ? JSON.stringify(metadata) : null,
+    metadata_json: recorded ? JSON.stringify(recorded) : null,
   })
+}
+
+async function readNoticeForAudit(db: D1Database, datasetId: string): Promise<DataNoticeAuditState | undefined> {
+  try {
+    const row = await db
+      .prepare(`SELECT ${DATA_NOTICE_STATE_COLUMNS} FROM datasets WHERE datasets.id = ?`)
+      .bind(datasetId)
+      .first<DataNoticeStateRow>()
+    return row ? dataNoticeAuditState(row) : undefined
+  } catch (err) {
+    if (!isMissingDataNoticeSchema(err)) {
+      console.error('[audit] failed to read the dataset notice for its audit row', {
+        subject_id: datasetId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+    return undefined
+  }
 }
 
 /**

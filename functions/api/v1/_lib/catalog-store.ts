@@ -416,6 +416,42 @@ export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
       END)`
 export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
 
+/** A `datasets` row's notice as a dataset audit row records it
+ *  (`audit-store.ts`, and the delete that reads it as it deletes):
+ *  the choice's two columns and the notice the row shows. Needs 0062. */
+export const DATA_NOTICE_STATE_COLUMNS =
+  `datasets.data_notice_id, datasets.data_notice_decided_at, (${RESOLVED_DATA_NOTICE_ID_SQL}) AS data_notice_shown`
+
+/** A row read through {@link DATA_NOTICE_STATE_COLUMNS}. */
+export interface DataNoticeStateRow {
+  data_notice_id: string | null
+  data_notice_decided_at: string | null
+  data_notice_shown: string | null
+}
+
+/** A row's data-notice choice as the audit records it: the notice id,
+ *  `none` for an explicit "No notice", or `undecided`. Null is a row
+ *  that does not exist yet (a create's "before"). */
+export function dataNoticeChoice(
+  row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null,
+): string {
+  if (row?.data_notice_id) return row.data_notice_id
+  return row?.data_notice_decided_at ? 'none' : 'undecided'
+}
+
+/** What a dataset audit row records of the notice (`notice` in its
+ *  metadata): the choice, and the notice visitors were shown, which is
+ *  the assigned one, the default an undecided dataset shows, or null.
+ *  `docs/DATA_DISCLAIMER_PLAN.md`, question 19. */
+export interface DataNoticeAuditState {
+  choice: string
+  shown: string | null
+}
+
+export function dataNoticeAuditState(row: DataNoticeStateRow): DataNoticeAuditState {
+  return { choice: dataNoticeChoice(row), shown: row.data_notice_shown }
+}
+
 /** `SELECT datasets.*[, notice columns][, extra] FROM datasets[ JOIN …]`,
  *  with the notice joined in or not. `extra` is further select-list
  *  items, such as the feed's `feed_visible`. */

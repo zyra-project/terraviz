@@ -36,7 +36,17 @@
 import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
 import { normalizeRole } from '../../../../src/types/publisher-roles'
-import { RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_NOTICE_ID_SQL, type DatasetRow } from './catalog-store'
+import {
+  DATA_NOTICE_STATE_COLUMNS,
+  RESOLVED_DATA_NOTICE_ID_SQL,
+  UNDECIDED_DATA_NOTICE_ID_SQL,
+  dataNoticeAuditState,
+  dataNoticeChoice,
+  withDataNotices,
+  type DataNoticeAuditState,
+  type DataNoticeStateRow,
+  type DatasetRow,
+} from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
@@ -143,6 +153,37 @@ export interface DraftCreateResult {
   /** Set when the write changed the dataset's data-notice choice, for
    *  the route's audit row. */
   dataNotice?: DataNoticeChange
+  /** On an update, each of {@link IDENTITY_COLUMNS} the write changed,
+   *  before and after, for the route's audit row. */
+  changed?: IdentityChanges
+}
+
+/** The columns that decide which dataset a visitor reaches and whether
+ *  they reach it. The row keeps only the new value, so an update's
+ *  audit row records each one it changed, before and after: with the
+ *  notice each row showed, that is how a dataset moved onto a row
+ *  without a notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`,
+ *  question 19). */
+export const IDENTITY_COLUMNS = ['slug', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
+export type IdentityChanges = Partial<
+  Record<(typeof IDENTITY_COLUMNS)[number], { from: unknown; to: unknown }>
+>
+
+/** The identity columns an update was sent that differ between
+ *  `before` and `after`, or undefined when none does. Only columns in
+ *  the body count, so a change another writer made between the two
+ *  reads is not put down to this caller. */
+export function identityChanges(
+  body: DatasetDraftBody,
+  before: DatasetRow,
+  after: DatasetRow,
+): IdentityChanges | undefined {
+  const changed: IdentityChanges = {}
+  for (const column of IDENTITY_COLUMNS) {
+    if (body[column] === undefined || before[column] === after[column]) continue
+    changed[column] = { from: before[column], to: after[column] }
+  }
+  return Object.keys(changed).length ? changed : undefined
 }
 
 /** A change to a dataset's data-notice choice: `from` and `to` are each
@@ -153,6 +194,14 @@ export interface DataNoticeChange {
   from: string
   to: string
   shownBefore: string | null
+}
+/** What a delete reports of the row it removed, for its audit row: the
+ *  slug and legacy_id (a row created in its place can carry the same
+ *  ones) and the notice it showed, absent without 0062. */
+export interface DeletedDataset {
+  slug: string
+  legacy_id: string | null
+  notice?: DataNoticeAuditState
 }
 export interface DraftCreateFailure {
   ok: false
@@ -403,13 +452,6 @@ function checkLegacyIdAllowed(
   }
 }
 
-/** A row's data-notice choice as the audit records it: the notice id,
- *  `none` for an explicit "No notice", or `undecided`. */
-function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null): string {
-  if (row?.data_notice_id) return row.data_notice_id
-  return row?.data_notice_decided_at ? 'none' : 'undecided'
-}
-
 /**
  * Whether `publisher` may take a data notice off a dataset: an editor
  * or admin (`content.publish.any`), as the plan has it. A service token
@@ -421,8 +463,12 @@ function noticeChoiceOf(row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_de
  * when nothing showed before, which is every new dataset while the
  * node shows no default. The gate reads only the row being written, so
  * a dataset moved onto a row without a notice (deleted and created
- * again with the option off, or its slug and data given to another
- * row) is not seen: `docs/DATA_DISCLAIMER_PLAN.md`, question 19.
+ * again with the option off, or its data given to another row) is not
+ * refused. The maintainer accepted that and asked that the audit show
+ * it: every dataset audit row records the notice of the row it touches
+ * (`audit-store.ts`), a delete the slug and legacy_id of the row it
+ * removed, and an update the identity columns it changed
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
  */
 function mayTakeNoticeOff(publisher: PublisherRow): boolean {
   return can(publisher, 'content.publish.any') && normalizeRole(publisher.role) !== 'service'
@@ -510,7 +556,7 @@ async function checkDataNoticeChoice(
   if (chosen !== null && state.entry === 'unreadable' && chosen !== current?.data_notice_id) {
     return { ok: false, status: 400, errors: [unreadableNotice('data_notice_id', chosen)] }
   }
-  const before = noticeChoiceOf(current)
+  const before = dataNoticeChoice(current)
   const shownBefore =
     current?.data_notice_id ?? (before === 'undecided' ? state.undecidedShows : null)
   const mayRemove = mayTakeNoticeOff(publisher)
@@ -1272,7 +1318,13 @@ export async function updateDataset(
     await invalidateSnapshot(env)
     await enqueueEmbed(deps, env, id)
   }
-  return { ok: true, dataset: after!, ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}) }
+  const changed = after ? identityChanges(body, currentMetadata, after) : undefined
+  return {
+    ok: true,
+    dataset: after!,
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+    ...(changed ? { changed } : {}),
+  }
 }
 
 /**
@@ -1486,7 +1538,7 @@ export async function deleteDataset(
   id: string,
   deps: MutationDeps = {},
 ): Promise<
-  | { ok: true; deleted_id: string }
+  | ({ ok: true; deleted_id: string } & DeletedDataset)
   | { ok: false; status: number; error: string; message: string }
 > {
   const db = env.CATALOG_DB!
@@ -1519,7 +1571,7 @@ export async function deleteDataset(
   // that became published or started transcoding between the
   // pre-read and this statement survives, and meta.changes tells
   // us to re-diagnose (PR #177 Copilot review, TOCTOU).
-  const deleted = await db
+  const deleteStmt = db
     .prepare(
       `DELETE FROM datasets
         WHERE id = ?
@@ -1527,8 +1579,27 @@ export async function deleteDataset(
           AND (transcoding IS NULL OR transcoding = 0)`,
     )
     .bind(id)
-    .run()
-  if ((deleted.meta?.changes ?? 0) === 0) {
+  // What the row was, read in the delete's own batch so it is the row
+  // deleted rather than the one read above. Once the row is gone its
+  // slug and legacy_id are what tie this delete to a row created in its
+  // place, and its notice what visitors were shown: the audit records
+  // all three (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+  const { state, changes } = await withDataNotices(async withNotices => {
+    const [read, deleted] = await db.batch([
+      db
+        .prepare(
+          `SELECT datasets.slug, datasets.legacy_id${withNotices ? `, ${DATA_NOTICE_STATE_COLUMNS}` : ''}
+             FROM datasets WHERE datasets.id = ?`,
+        )
+        .bind(id),
+      deleteStmt,
+    ])
+    return {
+      state: (read.results?.[0] ?? null) as (Pick<DatasetRow, 'slug' | 'legacy_id'> & Partial<DataNoticeStateRow>) | null,
+      changes: deleted.meta?.changes ?? 0,
+    }
+  })
+  if (changes === 0) {
     return {
       ok: false,
       status: 409,
@@ -1559,5 +1630,16 @@ export async function deleteDataset(
       }
     }
   }
-  return { ok: true, deleted_id: id }
+  // The batch read the row it deleted; the pre-read stands in only if a
+  // driver returned no rows for that read.
+  const was = state ?? row
+  return {
+    ok: true,
+    deleted_id: id,
+    slug: was.slug,
+    legacy_id: was.legacy_id ?? null,
+    ...(state && 'data_notice_shown' in state
+      ? { notice: dataNoticeAuditState(state as DataNoticeStateRow) }
+      : {}),
+  }
 }

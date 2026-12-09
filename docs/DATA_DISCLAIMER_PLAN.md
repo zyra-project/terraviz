@@ -117,9 +117,11 @@ wording, the plan now says what the code does:
   close the wider gap, since the gate reads only the row being
   written: with the option off a token can still delete a draft or
   retracted dataset that held a notice and create it again as *No
-  notice*, and with it on or off it can give a dataset's slug and
-  data to a row marked *No notice* and hide the original (question
-  19).
+  notice*, and with it on or off it can give a dataset's data to a
+  row marked *No notice* and hide the original. The maintainer
+  accepted that gap and asked that the audit show it: every dataset
+  audit row records the notice of the row it touches, and what ties
+  that row to the one that took its place (question 19).
 - **An entry the library cannot read cannot be assigned.** An entry a
   hand edit has left without usable text, label or language (the
   library's `problem: 'unreadable'`) shows visitors nothing, so
@@ -632,6 +634,21 @@ the text), so this response is unchanged.
   never a service token's (editor or admin), and the update's
   `dataset.update` audit row carries the old and new notice, and the
   notice shown before, with who and when.
+- **Every dataset audit row records the row's notice** (question 19).
+  `dataset.create`, `.update`, `.publish`, `.retract` and `.delete`
+  carry `notice: { choice, shown }`: the choice (an id, `none` or
+  `undecided`) and the notice visitors were shown, the default an
+  undecided dataset shows included. It is read as the audit row is
+  written, just after the step, except for a delete, which reads it
+  in the delete's own batch, since the row is gone by then. A delete
+  also records the slug and `legacy_id` of the row it removed, a
+  create its `legacy_id`, and an update the slug, `data_ref`,
+  `legacy_id`, `visibility` and `is_hidden` it changed, before and
+  after (`changed`), counting only the columns the write was sent.
+  Those are the values a row keeps only the latest of, and the ones
+  that tie a row to the row that took its place. Without 0062 there
+  is no notice to record and the field is left out; a failed read
+  costs the field, never the audit row.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
   `required`, 400, the shape the licence rule returns) when the
@@ -1692,14 +1709,15 @@ Resolved, with who answered and where:
     add one to a peer's dataset, so no editing path for mirrored rows
     is opened (the maintainer, 2026-12-09).
 
-Decided after 1a (16 is still open, below):
+Decided after 1a (16 and 18 are still open, below):
 
 17. **How far the removal gate reaches.** Decided by the maintainer on
     2026-12-09, after the 1a reviews widened the question (the
     question as raised is kept below):
     - A service token may never take a notice off, on create included
       (done in 1a). That closes a token's delete-and-recreate while the
-      node shows its default, not the wider gap of question 19.
+      node shows its default, not the wider gap, which question 19
+      accepts and the audit records.
     - An entry that shows visitors nothing cannot be assigned (done in
       1a), though a dataset already holding one may be saved.
     - An author marking a dataset *No notice* when nothing showed,
@@ -1735,6 +1753,36 @@ Decided after 1a (16 is still open, below):
     write, best effort (above), so "audited" holds unless that write
     fails; a repeated tag, which used to fail it on purpose, no longer
     does.
+19. **The gate reads only the row being written.** Accepted, and made
+    visible in the audit: decided by the maintainer on 2026-12-09,
+    choosing the third of the options below. Every dataset audit row
+    records the notice of the row it touches; a delete also records
+    the slug and `legacy_id` of the row it removed, read in its own
+    batch, and an update the identity columns it changed, before and
+    after (see [Publish API](#publish-api)). A reviewer can follow a
+    dataset from a row with a notice to a row without one. Nothing
+    refuses the step.
+
+    As raised by the security review of 1a's decisions: a caller who
+    may not take a notice off can still move a dataset onto a row
+    without one. With the undecided option off, a service token (or an
+    author, for their own rows) can delete a draft or retracted
+    dataset that held a notice and create it again as *No notice*,
+    slug and `legacy_id` included, since nothing shows on a new row
+    then. With the option on or off, it can give a dataset's data and
+    title to a row marked *No notice* and retract or hide the
+    original. A published dataset's slug is locked (`slug_locked`,
+    which holds after a retract too), so moving the slug itself needs
+    the delete. The audit used to record these as ordinary edits:
+    `dataset.delete` named only the id, and a slug or data change did
+    not say which notice each row showed. Refusing the delete alone
+    would not close it. The options weighed: tie a notice to what
+    visitors reach (a slug or a data reference) rather than to the
+    row, which is a model change; hold the gate on identity edits too
+    (a slug or data change, a retract, a hide or a delete by such a
+    caller refused while the row shows a notice); or accept it, as
+    question 17 accepts an author's steps, and record the resolved
+    notice of every row such a step touches.
 
 Still open:
 
@@ -1752,29 +1800,6 @@ And one the maintainer deferred from 17:
     second (the maintainer, 2026-12-09). The options weighed: an editor
     needed to replace an assigned notice, or notices ranked by
     strictness with only a move to a milder one needing an editor.
-
-And one the security review of the decisions found:
-
-19. **The gate reads only the row being written** (for the
-    maintainer). A caller who may not take a notice off can still move
-    a dataset onto a row without one. With the undecided option off, a
-    service token (or an author, for their own rows) can delete a
-    draft or retracted dataset that held a notice and create it again
-    as *No notice*, since nothing shows on a new row then. With the
-    option on or off, it can rename a dataset's slug, give the old
-    slug, title and data to a row marked *No notice*, and retract or
-    hide the original, so `/dataset/<slug>` serves the same data with
-    no notice. The audit records ordinary edits: `dataset.delete`
-    names only the id, and a slug or data change does not say which
-    notice each row showed. Refusing the delete alone would not close
-    it. The options: tie a notice to what visitors reach (a slug or a
-    data reference) rather than to the row, which is a model change;
-    hold the gate on identity edits too (a slug or data change, a
-    retract, a hide or a delete by such a caller refused while the row
-    shows a notice); or accept it, as question 17 accepts an author's
-    steps, and record the resolved notice of every row such a step
-    touches, so it is visible in the audit. Found by the security
-    review of 1a's decisions.
 
 Follow-ups 1a leaves for 1c:
 - An undecided filter on the publisher datasets list

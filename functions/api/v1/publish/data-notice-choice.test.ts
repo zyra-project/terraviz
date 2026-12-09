@@ -20,16 +20,21 @@
  * undecided dataset on a node with a library unless the node shows its
  * default, and never applies to an update; and the node option refuses
  * `default` with no default entry, touches exactly the undecided rows
- * when it flips, and busts the snapshot.
+ * when it flips, and busts the snapshot. And every dataset audit row
+ * records the notice the row showed, a delete the slug and legacy_id of
+ * the row it removed (read as it deleted it), and an update the
+ * identity columns it changed, before and after, so a dataset moved
+ * onto a row without a notice can be followed (question 19).
  */
 
 import { describe, expect, it } from 'vitest'
 import type Database from 'better-sqlite3'
 import { onRequestPost as onCreateDataset } from './datasets'
-import { onRequestPut as onUpdateDataset } from './datasets/[id]'
+import { onRequestDelete as onDeleteDataset, onRequestPut as onUpdateDataset } from './datasets/[id]'
 import { onRequestPost as onPublishDataset } from './datasets/[id]/publish'
+import { onRequestPost as onRetractDataset } from './datasets/[id]/retract'
 import { onRequestGet as onGetSettings, onRequestPut as onPutSettings } from './node-settings'
-import { createDataset, publishDataset, updateDataset } from '../_lib/dataset-mutations'
+import { createDataset, identityChanges, publishDataset, updateDataset } from '../_lib/dataset-mutations'
 import { validateForPublish } from '../_lib/validators'
 import { asD1, makeKV, seedFixtures } from '../_lib/test-helpers'
 import { SNAPSHOT_KEY } from '../_lib/snapshot'
@@ -844,5 +849,150 @@ describe('the node option', () => {
     expect(res.res.status).toBe(503)
     expect(res.body.error).toBe('migration_missing')
     expect((await put(env, { features: { orbit: false } })).res.status).toBe(200)
+  })
+})
+
+describe('what the audit records of each row (question 19)', () => {
+  const url = (id: string, tail = '') => `https://localhost/api/v1/publish/datasets/${id}${tail}`
+  const del = (env: Env, id: string, publisher: PublisherRow = ADMIN) =>
+    onDeleteDataset(ctx({ env, method: 'DELETE', url: url(id), id, publisher }))
+  const put = (env: Env, id: string, body: Record<string, unknown>, publisher: PublisherRow = ADMIN) =>
+    onUpdateDataset(ctx({ env, method: 'PUT', url: url(id), id, publisher, body }))
+
+  it('records a deleted row by slug, legacy_id and notice, beside the row created in its place', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1', legacy_id: 'INTERNAL_SOS_1' })
+    expect((await del(env, id)).status).toBe(200)
+    // Nothing shows on a new row while the node shows no default, so a
+    // service token may create it again as "No notice": accepted, and
+    // visible here by the slug and legacy_id the two rows share.
+    const res = await onCreateDataset(
+      ctx({
+        env,
+        method: 'POST',
+        url: 'https://localhost/api/v1/publish/datasets',
+        publisher: SERVICE,
+        body: { ...DRAFT, legacy_id: 'INTERNAL_SOS_1', data_notice_id: 'none' },
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(audits(sqlite, 'dataset.delete')).toEqual([
+      { subject_id: id, metadata: { slug: 'smoke', legacy_id: 'INTERNAL_SOS_1', notice: { choice: 'N1', shown: 'N1' } } },
+    ])
+    expect(audits(sqlite, 'dataset.create')).toEqual([
+      {
+        subject_id: expect.not.stringMatching(id),
+        metadata: {
+          slug: 'smoke',
+          legacy_id: 'INTERNAL_SOS_1',
+          format: 'image/png',
+          visibility: 'public',
+          dataNotice: { from: 'undecided', to: 'none', shownBefore: null },
+          notice: { choice: 'none', shown: null },
+        },
+      },
+    ])
+  })
+
+  it('records the notice of a row created through the route, and no legacy_id it lacks', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const res = await onCreateDataset(
+      ctx({ env, method: 'POST', url: 'https://localhost/api/v1/publish/datasets', body: { ...DRAFT, data_notice_id: 'N1' } }),
+    )
+    expect(res.status).toBe(201)
+    const metadata = audits(sqlite, 'dataset.create')[0].metadata
+    expect(metadata).toMatchObject({ slug: 'smoke', notice: { choice: 'N1', shown: 'N1' } })
+    expect(metadata).not.toHaveProperty('legacy_id')
+  })
+
+  it('records the default an undecided row showed when it was deleted', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'D', { isDefault: true })
+    setUndecided(sqlite, 'default')
+    const id = await make(env, AUTHOR)
+    expect((await del(env, id, AUTHOR)).status).toBe(200)
+    expect(audits(sqlite, 'dataset.delete')[0].metadata).toEqual({
+      slug: 'smoke',
+      notice: { choice: 'undecided', shown: 'D' },
+    })
+  })
+
+  it('records the notice the row held as it was deleted, not as first read', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N2')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    // An admin assigns N2 after the delete's first read and before the
+    // delete itself.
+    const racing = raceBefore(env, sqlite, 'SELECT datasets.slug', `UPDATE datasets SET data_notice_id = 'N2'`)
+    expect((await del(racing, id)).status).toBe(200)
+    expect(audits(sqlite, 'dataset.delete')[0].metadata.notice).toEqual({ choice: 'N2', shown: 'N2' })
+  })
+
+  it('records the identity columns an update changed, before and after, with the notice after', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    const changed = await put(env, id, {
+      title: 'Smoke',
+      slug: 'smoke-old',
+      data_ref: 'url:https://example.com/other.png',
+      is_hidden: true,
+      visibility: 'public',
+    })
+    expect(changed.status).toBe(200)
+    expect(audits(sqlite, 'dataset.update')[0].metadata).toEqual({
+      fields: ['data_ref', 'is_hidden', 'slug', 'title', 'visibility'],
+      changed: {
+        slug: { from: 'smoke', to: 'smoke-old' },
+        data_ref: { from: 'url:https://example.com/smoke.png', to: 'url:https://example.com/other.png' },
+        is_hidden: { from: 0, to: 1 },
+      },
+      notice: { choice: 'N1', shown: 'N1' },
+    })
+    // The same values sent back change nothing, and say so.
+    expect((await put(env, id, { slug: 'smoke-old', data_ref: 'url:https://example.com/other.png' })).status).toBe(200)
+    expect(audits(sqlite, 'dataset.update')[1].metadata).toEqual({
+      fields: ['data_ref', 'slug'],
+      notice: { choice: 'N1', shown: 'N1' },
+    })
+  })
+
+  it('records the notice after the step on publish, retract and a change of choice', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N2')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    expect((await onPublishDataset(ctx({ env, method: 'POST', url: url(id, '/publish'), id }))).status).toBe(200)
+    expect((await onRetractDataset(ctx({ env, method: 'POST', url: url(id, '/retract'), id }))).status).toBe(200)
+    expect((await put(env, id, { data_notice_id: 'N2' })).status).toBe(200)
+    expect(audits(sqlite, 'dataset.publish')[0].metadata).toMatchObject({ notice: { choice: 'N1', shown: 'N1' } })
+    expect(audits(sqlite, 'dataset.retract')[0].metadata).toEqual({ slug: 'smoke', notice: { choice: 'N1', shown: 'N1' } })
+    expect(audits(sqlite, 'dataset.update')[0].metadata).toEqual({
+      fields: ['data_notice_id'],
+      dataNotice: { from: 'N1', to: 'N2', shownBefore: 'N1' },
+      notice: { choice: 'N2', shown: 'N2' },
+    })
+  })
+
+  it('counts only the identity columns a write was sent', () => {
+    const before = { slug: 'a', data_ref: 'url:x', legacy_id: null, visibility: 'public', is_hidden: 0 } as never
+    const after = { slug: 'b', data_ref: 'url:y', legacy_id: null, visibility: 'public', is_hidden: 0 } as never
+    // Another writer moved the slug between the two reads: not this
+    // caller's change.
+    expect(identityChanges({ data_ref: 'url:y' }, before, after)).toEqual({ data_ref: { from: 'url:x', to: 'url:y' } })
+    expect(identityChanges({ title: 'T' }, before, after)).toBeUndefined()
+  })
+
+  it('deletes and audits without 0062, with no notice to record', async () => {
+    const { sqlite, env } = setup({ before0062: true })
+    const id = await make(env, ADMIN)
+    expect((await put(env, id, { title: 'Smoke' })).status).toBe(200)
+    expect(audits(sqlite, 'dataset.update')[0].metadata).toEqual({ fields: ['title'] })
+    expect((await del(env, id)).status).toBe(200)
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM datasets').get()).toEqual({ n: 0 })
+    expect(audits(sqlite, 'dataset.delete')[0].metadata).toEqual({ slug: 'smoke' })
   })
 })

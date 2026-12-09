@@ -141,6 +141,9 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
     result.dataset.id,
     {
       slug: result.dataset.slug,
+      // A row created in place of a deleted one can carry its slug and
+      // legacy_id; the audit ties the two by them (question 19).
+      ...(result.dataset.legacy_id ? { legacy_id: result.dataset.legacy_id } : {}),
       format: result.dataset.format,
       visibility: result.dataset.visibility,
       ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),

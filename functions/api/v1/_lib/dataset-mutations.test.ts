@@ -1366,7 +1366,15 @@ describe('deleteDataset', () => {
     const result = await deleteDataset(env as never, ADMIN, created.dataset.id, {
       jobQueue: queue,
     })
-    expect(result).toEqual({ ok: true, deleted_id: created.dataset.id })
+    // What identified the row and the notice it showed, for the audit
+    // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    expect(result).toEqual({
+      ok: true,
+      deleted_id: created.dataset.id,
+      slug: 'disposable-draft',
+      legacy_id: null,
+      notice: { choice: 'undecided', shown: null },
+    })
     expect(await getDatasetForPublisher(env.CATALOG_DB, ADMIN, created.dataset.id)).toBeNull()
     expect(queue.records).toEqual([
       { name: DELETE_EMBEDDING_JOB_NAME, payload: { dataset_id: created.dataset.id } },
