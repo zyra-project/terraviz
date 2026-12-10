@@ -21,6 +21,7 @@ import {
   type ColorScale,
   type RenderEncoding,
 } from '../types/color-scale'
+import { type DataNotice, parseDataNoticeForReader } from '../types/data-notice'
 import { toDisplayUnits } from '../types/unit-scale'
 import { isLiveCadence, parseISO8601Duration, safePeriodMs } from '../utils/time'
 import { resolveDatasetRef } from '../utils/datasetUrl'
@@ -338,6 +339,9 @@ interface WireDataset {
     urlTemplate: string
     framesDigest?: string
   }
+  /** The operator's data notice, last in the record. Typed `unknown`
+   *  because it is re-parsed on the way in rather than trusted. */
+  dataNotice?: unknown
 }
 
 /**
@@ -418,7 +422,20 @@ function wireToDataset(d: WireDataset): Dataset {
     ...dataEncodingFromWire(d),
     tourJsonUrl: d.tourJsonUrl,
     frames: d.frames,
+    // Re-parsed with the reader's lenient parse, never the producer's
+    // strict one: a static snapshot or a later build may send a notice
+    // past today's bounds, and dropping it would hide a notice its
+    // producer is required to show (`docs/DATA_DISCLAIMER_PLAN.md`).
+    ...dataNoticeFromWire(d.dataNotice),
   }
+}
+
+/** `{ dataNotice }` when the record carries one a reader can show, else
+ *  nothing, so a dataset without one has no `dataNotice` key at all. */
+function dataNoticeFromWire(value: unknown): { dataNotice?: DataNotice } {
+  if (value === undefined) return {}
+  const notice = parseDataNoticeForReader(value)
+  return notice ? { dataNotice: notice } : {}
 }
 
 /**

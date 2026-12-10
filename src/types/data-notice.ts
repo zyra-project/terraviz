@@ -38,7 +38,7 @@
  * wider bound would refuse records this node sends.
  */
 
-import { hasOnlyDisplayLineChars } from './node-profile-lines'
+import { cleanDisplayLineInput, hasOnlyDisplayLineChars } from './node-profile-lines'
 
 /** The collapsed strip's label: GSL's `RESEARCH PURPOSES ONLY` is 22.
  *  Every bound here is in UTF-16 code units (`String.length`), so a
@@ -187,6 +187,48 @@ export function parseDataNotice(value: unknown): DataNotice | null {
       if (!isDataNoticeLang(trimmed)) return null
       lang = trimmed
     }
+  }
+
+  return { label, text, lang, icon: dataNoticeIconOrDefault(v.icon) }
+}
+
+/**
+ * A notice as a reader of a served record takes it: the public app's
+ * inbound copy (`dataService.wireToDataset`), and from Phase 2 the
+ * mirror and the output page. Lenient where {@link parseDataNotice} is
+ * strict, because a record may come from a later build or a peer held
+ * to wider bounds, and a reader that refused a notice longer than
+ * today's limit would drop one its producer is required to show
+ * (`docs/protocol/CHANGELOG.md`):
+ *
+ * - **No length bound** on any field.
+ * - **Forbidden characters are removed**, not refused, the way the
+ *   portal cleans what was typed: a line break becomes a space, every
+ *   other control, format or blank-drawing character goes. Still a
+ *   parse, since a static snapshot or a peer may send anything.
+ * - **An unusable label or language reads as absent**: the strip then
+ *   shows the app's translated "Data notice", and the text carries
+ *   `lang=""`. Neither drops the notice.
+ * - **An unknown icon draws the default**, as everywhere.
+ * - **Dropped only when no text remains**, after cleaning.
+ */
+export function parseDataNoticeForReader(value: unknown): DataNotice | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const v = value as Record<string, unknown>
+  if (typeof v.text !== 'string') return null
+  const text = cleanDisplayLineInput(v.text)
+  if (!drawsSomething(text)) return null
+
+  let label: string | null = null
+  if (typeof v.label === 'string') {
+    const cleaned = cleanDisplayLineInput(v.label)
+    if (drawsSomething(cleaned)) label = cleaned
+  }
+
+  let lang: string | null = null
+  if (typeof v.lang === 'string') {
+    const trimmed = v.lang.trim()
+    if (LANG_TAG.test(trimmed)) lang = trimmed
   }
 
   return { label, text, lang, icon: dataNoticeIconOrDefault(v.icon) }

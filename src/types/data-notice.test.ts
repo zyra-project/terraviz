@@ -16,6 +16,7 @@ import {
   dataNoticeIconOrDefault,
   isDataNoticeLang,
   parseDataNotice,
+  parseDataNoticeForReader,
   validateDataNoticeFields,
 } from './data-notice'
 
@@ -101,6 +102,76 @@ describe('parseDataNotice', () => {
   it('keeps the joiners and directional marks real scripts need', () => {
     const persian = 'داده‌های پژوهشی'
     expect(parseDataNotice({ text: persian, label: 'تحقیقاتی‏', lang: 'fa' })?.text).toBe(persian)
+  })
+})
+
+describe('parseDataNoticeForReader', () => {
+  it('reads a full notice as the strict parse does', () => {
+    const value = { label: 'RESEARCH PURPOSES ONLY', text: GSL_TEXT, lang: 'en', icon: 'research' }
+    expect(parseDataNoticeForReader(value)).toEqual(parseDataNotice(value))
+  })
+
+  it('keeps a notice longer than every bound this build holds a producer to', () => {
+    const text = 'x'.repeat(DATA_NOTICE_TEXT_MAX_LEN * 3)
+    const label = 'L'.repeat(DATA_NOTICE_LABEL_MAX_LEN * 2)
+    expect(parseDataNotice({ text, label })).toBeNull()
+    expect(parseDataNoticeForReader({ text, label })).toEqual({ label, text, lang: null, icon: 'notice' })
+  })
+
+  it('removes forbidden characters rather than dropping the notice, and joins lines with a space', () => {
+    expect(parseDataNoticeForReader({ text: 'Research\nonly\u200B data\u0007', label: 'Re\u202Esearch' })).toEqual({
+      label: 'Research',
+      text: 'Research only data',
+      lang: null,
+      icon: 'notice',
+    })
+  })
+
+  it('reads an unusable label or language as absent, never dropping the notice', () => {
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', label: 42, lang: 'not a tag' })).toEqual({
+      label: null,
+      text: 'Provisional data.',
+      lang: null,
+      icon: 'notice',
+    })
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', label: '\u200B \u0301', lang: '' })?.label).toBeNull()
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', lang: 'en_US' })?.lang).toBeNull()
+    // No length bound on a language either, so a long but well-formed tag stays.
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', lang: 'zh-Hant-TW-x-abcdefgh-ijklmnop-qrst' })?.lang).toBe(
+      'zh-Hant-TW-x-abcdefgh-ijklmnop-qrst',
+    )
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', lang: ' es-MX ' })?.lang).toBe('es-MX')
+  })
+
+  it('draws the default icon for one it does not know', () => {
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', icon: 'skull' })?.icon).toBe('notice')
+    expect(parseDataNoticeForReader({ text: 'Provisional data.', icon: 'info' })?.icon).toBe('info')
+  })
+
+  it('drops a notice only when no text remains', () => {
+    for (const value of [
+      null,
+      'text',
+      [],
+      {},
+      { text: 42 },
+      { text: '' },
+      { text: '  \n\t ' },
+      { text: '\u200B\u202E\u0007' },
+      { text: '\u0301\u200D', label: 'Label' },
+    ]) {
+      expect(parseDataNoticeForReader(value)).toBeNull()
+    }
+  })
+
+  it('keeps the joiners and directional marks real scripts need', () => {
+    const persian = 'داده‌های پژوهشی'
+    expect(parseDataNoticeForReader({ text: persian, label: 'تحقیقاتی‏', lang: 'fa' })).toEqual({
+      label: 'تحقیقاتی‏',
+      text: persian,
+      lang: 'fa',
+      icon: 'notice',
+    })
   })
 })
 
