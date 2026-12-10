@@ -619,6 +619,14 @@ function wireEvents(): void {
   if (infoPanel && typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => updateTriggerForInfoPanel()).observe(infoPanel)
   }
+  // The panel can also move without resizing: during a tour on a narrow
+  // screen a noticed panel sits above the tour's controls, at offsets
+  // published on <html> as they are measured (`watchTourDock`).
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => updateTriggerForInfoPanel())
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+  }
+  window.addEventListener('resize', () => updateTriggerForInfoPanel())
   document.getElementById('chat-close')?.addEventListener('click', closeChat)
   document.getElementById('chat-send')?.addEventListener('click', handleSend)
   const micBtn = document.getElementById('chat-mic')
@@ -2422,11 +2430,17 @@ function updateTriggerForInfoPanel(): void {
   // not just when expanded. The collapsed state (header + picker row)
   // still has measurable height that the trigger needs to clear.
   if (!infoPanel.classList.contains('hidden')) {
-    const h = infoPanel.getBoundingClientRect().height
-    if (h > 0) {
-      trigger.style.bottom = `${h + 12}px`
+    const rect = infoPanel.getBoundingClientRect()
+    if (rect.height > 0) {
+      // From where the panel's top is, not from its height: a tour
+      // lifts a noticed panel above its controls, and a trigger placed
+      // by height alone sat under it. For a panel at its usual place,
+      // 0.75rem up, the two agree.
+      const floor = trigger.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight
+      const above = Math.max(0, floor - rect.top)
+      trigger.style.bottom = `${above}px`
       if (prompt) {
-        prompt.style.bottom = `calc(${h + 12}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
+        prompt.style.bottom = `calc(${above}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
       }
       return
     }

@@ -169,14 +169,24 @@ body.tour-active #info-panel.info-panel--noticed {
     z-index: 650;
 }
 
-/* A tour on a small screen: the strip docks above the tour's controls
-   and the lifted playback controls, full width. The offsets are
-   measured while a tour runs (`watchTourDock`). */
+/* A tour on a narrow screen: a noticed panel sits above the tour's
+   controls and the lifted playback controls. The controls are centred,
+   so below about 900 px their edge reaches the panel's (340 px from
+   the start edge) and would cover the notice's end, which a phone
+   turned sideways (812 px) showed. The offsets are measured while a
+   tour runs (`watchTourDock`). */
+@media (max-width: 900px) {
+    body.tour-active #info-panel.info-panel--noticed {
+        bottom: calc(max(var(--tour-controls-top, 3.5rem), var(--tour-playback-top, 0px)) + 0.4rem);
+    }
+}
+
+/* At 768 px and below a tour hides the panel's header and details, and
+   the strip left alone runs full width. */
 @media (max-width: 768px) {
     body.tour-active #info-panel.info-panel--strip {
         inset-inline: calc(0.5rem * var(--ui-scale));
         max-width: none;
-        bottom: calc(max(var(--tour-controls-top, 3.5rem), var(--tour-playback-top, 0px)) + 0.4rem);
     }
 }
 
