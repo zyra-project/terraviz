@@ -582,19 +582,37 @@ describe('every caller that hides the info panel', () => {
   // row a situation: who asks, what they ask, and what is shown. Each
   // row is held twice, to the rule and to `main.ts` still asking it.
   const MAIN = readFileSync(resolve(__dirname, '..', 'main.ts'), 'utf8')
+  /**
+   * A method's body, from its signature to the brace that closes it at
+   * the class's indentation. Read by indentation rather than by the
+   * next method's header, so a comment or a getter between two methods
+   * cannot end one early or join two.
+   */
   const methodBody = (name: string): string => {
     const start = MAIN.search(new RegExp(`\\n  private (?:async )?${name}\\(`))
     if (start < 0) return ''
-    const rest = MAIN.slice(start + 1)
-    const end = rest.search(/\n {2}(?:private |public |async |\/\*\*|get |set )/)
-    return end < 0 ? rest : rest.slice(0, end)
+    const end = MAIN.indexOf('\n  }\n', start + 1)
+    return end < 0 ? '' : MAIN.slice(start + 1, end + 4)
   }
-  const ROWS: Array<{ callers: string[]; when: string; requested: InfoPanelMode; notices: PanelNotice[]; shown: InfoPanelMode }> = [
-    { callers: ['loadDatasetForTour', 'runTourFromFile'], when: 'a tour runs at 768 px or less', requested: 'hidden', notices: [smoke()], shown: 'strip' },
-    { callers: ['applyDatasetInfoVisibility'], when: 'Dataset info is off', requested: 'hidden', notices: [smoke()], shown: 'strip' },
-    { callers: ['renderInfoPanel', 'onViewportPrimaryChange'], when: "the described panel is empty and another panel's dataset has a notice", requested: 'hidden', notices: [smoke(1)], shown: 'strip' },
-    { callers: ['unloadForTour', 'goHome'], when: 'everything is unloaded', requested: 'hidden', notices: [], shown: 'hidden' },
+  // `asks` is the call each method makes, argument included: a caller
+  // that started asking for 'full' where it hid the panel would pass
+  // the rule's check and still be wrong.
+  const HIDE = /this\.setInfoPanelMode\('hidden'\)/
+  const ROWS: Array<{ callers: string[]; when: string; asks: RegExp; requested: InfoPanelMode; notices: PanelNotice[]; shown: InfoPanelMode }> = [
+    { callers: ['loadDatasetForTour', 'runTourFromFile'], when: 'a tour runs at 768 px or less', asks: HIDE, requested: 'hidden', notices: [smoke()], shown: 'strip' },
+    { callers: ['applyDatasetInfoVisibility'], when: 'Dataset info is off', asks: /this\.setInfoPanelMode\([^)]*this\.viewPrefs\.infoPanelVisible[^)]*\? 'full' : 'hidden'\)/, requested: 'hidden', notices: [smoke()], shown: 'strip' },
+    { callers: ['renderInfoPanel', 'onViewportPrimaryChange'], when: "the described panel is empty and another panel's dataset has a notice", asks: HIDE, requested: 'hidden', notices: [smoke(1)], shown: 'strip' },
+    { callers: ['unloadForTour', 'goHome'], when: 'everything is unloaded', asks: HIDE, requested: 'hidden', notices: [], shown: 'hidden' },
   ]
+
+  it('reads whole methods out of main.ts', () => {
+    // The extraction is what every row stands on: a body cut short
+    // would let a row pass on a call it never reached.
+    const body = methodBody('setInfoPanelMode')
+    expect(body).toMatch(/^  private setInfoPanelMode\(/)
+    expect(body).toMatch(/applyInfoPanelMode\(/)
+    expect(body.trimEnd().endsWith('}')).toBe(true)
+  })
 
   for (const row of ROWS) {
     it(`${row.callers.join(', ')}: when ${row.when}, shows ${row.shown}`, () => {
@@ -602,7 +620,7 @@ describe('every caller that hides the info panel', () => {
       for (const caller of row.callers) {
         const body = methodBody(caller)
         expect(body, `${caller} in main.ts`).not.toBe('')
-        expect(body, `${caller} asks setInfoPanelMode`).toMatch(/this\.setInfoPanelMode\(/)
+        expect(body, `${caller} asks setInfoPanelMode for '${row.requested}'`).toMatch(row.asks)
       }
     })
   }

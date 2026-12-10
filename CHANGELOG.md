@@ -25,20 +25,28 @@ reads the `dataNotice` 1a put there. Nothing shows on a node that has
 not assigned notices.
 
 - **The strip:** a dataset with a notice shows it in a strip at the top
-  of the info panel: its icon and label, and a button that opens the
-  full text. It opens by itself the first time a browser sees a given
-  wording, and stays closed after that until the wording changes.
-  Screen readers hear the full text the first time in a page, and the
-  label after that. With several globes, panels sharing a wording are
-  grouped and named ("panel 1, panel 3").
-- **It cannot be hidden (behaviour change):** turning off *Dataset
+  of the info panel: its icon and label, and a button, *Read full
+  notice*, that opens the full text. It opens by itself the first time
+  a browser sees a given wording, and stays closed after that until
+  the wording changes. Screen readers hear the full text the first
+  time in a page, and the label after that, in the notice's own
+  language; the text also takes its direction from that language.
+  With several globes, panels sharing a wording are grouped and named
+  ("panels 1 and 3").
+- **It stays on screen (behaviour change):** turning off *Dataset
   info* in Tools now leaves the strip on screen while a notice is
   showing, with the rest of the panel hidden. So do a tour on a small
   screen and an empty panel in a multi-globe layout. Embed mode keeps
-  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`).
-  During a tour a
-  noticed panel sits over the tour's captions and images, and on a
-  narrow screen above the tour's controls.
+  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`,
+  which now asks a host that crops its frame to leave the panel's
+  corner in view). A noticed panel is held to the height of the
+  screen: the dataset's description scrolls first, then the notice's
+  text, and the label never leaves the screen.
+- **Around it:** during a tour a noticed panel sits above the tour's
+  captions and images, and on a narrow screen above the tour's
+  controls. Orbit's chat panel opens above it rather than over it.
+  The Tools bar, and on a portrait phone the playback bar, move up
+  rather than cover it.
 - **Elsewhere:** each globe's panel indicator carries the notice's
   icon, and the globe's name for screen readers carries its label.
   Catalog cards, the "Right now" card and the Map and Timeline
@@ -47,7 +55,7 @@ not assigned notices.
 - **Reading a notice:** the app reads `dataNotice` leniently. It shows
   a notice longer than this node's own limits, drops characters the
   node would refuse rather than the notice, and shows an unknown icon
-  as the default. Only a notice with no text is not shown.
+  as the default. Only a notice whose text is empty is not shown.
 - **Orbit:** the chat button and its dataset prompt now follow the
   info panel's top edge rather than its height, so a lifted panel no
   longer covers them.

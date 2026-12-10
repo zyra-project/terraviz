@@ -81,17 +81,21 @@ wins, and `?tour=` is skipped when `?dataset=` is also set —
 the browse grid and the tab control are **kept**, since the catalog
 grid is the point of that embed.
 
-**A data notice is always kept.** A dataset whose node attaches a data
-notice (an operator's disclaimer, such as "research purposes only":
-`docs/DATA_DISCLAIMER_PLAN.md`) shows it as a strip at the top of the
-info panel, which embed mode keeps, so an embed shows it with nothing
-to set. No parameter removes it, `embed=1` included, and none added
-later will. A visitor can close the notice to its one-line label; it
-opens by itself the first time a browser meets a wording. One limit no
-node can lift: a host page can crop its `<iframe>` so the panel's
-corner (bottom left, bottom right in a right-to-left language) is out
-of view. A host showing such a dataset should leave that corner in the
-frame.
+**A data notice is always kept.** In the main app, a dataset whose
+node attaches a data notice (an operator's disclaimer, such as
+"research purposes only": `docs/DATA_DISCLAIMER_PLAN.md`) shows it as a
+strip at the top of the info panel. Embed mode keeps that panel, so an
+embed shows the notice with nothing to set. No parameter removes it,
+`embed=1` included; one that did would be a breaking change (see
+Stability guarantees). A visitor can collapse the notice to its label, and it
+opens by itself the first time a browser meets a wording. The output
+page (`output.html`) shows no notice yet; that is Phase 1d of the plan.
+
+One limit no node can lift: a host page can crop its `<iframe>` so the
+info panel's corner is out of view. The panel sits at the bottom left,
+or the bottom right in a right-to-left language, and grows upward when
+the notice opens. A host showing such a dataset should leave that
+corner in the frame, with room above it for a few lines of text.
 
 ---
 
@@ -415,8 +419,8 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
   loads or which API is called — only which chrome is visible. A
   host can add or drop `embed=1` on any otherwise-valid URL.
 - **No parameter hides a data notice.** That holds for every parameter
-  here and any added later; a parameter that did would be a v2 change,
-  and a node may be required to show its notices.
+  here. A parameter that hid one would be a v2 change, and none is
+  planned: a node may be required to show its notices.
 
 ---
 
@@ -430,7 +434,7 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 | v1 | 2026-10-26 | One behavior change. The output page's clock (`t`, `at`, `rate`, `paused`) wraps on the clip's playlist total, the `#EXTINF`s summed from the first rendition a copy loads, rather than on the video element's `duration`. That `duration` was the same number until a stream had buffered to its end and then the latest end of every track: measured in Chromium, 21 to 40 ms longer on the node's bundles with a sound track. So a copy changed its period partway through, copies on different engines looped on different periods, and the gap grew with every loop since `at`. A copy with no playlist to read a length from (a single file, or a browser playing HLS itself) still wraps on the video's own length. No key, type or range changes. Kept in v1 by the maintainer's decision of 26 October 2026, recorded in #502: the section was two days old, and the old period was never stable even on one copy. **Migration:** nothing for a composer, which writes the same keys. A copy opened before the change keeps the old period until it reloads, so on a bundle with a sound track it can show a different point of the loop from a new copy; any change before the `#` reloads every copy. No main-app parameter changes. The same day, "Paused is exact; playing is close" was reworded to state its limit, which was already so: each pass round the clip restarts the video, so how close playing copies stay depends on the clip's length and the rate, and on a short clip at a high rate they don't settle. No behavior changes with that. |
 | v1 | 2026-10-27 | Additive. The output page gains `sound=1`, which plays a video's sound track. It is muted by default and fails toward muted like `telemetry`, so every address without `sound=1` stays silent; a browser that refuses to play aloud without a click leaves that copy muted until it reloads. A copy loaded before a node deploys this ignores `sound` and stays muted until it reloads, which a `#` change doesn't do, so during a rollout visitors at one globe can hear different things. No main-app parameter changes. |
 | v1 | 2026-11-07 | Additive, with one behavior change: the app's address rewrites now keep the part after `#`, which they dropped before (a `?dataset=` link lost it at the boot rewrite). No accepted value changes what it does, and `telemetry` is the only key the main app reads after the `#`. The main app gains `telemetry`: any value but `1`/`true`, in the query or after the `#`, turns off the page's telemetry for that page load, read like the output page's key and failing toward off, and able only to lower what the visitor set. It is the control the maintainer decided on 6 November 2026 for embedded views, which have no notice and no Privacy panel (`docs/PRIVACY_ANALYSIS.md` §9l), and by the decisions of 7 November 2026 it applies on every page of the app, and keeping the part after `#` on rewrites, above, is what stops `#telemetry=0` being lost on a change of dataset. The app also honours Global Privacy Control on every page; that is not a parameter, and it leaves `embed=1` presentational. A node that has not deployed this ignores `telemetry` and reports as before, and nothing a node publishes (its `/.well-known/terraviz.json` included) says whether its build reads the key. Two descriptions corrected with no behaviour change: the app canonicalizes to the path form `/dataset/<slug>`, not from it, and it does rewrite its address after boot. No output-page parameter changes. |
-| v1 | 2026-12-10 | Additive. A dataset carrying a data notice shows it in a strip at the top of the info panel, in embed mode as everywhere, and no parameter removes it ("A data notice is always kept", and the guarantee under Stability). No parameter, type or value changes. A node that has not deployed this shows no notices, embedded or not. |
+| v1 | 2026-12-10 | Additive, with one behavior change: in the main app, a dataset carrying a data notice shows it in a strip at the top of the info panel, in embed mode as everywhere, and no parameter removes it ("A data notice is always kept", and the guarantee under Stability). No parameter, type or value changes. The behavior change is the room the strip takes: an embed of such a dataset now draws it in the info panel's bottom corner, and opens it upward the first time a browser meets the wording. Migration: a host that crops its `<iframe>` should leave the bottom-left corner (bottom-right in a right-to-left language) in the frame, with room above it for the notice to open. The output page shows no notice yet. A node that has not deployed this shows no notices, embedded or not. |
 
 ---
 

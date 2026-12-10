@@ -220,7 +220,7 @@ away. Where this plan says "notice", read "disclaimer".
   second read to fail, race or time out, and federation peers and API
   consumers get it for free.
 - **On screen it is a one-line strip on the dataset's info panel**,
-  showing an icon, a short label and a "Read notice" control, and it
+  showing an icon, a short label and a "Read full notice" control, and it
   expands in place to the full text. It is never fully dismissible. It
   opens expanded the first time a visitor meets each wording, and is
   compact after that. It is not a top banner, a modal or a lone icon;
@@ -1031,18 +1031,19 @@ technologies.
   inline SVG rather than an emoji, whose presentation varies by
   platform (the reason the transport buttons carry U+FE0E). Then the
   operator's label, or "Data notice" for a peer's notice without one,
-  and a "Read notice" / "Hide notice" toggle. Drawn in the existing
+  and a "Read full notice" / "Hide full notice" toggle. Drawn in the existing
   `warning` token (`#ffcc66`), not an error red, so it doesn't read as
   a broken dataset.
 - **Growth is already handled.** The chat trigger and, in portrait,
   the playback controls track the info panel's height through the
   existing `ResizeObserver`s (`chatUI.updateTriggerForInfoPanel`,
   `playbackController.initPlaybackPositioning`), so the expanded
-  strip pushes them rather than covering them. The expanded text gets
-  a `max-height` and scrolls, so the strip plus an open info body
-  can't run off a short screen.
+  strip pushes them rather than covering them. A noticed panel is
+  held to the height of the screen: the info body gives way and
+  scrolls first, then the notice's text, so the strip's label never
+  runs off a short screen.
 - **Small viewports.** The label is never truncated or replaced.
-  Below ~400 px wide, "Read notice" shortens to "▸" (the words stay in
+  Below ~400 px wide, "Read full notice" shortens to "▸" (the words stay in
   the button's accessible name), and the label wraps to a second line
   if it must; 40 characters fit in two lines at 320 CSS px. The first
   revision truncated the label at ≤ 600 px and dropped it for the
@@ -1168,10 +1169,10 @@ turns up the rest. Seven places add `.hidden` to the panel:
 
 - The strip shows while **any** visible panel's dataset carries a
   notice, not only the panel the info panel is describing. Panels
-  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2, 3".
+  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2 and 3".
 - Each panel with a notice carries the notice's icon on its viewport
   indicator, and `globeLabel` adds the label to the globe's accessible
-  name ("Panel 2 of 4: HRRR Smoke, RESEARCH PURPOSES ONLY"). A panel with
+  name ("Panel 2 of 4: HRRR Smoke, notice: RESEARCH PURPOSES ONLY"). A panel with
   no notice carries nothing, which is how a research run beside an
   operational one reads at a glance.
 - Panels with different notices are listed one per line in the
@@ -1298,13 +1299,13 @@ first ([Phase 0](#phase-0--fix-133)).
 | Contrast | Label ≥ 4.5:1 on the glass surface, icon ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
 | Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
 | Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
-| RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its own direction from `dir="auto"` |
+| RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its direction from the notice's `lang` (its script, through `Intl.Locale`), and from `dir="auto"` when there is no `lang` |
 | Operator text in capitals | Shown as entered. GSL's wording uses capitals on purpose, for the two points that need the emphasis (Shannon, #548). The portal hint mentions once that sentence case is easier to read; it is information, never an edit. 1b checks NVDA, JAWS and VoiceOver on GSL's text, since a screen reader can spell out a short capitalised word ("NO") letter by letter |
 
 ### Localisation
 
-The app's own strings go through `t()`: the default label, "Read
-notice" and "Hide notice", the accessible-name and announcement
+The app's own strings go through `t()`: the default label, "Read full
+notice" and "Hide full notice", the accessible-name and announcement
 templates, the panel list, the catalog marker's name, the Orbit
 caveat, and the portal card. Each template with a placeholder gets an
 `_explanations.json` entry. The operator's label and text are shown
@@ -1716,6 +1717,40 @@ mixed node.
   written by shared helpers in `dataNoticeUI.ts` so the label reads
   one way everywhere. A notice without a label is marked with the
   app's default label in the page's language, not the notice's.
+- *Review (SPA, second PR).* Five reviewers (Section 508, Science
+  Communicator, Internationalization, Code Reviewer, Federation) read
+  the first build. What changed, and the departures it made:
+  - **A noticed panel is held to the screen's height.** It is a flex
+    column capped to the room between the privacy badge and the bars
+    below it; the info body gives way and scrolls first, then the
+    notice's text, and the button and header never shrink. Without
+    the cap an expanded notice beside an open description ran off a
+    phone turned sideways, which the plan had said could not happen.
+  - **During a tour the panel sits at layer 620**, over the tour's
+    overlays (600) and under the privacy banner (630), Help
+    (640/650) and the tour controls (700). The first build put it
+    at 650, over Help's dialog. The whole panel is lifted, not only
+    the strip, so an expanded description can cover part of an
+    author's caption at 812 × 375; that is the accepted cost of the
+    notice never being covered.
+  - **Orbit's chat panel opens above a noticed panel** rather than
+    over it, and the Tools bar, and on a portrait phone the playback
+    bar, move up rather than cover it. The first build had Orbit's
+    panel over the notice at every size.
+  - **The button is named for what it does**: "RESEARCH PURPOSES
+    ONLY, panels 2 and 3. Read full notice", with the dataset's title
+    in front when the header is hidden. The visible label and panels
+    stay inside the name (WCAG 2.5.3).
+  - **The operator's words are read in their own language.** An
+    announcement can carry runs with a `lang`, written as spans in
+    the live region, and the text's direction comes from its
+    language's script (`Intl.Locale`), with `dir="auto"` only when
+    there is no `lang`.
+  - **Notices are grouped by their full wording**, not by the hash
+    the seen-memory stores, so two wordings that hash alike are never
+    shown as one.
+  - **The reader parse drops a notice only when its text is empty**,
+    as the protocol says, rather than when it draws nothing alone.
 - *Done (SPA, second PR).* `src/styles/data-notice.css` (new),
   `locales/en.json`, `locales/_explanations.json`,
   `docs/EMBED_URL_GRAMMAR.md` (the "keeps the notice" sentence and a
@@ -1831,6 +1866,15 @@ it, and Shannon's review):
   and the same strip, attributed to the peer, since its label is the peer's
   untrusted text. Nothing shows mirrored rows yet, so this phase lands
   with whatever first does.
+- **Carried from 1b's review** for whichever change first shows
+  mirrored rows: two nodes can use the same wording, and 1b groups
+  and remembers notices by wording alone, so a peer's notice would
+  share a group and a "seen" mark with this node's. Key both by
+  origin as well. A peer's label is bounded only by what the strip
+  can lay out, so hold it to a length on screen (it is never cut on
+  this node's own rows, whose label is at most 40 characters).
+  Attribution ("from <peer>") goes outside the label, so it is not
+  read as part of the peer's words.
 - **Review:** federation code, high-scrutiny (see
   [Review routing](#review-routing)).
 
