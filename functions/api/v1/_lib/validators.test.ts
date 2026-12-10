@@ -272,8 +272,14 @@ describe('validateDraftCreate', () => {
         expect.objectContaining({ field: 'categories', code: 'invalid_facet' }),
       )
     }
+    // Refused names are reported once, however many there are.
+    const bad = validateDraftUpdate({ categories: { ['F'.repeat(81)]: [], ['G'.repeat(90)]: [], '': [] } })
+    expect(bad.filter(e => e.code === 'invalid_facet')).toHaveLength(1)
     const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`Facet ${i}`, []]))
-    expect(validateDraftUpdate({ categories: many })).toContainEqual(expect.objectContaining({ field: 'categories', code: 'too_many' }))
+    expect(validateDraftUpdate({ categories: many })).toEqual([
+      expect.objectContaining({ field: 'categories', code: 'too_many_facets' }),
+    ])
+    expect(validateDraftUpdate({ categories: Object.fromEntries(Object.entries(many).slice(0, 32)) })).toEqual([])
     expect(validateDraftUpdate({ categories: { ['F'.repeat(80)]: ['x'], Theme: [] } })).toEqual([])
   })
 

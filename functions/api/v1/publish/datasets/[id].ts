@@ -27,8 +27,14 @@
  *       the choice changed; the draft fields the body named (other keys
  *       only counted); and the slug, title, data, legacy_id, visibility
  *       and is_hidden before and after, where the write changed them.
- *       404 when the row is deleted before the write lands; 409
- *       `concurrent_update` for any other write that changed no row.
+ *       404 `not_found` (the `{ error, message }` envelope) when the
+ *       row is deleted before the write lands, and when it is deleted
+ *       after the write but before the row is read back, in which case
+ *       the write and its audit row stand. A write that changed no row
+ *       for another reason is refused 409 (`concurrent_update` from a
+ *       guard or the closing check, `transcoding_in_progress`) or 403
+ *       when the notice re-check finds the caller may no longer take a
+ *       notice off.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and
@@ -159,6 +165,9 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     { jobQueue },
   )
   if (!result.ok) {
+    // A row deleted under the write answers as GET and DELETE answer a
+    // missing row, not in the field-error envelope a 400 uses.
+    if (result.status === 404) return jsonError(404, 'not_found', `Dataset ${id} not found.`)
     return new Response(JSON.stringify({ errors: result.errors }), {
       status: result.status,
       headers: { 'Content-Type': CONTENT_TYPE },
@@ -183,6 +192,12 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
       ...(result.changed ? { changed: result.changed } : {}),
     },
   )
+  // The write committed and its audit row is written, but a delete
+  // landed before the row could be read back: there is no dataset to
+  // return, so answer as a read of it would (found in review).
+  if (!result.dataset) {
+    return jsonError(404, 'not_found', `Dataset ${id} was deleted after this change was saved.`)
+  }
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },

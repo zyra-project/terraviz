@@ -1315,7 +1315,9 @@ export async function updateDataset(
       // Every guard above answers for a write it held back. One added to
       // the WHERE clause without its own answer lands here, refused,
       // rather than in a 200 and an audit row for a write that never
-      // happened (found in review).
+      // happened (found in review). Logged, since reaching it means a
+      // guard lost its answer, which only the code can fix.
+      console.error(`[dataset-mutations] update of ${id} changed no row and no guard explains it`)
       return {
         ok: false,
         status: 409,
@@ -1341,6 +1343,8 @@ export async function updateDataset(
   }
   return {
     ok: true,
+    // Null only when a delete landed after the write committed: the
+    // route still audits the write and then answers 404.
     dataset: after!,
     ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
     ...(changed ? { changed } : {}),
@@ -1542,10 +1546,25 @@ export async function retractDataset(
 
 /** SQL for `column` as a dataset audit row records it: cut to
  *  {@link AUDIT_TEXT_MAX} characters and marked, as `boundAuditText`
- *  cuts a value in TypeScript. `column` is a fixed name, never input. */
+ *  cuts a value in TypeScript, though SQLite counts code points where
+ *  TypeScript counts UTF-16 units, so an astral character counts once
+ *  here and twice there. Both are bounded, and that is what matters.
+ *
+ *  SQLite's `length` and `substr` stop at a NUL while `json_object`
+ *  writes the whole value, so a value with a NUL near its start reads
+ *  as short and would be recorded whole: at 2 MB the audit INSERT, and
+ *  with it the delete, would fail. Such a value is cut by its UTF-8
+ *  length instead (more than 4 bytes a character is more characters
+ *  than the cap), and the marker gives its size in bytes, since its
+ *  length in characters is the one thing SQLite cannot report. The
+ *  validators refuse a NUL in what a publisher writes, so only a row
+ *  older than them can hold one. `column` is a fixed name, never input. */
 function auditText(column: string): string {
+  const bytes = `length(CAST(${column} AS BLOB))`
   return `(CASE WHEN length(${column}) > ${AUDIT_TEXT_MAX}` +
     ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || (length(${column}) - ${AUDIT_TEXT_MAX}) || ' more characters]'` +
+    ` WHEN ${bytes} > ${AUDIT_TEXT_MAX * 4}` +
+    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || ${bytes} || ' bytes in all]'` +
     ` ELSE ${column} END)`
 }
 

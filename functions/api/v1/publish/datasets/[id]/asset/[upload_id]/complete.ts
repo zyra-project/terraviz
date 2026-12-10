@@ -1047,7 +1047,8 @@ async function handleFrameSourceComplete(
 
 /**
  * The answer for an upload another call has already settled: a
- * completed one is an idempotent success, a failed one a 409. Used
+ * completed one is an idempotent success, a failed one a 409, and one
+ * not settled at all a 409 `conflict`. Used
  * when a call arrives after the upload settled and when one loses the
  * race to settle it.
  *
@@ -1080,6 +1081,13 @@ async function answerSettledUpload(
       'upload_failed',
       `Upload ${upload.id} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
     )
+  }
+  if (upload.status !== 'completed') {
+    // Only a settled upload is answered here. One still pending after
+    // an apply that changed nothing was not applied by anyone, so
+    // reporting it completed would tell the caller its data is in place
+    // when it is not (found in review).
+    return jsonError(409, 'conflict', `Upload ${upload.id} was not applied; retry the completion.`)
   }
   const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
   return new Response(

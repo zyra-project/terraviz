@@ -196,7 +196,7 @@ plan deliberately leaves the door open to non-portal authoring
 
 | Field | Server-side rule | Client-side hint |
 |---|---|---|
-| Title | 3 ≤ length ≤ 200 chars; trim whitespace; reject control characters | Live char counter; warn at 180. |
+| Title | 3 ≤ length ≤ 200 chars, trimmed; ≤ 1024 chars with the whitespace around it (stored as sent); no control characters but tab, LF and CR, checked on the title as sent | Live char counter; warn at 180. |
 | Slug | regex `^[a-z][a-z0-9-]{2,63}$`; unique on `datasets.slug`; not in reserved-slug list (`api`, `publish`, `assets`, `tours`, `well-known`, `admin`) | Auto-derived from title with a debounced collision check; manual edit unlocks the field. |
 | Abstract | length ≤ 8000 chars; markdown allow-list (no raw HTML, no script-equivalent tags) | Char counter; live render preview. |
 | Organization | length ≤ 100 chars | Autocomplete from prior values across this org. |
@@ -205,7 +205,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Thumbnail | image/* with dimensions ≥ 256×256, ≤ 4096×4096; aspect ≈ 16:9 (warn if outside ±10%) | Crop tool offered when uploaded image's aspect is off. |
 | Legend | image/* same dimension caps as thumbnail; aspect free | — |
 | Closed captions | text/vtt only; size ≤ 1 MB; at least one cue parses | VTT parser runs in browser; surfaces line numbers on syntax error. |
-| Categories | each ≤ 80 chars; max 6 per dataset | Chip removal at 6; suggest from existing values. |
+| Categories | each value and each facet name 1-80 chars, facet names with no control characters; max 6 values and 32 facets per dataset | Chip removal at 6; suggest from existing values. |
 | Keywords / tags | each ≤ 40 chars; lowercase normalized; max 20 per dataset | Suggest from existing values; warn on near-duplicate (Levenshtein ≤ 2). |
 | Time range | ISO 8601 strings; `start_time ≤ end_time`; both-or-neither set | Date picker with range linkage. |
 | Period | ISO 8601 duration (`P1D`, `PT1H`, …) | Picker emits the canonical form. |
@@ -840,18 +840,23 @@ upload. The dataset row is written only while the upload is still
 pending, so a duplicate call writes nothing and audits nothing. A
 video's data is audited on `/transcode-complete`, with its
 `source_digest` as claimed at upload (the runner re-hashes the source
-before encoding, a check the route does not see). Every write that moves
-a dataset's data records it as `changed.data_ref: { from, to }` (an
-update, an upload, a transcode), and a create or delete records the
+before encoding, a check the route does not see). An update, an upload
+and a transcode record a change of data as
+`changed.data_ref: { from, to }`, and a create or delete records the
 row's `data_ref` as it stood, so an operator following a dataset
-queries both `$.data_ref` and `$.changed.data_ref`. A digest is the
+queries both `$.data_ref` and `$.changed.data_ref`. A video or
+image-sequence upload to a draft blanks the draft's `data_ref` when
+its transcode starts and records nothing then, so the transcode's row
+records `from: ''`; the step only takes data away from a row no
+visitor sees. A digest is the
 same for the same bytes on any row, so that is how data moved onto a
 row whose `data_ref` names the row is matched; it follows the same
 bytes and nothing more, so a move by someone avoiding it (a byte
 changed, an image sequence's files renamed) is followed by the actor
 and the order of the rows instead. Any string an audit
 row records is cut at 1,024 characters and marked, so no row is too
-large to write. That is how a dataset moved onto a row without a
+large to write (the delete's in SQL, by code points, and by UTF-8
+length for a value holding a NUL). That is how a dataset moved onto a row without a
 notice is followed, a step the removal gate does not refuse
 (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
 Dataset responses on the publisher API carry the decision columns

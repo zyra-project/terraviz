@@ -27,7 +27,7 @@
  * onto a row without a notice can be followed (question 19).
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type Database from 'better-sqlite3'
 import { onRequestPost as onCreateDataset } from './datasets'
 import { onRequestDelete as onDeleteDataset, onRequestPut as onUpdateDataset } from './datasets/[id]'
@@ -1091,6 +1091,68 @@ describe('what the audit records of each row (question 19)', () => {
     expect(JSON.parse(row.metadata_json).title).toBe(marked)
   })
 
+  it('cuts every value the delete records, one SQLite reads as short because of a NUL included', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    const long = (lead: string) => lead + 'x'.repeat(5000)
+    const cut = (lead: string) => `${long(lead).slice(0, 1024)}… [${long(lead).length - 1024} more characters]`
+    // SQLite's length() stops at the NUL, so only the byte length can
+    // see that this title is 3 MB, which would make the delete's batch
+    // fail with its audit row (found in review).
+    const nul = 'ab\u0000' + 'x'.repeat(3_000_000)
+    sqlite
+      .prepare(`UPDATE datasets SET slug = ?, legacy_id = ?, data_ref = ?, content_digest = ?, source_digest = ?, title = ? WHERE id = ?`)
+      .run(long('s'), long('l'), long('d'), long('c'), long('g'), nul, id)
+    expect((await del(env, id)).status).toBe(200)
+    const row = sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.delete'`).get() as { metadata_json: string }
+    expect(row.metadata_json.length).toBeLessThan(10_000)
+    expect(JSON.parse(row.metadata_json)).toMatchObject({
+      slug: cut('s'),
+      legacy_id: cut('l'),
+      data_ref: cut('d'),
+      content_digest: cut('c'),
+      source_digest: cut('g'),
+      title: `ab… [${new TextEncoder().encode(nul).length} bytes in all]`,
+    })
+  })
+
+  it('answers a row deleted under the write in the envelope GET and DELETE use', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    const racing = raceBefore(env, sqlite, 'UPDATE datasets SET', `DELETE FROM datasets WHERE id = '${id}'`)
+    const res = await put(racing, id, { title: 'Renamed' })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+    expect(audits(sqlite, 'dataset.update')).toEqual([])
+  })
+
+  it('audits a write that committed, then answers 404 when the row was deleted before it was read back', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    // The delete lands after the UPDATE's batch and before the read of
+    // the row to return: exactly that read, not the earlier ones.
+    const db = env.CATALOG_DB
+    let done = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!done && sql === 'SELECT * FROM datasets WHERE id = ?') {
+          done = true
+          sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(id)
+        }
+        return db.prepare(sql)
+      },
+    }
+    const res = await put({ ...env, CATALOG_DB: racing as typeof db }, id, { slug: 'smoke-moved' })
+    expect(done).toBe(true)
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+    expect(audits(sqlite, 'dataset.update')[0].metadata).toMatchObject({
+      fields: ['slug'],
+      changed: { slug: { from: expect.any(String), to: 'smoke-moved' } },
+    })
+  })
+
   it('refuses, and audits nothing, when the write changed no row and no guard explains it', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
@@ -1109,10 +1171,17 @@ describe('what the audit records of each row (question 19)', () => {
         )
       },
     }
-    const res = await put({ ...env, CATALOG_DB: silent as typeof db }, id, { title: 'Renamed' })
-    expect(res.status).toBe(409)
-    expect(await res.json()).toMatchObject({ errors: [{ field: 'id', code: 'concurrent_update' }] })
-    expect(audits(sqlite, 'dataset.update')).toEqual([])
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const res = await put({ ...env, CATALOG_DB: silent as typeof db }, id, { title: 'Renamed' })
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ errors: [{ field: 'id', code: 'concurrent_update' }] })
+      expect(audits(sqlite, 'dataset.update')).toEqual([])
+      // Logged, since only the code can fix a guard that lost its answer.
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('no guard explains it'))
+    } finally {
+      logged.mockRestore()
+    }
   })
 
   it('records the draft fields a body named and only counts the keys it ignores', async () => {

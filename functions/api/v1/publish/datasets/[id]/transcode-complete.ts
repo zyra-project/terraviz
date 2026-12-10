@@ -358,8 +358,12 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   // the same bytes carry the same digest on any row, so with the notice
   // the audit writer adds, a video moved onto another row by a delete
   // and a fresh upload can be followed (`docs/DATA_DISCLAIMER_PLAN.md`,
-  // question 19). The row is still transcoding, so no PUT can have
-  // moved its data_ref since `existing` was read.
+  // question 19). `from` is `existing.data_ref`, read before the swap
+  // rather than in its batch: the row is transcoding, which holds back
+  // a PUT of its data and an R2 video upload, but not a Stream data
+  // upload completed meanwhile, which can leave `from` stale. On a
+  // draft it is '', since the upload that started the transcode
+  // blanked it and recorded nothing (a row no visitor is shown).
   await writeDatasetAudit(db, publisher, 'dataset.update', id, {
     fields: [
       'data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest',

@@ -376,9 +376,10 @@ describe('POST .../transcode-complete — happy path', () => {
       changed: { data_ref: { from: string | null; to: string } }
     }
     expect(meta.reason).toBe('transcode_complete')
-    // The data it replaced and the new data, as every write that moves
-    // a dataset's data records them, and the source's digest, which the
-    // runner checked: a video's data_ref names its row, so a re-upload
+    // The data it replaced and the new data, as an update and an upload
+    // record them, and the source's digest as claimed at upload (the
+    // runner's re-hash is not seen here): a video's data_ref names its
+    // row, so a re-upload
     // elsewhere is matched by the digest (`docs/DATA_DISCLAIMER_PLAN.md`,
     // question 19).
     const row = sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string }

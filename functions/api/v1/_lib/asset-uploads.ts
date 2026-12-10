@@ -1320,6 +1320,18 @@ function buildApplyAssetStatement(
     .bind(upload.target_ref, verifiedDigest, now, datasetId, ...pendingBinds)
 }
 
+/** Trusted upload boundary: invalidate source-bound facts atomically when
+ * replacing an attached source, not when merely changing its encoding/ref.
+ * Equal source/content digests prove byte identity; an absent digest does not.
+ * First attachment preserves metadata authored for that pending source.
+ * Transcode completion/rollback only move representations; they must not
+ * invalidate a same-source re-encode. New-source stamps clear early (even on
+ * published rows), preferring temporarily unknown facts to stale evidence.
+ * resource_kind survives uploads within a product; explicit publisher source/
+ * format PATCHes can designate a different product and reset it separately.
+ * Keep future raw bounds/time SQL writers equally explicit about invalidation:
+ * the schema cannot distinguish omitted assertions from same-value reassertions.
+ */
 const SOURCE_METADATA_DEFAULTS = {
   bbox_provenance: "'unknown'", bbox_evidence: 'NULL',
   temporal_semantics: "'unknown'", temporal_evidence: 'NULL',

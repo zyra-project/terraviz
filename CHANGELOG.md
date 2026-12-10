@@ -16,6 +16,81 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1a)
+
+Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),
+the data and API half. A node keeps a small library of named notices,
+such as "for research purposes only, not for operational decision
+making", and each dataset is assigned one, *No notice*, or nothing yet
+(undecided). Nothing shows a notice to visitors yet (Phases 1b and 1c),
+and no node has one until an admin creates it, so this lands dark.
+
+- **Migration 0062** adds the `data_notices` table and nullable columns
+  on `datasets` and `node_settings`. CI applies it to the remote D1 on
+  the push to `main`. A NULL reads as today's behaviour, and every read
+  and write path runs on a database without it.
+- **Wire:** the dataset record, catalog and feed gain an optional
+  `dataNotice`, appended last, so positional readers are unaffected.
+  One behaviour change: a dataset's `updatedAt` moves when the notice it
+  resolves to changes, though none of its own fields did. See
+  [docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md).
+- **New publish routes:** `/api/v1/publish/data-notices` (list,
+  create), `/data-notices/{id}` (update, delete) and
+  `/data-notices/assign`, writes admin-only. Datasets take
+  `data_notice_id` on create and update (`"none"` for *No notice*;
+  `null` takes an assigned notice off), and node settings take
+  `dataNotices`. Taking a notice off needs an editor or admin signed in
+  as themselves.
+- **Publishing:** once a node's library holds a notice, an undecided
+  dataset is refused publication (400 `required` on `data_notice`)
+  unless the node shows its default on undecided datasets.
+  `import-snapshot` checks this before creating anything and takes
+  `--data-notice=<id|none>` for the rows it creates.
+- **Audit:** every `dataset.*` audit row records the notice the row
+  resolves to. A delete writes its row in its own batch, with what
+  identified the row it removed; an update records the slug, title,
+  `data_ref`, `legacy_id`, visibility and hidden flag it changed, before
+  and after; a data upload and `/transcode-complete` now write a row
+  (an upload wrote none before). Any string an audit row records is cut
+  at 1,024 characters. The queries are in
+  [`docs/CATALOG_PUBLISHING_TOOLS.md`](docs/CATALOG_PUBLISHING_TOOLS.md).
+- **Behaviour change (publish API):**
+  - A dataset `title` over 1,024 characters counting the spaces around
+    it is a 400 `too_long`, and one with a vertical tab or form feed at
+    either end a 400 `invalid_characters`. The 200-character rule, which
+    counts the title trimmed, is unchanged. Create, update and publish
+    all check it.
+  - A `categories` facet name must be 1-80 characters with no control
+    character (400 `invalid_facet` on `categories`, given once), and a
+    body may name at most 32 facets (400 `too_many_facets`).
+  - `PUT /publish/datasets/{id}` answers a row deleted during the
+    request with 404 `not_found` in the `{ error, message }` envelope.
+    When the delete lands after the save, the save and its audit row
+    stand. A write that changed no row and that no guard explains is a
+    409 `concurrent_update` on `id`, and a notice that moved during the
+    request a 409 `concurrent_update` on `data_notice_id`.
+  - `DELETE /publish/datasets/{id}` answers 404 for a row another
+    delete removed first; it answered 409.
+  - `/asset/{upload_id}/complete` writes the dataset only while the
+    upload is pending. A call that loses the race to settle it writes
+    nothing and answers as a later call would: 200 `idempotent`, 409
+    `upload_failed`, 404 if the dataset went with it, or 409 `conflict`
+    if nothing applied it. It answered 200 "completed" before, even for
+    an upload the other call had failed.
+- **Operators, before upgrading:** a stored value outside the title or
+  facet rules blocks every save that sends it, and a title blocks
+  publishing. Find them, and fix each through the portal or the CLI
+  (a PUT of `categories` replaces the whole set):
+
+  ```sql
+  SELECT id, length(title) AS chars FROM datasets
+   WHERE length(title) > 1024 OR instr(title, char(11)) > 0 OR instr(title, char(12)) > 0;
+  SELECT dataset_id, facet FROM dataset_categories
+   WHERE length(facet) NOT BETWEEN 1 AND 80;
+  SELECT dataset_id, COUNT(DISTINCT facet) AS facets FROM dataset_categories
+   GROUP BY dataset_id HAVING COUNT(DISTINCT facet) > 32;
+  ```
+
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
 Fixes for six vulnerabilities: four reported privately, and two found

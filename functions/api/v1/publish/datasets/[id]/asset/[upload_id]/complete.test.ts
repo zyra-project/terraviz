@@ -344,6 +344,63 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     expect(queue.records).toEqual([])
   })
 
+  it('answers 409, not a completed upload, when nothing applied it and it is still pending', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    const before = sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)
+    // The upload reads as settled while the batch runs, so nothing
+    // applies, and pending again afterwards: no call completed it.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      async batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'completed' WHERE id = 'UP-LIMBO'`).run()
+        const results = await db.batch(statements)
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'pending' WHERE id = 'UP-LIMBO'`).run()
+        return results
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-LIMBO', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-LIMBO', jobQueue: queue }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'conflict' })
+    expect(sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)).toEqual(before)
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
+  it('answers 404 when the dataset and its upload went while the upload was verified', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`DELETE FROM asset_uploads WHERE id = 'UP-GONE'`).run()
+        sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-GONE', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-GONE', jobQueue: queue }))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
   it('records the data the upload replaced as it was when the upload landed', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)

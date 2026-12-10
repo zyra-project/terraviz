@@ -872,17 +872,23 @@ function validateCategories(value: unknown, errors: ValidationError[]): void {
   // Facet names were unbounded, and the decorations are written after
   // the row: a facet name too large for D1 failed that write with the
   // row already changed, so a move landed with a 500 and no audit row
-  // (found in review). The names are bounded like the values, and the
-  // facets in number, before anything is written.
+  // (found in review). The names are held to the values' length, 1-80
+  // characters, and refused with a control character in them, and the
+  // facets are bounded in number, before anything is written.
   if (facets.length > MAX_CATEGORY_FACETS) {
-    errors.push(err('categories', 'too_many', `Datasets may have at most ${MAX_CATEGORY_FACETS} category facets.`))
+    errors.push(err('categories', 'too_many_facets', `Datasets may have at most ${MAX_CATEGORY_FACETS} category facets.`))
     return
   }
+  let badFacet = false
   for (const [facet, values] of facets) {
     if (facet.length === 0 || facet.length > 80 || hasControlChars(facet)) {
       // Named `categories`, not after the facet, so the error does not
-      // echo a name it refused for its size.
-      errors.push(err('categories', 'invalid_facet', 'Each category facet name must be 1-80 characters, with no control characters.'))
+      // echo a name it refused for its size, and said once however many
+      // names it refused.
+      if (!badFacet) {
+        errors.push(err('categories', 'invalid_facet', 'Each category facet name must be 1-80 characters, with no control characters.'))
+        badFacet = true
+      }
       continue
     }
     if (facet === '__proto__' || facet === 'constructor') {

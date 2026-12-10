@@ -661,8 +661,10 @@ the text), so this response is unchanged.
     listing them let a padded body make the audit row too large to
     write while the change itself landed (found in review). An update
     whose row is deleted before it lands answers 404, whichever guard
-    held it back, and writes no audit row; one that changed no row for
-    any other reason is refused 409 rather than answered 200.
+    held it back, and writes no audit row; one whose row is deleted
+    after it lands but before it is read back is audited, then answers
+    404; one that changed no row for any other reason is refused (409,
+    or 403 when the notice re-check refuses it), never answered 200.
   - **An upload of a dataset's data** records every column it writes
     and the digest, under the column it went to: `content_digest`
     recomputed from an R2 object, or `source_digest`, a Stream upload's
@@ -681,10 +683,22 @@ the text), so this response is unchanged.
   - **A move of a dataset's data is recorded one way**: an update, an
     upload and a transcode each record `changed.data_ref: { from, to }`
     when they change it, and a create or delete records the row's
-    `data_ref` as it stood.
+    `data_ref` as it stood. One step is not recorded: a video or
+    image-sequence upload to a draft blanks its `data_ref` when the
+    transcode starts, so the transcode's row records `from: ''`, and a
+    transcode that fails leaves the draft with no data and no row
+    saying what it held. That step only takes data away, on a row no
+    visitor is shown, so it hides no notice anyone saw; the trail just
+    does not show when the draft's earlier data left it (found in
+    review). The transcode's own `from` is read before its write
+    rather than in its batch, so a data upload completed during the
+    transcode can make it stale.
   - **No audit row is too large to write.** Any string a dataset audit
     row records is cut at 1,024 characters and marked with how much
-    was dropped (the delete's in SQL, the same way). A title is also
+    was dropped. The delete's are cut in SQL, which counts code points
+    where TypeScript counts UTF-16 units, and cuts a value holding a NUL
+    by its UTF-8 length, since SQLite's `length` stops at the NUL while
+    `json_object` writes the whole value. A title is also
     refused above 1,024 characters with the spaces around it, which
     the 200-character rule does not count; before that, a padded title
     could make an update's row too large to write while the move it
@@ -705,7 +719,16 @@ the text), so this response is unchanged.
     error, a Worker cut off) leaves the change unaudited. The bounds
     above, and bounded category facet names, remove the ways review
     found for a caller to cause that; moving the rows into their
-    writes' batches is 1b's.
+    writes' batches is 1b's. One way remains, and it is the reason the
+    move should take the decorations with it: they are written after
+    the row commits, one statement a value (`replaceDecorations`), so a
+    PUT naming 6 categories, 20 keywords and 20 tags runs about 57
+    queries, the audit row's last. Cloudflare documents 50 D1 queries
+    a Worker invocation on the Free plan, so on Free such a PUT can
+    commit the row and then fail, with partial decorations and no audit
+    row (found in security review; pre-existing for the decorations,
+    and not reproduced on a Free node). Batching the decorations with
+    the UPDATE and the audit INSERT closes it on any plan.
 
   Without 0062 there is no notice to record and the field is left out;
   a failed read costs the field, never the audit row.
