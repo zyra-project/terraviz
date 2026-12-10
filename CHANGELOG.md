@@ -16,6 +16,42 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1b, public app)
+
+Visitors now see a dataset's data notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+server change, no migration, and no change to the public wire: the app
+reads the `dataNotice` 1a put there. Nothing shows on a node that has
+not assigned notices.
+
+- **The strip:** a dataset with a notice shows it in a strip at the top
+  of the info panel: its icon and label, and a button that opens the
+  full text. It opens by itself the first time a browser sees a given
+  wording, and stays closed after that until the wording changes.
+  Screen readers hear the full text the first time in a page, and the
+  label after that. With several globes, panels sharing a wording are
+  grouped and named ("panel 1, panel 3").
+- **It cannot be hidden (behaviour change):** turning off *Dataset
+  info* in Tools now leaves the strip on screen while a notice is
+  showing, with the rest of the panel hidden. So do a tour on a small
+  screen and an empty panel in a multi-globe layout. Embed mode keeps
+  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`).
+  During a tour a
+  noticed panel sits over the tour's captions and images, and on a
+  narrow screen above the tour's controls.
+- **Elsewhere:** each globe's panel indicator carries the notice's
+  icon, and the globe's name for screen readers carries its label.
+  Catalog cards, the "Right now" card and the Map and Timeline
+  tooltips mark a noticed dataset with its label, and an expanded
+  card shows the full text.
+- **Reading a notice:** the app reads `dataNotice` leniently. It shows
+  a notice longer than this node's own limits, drops characters the
+  node would refuse rather than the notice, and shows an unknown icon
+  as the default. Only a notice with no text is not shown.
+- **Orbit:** the chat button and its dataset prompt now follow the
+  info panel's top edge rather than its height, so a lifted panel no
+  longer covers them.
+
 ## Unreleased - Data notices (Phase 1b, server)
 
 The two server changes 1b needs before visitors are shown a notice

@@ -1678,20 +1678,48 @@ mixed node.
   decision nobody checked (found in review). The importer's preflight
   reads the default the same way, and refuses a run over a default it
   cannot read.
-- `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
-  re-parse on the way in, with the lenient reader parse (added to
-  `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
-  which is right: it serves SOS content.)
-- `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
-  announcement, and the info-panel mode decision. `datasetLoader.ts`
-  mounts it. `main.ts`: the seven call sites through
-  `setInfoPanelMode`. `tour.css`: the strip's place in tour mode.
-- `viewportManager.ts`: indicator icon, the `globeLabel` addition and
-  the any-panel rule. `browseUI.ts`, `heroPanelUI.ts`, and the
-  Map/Timeline tooltips: catalog markers.
-- `src/styles/data-notice.css` (new), `locales/en.json`,
-  `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md` (the
-  "keeps the notice" sentence), and CLAUDE.md module-map rows.
+- *Done (SPA, second PR).* `src/types/index.ts`: `Dataset.dataNotice`.
+  `dataService.wireToDataset`: re-parse on the way in, with the
+  lenient reader parse (`parseDataNoticeForReader`, added to
+  `src/types/data-notice.ts` here), never `parseDataNotice`. It has no
+  length bound, removes the characters the producer refuses rather
+  than refusing the notice, and reads an unusable label or language as
+  absent and an unknown icon as `notice`; only a notice with no text
+  left is dropped. (A `legacy` catalog source has no notices, which is
+  right: it serves SOS content.)
+- *Done (SPA, second PR).* `src/ui/dataNoticeUI.ts` (new): strip,
+  disclosure, versioned memory, announcement, and the info-panel mode
+  decision. Three departures from the plan as written:
+  - **`main.ts` mounts the strip**, not `datasetLoader.ts`, since the
+    strip describes every visible panel and only `main.ts` knows them
+    all. The seven call sites go through `setInfoPanelMode`.
+  - **The announcement is held while the loading screen is up** and
+    said as it fades, in the frame the first-launch privacy notice is
+    said in, and only for a dataset still on screen. Said at load, it
+    went out under the loading screen's status line for a dataset
+    nobody could see yet.
+  - **The tour placement is in `data-notice.css`**, not `tour.css`, so
+    the strip's rules stay in one file. A noticed panel sits over the
+    tour's own overlays at any width, not only at ≤ 768 px, since an
+    author's caption could cover it on a laptop too. It also sits
+    above the tour's controls below 900 px, not only at ≤ 768 px: the
+    controls are centred, and a phone turned sideways (812 px) had
+    them over the end of the notice. The strip runs full width only
+    at ≤ 768 px, where the tour hides the rest of the panel.
+  The Orbit button and its dataset prompt now follow the panel's top
+  rather than its height, since a lifted panel left the button under
+  it. The *Dataset info* switch says, in a description of its own,
+  that a notice stays on screen either way.
+- *Done (SPA, second PR).* `viewportManager.ts`: indicator icon, the
+  `globeLabel` addition and the any-panel rule. `browseUI.ts`,
+  `heroPanelUI.ts`, and the Map/Timeline tooltips: catalog markers,
+  written by shared helpers in `dataNoticeUI.ts` so the label reads
+  one way everywhere. A notice without a label is marked with the
+  app's default label in the page's language, not the notice's.
+- *Done (SPA, second PR).* `src/styles/data-notice.css` (new),
+  `locales/en.json`, `locales/_explanations.json`,
+  `docs/EMBED_URL_GRAMMAR.md` (the "keeps the notice" sentence and a
+  changelog row), and the CLAUDE.md module-map row.
 - **Tests:** unit tests for state, memory, accessible names,
   announcement once per wording, and the preference interaction.
   Screenshot scenes for a dataset with a notice (collapsed and
@@ -1704,6 +1732,17 @@ mixed node.
   and the test that nothing else hides the panel. A smoke assertion
   that the strip is present and expands by keyboard, and one that it
   is still present during a tour at phone width.
+  *SPA (done):* the unit tests above, and the table test reads each
+  row's methods out of `main.ts` and checks they still ask
+  `setInfoPanelMode`. The screenshot budget (45 scenes,
+  `scenes.test.ts`) holds three of the scenes: the strip expanded, a
+  catalog card, and a tour on a phone, each at desktop and mobile
+  width. The rest are smoke assertions, which check more than a
+  picture would: the strip opens and closes by keyboard with focus
+  kept and outlasts the *Dataset info* switch; embed mode and a
+  two-globe layout keep it, with one indicator marked; and during a
+  tour at 390 × 844 and 812 × 375 nothing covers it, it is in view,
+  and it is clear of the tour's controls.
   *Server (done):* every audited dataset write's audit row exists
   exactly when its write lands: none for a publish a transcode stamped
   after the read, a publish whose notice or option changed after the
@@ -2057,7 +2096,7 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 |---|---|---|
 | 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/ui/playbackController.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
-| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
+| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/data-notice.ts`, `src/types/index.ts`, `dataService.ts`, `main.ts`, `chatUI.ts`, `toolsMenuUI.ts`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes, smoke |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
