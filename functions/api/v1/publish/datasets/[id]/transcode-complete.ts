@@ -334,7 +334,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
         ],
         reason: 'transcode_complete',
         upload_id: validated.upload_id,
-        source_digest: validated.source_digest,
       },
     },
   )

@@ -730,16 +730,16 @@ describe('the publish rule’s inputs', () => {
   it('counts an undecided row as showing the default only while a reader can draw that entry', async () => {
     const { env, sqlite } = setup({ count: 1 })
     const db = env.CATALOG_DB
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 0, shows: 'nothing' })
-    await create(env)
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 0, shows: 'nothing' })
+    const entry = (await create(env)).body.notice
     setUndecided(sqlite, 'default')
     // The option with no default entry shows nothing.
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'nothing' })
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'nothing' })
     sqlite.prepare('UPDATE data_notices SET is_default = 1').run()
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'notice' })
-    // A default a hand edit broke shows nothing either.
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'notice' })
+    // A default a hand edit broke shows nothing either, and is named.
     sqlite.prepare("UPDATE data_notices SET text = ''").run()
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'nothing' })
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'nothing', noticeId: entry.id })
   })
 
   it('reads an assigned entry the way the write does', async () => {
@@ -747,19 +747,19 @@ describe('the publish rule’s inputs', () => {
     const db = env.CATALOG_DB
     const research = (await create(env)).body.notice
     await assign(env, { datasetIds: [D(0)], noticeId: research.id })
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'notice' })
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'notice' })
     // An icon this build does not know is drawn with the default one.
     sqlite.prepare("UPDATE data_notices SET icon = 'sparkles'").run()
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'notice' })
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'notice' })
     sqlite.prepare("UPDATE data_notices SET lang = 'not a tag'").run()
-    expect(await readPublishNoticeState(db, D(0))).toEqual({
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({
       libraryCount: 1,
       shows: 'unreadable',
       noticeId: research.id,
     })
     await assign(env, { datasetIds: [D(0)], noticeId: null })
-    expect(await readPublishNoticeState(db, D(0))).toEqual({ libraryCount: 1, shows: 'none' })
-    expect(await readPublishNoticeState(db, 'gone')).toEqual({ libraryCount: 0, shows: 'none' })
+    expect((await readPublishNoticeState(db, D(0))).context).toEqual({ libraryCount: 1, shows: 'none' })
+    expect((await readPublishNoticeState(db, 'gone')).context).toEqual({ libraryCount: 0, shows: 'none' })
   })
 })
 
@@ -777,7 +777,7 @@ describe('a database without 0062', () => {
       expect(res.status).toBe(503)
       expect(((await res.json()) as any).error).toBe('migration_missing')
     }
-    expect(await readPublishNoticeState(env.CATALOG_DB, D(0))).toEqual({ libraryCount: 0, shows: 'none' })
+    expect((await readPublishNoticeState(env.CATALOG_DB, D(0))).context).toEqual({ libraryCount: 0, shows: 'none' })
   })
 })
 

@@ -93,11 +93,16 @@ export interface MutationDeps {
   jobQueue?: JobQueue
 }
 
-/** A publish or retract's dependencies, and who is acting: with
- *  `actor`, the write's audit row is written in its batch. The routes
- *  always pass one; a caller without one (a test) writes no audit row. */
+/** A publish or retract's dependencies, and who is acting, for the
+ *  audit row written in the write's own batch. Required, so a new
+ *  caller has to choose: the routes pass the signed-in publisher, and
+ *  `null`, which writes no audit row, is for tests (found in review). */
 export interface PublishDeps extends MutationDeps {
-  actor?: { id: string }
+  actor: { id: string } | null
+}
+
+function datasetNotFound(id: string): DraftCreateOutcome {
+  return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }] }
 }
 
 /** Job-queue task name for embed work. Stable across phases. */
@@ -1429,7 +1434,7 @@ export async function updateDataset(
 export async function publishDataset(
   env: CatalogEnv,
   id: string,
-  deps: PublishDeps = {},
+  deps: PublishDeps,
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1472,8 +1477,8 @@ export async function publishDataset(
   }
 
   // The data-notice rule's inputs (no library before 0062, so no rule):
-  // what a reader would draw for the row.
-  const noticeState = await readPublishNoticeState(db, id)
+  // what a reader would draw for the row, and a guard holding it.
+  const notice = await readPublishNoticeState(db, id)
   const errors = validateForPublish({
     title: row.title,
     slug: row.slug,
@@ -1487,7 +1492,7 @@ export async function publishDataset(
     legend_ref: row.legend_ref ?? undefined,
     caption_ref: row.caption_ref ?? undefined,
     color_table_ref: row.color_table_ref ?? undefined,
-  }, noticeState)
+  }, notice.context)
   if (errors.length) return { ok: false, status: 400, errors }
 
   const now = new Date().toISOString()
@@ -1496,9 +1501,16 @@ export async function publishDataset(
   // The transcoding check above is repeated in the UPDATE: a transcode
   // stamped after the read would otherwise be published mid-flight, and
   // a failed dispatch's revert would then find a published row whose
-  // data the stamp had blanked (found in security review).
-  const publishGuard = 'COALESCE(transcoding, 0) = 0'
+  // data the stamp had blanked (found in security review). So is the
+  // notice the rule judged: the row's choice, what it resolves to and
+  // whether the library is empty, or a change landing in between could
+  // publish a row the rule would now refuse (found in review).
   const published = await withDataNotices(async withNotices => {
+    const noticeGuard = withNotices ? notice.guard : null
+    const publishGuard = {
+      sql: ['COALESCE(transcoding, 0) = 0', ...(noticeGuard ? [noticeGuard.sql] : [])].join(' AND '),
+      binds: noticeGuard?.binds ?? [],
+    }
     // In the publish's batch, under its guard: written exactly when the
     // row goes public, with the slug and the notice it goes public with.
     const audit = deps.actor
@@ -1509,15 +1521,15 @@ export async function publishDataset(
           now,
           fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
           notice: withNotices,
-          guard: { sql: publishGuard, binds: [] },
+          guard: publishGuard,
         })
       : undefined
     const publish = db
       .prepare(
         `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ?
-          WHERE id = ? AND ${publishGuard}`,
+          WHERE id = ? AND ${publishGuard.sql}`,
       )
-      .bind(now, now, id)
+      .bind(now, now, id, ...publishGuard.binds)
     return writeWithHistory(
       db,
       publish,
@@ -1526,20 +1538,37 @@ export async function publishDataset(
     )
   })
   if (published === 0) {
-    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
-    if (!present) {
-      return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }] }
+    const held = await db
+      .prepare('SELECT COALESCE(transcoding, 0) AS transcoding FROM datasets WHERE id = ?')
+      .bind(id)
+      .first<{ transcoding: number }>()
+    if (!held) return datasetNotFound(id)
+    if (held.transcoding) {
+      return {
+        ok: false,
+        status: 409,
+        errors: [
+          {
+            field: 'transcoding',
+            code: 'transcoding_in_progress',
+            message:
+              'A transcode started while publishing. Wait for the workflow to finish ' +
+              'and the "Transcoding…" badge to clear, then publish.',
+          },
+        ],
+      }
     }
+    // Only the notice guard is left to have held it back.
     return {
       ok: false,
       status: 409,
       errors: [
         {
-          field: 'transcoding',
-          code: 'transcoding_in_progress',
+          field: 'data_notice',
+          code: 'concurrent_update',
           message:
-            'A transcode started while publishing. Wait for the workflow to finish ' +
-            'and the "Transcoding…" badge to clear, then publish.',
+            "This dataset's data notice, or the node's, changed while publishing. " +
+            'Check what it shows now, then publish again.',
         },
       ],
     }
@@ -1553,7 +1582,10 @@ export async function publishDataset(
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: after! }
+  // Deleted after the publish committed: it and its audit row stand,
+  // and the caller is told the row is gone, as an update's is.
+  if (!after) return datasetNotFound(id)
+  return { ok: true, dataset: after }
 }
 
 /**
@@ -1624,7 +1656,7 @@ export async function reindexDataset(
 export async function retractDataset(
   env: CatalogEnv,
   id: string,
-  deps: PublishDeps = {},
+  deps: PublishDeps,
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1674,7 +1706,9 @@ export async function retractDataset(
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: after! }
+  // Deleted after the retract committed: it and its audit row stand.
+  if (!after) return datasetNotFound(id)
+  return { ok: true, dataset: after }
 }
 
 /**

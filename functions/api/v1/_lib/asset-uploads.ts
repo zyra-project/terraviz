@@ -27,7 +27,7 @@
  */
 
 import type { AssetKind } from './r2-store'
-import { changedValue, datasetAuditStatement } from './audit-store'
+import { auditRowText, changedValue, datasetAuditStatement } from './audit-store'
 import { withDataNotices } from './catalog-store'
 // Frame-count cap is shared with the GHA runner + portal
 // uploader via a single source of truth in
@@ -1282,8 +1282,11 @@ export async function clearTranscoding(
   //
   // With `audit`, the `dataset.update` audit row goes in the same
   // transaction under the same binding check, so it exists exactly when
-  // the swap lands, with the data it replaced read from the row as the
-  // swap found it (`changed.data_ref`) and the row's notice.
+  // the swap lands, with the data it replaced (`changed.data_ref`), the
+  // `source_digest` beside the new data and the row's notice, each read
+  // from the row as the swap found it. The digest is not the caller's
+  // claim: the route checks that against its own read, outside this
+  // transaction (found in review).
   return withDataNotices(async withNotices => {
     const alongside = audit
       ? [
@@ -1293,7 +1296,10 @@ export async function clearTranscoding(
             datasetId,
             now,
             metadata: audit.metadata,
-            fromRow: [changedValue('data_ref', dataRef)],
+            fromRow: [
+              changedValue('data_ref', dataRef),
+              { key: 'source_digest', sql: auditRowText('datasets.source_digest') },
+            ],
             notice: withNotices,
             guard: { sql: 'active_transcode_upload_id = ?', binds: [uploadId] },
           }).statement,

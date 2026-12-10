@@ -29,7 +29,7 @@ describe('immutable STAC history', () => {
     const { sqlite, ids, env } = sequenceFixture()
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
     try {
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       const first = await readStacPublication(env)
       expect(first.products).toHaveLength(2)
       const itemIds = first.products.map(product => product.item!.id)
@@ -40,7 +40,7 @@ describe('immutable STAC history', () => {
       expect(first.catalog.links.filter(link => link.rel === 'child')).toHaveLength(1)
       const collections = await serveStac(new Request('https://node.example/api/v1/stac/collections'), env)
       expect(await collections.json()).toMatchObject({ collections: [expect.objectContaining({ id: first.products[0].collection!.id })] })
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       expect((await readStacPublication(env)).products.map(product => product.item!.id)).toEqual(itemIds)
       sqlite.exec("UPDATE datasets SET title='New title', slug='new-slug'")
       const later = await readStacPublication(env)
@@ -58,9 +58,9 @@ describe('immutable STAC history', () => {
     get.mockResolvedValue(null)
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      expect((await publishDataset({ ...env, STAC_ENABLED: undefined, STAC_HISTORY_CAPTURE: undefined }, ids[0])).ok).toBe(true)
+      expect((await publishDataset({ ...env, STAC_ENABLED: undefined, STAC_HISTORY_CAPTURE: undefined }, ids[0], { actor: null })).ok).toBe(true)
       expect(get).not.toHaveBeenCalled()
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       expect(warning).toHaveBeenCalledWith(expect.stringContaining('capture unavailable'), 'STAC frame manifest is missing or inconsistent')
       expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 0 })
     } finally { warning.mockRestore(); sqlite.close() }
@@ -71,10 +71,10 @@ describe('immutable STAC history', () => {
       const { sqlite, ids, env } = sequenceFixture()
       vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
       try {
-        await publishDataset(env, ids[0])
+        await publishDataset(env, ids[0], { actor: null })
         const first = await readStacPublication(env)
         sqlite.exec(`UPDATE datasets SET ${change}`)
-        expect((await publishDataset({ ...env, STAC_HISTORY_CAPTURE: undefined }, ids[0])).ok).toBe(true)
+        expect((await publishDataset({ ...env, STAC_HISTORY_CAPTURE: undefined }, ids[0], { actor: null })).ok).toBe(true)
         vi.mocked(fetch).mockClear()
         for (const operatorReport of [false, true]) {
           const stale = await readStacPublication(env, { operatorReport })
@@ -84,7 +84,7 @@ describe('immutable STAC history', () => {
         }
         expect(fetch).not.toHaveBeenCalled()
         expect((await serveStac(new Request(`https://node.example/api/v1/stac/items/${first.products[0].item!.id}`), env)).status).toBe(404)
-        await publishDataset(env, ids[0])
+        await publishDataset(env, ids[0], { actor: null })
         expect((await readStacPublication(env)).products).toHaveLength(2)
       } finally { sqlite.close() }
     })
@@ -95,7 +95,7 @@ describe('immutable STAC history', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: result === 'failure' ? 503 : 200,
       headers: { 'content-type': result } })))
     try {
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 0 })
     } finally { warning.mockRestore(); sqlite.close() }
   })
@@ -107,7 +107,7 @@ describe('immutable STAC history', () => {
       const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const batch = vi.spyOn(env.CATALOG_DB!, 'batch')
       try {
-        await publishDataset(env, ids[0])
+        await publishDataset(env, ids[0], { actor: null })
         const first = await readStacPublication(env)
         sqlite.prepare('UPDATE datasets SET frame_source_filenames_ref=? WHERE id=?').run('r2:new-manifest.json', ids[0])
         if (scenario === 'missing') vi.mocked(env.CATALOG_R2!.get).mockResolvedValueOnce(null)
@@ -118,7 +118,7 @@ describe('immutable STAC history', () => {
           return new Response(null, { headers: { 'content-type': 'image/png' } })
         })
         const captureEnv = scenario === 'disabled' ? { ...env, STAC_HISTORY_CAPTURE: undefined } : env
-        expect((await publishDataset(captureEnv, ids[0])).ok).toBe(true)
+        expect((await publishDataset(captureEnv, ids[0], { actor: null })).ok).toBe(true)
         for (const operatorReport of [false, true]) {
           const result = await readStacPublication(env, { operatorReport })
           expect(result.products.map(product => product.item!.id)).toEqual([ids[1]])
@@ -126,7 +126,7 @@ describe('immutable STAC history', () => {
         }
         expect((await serveStac(new Request(`https://node.example/api/v1/stac/items/${first.products[0].item!.id}`), env)).status).toBe(404)
         expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
-        await publishDataset(env, ids[0])
+        await publishDataset(env, ids[0], { actor: null })
         expect((await readStacPublication(env)).products).toHaveLength(3)
       } finally { batch.mockRestore(); warning.mockRestore(); sqlite.close() }
     })
@@ -137,7 +137,7 @@ describe('immutable STAC history', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
     const batch = vi.spyOn(env.CATALOG_DB!, 'batch').mockRejectedValueOnce(new Error('History storage unavailable'))
     try {
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 0 })
       expect(warning).toHaveBeenCalledWith(expect.stringContaining('history transaction failed'), 'History storage unavailable')
     } finally { batch.mockRestore(); warning.mockRestore(); sqlite.close() }
@@ -196,7 +196,7 @@ describe('immutable STAC history', () => {
     const { sqlite, ids, env } = sequenceFixture()
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
     try {
-      await publishDataset(env, ids[0])
+      await publishDataset(env, ids[0], { actor: null })
       const first = await readStacPublication(env)
       sqlite.exec("UPDATE datasets SET title='Corrected title', abstract='Corrected description', license_spdx='CC0-1.0', attribution_text='Corrected attribution'")
       const edited = await readStacPublication(env)
@@ -207,11 +207,11 @@ describe('immutable STAC history', () => {
           assets: first.products[index].item!.assets, properties: { datetime: first.products[index].item!.properties.datetime,
             title: first.products[index].item!.properties.title, license: 'CC0-1.0', 'terraviz:attribution': 'Corrected attribution' } })
       }
-      await publishDataset(env, ids[0])
+      await publishDataset(env, ids[0], { actor: null })
       expect((await readStacPublication(env)).products.map(product => product.item!.id)).toEqual(first.products.map(product => product.item!.id))
       expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
       sqlite.exec("UPDATE datasets SET start_time='2026-01-03T00:00:00Z', end_time='2026-01-04T00:00:00Z'")
-      await publishDataset(env, ids[0])
+      await publishDataset(env, ids[0], { actor: null })
       const revised = await readStacPublication(env)
       expect(revised.products).toHaveLength(2)
       expect(revised.products.map(product => product.item!.properties.datetime)).toEqual(['2026-01-03T00:00:00.000Z', '2026-01-04T00:00:00.000Z'])
@@ -267,7 +267,7 @@ describe('immutable STAC history', () => {
       expect(first.products[0].item!.id).toContain('-revision-')
       expect(first.products[0].item!.assets.data).not.toHaveProperty('file:checksum')
       sqlite.exec("UPDATE datasets SET title='Corrected workflow title', abstract='Corrected description'")
-      expect((await publishDataset(configured, ids[0])).ok).toBe(true)
+      expect((await publishDataset(configured, ids[0], { actor: null })).ok).toBe(true)
       const corrected = await readStacPublication(configured)
       expect(corrected.products[0].item).toEqual(first.products[0].item)
       expect(corrected.products[0].collection!.title).toBe('Corrected workflow title')
@@ -275,8 +275,8 @@ describe('immutable STAC history', () => {
       const secondUpload = '01ARZ3NDEKTSV4RRFFQ69G5FAW'
       sqlite.prepare('UPDATE datasets SET data_ref=?, start_time=?, end_time=?').run(
         `r2:videos/${ids[0]}/${secondUpload}/master.m3u8`, '2026-01-03T00:00:00Z', '2026-01-04T00:00:00Z')
-      expect((await publishDataset(configured, ids[0])).ok).toBe(true)
-      expect((await publishDataset(configured, ids[0])).ok).toBe(true)
+      expect((await publishDataset(configured, ids[0], { actor: null })).ok).toBe(true)
+      expect((await publishDataset(configured, ids[0], { actor: null })).ok).toBe(true)
       const later = await readStacPublication(configured)
       expect(later.products).toHaveLength(2)
       const oldItem = later.products.find(product => product.item!.id === first.products[0].item!.id)!.item!
@@ -299,14 +299,14 @@ describe('immutable STAC history', () => {
       expect(await prepareWorkflowHistory(configured, { ...current, transcoding: 1 }, now)).toBeNull()
       expect(await prepareWorkflowHistory(configured, { ...current, visibility: 'private' }, now)).toBeNull()
       sqlite.prepare('UPDATE datasets SET data_ref=?').run(`r2:videos/${ids[0]}/01ARZ3NDEKTSV4RRFFQ69G5FAX/master.m3u8`)
-      expect((await publishDataset({ ...configured, STAC_HISTORY_CAPTURE: undefined }, ids[0])).ok).toBe(true)
+      expect((await publishDataset({ ...configured, STAC_HISTORY_CAPTURE: undefined }, ids[0], { actor: null })).ok).toBe(true)
       for (const operatorReport of [false, true]) {
         const stale = await readStacPublication(configured, { operatorReport })
         expect(stale.products).toEqual([])
         expect(stale.report).toEqual([{ id: ids[0], included: false, reasons: ['history_stale'], items_included: 0, items_total: 3 }])
       }
       expect((await serveStac(new Request(`https://node.example/api/v1/stac/items/${oldItem.id}`), configured)).status).toBe(404)
-      await publishDataset(configured, ids[0])
+      await publishDataset(configured, ids[0], { actor: null })
       expect((await readStacPublication(configured)).products).toHaveLength(3)
     } finally { sqlite.close() }
   })
@@ -318,7 +318,7 @@ describe('immutable STAC history', () => {
       manifest.splice(0, manifest.length, ...Array.from({ length: 45 }, (_, index) => ({ index,
         filename: `${index}.png`, digest: `sha256:${index.toString(16).padStart(64, '0')}` })))
       sqlite.exec("UPDATE datasets SET frame_count=45, end_time='2026-02-14T00:00:00Z'")
-      expect((await publishDataset(env, ids[0])).ok).toBe(true)
+      expect((await publishDataset(env, ids[0], { actor: null })).ok).toBe(true)
       expect(fetch).toHaveBeenCalledTimes(45)
       vi.mocked(fetch).mockClear()
       const publication = await readStacPublication(env)

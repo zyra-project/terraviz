@@ -209,33 +209,58 @@ export async function getDataNotice(db: D1Database, id: string): Promise<DataNot
  * What the publish rule needs (`validateForPublish`): how many notices
  * the library holds, and what a reader would draw for dataset `id`,
  * asked the way the write asks of an entry it is sent
- * ({@link noticeEntryState}). The notice the row resolves to, through
- * the read path's own rule, counts only if a reader can draw it: an
- * undecided row whose default entry is marked `unreadable` shows
- * nothing, and so does a row assigned an entry a hand edit broke since
- * (found reviewing 1a's decisions). A row that is gone reads as having
- * nothing to check; its publish then finds no row.
+ * ({@link noticeEntryState}, the producer's strict parse, so it errs
+ * toward refusing a publish a lenient reader could have drawn, never
+ * the reverse). The notice the row resolves to, through the read
+ * path's own rule, counts only if a reader can draw it: an undecided
+ * row whose default entry is marked `unreadable` shows nothing (and
+ * `noticeId` names that default), and so does a row assigned an entry
+ * a hand edit broke since (found reviewing 1a's decisions). A row that
+ * is gone reads as having nothing to check; its publish then finds no
+ * row.
+ *
+ * `guard` holds what was read for the publish's own condition: the
+ * row's choice, the notice it resolves to and whether the library is
+ * empty, so a change landing between this read and the publish (the
+ * node option turned off, the default moved) holds the publish back
+ * rather than letting it go public on a rule it no longer meets (found
+ * in review). An entry's wording is not held: no API write makes one
+ * unreadable. `null` without 0062, or for a row that is gone.
  */
-export async function readPublishNoticeState(db: D1Database, id: string): Promise<PublishNoticeContext> {
+export async function readPublishNoticeState(
+  db: D1Database,
+  id: string,
+): Promise<{ context: PublishNoticeContext; guard: { sql: string; binds: unknown[] } | null }> {
   try {
     const row = await db
       .prepare(
-        `SELECT ${ENTRY_STATE_COLUMNS}, datasets.data_notice_id AS assigned,
+        `SELECT ${ENTRY_STATE_COLUMNS}, n.id AS id, datasets.data_notice_id AS assigned,
                 datasets.data_notice_decided_at IS NOT NULL AS decided,
                 (SELECT COUNT(*) FROM data_notices) AS library_count
            FROM datasets LEFT JOIN data_notices AS n ON n.id = ${RESOLVED_DATA_NOTICE_ID_SQL}
           WHERE datasets.id = ?`,
       )
       .bind(id)
-      .first<EntryStateRow & { assigned: string | null; decided: number; library_count: number }>()
-    if (!row) return { libraryCount: 0, shows: 'none' }
+      .first<EntryStateRow & { id: string | null; assigned: string | null; decided: number; library_count: number }>()
+    if (!row) return { context: { libraryCount: 0, shows: 'none' }, guard: null }
     const libraryCount = Number(row.library_count ?? 0)
-    if (noticeEntryState(row) === 'ok') return { libraryCount, shows: 'notice' }
-    if (row.assigned !== null) return { libraryCount, shows: 'unreadable', noticeId: row.assigned }
-    return { libraryCount, shows: row.decided ? 'none' : 'nothing' }
+    const guard = {
+      sql: `datasets.data_notice_id IS ? AND (datasets.data_notice_decided_at IS NOT NULL) = ?
+        AND ${RESOLVED_DATA_NOTICE_ID_SQL} IS ? AND (EXISTS (SELECT 1 FROM data_notices)) = ?`,
+      binds: [row.assigned, row.decided ? 1 : 0, row.id ?? null, libraryCount > 0 ? 1 : 0],
+    }
+    const context = (): PublishNoticeContext => {
+      if (noticeEntryState(row) === 'ok') return { libraryCount, shows: 'notice' }
+      if (row.assigned !== null) return { libraryCount, shows: 'unreadable', noticeId: row.assigned }
+      if (row.decided) return { libraryCount, shows: 'none' }
+      // Undecided and showing nothing; name the default when it is the
+      // reason (present, and unreadable).
+      return row.id ? { libraryCount, shows: 'nothing', noticeId: row.id } : { libraryCount, shows: 'nothing' }
+    }
+    return { context: context(), guard }
   } catch (err) {
     // No 0062: no library, so the rule has nothing to enforce.
-    if (isMissingDataNoticeSchema(err)) return { libraryCount: 0, shows: 'none' }
+    if (isMissingDataNoticeSchema(err)) return { context: { libraryCount: 0, shows: 'none' }, guard: null }
     throw err
   }
 }

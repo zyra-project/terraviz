@@ -73,6 +73,16 @@ interface TranscodeFailedBody {
   error_summary: string | null
 }
 
+/** What a release's `dataset.update` audit row records of the call. */
+function failureAuditMetadata(body: TranscodeFailedBody): Record<string, unknown> {
+  return {
+    fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
+    reason: 'transcode_failed',
+    upload_id: body.upload_id,
+    error_summary: body.error_summary,
+  }
+}
+
 function validateBody(raw: unknown): TranscodeFailedBody | { error: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { error: 'Request body must be an object.' }
@@ -138,7 +148,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     // clear), release it too so the row can't be left half-locked.
     // Otherwise it's a clean no-op.
     if (existing.active_transcode_upload_id === validated.upload_id) {
-      await abandonTranscoding(db, id, validated.upload_id, new Date().toISOString())
+      // Audited like the release below: it clears the same columns.
+      await abandonTranscoding(db, id, validated.upload_id, new Date().toISOString(), {
+        actorId: publisher.id,
+        metadata: failureAuditMetadata(validated),
+      })
       const refreshed = await db
         .prepare(`SELECT * FROM datasets WHERE id = ?`)
         .bind(id)
@@ -167,12 +181,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   // lock is released.
   const changes = await abandonTranscoding(db, id, validated.upload_id, now, {
     actorId: publisher.id,
-    metadata: {
-      fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
-      reason: 'transcode_failed',
-      upload_id: validated.upload_id,
-      error_summary: validated.error_summary,
-    },
+    metadata: failureAuditMetadata(validated),
   })
   if (changes === 0) {
     // The binding moved between the SELECT and the UPDATE (a newer

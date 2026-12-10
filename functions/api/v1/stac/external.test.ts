@@ -50,7 +50,7 @@ it.skipIf(process.env.STAC_EXTERNAL !== 'true')('passes the pinned official STAC
     sqlite.prepare('UPDATE node_identity SET base_url=?').run(origin)
     sqlite.prepare("UPDATE datasets SET slug='validator-sequence',frame_count=120,frame_extension='png',frame_source_filenames_ref='r2:manifest.json',period='P1D',format='video/mp4',end_time='2026-05-01T00:00:00Z' WHERE id=?").run(ids[0])
     env.R2_PUBLIC_BASE = 'https://data.example'
-    expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
+    expect(await publishDataset(env, ids[0], { actor: null })).toMatchObject({ ok: true })
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const response = await new Promise<{ status: number | undefined; body: string; contentType: string | undefined }>((resolve, reject) => {

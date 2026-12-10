@@ -200,7 +200,7 @@ describe('POST .../transcode-complete — happy path', () => {
           bbox_provenance='measured', bbox_evidence='Source metadata', bbox_n=30, bbox_s=-30, bbox_w=-60, bbox_e=60,
           start_time='2026-01-01T00:00:00Z', end_time='2026-01-02T00:00:00Z',
           data_ref='r2:videos/${datasetId}/01ARZ3NDEKTSV4RRFFQ69G5FAV/master.m3u8'`)
-        expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+        expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
         const first = await readStacPublication(configured)
         expect(first.report).toEqual([{ id: datasetId, included: true, reasons: [], items_included: 1, items_total: 1 }])
         expect(first.products).toHaveLength(1)
@@ -211,12 +211,12 @@ describe('POST .../transcode-complete — happy path', () => {
         expect((await stampTranscodingForVideoSource(env.CATALOG_DB, datasetId, upload!, '2026-10-02T12:00:00Z')).changes).toBe(1)
         if (scenario === 'new-source-failed') {
           expect(await abandonTranscoding(env.CATALOG_DB, datasetId, uploadId, '2026-10-02T12:01:00Z')).toBe(1)
-          expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+          expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
           const stale = await readStacPublication(configured, { operatorReport: true })
           expect(stale.report[0].reasons).toEqual(['history_stale', 'spatial_unknown', 'temporal_unknown'])
           expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
           sqlite.exec("UPDATE datasets SET start_time='2026-01-01T00:00:00Z', end_time='2026-01-02T00:00:00Z', temporal_semantics='represented', temporal_evidence='Source metadata', bbox_provenance='measured', bbox_evidence='Source metadata'")
-          expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+          expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
           expect((await readStacPublication(configured)).products[0].item).toEqual(first.products[0].item)
           expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
           return
@@ -226,7 +226,7 @@ describe('POST .../transcode-complete — happy path', () => {
           expect(await abandonTranscoding(env.CATALOG_DB, datasetId, uploadId, '2026-10-02T12:01:00Z')).toBe(1)
           expect(sqlite.prepare('SELECT source_digest FROM datasets').get()).toEqual({ source_digest: null })
           expect((await readStacPublication(configured)).report[0]).toMatchObject({ included: true, reasons: [], items_included: 1, items_total: 1 })
-          expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+          expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
           const unchanged = await readStacPublication(configured)
           expect(unchanged.products[0].item).toEqual(first.products[0].item)
           expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
@@ -260,7 +260,7 @@ describe('POST .../transcode-complete — happy path', () => {
           expect(warning).toHaveBeenCalledWith('[stac-history] capture skipped for published dataset:', datasetId,
             expect.stringMatching(/spatial_unknown.*temporal_unknown/))
           warning.mockClear()
-          expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+          expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
           expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
           expect((await readStacPublication(configured, { operatorReport: true })).report[0].reasons)
             .toEqual(['history_stale', 'spatial_unknown', 'temporal_unknown'])
@@ -268,7 +268,7 @@ describe('POST .../transcode-complete — happy path', () => {
             expect.stringMatching(/spatial_unknown.*temporal_unknown/))
           sqlite.exec("UPDATE datasets SET temporal_semantics='represented', temporal_evidence='New source metadata', bbox_provenance='measured', bbox_evidence='New source metadata'")
         }
-        expect((await publishDataset(configured, datasetId)).ok).toBe(true)
+        expect((await publishDataset(configured, datasetId, { actor: null })).ok).toBe(true)
         const recovered = await readStacPublication(configured)
         expect(recovered.products).toHaveLength(2)
         expect(recovered.report[0].reasons).toEqual([])
@@ -403,14 +403,16 @@ describe('POST .../transcode-complete — happy path', () => {
     const { sqlite, datasetId, uploadId, env } = setupEnv()
     const db = env.CATALOG_DB
     const MOVED = 'url:https://example.com/edited-meanwhile.png'
+    const MOVED_DIGEST = 'sha256:' + 'e'.repeat(64)
     let raced = false
     const racing = {
       ...db,
       prepare(sql: string) {
-        // A data change lands between the route's read and the swap.
+        // A data change lands between the route's read (which checked
+        // the digest) and the swap.
         if (!raced && sql.trimStart().startsWith('INSERT INTO audit_events')) {
           raced = true
-          sqlite.prepare('UPDATE datasets SET data_ref = ? WHERE id = ?').run(MOVED, datasetId)
+          sqlite.prepare('UPDATE datasets SET data_ref = ?, source_digest = ? WHERE id = ?').run(MOVED, MOVED_DIGEST, datasetId)
         }
         return db.prepare(sql)
       },
@@ -424,10 +426,10 @@ describe('POST .../transcode-complete — happy path', () => {
       .prepare(`SELECT metadata_json FROM audit_events WHERE subject_id = ? AND action = 'dataset.update'`)
       .all(datasetId) as Array<{ metadata_json: string }>
     expect(audits).toHaveLength(1)
-    expect(JSON.parse(audits[0].metadata_json).changed.data_ref).toEqual({
-      from: MOVED,
-      to: `r2:videos/${datasetId}/${uploadId}/master.m3u8`,
-    })
+    const meta = JSON.parse(audits[0].metadata_json)
+    expect(meta.changed.data_ref).toEqual({ from: MOVED, to: `r2:videos/${datasetId}/${uploadId}/master.m3u8` })
+    // The digest beside the new data, not the caller's claim.
+    expect(meta.source_digest).toBe(MOVED_DIGEST)
   })
 
   it('swaps and audits nothing when a newer upload takes the binding after the read', async () => {

@@ -167,6 +167,13 @@ describe('POST .../transcode-failed', () => {
       .prepare(`SELECT active_transcode_upload_id FROM datasets WHERE id = ?`)
       .get(datasetId) as { active_transcode_upload_id: string | null }
     expect(row.active_transcode_upload_id).toBeNull()
+    // It clears the binding and the digest, so it is audited as the
+    // release is (found in review).
+    const audits = sqlite
+      .prepare(`SELECT action, metadata_json FROM audit_events WHERE subject_id = ?`)
+      .all(datasetId) as Array<{ action: string; metadata_json: string }>
+    expect(audits.map(a => a.action)).toEqual(['dataset.update'])
+    expect(JSON.parse(audits[0].metadata_json)).toMatchObject({ reason: 'transcode_failed', upload_id: uploadId })
   })
 
   it('refuses (409) when a newer upload owns the active transcode', async () => {
