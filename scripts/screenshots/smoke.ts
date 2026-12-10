@@ -29,7 +29,7 @@ import type { Browser, Page } from 'playwright'
 import { gotoApp, launchBrowser, withScenePage } from './core/browser'
 import { installFixtures, type FixtureRule } from './core/fixtures'
 import { attachSignalCollectors } from './core/signals'
-import { catalogFixtures } from './fixtures/catalog'
+import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogFixtures, dataNoticeFixtures } from './fixtures/catalog'
 import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
@@ -429,6 +429,89 @@ const checks: Check[] = [
       })
       assert(rule.hiddenInEmbed, 'embed mode should hide a shown #chat-trigger')
       assert(rule.shownWithChatFlag, '?chat=1 (embed-show-chat) should un-hide #chat-trigger')
+    },
+  },
+  {
+    // `docs/DATA_DISCLAIMER_PLAN.md` 1b. A strip that never appeared, a
+    // disclosure that took focus away, or a Dataset info switch that
+    // hid the notice with the panel would each pass every unit test of
+    // the parts.
+    name: 'a data notice opens and closes by keyboard, and outlasts the Dataset info switch',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      const toggle = page.locator('.data-notice-toggle')
+      await toggle.waitFor({ state: 'visible' })
+      // First contact opens it by itself.
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      assert(await page.locator('#data-notice-text').isHidden(), 'Enter should close the notice text')
+      await page.keyboard.press(' ')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      assert(await page.locator('#data-notice-text').isVisible(), 'Space should open the notice text')
+      const focused = await page.evaluate(() => document.activeElement?.classList.contains('data-notice-toggle'))
+      assert(focused, 'focus should stay on the notice button through both presses')
+
+      // Switching Dataset info off hides the header and details, never
+      // the notice.
+      await page.locator('#tools-menu-toggle').click()
+      await page.locator('#tools-menu-info').click()
+      await page.locator('#info-panel.info-panel--strip').waitFor()
+      assert(await toggle.isVisible(), 'the notice should stay when Dataset info is off')
+      assert(await page.locator('#info-header').isHidden(), 'Dataset info off should hide the header')
+    },
+  },
+  {
+    name: 'embed mode and a second globe keep the data notice',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?embed=1`)
+      await page.locator('body.embed-mode').waitFor()
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?layout=2h`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      await page.locator('.viewport-indicator--noticed').waitFor({ state: 'visible' })
+      const noticed = await page.locator('.viewport-indicator--noticed').count()
+      assert(noticed === 1, `one panel's indicator should carry the notice, not ${noticed}`)
+      const names = await page.locator('.data-notice-panels').allTextContents()
+      assert(names.includes('panel 1'), `the strip should name panel 1, not ${JSON.stringify(names)}`)
+    },
+  },
+  {
+    // A tour hides the info panel at 768 px and below, and its own
+    // captions and controls sit over the globe at any width; the plan
+    // asks for both a phone and a phone turned sideways, since a bug
+    // that shows only in one passes a check in the other.
+    name: 'a tour leaves the data notice on screen and uncovered, upright and sideways',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      for (const size of [{ width: 390, height: 844 }, { width: 812, height: 375 }]) {
+        await page.setViewportSize(size)
+        await gotoApp(page, `/dataset/${NOTICE_TOUR_ID}`)
+        await page.locator('body.tour-active').waitFor()
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        const where = `${size.width}x${size.height}`
+        const layout = await page.evaluate(() => {
+          const toggle = document.querySelector('.data-notice-toggle')!.getBoundingClientRect()
+          const x = toggle.left + toggle.width / 2
+          const y = toggle.top + toggle.height / 2
+          const hit = document.elementFromPoint(x, y)
+          const controls = document.getElementById('tour-controls')?.getBoundingClientRect()
+          const notice = document.getElementById('data-notice')!.getBoundingClientRect()
+          return {
+            onTop: !!hit?.closest('#data-notice'),
+            inView: toggle.top >= 0 && toggle.bottom <= window.innerHeight,
+            clearOfControls: !controls || controls.height === 0 || notice.bottom <= controls.top + 1
+              || notice.right <= controls.left || notice.left >= controls.right,
+          }
+        })
+        assert(layout.inView, `${where}: the notice should be on screen during a tour`)
+        assert(layout.onTop, `${where}: nothing should cover the notice during a tour`)
+        assert(layout.clearOfControls, `${where}: the notice should sit clear of the tour controls`)
+      }
     },
   },
   {

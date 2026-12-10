@@ -53,6 +53,8 @@ interface WireDatasetFixture {
     units?: string
     transparentRange?: number
   }
+  /** An operator's data notice (`docs/DATA_DISCLAIMER_PLAN.md`). */
+  dataNotice?: { label: string | null; text: string; lang: string | null; icon: string }
 }
 
 const WORLDWIDE = { n: 90, s: -90, w: -180, e: 180 }
@@ -124,6 +126,59 @@ const DATASETS: WireDatasetFixture[] = [
     boundingBox: WORLDWIDE,
   },
 ]
+
+/** A dataset carrying GSL's data notice, and a tour that loads it. */
+export const NOTICE_DATASET_ID = 'INTERNAL_NOTICE_SMOKE'
+export const NOTICE_TOUR_ID = 'INTERNAL_NOTICE_TOUR'
+const NOTICE_TOUR_URL = '/api/fixtures/notice-tour.json'
+
+const NOTICE_DATASETS: WireDatasetFixture[] = [
+  {
+    id: NOTICE_DATASET_ID,
+    title: 'Experimental Smoke Forecast',
+    format: 'image/png',
+    dataLink: '/assets/equirect-sample.png',
+    organization: 'NOAA GSL',
+    abstractTxt: 'Near-surface smoke from an experimental research forecast.',
+    tags: ['Atmosphere'],
+    boundingBox: { n: 55, s: 20, w: -130, e: -60 },
+    dataNotice: {
+      label: 'RESEARCH PURPOSES ONLY',
+      text:
+        'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+        'related to the safety of life and property. There is NO GUARANTEE that the data will be updated or ' +
+        'that this product will continue to be available.',
+      lang: 'en',
+      icon: 'research',
+    },
+  },
+  {
+    id: NOTICE_TOUR_ID,
+    title: 'Experimental Smoke Tour',
+    format: 'tour/json',
+    dataLink: NOTICE_TOUR_URL,
+    organization: 'NOAA GSL',
+    abstractTxt: 'A tour that loads the experimental smoke forecast.',
+    tags: ['Tours'],
+  },
+]
+
+/**
+ * The catalog with a noticed dataset and a tour that loads it, ahead of
+ * `base`. Rules match first to last, so the catalog rule here wins for
+ * the data notice's scenes and checks, and every other scene keeps its
+ * catalog, and its baseline, unchanged.
+ */
+export function dataNoticeFixtures(base: FixtureRule[]): FixtureRule[] {
+  return [
+    { url: '/api/v1/catalog', json: { datasets: [...DATASETS, ...NOTICE_DATASETS] } },
+    {
+      url: NOTICE_TOUR_URL,
+      json: { tourTasks: [{ loadDataset: { id: NOTICE_DATASET_ID } }, { pauseForInput: '' }] },
+    },
+    ...base,
+  ]
+}
 
 /** Route-stub rules for the catalog + tours endpoints. */
 export function catalogFixtures(): FixtureRule[] {
