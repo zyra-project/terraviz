@@ -884,6 +884,25 @@ describe('runImportSnapshot --data-notice', () => {
     expect(handles.createDataset).not.toHaveBeenCalled()
   })
 
+  it('refuses the option on over a default that cannot be read, which shows nothing', async () => {
+    const shown = { notices: [{ ...NOTICE, isDefault: true, problem: 'unreadable' }], undecided: 'default' as const }
+    const undecided = fakeClient(shown)
+    const { ctx, err } = makeCtx(undecided.client)
+    expect(await runImportSnapshot(ctx)).toBe(2)
+    expect(undecided.handles.createDataset).not.toHaveBeenCalled()
+    expect(err.text()).toContain(`default data notice (${NOTICE.label}) can't be read`)
+    expect(err.text()).not.toContain('--data-notice=none')
+
+    // None is still taking it off, and the advice no longer points at
+    // the run just refused.
+    const none = fakeClient({ ...shown, role: 'service' })
+    const refused = makeCtx(none.client, { 'data-notice': 'none' })
+    expect(await runImportSnapshot(refused.ctx)).toBe(3)
+    expect(none.handles.createDataset).not.toHaveBeenCalled()
+    expect(refused.err.text()).toContain("That default can't be read")
+    expect(refused.err.text()).not.toContain('Import without --data-notice instead')
+  })
+
   it('refuses an id the library does not hold, listing what it does', async () => {
     const { client, handles } = fakeClient({ notices: [{ ...NOTICE, isDefault: true }] })
     const { ctx, err } = makeCtx(client, { 'data-notice': 'NOPE' })

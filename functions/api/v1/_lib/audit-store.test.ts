@@ -2,18 +2,28 @@
 // Copyright 2026 The Zyra Project
 
 /**
- * Unit tests for the `audit-store` helper. The four route-layer
- * call sites also have integration tests in
- * `functions/api/v1/publish/datasets.test.ts` that assert on the
- * resulting row shape; these tests cover the helper in isolation —
- * specifically the no-throw guarantee on a failing insert, and the
- * data notice every dataset row records (question 19 of
- * `docs/DATA_DISCLAIMER_PLAN.md`), which a failed read costs the field
- * of and never the row.
+ * Unit tests for the `audit-store` helpers. The route-layer call sites
+ * also have integration tests in
+ * `functions/api/v1/publish/datasets.test.ts` and
+ * `data-notice-choice.test.ts` that assert on the resulting rows; these
+ * cover the helpers in isolation: `writeAuditEvent`'s no-throw
+ * guarantee on a failing insert, and the dataset audit row built in SQL
+ * for its write's own batch, with the data notice every dataset row
+ * records (question 19 of `docs/DATA_DISCLAIMER_PLAN.md`).
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { AUDIT_TEXT_MAX, boundAuditText, writeAuditEvent, writeDatasetAudit } from './audit-store'
+import {
+  AUDIT_TEXT_MAX,
+  auditRowText,
+  auditRowWritten,
+  boundAuditText,
+  changedValue,
+  datasetAuditNoticeStatement,
+  datasetAuditStatement,
+  writeAuditEvent,
+} from './audit-store'
+import { isMissingDataNoticeSchema } from './catalog-store'
 import { asD1, seedFixtures } from './test-helpers'
 
 function makeDb() {
@@ -90,50 +100,13 @@ describe('writeAuditEvent', () => {
   })
 })
 
-describe('writeDatasetAudit', () => {
-  it('stamps actor_kind=publisher and subject_kind=dataset', async () => {
-    const db = makeDb()
-    const id = await writeDatasetAudit(
-      db,
-      { id: 'PUB456', role: 'admin' },
-      'dataset.publish',
-      'DS02',
-      { slug: 'auto' },
-    )
-    const row = await db
-      .prepare(
-        `SELECT actor_kind, subject_kind, metadata_json FROM audit_events WHERE id = ?`,
-      )
-      .bind(id!)
-      .first<{ actor_kind: string; subject_kind: string; metadata_json: string }>()
-    expect(row!.actor_kind).toBe('publisher')
-    expect(row!.subject_kind).toBe('dataset')
-    expect(JSON.parse(row!.metadata_json)).toEqual({ slug: 'auto' })
-  })
-
-  it('writes a NULL metadata_json when no metadata is supplied', async () => {
-    const db = makeDb()
-    const id = await writeDatasetAudit(
-      db,
-      { id: 'PUB456', role: 'admin' },
-      'dataset.retract',
-      'DS03',
-    )
-    const row = await db
-      .prepare(`SELECT metadata_json FROM audit_events WHERE id = ?`)
-      .bind(id!)
-      .first<{ metadata_json: string | null }>()
-    expect(row!.metadata_json).toBeNull()
-  })
-})
-
-describe('writeDatasetAudit: the notice', () => {
-  const PUB = { id: 'PUB456', role: 'admin' }
+describe('datasetAuditStatement', () => {
+  const NOW = '2026-12-10T00:00:00.000Z'
   const OLD = '2026-01-01T00:00:00.000Z'
 
   /** A database with one dataset holding the given choice, and one
    *  library entry, `N1`. */
-  function withDataset(notice: { id: string | null; decided: boolean }) {
+  function withDataset(notice: { id: string | null; decided: boolean } = { id: null, decided: false }) {
     const sqlite = seedFixtures({ count: 1 })
     sqlite
       .prepare(
@@ -150,74 +123,189 @@ describe('writeDatasetAudit: the notice', () => {
     sqlite
       .prepare('UPDATE datasets SET data_notice_id = ?, data_notice_decided_at = ?')
       .run(notice.id, notice.decided ? OLD : null)
-    const { id } = sqlite.prepare('SELECT id FROM datasets').get() as { id: string }
-    return { db: asD1(sqlite), id }
+    const row = sqlite.prepare('SELECT id, slug FROM datasets').get() as { id: string; slug: string }
+    return { sqlite, db: asD1(sqlite), ...row }
   }
 
-  async function metadataOf(db: D1Database, id: string | null) {
-    const row = await db
-      .prepare('SELECT metadata_json FROM audit_events WHERE id = ?')
-      .bind(id)
-      .first<{ metadata_json: string | null }>()
-    return row?.metadata_json == null ? null : JSON.parse(row.metadata_json)
+  function rowsOf(sqlite: ReturnType<typeof seedFixtures>) {
+    return (
+      sqlite
+        .prepare('SELECT actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at FROM audit_events')
+        .all() as Array<{ metadata_json: string | null } & Record<string, unknown>>
+    ).map(row => ({ ...row, metadata: row.metadata_json == null ? null : JSON.parse(row.metadata_json) }))
   }
 
-  it('records the notice the dataset shows, read as the row is written', async () => {
-    const { db, id } = withDataset({ id: 'N1', decided: true })
-    expect(await metadataOf(db, await writeDatasetAudit(db, PUB, 'dataset.retract', id))).toEqual({
-      notice: { choice: 'N1', shown: 'N1' },
+  it('writes the row from the dataset it names, at the write time', async () => {
+    const { sqlite, db, id, slug } = withDataset({ id: 'N1', decided: true })
+    const audit = datasetAuditStatement(db, {
+      actorId: 'P',
+      action: 'dataset.publish',
+      datasetId: id,
+      now: NOW,
+      metadata: { reason: 'test' },
+      fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
+      notice: true,
     })
-    const none = withDataset({ id: null, decided: true })
-    expect(
-      await metadataOf(none.db, await writeDatasetAudit(none.db, PUB, 'dataset.update', none.id, { fields: [] })),
-    ).toEqual({
-      fields: [],
-      notice: { choice: 'none', shown: null },
-    })
+    expect(audit.id).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
+    await db.batch([audit.statement])
+    expect(rowsOf(sqlite)).toEqual([
+      expect.objectContaining({
+        actor_kind: 'publisher',
+        actor_id: 'P',
+        action: 'dataset.publish',
+        subject_kind: 'dataset',
+        subject_id: id,
+        created_at: NOW,
+        metadata: { reason: 'test', slug, notice: { choice: 'N1', shown: 'N1' } },
+      }),
+    ])
   })
 
-  function failingRead(db: D1Database, message: string): D1Database {
-    return {
-      ...db,
-      prepare(sql: string) {
-        if (sql.startsWith('SELECT')) throw new Error(message)
-        return db.prepare(sql)
-      },
-    } as D1Database
-  }
+  it('writes nothing where the row is missing or its guard does not hold', async () => {
+    const { sqlite, db, id } = withDataset()
+    const write = (datasetId: string, guard?: { sql: string; binds: unknown[] }) =>
+      db.batch([datasetAuditStatement(db, { actorId: 'P', action: 'dataset.retract', datasetId, now: NOW, notice: true, guard }).statement])
+    await write('MISSING')
+    await write(id, { sql: 'published_at IS NULL', binds: [] })
+    await write(id, { sql: 'slug = ?', binds: ['elsewhere'] })
+    expect(rowsOf(sqlite)).toEqual([])
+    await write(id, { sql: 'slug IS NOT ?', binds: ['elsewhere'] })
+    expect(rowsOf(sqlite)).toHaveLength(1)
+  })
 
-  it('logs a failed read and still writes the row, without the notice', async () => {
-    const { db, id } = withDataset({ id: 'N1', decided: true })
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const auditId = await writeDatasetAudit(failingRead(db, 'D1_ERROR: disk I/O error'), PUB, 'dataset.retract', id, {
-        slug: 'smoke',
-      })
-      expect(await metadataOf(db, auditId)).toEqual({ slug: 'smoke' })
-      expect(error).toHaveBeenCalledWith(
-        '[audit] failed to read the dataset notice for its audit row',
-        expect.objectContaining({ subject_id: id }),
-      )
-    } finally {
-      error.mockRestore()
+  it('records NULL metadata when there is nothing to record', async () => {
+    const { sqlite, db, id } = withDataset()
+    await db.batch([datasetAuditStatement(db, { actorId: 'P', action: 'dataset.retract', datasetId: id, now: NOW, notice: false }).statement])
+    expect(rowsOf(sqlite)[0].metadata_json).toBeNull()
+  })
+
+  it('records each kind of choice, as the read path resolves it', async () => {
+    const cases = [
+      { notice: { id: 'N1', decided: true }, recorded: { choice: 'N1', shown: 'N1' } },
+      { notice: { id: null, decided: true }, recorded: { choice: 'none', shown: null } },
+      { notice: { id: null, decided: false }, recorded: { choice: 'undecided', shown: null } },
+    ]
+    for (const { notice, recorded } of cases) {
+      const { sqlite, db, id } = withDataset(notice)
+      await db.batch([datasetAuditStatement(db, { actorId: 'P', action: 'dataset.retract', datasetId: id, now: NOW, notice: true }).statement])
+      expect(rowsOf(sqlite)[0].metadata).toEqual({ notice: recorded })
     }
   })
 
-  it('leaves the notice out without a word on a node without 0062', async () => {
-    const { db, id } = withDataset({ id: 'N1', decided: true })
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const auditId = await writeDatasetAudit(
-        failingRead(db, 'D1_ERROR: no such column: datasets.data_notice_id'),
-        PUB,
-        'dataset.retract',
-        id,
-      )
-      expect(await metadataOf(db, auditId)).toBeNull()
-      expect(error).not.toHaveBeenCalled()
-    } finally {
-      error.mockRestore()
+  it('fails on a node without 0062 in the way withDataNotices retries', async () => {
+    const { sqlite, db, id } = withDataset()
+    sqlite.exec('DROP INDEX idx_datasets_data_notice; ALTER TABLE datasets DROP COLUMN data_notice_id;')
+    const run = () =>
+      db.batch([datasetAuditStatement(db, { actorId: 'P', action: 'dataset.retract', datasetId: id, now: NOW, notice: true }).statement])
+    const err = await run().then(() => null, (e: unknown) => e)
+    expect(isMissingDataNoticeSchema(err)).toBe(true)
+  })
+
+  it('sets a value only where its condition holds, keeping its nulls', async () => {
+    const { sqlite, db, id, slug } = withDataset()
+    await db.batch([
+      datasetAuditStatement(db, {
+        actorId: 'P',
+        action: 'dataset.update',
+        datasetId: id,
+        now: NOW,
+        metadata: { fields: ['slug', 'legacy_id', 'title'] },
+        fromRow: [changedValue('slug', slug), changedValue('legacy_id', 'L1'), changedValue('title', 'Renamed')],
+        notice: false,
+      }).statement,
+    ])
+    const { metadata } = rowsOf(sqlite)[0]
+    expect(metadata.changed).toEqual({
+      legacy_id: { from: null, to: 'L1' },
+      title: { from: expect.any(String), to: 'Renamed' },
+    })
+    // No trace of the skipped value.
+    expect(JSON.stringify(metadata)).not.toContain('"-"')
+    // Nothing moved: no `changed` at all.
+    await db.batch([
+      datasetAuditStatement(db, {
+        actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW,
+        metadata: { fields: ['slug'] }, fromRow: [changedValue('slug', slug)], notice: false,
+      }).statement,
+    ])
+    expect(rowsOf(sqlite)[1].metadata).toEqual({ fields: ['slug'] })
+  })
+
+  it('bounds what it records, from the caller and from the row', async () => {
+    const { sqlite, db, id } = withDataset()
+    sqlite.prepare('UPDATE datasets SET title = ?').run('T'.repeat(500_000))
+    await db.batch([
+      datasetAuditStatement(db, {
+        actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW,
+        metadata: { note: 'N'.repeat(500_000) },
+        fromRow: [changedValue('title', 'U'.repeat(500_000))],
+        notice: false,
+      }).statement,
+    ])
+    const { metadata_json, metadata } = rowsOf(sqlite)[0]
+    expect(metadata_json!.length).toBeLessThan(4 * AUDIT_TEXT_MAX)
+    expect(metadata.note).toMatch(/… \[498976 more characters\]$/)
+    expect(metadata.changed.title.from).toMatch(/… \[498976 more characters\]$/)
+    expect(metadata.changed.title.to).toMatch(/… \[498976 more characters\]$/)
+  })
+
+  it('refuses a key that is not a fixed name', () => {
+    const { db, id } = withDataset()
+    expect(() =>
+      datasetAuditStatement(db, {
+        actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW,
+        fromRow: [{ key: "x', 1) --", sql: '1' }], notice: false,
+      }),
+    ).toThrow(/Not an audit metadata key/)
+  })
+
+  it('refuses a column that is not a fixed name, and more values than D1 lets one function take', () => {
+    const { db, id } = withDataset()
+    expect(() => auditRowText("slug) || (SELECT 1")).toThrow(/Not an audit column/)
+    expect(() => changedValue('slug = 1 OR 1', 'x')).toThrow(/Not an audit column/)
+    expect(auditRowText('datasets.slug')).toContain('datasets.slug')
+    const values = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `k_${'x'.repeat(i + 1)}`, sql: '1' }))
+    const build = (n: number) => datasetAuditStatement(db, {
+      actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW, fromRow: values(n), notice: false,
+    })
+    expect(() => build(15)).not.toThrow()
+    expect(() => build(16)).toThrow(/at most 15/)
+  })
+
+  it('records the notice a write left, and adds nothing where no row was written', async () => {
+    const { sqlite, db, id } = withDataset()
+    const audit = datasetAuditStatement(db, {
+      actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW, metadata: { fields: [] }, notice: false,
+    })
+    await db.batch([
+      audit.statement,
+      db.prepare("UPDATE datasets SET data_notice_id = 'N1', data_notice_decided_at = ? WHERE id = ?").bind(NOW, id),
+      datasetAuditNoticeStatement(db, audit.id, id),
+    ])
+    expect(rowsOf(sqlite)[0].metadata).toEqual({ fields: [], notice: { choice: 'N1', shown: 'N1' } })
+    // A guard that held the write back wrote no audit row, and the patch
+    // does not make one.
+    const held = datasetAuditStatement(db, {
+      actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW, notice: false,
+      guard: { sql: 'slug = ?', binds: ['elsewhere'] },
+    })
+    await db.batch([held.statement, datasetAuditNoticeStatement(db, held.id, id)])
+    expect(rowsOf(sqlite)).toHaveLength(1)
+  })
+
+  it('gates the rest of a batch on its audit row', async () => {
+    const { sqlite, db, id } = withDataset()
+    const run = async (guard: { sql: string; binds: unknown[] }) => {
+      const audit = datasetAuditStatement(db, { actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW, notice: false, guard })
+      const written = auditRowWritten(audit.id)
+      await db.batch([
+        audit.statement,
+        db.prepare(`INSERT INTO dataset_tags (dataset_id, tag) SELECT ?, ? WHERE ${written.sql}`).bind(id, guard.binds[0], ...written.binds),
+      ])
     }
+    await run({ sql: 'slug = ?', binds: ['elsewhere'] })
+    await run({ sql: 'slug IS NOT ?', binds: ['landed'] })
+    expect(sqlite.prepare("SELECT tag FROM dataset_tags WHERE tag IN ('elsewhere', 'landed')").all()).toEqual([{ tag: 'landed' }])
   })
 })
 
@@ -243,15 +331,5 @@ describe('boundAuditText', () => {
     const value = 'a'.repeat(AUDIT_TEXT_MAX - 1) + '😀' + 'b'
     const cut = boundAuditText(value)
     expect(cut).toBe(`${'a'.repeat(AUDIT_TEXT_MAX - 1)}… [3 more characters]`)
-  })
-
-  it('bounds what writeDatasetAudit records', async () => {
-    const sqlite = seedFixtures({ count: 1 })
-    const db = asD1(sqlite)
-    const { id } = sqlite.prepare('SELECT id FROM datasets LIMIT 1').get() as { id: string }
-    await writeDatasetAudit(db, { id: 'P', role: 'admin' }, 'dataset.update', id, { title: 'T'.repeat(500_000) })
-    const row = sqlite.prepare('SELECT metadata_json FROM audit_events').get() as { metadata_json: string }
-    expect(row.metadata_json.length).toBeLessThan(2 * AUDIT_TEXT_MAX)
-    expect(JSON.parse(row.metadata_json).title).toMatch(/… \[498976 more characters\]$/)
   })
 })

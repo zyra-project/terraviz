@@ -30,8 +30,10 @@
  * - **The audit row is written in the same batch as the change**, and
  *   reads the previous wording in SQL before the change applies, so
  *   the node's record of which wording visitors were shown, and when,
- *   cannot lose an entry. (Most of the publisher API audits
- *   best-effort after the write; this record is the one a federal lab
+ *   cannot lose an entry. (Every audited dataset write does the same:
+ *   create, update, publish, retract, delete, a data upload and a
+ *   transcode's outcome. Most of the rest of the publisher API audits
+ *   best-effort after the write. This record is the one a federal lab
  *   is most likely to be asked for.)
  *
  * The node's undecided option is read inside the same statements
@@ -53,6 +55,7 @@ import {
 } from '../../../../src/types/data-notice'
 import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_NOTICE_ID_SQL } from './catalog-store'
 import { newUlid } from './ulid'
+import type { PublishNoticeContext } from './validators'
 
 /** The most datasets one assignment may name (the plan's cap). */
 export const DATA_NOTICE_ASSIGN_MAX = 500
@@ -154,7 +157,8 @@ function entryProblem(row: Pick<DataNoticeRow, 'label' | 'text' | 'lang' | 'icon
  *  visitors nothing (marked `unreadable`), or one it may assign. */
 export type NoticeEntryState = 'missing' | 'unreadable' | 'ok'
 
-const ENTRY_STATE_SQL = 'SELECT n.id IS NOT NULL AS found, n.label, n.text, n.lang, n.icon'
+const ENTRY_STATE_COLUMNS = 'n.id IS NOT NULL AS found, n.label, n.text, n.lang, n.icon'
+const ENTRY_STATE_SQL = `SELECT ${ENTRY_STATE_COLUMNS}`
 type EntryStateRow = { found: number | null; label: string | null; text: string | null; lang: string | null; icon: string | null }
 
 function noticeEntryState(row: EntryStateRow | null): NoticeEntryState {
@@ -204,26 +208,60 @@ export async function getDataNotice(db: D1Database, id: string): Promise<DataNot
 
 /**
  * What the publish rule needs (`validateForPublish`): how many notices
- * the library holds, and whether an undecided dataset would show the
- * default. The second is true only with the option on **and** a
- * default entry present, so a library left without a default can
- * never let an undecided dataset publish showing nothing.
+ * the library holds, and what a reader would draw for dataset `id`,
+ * asked the way the write asks of an entry it is sent
+ * ({@link noticeEntryState}, the producer's strict parse, so it errs
+ * toward refusing a publish a lenient reader could have drawn, never
+ * the reverse). The notice the row resolves to, through the read
+ * path's own rule, counts only if a reader can draw it: an undecided
+ * row whose default entry is marked `unreadable` shows nothing (and
+ * `noticeId` names that default), and so does a row assigned an entry
+ * a hand edit broke since (found reviewing 1a's decisions). A row that
+ * is gone reads as having nothing to check; its publish then finds no
+ * row.
+ *
+ * `guard` holds what was read for the publish's own condition: the
+ * row's choice, the notice it resolves to and whether the library is
+ * empty, so a change landing between this read and the publish (the
+ * node option turned off, the default moved) holds the publish back
+ * rather than letting it go public on a rule it no longer meets (found
+ * in review). An entry's wording is not held: no API write makes one
+ * unreadable. `null` without 0062, or for a row that is gone.
  */
 export async function readPublishNoticeState(
   db: D1Database,
-): Promise<{ libraryCount: number; undecidedShowsDefault: boolean }> {
+  id: string,
+): Promise<{ context: PublishNoticeContext; guard: { sql: string; binds: unknown[] } | null }> {
   try {
     const row = await db
       .prepare(
-        `SELECT (SELECT COUNT(*) FROM data_notices) AS library_count,
-                (${UNDECIDED_OPTION_SQL} = 'default'
-                 AND EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)) AS shows_default`,
+        `SELECT ${ENTRY_STATE_COLUMNS}, n.id AS id, datasets.data_notice_id AS assigned,
+                datasets.data_notice_decided_at IS NOT NULL AS decided,
+                (SELECT COUNT(*) FROM data_notices) AS library_count
+           FROM datasets LEFT JOIN data_notices AS n ON n.id = ${RESOLVED_DATA_NOTICE_ID_SQL}
+          WHERE datasets.id = ?`,
       )
-      .first<{ library_count: number; shows_default: number | null }>()
-    return { libraryCount: Number(row?.library_count ?? 0), undecidedShowsDefault: row?.shows_default === 1 }
+      .bind(id)
+      .first<EntryStateRow & { id: string | null; assigned: string | null; decided: number; library_count: number }>()
+    if (!row) return { context: { libraryCount: 0, shows: 'none' }, guard: null }
+    const libraryCount = Number(row.library_count ?? 0)
+    const guard = {
+      sql: `datasets.data_notice_id IS ? AND (datasets.data_notice_decided_at IS NOT NULL) = ?
+        AND ${RESOLVED_DATA_NOTICE_ID_SQL} IS ? AND (EXISTS (SELECT 1 FROM data_notices)) = ?`,
+      binds: [row.assigned, row.decided ? 1 : 0, row.id ?? null, libraryCount > 0 ? 1 : 0],
+    }
+    const context = (): PublishNoticeContext => {
+      if (noticeEntryState(row) === 'ok') return { libraryCount, shows: 'notice' }
+      if (row.assigned !== null) return { libraryCount, shows: 'unreadable', noticeId: row.assigned }
+      if (row.decided) return { libraryCount, shows: 'none' }
+      // Undecided and showing nothing; name the default when it is the
+      // reason (present, and unreadable).
+      return row.id ? { libraryCount, shows: 'nothing', noticeId: row.id } : { libraryCount, shows: 'nothing' }
+    }
+    return { context: context(), guard }
   } catch (err) {
     // No 0062: no library, so the rule has nothing to enforce.
-    if (isMissingDataNoticeSchema(err)) return { libraryCount: 0, undecidedShowsDefault: false }
+    if (isMissingDataNoticeSchema(err)) return { context: { libraryCount: 0, shows: 'none' }, guard: null }
     throw err
   }
 }
@@ -795,8 +833,10 @@ function unknownNotice(id: string): DataNoticeFieldErrorOut {
   return { field: 'noticeId', code: 'unknown', message: `No notice with id ${id}.` }
 }
 
-/** The field error for naming an entry marked `unreadable`, shared with
- *  the dataset write so both say the same thing. */
+/** The field error for naming an entry marked `unreadable`, shared by
+ *  the bulk assign and the dataset write so both say the same thing.
+ *  The publish rule's (`validateForPublish`) is worded for a dataset
+ *  that already holds the entry. */
 export function unreadableNotice(field: string, id: string): DataNoticeFieldErrorOut {
   return {
     field,

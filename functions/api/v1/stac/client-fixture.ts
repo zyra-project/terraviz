@@ -62,7 +62,7 @@ export async function withStacClientFixture(run: (fixture: { origin: string; bro
     const browserOrigin = browserServer ? `http://127.0.0.1:${(browserServer.address() as { port: number }).port}` : undefined
     sqlite.prepare('UPDATE node_identity SET base_url=?').run(origin)
     sqlite.prepare("UPDATE datasets SET slug='validator-sequence',frame_count=120,frame_extension='png',frame_source_filenames_ref='r2:manifest.json',period='P1D',format='video/mp4',end_time='2026-05-01T00:00:00Z' WHERE id=?").run(ids[0])
-    expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
+    expect(await publishDataset(env, ids[0], { actor: null })).toMatchObject({ ok: true })
     await run({ origin, browserOrigin, ids, collection: `NODE000-${ids[0]}` })
   } finally {
     await Promise.all([server, browserServer].filter(value => value?.listening).map(value => new Promise<void>((resolve, reject) => value!.close(error => error ? reject(error) : resolve()))))

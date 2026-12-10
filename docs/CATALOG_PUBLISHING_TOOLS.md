@@ -214,7 +214,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
-| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows its default on undecided datasets (field `data_notice`, code `required`). Taking a notice off needs an editor or admin; a service token never may, on create as well as update. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
+| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows a default a reader can draw on undecided datasets (field `data_notice`, code `required`), and a dataset assigned an entry a reader cannot draw is refused at publish (field `data_notice`, code `unreadable`, the message naming the entry); a publish whose notice, default, undecided option or library changed between the server's read and its write is refused with 409 `concurrent_update` on `data_notice`, nothing written. Taking a notice off needs an editor or admin; a service token never may, on create as well as update. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
@@ -816,23 +816,29 @@ row in the same D1 batch as the change, with `subject_kind =
 `data_notice.update` and `data_notice.delete` (the wording as it was,
 read inside the batch), and `data_notice.assign` (the notice, and for
 each dataset named its previous choice and the notice it showed).
-The single-dataset rows are audited after the write, best effort,
-like the rest of the publisher API, except the delete. A single
+Every `dataset.*` row is written the same way, in its write's own
+batch and under the write's own condition, so it exists exactly when
+the write lands (the node options are still audited after the write,
+best effort, like the rest of the publisher API). Four writes to a
+dataset row write no `dataset.*` row, and none touches its notice: a
+thumbnail, legend, caption or sphere thumbnail applied by `/complete`,
+the stamp that marks a row transcoding and its revert, and the
+background embedding and sphere-thumbnail jobs. A single
 dataset's choice is recorded on its `dataset.create` or
 `dataset.update` row as `dataNotice: { from, to, shownBefore }`
 (each side an id, `none` or `undecided`; `shownBefore` the notice the
 row resolved to before the write, an undecided dataset's default
 included), and the node options on `node_settings.update` as
 `dataNotices: { previous, next }`. Every `dataset.*` row also carries
-`notice: { choice, shown }`, the notice the row resolves to when the
-audit row is written, and the values a row keeps only the latest of.
-A delete writes its own `dataset.delete` row in the delete's batch,
-from the row it deletes, with its slug, `legacy_id`, title,
-`data_ref`, `content_digest` and `source_digest`, so no delete lands
-without it. A create records its title, `legacy_id` and `data_ref`.
+`notice: { choice, shown }`, the notice the row resolves to (as a
+create or an update left it, and as the other writes found it, since
+they do not change it), and the values a row keeps only the latest of,
+read from the row inside the batch. A delete records the row it deletes:
+its slug, `legacy_id`, title, `data_ref`, `content_digest` and
+`source_digest`. A create records its title, `legacy_id` and `data_ref`.
 The PUT records `changed`, the slug, title, `data_ref`, `legacy_id`,
-`visibility` and `is_hidden` it changed, each `{ from, to }`, read
-either side of the UPDATE in its batch, and `fields`, the draft fields
+`visibility` and `is_hidden` it changed, each `{ from, to }`, the
+`from` read in its batch as the UPDATE found the row, and `fields`, the draft fields
 the body named (other keys are counted as `ignoredFields`, so a padded
 body cannot make the row too large to write). A data upload applied by
 `/asset/{upload_id}/complete` records a `dataset.update` row

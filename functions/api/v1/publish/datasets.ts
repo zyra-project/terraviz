@@ -32,7 +32,6 @@
 
 import type { CatalogEnv } from '../_lib/env'
 import type { PublisherData } from './_middleware'
-import { writeDatasetAudit } from '../_lib/audit-store'
 import { getNodeIdentity, IDENTITY_MISSING_MESSAGE } from '../_lib/catalog-store'
 import {
   canMutateDataset,
@@ -132,26 +131,10 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return jsonError(400, 'invalid_body', 'Request body must be an object.')
   }
+  // createDataset writes the `dataset.create` audit row in the insert's
+  // own batch.
   const result = await createDataset(context.env, publisher, body as Record<string, unknown>)
   if (!result.ok) return validationFailure(result.errors, result.status)
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.create',
-    result.dataset.id,
-    {
-      slug: result.dataset.slug,
-      title: result.dataset.title,
-      // A row created in place of a deleted one can carry its slug,
-      // title, legacy_id or data; the audit ties the two by them
-      // (question 19).
-      ...(result.dataset.legacy_id ? { legacy_id: result.dataset.legacy_id } : {}),
-      ...(result.dataset.data_ref ? { data_ref: result.dataset.data_ref } : {}),
-      format: result.dataset.format,
-      visibility: result.dataset.visibility,
-      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
-    },
-  )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 201,
     headers: { 'Content-Type': CONTENT_TYPE, Location: `/api/v1/publish/datasets/${result.dataset.id}` },

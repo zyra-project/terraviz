@@ -16,6 +16,62 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1b, server)
+
+The two server changes 1b needs before visitors are shown a notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+migration, and no change to the public wire.
+
+- **Audit:** every `dataset.*` audit row (create, update, publish,
+  retract, delete, a data upload's `/complete`, and both transcode
+  callbacks) is now written in its write's own D1 batch, under the
+  write's own condition. The row exists exactly when the change lands:
+  a change that cannot write its audit row does not land, and a change
+  held back writes none. Before, all but the delete's were written
+  after the change, best effort. Values the row records from the
+  dataset, such as `changed.data_ref.from` and a transcode's
+  `source_digest`, are read in that batch, so `/transcode-complete`
+  records what the swap actually replaced. `/transcode-failed` now
+  writes a row when it abandons a binding that was already dangling,
+  where it wrote none. Still not audited, as before: a thumbnail,
+  legend, caption or sphere thumbnail applied by `/complete`, the stamp
+  that marks a row transcoding and its revert, and the background
+  embedding and sphere-thumbnail jobs. None of them touches a notice.
+- **Decorations in the same batch:** a dataset's categories, keywords
+  and tags are written with the row and its audit row, or not at all,
+  as a `DELETE` and an `INSERT` a kind. A `PUT` naming 6 categories,
+  20 keywords and 20 tags made 55 to 58 D1 calls, past the 50 the
+  Workers Free plan allows a request, and could save the row and stop
+  partway through its tags with no audit row. It now makes the same
+  few calls whatever it names.
+- **Publishing (behaviour change):** the data-notice rule now asks what
+  a visitor would be shown. An undecided dataset is refused (400
+  `required` on `data_notice`) when the node's default notice is one
+  the library marks `unreadable`, where it was allowed; the message
+  names that default. A dataset assigned an entry marked `unreadable`
+  is refused with a new code, 400 `unreadable` on `data_notice`, whose
+  message names the entry; it was published. Fix the entry in the
+  library (an admin saving it again with every field), or choose
+  another. An entry marked `unknown-icon` is shown, and does not hold a
+  publish back.
+- **Publishing (new refusal):** a publish whose dataset notice, node
+  default, undecided option or library emptiness changed between the
+  server's read and its write answers 409 `concurrent_update` on
+  `data_notice` and writes nothing; sending it again is safe. It was
+  published on the decision read before the change.
+- **Behaviour change (publish API):** `POST /publish/datasets/{id}/publish`
+  and `/retract` answer 404 `not_found` for a dataset deleted while the
+  request ran. A retract failed with a 500; a publish whose row went
+  after its write answered 200 with `dataset: null`. A row deleted
+  after the write committed keeps the write and its audit row.
+- **Importer:** `import-snapshot` refuses a run (exit 2) whose rows
+  would fall back to a node default the library marks `unreadable`,
+  since they could not be published, and names the default. Fix the
+  entry, or pass `--data-notice` with an entry it can read.
+- **Code:** `publishDataset`'s `deps.actor` is required (`null` for a
+  call no publisher made), so no caller can leave the audit's actor out
+  by accident.
+
 ## Unreleased - Data notices (Phase 1a)
 
 Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),

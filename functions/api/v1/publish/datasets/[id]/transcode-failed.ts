@@ -48,7 +48,6 @@
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
 import type { DatasetRow } from '../../../_lib/catalog-store'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import { isPrivileged } from '../../../_lib/publisher-store'
 import { abandonTranscoding } from '../../../_lib/asset-uploads'
 
@@ -72,6 +71,16 @@ function ok(body: unknown): Response {
 interface TranscodeFailedBody {
   upload_id: string
   error_summary: string | null
+}
+
+/** What a release's `dataset.update` audit row records of the call. */
+function failureAuditMetadata(body: TranscodeFailedBody): Record<string, unknown> {
+  return {
+    fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
+    reason: 'transcode_failed',
+    upload_id: body.upload_id,
+    error_summary: body.error_summary,
+  }
 }
 
 function validateBody(raw: unknown): TranscodeFailedBody | { error: string } {
@@ -139,7 +148,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     // clear), release it too so the row can't be left half-locked.
     // Otherwise it's a clean no-op.
     if (existing.active_transcode_upload_id === validated.upload_id) {
-      await abandonTranscoding(db, id, validated.upload_id, new Date().toISOString())
+      // Audited like the release below: it clears the same columns.
+      await abandonTranscoding(db, id, validated.upload_id, new Date().toISOString(), {
+        actorId: publisher.id,
+        metadata: failureAuditMetadata(validated),
+      })
       const refreshed = await db
         .prepare(`SELECT * FROM datasets WHERE id = ?`)
         .bind(id)
@@ -163,7 +176,13 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   }
 
   const now = new Date().toISOString()
-  const changes = await abandonTranscoding(db, id, validated.upload_id, now)
+  // The `dataset.update` audit row is written in the release's own
+  // batch, under the same binding check, so it exists exactly when the
+  // lock is released.
+  const changes = await abandonTranscoding(db, id, validated.upload_id, now, {
+    actorId: publisher.id,
+    metadata: failureAuditMetadata(validated),
+  })
   if (changes === 0) {
     // The binding moved between the SELECT and the UPDATE (a newer
     // /asset/.../complete swapped it). Same shape as the explicit
@@ -183,12 +202,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
 
   // No snapshot invalidation: data_ref is unchanged, so public clients
   // keep serving the prior good bundle — nothing to refresh.
-  await writeDatasetAudit(db, publisher, 'dataset.update', id, {
-    fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
-    reason: 'transcode_failed',
-    upload_id: validated.upload_id,
-    error_summary: validated.error_summary,
-  })
 
   return ok({ dataset: updated })
 }
