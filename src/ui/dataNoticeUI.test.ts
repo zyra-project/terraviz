@@ -28,6 +28,7 @@ import {
   noticeAnnouncement,
   noticeWordingKey,
   panelsText,
+  type InfoPanelMode,
   type PanelNotice,
   type SeenStorage,
 } from './dataNoticeUI'
@@ -512,4 +513,35 @@ describe('nothing else hides the info panel', () => {
     }
     expect(offenders).toEqual([])
   })
+})
+
+describe('every caller that hides the info panel', () => {
+  // The plan's table ("Everything else that hides the info panel"), one
+  // row a situation: who asks, what they ask, and what is shown. Each
+  // row is held twice, to the rule and to `main.ts` still asking it.
+  const MAIN = readFileSync(resolve(__dirname, '..', 'main.ts'), 'utf8')
+  const methodBody = (name: string): string => {
+    const start = MAIN.search(new RegExp(`\\n  private (?:async )?${name}\\(`))
+    if (start < 0) return ''
+    const rest = MAIN.slice(start + 1)
+    const end = rest.search(/\n {2}(?:private |public |async |\/\*\*|get |set )/)
+    return end < 0 ? rest : rest.slice(0, end)
+  }
+  const ROWS: Array<{ callers: string[]; when: string; requested: InfoPanelMode; notices: PanelNotice[]; shown: InfoPanelMode }> = [
+    { callers: ['loadDatasetForTour', 'runTourFromFile'], when: 'a tour runs at 768 px or less', requested: 'hidden', notices: [smoke()], shown: 'strip' },
+    { callers: ['applyDatasetInfoVisibility'], when: 'Dataset info is off', requested: 'hidden', notices: [smoke()], shown: 'strip' },
+    { callers: ['renderInfoPanel', 'onViewportPrimaryChange'], when: "the described panel is empty and another panel's dataset has a notice", requested: 'hidden', notices: [smoke(1)], shown: 'strip' },
+    { callers: ['unloadForTour', 'goHome'], when: 'everything is unloaded', requested: 'hidden', notices: [], shown: 'hidden' },
+  ]
+
+  for (const row of ROWS) {
+    it(`${row.callers.join(', ')}: when ${row.when}, shows ${row.shown}`, () => {
+      expect(effectiveInfoPanelMode(row.requested, row.notices)).toBe(row.shown)
+      for (const caller of row.callers) {
+        const body = methodBody(caller)
+        expect(body, `${caller} in main.ts`).not.toBe('')
+        expect(body, `${caller} asks setInfoPanelMode`).toMatch(/this\.setInfoPanelMode\(/)
+      }
+    })
+  }
 })
