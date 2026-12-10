@@ -32,7 +32,9 @@ const dateFormatters = new Map<string, Intl.DateTimeFormat>()
 const numberFormatters = new Map<string, Intl.NumberFormat>()
 const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>()
 const regionFormatters = new Map<string, Intl.DisplayNames>()
-const listFormatters = new Map<string, Intl.ListFormat>()
+/** A formatter, or null where the browser has no list data for the
+ *  locale's language and would answer in another one's words. */
+const listFormatters = new Map<string, Intl.ListFormat | null>()
 
 /** Format a `Date` (or ISO string) with the active locale. */
 export function formatDate(
@@ -68,16 +70,29 @@ export function formatNumber(
 /**
  * Join items as a list in the active locale ("2 and 3", "2, 3 und 4").
  * Items are joined as given, so format any numbers first.
+ *
+ * Where the browser has no list data for the locale's language
+ * (Kabyle, in Chromium and Node, resolves to English) it would write
+ * another language's "and" into the sentence, so the items are joined
+ * with a comma instead, which reads in any language. So is a browser
+ * whose `Intl.ListFormat` throws: this sits on paths that must not.
  */
 export function formatList(items: readonly string[], opts?: Intl.ListFormatOptions): string {
   const locale = getLocale()
   const key = cacheKey(locale, opts)
   let fmt = listFormatters.get(key)
-  if (!fmt) {
-    fmt = new Intl.ListFormat(locale, opts)
+  if (fmt === undefined) {
+    fmt = null
+    try {
+      const made = new Intl.ListFormat(locale, opts)
+      const language = (tag: string) => tag.split('-')[0].toLowerCase()
+      if (language(made.resolvedOptions().locale) === language(locale)) fmt = made
+    } catch {
+      // Left null: joined below.
+    }
     listFormatters.set(key, fmt)
   }
-  return fmt.format(items)
+  return fmt ? fmt.format(items) : items.join(', ')
 }
 
 /**

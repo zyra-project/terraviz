@@ -68,7 +68,29 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
  * and so does the SPA, but a module mounted into some other document
  * should cost its caller nothing.
  */
-export function announcePolite(message: string): void {
+/** One run of an announcement in a language other than the page's:
+ *  an operator's words, read in their own voice (WCAG 3.1.2). */
+export interface AnnouncementPart {
+  text: string
+  lang: string
+}
+
+/** What `announcePolite` says: a line of text, or a line in parts. */
+export type Announcement = string | readonly (string | AnnouncementPart)[]
+
+/** An announcement as plain text, as a screen reader would hear its words. */
+export function announcementText(message: Announcement): string {
+  return typeof message === 'string'
+    ? message
+    : message.map(part => (typeof part === 'string' ? part : part.text)).join('')
+}
+
+/** What makes two announcements the same, languages included. */
+function announcementKey(message: Announcement): string {
+  return typeof message === 'string' ? message : JSON.stringify(message)
+}
+
+export function announcePolite(message: Announcement): void {
   const live = document.getElementById('a11y-announcer')
   if (!live) return
   // Several announcements in one frame are read together. The region
@@ -78,7 +100,8 @@ export function announcePolite(message: string): void {
   // test, a remount) never inherits a frame that will not come.
   const waiting = pendingAnnouncements.get(live)
   if (waiting) {
-    if (waiting.includes(message)) return
+    const key = announcementKey(message)
+    if (waiting.some(m => announcementKey(m) === key)) return
     waiting.push(message)
     if (waiting.length > MAX_ANNOUNCEMENT_LINES) waiting.shift()
     return
@@ -90,16 +113,31 @@ export function announcePolite(message: string): void {
     pendingAnnouncements.delete(live)
     // One block each, so a screen reader pauses between them without
     // this joining sentences in any one language's punctuation.
-    live.replaceChildren(...messages.map((text) => {
+    live.replaceChildren(...messages.map((message) => {
       const line = document.createElement('p')
-      line.textContent = text
+      if (typeof message === 'string') {
+        line.textContent = message
+      } else {
+        // A run in another language gets its own `lang`, so a screen
+        // reader switches voice for it and back after.
+        for (const part of message) {
+          if (typeof part === 'string') {
+            line.append(part)
+          } else {
+            const run = document.createElement('span')
+            run.lang = part.lang
+            run.textContent = part.text
+            line.append(run)
+          }
+        }
+      }
       return line
     }))
   })
 }
 
 /** Messages waiting for the next frame, per live region. */
-const pendingAnnouncements = new WeakMap<HTMLElement, string[]>()
+const pendingAnnouncements = new WeakMap<HTMLElement, Announcement[]>()
 
 /** One line per globe in the largest layout, which is the most one
  *  check can have to say at once. */

@@ -53,7 +53,7 @@
 import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
 import { plural, t } from '../i18n'
 import { formatList, formatNumber } from '../i18n/format'
-import { announcePolite, publishLayoutPx } from './domUtils'
+import { announcePolite, publishLayoutPx, type Announcement } from './domUtils'
 
 /** How the info panel is shown: the whole panel, the notice strip
  *  alone, or nothing. */
@@ -113,12 +113,21 @@ export function applyInfoPanelMode(panel: HTMLElement, mode: InfoPanelMode, noti
 }
 
 /**
- * The identity of a wording: its label, text and language. The icon is
- * left out, since redrawing an icon is not rewording a notice. FNV-1a
- * over the three, joined by a character none of them can hold.
+ * The identity of a wording: its label, text and language, joined by a
+ * character none of them can hold. The icon is left out, since
+ * redrawing an icon is not rewording a notice.
+ */
+function wordingIdentity(notice: DataNotice): string {
+  return `${notice.lang ?? ''}\u0000${notice.label ?? ''}\u0000${notice.text}`
+}
+
+/**
+ * A wording's short key, for the memory kept in storage: FNV-1a over
+ * its identity, with the length. Grouping compares the identity
+ * itself, so two wordings sharing a key are never shown as one.
  */
 export function noticeWordingKey(notice: DataNotice): string {
-  const source = `${notice.lang ?? ''}\u0000${notice.label ?? ''}\u0000${notice.text}`
+  const source = wordingIdentity(notice)
   let hash = 0x811c9dc5
   for (let i = 0; i < source.length; i++) {
     hash ^= source.charCodeAt(i)
@@ -131,10 +140,11 @@ export function noticeWordingKey(notice: DataNotice): string {
 export function groupNotices(noticed: readonly PanelNotice[]): NoticeGroup[] {
   const groups = new Map<string, NoticeGroup>()
   for (const entry of [...noticed].sort((a, b) => a.slot - b.slot)) {
-    const key = noticeWordingKey(entry.notice)
-    const group = groups.get(key)
+    const identity = wordingIdentity(entry.notice)
+    const group = groups.get(identity)
     if (!group) {
-      groups.set(key, { key, notice: entry.notice, slots: [entry.slot], titles: [entry.title] })
+      const key = noticeWordingKey(entry.notice)
+      groups.set(identity, { key, notice: entry.notice, slots: [entry.slot], titles: [entry.title] })
       continue
     }
     if (!group.slots.includes(entry.slot)) group.slots.push(entry.slot)
@@ -160,13 +170,33 @@ export function noticeLabel(notice: DataNotice): string {
   return notice.label ?? t('dataNotice.label.default')
 }
 
-/** What is said when a dataset with a notice comes on screen: the full
- *  text the first time this page meets the wording, the label after. */
-export function noticeAnnouncement(entry: PanelNotice, announced: ReadonlySet<string>): string {
-  const key = noticeWordingKey(entry.notice)
-  return announced.has(key)
-    ? t('dataNotice.announce.label', { title: entry.title, label: noticeLabel(entry.notice) })
-    : t('dataNotice.announce.full', { title: entry.title, text: entry.notice.text })
+/** Stands in for the operator's words while the sentence around them
+ *  is translated, so they can be cut back in as a run of their own. */
+const OPERATOR_RUN = '\u0000'
+
+/** A translated sentence with the operator's words in it, those words
+ *  a run in their own language when the notice declares one. */
+function withOperatorRun(sentence: string, words: string, lang: string | null): Announcement {
+  const pieces = sentence.split(OPERATOR_RUN)
+  if (!lang || pieces.length !== 2) return pieces.join(words)
+  return [pieces[0], { text: words, lang }, pieces[1]]
+}
+
+/**
+ * What is said when a dataset with a notice comes on screen: the full
+ * text the first time this page meets the wording, the label after.
+ * The sentence is the page's; the operator's words in it are read in
+ * the notice's own language (WCAG 3.1.2), and the app's default label
+ * in the page's.
+ */
+export function noticeAnnouncement(entry: PanelNotice, announced: ReadonlySet<string>): Announcement {
+  const { notice } = entry
+  if (announced.has(noticeWordingKey(notice))) {
+    const sentence = t('dataNotice.announce.label', { title: entry.title, label: OPERATOR_RUN })
+    return withOperatorRun(sentence, noticeLabel(notice), notice.label !== null ? notice.lang : null)
+  }
+  const sentence = t('dataNotice.announce.full', { title: entry.title, text: OPERATOR_RUN })
+  return withOperatorRun(sentence, notice.text, notice.lang)
 }
 
 // --- Memory of the wordings this browser has seen --------------------
@@ -288,14 +318,35 @@ export function noticeIcon(icon: DataNoticeIcon, doc: Document = document): SVGS
   return svg
 }
 
+/** Scripts written right to left, by ISO 15924 code. */
+const RTL_SCRIPTS = new Set(['Adlm', 'Arab', 'Aran', 'Hebr', 'Mand', 'Mend', 'Nkoo', 'Rohg', 'Samr', 'Syrc', 'Thaa', 'Yezi'])
+
+/**
+ * The direction a notice's words run, from the language the operator
+ * declared. `auto` reads the first strong letter, and a notice in
+ * Arabic that opens with a product name ("HRRR-Smoke …") is still a
+ * right-to-left paragraph. `auto` only where no language is declared,
+ * or this browser cannot say what script the language is written in.
+ */
+export function noticeDirection(lang: string | null): 'ltr' | 'rtl' | 'auto' {
+  if (!lang) return 'auto'
+  try {
+    const script = new Intl.Locale(lang).maximize().script
+    if (!script) return 'auto'
+    return RTL_SCRIPTS.has(script) ? 'rtl' : 'ltr'
+  } catch {
+    return 'auto'
+  }
+}
+
 /** The operator's words, as written: `textContent`, the notice's own
- *  language, and the direction the words themselves set. */
+ *  language, and that language's direction. */
 export function operatorText(doc: Document, tag: string, className: string, text: string, lang: string | null): HTMLElement {
   const el = doc.createElement(tag)
   el.className = className
   el.textContent = text
   el.setAttribute('lang', lang ?? '')
-  el.setAttribute('dir', 'auto')
+  el.setAttribute('dir', noticeDirection(lang))
   return el
 }
 
@@ -371,7 +422,7 @@ export interface DataNoticeStripDeps {
   /** Defaults to `localStorage`; null for none. */
   storage?: SeenStorage | null
   /** Defaults to the app-wide announcer. */
-  announce?: (message: string) => void
+  announce?: (message: Announcement) => void
   /** Start with announcements held, as the page does while its
    *  loading screen is up at boot. */
   held?: boolean
@@ -448,14 +499,33 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   let groupKeys = ''
   let shownEntries = new Set<string>()
   let last: DataNoticeStripState | null = null
+  /** The button's name up to its action, built by `render`. */
+  let nameLead = ''
+
+  /**
+   * The button's name, set whole rather than gathered from its content:
+   * the visually hidden separators that gathering needed are positioned
+   * out of the flow, and Chrome pads each with spaces ("ONLY . Hide").
+   * It reads the label, the panels and, with the header hidden, the
+   * dataset, then the action, so the visible words are all in it, in
+   * order (WCAG 2.5.3).
+   */
+  const nameButton = () => {
+    const action = expanded ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
+    button.setAttribute('aria-label', nameLead ? `${nameLead}${t('dataNotice.nameSeparator')}${action}` : action)
+  }
 
   const setExpanded = (value: boolean) => {
+    // Closing hides the text; a visitor reading in it keeps their place
+    // on the button rather than falling to the page.
+    if (!value && text.contains(doc.activeElement)) button.focus()
     expanded = value
     button.setAttribute('aria-expanded', String(value))
     root.classList.toggle('data-notice--expanded', value)
     text.hidden = !value
     actionText.textContent = value ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
     actionArrow.textContent = value ? '▾' : '▸'
+    nameButton()
     if (value) requestScrollCheck()
   }
 
@@ -479,46 +549,49 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     if (raf) raf(check)
     else check()
   }
+  // Whether the text scrolls changes with the space it is given too: a
+  // resize, a zoom, the panel's height cap.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestScrollCheck()).observe(text)
 
-  button.addEventListener('click', ev => {
-    // The strip sits in the info panel, whose header toggles on click.
-    ev.stopPropagation()
-    setExpanded(!expanded)
-  })
+  button.addEventListener('click', () => setExpanded(!expanded))
 
-  /** The panels a wording is on, after its label: " · panels 2 and 3"
-   *  on screen, ", panels 2 and 3" to a screen reader. */
-  const appendPanels = (words: HTMLElement, group: NoticeGroup, panelCount: number, separator: string): void => {
-    const panels = panelsText(group.slots, panelCount)
+  /** The panels a wording is on, after its label: "· panels 2 and 3",
+   *  wrapping as one phrase so the dot never ends a line alone, with
+   *  ", panels 2 and 3" for a screen reader reading the text. */
+  const appendPanels = (words: HTMLElement, panels: string | null, separator: string): void => {
     if (!panels) return
     const sep = doc.createElement('span')
-    sep.className = 'data-notice-sep'
     sep.setAttribute('aria-hidden', 'true')
-    sep.textContent = ' · '
+    sep.textContent = '· '
     const panelsEl = doc.createElement('span')
     panelsEl.className = 'data-notice-panels'
-    panelsEl.textContent = panels
-    words.append(srOnly(doc, separator), sep, panelsEl)
+    panelsEl.append(srOnly(doc, separator), sep, panels)
+    words.append(' ', panelsEl)
   }
 
   const render = (state: DataNoticeStripState, groups: NoticeGroup[]) => {
     const separator = t('dataNotice.listSeparator')
     const strip = state.mode === 'strip'
+    const names: string[] = []
     labels.replaceChildren()
-    groups.forEach((group, i) => {
+    for (const group of groups) {
+      const panels = panelsText(group.slots, state.panelCount)
+      // With the header hidden the name says which dataset this is.
+      const lead = strip ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
+      names.push(`${lead}${noticeLabel(group.notice)}${panels ? `${separator}${panels}` : ''}`)
       const item = doc.createElement('span')
       item.className = 'data-notice-label-item'
       const words = doc.createElement('span')
       words.className = 'data-notice-words'
-      if (strip) words.append(srOnly(doc, t('dataNotice.forDataset', { title: formatList(group.titles) })))
       words.append(noticeLabelElement(doc, group.notice))
-      appendPanels(words, group, state.panelCount, separator)
-      // A pause before the next label, or before the action, for a
-      // screen reader reading the button's name.
-      words.append(srOnly(doc, i < groups.length - 1 ? separator : t('dataNotice.nameSeparator')))
+      appendPanels(words, panels, separator)
       item.append(noticeIcon(group.notice.icon, doc), words)
       labels.append(item)
-    })
+    }
+    // One wording a sentence: "RESEARCH PURPOSES ONLY, panel 1.
+    // Provisional, panels 2 and 3. Read full notice".
+    nameLead = names.join(t('dataNotice.nameSeparator'))
+    nameButton()
 
     text.replaceChildren()
     // With one wording the button above already names it and its
@@ -533,7 +606,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         const words = doc.createElement('span')
         words.className = 'data-notice-words'
         words.append(noticeLabelElement(doc, group.notice))
-        appendPanels(words, group, state.panelCount, separator)
+        appendPanels(words, panelsText(group.slots, state.panelCount), separator)
         head.append(noticeIcon(group.notice.icon, doc), words)
         entry.append(head)
       }
@@ -599,6 +672,9 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         // First contact opens it; a change to wordings already seen
         // closes it, since what was open no longer is what shows.
         setExpanded(unseen)
+        // Marked as soon as it opens, even under the loading screen:
+        // the strip stays open for the rest of this page, so the visitor
+        // meets it open whenever the screen lifts.
         if (unseen) memory.mark(keys)
       } else {
         // Same wordings: keep the visitor's choice, but refresh the

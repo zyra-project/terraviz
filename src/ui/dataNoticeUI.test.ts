@@ -26,12 +26,15 @@ import {
   groupNotices,
   mountDataNoticeStrip,
   noticeAnnouncement,
+  noticeDirection,
   noticeWordingKey,
+  operatorText,
   panelsText,
   type InfoPanelMode,
   type PanelNotice,
   type SeenStorage,
 } from './dataNoticeUI'
+import { announcementText, type Announcement } from './domUtils'
 
 const GSL: DataNotice = {
   label: 'RESEARCH PURPOSES ONLY',
@@ -150,13 +153,48 @@ describe('panelsText', () => {
 
 describe('noticeAnnouncement', () => {
   it('says the full text the first time a page meets a wording, the label after', () => {
-    expect(noticeAnnouncement(smoke(), new Set())).toBe(`HRRR Smoke carries a notice: ${GSL.text}`)
-    expect(noticeAnnouncement(smoke(), new Set([noticeWordingKey(GSL)]))).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY')
+    expect(announcementText(noticeAnnouncement(smoke(), new Set()))).toBe(`HRRR Smoke has a notice: ${GSL.text}`)
+    expect(announcementText(noticeAnnouncement(smoke(), new Set([noticeWordingKey(GSL)]))))
+      .toBe('HRRR Smoke has a notice: RESEARCH PURPOSES ONLY')
   })
 
-  it("names a notice without a label by the app's default", () => {
-    const entry = { ...smoke(), notice: { ...GSL, label: null } }
-    expect(noticeAnnouncement(entry, new Set([noticeWordingKey(entry.notice)]))).toBe('HRRR Smoke: Data notice')
+  it("reads the operator's words in the notice's language, the sentence in the page's", () => {
+    const spanish = { ...smoke(), notice: { ...GSL, label: 'SOLO INVESTIGACIÓN', text: 'Solo para investigación.', lang: 'es' } }
+    expect(noticeAnnouncement(spanish, new Set())).toEqual([
+      'HRRR Smoke has a notice: ',
+      { text: 'Solo para investigación.', lang: 'es' },
+      '',
+    ])
+    expect(noticeAnnouncement(spanish, new Set([noticeWordingKey(spanish.notice)]))).toEqual([
+      'HRRR Smoke has a notice: ',
+      { text: 'SOLO INVESTIGACIÓN', lang: 'es' },
+      '',
+    ])
+    // No language declared: one line in the page's voice.
+    expect(noticeAnnouncement({ ...smoke(), notice: { ...GSL, lang: null } }, new Set()))
+      .toBe(`HRRR Smoke has a notice: ${GSL.text}`)
+  })
+
+  it("names a notice without a label by the app's default, in the page's language", () => {
+    const entry = { ...smoke(), notice: { ...GSL, label: null, lang: 'fr' } }
+    expect(noticeAnnouncement(entry, new Set([noticeWordingKey(entry.notice)]))).toBe('HRRR Smoke has a notice: Data notice')
+  })
+})
+
+describe('noticeDirection', () => {
+  it("runs a notice the way its declared language does, whatever letter it opens with", () => {
+    expect(noticeDirection('ar')).toBe('rtl')
+    expect(noticeDirection('he-IL')).toBe('rtl')
+    expect(noticeDirection('fa')).toBe('rtl')
+    expect(noticeDirection('en')).toBe('ltr')
+    expect(noticeDirection('es-419')).toBe('ltr')
+    const arabic = operatorText(document, 'p', 'x', 'HRRR-Smoke للأغراض البحثية فقط.', 'ar')
+    expect(arabic.getAttribute('dir')).toBe('rtl')
+  })
+
+  it('leaves the words to set it where no language is declared or known', () => {
+    expect(noticeDirection(null)).toBe('auto')
+    expect(noticeDirection('not a tag!')).toBe('auto')
   })
 })
 
@@ -198,6 +236,7 @@ describe('createSeenMemory', () => {
 describe('createDataNoticeStrip', () => {
   let storage: MemoryStorage
   let said: string[]
+  const hear = (m: Announcement) => said.push(announcementText(m))
 
   beforeEach(() => {
     storage = new MemoryStorage()
@@ -206,7 +245,7 @@ describe('createDataNoticeStrip', () => {
   })
 
   const make = () => {
-    const strip = createDataNoticeStrip({ storage, announce: m => said.push(m) })
+    const strip = createDataNoticeStrip({ storage, announce: hear })
     const panel = document.createElement('section')
     panel.id = 'info-panel'
     const header = document.createElement('div')
@@ -245,7 +284,7 @@ describe('createDataNoticeStrip', () => {
     expect(button(strip).getAttribute('aria-expanded')).toBe('true')
     expect(text(strip).hidden).toBe(false)
     expect(text(strip).textContent).toBe(GSL.text)
-    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`])
+    expect(said).toEqual([`HRRR Smoke has a notice: ${GSL.text}`])
 
     // A later page with the same storage meets it compact.
     const again = createDataNoticeStrip({ storage, announce: () => {} })
@@ -274,11 +313,13 @@ describe('createDataNoticeStrip', () => {
     const { strip } = make()
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
     const b = button(strip)
-    expect(b.textContent).toBe('RESEARCH PURPOSES ONLY. Read notice▸')
+    // Every visible word, in order (WCAG 2.5.3), with no stray spaces.
+    expect(b.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY. Read full notice')
+    expect(b.textContent).toBe('RESEARCH PURPOSES ONLYRead full notice▸')
     expect(b.getAttribute('aria-controls')).toBe(DATA_NOTICE_TEXT_ID)
     const label = b.querySelector<HTMLElement>('.data-notice-label')!
     expect(label.getAttribute('lang')).toBe('en')
-    expect(label.getAttribute('dir')).toBe('auto')
+    expect(label.getAttribute('dir')).toBe('ltr')
     expect(b.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true')
     expect(b.querySelector('.data-notice-action-arrow')!.getAttribute('aria-hidden')).toBe('true')
     const body = text(strip).querySelector<HTMLElement>('.data-notice-body')!
@@ -314,25 +355,32 @@ describe('createDataNoticeStrip', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL)])
     const { strip } = make()
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'strip' })
-    expect(button(strip).textContent).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY. Read notice▸')
+    expect(button(strip).getAttribute('aria-label')).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY. Read full notice')
   })
 
-  it('toggles in place, keeping focus on the button, and does not reach the header', () => {
+  it('toggles in place, keeping focus on the button, without reaching the header', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL)])
     const { strip, panel } = make()
     let headerClicks = 0
+    let documentClicks = 0
     panel.querySelector('#info-header')!.addEventListener('click', () => headerClicks++)
-    panel.addEventListener('click', () => headerClicks++)
+    const onDocument = () => documentClicks++
+    document.addEventListener('click', onDocument)
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
     const b = button(strip)
     b.focus()
     b.click()
     expect(strip.expanded).toBe(true)
-    expect(b.textContent).toContain('Hide notice')
+    expect(b.textContent).toContain('Hide full notice')
+    expect(b.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY. Hide full notice')
     expect(document.activeElement).toBe(b)
     b.click()
     expect(strip.expanded).toBe(false)
+    // The header is a sibling; the page still hears the click, so an
+    // open Tools menu closes on it as on any click outside.
     expect(headerClicks).toBe(0)
+    expect(documentClicks).toBe(2)
+    document.removeEventListener('click', onDocument)
   })
 
   it('keeps the same button, focus and expansion through a repaint, and says nothing', () => {
@@ -354,7 +402,7 @@ describe('createDataNoticeStrip', () => {
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
     strip.update({ notices: [], panelCount: 1, mode: 'hidden' })
     strip.update({ notices: [{ ...smoke(), datasetId: 'SMOKE2', title: 'HRRR Smoke, 48 h' }], panelCount: 1, mode: 'full' })
-    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`, 'HRRR Smoke, 48 h: RESEARCH PURPOSES ONLY'])
+    expect(said).toEqual([`HRRR Smoke has a notice: ${GSL.text}`, 'HRRR Smoke, 48 h has a notice: RESEARCH PURPOSES ONLY'])
   })
 
   it('holds what comes on screen, and says it on release in panel order', () => {
@@ -366,8 +414,8 @@ describe('createDataNoticeStrip', () => {
     expect(said).toEqual([])
     strip.releaseAnnouncements()
     expect(said).toEqual([
-      `Soil moisture carries a notice: ${PROVISIONAL.text}`,
-      `HRRR Smoke carries a notice: ${GSL.text}`,
+      `Soil moisture has a notice: ${PROVISIONAL.text}`,
+      `HRRR Smoke has a notice: ${GSL.text}`,
     ])
     // Released once: a repaint after says nothing more.
     strip.releaseAnnouncements()
@@ -376,14 +424,14 @@ describe('createDataNoticeStrip', () => {
   })
 
   it('says nothing on release for a dataset that came and went while held', () => {
-    const strip = createDataNoticeStrip({ storage, announce: m => said.push(m), held: true })
+    const strip = createDataNoticeStrip({ storage, announce: hear, held: true })
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
     strip.update({ notices: [], panelCount: 1, mode: 'full' })
     strip.releaseAnnouncements()
     expect(said).toEqual([])
     // Never said, so in full when it does come on screen unheld.
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
-    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`])
+    expect(said).toEqual([`HRRR Smoke has a notice: ${GSL.text}`])
   })
 
   it('closes when the wordings on screen change to ones already seen', () => {
@@ -396,6 +444,19 @@ describe('createDataNoticeStrip', () => {
     expect(strip.expanded).toBe(false)
   })
 
+  it('moves focus from the text it closes to the button', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    button(strip).click()
+    text(strip).tabIndex = 0
+    text(strip).focus()
+    expect(document.activeElement).toBe(text(strip))
+    strip.update({ notices: [{ slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(false)
+    expect(document.activeElement).toBe(button(strip))
+  })
+
   it('groups panels in a multi-globe layout, one line a wording, each naming its panels', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
     const { strip } = make()
@@ -404,13 +465,14 @@ describe('createDataNoticeStrip', () => {
       panelCount: 4,
       mode: 'full',
     })
+    expect(button(strip).getAttribute('aria-label'))
+      .toBe('RESEARCH PURPOSES ONLY, panels 2 and 3. Provisional, panel 4. Read full notice')
     const items = [...button(strip).querySelectorAll('.data-notice-label-item')]
-    expect(items.map(i => i.textContent)).toEqual([
-      'RESEARCH PURPOSES ONLY,  · panels 2 and 3, ',
-      'Provisional,  · panel 4. ',
-    ])
+    // "· panels 2 and 3" wraps as one phrase, the dot with it.
+    expect(items.map(i => i.querySelector('.data-notice-panels')!.textContent)).toEqual([', · panels 2 and 3', ', · panel 4'])
+    expect(items.map(i => i.textContent)).toEqual(['RESEARCH PURPOSES ONLY , · panels 2 and 3', 'Provisional , · panel 4'])
     const heads = [...text(strip).querySelectorAll('.data-notice-entry-head')].map(h => h.textContent)
-    expect(heads).toEqual(['RESEARCH PURPOSES ONLY,  · panels 2 and 3', 'Provisional,  · panel 4'])
+    expect(heads).toEqual(['RESEARCH PURPOSES ONLY , · panels 2 and 3', 'Provisional , · panel 4'])
     expect([...text(strip).querySelectorAll('.data-notice-body')].map(b => b.textContent)).toEqual([GSL.text, PROVISIONAL.text])
   })
 
@@ -431,7 +493,7 @@ describe('createDataNoticeStrip', () => {
     await new Promise(r => requestAnimationFrame(() => r(null)))
     expect(t.tabIndex).toBe(0)
     expect(t.getAttribute('role')).toBe('region')
-    expect(t.getAttribute('aria-label')).toBe('Full data notice')
+    expect(t.getAttribute('aria-label')).toBe('Full notice text')
 
     Object.defineProperty(t, 'scrollHeight', { configurable: true, get: () => 100 })
     button(strip).click()
@@ -444,8 +506,8 @@ describe('createDataNoticeStrip', () => {
 
 describe('catalog markers', () => {
   it("names a dataset with its notice's label, and alone without one", () => {
-    expect(titleWithNotice('HRRR Smoke', GSL)).toBe('HRRR Smoke, RESEARCH PURPOSES ONLY')
-    expect(titleWithNotice('HRRR Smoke', { ...GSL, label: null })).toBe('HRRR Smoke, Data notice')
+    expect(titleWithNotice('HRRR Smoke', GSL)).toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
+    expect(titleWithNotice('HRRR Smoke', { ...GSL, label: null })).toBe('HRRR Smoke, notice: Data notice')
     expect(titleWithNotice('Sea Surface Temperature', undefined)).toBe('Sea Surface Temperature')
   })
 
@@ -460,7 +522,7 @@ describe('catalog markers', () => {
     const label = marker.querySelector('.data-notice-label')!
     expect(label.textContent).toBe(hostile.label)
     expect(label.getAttribute('lang')).toBe('es')
-    expect(label.getAttribute('dir')).toBe('auto')
+    expect(label.getAttribute('dir')).toBe('ltr')
     const text = host.querySelector('.browse-card-notice-text')!
     expect(text.textContent).toBe(hostile.text)
     expect(text.getAttribute('lang')).toBe('es')

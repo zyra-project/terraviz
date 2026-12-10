@@ -60,7 +60,7 @@ describe('renderHeroPanel', () => {
     await renderHeroPanel({ datasets: [noticed], onSelect: vi.fn(), isCatalogMode: true })
     const card = document.querySelector('.hero-panel-card')!
     expect(card.querySelector('.hero-panel-notice')?.textContent).toBe('RESEARCH PURPOSES ONLY')
-    expect(card.getAttribute('aria-label')).toContain('Live Storm, RESEARCH PURPOSES ONLY')
+    expect(card.getAttribute('aria-label')).toBe('Load Live Storm. Notice: RESEARCH PURPOSES ONLY')
   })
 
   it('stays hidden outside catalog mode', async () => {

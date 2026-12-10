@@ -1262,9 +1262,9 @@ describe('globeLabel', () => {
   it("names the data notice the panel's dataset carries, beside that dataset", () => {
     const notice = { label: 'RESEARCH PURPOSES ONLY', icon: 'research' as const }
     expect(globeLabel({ surface: 'HRRR Smoke', volume: null, notice }, 1, 4))
-      .toBe('Panel 2 of 4: HRRR Smoke, RESEARCH PURPOSES ONLY')
+      .toBe('Panel 2 of 4: HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
     expect(globeLabel({ surface: 'HRRR Smoke', volume: 'Smoke', notice }, 0, 1))
-      .toBe('HRRR Smoke, RESEARCH PURPOSES ONLY, with Smoke in 3D')
+      .toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY, with Smoke in 3D')
   })
 })
 

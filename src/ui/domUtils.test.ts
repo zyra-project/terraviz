@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { announcePolite, publishLayoutPx } from './domUtils'
+import { announcePolite, announcementText, publishLayoutPx } from './domUtils'
 import { until } from '../test-utils'
 
 const lines = (live: HTMLElement) => Array.from(live.children, (el) => el.textContent)
@@ -48,6 +48,20 @@ describe('announcePolite', () => {
     for (let i = 1; i <= 6; i++) announcePolite(`Message ${i}`)
     await until(() => live.childElementCount > 0, 'the announcement')
     expect(lines(live)).toEqual(['Message 3', 'Message 4', 'Message 5', 'Message 6'])
+  })
+
+  it("reads a run in another language in that language's voice", async () => {
+    // An operator's Spanish notice on an English page: the framing is
+    // the page's, the words are theirs.
+    const message = ['HRRR Smoke has a notice: ', { text: 'Solo para investigación.', lang: 'es' }, ''] as const
+    announcePolite(message)
+    announcePolite(['HRRR Smoke has a notice: ', { text: 'Solo para investigación.', lang: 'es' }, ''])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['HRRR Smoke has a notice: Solo para investigación.'])
+    const run = live.querySelector('span')!
+    expect(run.lang).toBe('es')
+    expect(run.textContent).toBe('Solo para investigación.')
+    expect(announcementText(message)).toBe('HRRR Smoke has a notice: Solo para investigación.')
   })
 
   it('does nothing where the page has no live region', () => {

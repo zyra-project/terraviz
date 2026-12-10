@@ -271,7 +271,7 @@ describe('showBrowseUI', () => {
     ], makeCallbacks())
 
     const smoke = document.querySelector<HTMLElement>('.browse-card[data-id="smoke"]')!
-    expect(smoke.getAttribute('aria-label')).toBe('HRRR Smoke, RESEARCH PURPOSES ONLY')
+    expect(smoke.getAttribute('aria-label')).toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
     const marker = smoke.querySelector('.browse-card-notice')!
     // On the card itself, not inside the details a collapsed card hides.
     expect(marker.closest('.browse-card-details')).toBeNull()

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import {
   __resetFormatterCacheForTests,
   formatDate,
+  formatList,
   formatNumber,
   formatRegion,
   formatRelative,
@@ -105,5 +106,36 @@ describe('format helpers', () => {
     } finally {
       ;(Intl as unknown as { NumberFormat: typeof Intl.NumberFormat }).NumberFormat = original
     }
+  })
+})
+
+describe('formatList', () => {
+  beforeEach(() => {
+    __resetFormatterCacheForTests()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('joins items in the active locale', () => {
+    expect(formatList(['1', '2', '3'], { type: 'conjunction', style: 'long' })).toBe('1, 2, and 3')
+    expect(formatList(['2'])).toBe('2')
+  })
+
+  it("joins with a comma where the browser answers in another language's words", () => {
+    // Kabyle has no list data in Chromium or Node and resolves to
+    // English: an English "and" inside a Kabyle sentence.
+    const Real = Intl.ListFormat
+    vi.spyOn(Intl, 'ListFormat').mockImplementation(function (_locales?: string | string[], options?: Intl.ListFormatOptions) {
+      return new Real('de', options)
+    } as unknown as typeof Intl.ListFormat)
+    expect(formatList(['1', '2', '3'])).toBe('1, 2, 3')
+  })
+
+  it('joins with a comma when the formatter cannot be made', () => {
+    vi.spyOn(Intl, 'ListFormat').mockImplementation(function () {
+      throw new RangeError('no list data')
+    } as unknown as typeof Intl.ListFormat)
+    expect(formatList(['1', '2'])).toBe('1, 2')
   })
 })
