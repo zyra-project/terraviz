@@ -113,6 +113,36 @@ async function waitForBannerLayout(page: Page, width: number, where: string): Pr
   }
 }
 
+/**
+ * Where the data notice keeps the wordings a browser has seen
+ * (`DATA_NOTICE_SEEN_STORAGE_KEY` in `src/ui/dataNoticeUI.ts`, held
+ * equal by `smoke.test.ts`). Copied rather than imported so this
+ * script does not load the app's i18n runtime.
+ */
+export const DATA_NOTICE_SEEN_KEY = 'sos-data-notice-seen'
+
+/**
+ * What is drawn at the start, middle and end of the notice's button:
+ * `notice` where the notice is on top, else what covers it. Three
+ * points, because Orbit's sheet and a tour's caption each covered one
+ * end of it while the middle still read as clear.
+ */
+async function noticeHits(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const toggle = document.querySelector('.data-notice-toggle')
+    if (!toggle) return ['no notice button']
+    const r = toggle.getBoundingClientRect()
+    const y = r.top + r.height / 2
+    return [r.left + 8, r.left + r.width / 2, r.right - 8].map(x => {
+      const hit = document.elementFromPoint(x, y)
+      if (hit?.closest('#data-notice')) return 'notice'
+      if (!hit) return 'off screen'
+      const covering = hit.closest('[id]')
+      return covering ? `#${covering.id}` : hit.tagName.toLowerCase()
+    })
+  })
+}
+
 /** The privacy banner starts below the catalog tabs and overlaps no
  *  visible control outside itself (#133). */
 async function assertBannerClear(page: Page, where: string): Promise<void> {
@@ -467,9 +497,13 @@ const checks: Check[] = [
     name: 'embed mode and a second globe keep the data notice',
     fixtures: dataNoticeFixtures(catalogFixtures()),
     async run(page) {
-      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?embed=1`)
+      // The shape `docs/EMBED_URL_GRAMMAR.md` documents, not the path
+      // form the app rewrites to.
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1`)
       await page.locator('body.embed-mode').waitFor()
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const embedHits = await noticeHits(page)
+      assert(embedHits.every(h => h === 'notice'), `nothing should cover the notice in an embed: ${embedHits.join(', ')}`)
 
       await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?layout=2h`)
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
@@ -477,40 +511,74 @@ const checks: Check[] = [
       const noticed = await page.locator('.viewport-indicator--noticed').count()
       assert(noticed === 1, `one panel's indicator should carry the notice, not ${noticed}`)
       const names = await page.locator('.data-notice-panels').allTextContents()
-      assert(names.includes('panel 1'), `the strip should name panel 1, not ${JSON.stringify(names)}`)
+      // The span also holds the separator a screen reader hears and the
+      // dot a reader sees: ", · panel 1".
+      assert(names.length === 1 && /(?:^|\s)panel 1$/.test(names[0]), `the strip should name panel 1, not ${JSON.stringify(names)}`)
     },
   },
   {
     // A tour hides the info panel at 768 px and below, and its own
     // captions and controls sit over the globe at any width; the plan
     // asks for both a phone and a phone turned sideways, since a bug
-    // that shows only in one passes a check in the other.
+    // that shows only in one passes a check in the other. Each size is
+    // a first contact, so the notice opens in full beside the tour's
+    // caption and legend, the most crowded the screen gets, and is
+    // then checked closed.
     name: 'a tour leaves the data notice on screen and uncovered, upright and sideways',
     fixtures: dataNoticeFixtures(catalogFixtures()),
     async run(page) {
+      await page.addInitScript(key => localStorage.removeItem(key), DATA_NOTICE_SEEN_KEY)
       for (const size of [{ width: 390, height: 844 }, { width: 812, height: 375 }]) {
         await page.setViewportSize(size)
         await gotoApp(page, `/dataset/${NOTICE_TOUR_ID}`)
         await page.locator('body.tour-active').waitFor()
         await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
-        const where = `${size.width}x${size.height}`
-        const layout = await page.evaluate(() => {
-          const toggle = document.querySelector('.data-notice-toggle')!.getBoundingClientRect()
-          const x = toggle.left + toggle.width / 2
-          const y = toggle.top + toggle.height / 2
-          const hit = document.elementFromPoint(x, y)
-          const controls = document.getElementById('tour-controls')?.getBoundingClientRect()
-          const notice = document.getElementById('data-notice')!.getBoundingClientRect()
-          return {
-            onTop: !!hit?.closest('#data-notice'),
-            inView: toggle.top >= 0 && toggle.bottom <= window.innerHeight,
-            clearOfControls: !controls || controls.height === 0 || notice.bottom <= controls.top + 1
-              || notice.right <= controls.left || notice.left >= controls.right,
+        await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+        for (const state of ['open', 'closed']) {
+          if (state === 'closed') {
+            await page.locator('.data-notice-toggle').click()
+            await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
           }
+          const where = `${size.width}x${size.height}, ${state}`
+          const layout = await page.evaluate(() => {
+            const toggle = document.querySelector('.data-notice-toggle')!.getBoundingClientRect()
+            const controls = document.getElementById('tour-controls')?.getBoundingClientRect()
+            const notice = document.getElementById('data-notice')!.getBoundingClientRect()
+            return {
+              inView: toggle.top >= 0 && toggle.bottom <= window.innerHeight,
+              clearOfControls: !controls || controls.height === 0 || notice.bottom <= controls.top + 1
+                || notice.right <= controls.left || notice.left >= controls.right,
+            }
+          })
+          const hits = await noticeHits(page)
+          assert(layout.inView, `${where}: the notice should be on screen during a tour`)
+          assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice during a tour: ${hits.join(', ')}`)
+          assert(layout.clearOfControls, `${where}: the notice should sit clear of the tour controls`)
+        }
+      }
+    },
+  },
+  {
+    // Orbit's chat panel shares the bottom-start corner with the info
+    // panel, and its own sheet covered the notice at every size until
+    // it learned to open above a noticed panel.
+    name: 'Orbit opens above a data notice, not over it',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      for (const size of [{ width: 390, height: 844 }, { width: 812, height: 375 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(size)
+        await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&orbit=open`)
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+        const where = `${size.width}x${size.height}`
+        const hits = await noticeHits(page)
+        assert(hits.every(h => h === 'notice'), `${where}: Orbit should not cover the notice: ${hits.join(', ')}`)
+        const clear = await page.evaluate(() => {
+          const chat = document.getElementById('chat-panel')!.getBoundingClientRect()
+          const panel = document.getElementById('info-panel')!.getBoundingClientRect()
+          return chat.bottom <= panel.top + 1 && chat.top >= 0
         })
-        assert(layout.inView, `${where}: the notice should be on screen during a tour`)
-        assert(layout.onTop, `${where}: nothing should cover the notice during a tour`)
-        assert(layout.clearOfControls, `${where}: the notice should sit clear of the tour controls`)
+        assert(clear, `${where}: Orbit's panel should sit above the info panel and on screen`)
       }
     },
   },
