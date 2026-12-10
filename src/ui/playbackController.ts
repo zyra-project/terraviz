@@ -629,7 +629,12 @@ export function initPlaybackPositioning(): void {
     if (!controls) return
     const isPortraitMobile = window.innerWidth <= 600
       && window.matchMedia('(orientation: portrait)').matches
-    if (infoPanel.classList.contains('expanded') && isPortraitMobile) {
+    // A panel showing a data notice is cleared even when collapsed: the
+    // notice is its first row, and on a phone with Dataset info off its
+    // only one, which the transport otherwise sat on.
+    const clearPanel = infoPanel.classList.contains('expanded')
+      || (infoPanel.classList.contains('info-panel--noticed') && !infoPanel.classList.contains('hidden'))
+    if (clearPanel && isPortraitMobile) {
       const h = infoPanel.getBoundingClientRect().height
       controls.style.bottom = `${h + 12}px`
     } else {

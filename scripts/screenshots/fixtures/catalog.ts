@@ -174,7 +174,26 @@ export function dataNoticeFixtures(base: FixtureRule[]): FixtureRule[] {
     { url: '/api/v1/catalog', json: { datasets: [...DATASETS, ...NOTICE_DATASETS] } },
     {
       url: NOTICE_TOUR_URL,
-      json: { tourTasks: [{ loadDataset: { id: NOTICE_DATASET_ID } }, { pauseForInput: '' }] },
+      // A tour that does what a real one would to the notice: opens the
+      // info body (`showLegend`, which a desktop-width tour honours) and
+      // lays a wide caption across the bottom of the screen, where the
+      // panel sits.
+      json: {
+        tourTasks: [
+          { loadDataset: { id: NOTICE_DATASET_ID, showLegend: true } },
+          {
+            showRect: {
+              rectID: 'notice-caption',
+              caption: 'Smoke from western wildfires drifts east across the continent.',
+              xPct: 40,
+              yPct: 85,
+              widthPct: 80,
+              heightPct: 30,
+            },
+          },
+          { pauseForInput: '' },
+        ],
+      },
     },
     ...base,
   ]

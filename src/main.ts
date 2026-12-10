@@ -1774,7 +1774,11 @@ class InteractiveSphere {
     this.announce('Tour ended')
 
     if (wasStandalone) {
-      // Standalone tour (tour/json dataset) — return home so user isn't stuck
+      // Standalone tour (tour/json dataset) — return home so user isn't stuck.
+      // The engine is already gone, so goHome's stopTour does nothing:
+      // put the chrome back here, or `tour-active` outlives the tour and
+      // the next noticed dataset is laid out as if one were running.
+      this.clearTourChrome()
       void this.goHome()
     } else {
       // runTourOnLoad tour — stay on the current dataset, restore playback UI
@@ -1806,7 +1810,13 @@ class InteractiveSphere {
         updatePlayButton(this.hlsService.paused)
       }
     }
-    // Restore UI hidden during tour
+    this.clearTourChrome()
+  }
+
+  /** Undo what a tour did to the page's chrome: the hidden map
+   *  controls, `body.tour-active`, and the watch publishing the tour
+   *  controls' edges for the notice strip. */
+  private clearTourChrome(): void {
     document.getElementById('map-controls')?.classList.remove('hidden')
     document.body.classList.remove('tour-active')
     this.stopTourDockWatch?.()
@@ -1910,9 +1920,14 @@ class InteractiveSphere {
    *  the preference off, a data notice on screen keeps the strip. */
   private applyDatasetInfoVisibility(): void {
     const hasDataset = !!this.appState.currentDataset
+    // A tour on a small screen hides the panel while it runs (the
+    // strip stays if a notice is on screen); a re-render during the
+    // tour, a layout change or a dataset swap, must not bring the
+    // whole panel back over the tour.
+    const tourHides = document.body.classList.contains('tour-active') && window.innerWidth <= 768
     // When no dataset is loaded, the info panel is hidden regardless —
     // the preference only matters when there's content to show.
-    this.setInfoPanelMode(hasDataset && this.viewPrefs.infoPanelVisible ? 'full' : 'hidden')
+    this.setInfoPanelMode(hasDataset && this.viewPrefs.infoPanelVisible && !tourHides ? 'full' : 'hidden')
   }
 
   /**

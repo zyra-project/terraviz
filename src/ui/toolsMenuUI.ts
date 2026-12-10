@@ -40,7 +40,7 @@
  */
 
 import type { ViewportManager, ViewLayout } from '../services/viewportManager'
-import { updateMapControlsPosition } from './mapControlsUI'
+import { updateMapControlsPosition, watchInfoPanelForMapControls } from './mapControlsUI'
 import { openPrivacyUI } from './privacyUI'
 import { openAnalyzeUI } from './analyzeUI'
 import { openPlaylistManager } from './playlistUI'
@@ -503,8 +503,10 @@ export function initToolsMenu(
       }
     })
     // Keep the Tools bar positioned above the playback transport
-    // on window resize / orientation change.
+    // on window resize / orientation change, and above a data notice
+    // as the info panel changes.
     window.addEventListener('resize', updateMapControlsPosition)
+    watchInfoPanelForMapControls()
   }
 
   // --- View toggles ---

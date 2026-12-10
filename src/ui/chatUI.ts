@@ -621,10 +621,12 @@ function wireEvents(): void {
   }
   // The panel can also move without resizing: during a tour on a narrow
   // screen a noticed panel sits above the tour's controls, at offsets
-  // published on <html> as they are measured (`watchTourDock`).
+  // published on <html>'s style as they are measured (`watchTourDock`).
+  // Style only: <html>'s classes change on every pointer move in
+  // fullscreen (the idle cursor), and none of them moves the panel.
   if (typeof MutationObserver !== 'undefined') {
     new MutationObserver(() => updateTriggerForInfoPanel())
-      .observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
   }
   window.addEventListener('resize', () => updateTriggerForInfoPanel())
   document.getElementById('chat-close')?.addEventListener('click', closeChat)
@@ -2442,11 +2444,41 @@ function updateTriggerForInfoPanel(): void {
       if (prompt) {
         prompt.style.bottom = `calc(${above}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
       }
+      placeChatPanel(infoPanel.classList.contains('info-panel--noticed') ? rect : null)
       return
     }
   }
   trigger.style.bottom = ''
   if (prompt) prompt.style.bottom = ''
+  placeChatPanel(null)
+}
+
+/** Gap between a data notice's panel and Orbit's panel above it, px. */
+const CHAT_ABOVE_NOTICE_GAP = 8
+
+/**
+ * Orbit's panel shares the info panel's corner and normally covers it:
+ * opening one collapses the other's details. A data notice must stay
+ * on screen (`docs/DATA_DISCLAIMER_PLAN.md`), so while the info panel
+ * shows one, Orbit's panel sits above the panel's top edge instead,
+ * no taller than the space left. Null puts it back where the
+ * stylesheet places it.
+ */
+function placeChatPanel(noticePanel: DOMRect | null): void {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return
+  if (!noticePanel) {
+    panel.classList.remove('chat-panel--above-notice')
+    panel.style.bottom = ''
+    panel.style.maxHeight = ''
+    return
+  }
+  const bottom = Math.max(0, window.innerHeight - noticePanel.top + CHAT_ABOVE_NOTICE_GAP)
+  const room = Math.max(0, noticePanel.top - CHAT_ABOVE_NOTICE_GAP)
+  panel.classList.add('chat-panel--above-notice')
+  panel.style.bottom = `${bottom}px`
+  panel.style.maxHeight =
+    `min(var(--component-chat-panel-max-height), calc(${room}px - 0.75rem * var(--ui-scale)))`
 }
 
 // --- Contextual dataset prompt ---
