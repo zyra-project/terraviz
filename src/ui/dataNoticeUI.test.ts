@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The data notice strip: when the info panel may hide, what the strip
+ * shows and says, when it opens by itself, and that nothing else in the
+ * app can hide the info panel (`docs/DATA_DISCLAIMER_PLAN.md` 1b).
+ */
+
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { DataNotice } from '../types/data-notice'
+import {
+  DATA_NOTICE_SEEN_STORAGE_KEY,
+  DATA_NOTICE_TEXT_ID,
+  INFO_PANEL_NOTICED_CLASS,
+  INFO_PANEL_STRIP_CLASS,
+  applyInfoPanelMode,
+  createDataNoticeStrip,
+  createSeenMemory,
+  effectiveInfoPanelMode,
+  groupNotices,
+  mountDataNoticeStrip,
+  noticeAnnouncement,
+  noticeWordingKey,
+  panelsText,
+  type PanelNotice,
+  type SeenStorage,
+} from './dataNoticeUI'
+
+const GSL: DataNotice = {
+  label: 'RESEARCH PURPOSES ONLY',
+  text:
+    'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+    'related to the safety of life and property. There is NO GUARANTEE that the data will be updated or ' +
+    'that this product will continue to be available.',
+  lang: 'en',
+  icon: 'research',
+}
+const PROVISIONAL: DataNotice = { label: 'Provisional', text: 'Provisional data, subject to revision.', lang: 'en', icon: 'notice' }
+
+const smoke = (slot = 0): PanelNotice => ({ slot, datasetId: 'SMOKE', title: 'HRRR Smoke', notice: GSL })
+
+class MemoryStorage implements SeenStorage {
+  values = new Map<string, string>()
+  getItem(key: string) {
+    return this.values.get(key) ?? null
+  }
+  setItem(key: string, value: string) {
+    this.values.set(key, value)
+  }
+}
+
+class BrokenStorage implements SeenStorage {
+  getItem(): string | null {
+    throw new Error('denied')
+  }
+  setItem(): void {
+    throw new Error('denied')
+  }
+}
+
+describe('effectiveInfoPanelMode', () => {
+  it('turns a request to hide the panel into the strip while a notice is on screen', () => {
+    expect(effectiveInfoPanelMode('hidden', [smoke()])).toBe('strip')
+    expect(effectiveInfoPanelMode('hidden', [])).toBe('hidden')
+  })
+
+  it('keeps the whole panel, with the strip inside it', () => {
+    expect(effectiveInfoPanelMode('full', [smoke()])).toBe('full')
+    expect(effectiveInfoPanelMode('full', [])).toBe('full')
+  })
+
+  it('has no strip to show without a notice', () => {
+    expect(effectiveInfoPanelMode('strip', [])).toBe('hidden')
+    expect(effectiveInfoPanelMode('strip', [smoke()])).toBe('strip')
+  })
+})
+
+describe('applyInfoPanelMode', () => {
+  it('hides the panel only in hidden mode, and marks strip mode for the stylesheet', () => {
+    const panel = document.createElement('section')
+    applyInfoPanelMode(panel, 'hidden', false)
+    expect(panel.classList.contains('hidden')).toBe(true)
+    expect(panel.classList.contains(INFO_PANEL_STRIP_CLASS)).toBe(false)
+    applyInfoPanelMode(panel, 'strip', true)
+    expect(panel.classList.contains('hidden')).toBe(false)
+    expect(panel.classList.contains(INFO_PANEL_STRIP_CLASS)).toBe(true)
+    applyInfoPanelMode(panel, 'full', false)
+    expect(panel.classList.contains('hidden')).toBe(false)
+    expect(panel.classList.contains(INFO_PANEL_STRIP_CLASS)).toBe(false)
+  })
+
+  it('marks a panel showing a notice, and only while it shows', () => {
+    const panel = document.createElement('section')
+    applyInfoPanelMode(panel, 'full', true)
+    expect(panel.classList.contains(INFO_PANEL_NOTICED_CLASS)).toBe(true)
+    applyInfoPanelMode(panel, 'hidden', true)
+    expect(panel.classList.contains(INFO_PANEL_NOTICED_CLASS)).toBe(false)
+    applyInfoPanelMode(panel, 'full', false)
+    expect(panel.classList.contains(INFO_PANEL_NOTICED_CLASS)).toBe(false)
+  })
+})
+
+describe('noticeWordingKey', () => {
+  it('changes with the label, the text or the language, and not with the icon', () => {
+    const key = noticeWordingKey(GSL)
+    expect(noticeWordingKey({ ...GSL, icon: 'info' })).toBe(key)
+    expect(noticeWordingKey({ ...GSL, label: 'RESEARCH ONLY' })).not.toBe(key)
+    expect(noticeWordingKey({ ...GSL, text: `${GSL.text} ` })).not.toBe(key)
+    expect(noticeWordingKey({ ...GSL, lang: 'es' })).not.toBe(key)
+    expect(noticeWordingKey({ ...GSL, lang: null })).not.toBe(key)
+  })
+
+  it('does not let a field run into the next', () => {
+    expect(noticeWordingKey({ ...GSL, label: 'ab', text: 'c' })).not.toBe(noticeWordingKey({ ...GSL, label: 'a', text: 'bc' }))
+  })
+})
+
+describe('groupNotices', () => {
+  it('groups panels sharing a wording, in panel order, without repeating a title', () => {
+    const groups = groupNotices([
+      { slot: 3, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL },
+      { slot: 2, datasetId: 'SMOKE2', title: 'HRRR Smoke', notice: GSL },
+      smoke(1),
+    ])
+    expect(groups.map(g => [g.notice.label, g.slots, g.titles])).toEqual([
+      ['RESEARCH PURPOSES ONLY', [1, 2], ['HRRR Smoke']],
+      ['Provisional', [3], ['Soil moisture']],
+    ])
+  })
+})
+
+describe('panelsText', () => {
+  it('names no panel in a single-globe layout', () => {
+    expect(panelsText([0], 1)).toBeNull()
+  })
+
+  it('names one panel or several, counting from 1', () => {
+    expect(panelsText([1], 2)).toBe('panel 2')
+    expect(panelsText([1, 2], 4)).toBe('panels 2 and 3')
+    expect(panelsText([0, 1, 3], 4)).toBe('panels 1, 2, and 4')
+  })
+})
+
+describe('noticeAnnouncement', () => {
+  it('says the full text the first time a page meets a wording, the label after', () => {
+    expect(noticeAnnouncement(smoke(), new Set())).toBe(`HRRR Smoke carries a notice: ${GSL.text}`)
+    expect(noticeAnnouncement(smoke(), new Set([noticeWordingKey(GSL)]))).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY')
+  })
+
+  it("names a notice without a label by the app's default", () => {
+    const entry = { ...smoke(), notice: { ...GSL, label: null } }
+    expect(noticeAnnouncement(entry, new Set([noticeWordingKey(entry.notice)]))).toBe('HRRR Smoke: Data notice')
+  })
+})
+
+describe('createSeenMemory', () => {
+  it('remembers a wording across pages through storage', () => {
+    const storage = new MemoryStorage()
+    createSeenMemory(storage).mark(['abc'])
+    expect(createSeenMemory(storage).has('abc')).toBe(true)
+    expect(createSeenMemory(storage).has('def')).toBe(false)
+  })
+
+  it('keeps what the page has seen when storage refuses, and only for the page', () => {
+    const memory = createSeenMemory(new BrokenStorage())
+    expect(memory.has('abc')).toBe(false)
+    memory.mark(['abc'])
+    expect(memory.has('abc')).toBe(true)
+    expect(createSeenMemory(new BrokenStorage()).has('abc')).toBe(false)
+  })
+
+  it('reads a stored value that is not a list as nothing seen', () => {
+    const storage = new MemoryStorage()
+    storage.setItem(DATA_NOTICE_SEEN_STORAGE_KEY, '{"abc":true}')
+    expect(createSeenMemory(storage).has('abc')).toBe(false)
+  })
+
+  it('keeps the most recent wordings, without duplicates', () => {
+    const storage = new MemoryStorage()
+    const memory = createSeenMemory(storage)
+    for (let i = 0; i < 250; i++) memory.mark([`k${i}`])
+    memory.mark(['k249'])
+    const stored = JSON.parse(storage.getItem(DATA_NOTICE_SEEN_STORAGE_KEY)!) as string[]
+    expect(stored).toHaveLength(200)
+    expect(new Set(stored).size).toBe(200)
+    expect(createSeenMemory(storage).has('k0')).toBe(false)
+    expect(createSeenMemory(storage).has('k249')).toBe(true)
+  })
+})
+
+describe('createDataNoticeStrip', () => {
+  let storage: MemoryStorage
+  let said: string[]
+
+  beforeEach(() => {
+    storage = new MemoryStorage()
+    said = []
+    document.body.replaceChildren()
+  })
+
+  const make = () => {
+    const strip = createDataNoticeStrip({ storage, announce: m => said.push(m) })
+    const panel = document.createElement('section')
+    panel.id = 'info-panel'
+    const header = document.createElement('div')
+    header.id = 'info-header'
+    panel.append(header)
+    mountDataNoticeStrip(panel, strip)
+    document.body.append(panel)
+    return { strip, panel }
+  }
+  const button = (strip: ReturnType<typeof createDataNoticeStrip>) =>
+    strip.element.querySelector<HTMLButtonElement>('button.data-notice-toggle')!
+  const text = (strip: ReturnType<typeof createDataNoticeStrip>) =>
+    strip.element.querySelector<HTMLElement>(`#${DATA_NOTICE_TEXT_ID}`)!
+
+  it('mounts as the first child of the info panel, before the header, once', () => {
+    const { strip, panel } = make()
+    mountDataNoticeStrip(panel, strip)
+    expect(panel.firstElementChild).toBe(strip.element)
+    expect(panel.querySelectorAll('#data-notice')).toHaveLength(1)
+  })
+
+  it('shows nothing without a notice, or with the panel hidden', () => {
+    const { strip } = make()
+    strip.update({ notices: [], panelCount: 1, mode: 'full' })
+    expect(strip.element.classList.contains('hidden')).toBe(true)
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'hidden' })
+    expect(strip.element.classList.contains('hidden')).toBe(true)
+    expect(said).toEqual([])
+  })
+
+  it('opens on first contact, says the notice in full, and remembers the wording', () => {
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(strip.element.classList.contains('hidden')).toBe(false)
+    expect(strip.expanded).toBe(true)
+    expect(button(strip).getAttribute('aria-expanded')).toBe('true')
+    expect(text(strip).hidden).toBe(false)
+    expect(text(strip).textContent).toBe(GSL.text)
+    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`])
+
+    // A later page with the same storage meets it compact.
+    const again = createDataNoticeStrip({ storage, announce: () => {} })
+    again.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(again.expanded).toBe(false)
+    expect(text(again).hidden).toBe(true)
+  })
+
+  it('opens again for a reworded notice', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    strip.update({ notices: [{ ...smoke(), notice: { ...GSL, text: `${GSL.text} Updated.` } }], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+  })
+
+  it('opens on every page when storage refuses', () => {
+    for (let page = 0; page < 2; page++) {
+      const strip = createDataNoticeStrip({ storage: new BrokenStorage(), announce: () => {} })
+      strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+      expect(strip.expanded).toBe(true)
+    }
+  })
+
+  it('names the button by its label and action, and writes the operator words as written', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    const b = button(strip)
+    expect(b.textContent).toBe('RESEARCH PURPOSES ONLY. Read notice▸')
+    expect(b.getAttribute('aria-controls')).toBe(DATA_NOTICE_TEXT_ID)
+    const label = b.querySelector<HTMLElement>('.data-notice-label')!
+    expect(label.getAttribute('lang')).toBe('en')
+    expect(label.getAttribute('dir')).toBe('auto')
+    expect(b.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true')
+    expect(b.querySelector('.data-notice-action-arrow')!.getAttribute('aria-hidden')).toBe('true')
+    const body = text(strip).querySelector<HTMLElement>('.data-notice-body')!
+    expect(body.textContent).toBe(GSL.text)
+    expect(body.getAttribute('lang')).toBe('en')
+  })
+
+  it('writes lang="" for a notice without a language, and the default label for one without a label', () => {
+    const { strip } = make()
+    strip.update({ notices: [{ ...smoke(), notice: { ...GSL, label: null, lang: null } }], panelCount: 1, mode: 'full' })
+    const label = button(strip).querySelector<HTMLElement>('.data-notice-label')!
+    expect(label.textContent).toBe('Data notice')
+    expect(label.getAttribute('lang')).toBe('')
+  })
+
+  it('never writes markup from the operator', () => {
+    const { strip } = make()
+    const notice = { ...GSL, label: '<img src=x onerror=alert(1)>', text: '<b>bold</b>' }
+    strip.update({ notices: [{ ...smoke(), notice }], panelCount: 1, mode: 'full' })
+    expect(strip.element.querySelector('img, b')).toBeNull()
+    expect(button(strip).querySelector('.data-notice-label')!.textContent).toBe(notice.label)
+  })
+
+  it('puts the dataset in the name when the header is hidden', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'strip' })
+    expect(button(strip).textContent).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY. Read notice▸')
+  })
+
+  it('toggles in place, keeping focus on the button, and does not reach the header', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip, panel } = make()
+    let headerClicks = 0
+    panel.querySelector('#info-header')!.addEventListener('click', () => headerClicks++)
+    panel.addEventListener('click', () => headerClicks++)
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    const b = button(strip)
+    b.focus()
+    b.click()
+    expect(strip.expanded).toBe(true)
+    expect(b.textContent).toContain('Hide notice')
+    expect(document.activeElement).toBe(b)
+    b.click()
+    expect(strip.expanded).toBe(false)
+    expect(headerClicks).toBe(0)
+  })
+
+  it('keeps the same button, focus and expansion through a repaint, and says nothing', () => {
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    const b = button(strip)
+    b.focus()
+    said = []
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'strip' })
+    expect(button(strip)).toBe(b)
+    expect(document.activeElement).toBe(b)
+    expect(strip.expanded).toBe(true)
+    expect(said).toEqual([])
+  })
+
+  it('says a returning wording by its label when another dataset brings it on screen', () => {
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [], panelCount: 1, mode: 'hidden' })
+    strip.update({ notices: [{ ...smoke(), datasetId: 'SMOKE2', title: 'HRRR Smoke, 48 h' }], panelCount: 1, mode: 'full' })
+    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`, 'HRRR Smoke, 48 h: RESEARCH PURPOSES ONLY'])
+  })
+
+  it('holds what comes on screen, and says it on release in panel order', () => {
+    const { strip } = make()
+    strip.holdAnnouncements()
+    const soil: PanelNotice = { slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }
+    strip.update({ notices: [smoke(1)], panelCount: 2, mode: 'full' })
+    strip.update({ notices: [smoke(1), soil], panelCount: 2, mode: 'full' })
+    expect(said).toEqual([])
+    strip.releaseAnnouncements()
+    expect(said).toEqual([
+      `Soil moisture carries a notice: ${PROVISIONAL.text}`,
+      `HRRR Smoke carries a notice: ${GSL.text}`,
+    ])
+    // Released once: a repaint after says nothing more.
+    strip.releaseAnnouncements()
+    strip.update({ notices: [smoke(1), soil], panelCount: 2, mode: 'full' })
+    expect(said).toHaveLength(2)
+  })
+
+  it('says nothing on release for a dataset that came and went while held', () => {
+    const strip = createDataNoticeStrip({ storage, announce: m => said.push(m), held: true })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [], panelCount: 1, mode: 'full' })
+    strip.releaseAnnouncements()
+    expect(said).toEqual([])
+    // Never said, so in full when it does come on screen unheld.
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(said).toEqual([`HRRR Smoke carries a notice: ${GSL.text}`])
+  })
+
+  it('closes when the wordings on screen change to ones already seen', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    button(strip).click()
+    expect(strip.expanded).toBe(true)
+    strip.update({ notices: [{ slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(false)
+  })
+
+  it('groups panels in a multi-globe layout, one line a wording, each naming its panels', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
+    const { strip } = make()
+    strip.update({
+      notices: [smoke(1), { ...smoke(2), datasetId: 'SMOKE2' }, { slot: 3, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }],
+      panelCount: 4,
+      mode: 'full',
+    })
+    const items = [...button(strip).querySelectorAll('.data-notice-label-item')]
+    expect(items.map(i => i.textContent)).toEqual([
+      'RESEARCH PURPOSES ONLY,  · panels 2 and 3, ',
+      'Provisional,  · panel 4. ',
+    ])
+    const heads = [...text(strip).querySelectorAll('.data-notice-entry-head')].map(h => h.textContent)
+    expect(heads).toEqual(['RESEARCH PURPOSES ONLY, panels 2 and 3', 'Provisional, panel 4'])
+    expect([...text(strip).querySelectorAll('.data-notice-body')].map(b => b.textContent)).toEqual([GSL.text, PROVISIONAL.text])
+  })
+
+  it('makes the text a named, focusable region only when it scrolls', async () => {
+    const { strip } = make()
+    const t = text(strip)
+    Object.defineProperty(t, 'scrollHeight', { configurable: true, get: () => 400 })
+    Object.defineProperty(t, 'clientHeight', { configurable: true, get: () => 120 })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    await new Promise(r => requestAnimationFrame(() => r(null)))
+    expect(t.tabIndex).toBe(0)
+    expect(t.getAttribute('role')).toBe('region')
+    expect(t.getAttribute('aria-label')).toBe('Full data notice')
+
+    Object.defineProperty(t, 'scrollHeight', { configurable: true, get: () => 100 })
+    button(strip).click()
+    button(strip).click()
+    await new Promise(r => requestAnimationFrame(() => r(null)))
+    expect(t.hasAttribute('tabindex')).toBe(false)
+    expect(t.hasAttribute('role')).toBe(false)
+  })
+})
+
+describe('nothing else hides the info panel', () => {
+  // The strip is the info panel's child, so anything that hides the
+  // panel hides a notice. Every caller asks `applyInfoPanelMode`, after
+  // `effectiveInfoPanelMode`, and this holds the eighth call site,
+  // written by someone who never read the plan, to the same rule.
+  const SRC = resolve(__dirname, '..')
+  const files: string[] = []
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name)
+      if (statSync(path).isDirectory()) walk(path)
+      else if (/\.ts$/.test(name) && !/\.test\.ts$|\.d\.ts$/.test(name)) files.push(path)
+    }
+  }
+  walk(SRC)
+
+  const PANEL_LOOKUP = /(?:getElementById\(\s*['"]info-panel['"]\s*\)|querySelector(?:All)?\(\s*['"]#info-panel['"]\s*\))/
+  const HIDES = /\.classList\.(?:add|toggle)\(\s*['"]hidden['"]|\.hidden\s*=|\.style\.(?:display|visibility)\s*=|setAttribute\(\s*['"](?:hidden|aria-hidden)['"]/
+
+  it('finds the source to check', () => {
+    expect(files.some(f => f.endsWith('main.ts'))).toBe(true)
+    expect(files.length).toBeGreaterThan(100)
+  })
+
+  it('has no code but applyInfoPanelMode hiding #info-panel', () => {
+    const offenders: string[] = []
+    for (const file of files) {
+      const rel = relative(SRC, file)
+      if (rel === 'ui/dataNoticeUI.ts') continue
+      const source = readFileSync(file, 'utf8')
+      if (!PANEL_LOOKUP.test(source)) continue
+      const lines = source.split('\n')
+      // Names bound to the panel in this file.
+      const names = new Set<string>()
+      for (const line of lines) {
+        const m = line.match(/(?:const|let|var)\s+(\w+)\s*(?::[^=]+)?=\s*(?:document\.)?(?:getElementById\(\s*['"]info-panel['"]|querySelector\(\s*['"]#info-panel['"])/)
+        if (m) names.add(m[1])
+      }
+      lines.forEach((line, i) => {
+        const direct = PANEL_LOOKUP.test(line) && HIDES.test(line)
+        const viaName = [...names].some(n => new RegExp(`\\b${n}\\??(?:${HIDES.source})`).test(line))
+        if (direct || viaName) offenders.push(`${rel}:${i + 1}: ${line.trim()}`)
+      })
+    }
+    expect(offenders).toEqual([])
+  })
+})

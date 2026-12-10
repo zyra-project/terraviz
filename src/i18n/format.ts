@@ -32,6 +32,7 @@ const dateFormatters = new Map<string, Intl.DateTimeFormat>()
 const numberFormatters = new Map<string, Intl.NumberFormat>()
 const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>()
 const regionFormatters = new Map<string, Intl.DisplayNames>()
+const listFormatters = new Map<string, Intl.ListFormat>()
 
 /** Format a `Date` (or ISO string) with the active locale. */
 export function formatDate(
@@ -62,6 +63,21 @@ export function formatNumber(
     numberFormatters.set(key, fmt)
   }
   return fmt.format(value)
+}
+
+/**
+ * Join items as a list in the active locale ("2 and 3", "2, 3 und 4").
+ * Items are joined as given, so format any numbers first.
+ */
+export function formatList(items: readonly string[], opts?: Intl.ListFormatOptions): string {
+  const locale = getLocale()
+  const key = cacheKey(locale, opts)
+  let fmt = listFormatters.get(key)
+  if (!fmt) {
+    fmt = new Intl.ListFormat(locale, opts)
+    listFormatters.set(key, fmt)
+  }
+  return fmt.format(items)
 }
 
 /**
@@ -128,5 +144,6 @@ export function __resetFormatterCacheForTests(): void {
   dateFormatters.clear()
   numberFormatters.clear()
   relativeFormatters.clear()
+  listFormatters.clear()
   regionFormatters.clear()
 }

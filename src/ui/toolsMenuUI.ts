@@ -324,10 +324,11 @@ export function initToolsMenu(
           <span class="tools-menu-item-label">${tHtml('tools.toggles.autoRotate')}</span>
         </button>
         <div class="tools-menu-subsep" aria-hidden="true"></div>
-        <button type="button" class="tools-menu-item active" id="tools-menu-info" aria-pressed="true">
+        <button type="button" class="tools-menu-item active" id="tools-menu-info" aria-pressed="true" title="${tAttr('tools.toggles.datasetInfo.hint')}" aria-describedby="tools-menu-info-hint">
           <span class="tools-menu-item-check" aria-hidden="true"></span>
           <span class="tools-menu-item-label">${tHtml('tools.toggles.datasetInfo')}</span>
         </button>
+        <span id="tools-menu-info-hint" hidden>${tHtml('tools.toggles.datasetInfo.hint')}</span>
         <button type="button" class="tools-menu-item active" id="tools-menu-legend" aria-pressed="true">
           <span class="tools-menu-item-check" aria-hidden="true"></span>
           <span class="tools-menu-item-label">${tHtml('tools.toggles.legend')}</span>

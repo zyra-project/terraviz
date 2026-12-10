@@ -1,0 +1,190 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
+/**
+ * The data notice strip (`src/ui/dataNoticeUI.ts`,
+ * `docs/DATA_DISCLAIMER_PLAN.md` "The notice strip"): the first row of
+ * the info panel, drawn in the warning colour, with the operator's full
+ * notice one activation away. Logical properties throughout, since the
+ * operator's words set their own direction.
+ */
+
+/* Strip mode: the panel shows the notice and nothing else, for every
+   request to hide the panel while a notice is on screen. */
+#info-panel.info-panel--strip > :not(#data-notice) {
+    display: none !important;
+}
+
+.data-notice {
+    color: var(--color-warning);
+}
+
+#info-panel:not(.info-panel--strip) .data-notice {
+    border-block-end: 1px solid var(--white-o08);
+}
+
+/* The whole row is the disclosure button: icon, label, "Read notice". */
+.data-notice-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.5rem * var(--ui-scale));
+    inline-size: 100%;
+    min-block-size: 24px;
+    margin: 0;
+    padding: calc(0.4rem * var(--ui-scale)) calc(0.75rem * var(--ui-scale));
+    font: inherit;
+    font-size: calc(0.75rem * var(--ui-scale));
+    line-height: 1.35;
+    text-align: start;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: calc(8px * var(--ui-scale));
+    cursor: pointer;
+}
+.data-notice-toggle:hover {
+    background: var(--white-o05);
+}
+.data-notice-toggle:focus-visible {
+    outline: 2px solid var(--color-warning);
+    outline-offset: -2px;
+}
+@media (pointer: coarse) {
+    .data-notice-toggle {
+        min-block-size: 44px;
+    }
+}
+
+.data-notice-labels {
+    display: flex;
+    flex-direction: column;
+    gap: calc(0.2rem * var(--ui-scale));
+    flex: 1;
+    min-inline-size: 0;
+}
+
+.data-notice-label-item {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.4rem * var(--ui-scale));
+}
+
+.data-notice-icon {
+    flex-shrink: 0;
+    inline-size: calc(1rem * var(--ui-scale));
+    block-size: calc(1rem * var(--ui-scale));
+    margin-block-start: calc(0.05rem * var(--ui-scale));
+}
+
+/* Never cut: the label wraps rather than ending in an ellipsis that
+   says something else ("RESEARCH PURPOSES ON…"). */
+.data-notice-words {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.data-notice-label {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.data-notice-panels {
+    font-weight: 400;
+}
+
+.data-notice-action {
+    flex-shrink: 0;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.data-notice-action-arrow {
+    display: none;
+}
+
+/* Below ~400 px the words shorten to an arrow; they stay in the
+   button's name, through the visually hidden text. */
+@media (max-width: 400px) {
+    .data-notice-action-text {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+    .data-notice-action {
+        text-decoration: none;
+    }
+    .data-notice-action-arrow {
+        display: inline;
+    }
+}
+
+/* The full text scrolls inside its own height, so the strip and an
+   open info body cannot run off a short screen. */
+.data-notice-text {
+    max-block-size: 30vh;
+    overflow-y: auto;
+    padding: 0 calc(0.75rem * var(--ui-scale)) calc(0.6rem * var(--ui-scale));
+    font-size: calc(0.75rem * var(--ui-scale));
+    line-height: 1.5;
+    color: var(--color-text);
+    overscroll-behavior: contain;
+}
+.data-notice-text[hidden] {
+    display: none;
+}
+.data-notice-text:focus-visible {
+    outline: 2px solid var(--color-warning);
+    outline-offset: -2px;
+}
+
+.data-notice-entry + .data-notice-entry {
+    margin-block-start: calc(0.6rem * var(--ui-scale));
+}
+
+.data-notice-entry-head {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.4rem * var(--ui-scale));
+    margin: 0 0 calc(0.2rem * var(--ui-scale));
+    color: var(--color-warning);
+}
+
+.data-notice-body {
+    margin: 0;
+}
+
+/* During a tour, a panel showing a notice sits above the tour's own
+   overlays (600), so an author's caption or image cannot cover the
+   notice, and under the tour controls themselves (700). */
+body.tour-active #info-panel.info-panel--noticed {
+    z-index: 650;
+}
+
+/* A tour on a small screen: the strip docks above the tour's controls
+   and the lifted playback controls, full width. The offsets are
+   measured while a tour runs (`watchTourDock`). */
+@media (max-width: 768px) {
+    body.tour-active #info-panel.info-panel--strip {
+        inset-inline: calc(0.5rem * var(--ui-scale));
+        max-width: none;
+        bottom: calc(max(var(--tour-controls-top, 3.5rem), var(--tour-playback-top, 0px)) + 0.4rem);
+    }
+}
+
+@media (forced-colors: active) {
+    .data-notice-toggle {
+        color: ButtonText;
+        border: 1px solid ButtonText;
+    }
+    .data-notice-text,
+    .data-notice-entry-head {
+        color: CanvasText;
+    }
+}

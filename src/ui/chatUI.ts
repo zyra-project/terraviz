@@ -2400,9 +2400,22 @@ function renderMarkdownLite(html: string): string {
 
 // --- Trigger / info-panel coordination ---
 
-/** Adjust the chat trigger button position to sit above the info panel when expanded. */
+/**
+ * The dataset prompt's height above the trigger, the distance
+ * between their two `bottom`s in `chat.css` (8.25rem and 4rem).
+ */
+const PROMPT_ABOVE_TRIGGER = '4.25rem'
+
+/**
+ * Sit the chat trigger above the info panel when it is shown, and the
+ * dataset prompt above the trigger. The prompt once stayed at its
+ * fixed height, so an info panel taller than the collapsed one (one
+ * expanded, or a data notice opened on first contact, which happens
+ * as the prompt appears) put it over the panel's first lines.
+ */
 function updateTriggerForInfoPanel(): void {
   const trigger = document.getElementById('chat-trigger')
+  const prompt = document.getElementById('chat-dataset-prompt')
   const infoPanel = document.getElementById('info-panel')
   if (!trigger || !infoPanel) return
   // Sit the chat trigger above the info panel whenever it's visible —
@@ -2412,10 +2425,14 @@ function updateTriggerForInfoPanel(): void {
     const h = infoPanel.getBoundingClientRect().height
     if (h > 0) {
       trigger.style.bottom = `${h + 12}px`
+      if (prompt) {
+        prompt.style.bottom = `calc(${h + 12}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
+      }
       return
     }
   }
   trigger.style.bottom = ''
+  if (prompt) prompt.style.bottom = ''
 }
 
 // --- Contextual dataset prompt ---

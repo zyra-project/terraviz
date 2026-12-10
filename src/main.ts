@@ -43,6 +43,7 @@ import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatT
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
+import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
 import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
@@ -351,6 +352,16 @@ class InteractiveSphere {
 
   /** Per-panel dataset state (one entry per active viewport). */
   private panelStates: PanelState[] = []
+
+  /** The data notice strip, the info panel's first child, and the mode
+   *  last asked of the panel (`setInfoPanelMode`), which a change of
+   *  what the panels show applies again. Its announcements are held
+   *  while the loading screen is up, which it is from the first paint,
+   *  and released as the screen fades (`setLoading`). */
+  private readonly noticeStrip = createDataNoticeStrip({ held: true })
+  private infoPanelRequested: InfoPanelMode = 'hidden'
+  /** Stops measuring the tour's controls for the strip's dock. */
+  private stopTourDockWatch: (() => void) | null = null
 
   /** Listener attached to the primary video for sibling sync. */
   private primaryVideoSyncListeners: Array<{ event: string; handler: EventListener }> = []
@@ -1564,9 +1575,10 @@ class InteractiveSphere {
     this.renderInfoPanel()
     this.refreshPanelLegends()
 
-    // On small screens, hide the info panel during tours to reduce clutter
+    // On small screens, hide the info panel during tours to reduce
+    // clutter. A data notice stays, as the strip alone.
     if (window.innerWidth <= 768) {
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     // Show playback controls so users can scrub through time-series data
@@ -1623,11 +1635,8 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    const infoPanel = document.getElementById('info-panel')
-    if (infoPanel) {
-      infoPanel.classList.add('hidden')
-      infoPanel.classList.remove('expanded')
-    }
+    this.setInfoPanelMode('hidden')
+    document.getElementById('info-panel')?.classList.remove('expanded')
 
     if (this.renderer) {
       await this.renderer.loadDefaultEarthMaterials()
@@ -1744,11 +1753,13 @@ class InteractiveSphere {
     hideBrowseUI()
     closeChat()
     document.body.classList.add('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = watchTourDock()
 
     // On small screens, hide non-essential UI and shift globe up
     if (window.innerWidth <= 768) {
       document.getElementById('map-controls')?.classList.add('hidden')
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     void this.tourEngine.play()
@@ -1798,6 +1809,8 @@ class InteractiveSphere {
     // Restore UI hidden during tour
     document.getElementById('map-controls')?.classList.remove('hidden')
     document.body.classList.remove('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = null
   }
 
   /** Remove all tour UI elements. */
@@ -1893,18 +1906,49 @@ class InteractiveSphere {
     }
   }
 
-  /** Apply the current infoPanelVisible preference to the DOM. */
+  /** Apply the current infoPanelVisible preference to the DOM. With
+   *  the preference off, a data notice on screen keeps the strip. */
   private applyDatasetInfoVisibility(): void {
-    const panel = document.getElementById('info-panel')
-    if (!panel) return
     const hasDataset = !!this.appState.currentDataset
     // When no dataset is loaded, the info panel is hidden regardless —
     // the preference only matters when there's content to show.
-    if (!hasDataset) {
-      panel.classList.add('hidden')
-      return
-    }
-    panel.classList.toggle('hidden', !this.viewPrefs.infoPanelVisible)
+    this.setInfoPanelMode(hasDataset && this.viewPrefs.infoPanelVisible ? 'full' : 'hidden')
+  }
+
+  /**
+   * The one way to show or hide the info panel
+   * (`docs/DATA_DISCLAIMER_PLAN.md`, "Everything else that hides the
+   * info panel"). A request to hide it shows the data notice strip
+   * alone while any visible panel's dataset carries a notice, so no
+   * tour, preference or layout can take a notice off screen.
+   * `dataNoticeUI.test.ts` fails on any other code that hides it.
+   */
+  private setInfoPanelMode(requested: InfoPanelMode): void {
+    this.infoPanelRequested = requested
+    const panel = document.getElementById('info-panel')
+    if (!panel) return
+    mountDataNoticeStrip(panel, this.noticeStrip)
+    const notices = this.visibleNotices()
+    const mode = effectiveInfoPanelMode(requested, notices)
+    applyInfoPanelMode(panel, mode, notices.length > 0)
+    this.noticeStrip.update({ notices, panelCount: this.panelStates.length, mode })
+  }
+
+  /** Apply the last request again, for a change of what the panels show. */
+  private refreshInfoPanelMode(): void {
+    this.setInfoPanelMode(this.infoPanelRequested)
+  }
+
+  /** Every visible panel's dataset that carries a data notice. */
+  private visibleNotices(): PanelNotice[] {
+    const notices: PanelNotice[] = []
+    this.panelStates.forEach((state, slot) => {
+      const dataset = state?.dataset
+      if (dataset?.dataNotice) {
+        notices.push({ slot, datasetId: dataset.id, title: dataset.title, notice: dataset.dataNotice })
+      }
+    })
+    return notices
   }
 
   /**
@@ -1996,8 +2040,9 @@ class InteractiveSphere {
     const dataset = idx >= 0 ? this.panelStates[idx]?.dataset ?? null : null
 
     if (!dataset) {
-      // Nothing to show — hide the whole panel.
-      document.getElementById('info-panel')?.classList.add('hidden')
+      // Nothing to describe: hide the panel, which keeps the notice
+      // strip while another panel's dataset carries a notice.
+      this.setInfoPanelMode('hidden')
       return
     }
 
@@ -2091,7 +2136,12 @@ class InteractiveSphere {
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
   private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
-    if (!options.volumeViewOnly) this.refreshGlobeLabels()
+    if (!options.volumeViewOnly) {
+      this.refreshGlobeLabels()
+      // A panel's dataset changed, or the layout did: the notices on
+      // screen may have too.
+      this.refreshInfoPanelMode()
+    }
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
@@ -2511,6 +2561,10 @@ class InteractiveSphere {
           // against this timer's 300 ms). Once only; a no-op on every
           // later hide.
           announceDisclosureBanner()
+          // A data notice on a dataset loaded under the screen is
+          // said now too, in the same frame, so the two are read in
+          // turn rather than one replacing the other.
+          this.noticeStrip.releaseAnnouncements()
           // The screen's own fade only: `transitionend` bubbles, and the
           // progress fill and the tagline transition inside it too, so
           // one of theirs would otherwise end the fade early.
@@ -2523,6 +2577,8 @@ class InteractiveSphere {
           }
           screen.addEventListener('transitionend', onFaded)
         }, LOADING_HIDE_DELAY_MS)
+      } else {
+        this.noticeStrip.releaseAnnouncements()
       }
     }
   }
@@ -3385,8 +3441,7 @@ class InteractiveSphere {
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
     } else {
-      const infoPanel = document.getElementById('info-panel')
-      if (infoPanel) infoPanel.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
@@ -4432,6 +4487,7 @@ class InteractiveSphere {
     }
     const screen = document.getElementById('loading-screen')
     if (!screen) return
+    this.noticeStrip.holdAnnouncements()
     screen.classList.remove('fade-out')
 
     const wasHidden = screen.style.display === 'none'
@@ -4479,7 +4535,7 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    document.getElementById('info-panel')?.classList.add('hidden')
+    this.setInfoPanelMode('hidden')
     this.hideHomeButton()
     // Reset overlays that tours may have turned on. In multi-view
     // mode we fan out across every panel so siblings don't keep
