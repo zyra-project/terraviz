@@ -647,16 +647,30 @@ the text), so this response is unchanged.
   found it for the rest, which do not. Each row also records the
   values a dataset keeps only the latest of, which are what tie a row
   to the one that took its place:
-  - **Every dataset write writes its audit row in its own batch**
-    (1b; a delete's from 1a), with the write's own condition, as an
-    `INSERT … SELECT` from the row it touches, so the audit row exists
-    exactly when the write lands: a write held back by its guard, or
-    by a row deleted since the read, writes none, and a write that
-    cannot write its audit row does not land. Each value it records
-    from the row is read there, as the write found it, never from the
-    route's earlier read. A create, which has no row to read from, puts
-    its audit row after the INSERT in the same batch. A write without
-    0062 is retried whole without the notice.
+  - **Every audited dataset write writes its audit row in its own
+    batch** (1b; a delete's from 1a): a create, an update, a publish,
+    a retract, a delete, a data upload applied by `/complete`, and a
+    transcode's outcome (the swap, the clear and the abandon, the
+    abandon of a binding already left dangling included, which wrote
+    no row before review found it). It is written with the write's own
+    condition, as an `INSERT … SELECT` from the row it touches, so the
+    audit row exists exactly when the write lands: a write held back
+    by its guard, or by a row deleted since the read, writes none, and
+    a write that cannot write its audit row does not land. Each value
+    it records from the row is read there, as the write found it,
+    never from the route's earlier read. A create, which has no row to
+    read from, puts its audit row after the INSERT in the same batch.
+    A write without 0062 is retried whole without the notice. Four
+    writes to a dataset row are still not audited, and none of them
+    touches its notice: a thumbnail, legend, caption or sphere
+    thumbnail applied by `/complete`; the stamp that marks a row
+    transcoding, which blanks a draft's data, and its revert when the
+    dispatch fails (both below); and the background jobs, which write
+    `embedding_version` and a generated sphere thumbnail. The audit
+    row's `UPDATE` of its own notice (`datasetAuditNoticeStatement`)
+    is the one write `audit_events` takes after an `INSERT`, and only
+    in the batch that wrote the row, before anyone can read it, which
+    keeps the table append-only to every reader.
   - **A delete** records the slug, `legacy_id`, title, `data_ref`,
     `content_digest` and `source_digest` with the notice.
   - **A create** records its title, `legacy_id` and `data_ref` with its
@@ -756,7 +770,7 @@ the text), so this response is unchanged.
     row and then fail during its tags, with partial decorations and no
     audit row (found in security review; pre-existing for the
     decorations, and not reproduced on a Free node). Each kind is now
-    one statement over a JSON list, deduplicated first, in the write's
+    a `DELETE` and one `INSERT` over a JSON list, deduplicated first, in the write's
     batch and run only where its audit row was written, so they land
     exactly when the write does: a PUT is the same few queries whatever
     it names (4 in the route's test, before the middleware's read of
@@ -770,19 +784,33 @@ the text), so this response is unchanged.
   has not been decided to show: `data_notice` / `required` when the
   library has at least one entry and the row is undecided with no
   default a reader can draw (the node's undecided option is not
-  `default`, or its default entry is marked `unreadable`); and
-  `data_notice` / `unreadable`, naming the entry, when the row is
-  assigned an entry a reader cannot draw (a hand edit since it was
-  chosen). It asks what a reader would draw, through the check a
-  write uses on an entry it is sent (`noticeEntryState`), so an entry
-  marked `unknown-icon`, which is drawn with the default icon, does not
-  hold a publish back (1b; found reviewing 1a's decisions, which
-  counted any default entry as shown and any assignment as decided).
-  It is added to `validateForPublish`
+  `default`, or its default entry is marked `unreadable`, which the
+  message names); and `data_notice` / `unreadable`, naming the entry
+  in its message, when the row is assigned an entry a reader cannot
+  draw (a hand edit since it was chosen). It asks what a reader would
+  draw, through the check a write uses on an entry it is sent
+  (`noticeEntryState`), so an entry marked `unknown-icon`, which is
+  drawn with the default icon, does not hold a publish back (1b; found
+  reviewing 1a's decisions, which counted any default entry as shown
+  and any assignment as decided). That check is the producer's strict
+  parse, on purpose: a reader's lenient parse may draw an entry this
+  node's own parse refuses, and a publish waits on what this node
+  knows it can show, not on what some reader might. It is added to
+  `validateForPublish`
   (`functions/api/v1/_lib/validators.ts`), which stays pure:
   `publishDataset` reads what the row resolves to
   (`readPublishNoticeState`) and passes it in, as it already reads the
-  row. A check only in the form would be bypassed by a CLI or
+  row. The same read returns the facts it judged (the assignment, the
+  decision, the entry the row resolves to, and whether the library
+  holds any) as a condition the UPDATE and its audit row carry, so a
+  notice or option that changes between the read and the write holds
+  the publish back: 409 `concurrent_update` on `data_notice`, nothing
+  written, safe to send again. The entry's wording is not held; a
+  rewording is its own audited step and touches the row. The removal
+  rule counts a default or an entry marked `unreadable` as shown where
+  the publish rule does not: it errs toward keeping a notice, so
+  taking one off still needs an editor or admin, and the publish
+  messages say so rather than offer *No notice* to everyone. A check only in the form would be bypassed by a CLI or
   service-token publish. Scheduled runs are unaffected, since they
   never take that step.
 - **The CLI and imports send the choice.** The CLI's dataset fields
@@ -1619,16 +1647,21 @@ mixed node.
   update); and the resolution table row by row.
 
 **1b. The public SPA.**
-- *Done (server, first PR).* **Every dataset write audits in its own
-  batch** (`dataset-mutations.ts`, `asset-uploads.ts` and the dataset
-  routes), as the library writes and the bulk assign already did,
-  before any visitor is shown a notice. Best effort was enough while
-  the record was of decisions; from 1b it is a record of what
+- *Done (server, first PR).* **Every audited dataset write audits in
+  its own batch** (`dataset-mutations.ts`, `asset-uploads.ts` and the
+  dataset routes), as the library writes and the bulk assign already
+  did, before any visitor is shown a notice. Best effort was enough
+  while the record was of decisions; from 1b it is a record of what
   visitors saw (the maintainer, 2026-12-09). Every dataset audit row
   moved, not only the choice's, and the decorations with them, which
-  closes the Free plan's 50-query gap (see [Publish API](#publish-api)).
-  Retract answers 404 for a row deleted since its read, where it
-  failed on a null row.
+  closes the Free plan's 50-query gap (see [Publish API](#publish-api),
+  which names the four writes still not audited). Review added two
+  rows that were missing: the abandon of a transcode whose binding
+  was already dangling, and the `source_digest` a transcode's row
+  records, now read in its batch. A publish or retract whose row is
+  deleted before it lands answers 404 with no audit row, and one whose
+  row is deleted after its batch commits answers 404 with the write
+  and its audit row kept; both failed on a null row before.
 - *Done (server, first PR).* **The publish rule reads the entry**,
   before visitors are shown one (found reviewing 1a's decisions). It
   counted an undecided dataset as showing the default whenever a
@@ -1637,7 +1670,14 @@ mixed node.
   both show visitors nothing. It now asks what a reader would draw,
   through the check the write uses (`noticeEntryState` in
   `data-notice-store.ts`), and refuses the second with a new code,
-  `data_notice` / `unreadable`.
+  `data_notice` / `unreadable`. The publish holds what it judged in
+  its UPDATE's own condition (`readPublishNoticeState` returns the
+  guard with the context), so a notice or option changed between the
+  read and the write holds the publish back with 409
+  `concurrent_update` on `data_notice` rather than publishing on a
+  decision nobody checked (found in review). The importer's preflight
+  reads the default the same way, and refuses a run over a default it
+  cannot read.
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
   re-parse on the way in, with the lenient reader parse (added to
   `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
@@ -1664,20 +1704,26 @@ mixed node.
   and the test that nothing else hides the panel. A smoke assertion
   that the strip is present and expands by keyboard, and one that it
   is still present during a tour at phone width.
-  *Server (done):* every dataset write's audit row exists exactly
-  when its write lands: none for a publish a transcode stamped after
-  the read, a publish or retract whose row was deleted, a transcode
-  callback whose upload binding moved, or an update its guard held
-  back, whose decorations are left as they were; one for a publish
-  with history, and one when a failed history transaction is retried
-  without it, which logs no history failure when the cause was a
-  missing 0062. A transcode's `from` is the row as the swap found it.
-  A PUT naming every decoration costs the same D1 queries as one
-  naming none, and a decoration that fails takes the row and its
-  audit row with it. The publish rule refuses an undecided row whose
-  default is unreadable and a row assigned an unreadable entry, and
-  allows `unknown-icon`; each guard was removed in turn to see a test
-  fail.
+  *Server (done):* every audited dataset write's audit row exists
+  exactly when its write lands: none for a publish a transcode stamped
+  after the read, a publish whose notice or option changed after the
+  read (409), a publish or retract whose row was deleted before it
+  landed (404), a transcode callback whose upload binding moved, or an
+  update or create its guard held back, whose decorations are left as
+  they were; one for a publish or retract whose row was deleted after
+  it committed (404), for the abandon of a dangling binding, for a
+  publish with history, and one when a failed history transaction is
+  retried without it, which logs no history failure when the cause
+  was a missing 0062. A transcode's `from` and `source_digest` are the
+  row as the swap found it. A PUT naming every decoration costs the
+  same D1 queries as one naming none, and a decoration that fails
+  takes the row and its audit row with it. The publish rule refuses
+  an undecided row whose default is unreadable and a row assigned an
+  unreadable entry, and allows `unknown-icon`; the importer refuses a
+  run over an unreadable default. The audit builder refuses a column
+  name that is not one and a row recording more than 15 values from
+  the row (D1 allows a SQL function 32 arguments). Each guard was
+  removed in turn to see a test fail.
 
 **1c. The portal.**
 - `src/ui/publisher/components/data-notice-card.ts` (new), mounted by

@@ -30,10 +30,11 @@
  * - **The audit row is written in the same batch as the change**, and
  *   reads the previous wording in SQL before the change applies, so
  *   the node's record of which wording visitors were shown, and when,
- *   cannot lose an entry. (Every dataset write does the same; most
- *   of the rest of the publisher API audits best-effort after the
- *   write. This record is the one a federal lab is most likely to be
- *   asked for.)
+ *   cannot lose an entry. (Every audited dataset write does the same:
+ *   create, update, publish, retract, delete, a data upload and a
+ *   transcode's outcome. Most of the rest of the publisher API audits
+ *   best-effort after the write. This record is the one a federal lab
+ *   is most likely to be asked for.)
  *
  * The node's undecided option is read inside the same statements
  * (`node_settings.data_notice_undecided`); the routes that change it

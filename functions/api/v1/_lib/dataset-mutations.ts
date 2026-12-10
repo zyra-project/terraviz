@@ -1768,7 +1768,8 @@ export async function deleteDataset(
   const now = new Date().toISOString()
   // The audit row is written from the row itself, in the delete's own
   // batch and under the same guard, so it exists exactly when the row
-  // is deleted, as every dataset write's does (`datasetAuditStatement`).
+  // is deleted, as every audited dataset write's does
+  // (`datasetAuditStatement`).
   // Once the row is gone its slug, legacy_id, title, data_ref and
   // digests are what tie this delete to a row created in its place (a
   // video's data_ref names its row, so a re-upload is matched by its

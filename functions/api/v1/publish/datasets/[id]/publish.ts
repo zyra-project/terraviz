@@ -14,9 +14,14 @@
  * `required`) unless the node shows a default a reader can draw on
  * undecided datasets; and a dataset assigned an entry a reader cannot
  * draw is refused (400, field `data_notice`, code `unreadable`, the
- * message naming the entry). The `dataset.publish` audit row is
+ * message naming the entry). The rule's read is held in the UPDATE's
+ * condition, so a notice or option that changed after it answers 409
+ * (field `data_notice`, code `concurrent_update`) with nothing
+ * written, and a row stamped transcoding after it answers 409
+ * `transcoding_in_progress`. The `dataset.publish` audit row is
  * written in the publish's own batch, so it exists exactly when the
- * row goes public.
+ * row goes public. A row deleted while the request ran answers 404,
+ * after the publish and its audit row if it went after they committed.
  *
  * Community publishers can only publish their own rows; staff see
  * everything. 404 — same as GET — when the row isn't visible.

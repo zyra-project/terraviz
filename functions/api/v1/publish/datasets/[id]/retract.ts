@@ -9,8 +9,9 @@
  * and federation tombstone fan-out (Phase 4). The public read
  * endpoint already filters retracted rows out (see Commit B's
  * `listPublicDatasets`). The `dataset.retract` audit row is written in
- * the retract's own batch; a row deleted after it was read answers 404
- * and is not audited.
+ * the retract's own batch. A row deleted while the request ran answers
+ * 404: unretracted and unaudited if it went before the batch, retracted
+ * and audited if it went after the batch committed.
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
