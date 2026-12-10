@@ -1738,9 +1738,10 @@ mixed node.
     bar, move up rather than cover it. The first build had Orbit's
     panel over the notice at every size.
   - **The button is named for what it does**: "RESEARCH PURPOSES
-    ONLY, panels 2 and 3. Read full notice", with the dataset's title
-    in front when the header is hidden. The visible label and panels
-    stay inside the name (WCAG 2.5.3).
+    ONLY, panels 2 and 3. Read full notice", with the dataset after
+    the panels when the header is hidden ("…, for HRRR Smoke. Read
+    full notice"), so the name starts with the words on the button.
+    The visible label and panels stay inside the name (WCAG 2.5.3).
   - **The operator's words are read in their own language.** An
     announcement can carry runs with a `lang`, written as spans in
     the live region. A notice whose language is written right to left
@@ -1753,6 +1754,40 @@ mixed node.
     shown as one.
   - **The reader parse drops a notice only when its text is empty**,
     as the protocol says, rather than when it draws nothing alone.
+- *Second review (SPA, second PR).* The Section 508, Code Reviewer
+  and Internationalization reviewers read those fixes, and found that
+  the surfaces moved off the notice landed on other things. What
+  changed:
+  - **The two bars keep off each other.** The Tools bar placed itself
+    by the playback bar's height, as if that bar sat at the bottom, so
+    on a phone it landed on the lifted playback bar. It now measures
+    where the playback bar is, and the playback bar places it again
+    after moving. The playback bar now clears the notice at any width,
+    not only on a portrait phone: on a phone turned sideways (667 px)
+    it covered "Read full notice".
+  - **Orbit's panel stays usable above the notice.** It stops at the
+    row the noticed panel keeps clear, where it had run up under Help
+    and the privacy badge, and on a wide screen it stays above its own
+    button. **Departure:** where no usable height is left above the
+    panel (about 10 rem; a page at 400 %, or a phone turned sideways
+    with the notice open on first contact), Orbit opens where it
+    always did, over the info panel. The notice is covered until Orbit
+    closes, which the visitor chose. An Orbit too short to read helps
+    nobody, and collapsing the notice to make room would take the full
+    text away on first contact.
+  - **A phone's tour caption stands above the notice.** Opened on
+    first contact, the notice covered the whole caption sheet on a
+    phone held upright. The panel's edge is published during a tour,
+    and the sheet stands above it. At 812 × 375 an author-placed
+    caption can still meet an open panel, as recorded above.
+  - **The strip stops at its button.** On a screen too short for the
+    button and the header, the strip shrank below its button, which
+    slid under the header. It now stops at the button's measured
+    height, and the header is what the panel cuts off.
+  - **Accepted:** at 320 × 256 (400 %) with the description open, the
+    Tools bar covers most of the 40 px the height cap leaves the
+    description, which scrolls. The bar sits where it did before the
+    cap. Without the cap the notice could leave the top of the screen.
 - *Done (SPA, second PR).* `src/styles/data-notice.css` (new),
   `locales/en.json`, `locales/_explanations.json`,
   `docs/EMBED_URL_GRAMMAR.md` (the "keeps the notice" sentence and a

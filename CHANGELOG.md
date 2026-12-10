@@ -42,12 +42,17 @@ not assigned notices.
   which now asks a host that crops its frame to leave the panel's
   corner in view). A noticed panel is held to the height of the
   screen: the dataset's description scrolls first, then the notice's
-  text, and the label never leaves the screen.
+  text, and the notice's button never leaves the screen.
 - **Around it:** during a tour a noticed panel sits above the tour's
   captions and images, and on a narrow screen above the tour's
-  controls. Orbit's chat panel opens above it rather than over it.
-  The Tools bar, and on a portrait phone the playback bar, move up
-  rather than cover it.
+  controls; on a phone held upright the caption sheet moves up above
+  the panel instead. Orbit's chat panel opens above it rather than
+  over it, below Help and, on a wide screen, above its own button.
+  Where there is no usable room above (a page zoomed to 400 %, or a
+  phone turned sideways with the notice open), Orbit opens where it
+  always did, over the panel, until it is closed. The Tools bar and
+  the playback bar move up rather than cover the notice, and stay off
+  each other.
 - **Elsewhere:** each globe's panel indicator carries the notice's
   icon, and the globe's name for screen readers carries its label.
   Catalog cards, the "Right now" card and the Map and Timeline
