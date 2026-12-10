@@ -1101,11 +1101,13 @@ describe('what the audit records of each row (question 19)', () => {
     // near D1's 2 MB cap, which would make the delete's batch fail
     // with its audit row (found in review). A short value holding a NUL
     // is cut at the NUL and marked too, so no NUL value is recorded
-    // whole.
+    // whole. A NUL past the cut is still a NUL: the value is marked by
+    // its bytes, since length() would count only what precedes it.
     const nul = 'ab\u0000' + 'x'.repeat(1_900_000)
+    const lateNul = 'c'.repeat(2000) + '\u0000tail'
     sqlite
       .prepare(`UPDATE datasets SET slug = ?, legacy_id = ?, data_ref = ?, content_digest = ?, source_digest = ?, title = ? WHERE id = ?`)
-      .run(long('s'), 'L\u0000tail', long('d'), long('c'), long('g'), nul, id)
+      .run(long('s'), 'L\u0000tail', long('d'), lateNul, long('g'), nul, id)
     expect((await del(env, id)).status).toBe(200)
     const row = sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.delete'`).get() as { metadata_json: string }
     expect(row.metadata_json.length).toBeLessThan(10_000)
@@ -1113,7 +1115,7 @@ describe('what the audit records of each row (question 19)', () => {
       slug: cut('s'),
       legacy_id: 'L… [6 bytes in all]',
       data_ref: cut('d'),
-      content_digest: cut('c'),
+      content_digest: `${'c'.repeat(1024)}… [2005 bytes in all]`,
       source_digest: cut('g'),
       title: `ab… [${new TextEncoder().encode(nul).length} bytes in all]`,
     })
@@ -1135,12 +1137,21 @@ describe('what the audit records of each row (question 19)', () => {
     // The delete lands after the UPDATE's batch, before the decoration
     // inserts, which then fail their foreign key: the write stands.
     const racing = raceBefore(env, sqlite, 'DELETE FROM dataset_categories', `DELETE FROM datasets WHERE id = '${id}'`)
-    const res = await put(racing, id, {
-      slug: 'smoke-moved',
-      categories: { Theme: ['Air'] },
-      keywords: ['smoke'],
-      tags: ['wildfire'],
-    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let res: Response
+    try {
+      res = await put(racing, id, {
+        slug: 'smoke-moved',
+        categories: { Theme: ['Air'] },
+        keywords: ['smoke'],
+        tags: ['wildfire'],
+      })
+      // The failure is logged before the row is looked for, so a lookup
+      // that fails too cannot lose it.
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining(`decorations for ${id} failed`), expect.any(Error))
+    } finally {
+      logged.mockRestore()
+    }
     expect(res.status).toBe(404)
     expect(await res.json()).toMatchObject({ error: 'not_found' })
     const [row] = audits(sqlite, 'dataset.update')
@@ -1161,7 +1172,13 @@ describe('what the audit records of each row (question 19)', () => {
         return db.prepare(sql)
       },
     }
-    await expect(put({ ...env, CATALOG_DB: failing as typeof db }, id, { keywords: ['smoke'] })).rejects.toThrow('D1 is down')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(put({ ...env, CATALOG_DB: failing as typeof db }, id, { keywords: ['smoke'] })).rejects.toThrow('D1 is down')
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining(`decorations for ${id} failed`), expect.any(Error))
+    } finally {
+      logged.mockRestore()
+    }
     expect(audits(sqlite, 'dataset.update')).toEqual([])
   })
 

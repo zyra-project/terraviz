@@ -1002,6 +1002,48 @@ describe('publishDataset', () => {
     expect(result.errors.some(e => e.field === 'data_ref')).toBe(true)
     expect(result.errors.some(e => e.field === 'license')).toBe(true)
   })
+
+  it.each(['stamped', 'deleted'] as const)('refuses a publish when the row is %s after its checks', async race => {
+    const { env, sqlite } = setupEnv()
+    const created = await createDataset(env, ADMIN, {
+      title: 'Ready', format: 'video/mp4', data_ref: 'vimeo:1', license_spdx: 'CC-BY-4.0',
+    })
+    if (!created.ok) throw new Error('seed')
+    const id = created.dataset.id
+    // A transcode stamped between the transcoding check and the UPDATE
+    // has blanked the draft's data: published, the row would go public
+    // with none, and a failed dispatch's revert would find it published
+    // (found in security review).
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    let raced = false
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (!raced && sql.includes('SET published_at = ?')) {
+        raced = true
+        if (race === 'stamped') {
+          sqlite
+            .prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = 'UP-X', data_ref = '' WHERE id = ?`)
+            .run(id)
+        } else {
+          sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(id)
+        }
+      }
+      return prepare(sql)
+    })
+    try {
+      const result = await publishDataset(env, id)
+      expect(raced).toBe(true)
+      expect(result).toMatchObject(
+        race === 'stamped'
+          ? { ok: false, status: 409, errors: [expect.objectContaining({ field: 'transcoding', code: 'transcoding_in_progress' })] }
+          : { ok: false, status: 404, errors: [expect.objectContaining({ field: 'id', code: 'not_found' })] },
+      )
+      if (race === 'stamped') {
+        expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+      }
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('retractDataset', () => {

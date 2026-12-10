@@ -221,8 +221,11 @@ write to D1 or R2. Validation errors return a 400 with a JSON body
 of `{ errors: [{ field, code, message }] }`; the form binds these
 to the corresponding inputs and surfaces them inline. A refusal tied
 to a field that is not a validation error, such as the data notice's
-403 and 409, uses the same body. The same shape is consumed by the
-authoring CLI (see below).
+403 and 409, uses the same body. A refusal not tied to a field, such
+as a dataset that does not exist, uses `{ error, message }` instead,
+so a client reads `errors[].code` when the body has `errors` and
+`error` otherwise: a 404 or a 409 can come in either. The same shapes
+are consumed by the authoring CLI (see below).
 
 Two cross-cutting policies sit on top of the per-field rules:
 
@@ -848,8 +851,12 @@ queries both `$.data_ref` and `$.changed.data_ref`. A video or
 image-sequence upload to a draft blanks the draft's `data_ref` when
 its transcode starts and records nothing then, so the transcode's row
 records `from: ''`; a failed dispatch's revert puts back only what that
-stamp took, nothing on a published row. Neither puts data on a row, so
-neither shows a dataset without its notice. A digest is the
+stamp took and the row still holds: on a row stamped as a draft, its
+data with its digest and frames while the data is still the stamp's
+blank, and on a published row nothing. A publish refuses a row a
+transcode stamped after its checks, so a draft does not go public
+blank. Neither moves data onto a row from elsewhere, so neither shows
+a dataset without its notice. A digest is the
 same for the same bytes on any row, so that is how data moved onto a
 row whose `data_ref` names the row is matched; it follows the same
 bytes and nothing more, so a move by someone avoiding it (a byte

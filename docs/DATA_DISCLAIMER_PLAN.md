@@ -686,24 +686,32 @@ the text), so this response is unchanged.
     upload and a transcode each record `changed.data_ref: { from, to }`
     when they change it, and a create or delete records the row's
     `data_ref` as it stood. Two steps are not recorded, and neither
-    puts data on a row. A video or image-sequence upload to a draft
-    blanks its `data_ref` when the transcode starts, so the
-    transcode's row records `from: ''`, and a transcode that fails
-    leaves the draft with no data and no row saying what it held. And
-    if the dispatch fails, the revert puts back what the stamp took,
-    which it reads in its own batch, and only where the row still
-    holds what the stamp wrote: nothing on a published row, whose data
-    the stamp leaves alone. It used to write back the route's first
-    read unconditionally, which replaced a published row's data with
-    no audit row when a write landed between that read and the stamp,
-    and undid an audited data upload completed during the transcode
-    (found in security review). A blank only takes data away, so it
-    shows no dataset without its notice, though a draft is not hidden:
-    a preview link shows it to anyone holding the link. The trail just
-    does not show when the draft's earlier data left it. The
-    transcode's own `from` is read before its write rather than in its
-    batch, so a data upload completed during the transcode can make it
-    stale.
+    moves data onto a row from elsewhere. A video or image-sequence
+    upload to a draft blanks its `data_ref` when the transcode starts,
+    so the transcode's row records `from: ''`, and a transcode that
+    fails leaves the draft with no data and no row saying what it held.
+    And if the dispatch fails, the revert puts back what the stamp
+    took, which it reads in its own batch, and only where the row
+    still holds what the stamp wrote: `source_digest` while it holds
+    the stamp's claim, and on a row that was a draft when the stamp
+    ran, its data, content digest and frame columns while `data_ref` is
+    still the stamp's blank, so a digest is never put beside data it
+    did not describe; on one that was published, nothing more, since
+    the stamp leaves its data alone. It used to write
+    back the route's first read unconditionally, which replaced a
+    published row's data with no audit row when a write landed between
+    that read and the stamp, and undid an audited data upload completed
+    during the transcode (found in security review). A publish refuses
+    a row stamped after its checks, in its UPDATE's own condition, so a
+    draft cannot go public blank. A second `/complete` for an upload
+    that has already stamped the row reads the blank as its snapshot,
+    so it leaves the revert to the call that stamped first. A blank
+    only takes data away, so it shows no dataset without its notice,
+    though a draft is not hidden: a preview link shows it to anyone
+    holding the link. The trail just does not show when the draft's
+    earlier data left it. The transcode's own `from` is read before its
+    write rather than in its batch, so a data upload completed during
+    the transcode can make it stale.
   - **No audit row is too large to write.** Any string a dataset audit
     row records is cut at 1,024 characters and marked with how much
     was dropped. The delete's are cut in SQL, which counts code points
@@ -734,9 +742,9 @@ the text), so this response is unchanged.
     writes' batches is 1b's. One way remains, and it is the reason the
     move should take the decorations with it: they are written after
     the row commits, one statement a value (`replaceDecorations`), so a
-    PUT naming 6 categories, 20 keywords and 20 tags makes 58 D1 calls,
-    59 with the middleware's read of the publisher, the audit row's
-    last; on a published row the embed job adds more in the same
+    PUT naming 6 categories, 20 keywords and 20 tags makes 55 to 58 D1
+    calls depending on its other fields, one more with the middleware's
+    read of the publisher, the audit row's last; on a published row the embed job adds more in the same
     invocation. Cloudflare documents 50 D1 queries a Worker invocation
     on the Free plan, counting a batch as one, so on Free such a PUT
     can commit the row and then fail during its tags, with partial

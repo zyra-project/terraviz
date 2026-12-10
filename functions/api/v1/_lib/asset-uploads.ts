@@ -880,6 +880,7 @@ export async function stampTranscodingForVideoSource(
   return stampWithSnapshot(
     db,
     datasetId,
+    upload,
     db
       .prepare(
         `UPDATE datasets
@@ -949,6 +950,7 @@ export async function stampTranscodingForFrameSource(
   return stampWithSnapshot(
     db,
     datasetId,
+    upload,
     db
       .prepare(
         `UPDATE datasets
@@ -1013,23 +1015,16 @@ export async function markTranscodingUploadCompleted(
     .run()
 }
 
-/** Snapshot of the columns we capture before stamping a
- *  transcode, so a dispatch failure can restore the row's
- *  prior state losslessly. Per-column null is the same value
- *  SQLite would write — a row that genuinely had no
- *  `content_digest` before the stamp gets that NULL preserved
- *  through the revert.
- *
- *  The three `frame_*` fields are NULL on the MP4-source path
- *  (the stamp doesn't touch them so the revert doesn't either —
- *  the revert's UPDATE writes the snapshot value back regardless,
- *  which is a no-op when both before and after are NULL). The
- *  image-sequence stamp populates them; the revert clears them
- *  back to their prior values (NULL on a fresh row, or the prior
- *  upload's values on a re-upload of an already-published row).
- *  Symmetric with how the existing `data_ref` / `content_digest`
- *  / `source_digest` fields work. */
+/** The columns a transcoding stamp may overwrite, as they stood just
+ *  before it, and whether the row was a draft then, which decides what
+ *  the stamp changed: on a draft it blanks `data_ref`, clears
+ *  `content_digest` and (the image-sequence stamp) sets the `frame_*`
+ *  columns; on a published row it changes only `source_digest`. A
+ *  per-column null is a value like any other and is put back as such.
+ *  The video stamp leaves the `frame_*` columns alone, so on a draft
+ *  the revert writes back the values they already hold. */
 export interface TranscodingStampSnapshot {
+  published_at: string | null
   data_ref: string
   content_digest: string | null
   source_digest: string | null
@@ -1048,33 +1043,51 @@ export interface TranscodingStampSnapshot {
 export interface TranscodingStamp {
   changes: number
   prior: TranscodingStampSnapshot | null
+  /** The row was already stamped for this upload: another call for the
+   *  same upload got there first, and its snapshot is the one worth
+   *  putting back. This call's is that stamp's output, so on a failed
+   *  dispatch this call leaves the revert to the first, whose revert
+   *  would otherwise find the row released and do nothing, leaving a
+   *  draft blank (found in security review). */
+  alreadyStamped: boolean
 }
 
 async function stampWithSnapshot(
   db: D1Database,
   datasetId: string,
+  upload: AssetUploadRow,
   stamp: D1PreparedStatement,
 ): Promise<TranscodingStamp> {
   const [read, write] = await db.batch([
     db
       .prepare(
-        `SELECT data_ref, content_digest, source_digest, frame_count, frame_extension, frame_source_filenames_ref
+        `SELECT published_at, data_ref, content_digest, source_digest,
+                frame_count, frame_extension, frame_source_filenames_ref,
+                transcoding, active_transcode_upload_id
            FROM datasets WHERE id = ?`,
       )
       .bind(datasetId),
     stamp,
   ])
-  const prior = ((read.results ?? []) as TranscodingStampSnapshot[])[0] ?? null
-  return { changes: write.meta?.changes ?? 0, prior }
+  const row = ((read.results ?? []) as Array<
+    TranscodingStampSnapshot & { transcoding: number | null; active_transcode_upload_id: string | null }
+  >)[0]
+  if (!row) return { changes: write.meta?.changes ?? 0, prior: null, alreadyStamped: false }
+  const { transcoding, active_transcode_upload_id, ...prior } = row
+  return {
+    changes: write.meta?.changes ?? 0,
+    prior,
+    alreadyStamped: Boolean(transcoding) && active_transcode_upload_id === upload.id,
+  }
 }
 
 /**
- * Compensating update for the dispatch-failure path: revert the
- * transcoding stamp set by `stampTranscodingForVideoSource` so
- * the row goes back to the state it was in before /complete
- * was called. Best-effort — if this UPDATE itself fails, the
- * row stays stuck `transcoding=1` and an operator has to clear
- * it by hand. Failed compensation is logged at the call site so
+ * Compensating update for the dispatch-failure path: undo the
+ * transcoding stamp so the row goes back to what it held before
+ * /complete, apart from the source-bound annotations the stamp reset,
+ * which stay unknown (below). Best-effort — if this UPDATE itself
+ * fails, the row stays stuck `transcoding=1` and an operator has to
+ * clear it by hand. Failed compensation is logged at the call site so
  * `wrangler tail` shows it.
  *
  * Scoped to `AND active_transcode_upload_id = ?` so the revert
@@ -1087,14 +1100,21 @@ async function stampWithSnapshot(
  * other upload now owns the row and our retry on the original
  * upload is a stale operation).
  *
- * Restores all three columns the stamp mutated: `data_ref`,
- * `content_digest`, and `source_digest`. The earlier shape
- * (data_ref restored, source_digest unconditionally cleared,
- * content_digest untouched) was lossy on draft rows whose
- * prior asset carried integrity metadata — the stamp cleared
- * content_digest (drafts wipe the digest along with data_ref),
- * and the revert had no way to bring it back. PR #112
- * followup — asset-uploads.ts:revertTranscodingStamp scope.
+ * `prior` is the stamp's own snapshot ({@link TranscodingStamp}).
+ * What it puts back follows what the stamp changed, judged by whether
+ * the row was a draft when the stamp ran, not when the revert runs:
+ * `source_digest` while it still holds the stamp's claim; and on a row
+ * stamped as a draft, `data_ref`, `content_digest` and the `frame_*`
+ * columns while `data_ref` is still the stamp's blank, so a data upload
+ * applied during the transcode keeps its data and digests together.
+ * On a row stamped as published, the stamp changed none of those, so
+ * the revert writes none of them. It used to write the route's first
+ * read back unconditionally, which replaced a published row's data,
+ * silently, when a write landed between that read and the stamp, and
+ * undid an audited data upload completed during the transcode (found
+ * in security review). Keeping the content digest with its data
+ * replaces PR #112's lossless-by-snapshot shape, which was lossy in
+ * exactly those races.
  */
 export async function revertTranscodingStamp(
   db: D1Database,
@@ -1106,27 +1126,22 @@ export async function revertTranscodingStamp(
   // Do not resurrect annotations invalidated when a distinct source was
   // accepted. A curator may have edited them since the stamp; restoring an
   // old snapshot could overwrite that decision. Unknown is the safe fallback.
-  //
-  // Each column is put back only where the stamp changed it and the row
-  // still holds what the stamp wrote: the stamp leaves a published row's
-  // data, content digest and frame columns alone, so the revert does
-  // too, and a draft's data and content digest only while they are
-  // still the stamp's '' and NULL. Writing the snapshot back
-  // unconditionally replaced a published row's data, silently, when a
-  // write landed between the route's read and its stamp, and undid an
-  // audited data upload completed during the transcode (found in
-  // security review).
+  // The draft flag is inlined as the literal 0 or 1 it is: bound, it
+  // would be bound once per use, since the test shim's driver does not
+  // take numbered parameters (`?1`).
+  const stampedDraft = prior.published_at == null ? 1 : 0
+  const blank = `${stampedDraft} AND data_ref = ''`
   const result = await db
     .prepare(
       `UPDATE datasets
          SET transcoding = NULL,
              active_transcode_upload_id = NULL,
-             data_ref = CASE WHEN published_at IS NULL AND data_ref = '' THEN ? ELSE data_ref END,
-             content_digest = CASE WHEN published_at IS NULL AND content_digest IS NULL THEN ? ELSE content_digest END,
+             data_ref = CASE WHEN ${blank} THEN ? ELSE data_ref END,
+             content_digest = CASE WHEN ${blank} THEN ? ELSE content_digest END,
              source_digest = CASE WHEN source_digest IS ? THEN ? ELSE source_digest END,
-             frame_count = CASE WHEN published_at IS NULL THEN ? ELSE frame_count END,
-             frame_extension = CASE WHEN published_at IS NULL THEN ? ELSE frame_extension END,
-             frame_source_filenames_ref = CASE WHEN published_at IS NULL THEN ? ELSE frame_source_filenames_ref END,
+             frame_count = CASE WHEN ${blank} THEN ? ELSE frame_count END,
+             frame_extension = CASE WHEN ${blank} THEN ? ELSE frame_extension END,
+             frame_source_filenames_ref = CASE WHEN ${blank} THEN ? ELSE frame_source_filenames_ref END,
              updated_at = ?
        WHERE id = ? AND active_transcode_upload_id = ?`,
     )

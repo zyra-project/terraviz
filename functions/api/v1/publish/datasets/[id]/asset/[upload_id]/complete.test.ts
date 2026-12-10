@@ -1041,7 +1041,14 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
       )
       .run(uploadId, HELLO_DIGEST, '2026-04-29T12:00:00.000Z', datasetId)
 
-    const res = await completeHandler(ctx({ env, datasetId, uploadId }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let res: Response
+    try {
+      res = await completeHandler(ctx({ env, datasetId, uploadId }))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not reverting the transcoding stamp'))
+    } finally {
+      warn.mockRestore()
+    }
     // The route did NOT short-circuit with `recovered: true`.
     // It re-stamped (a no-op on the same upload), attempted
     // dispatch, and 503d on missing GitHub config.
@@ -1053,6 +1060,16 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
       .prepare(`SELECT status FROM asset_uploads WHERE id = ?`)
       .get(uploadId) as { status: string }
     expect(row.status).toBe('pending')
+    // And the dataset is left as this call found it, still stamped for
+    // the upload. This call's snapshot is the earlier stamp's output,
+    // and the same row state is a first call still dispatching: reverting
+    // with that snapshot released a draft with its data blank, and left
+    // the first call's revert, which holds the data, nothing to match
+    // (found in security review). A retry whose dispatch succeeds clears
+    // it, as an operator can.
+    expect(
+      sqlite.prepare(`SELECT transcoding, active_transcode_upload_id FROM datasets WHERE id = ?`).get(datasetId),
+    ).toEqual({ transcoding: 1, active_transcode_upload_id: uploadId })
   })
 
   it('does NOT recover via a planted data_ref alone (attack vector closed)', async () => {
@@ -1716,6 +1733,32 @@ describe('POST .../asset/{upload_id}/complete — video transcode dispatch (3pd)
     },
   )
 
+  it('answers 404 when the dataset is deleted between its read and its stamp', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const db = asD1(sqlite)
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!raced && sql.includes('SET transcoding = 1')) {
+          raced = true
+          sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-GONE', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:uploads/${datasetId}/${'X'.repeat(26)}/source.mp4`,
+      mime: 'video/mp4', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true', MOCK_GITHUB_DISPATCH: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-GONE' }))
+    expect(raced).toBe(true)
+    expect(res.status).toBe(404)
+    expect((await readJson<{ error: string }>(res)).error).toBe('not_found')
+  })
+
   it('returns 503 github_dispatch_unconfigured when neither real config nor mock is set', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     const env = {
@@ -2042,6 +2085,72 @@ describe('POST .../asset/{upload_id}/complete — image-sequence dispatch (3pf)'
     expect(res.status).toBe(409)
     expect((await readJson<{ error: string }>(res)).error).toBe('transcoding_in_progress')
   })
+
+  it("puts back a draft's prior frames when its dispatch fails", async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const prior = {
+      data_ref: `r2:videos/${datasetId}/OLD/master.m3u8`,
+      content_digest: null,
+      frame_count: 5,
+      frame_extension: 'jpg',
+      frame_source_filenames_ref: `r2:uploads/${datasetId}/OLD/source_filenames.json`,
+    }
+    sqlite
+      .prepare(
+        `UPDATE datasets SET data_ref = ?, content_digest = ?, frame_count = ?, frame_extension = ?,
+                frame_source_filenames_ref = ? WHERE id = ?`,
+      )
+      .run(...Object.values(prior), datasetId)
+    seedFrameUpload(sqlite, datasetId, 3)
+    // No dispatch configured: the stamp lands, the dispatch throws, and
+    // the revert must put back the frames as well as the data.
+    const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, MOCK_R2: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+    expect(res.status).toBe(503)
+    expect(
+      sqlite
+        .prepare(
+          `SELECT data_ref, content_digest, frame_count, frame_extension, frame_source_filenames_ref, transcoding
+             FROM datasets WHERE id = ?`,
+        )
+        .get(datasetId),
+    ).toEqual({ ...prior, transcoding: null })
+  })
+
+  it.each([true, false])(
+    'keeps data and frames written between its read and its stamp when dispatch fails (published=%s)',
+    async published => {
+      const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: published })
+      sqlite
+        .prepare(`UPDATE datasets SET data_ref = ?, frame_count = 5, frame_extension = 'jpg' WHERE id = ?`)
+        .run(`r2:videos/${datasetId}/A/master.m3u8`, datasetId)
+      // The video path's race, for frames: another write moves the data
+      // and its frames after the route's first read and before its stamp.
+      const moved = { data_ref: `r2:videos/${datasetId}/X/master.m3u8`, frame_count: 7, frame_extension: 'webp' }
+      const db = asD1(sqlite)
+      let raced = false
+      const racing = {
+        ...db,
+        prepare(sql: string) {
+          if (!raced && sql.includes('SET transcoding = 1')) {
+            raced = true
+            sqlite
+              .prepare(`UPDATE datasets SET data_ref = ?, frame_count = ?, frame_extension = ? WHERE id = ?`)
+              .run(moved.data_ref, moved.frame_count, moved.frame_extension, datasetId)
+          }
+          return db.prepare(sql)
+        },
+      }
+      seedFrameUpload(sqlite, datasetId, 3)
+      const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+      expect(raced).toBe(true)
+      expect(res.status).toBe(503)
+      expect(
+        sqlite.prepare(`SELECT data_ref, frame_count, frame_extension, transcoding FROM datasets WHERE id = ?`).get(datasetId),
+      ).toEqual({ ...moved, transcoding: null })
+    },
+  )
 
   // Frames are content-addressed: /complete reads source_filenames.json
   // to learn each frame's digest, then HEADs

@@ -66,38 +66,71 @@ and no node has one until an admin creates it, so this lands dark.
     body may name at most 32 facets (400 `too_many_facets`).
   - `PUT /publish/datasets/{id}` answers a row deleted during the
     request with 404 `not_found` in the `{ error, message }` envelope.
-    When the delete lands after the save, the save and its audit row
-    stand. A write that changed no row and that no guard explains is a
-    409 `concurrent_update` on `id`, and a notice that moved during the
-    request a 409 `concurrent_update` on `data_notice_id`.
+    It answered a 404 in the `{ errors }` envelope, a 500 or a 200 with
+    `dataset: null`, depending on when the delete landed. When the
+    delete lands after the save, the save and its audit row stand. A
+    notice that moved during the request is a 409 `concurrent_update`
+    on `data_notice_id`.
   - `DELETE /publish/datasets/{id}` answers 404 for a row another
     delete removed first; it answered 409.
+  - `POST /publish/datasets/{id}/publish` refuses a dataset whose video
+    transcode started after its checks and before its write: 409
+    `transcoding_in_progress` on `transcoding`, as for one already
+    transcoding, or 404 if the dataset was deleted in that time. Such a
+    dataset was published, and a draft went public with the data the
+    transcode had blanked.
   - `/asset/{upload_id}/complete` writes the dataset only while the
     upload is pending. A call that loses the race to settle it writes
-    nothing and answers as a later call would: 200 `idempotent`, 409
-    `upload_failed`, or 404 if the dataset went with it. It answered
-    200 "completed" before, even for an upload the other call had
-    failed.
-- **Operators, before upgrading:** a stored value outside the title or
-  facet rules blocks every save that sends it, and a title blocks
-  publishing. Find them, and fix each through the portal or the CLI
-  (a PUT of `categories` replaces the whole set). The `GLOB` matches
-  the control characters the rules refuse (every C0 control but tab,
-  LF and CR, and DEL). SQLite counts code points where the rules count
-  UTF-16 units, so a name or title with emoji in it is refused at a
-  smaller count than these show; a value just under a bound may still
-  be refused.
+    nothing and answers as a later call would: a 200 whose body has
+    `idempotent: true` (with `dataset`, `upload` and `transcoding`, and
+    no `verified_digest`), 409 `upload_failed`, or 404 if the dataset
+    went with it. It answered 200 "completed" before, even for an
+    upload the other call had failed. A dataset deleted before a
+    video or image-sequence upload's transcode is stamped is a 404
+    `not_found`; it was a 409 `transcoding_in_progress`.
+  - Two answers guard states that should not occur: `PUT` 409
+    `concurrent_update` on `id`, for a write that changed no row with
+    no guard to explain it, and `/complete` 409 `conflict`, for an
+    upload still pending after a completion that changed nothing. Send
+    the request again, once or a few times; a repeat means the row is
+    changing under every attempt, which is worth reporting.
+  - A failed transcode dispatch puts back only what its stamp changed
+    and the row still holds, so data another request wrote in the
+    meantime stays; it used to write back what the route read first.
+    A second `/complete` for an upload already stamped leaves the row
+    stamped when its own dispatch fails too, and a later call whose
+    dispatch succeeds clears it.
+- **Operators, before upgrading:** a stored title outside the title
+  rules blocks every save that sends it, and publishing. A stored facet
+  name outside the facet rules blocks only a save that sends
+  `categories`. Find them with the queries below. Fix a title in
+  **/publish**. The portal has no category editor and publishing does
+  not check categories, so fix those with `terraviz update <id>
+  <metadata.json>` or a `PUT`, naming the dataset's whole set, since a
+  `PUT` of `categories` replaces it.
 
   ```sql
-  SELECT id, length(title) AS chars FROM datasets
-   WHERE length(title) > 1024
+  SELECT id, length(CAST(title AS BLOB)) AS bytes FROM datasets
+   WHERE length(CAST(title AS BLOB)) > 1024
+      OR instr(CAST(title AS BLOB), x'00') > 0
       OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
   SELECT dataset_id, facet FROM dataset_categories
-   WHERE length(facet) NOT BETWEEN 1 AND 80
+   WHERE facet = '' OR length(CAST(facet AS BLOB)) > 80
+      OR instr(CAST(facet AS BLOB), x'00') > 0
       OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
-  SELECT dataset_id, COUNT(DISTINCT facet) AS facets FROM dataset_categories
-   GROUP BY dataset_id HAVING COUNT(DISTINCT facet) > 32;
   ```
+
+  They are read-only. Paste them into the database's **Console** tab in
+  the Cloudflare dashboard, or pass each to `npx wrangler d1 execute
+  <catalog database> --remote --command "…"`. Not `--file`: Wrangler
+  runs a file against a remote database as an import, which prints no
+  rows and takes the database offline while it runs. The `instr` and
+  `GLOB` clauses match the control characters the rules refuse (every
+  C0 control but tab, LF and CR, and DEL; `GLOB` cannot hold NUL). The
+  lengths are counted in bytes, which is never less than the rules'
+  count of UTF-16 units, so nothing the rules refuse is missed, but a
+  title or name with non-ASCII text in it may be listed though it
+  passes. SQLite's own `length` stops at a NUL and could miss one.
 
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 

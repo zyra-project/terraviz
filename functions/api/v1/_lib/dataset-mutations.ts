@@ -1339,7 +1339,9 @@ export async function updateDataset(
     // are written makes the next insert fail its foreign key: the write
     // stands and must still be audited, so it is reported like a row
     // deleted before the read-back (found in review). Anything else,
-    // with the row still there, is a real failure.
+    // with the row still there, is a real failure. Logged first, so a
+    // probe that fails too cannot lose it.
+    console.error(`[dataset-mutations] decorations for ${id} failed after the row was written:`, err)
     const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
     if (present) throw err
     return {
@@ -1449,12 +1451,36 @@ export async function publishDataset(
   const now = new Date().toISOString()
   const { prepareHistory, historyInsertStatements, writeWithHistory } = await import('./stac-history')
   const history = await prepareHistory(env, row, now)
+  // The transcoding check above is repeated in the UPDATE: a transcode
+  // stamped after the read would otherwise be published mid-flight, and
+  // a failed dispatch's revert would then find a published row whose
+  // data the stamp had blanked (found in security review).
   const publish = db
     .prepare(
-      `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ? WHERE id = ?`,
+      `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ?
+        WHERE id = ? AND COALESCE(transcoding, 0) = 0`,
     )
     .bind(now, now, id)
-  await writeWithHistory(db, publish, history ? historyInsertStatements(db, history) : [])
+  const published = await writeWithHistory(db, publish, history ? historyInsertStatements(db, history) : [])
+  if (published === 0) {
+    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+    if (!present) {
+      return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }] }
+    }
+    return {
+      ok: false,
+      status: 409,
+      errors: [
+        {
+          field: 'transcoding',
+          code: 'transcoding_in_progress',
+          message:
+            'A video transcode started while publishing. Wait for the workflow to finish ' +
+            'and the "Transcoding…" badge to clear, then publish.',
+        },
+      ],
+    }
+  }
   await invalidateSnapshot(env)
   // Publication makes the row searchable — embed it so the docent's
   // vector index covers it on the next search.

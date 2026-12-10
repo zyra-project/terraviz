@@ -699,7 +699,7 @@ describe('asset source provenance invalidation', () => {
     const db = setup()
     await stampTranscodingForVideoSource(db.d1, id, db.upload, now)
     await revertTranscodingStamp(db.d1, id, db.upload, {
-      data_ref: 'r2:old-source', content_digest: null, source_digest: null,
+      published_at: null, data_ref: 'r2:old-source', content_digest: null, source_digest: null,
       frame_count: null, frame_extension: null, frame_source_filenames_ref: null,
     }, now)
     expect(db.read()).toMatchObject({ ...unknown, data_ref: 'r2:old-source', transcoding: null })
@@ -712,7 +712,7 @@ describe('asset source provenance invalidation', () => {
     expect((await stampTranscodingForVideoSource(db.d1, id, db.upload, now)).changes).toBe(1)
     if (failure === 'rollback') {
       expect(await revertTranscodingStamp(db.d1, id, db.upload, {
-        data_ref: 'r2:old-source', content_digest: null, source_digest: HAPPY_DIGEST,
+        published_at: now, data_ref: 'r2:old-source', content_digest: null, source_digest: HAPPY_DIGEST,
         frame_count: null, frame_extension: null, frame_source_filenames_ref: null,
       }, now)).toBe(1)
     } else {
@@ -999,6 +999,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       DATASET_ID,
       uploadStub(UPLOAD_A),
       {
+        published_at: null,
         data_ref: 'r2:datasets/old/asset.png',
         content_digest: priorContentDigest,
         source_digest: priorSourceDigest,
@@ -1043,10 +1044,11 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       DATASET_ID,
       uploadStub(UPLOAD_A),
       {
+        published_at: null,
         data_ref: '',
         content_digest: null,
         source_digest: null,
-      frame_count: null,
+        frame_count: null,
         frame_extension: null,
         frame_source_filenames_ref: null,
       },
@@ -1097,6 +1099,95 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       .toEqual({ data_ref: 'r2:live.m3u8', content_digest: priorContent })
   })
 
+  it('revertTranscodingStamp keeps a content digest and frames with their data', async () => {
+    const { d1, sqlite } = makeDb()
+    const { revertTranscodingStamp, stampTranscodingForFrameSource } = await import('./asset-uploads')
+    const upload = uploadStub(UPLOAD_A)
+    sqlite
+      .prepare(
+        `UPDATE datasets SET data_ref = 'r2:old.m3u8', content_digest = ?, frame_count = 4, frame_extension = 'jpg',
+                frame_source_filenames_ref = 'r2:uploads/old/source_filenames.json' WHERE id = ?`,
+      )
+      .run(`sha256:${'c'.repeat(64)}`, DATASET_ID)
+    const stamp = await stampTranscodingForFrameSource(
+      d1, DATASET_ID, upload, 3, 'png', 'r2:uploads/new/source_filenames.json', '2026-04-29T12:01:00.000Z',
+    )
+    // Data applied during the transcode that carries no content digest
+    // and, like any direct data upload, writes no frame columns. The
+    // snapshot's digest and frames describe the old data, so putting
+    // them back beside the new would vouch for bytes they never
+    // described: the revert leaves both as the row holds them.
+    sqlite.prepare(`UPDATE datasets SET data_ref = 'r2:videos/x/master.m3u8', content_digest = NULL WHERE id = ?`).run(DATASET_ID)
+    await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')
+    expect(
+      sqlite
+        .prepare(`SELECT data_ref, content_digest, frame_count, frame_extension, frame_source_filenames_ref FROM datasets WHERE id = ?`)
+        .get(DATASET_ID),
+    ).toEqual({
+      data_ref: 'r2:videos/x/master.m3u8',
+      content_digest: null,
+      frame_count: 3,
+      frame_extension: 'png',
+      frame_source_filenames_ref: 'r2:uploads/new/source_filenames.json',
+    })
+  })
+
+  it('revertTranscodingStamp undoes a draft stamp whatever the row became since', async () => {
+    const { d1, sqlite } = makeDb()
+    const { revertTranscodingStamp, stampTranscodingForFrameSource } = await import('./asset-uploads')
+    const upload = uploadStub(UPLOAD_A)
+    const prior = {
+      data_ref: 'r2:old.m3u8',
+      content_digest: `sha256:${'c'.repeat(64)}`,
+      frame_count: 4,
+      frame_extension: 'jpg',
+      frame_source_filenames_ref: 'r2:uploads/old/source_filenames.json',
+    }
+    sqlite
+      .prepare(
+        `UPDATE datasets SET data_ref = ?, content_digest = ?, frame_count = ?, frame_extension = ?,
+                frame_source_filenames_ref = ? WHERE id = ?`,
+      )
+      .run(...Object.values(prior), DATASET_ID)
+    const stamp = await stampTranscodingForFrameSource(
+      d1, DATASET_ID, upload, 3, 'png', 'r2:uploads/new/source_filenames.json', '2026-04-29T12:01:00.000Z',
+    )
+    expect(stamp).toMatchObject({ changes: 1, prior: { published_at: null, ...prior }, alreadyStamped: false })
+    // Published behind the publish route's guard: the stamp blanked the
+    // draft's data, so the revert must put it back on the row it stamped,
+    // and deciding by the row as it is now would leave a published row
+    // with no data (found in security review).
+    sqlite.prepare(`UPDATE datasets SET published_at = '2026-04-29T12:01:30.000Z' WHERE id = ?`).run(DATASET_ID)
+    expect(await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')).toBe(1)
+    expect(
+      sqlite
+        .prepare(
+          `SELECT data_ref, content_digest, frame_count, frame_extension, frame_source_filenames_ref, transcoding
+             FROM datasets WHERE id = ?`,
+        )
+        .get(DATASET_ID),
+    ).toEqual({ ...prior, transcoding: null })
+  })
+
+  it('stamps report a row this upload had already stamped', async () => {
+    const { d1, sqlite } = makeDb()
+    const { stampTranscodingForVideoSource } = await import('./asset-uploads')
+    expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:01:00.000Z'))
+      .toMatchObject({ changes: 1, alreadyStamped: false })
+    expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:02:00.000Z'))
+      .toMatchObject({ changes: 1, alreadyStamped: true, prior: { data_ref: '' } })
+    // A row stamped for another upload is not this one's, and a stale
+    // binding on an idle row is not a stamp.
+    sqlite.prepare(`UPDATE datasets SET transcoding = NULL WHERE id = ?`).run(DATASET_ID)
+    expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:03:00.000Z'))
+      .toMatchObject({ changes: 1, alreadyStamped: false })
+    expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_B), '2026-04-29T12:04:00.000Z'))
+      .toMatchObject({ changes: 0, alreadyStamped: false })
+    sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(DATASET_ID)
+    expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:05:00.000Z'))
+      .toEqual({ changes: 0, prior: null, alreadyStamped: false })
+  })
+
   it('revertTranscodingStamp is a no-op (changes=0) when another upload has taken over', async () => {
     // Race window: we stamped UPLOAD_A, dispatch failed, but
     // meanwhile UPLOAD_B's /complete swapped the binding. The
@@ -1110,10 +1201,11 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       DATASET_ID,
       uploadStub(UPLOAD_A),
       {
+        published_at: null,
         data_ref: 'r2:videos/old/master.m3u8',
         content_digest: null,
         source_digest: null,
-      frame_count: null,
+        frame_count: null,
         frame_extension: null,
         frame_source_filenames_ref: null,
       },
