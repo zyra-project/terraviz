@@ -832,8 +832,10 @@ function unknownNotice(id: string): DataNoticeFieldErrorOut {
   return { field: 'noticeId', code: 'unknown', message: `No notice with id ${id}.` }
 }
 
-/** The field error for naming an entry marked `unreadable`, shared with
- *  the dataset write so both say the same thing. */
+/** The field error for naming an entry marked `unreadable`, shared by
+ *  the bulk assign and the dataset write so both say the same thing.
+ *  The publish rule's (`validateForPublish`) is worded for a dataset
+ *  that already holds the entry. */
 export function unreadableNotice(field: string, id: string): DataNoticeFieldErrorOut {
   return {
     field,

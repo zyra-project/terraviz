@@ -1110,12 +1110,20 @@ export function validateForPublish(
       ),
     )
   }
+  // Taking a notice off needs an editor or admin, and the removal gate
+  // counts a default or an entry a reader cannot draw as shown (it errs
+  // toward keeping a notice), so the messages naming one do not offer No
+  // notice to everyone.
   if (notice && notice.libraryCount > 0 && notice.shows === 'nothing') {
     errors.push(
       err(
         'data_notice',
         'required',
-        'Choose a data notice for this dataset, or No notice, before publishing.',
+        notice.noticeId
+          ? `This node's default data notice ${notice.noticeId} can't be read, so this dataset would show ` +
+              'visitors nothing. Choose a data notice for it (No notice needs an editor or admin), or have an ' +
+              'admin save the default again in the library, with every field, before publishing.'
+          : 'Choose a data notice for this dataset, or No notice, before publishing.',
       ),
     )
   }
@@ -1125,7 +1133,8 @@ export function validateForPublish(
         'data_notice',
         'unreadable',
         `The data notice ${notice.noticeId} can't be read, so this dataset would show visitors nothing. ` +
-          'Choose another notice, or No notice, or have an admin save it again in the library, with every field, before publishing.',
+          'Choose another notice (No notice needs an editor or admin), or have an admin save it again in ' +
+          'the library, with every field, before publishing.',
       ),
     )
   }

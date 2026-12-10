@@ -41,9 +41,10 @@
  * `--data-notice=<id|none>` gives every row the importer creates that
  * data notice, or "No notice" (`docs/DATA_DISCLAIMER_PLAN.md`), so an
  * operator can import SOS content as No notice in one run. On a node
- * whose library holds a notice and whose option does not show the
- * default on undecided datasets, the publish step refuses rows sent
- * without one, so before creating anything the importer reads the
+ * whose library holds a notice and whose option does not show a
+ * default a reader can draw on undecided datasets (the option off, no
+ * default entry, or one marked `unreadable`), the publish step refuses
+ * rows sent without one, so before creating anything the importer reads the
  * library and the option and refuses that run whole, dry run included,
  * rather than leaving a draft behind for every row. An id the library
  * does not hold is refused the same way, and both refusals list the
@@ -390,14 +391,20 @@ async function checkDataNoticeRun(
     return 1
   }
   const fallback = settings.body?.dataNotices?.undecided === 'default' ? notices.find(n => n.isDefault) : undefined
-  if (fallback) {
+  // A default a reader cannot draw shows nothing, and the publish step
+  // refuses an undecided row over it (found in review).
+  if (fallback && fallback.problem !== 'unreadable') {
     ctx.stdout.write(`  data notice on new rows: none chosen; the node shows its default (${fallback.label})\n`)
     return null
   }
   ctx.stderr.write(
-    `This node's data-notice library holds ${notices.length} notice${notices.length === 1 ? '' : 's'} and ` +
-      'shows none on undecided datasets, so publishing these rows would be refused. ' +
-      'Re-run with --data-notice=<id> or --data-notice=none. No rows were imported.\n',
+    fallback
+      ? `This node's default data notice (${fallback.label}) can't be read, so it shows nothing on undecided ` +
+          'datasets and publishing these rows would be refused. Re-run with --data-notice=<id>, or have an admin ' +
+          'save the default again in the library, with every field. No rows were imported.\n'
+      : `This node's data-notice library holds ${notices.length} notice${notices.length === 1 ? '' : 's'} and ` +
+          'shows none on undecided datasets, so publishing these rows would be refused. ' +
+          'Re-run with --data-notice=<id> or --data-notice=none. No rows were imported.\n',
   )
   writeLibrary(ctx, notices)
   return 2
@@ -463,8 +470,16 @@ async function checkNoNoticeRun(
   ctx.stderr.write(
     `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
       'No notice takes it off, which only an editor or admin signed in as themselves may do, never a service ' +
-      'token. Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
-      "them No notice afterwards with the library's bulk assign. No rows were imported.\n",
+      'token. ' +
+      // An unreadable default still counts as shown here (the node errs
+      // toward keeping a notice), but a row left undecided over it
+      // cannot be published, so the usual advice would fail too.
+      (fallback.problem === 'unreadable'
+        ? "That default can't be read, so rows imported without --data-notice could not be published either. " +
+          'Re-run with --data-notice=<id>, or have an admin save the default again in the library, with every field.'
+        : 'Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
+          "them No notice afterwards with the library's bulk assign.") +
+      ' No rows were imported.\n',
   )
   return 3
 }

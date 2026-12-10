@@ -313,10 +313,15 @@ describe('choosing a notice on create', () => {
     expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject(conflict)
     expect(datasets()).toEqual({ n: 0 })
 
-    // Read with D1 as the default, inserted after it moved to D2.
+    // Read with D1 as the default, inserted after it moved to D2. Its
+    // categories, keywords and tags are held with it.
     const moveDefault = "UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D2'"
-    expect(await createDataset(concurrent(moveDefault) as never, ADMIN, { ...DRAFT, data_notice_id: 'none' })).toMatchObject(conflict)
+    const decorated = { ...DRAFT, data_notice_id: 'none', keywords: ['k'], tags: ['t'], categories: { Theme: ['Air'] } }
+    expect(await createDataset(concurrent(moveDefault) as never, ADMIN, decorated)).toMatchObject(conflict)
     expect(datasets()).toEqual({ n: 0 })
+    for (const table of ['dataset_categories', 'dataset_keywords', 'dataset_tags']) {
+      expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(), table).toEqual({ n: 0 })
+    }
 
     // A create that makes no choice is not held: it records nothing.
     const turnOff = "UPDATE node_settings SET data_notice_undecided = 'none'"

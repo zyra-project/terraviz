@@ -259,6 +259,19 @@ describe('datasetAuditStatement', () => {
     ).toThrow(/Not an audit metadata key/)
   })
 
+  it('refuses a column that is not a fixed name, and more values than D1 lets one function take', () => {
+    const { db, id } = withDataset()
+    expect(() => auditRowText("slug) || (SELECT 1")).toThrow(/Not an audit column/)
+    expect(() => changedValue('slug = 1 OR 1', 'x')).toThrow(/Not an audit column/)
+    expect(auditRowText('datasets.slug')).toContain('datasets.slug')
+    const values = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `k_${'x'.repeat(i + 1)}`, sql: '1' }))
+    const build = (n: number) => datasetAuditStatement(db, {
+      actorId: 'P', action: 'dataset.update', datasetId: id, now: NOW, fromRow: values(n), notice: false,
+    })
+    expect(() => build(15)).not.toThrow()
+    expect(() => build(16)).toThrow(/at most 15/)
+  })
+
   it('records the notice a write left, and adds nothing where no row was written', async () => {
     const { sqlite, db, id } = withDataset()
     const audit = datasetAuditStatement(db, {

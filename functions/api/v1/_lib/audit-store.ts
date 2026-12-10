@@ -209,6 +209,20 @@ export interface DatasetAuditInput {
  *  here and removed with it, since `json_set` has no way to skip a pair. */
 const SKIPPED = '$."-"'
 const AUDIT_KEY = /^[a-z_]+(?:\.[a-z_]+)?$/
+/** A column these helpers put into SQL: a fixed name, never input,
+ *  checked so that holds by the code rather than by a comment (found in
+ *  review). */
+const AUDIT_COLUMN = /^(?:datasets\.)?[a-z_]+$/
+/** D1 refuses a SQL function called with more than 32 arguments, and
+ *  the metadata is one `json_set` of the base and a path and a value a
+ *  pair. The test database allows far more, so this is checked here
+ *  rather than found in production. */
+const MAX_AUDIT_PAIRS = 15
+
+function auditColumn(column: string): string {
+  if (!AUDIT_COLUMN.test(column)) throw new Error(`Not an audit column: ${column}`)
+  return column
+}
 const NOTICE_SQL = `json_object('choice', ${DATA_NOTICE_CHOICE_SQL}, 'shown', ${RESOLVED_DATA_NOTICE_ID_SQL})`
 
 /**
@@ -245,6 +259,7 @@ export function datasetAuditStatement(
     pairBinds.push(...(value.when?.binds ?? []), ...(value.binds ?? []))
   }
   if (input.notice) pairs.push(`'$.notice', ${NOTICE_SQL}`)
+  if (pairs.length > MAX_AUDIT_PAIRS) throw new Error(`An audit row records at most ${MAX_AUDIT_PAIRS} values from the row`)
   const metadata = input.metadata === undefined ? null : JSON.stringify(boundAuditText(input.metadata))
   const metadataSql = pairs.length ? `json_remove(json_set(?, ${pairs.join(', ')}), '${SKIPPED}')` : '?'
   const statement = db
@@ -309,7 +324,8 @@ export function auditRowWritten(auditId: string): { sql: string; binds: unknown[
  *  in it; `data_ref` and `legacy_id` are not checked for one, but are
  *  capped well below the size that matters. A number or NULL is
  *  recorded as it is. `column` is a fixed name, never input. */
-export function auditRowText(column: string): string {
+export function auditRowText(name: string): string {
+  const column = auditColumn(name)
   const bytes = `length(CAST(${column} AS BLOB))`
   return `(CASE WHEN instr(CAST(${column} AS BLOB), x'00') > 0` +
     ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || ${bytes} || ' bytes in all]'` +
@@ -323,7 +339,8 @@ export function auditRowText(column: string): string {
  *  as the statement runs, before the write in its batch, so another
  *  writer's change is never put down to this one, and nothing where the
  *  row already holds `to`. `column` is a fixed name, never input. */
-export function changedValue(column: string, to: unknown): AuditRowValue {
+export function changedValue(name: string, to: unknown): AuditRowValue {
+  const column = auditColumn(name)
   return {
     key: `changed.${column}`,
     sql: `json_object('from', ${auditRowText(`datasets.${column}`)}, 'to', ?)`,
