@@ -73,12 +73,12 @@ and no node has one until an admin creates it, so this lands dark.
     on `data_notice_id`.
   - `DELETE /publish/datasets/{id}` answers 404 for a row another
     delete removed first; it answered 409.
-  - `POST /publish/datasets/{id}/publish` refuses a dataset whose video
-    transcode started after its checks and before its write: 409
-    `transcoding_in_progress` on `transcoding`, as for one already
-    transcoding, or 404 if the dataset was deleted in that time. Such a
-    dataset was published, and a draft went public with the data the
-    transcode had blanked.
+  - `POST /publish/datasets/{id}/publish` refuses a dataset whose
+    transcode (video or image sequence) started after its checks and
+    before its write: 409 `transcoding_in_progress` on `transcoding`,
+    as for one already transcoding, or 404 if the dataset was deleted
+    in that time. The first was published, and a draft went public with
+    the data the transcode had blanked; the second was a 500.
   - `/asset/{upload_id}/complete` writes the dataset only while the
     upload is pending. A call that loses the race to settle it writes
     nothing and answers as a later call would: a 200 whose body has
@@ -90,18 +90,27 @@ and no node has one until an admin creates it, so this lands dark.
     `not_found`; it was a 409 `transcoding_in_progress`.
   - Two answers guard states that should not occur: `PUT` 409
     `concurrent_update` on `id`, for a write that changed no row with
-    no guard to explain it, and `/complete` 409 `conflict`, for an
-    upload still pending after a completion that changed nothing. Send
+    no guard to explain it, and `/complete` 409 `concurrent_update`
+    (in `{ error }`), for an upload still pending after a completion
+    that changed nothing. Send
     the request again, once or a few times; a repeat means the row is
     changing under every attempt, which is worth reporting.
   - A failed transcode dispatch puts back only what its stamp changed
     and the row still holds, so data another request wrote in the
-    meantime stays; it used to write back what the route read first.
-    A second `/complete` for an upload already stamped leaves the row
-    stamped when its own dispatch fails too, and a later call whose
-    dispatch succeeds clears it.
-- **Operators, before upgrading:** a stored title outside the title
-  rules blocks every save that sends it, and publishing. A stored facet
+    meantime stays, with its digests; it used to write back what the
+    route read first. A second `/complete` for an upload that has
+    already stamped the row leaves the revert to the call that stamped
+    first. If that call is gone (it died, or its own revert failed),
+    the row now stays transcoding when the second call's dispatch fails
+    too, where it was released, and every other upload to it is refused
+    409 `transcoding_in_progress`. It clears when a retry of that same
+    upload dispatches and its transcode finishes, or with
+    `POST /publish/datasets/{id}/transcode-failed` naming that upload
+    (an admin or service token; `cli/report-transcode-failure.ts`), or
+    with the SQL that 409 prints. A draft cleared the last two ways has
+    no data, since only the call that died held it.
+- **Operators, before upgrading:** a stored title outside the new
+  title rules blocks every save that sends it, and publishing. A stored facet
   name outside the facet rules blocks only a save that sends
   `categories`. Find them with the queries below. Fix a title in
   **/publish**. The portal has no category editor and publishing does
@@ -114,13 +123,13 @@ and no node has one until an admin creates it, so this lands dark.
    WHERE length(CAST(title AS BLOB)) > 1024
       OR instr(CAST(title AS BLOB), x'00') > 0
       OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
-  SELECT dataset_id, facet FROM dataset_categories
+  SELECT DISTINCT dataset_id, facet FROM dataset_categories
    WHERE facet = '' OR length(CAST(facet AS BLOB)) > 80
       OR instr(CAST(facet AS BLOB), x'00') > 0
       OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
   ```
 
-  They are read-only. Paste them into the database's **Console** tab in
+  They are read-only. Paste each into the database's **Console** tab in
   the Cloudflare dashboard, or pass each to `npx wrangler d1 execute
   <catalog database> --remote --command "…"`. Not `--file`: Wrangler
   runs a file against a remote database as an import, which prints no

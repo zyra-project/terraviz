@@ -1099,37 +1099,57 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       .toEqual({ data_ref: 'r2:live.m3u8', content_digest: priorContent })
   })
 
-  it('revertTranscodingStamp keeps a content digest and frames with their data', async () => {
+  it("revertTranscodingStamp keeps a content digest with its data and undoes the stamp's frames", async () => {
     const { d1, sqlite } = makeDb()
     const { revertTranscodingStamp, stampTranscodingForFrameSource } = await import('./asset-uploads')
     const upload = uploadStub(UPLOAD_A)
+    const priorFrames = {
+      frame_count: 4,
+      frame_extension: 'jpg',
+      frame_source_filenames_ref: 'r2:uploads/old/source_filenames.json',
+    }
     sqlite
       .prepare(
-        `UPDATE datasets SET data_ref = 'r2:old.m3u8', content_digest = ?, frame_count = 4, frame_extension = 'jpg',
-                frame_source_filenames_ref = 'r2:uploads/old/source_filenames.json' WHERE id = ?`,
+        `UPDATE datasets SET data_ref = 'r2:old.m3u8', content_digest = ?, frame_count = ?, frame_extension = ?,
+                frame_source_filenames_ref = ? WHERE id = ?`,
       )
-      .run(`sha256:${'c'.repeat(64)}`, DATASET_ID)
+      .run(`sha256:${'c'.repeat(64)}`, ...Object.values(priorFrames), DATASET_ID)
     const stamp = await stampTranscodingForFrameSource(
       d1, DATASET_ID, upload, 3, 'png', 'r2:uploads/new/source_filenames.json', '2026-04-29T12:01:00.000Z',
     )
-    // Data applied during the transcode that carries no content digest
-    // and, like any direct data upload, writes no frame columns. The
-    // snapshot's digest and frames describe the old data, so putting
-    // them back beside the new would vouch for bytes they never
-    // described: the revert leaves both as the row holds them.
+    // Data applied during the transcode that carries no content digest.
+    // The snapshot's digest describes the old data, so the revert leaves
+    // the digest as the data upload wrote it. The frame columns are the
+    // stamp's whatever the data holds, since a data upload writes none:
+    // the revert puts them back, as they would be had the stamp never
+    // run, rather than leave the failed upload's frames on the row
+    // (found in security review). That they describe the replaced data
+    // is the apply path's (it never clears them), not the revert's.
     sqlite.prepare(`UPDATE datasets SET data_ref = 'r2:videos/x/master.m3u8', content_digest = NULL WHERE id = ?`).run(DATASET_ID)
     await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')
     expect(
       sqlite
         .prepare(`SELECT data_ref, content_digest, frame_count, frame_extension, frame_source_filenames_ref FROM datasets WHERE id = ?`)
         .get(DATASET_ID),
-    ).toEqual({
-      data_ref: 'r2:videos/x/master.m3u8',
-      content_digest: null,
-      frame_count: 3,
-      frame_extension: 'png',
-      frame_source_filenames_ref: 'r2:uploads/new/source_filenames.json',
-    })
+    ).toEqual({ data_ref: 'r2:videos/x/master.m3u8', content_digest: null, ...priorFrames })
+  })
+
+  it('revertTranscodingStamp keeps a source digest with its data', async () => {
+    const { d1, sqlite } = makeDb()
+    const { revertTranscodingStamp, stampTranscodingForVideoSource } = await import('./asset-uploads')
+    const upload = uploadStub(UPLOAD_A)
+    const priorSource = `sha256:${'e'.repeat(64)}`
+    sqlite.prepare(`UPDATE datasets SET data_ref = 'r2:old.mp4', source_digest = ? WHERE id = ?`).run(priorSource, DATASET_ID)
+    const stamp = await stampTranscodingForVideoSource(d1, DATASET_ID, upload, '2026-04-29T12:01:00.000Z')
+    // A Stream upload of the same bytes during the transcode writes the
+    // same claim beside its own data: it describes that data, so the
+    // revert leaves it rather than put the old digest beside the new.
+    sqlite
+      .prepare(`UPDATE datasets SET data_ref = 'stream:Y', source_digest = ?, content_digest = NULL WHERE id = ?`)
+      .run(HAPPY_DIGEST, DATASET_ID)
+    await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')
+    expect(sqlite.prepare(`SELECT data_ref, source_digest FROM datasets WHERE id = ?`).get(DATASET_ID))
+      .toEqual({ data_ref: 'stream:Y', source_digest: HAPPY_DIGEST })
   })
 
   it('revertTranscodingStamp undoes a draft stamp whatever the row became since', async () => {
@@ -1152,7 +1172,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
     const stamp = await stampTranscodingForFrameSource(
       d1, DATASET_ID, upload, 3, 'png', 'r2:uploads/new/source_filenames.json', '2026-04-29T12:01:00.000Z',
     )
-    expect(stamp).toMatchObject({ changes: 1, prior: { published_at: null, ...prior }, alreadyStamped: false })
+    expect(stamp).toMatchObject({ changes: 1, prior: { published_at: null, ...prior }, restamped: false })
     // Published behind the publish route's guard: the stamp blanked the
     // draft's data, so the revert must put it back on the row it stamped,
     // and deciding by the row as it is now would leave a published row
@@ -1169,23 +1189,40 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
     ).toEqual({ ...prior, transcoding: null })
   })
 
+  it("revertTranscodingStamp leaves a published row's data alone even when blank", async () => {
+    const { d1, sqlite } = makeDb()
+    const { revertTranscodingStamp, stampTranscodingForVideoSource } = await import('./asset-uploads')
+    const upload = uploadStub(UPLOAD_A)
+    sqlite.prepare(`UPDATE datasets SET published_at = '2026-04-29T00:00:00.000Z', data_ref = 'r2:live.m3u8' WHERE id = ?`).run(DATASET_ID)
+    const stamp = await stampTranscodingForVideoSource(d1, DATASET_ID, upload, '2026-04-29T12:01:00.000Z')
+    expect(stamp.prior).toMatchObject({ published_at: '2026-04-29T00:00:00.000Z', data_ref: 'r2:live.m3u8' })
+    // The stamp left this published row's data alone, so whatever blanked
+    // it since, the revert did not take it and does not put it back. This
+    // is the one case the row's state at the stamp decides on its own:
+    // on a row stamped as a draft, a blank is the stamp's.
+    sqlite.prepare(`UPDATE datasets SET data_ref = '' WHERE id = ?`).run(DATASET_ID)
+    expect(await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')).toBe(1)
+    expect(sqlite.prepare(`SELECT data_ref, transcoding FROM datasets WHERE id = ?`).get(DATASET_ID))
+      .toEqual({ data_ref: '', transcoding: null })
+  })
+
   it('stamps report a row this upload had already stamped', async () => {
     const { d1, sqlite } = makeDb()
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
     expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:01:00.000Z'))
-      .toMatchObject({ changes: 1, alreadyStamped: false })
+      .toMatchObject({ changes: 1, restamped: false })
     expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:02:00.000Z'))
-      .toMatchObject({ changes: 1, alreadyStamped: true, prior: { data_ref: '' } })
+      .toMatchObject({ changes: 1, restamped: true, prior: { data_ref: '' } })
     // A row stamped for another upload is not this one's, and a stale
     // binding on an idle row is not a stamp.
     sqlite.prepare(`UPDATE datasets SET transcoding = NULL WHERE id = ?`).run(DATASET_ID)
     expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:03:00.000Z'))
-      .toMatchObject({ changes: 1, alreadyStamped: false })
+      .toMatchObject({ changes: 1, restamped: false })
     expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_B), '2026-04-29T12:04:00.000Z'))
-      .toMatchObject({ changes: 0, alreadyStamped: false })
+      .toMatchObject({ changes: 0, restamped: false })
     sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(DATASET_ID)
     expect(await stampTranscodingForVideoSource(d1, DATASET_ID, uploadStub(UPLOAD_A), '2026-04-29T12:05:00.000Z'))
-      .toEqual({ changes: 0, prior: null, alreadyStamped: false })
+      .toEqual({ changes: 0, prior: null, restamped: false })
   })
 
   it('revertTranscodingStamp is a no-op (changes=0) when another upload has taken over', async () => {

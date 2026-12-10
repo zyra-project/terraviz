@@ -1475,7 +1475,7 @@ export async function publishDataset(
           field: 'transcoding',
           code: 'transcoding_in_progress',
           message:
-            'A video transcode started while publishing. Wait for the workflow to finish ' +
+            'A transcode started while publishing. Wait for the workflow to finish ' +
             'and the "Transcoding…" badge to clear, then publish.',
         },
       ],

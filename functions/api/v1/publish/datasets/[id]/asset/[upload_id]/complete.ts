@@ -464,8 +464,8 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     //     active_transcode_upload_id = NULL WHERE id = '...')
     //     before any new upload can take over.
     //   • `transcoding=1 AND active=uploadId` — retry of THIS
-    //     upload, falls through to the alreadyStamped recovery
-    //     branch below; not a conflict.
+    //     upload, falls through to the stamp below (see
+    //     `revertOwnStamp`); not a conflict.
     //
     // The upload-row status check above already short-circuits
     // a true status='completed' repeat before we get here.
@@ -509,8 +509,8 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     // workflow caused by the rare "mark step failed after
     // dispatch succeeded" case is bounded cost (≈ a few extra
     // minutes of compute) rather than a stranded row. The stamp's
-    // `alreadyStamped` flag names the same row state and is used for
-    // one thing only: a retry whose dispatch fails too leaves the
+    // `restamped` flag names the same row state and is used for one
+    // thing only: a retry whose dispatch fails too leaves the
     // revert to the call that stamped first (`revertOwnStamp`).
 
     // 1. Persist the dataset-row half (transcoding=1, +
@@ -520,7 +520,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     //    after the dispatch confirms.
     //
     //    The stamp is conditional in SQL on
-    //    `active_transcode_upload_id IS NULL OR = uploadId`,
+    //    `COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = uploadId`,
     //    so it's atomic with the JS-level overlap check above:
     //    if a concurrent /complete swapped the binding to a
     //    different upload in the gap between our SELECT and
@@ -573,7 +573,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
       // be 0 and we log it as "lost the race" rather than wiping
       // the newer upload's in-flight state. A second call for this
       // same upload leaves the revert to the first (`revertOwnStamp`).
-      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.alreadyStamped, priorStampState, 'transcoding')
+      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'transcoding')
       if (isConfigurationError(err)) {
         return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
       }
@@ -931,7 +931,7 @@ async function handleFrameSourceComplete(
     if (!isLoopbackHost(url.hostname)) {
       // Roll back the stamp before refusing so the row doesn't
       // sit stuck `transcoding=1`.
-      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.alreadyStamped, priorStampState, 'frame-source')
+      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'frame-source')
       return jsonError(
         500,
         'mock_github_dispatch_unsafe',
@@ -954,7 +954,7 @@ async function handleFrameSourceComplete(
       source_digest: upload.claimed_digest,
     })
   } catch (err) {
-    await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.alreadyStamped, priorStampState, 'frame-source')
+    await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'frame-source')
     if (isConfigurationError(err)) {
       return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
     }
@@ -984,7 +984,7 @@ async function handleFrameSourceComplete(
 /**
  * The answer for an upload another call has already settled: a
  * completed one is an idempotent success, a failed one a 409, and one
- * not settled at all a 409 `conflict`. Used
+ * not settled at all a 409 `concurrent_update`. Used
  * when a call arrives after the upload settled and when one loses the
  * race to settle it.
  *
@@ -1023,7 +1023,7 @@ async function answerSettledUpload(
     // an apply that changed nothing was not applied by anyone, so
     // reporting it completed would tell the caller its data is in place
     // when it is not (found in review).
-    return jsonError(409, 'conflict', `Upload ${upload.id} was not applied; retry the completion.`)
+    return jsonError(409, 'concurrent_update', `Upload ${upload.id} was not applied; retry the completion.`)
   }
   const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
   return new Response(
@@ -1043,23 +1043,33 @@ async function answerSettledUpload(
 /**
  * Undo this call's transcoding stamp after its dispatch failed or was
  * refused. Best effort and logged, since the response is already an
- * error. Skipped when another call for the same upload had stamped the
- * row first (`alreadyStamped`): this call's snapshot is then that
- * stamp's output, and reverting with it would release the row with its
- * data still blank, leaving the first call's revert, which holds the
- * real snapshot, nothing to match (found in security review). If the
- * first call has died, the row stays `transcoding=1` until a later
- * /complete for the upload succeeds or an operator clears it.
+ * error. Skipped when the row was already stamped for this upload
+ * (`restamped`): this call's snapshot is then that stamp's output, and
+ * reverting with it would release the row with a draft's data still
+ * blank, leaving the revert of a first call still dispatching, which
+ * holds the real snapshot, nothing to match (found in security review).
+ * If that first call is gone (it died, or its own revert failed), the
+ * row stays `transcoding=1` until a retry's dispatch succeeds and its
+ * transcode finishes, `/transcode-failed` is called for the upload, or
+ * an operator clears it; on a draft the data the first call blanked is
+ * lost either way, since only that call held it. Storing the snapshot
+ * with the upload would let any call restore it.
+ *
+ * Not settled here either: if a retry dispatches and the first call's
+ * dispatch then fails, the first call's revert releases the row under
+ * the retry's workflow, whose `/transcode-complete` then finds nothing
+ * to complete. That needs to know a dispatch succeeded, which no column
+ * records.
  */
 async function revertOwnStamp(
   db: D1Database,
   datasetId: string,
   upload: AssetUploadRow,
-  alreadyStamped: boolean,
+  restamped: boolean,
   prior: TranscodingStampSnapshot,
   what: 'transcoding' | 'frame-source',
 ): Promise<void> {
-  if (alreadyStamped) {
+  if (restamped) {
     console.warn(
       `[asset/complete] not reverting the ${what} stamp on ${datasetId}: upload ${upload.id} ` +
         'had already stamped the row, so the call that stamped it first holds the snapshot to restore.',

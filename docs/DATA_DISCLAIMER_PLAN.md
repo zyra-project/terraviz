@@ -692,12 +692,14 @@ the text), so this response is unchanged.
     fails leaves the draft with no data and no row saying what it held.
     And if the dispatch fails, the revert puts back what the stamp
     took, which it reads in its own batch, and only where the row
-    still holds what the stamp wrote: `source_digest` while it holds
-    the stamp's claim, and on a row that was a draft when the stamp
-    ran, its data, content digest and frame columns while `data_ref` is
-    still the stamp's blank, so a digest is never put beside data it
-    did not describe; on one that was published, nothing more, since
-    the stamp leaves its data alone. It used to write
+    still holds what the stamp wrote, judged by whether the row was a
+    draft when the stamp ran. On a draft it puts back the data and its
+    content digest while `data_ref` is still the stamp's blank, and the
+    frame columns, which nothing else writes while the row is bound to
+    the upload; `source_digest`, while it holds the stamp's claim and
+    the data is as the stamp left it. So a digest is never put beside
+    data it did not describe. On a published row it puts back nothing
+    of the data, which the stamp leaves alone. It used to write
     back the route's first read unconditionally, which replaced a
     published row's data with no audit row when a write landed between
     that read and the stamp, and undid an audited data upload completed
@@ -705,7 +707,10 @@ the text), so this response is unchanged.
     a row stamped after its checks, in its UPDATE's own condition, so a
     draft cannot go public blank. A second `/complete` for an upload
     that has already stamped the row reads the blank as its snapshot,
-    so it leaves the revert to the call that stamped first. A blank
+    so it leaves the revert to the call that stamped first; if that
+    call is gone, the row stays transcoding until an operator or a
+    successful retry clears it, and the draft's data is lost with the
+    call (keeping the snapshot with the upload is a follow-up). A blank
     only takes data away, so it shows no dataset without its notice,
     though a draft is not hidden: a preview link shows it to anyone
     holding the link. The trail just does not show when the draft's

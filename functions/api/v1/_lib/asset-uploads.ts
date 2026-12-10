@@ -1049,7 +1049,7 @@ export interface TranscodingStamp {
    *  dispatch this call leaves the revert to the first, whose revert
    *  would otherwise find the row released and do nothing, leaving a
    *  draft blank (found in security review). */
-  alreadyStamped: boolean
+  restamped: boolean
 }
 
 async function stampWithSnapshot(
@@ -1072,12 +1072,12 @@ async function stampWithSnapshot(
   const row = ((read.results ?? []) as Array<
     TranscodingStampSnapshot & { transcoding: number | null; active_transcode_upload_id: string | null }
   >)[0]
-  if (!row) return { changes: write.meta?.changes ?? 0, prior: null, alreadyStamped: false }
+  if (!row) return { changes: write.meta?.changes ?? 0, prior: null, restamped: false }
   const { transcoding, active_transcode_upload_id, ...prior } = row
   return {
     changes: write.meta?.changes ?? 0,
     prior,
-    alreadyStamped: Boolean(transcoding) && active_transcode_upload_id === upload.id,
+    restamped: Boolean(transcoding) && active_transcode_upload_id === upload.id,
   }
 }
 
@@ -1103,18 +1103,29 @@ async function stampWithSnapshot(
  * `prior` is the stamp's own snapshot ({@link TranscodingStamp}).
  * What it puts back follows what the stamp changed, judged by whether
  * the row was a draft when the stamp ran, not when the revert runs:
- * `source_digest` while it still holds the stamp's claim; and on a row
- * stamped as a draft, `data_ref`, `content_digest` and the `frame_*`
- * columns while `data_ref` is still the stamp's blank, so a data upload
- * applied during the transcode keeps its data and digests together.
- * On a row stamped as published, the stamp changed none of those, so
- * the revert writes none of them. It used to write the route's first
- * read back unconditionally, which replaced a published row's data,
- * silently, when a write landed between that read and the stamp, and
- * undid an audited data upload completed during the transcode (found
- * in security review). Keeping the content digest with its data
- * replaces PR #112's lossless-by-snapshot shape, which was lossy in
- * exactly those races.
+ * - `data_ref` and `content_digest` on a row stamped as a draft, while
+ *   `data_ref` is still the stamp's blank. A data upload applied
+ *   during the transcode writes both, so they are left as it wrote
+ *   them and a digest is never put beside data it did not describe.
+ * - `source_digest` while it still holds the stamp's claim and the
+ *   data is as the stamp left it (the blank on a draft, untouched on
+ *   a published row); a Stream upload of the same bytes during the
+ *   transcode writes the same claim beside its own data.
+ * - The `frame_*` columns on a row stamped as a draft, whatever the
+ *   data holds. While the row is bound to this upload nothing but the
+ *   stamp writes them (a data upload writes none, and
+ *   `/transcode-complete` releases the row), so they are the stamp's,
+ *   and putting them back leaves the row as it would be had the stamp
+ *   never run. Frames left beside data a data upload replaced are that
+ *   path's: it never clears them.
+ * On a row stamped as published, the stamp changed nothing but
+ * `source_digest`, so the revert writes nothing else. It used to write
+ * the route's first read back unconditionally, which replaced a
+ * published row's data, silently, when a write landed between that
+ * read and the stamp, and undid an audited data upload completed
+ * during the transcode (found in security review). Keeping the digests
+ * with their data replaces PR #112's lossless-by-snapshot shape, which
+ * was lossy in exactly those races.
  */
 export async function revertTranscodingStamp(
   db: D1Database,
@@ -1130,18 +1141,21 @@ export async function revertTranscodingStamp(
   // would be bound once per use, since the test shim's driver does not
   // take numbered parameters (`?1`).
   const stampedDraft = prior.published_at == null ? 1 : 0
-  const blank = `${stampedDraft} AND data_ref = ''`
+  const stillStampedBlank = `${stampedDraft} AND data_ref = ''`
+  // What the stamp left in `data_ref`: its blank on a draft, the row's
+  // own data on a published row.
+  const stampedDataRef = stampedDraft ? '' : prior.data_ref
   const result = await db
     .prepare(
       `UPDATE datasets
          SET transcoding = NULL,
              active_transcode_upload_id = NULL,
-             data_ref = CASE WHEN ${blank} THEN ? ELSE data_ref END,
-             content_digest = CASE WHEN ${blank} THEN ? ELSE content_digest END,
-             source_digest = CASE WHEN source_digest IS ? THEN ? ELSE source_digest END,
-             frame_count = CASE WHEN ${blank} THEN ? ELSE frame_count END,
-             frame_extension = CASE WHEN ${blank} THEN ? ELSE frame_extension END,
-             frame_source_filenames_ref = CASE WHEN ${blank} THEN ? ELSE frame_source_filenames_ref END,
+             data_ref = CASE WHEN ${stillStampedBlank} THEN ? ELSE data_ref END,
+             content_digest = CASE WHEN ${stillStampedBlank} THEN ? ELSE content_digest END,
+             source_digest = CASE WHEN source_digest IS ? AND data_ref IS ? THEN ? ELSE source_digest END,
+             frame_count = CASE WHEN ${stampedDraft} THEN ? ELSE frame_count END,
+             frame_extension = CASE WHEN ${stampedDraft} THEN ? ELSE frame_extension END,
+             frame_source_filenames_ref = CASE WHEN ${stampedDraft} THEN ? ELSE frame_source_filenames_ref END,
              updated_at = ?
        WHERE id = ? AND active_transcode_upload_id = ?`,
     )
@@ -1149,6 +1163,7 @@ export async function revertTranscodingStamp(
       prior.data_ref,
       prior.content_digest,
       upload.claimed_digest,
+      stampedDataRef,
       prior.source_digest,
       prior.frame_count,
       prior.frame_extension,

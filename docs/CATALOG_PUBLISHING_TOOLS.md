@@ -852,8 +852,9 @@ image-sequence upload to a draft blanks the draft's `data_ref` when
 its transcode starts and records nothing then, so the transcode's row
 records `from: ''`; a failed dispatch's revert puts back only what that
 stamp took and the row still holds: on a row stamped as a draft, its
-data with its digest and frames while the data is still the stamp's
-blank, and on a published row nothing. A publish refuses a row a
+data with its content digest while the data is still the stamp's
+blank, and its frame columns, and nothing of a published row's data.
+A publish refuses a row a
 transcode stamped after its checks, so a draft does not go public
 blank. Neither moves data onto a row from elsewhere, so neither shows
 a dataset without its notice. A digest is the

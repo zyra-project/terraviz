@@ -369,7 +369,7 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     const queue = new CapturingJobQueue()
     const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-LIMBO', jobQueue: queue }))
     expect(res.status).toBe(409)
-    expect(await res.json()).toMatchObject({ error: 'conflict' })
+    expect(await res.json()).toMatchObject({ error: 'concurrent_update' })
     expect(sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)).toEqual(before)
     expect(dataAudits(sqlite, datasetId)).toEqual([])
     expect(queue.records).toEqual([])
@@ -1086,9 +1086,9 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
     //      guard rejects)
     //   3. call /complete: alreadyCompleted matches, upload
     //      marked completed without ever dispatching
-    // The branch is now gone — only the alreadyStamped path
-    // (transcoding=1 + active=uploadId, a state the publisher
-    // can't forge via PUT) recovers without dispatching.
+    // The branch is now gone, and so is the `alreadyStamped`
+    // shortcut for `transcoding=1 + active=uploadId` that followed
+    // it: every retry re-dispatches.
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     const env = {
       CATALOG_DB: asD1(sqlite),
@@ -2115,6 +2115,50 @@ describe('POST .../asset/{upload_id}/complete — image-sequence dispatch (3pf)'
         )
         .get(datasetId),
     ).toEqual({ ...prior, transcoding: null })
+  })
+
+  it('answers 404 when the dataset is deleted between its read and its stamp', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const db = asD1(sqlite)
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!raced && sql.includes('SET transcoding = 1')) {
+          raced = true
+          sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    seedFrameUpload(sqlite, datasetId, 3)
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true', MOCK_GITHUB_DISPATCH: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+    expect(raced).toBe(true)
+    expect(res.status).toBe(404)
+    expect((await readJson<{ error: string }>(res)).error).toBe('not_found')
+  })
+
+  it('leaves the revert to the call that stamped first when this upload was already stamped', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    // The video path's rule, for frames: the row is already stamped for
+    // this upload, so this call's snapshot is that stamp's blank.
+    sqlite
+      .prepare(`UPDATE datasets SET data_ref = '', transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`)
+      .run(UPLOAD_ID, datasetId)
+    seedFrameUpload(sqlite, datasetId, 3)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+      expect(res.status).toBe(503)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not reverting the frame-source stamp'))
+    } finally {
+      warn.mockRestore()
+    }
+    expect(
+      sqlite.prepare(`SELECT transcoding, active_transcode_upload_id FROM datasets WHERE id = ?`).get(datasetId),
+    ).toEqual({ transcoding: 1, active_transcode_upload_id: UPLOAD_ID })
   })
 
   it.each([true, false])(
