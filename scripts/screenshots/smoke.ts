@@ -534,6 +534,7 @@ const checks: Check[] = [
         await page.locator('body.tour-active').waitFor()
         await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
         await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+        if (size.width <= 600) await page.locator('.tour-textbox').first().waitFor({ state: 'visible' })
         for (const state of ['open', 'closed']) {
           if (state === 'closed') {
             await page.locator('.data-notice-toggle').click()
@@ -551,6 +552,20 @@ const checks: Check[] = [
             }
           })
           const hits = await noticeHits(page)
+          if (size.width <= 600) {
+            // A phone held upright shows the caption as a sheet, which
+            // the notice opened on first contact covered whole.
+            const caption = await page.evaluate(() => {
+              const cap = document.querySelector('.tour-textbox')
+              if (!cap) return ['no caption']
+              const b = cap.getBoundingClientRect()
+              return [0.1, 0.5, 0.9].flatMap(fx => [0.2, 0.8].map(fy => {
+                const hit = document.elementFromPoint(b.left + b.width * fx, b.top + b.height * fy)
+                return hit && cap.contains(hit) ? 'caption' : `#${hit?.closest('[id]')?.id ?? '?'}`
+              }))
+            })
+            assert(caption.every(h => h === 'caption'), `${where}: the notice should not cover the tour's caption: ${caption.join(', ')}`)
+          }
           assert(layout.inView, `${where}: the notice should be on screen during a tour`)
           assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice during a tour: ${hits.join(', ')}`)
           assert(layout.clearOfControls, `${where}: the notice should sit clear of the tour controls`)
@@ -561,24 +576,104 @@ const checks: Check[] = [
   {
     // Orbit's chat panel shares the bottom-start corner with the info
     // panel, and its own sheet covered the notice at every size until
-    // it learned to open above a noticed panel.
-    name: 'Orbit opens above a data notice, not over it',
+    // it learned to open above a noticed panel. Above it, it must still
+    // be usable: its Close button once sat under Help on a phone turned
+    // sideways, and on a desktop it covered its own button. Where there
+    // is no room above (a page zoomed to 400 %, 320 x 256), it opens
+    // where it always did, and must be usable there.
+    name: 'Orbit opens above a data notice, not over it, and stays usable',
     fixtures: dataNoticeFixtures(catalogFixtures()),
     async run(page) {
-      for (const size of [{ width: 390, height: 844 }, { width: 812, height: 375 }, { width: 1280, height: 800 }]) {
-        await page.setViewportSize(size)
+      // Each load a first contact, so the notice opens: the tallest the
+      // panel gets, which leaves Orbit the least room. Closed, Orbit was
+      // short enough to miss the top row even where its cap was wrong.
+      await page.addInitScript(key => localStorage.removeItem(key), DATA_NOTICE_SEEN_KEY)
+      const sizes = [
+        { width: 390, height: 844, above: true },
+        { width: 667, height: 375, above: true },
+        { width: 1280, height: 800, above: true },
+        { width: 320, height: 256, above: false },
+      ]
+      for (const size of sizes) {
+        await page.setViewportSize({ width: size.width, height: size.height })
         await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&orbit=open`)
         await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
-        await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+        await page.locator('#chat-panel').waitFor({ state: 'visible' })
         const where = `${size.width}x${size.height}`
-        const hits = await noticeHits(page)
-        assert(hits.every(h => h === 'notice'), `${where}: Orbit should not cover the notice: ${hits.join(', ')}`)
-        const clear = await page.evaluate(() => {
+        if (size.above) {
+          await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+          const hits = await noticeHits(page)
+          assert(hits.every(h => h === 'notice'), `${where}: Orbit should not cover the notice: ${hits.join(', ')}`)
+        }
+        const layout = await page.evaluate(() => {
           const chat = document.getElementById('chat-panel')!.getBoundingClientRect()
           const panel = document.getElementById('info-panel')!.getBoundingClientRect()
-          return chat.bottom <= panel.top + 1 && chat.top >= 0
+          const trigger = document.getElementById('chat-trigger')!.getBoundingClientRect()
+          const help = document.getElementById('help-trigger')?.getBoundingClientRect()
+          const reachable = ['chat-close', 'chat-input'].map(id => {
+            const el = document.getElementById(id)!
+            const r = el.getBoundingClientRect()
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            return hit && el.contains(hit) ? 'ok' : `#${id} under ${hit?.closest('[id]')?.id ?? '?'}`
+          })
+          return {
+            aboveNotice: chat.bottom <= panel.top + 1,
+            belowTopRow: !help || chat.top >= help.bottom || chat.right <= help.left || chat.left >= help.right,
+            onScreen: chat.top >= 0,
+            clearOfTrigger: trigger.height === 0 || chat.bottom <= trigger.top + 1,
+            reachable,
+          }
         })
-        assert(clear, `${where}: Orbit's panel should sit above the info panel and on screen`)
+        assert(layout.reachable.every(r => r === 'ok'), `${where}: Orbit's controls should be reachable: ${layout.reachable.join(', ')}`)
+        assert(layout.onScreen && layout.belowTopRow, `${where}: Orbit's panel should be on screen and clear of Help`)
+        if (size.above) assert(layout.aboveNotice, `${where}: Orbit's panel should sit above the info panel`)
+        if (size.width > 768) assert(layout.clearOfTrigger, `${where}: Orbit's panel should not cover its own button`)
+      }
+    },
+  },
+  {
+    // The transport and the Tools bar both move to clear a data notice,
+    // and the Tools bar stands on the transport, so each move can land
+    // one on the other: on a phone the Tools bar landed on the lifted
+    // transport, and on a phone turned sideways (667 px) the transport
+    // covered the end of the notice. The fixture is a picture, which
+    // shows no transport, so the check shows it the way
+    // `showPlaybackControls` does and asks the layout code to place it.
+    name: 'the playback and Tools bars clear a data notice and each other',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      for (const size of [{ width: 390, height: 844 }, { width: 667, height: 375 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(size)
+        await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        await page.locator('#map-controls:not(.hidden)').waitFor({ state: 'visible' })
+        for (const state of ['open', 'closed']) {
+          const toggle = page.locator('.data-notice-toggle')
+          if ((await toggle.getAttribute('aria-expanded')) !== (state === 'open' ? 'true' : 'false')) {
+            await toggle.click()
+            await page.locator(`.data-notice-toggle[aria-expanded="${state === 'open'}"]`).waitFor()
+          }
+          await page.evaluate(() => {
+            document.getElementById('playback-controls')!.classList.remove('hidden')
+            window.dispatchEvent(new Event('resize'))
+          })
+          const where = `${size.width}x${size.height}, ${state}`
+          const overlaps = await page.evaluate(() => {
+            const ids = ['data-notice', 'playback-controls', 'map-controls']
+            const boxes = ids.map(id => document.getElementById(id)!.getBoundingClientRect())
+            const out: string[] = []
+            for (let i = 0; i < ids.length; i++) {
+              for (let j = i + 1; j < ids.length; j++) {
+                const a = boxes[i], b = boxes[j]
+                if (a.height && b.height && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) {
+                  out.push(`#${ids[i]} and #${ids[j]}`)
+                }
+              }
+            }
+            return out
+          })
+          assert(overlaps.length === 0, `${where}: these overlap: ${overlaps.join('; ')}`)
+        }
       }
     },
   },

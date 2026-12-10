@@ -418,7 +418,7 @@
   "credits.title": "Credits",
   "dataNotice.announce.full": "{title} has a notice: {text}",
   "dataNotice.announce.label": "{title} has a notice: {label}",
-  "dataNotice.forDataset": "{title}: ",
+  "dataNotice.forDataset": "for {title}",
   "dataNotice.label.default": "Data notice",
   "dataNotice.listSeparator": ", ",
   "dataNotice.loadWithLabel": "Load {title}. Notice: {label}",

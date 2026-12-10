@@ -23,7 +23,8 @@
     border-block-end: 1px solid var(--white-o08);
 }
 
-/* The whole row is the disclosure button: icon, label, "Read notice". */
+/* The whole row is the disclosure button: icon, label, panels and
+   "Read full notice". */
 .data-notice-toggle {
     display: flex;
     flex: none;
@@ -142,23 +143,36 @@
    the top of a short screen or under those controls: a phone on its
    side, or a page zoomed to 400 %. The info body gives way first and
    scrolls; the notice's own text gives way after it; the notice's
-   button and the header never do. */
+   button never does. On a screen too short for even the button and
+   the header, the panel cuts off the header, below the button. */
+:root {
+    /* Shared with Orbit's panel, which stops at the same row when it
+       opens above a noticed panel (`placeChatPanel` in chatUI.ts). */
+    --notice-panel-top-room: calc(max(4rem * var(--ui-scale), 60px) + var(--safe-top, 0px));
+}
 #info-panel.info-panel--noticed {
     --notice-panel-bottom: calc(0.75rem * var(--ui-scale));
-    --notice-panel-top-room: calc(max(4rem * var(--ui-scale), 60px) + var(--safe-top, 0px));
     display: flex;
     flex-direction: column;
     bottom: var(--notice-panel-bottom);
+    /* `vh` first, for an engine without `dvh`, which would otherwise
+       drop the cap altogether. */
+    max-block-size: calc(100vh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
     max-block-size: calc(100dvh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
 }
 #info-panel.info-panel--noticed > * {
     flex: none;
 }
+/* The strip gives way down to its button and no further: allowed to
+   shrink to nothing, it slid its button under the header. The button's
+   height is measured (`createDataNoticeStrip`), since the label wraps;
+   no intrinsic size can say it, because in the block axis they all
+   count the text as well. */
 #info-panel.info-panel--noticed > #data-notice {
     display: flex;
     flex-direction: column;
     flex: 0 1 auto;
-    min-block-size: 0;
+    min-block-size: calc(var(--data-notice-button-height, 0px) + 1px);
 }
 #info-panel.info-panel--noticed > #info-body {
     /* Shrink factor far above the notice's: the body empties first. */

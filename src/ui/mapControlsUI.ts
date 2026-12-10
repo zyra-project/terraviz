@@ -14,11 +14,16 @@
 /** Gap between the bar and a data notice it moves above, px. */
 const ABOVE_NOTICE_GAP = 8
 
+/** Gap between the bar and the playback transport under it, px. */
+const ABOVE_PLAYBACK_GAP = 4
+
 /**
  * Update the bottom offset of the map-controls host so it sits above
  * the playback controls when a video is loaded, and above a data
- * notice it would otherwise cover. Called from showPlaybackControls,
- * on window resize, and when the info panel changes size
+ * notice it would otherwise cover. Called from the transport's own
+ * placement (`playbackController.updatePlaybackPosition`, which runs
+ * when the transport is shown or the info panel changes size), on
+ * window resize, and when the info panel changes size
  * (`watchInfoPanelForMapControls`).
  */
 export function updateMapControlsPosition(): void {
@@ -27,9 +32,15 @@ export function updateMapControlsPosition(): void {
 
   const playback = document.getElementById('playback-controls')
   const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-  let bottom = playback && !playback.classList.contains('hidden')
-    ? playback.offsetHeight + 16
-    : 0.75 * rootPx
+  const floor = mapControls.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight
+  let bottom = 0.75 * rootPx
+  // From where the transport is, not from its height: it moves up to
+  // clear an info panel or a data notice, and a bar placed by height
+  // alone landed on it. At the transport's usual place the two agree.
+  const transport = playback && !playback.classList.contains('hidden')
+    ? playback.getBoundingClientRect()
+    : null
+  if (transport && transport.height > 0) bottom = floor - transport.top + ABOVE_PLAYBACK_GAP
 
   // A data notice must stay readable (`docs/DATA_DISCLAIMER_PLAN.md`).
   // On a phone the info panel runs nearly full width, and with Dataset
@@ -42,7 +53,6 @@ export function updateMapControlsPosition(): void {
   if (notice && noticed) {
     const n = notice.getBoundingClientRect()
     if (n.height > 0) {
-      const floor = mapControls.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight
       const bar = mapControls.getBoundingClientRect()
       const top = floor - bottom - bar.height
       const overlaps = bar.left < n.right && bar.right > n.left && top < n.bottom && floor - bottom > n.top

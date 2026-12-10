@@ -2457,28 +2457,67 @@ function updateTriggerForInfoPanel(): void {
 const CHAT_ABOVE_NOTICE_GAP = 8
 
 /**
+ * The least height, in rem at the UI scale, in which Orbit is still
+ * usable: its header, its input and a few lines of reply.
+ */
+const CHAT_MIN_USABLE_REM = 10
+
+/**
  * Orbit's panel shares the info panel's corner and normally covers it:
  * opening one collapses the other's details. A data notice must stay
  * on screen (`docs/DATA_DISCLAIMER_PLAN.md`), so while the info panel
- * shows one, Orbit's panel sits above the panel's top edge instead,
- * no taller than the space left. Null puts it back where the
- * stylesheet places it.
+ * shows one, Orbit's panel sits above the panel's top edge instead.
+ * It stops short of the top row of controls, the privacy badge and
+ * Help, as the noticed panel does (`--notice-panel-top-room` in
+ * `data-notice.css`): run up to the top, its Close button sat under
+ * Help on a phone turned sideways.
+ *
+ * At a desktop width the stylesheet stacks Orbit's panel above its own
+ * button, which sits on the info panel's top edge, so where there is
+ * room it clears the button too. The button's height is read from its
+ * style rather than its box, since it is still hidden when a dataset's
+ * first load places this. Where clearing the button would leave too
+ * little room, it covers the button, as a phone's stylesheet always
+ * does. Where even that leaves too little room to use Orbit in (a
+ * phone turned sideways with the notice open, or a page zoomed to
+ * 400 %), it opens where the stylesheet places it, over the info
+ * panel, as it does with no notice: an Orbit too short to read helps
+ * nobody, and the notice is back when it closes. Null puts it back
+ * where the stylesheet places it.
  */
 function placeChatPanel(noticePanel: DOMRect | null): void {
   const panel = document.getElementById('chat-panel')
   if (!panel) return
-  if (!noticePanel) {
+  const unplace = () => {
     panel.classList.remove('chat-panel--above-notice')
     panel.style.bottom = ''
     panel.style.maxHeight = ''
+  }
+  if (!noticePanel) {
+    unplace()
     return
   }
-  const bottom = Math.max(0, window.innerHeight - noticePanel.top + CHAT_ABOVE_NOTICE_GAP)
-  const room = Math.max(0, noticePanel.top - CHAT_ABOVE_NOTICE_GAP)
+  const rootStyle = getComputedStyle(document.documentElement)
+  const rootPx = parseFloat(rootStyle.fontSize) || 16
+  const scale = parseFloat(rootStyle.getPropertyValue('--ui-scale')) || 1
+  // The same room `--notice-panel-top-room` keeps, less the notched
+  // inset, which only lowers the answer's precision near the floor.
+  const topRoom = Math.max(4 * rootPx * scale, 60)
+  const usable = CHAT_MIN_USABLE_REM * rootPx * scale
+  let room = noticePanel.top - CHAT_ABOVE_NOTICE_GAP
+  if (room - topRoom < usable) {
+    unplace()
+    return
+  }
+  const trigger = document.getElementById('chat-trigger')
+  if (trigger && window.matchMedia('(min-width: 769px)').matches) {
+    const triggerHeight = parseFloat(getComputedStyle(trigger).height) || 0
+    if (room - triggerHeight - topRoom >= usable) room -= triggerHeight
+  }
   panel.classList.add('chat-panel--above-notice')
-  panel.style.bottom = `${bottom}px`
+  panel.style.bottom = `${Math.max(0, window.innerHeight - room)}px`
   panel.style.maxHeight =
-    `min(var(--component-chat-panel-max-height), calc(${room}px - 0.75rem * var(--ui-scale)))`
+    `min(var(--component-chat-panel-max-height), calc(${room}px - var(--notice-panel-top-room)))`
 }
 
 // --- Contextual dataset prompt ---

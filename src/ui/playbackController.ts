@@ -14,6 +14,7 @@ import { proxyCaptionUrl } from '../utils/captionProxy'
 import { t } from '../i18n'
 import { playableStart } from '../utils/mediaReadiness'
 import { reportError } from '../analytics'
+import { updateMapControlsPosition } from './mapControlsUI'
 
 // --- Playback constants ---
 const LOOP_RESTART_DELAY_MS = 2000
@@ -616,33 +617,59 @@ export function seekToDate(
 
 // --- Info panel positioning ---
 
+/** Gap between the transport and a data notice it moves above, px. */
+const PLAYBACK_ABOVE_NOTICE_GAP = 8
+
 /**
- * Observe the info panel and shift #playback-controls up as it expands.
- * Only applies on portrait mobile (≤600px width).
+ * Place #playback-controls clear of the info panel. On a portrait
+ * phone it sits above an expanded panel. At any size it sits above a
+ * data notice it would otherwise cover (`docs/DATA_DISCLAIMER_PLAN.md`):
+ * on a phone that was the notice's whole row, and on a phone turned
+ * sideways (667 px, where the panel runs nearly full width) the end of
+ * it, where "Read full notice" is. The Tools bar stands on the
+ * transport, so it is placed again afterwards: placed first, it sat
+ * where the transport was about to move to.
+ */
+export function updatePlaybackPosition(): void {
+  const controls = document.getElementById('playback-controls')
+  const infoPanel = document.getElementById('info-panel')
+  if (controls && infoPanel) {
+    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    const home = 0.75 * rootPx
+    const shown = !infoPanel.classList.contains('hidden')
+    const isPortraitMobile = window.innerWidth <= 600
+      && window.matchMedia('(orientation: portrait)').matches
+    let bottom = home
+    if (shown && isPortraitMobile && infoPanel.classList.contains('expanded')) {
+      bottom = infoPanel.getBoundingClientRect().height + 12
+    }
+    const notice = document.getElementById('data-notice')
+    if (shown && notice && infoPanel.classList.contains('info-panel--noticed')) {
+      const n = notice.getBoundingClientRect()
+      const c = controls.getBoundingClientRect()
+      if (n.height > 0 && c.height > 0) {
+        const floor = controls.offsetParent?.getBoundingClientRect().bottom ?? window.innerHeight
+        const top = floor - bottom - c.height
+        const overlaps = c.left < n.right && c.right > n.left && top < n.bottom && floor - bottom > n.top
+        if (overlaps) bottom = floor - n.top + PLAYBACK_ABOVE_NOTICE_GAP
+      }
+    }
+    controls.style.bottom = bottom === home ? '0.75rem' : `${bottom}px`
+  }
+  updateMapControlsPosition()
+}
+
+/**
+ * Re-place the transport whenever the info panel changes size (it
+ * expands, or a notice appears, opens or closes in it) and on resize.
+ * `showPlaybackControls` in `main.ts` calls `updatePlaybackPosition`
+ * itself, since a hidden transport has no box to measure.
  */
 export function initPlaybackPositioning(): void {
   const infoPanel = document.getElementById('info-panel')
+  window.addEventListener('resize', updatePlaybackPosition)
   if (!infoPanel || typeof ResizeObserver === 'undefined') return
-
-  const update = () => {
-    const controls = document.getElementById('playback-controls')
-    if (!controls) return
-    const isPortraitMobile = window.innerWidth <= 600
-      && window.matchMedia('(orientation: portrait)').matches
-    // A panel showing a data notice is cleared even when collapsed: the
-    // notice is its first row, and on a phone with Dataset info off its
-    // only one, which the transport otherwise sat on.
-    const clearPanel = infoPanel.classList.contains('expanded')
-      || (infoPanel.classList.contains('info-panel--noticed') && !infoPanel.classList.contains('hidden'))
-    if (clearPanel && isPortraitMobile) {
-      const h = infoPanel.getBoundingClientRect().height
-      controls.style.bottom = `${h + 12}px`
-    } else {
-      controls.style.bottom = '0.75rem'
-    }
-  }
-
-  new ResizeObserver(update).observe(infoPanel)
+  new ResizeObserver(updatePlaybackPosition).observe(infoPanel)
 }
 
 // --- Playback state reset ---

@@ -83,8 +83,8 @@ describe('publishLayoutPx', () => {
   /** Every publisher a test starts, stopped after it, so one test's
    *  window listener cannot write into the next. */
   let stops: (() => void)[] = []
-  const publish = (read: (b: DOMRect) => number): (() => void) => {
-    const stop = publishLayoutPx(el, NAME, read)
+  const publish = (read: (b: DOMRect) => number | null, movedBy: Element[] = []): (() => void) => {
+    const stop = publishLayoutPx(el, NAME, read, movedBy)
     stops.push(stop)
     return stop
   }
@@ -200,6 +200,35 @@ describe('publishLayoutPx', () => {
     box = { bottom: 90, height: 46 }
     window.dispatchEvent(new Event('resize'))
     expect(value()).toBe('')
+  })
+
+  it('leaves the property absent while read says there is nothing to publish', async () => {
+    let publishing = false
+    publish((b) => (publishing ? b.bottom : null))
+    expect(value()).toBe('')
+    publishing = true
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('63px')
+    publishing = false
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('')
+  })
+
+  it('also observes the elements whose size moves it, and measures again when they change', async () => {
+    const below = document.createElement('div')
+    document.body.append(below)
+    publish((b) => b.bottom, [below])
+    expect(observed).toEqual([
+      { target: el, options: { box: 'border-box' } },
+      { target: below, options: { box: 'border-box' } },
+    ])
+    // The element moved because `below` grew; it did not change size.
+    box = { bottom: 40, height: 46 }
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('40px')
   })
 
   it('measures once, and follows the window, where ResizeObserver is unavailable', () => {

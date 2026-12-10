@@ -147,8 +147,9 @@ const MAX_ANNOUNCEMENT_LINES = 4
  * Keep a custom property on `<html>` set to one measurement of `el`'s
  * box, in whole CSS pixels rounded up, until the returned function is
  * called, which stops watching and removes the property. While `el`
- * has no box (`display: none`, or not yet laid out) the property is
- * absent, so a stylesheet reading it falls back to its default.
+ * has no box (`display: none`, or not yet laid out), or `read` returns
+ * null, the property is absent, so a stylesheet reading it falls back
+ * to its default.
  *
  * For layout facts CSS cannot derive: the catalog tabs' bottom edge
  * (`catalogTabsUI`) and the first-launch privacy banner's height
@@ -166,21 +167,25 @@ const MAX_ANNOUNCEMENT_LINES = 4
  * tabs' edge, so changing the UI scale with the banner up did
  * exactly that.) The window's `resize` writes at once, and is a
  * backstop for a change of position alone, which no observer
- * reports and which only a measurement of an edge can see. A value
+ * reports and which only a measurement of an edge can see. Where
+ * `el` moves when other elements change size (a panel docked above
+ * them), pass those as `movedBy` and they are observed too. A value
  * equal to the one already written is not written again, since a
  * resize fires on every frame of a drag.
  */
 export function publishLayoutPx(
   el: HTMLElement,
   name: string,
-  read: (box: DOMRect) => number,
+  read: (box: DOMRect) => number | null,
+  movedBy: readonly Element[] = [],
 ): () => void {
   const root = document.documentElement.style
   // `undefined` until the first measurement, so that one always writes.
   let written: string | null | undefined
   const update = (): void => {
     const box = el.getBoundingClientRect()
-    const value = box.height > 0 ? `${Math.ceil(read(box))}px` : null
+    const measured = box.height > 0 ? read(box) : null
+    const value = measured === null ? null : `${Math.ceil(measured)}px`
     if (value === written) return
     written = value
     if (value === null) root.removeProperty(name)
@@ -197,6 +202,7 @@ export function publishLayoutPx(
   }
   const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNextFrame) : null
   observer?.observe(el, { box: 'border-box' })
+  for (const other of movedBy) observer?.observe(other, { box: 'border-box' })
   window.addEventListener('resize', update)
   return () => {
     if (frame !== null) cancelAnimationFrame(frame)

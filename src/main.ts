@@ -35,7 +35,6 @@ import {
   onPlaybackChange as onPlaylistPlaybackChange,
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
-import { updateMapControlsPosition } from './ui/mapControlsUI'
 import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
@@ -80,7 +79,7 @@ import {
 import {
   createPlaybackState, startPlaybackLoop, stopPlaybackLoop,
   togglePlayPause, rewind, fastForward, stepFrame, onScrub, handlePlaybackKey,
-  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning,
+  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning, updatePlaybackPosition,
   seekToDate,
   checkSeekToDate,
   type PlaybackState,
@@ -1887,7 +1886,8 @@ class InteractiveSphere {
     if (controls) {
       controls.classList.toggle('hidden', !show)
     }
-    updateMapControlsPosition()
+    // Places the Tools bar too, once the transport has moved.
+    updatePlaybackPosition()
   }
 
   /**

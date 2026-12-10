@@ -9,7 +9,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DataNotice } from '../types/data-notice'
 import {
   DATA_NOTICE_SEEN_STORAGE_KEY,
@@ -28,6 +28,7 @@ import {
   noticeAnnouncement,
   noticeDirection,
   withOperatorRun,
+  watchTourDock,
   noticeWordingKey,
   operatorText,
   panelsText,
@@ -374,7 +375,7 @@ describe('createDataNoticeStrip', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL)])
     const { strip } = make()
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'strip' })
-    expect(button(strip).getAttribute('aria-label')).toBe('HRRR Smoke: RESEARCH PURPOSES ONLY. Read full notice')
+    expect(button(strip).getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
   })
 
   it('toggles in place, keeping focus on the button, without reaching the header', () => {
@@ -643,4 +644,41 @@ describe('every caller that hides the info panel', () => {
       }
     })
   }
+})
+
+describe('watchTourDock', () => {
+  const box = (top: number, height: number) =>
+    ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+  const root = document.documentElement.style
+  let stop: (() => void) | null = null
+
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="tour-controls"></div><div id="playback-controls"></div><section id="info-panel"></section>'
+    vi.spyOn(document.getElementById('tour-controls')!, 'getBoundingClientRect').mockReturnValue(box(700, 40))
+    vi.spyOn(document.getElementById('info-panel')!, 'getBoundingClientRect').mockReturnValue(box(600, 90))
+  })
+
+  afterEach(() => {
+    stop?.()
+    stop = null
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('publishes how far a panel showing a notice reaches, for the phone caption sheet', () => {
+    document.getElementById('info-panel')!.classList.add(INFO_PANEL_NOTICED_CLASS)
+    stop = watchTourDock()
+    expect(root.getPropertyValue('--tour-controls-top')).toBe(`${window.innerHeight - 700}px`)
+    expect(root.getPropertyValue('--tour-notice-top')).toBe(`${window.innerHeight - 600}px`)
+    // The playback controls are hidden: no box, nothing published.
+    expect(root.getPropertyValue('--tour-playback-top')).toBe('')
+    stop()
+    stop = null
+    expect(root.getPropertyValue('--tour-notice-top')).toBe('')
+  })
+
+  it('publishes nothing for a panel without a notice, so the caption keeps its place', () => {
+    stop = watchTourDock()
+    expect(root.getPropertyValue('--tour-notice-top')).toBe('')
+  })
 })

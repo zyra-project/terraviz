@@ -8,13 +8,15 @@
  * carries one, with its full text one activation away.
  *
  * **One button, never replaced.** The whole row is a disclosure
- * button holding the icon, the operator's label and "Read notice", so
- * its accessible name is the label followed by the action, and the
- * visible text is in the name (WCAG 2.5.3). The plan put the label
- * beside a separate toggle. Inside the button, it needs no second tab
- * stop and no repeat of the label in the name. The button is built
- * once and only its contents change, so a repaint while it has focus
- * keeps focus where it was: the strip never moves focus.
+ * button holding the icon, the operator's label, the panels it covers
+ * and "Read full notice". Its accessible name is set whole, in the
+ * order the words are shown ("RESEARCH PURPOSES ONLY, panels 2 and 3.
+ * Read full notice"), so the visible text is in the name (WCAG 2.5.3);
+ * with the header hidden, the dataset follows the panels. The plan put
+ * the label beside a separate toggle. Inside the button, it needs no
+ * second tab stop and no repeat of the label in the name. The button
+ * is built once and only its contents change, so a repaint while it
+ * has focus keeps focus where it was: the strip never moves focus.
  *
  * **What is shown.** A notice is shown while **any** visible panel's
  * dataset carries one, not only the panel the info panel describes
@@ -31,8 +33,8 @@
  * unwritable storage as seen so as not to nag.
  *
  * **Announcement.** When a dataset with a notice comes on screen, its
- * notice is said once per wording per page in full ("HRRR Smoke
- * carries a notice: …"), and after that by its label alone, through
+ * notice is said once per wording per page in full ("HRRR Smoke has a
+ * notice: …"), and after that by its label alone, through
  * the app-wide announcer; a repaint says nothing. While the loading
  * screen is up the page holds it, and says it as the screen fades, in
  * the frame the first-launch privacy notice is said in, and only for
@@ -46,8 +48,10 @@
  * code that hides `#info-panel`.
  *
  * The operator's label and text are written with `textContent`, carry
- * the notice's own `lang` (`""` when it has none) and `dir="auto"`, and
- * are never translated or cut. The app's own words go through `t()`.
+ * the notice's own `lang` (`""` when it has none) and a direction from
+ * {@link noticeDirection} (`rtl` for a right-to-left script, else
+ * `auto`), and are never translated or cut. In an announcement they
+ * are a run in their own language. The app's own words go through `t()`.
  */
 
 import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
@@ -394,10 +398,11 @@ export function noticeLabelElement(doc: Document, notice: DataNotice): HTMLEleme
 
 /**
  * A dataset's name on a catalog surface, with its notice's label when
- * it carries one ("HRRR Smoke, RESEARCH PURPOSES ONLY"): for a card's,
- * the hero's or a timeline row's accessible name, and a tooltip. The
- * label is how a visitor tells a research run from an operational
- * product before loading either.
+ * it carries one ("HRRR Smoke, notice: RESEARCH PURPOSES ONLY"): for a
+ * card's or a timeline row's accessible name, and a tooltip. (The
+ * "Right now" card names its Load button instead, with
+ * `dataNotice.loadWithLabel`.) The label is how a visitor tells a
+ * research run from an operational product before loading either.
  */
 export function titleWithNotice(title: string, notice: DataNotice | null | undefined): string {
   return notice ? t('dataNotice.titleWithLabel', { title, label: noticeLabel(notice) }) : title
@@ -520,6 +525,10 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   text.hidden = true
 
   root.append(button, text)
+  // The strip's floor in a height-capped panel (`data-notice.css`): its
+  // button's height, which follows the label's wrapping and the font
+  // size. The strip lives as long as the page, so this is never stopped.
+  if (doc === document) publishLayoutPx(button, '--data-notice-button-height', box => box.height)
 
   let expanded = false
   let groupKeys = ''
@@ -602,9 +611,11 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     labels.replaceChildren()
     for (const group of groups) {
       const panels = panelsText(group.slots, state.panelCount)
-      // With the header hidden the name says which dataset this is.
-      const lead = strip ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
-      names.push(`${lead}${noticeLabel(group.notice)}${panels ? `${separator}${panels}` : ''}`)
+      // With the header hidden the name says which dataset this is,
+      // after the label, so the name starts with the words on the
+      // button (WCAG 2.5.3's advice).
+      const dataset = strip ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
+      names.push([noticeLabel(group.notice), panels, dataset].filter(Boolean).join(separator))
       const item = doc.createElement('span')
       item.className = 'data-notice-label-item'
       const words = doc.createElement('span')
@@ -686,8 +697,8 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         !last ||
         last.mode !== state.mode ||
         last.panelCount !== state.panelCount ||
-        JSON.stringify(last.notices.map(n => [n.slot, n.title, noticeWordingKey(n.notice), n.notice.icon])) !==
-          JSON.stringify(state.notices.map(n => [n.slot, n.title, noticeWordingKey(n.notice), n.notice.icon]))
+        JSON.stringify(last.notices.map(n => [n.slot, n.title, wordingIdentity(n.notice), n.notice.icon])) !==
+          JSON.stringify(state.notices.map(n => [n.slot, n.title, wordingIdentity(n.notice), n.notice.icon]))
       if (renderChanged) render(state, groups)
       last = state
 
@@ -717,7 +728,13 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
  * (`--tour-controls-top`, `--tour-playback-top`), so on a small screen
  * the strip docks above both rather than under them (`data-notice.css`).
  * Measured, since both follow the browser's font size and the playback
- * controls come and go with the dataset. Returns the stop.
+ * controls come and go with the dataset. Then how far a panel showing a
+ * notice reaches (`--tour-notice-top`), which a phone's caption sheet
+ * stands above (`tourUI.showTourTextBox`): opened on first contact, the
+ * notice covered the whole caption on a phone held upright. The panel
+ * moves when either set of controls changes size, so it is measured
+ * again then, and measured last, after they have published. Returns
+ * the stop.
  */
 export function watchTourDock(doc: Document = document): () => void {
   const view = doc.defaultView ?? window
@@ -725,8 +742,18 @@ export function watchTourDock(doc: Document = document): () => void {
   const stops: Array<() => void> = []
   const controls = doc.getElementById('tour-controls')
   const playback = doc.getElementById('playback-controls')
+  const panel = doc.getElementById('info-panel')
   if (controls) stops.push(publishLayoutPx(controls, '--tour-controls-top', fromBottom))
   if (playback) stops.push(publishLayoutPx(playback, '--tour-playback-top', fromBottom))
+  if (panel) {
+    const movedBy = [controls, playback].filter((el): el is HTMLElement => el !== null)
+    stops.push(publishLayoutPx(
+      panel,
+      '--tour-notice-top',
+      box => (panel.classList.contains(INFO_PANEL_NOTICED_CLASS) ? fromBottom(box) : null),
+      movedBy,
+    ))
+  }
   return () => {
     for (const stop of stops) stop()
   }
