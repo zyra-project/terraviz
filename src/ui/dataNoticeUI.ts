@@ -51,9 +51,9 @@
  */
 
 import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
-import { plural, t } from '../i18n'
+import { interpolate, plural, t } from '../i18n'
 import { formatList, formatNumber } from '../i18n/format'
-import { announcePolite, publishLayoutPx, type Announcement } from './domUtils'
+import { announcePolite, publishLayoutPx, type Announcement, type AnnouncementPart } from './domUtils'
 
 /** How the info panel is shown: the whole panel, the notice strip
  *  alone, or nothing. */
@@ -170,16 +170,32 @@ export function noticeLabel(notice: DataNotice): string {
   return notice.label ?? t('dataNotice.label.default')
 }
 
-/** Stands in for the operator's words while the sentence around them
- *  is translated, so they can be cut back in as a run of their own. */
-const OPERATOR_RUN = '\u0000'
-
-/** A translated sentence with the operator's words in it, those words
- *  a run in their own language when the notice declares one. */
-function withOperatorRun(sentence: string, words: string, lang: string | null): Announcement {
-  const pieces = sentence.split(OPERATOR_RUN)
-  if (!lang || pieces.length !== 2) return pieces.join(words)
-  return [pieces[0], { text: words, lang }, pieces[1]]
+/**
+ * A translated sentence with the operator's words where its `{slot}`
+ * placeholder stands, each a run in the notice's own language when it
+ * declares one. The template is split on its own placeholder before
+ * anything is put in it, so a title can never be mistaken for it. A
+ * translation that lost the placeholder still says the words, after
+ * its sentence, and one that repeats it says them at each place, both
+ * in their language: the first contact is said once, and a sentence
+ * that dropped the notice would spend it.
+ */
+export function withOperatorRun(
+  template: string,
+  slot: 'text' | 'label',
+  params: Readonly<Record<string, string>>,
+  words: string,
+  lang: string | null,
+): Announcement {
+  const split = template.split(`{${slot}}`)
+  const pieces = (split.length > 1 ? split : [`${template} `, '']).map(piece => interpolate(piece, params))
+  if (!lang) return pieces.join(words)
+  const parts: Array<string | AnnouncementPart> = []
+  pieces.forEach((piece, i) => {
+    if (i > 0) parts.push({ text: words, lang })
+    if (piece) parts.push(piece)
+  })
+  return parts
 }
 
 /**
@@ -191,12 +207,11 @@ function withOperatorRun(sentence: string, words: string, lang: string | null): 
  */
 export function noticeAnnouncement(entry: PanelNotice, announced: ReadonlySet<string>): Announcement {
   const { notice } = entry
+  const params = { title: entry.title }
   if (announced.has(noticeWordingKey(notice))) {
-    const sentence = t('dataNotice.announce.label', { title: entry.title, label: OPERATOR_RUN })
-    return withOperatorRun(sentence, noticeLabel(notice), notice.label !== null ? notice.lang : null)
+    return withOperatorRun(t('dataNotice.announce.label'), 'label', params, noticeLabel(notice), notice.label !== null ? notice.lang : null)
   }
-  const sentence = t('dataNotice.announce.full', { title: entry.title, text: OPERATOR_RUN })
-  return withOperatorRun(sentence, notice.text, notice.lang)
+  return withOperatorRun(t('dataNotice.announce.full'), 'text', params, notice.text, notice.lang)
 }
 
 // --- Memory of the wordings this browser has seen --------------------
@@ -318,22 +333,33 @@ export function noticeIcon(icon: DataNoticeIcon, doc: Document = document): SVGS
   return svg
 }
 
-/** Scripts written right to left, by ISO 15924 code. */
-const RTL_SCRIPTS = new Set(['Adlm', 'Arab', 'Aran', 'Hebr', 'Mand', 'Mend', 'Nkoo', 'Rohg', 'Samr', 'Syrc', 'Thaa', 'Yezi'])
+/**
+ * Scripts written right to left, by ISO 15924 code: the living ones
+ * and the historic ones a dataset about inscriptions or manuscripts
+ * might quote.
+ */
+const RTL_SCRIPTS = new Set([
+  'Adlm', 'Arab', 'Aran', 'Gara', 'Hebr', 'Mand', 'Mend', 'Nkoo', 'Rohg', 'Samr',
+  'Syrc', 'Syre', 'Syrj', 'Syrn', 'Thaa', 'Yezi',
+  'Armi', 'Avst', 'Chrs', 'Cprt', 'Elym', 'Hatr', 'Hung', 'Khar', 'Lydi', 'Mani',
+  'Merc', 'Mero', 'Narb', 'Nbat', 'Orkh', 'Ougr', 'Palm', 'Phli', 'Phlp', 'Phlv',
+  'Phnx', 'Prti', 'Sarb', 'Sogd', 'Sogo',
+])
 
 /**
- * The direction a notice's words run, from the language the operator
- * declared. `auto` reads the first strong letter, and a notice in
- * Arabic that opens with a product name ("HRRR-Smoke …") is still a
- * right-to-left paragraph. `auto` only where no language is declared,
- * or this browser cannot say what script the language is written in.
+ * The direction a notice's words run. `rtl` when the language the
+ * operator declared is written right to left, since `auto` reads the
+ * first strong letter and a notice in Arabic that opens with a product
+ * name ("HRRR-Smoke …") is still a right-to-left paragraph. Otherwise
+ * `auto`, never `ltr`: a notice saved without a language is stored as
+ * `en`, so a declared left-to-right language is no proof the words are,
+ * and `auto` draws a Hebrew notice saved that way the right way round.
  */
-export function noticeDirection(lang: string | null): 'ltr' | 'rtl' | 'auto' {
+export function noticeDirection(lang: string | null): 'rtl' | 'auto' {
   if (!lang) return 'auto'
   try {
     const script = new Intl.Locale(lang).maximize().script
-    if (!script) return 'auto'
-    return RTL_SCRIPTS.has(script) ? 'rtl' : 'ltr'
+    return script && RTL_SCRIPTS.has(script) ? 'rtl' : 'auto'
   } catch {
     return 'auto'
   }

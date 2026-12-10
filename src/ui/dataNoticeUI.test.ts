@@ -27,6 +27,7 @@ import {
   mountDataNoticeStrip,
   noticeAnnouncement,
   noticeDirection,
+  withOperatorRun,
   noticeWordingKey,
   operatorText,
   panelsText,
@@ -163,16 +164,30 @@ describe('noticeAnnouncement', () => {
     expect(noticeAnnouncement(spanish, new Set())).toEqual([
       'HRRR Smoke has a notice: ',
       { text: 'Solo para investigación.', lang: 'es' },
-      '',
     ])
     expect(noticeAnnouncement(spanish, new Set([noticeWordingKey(spanish.notice)]))).toEqual([
       'HRRR Smoke has a notice: ',
       { text: 'SOLO INVESTIGACIÓN', lang: 'es' },
-      '',
     ])
     // No language declared: one line in the page's voice.
     expect(noticeAnnouncement({ ...smoke(), notice: { ...GSL, lang: null } }, new Set()))
       .toBe(`HRRR Smoke has a notice: ${GSL.text}`)
+  })
+
+  it("still says the operator's words when a translation lost or repeated their placeholder", () => {
+    // Nothing in the locale pipeline holds a translation to its
+    // placeholders, and the full text is said once a page.
+    expect(withOperatorRun('{title} has a notice.', 'text', { title: 'HRRR Smoke' }, 'Words.', 'es'))
+      .toEqual(['HRRR Smoke has a notice. ', { text: 'Words.', lang: 'es' }])
+    expect(withOperatorRun('{title} has a notice.', 'text', { title: 'HRRR Smoke' }, 'Words.', null))
+      .toBe('HRRR Smoke has a notice. Words.')
+    expect(withOperatorRun('{text} ({title}): {text}', 'text', { title: 'HRRR Smoke' }, 'Words.', 'es'))
+      .toEqual([{ text: 'Words.', lang: 'es' }, ' (HRRR Smoke): ', { text: 'Words.', lang: 'es' }])
+  })
+
+  it('never takes a title for the place the words go', () => {
+    expect(withOperatorRun('{title}: {text}', 'text', { title: 'A {text} B\u0000' }, 'Words.', 'es'))
+      .toEqual(['A {text} B\u0000: ', { text: 'Words.', lang: 'es' }])
   })
 
   it("names a notice without a label by the app's default, in the page's language", () => {
@@ -186,13 +201,17 @@ describe('noticeDirection', () => {
     expect(noticeDirection('ar')).toBe('rtl')
     expect(noticeDirection('he-IL')).toBe('rtl')
     expect(noticeDirection('fa')).toBe('rtl')
-    expect(noticeDirection('en')).toBe('ltr')
-    expect(noticeDirection('es-419')).toBe('ltr')
+    expect(noticeDirection('aii-Syrn')).toBe('rtl')
     const arabic = operatorText(document, 'p', 'x', 'HRRR-Smoke للأغراض البحثية فقط.', 'ar')
     expect(arabic.getAttribute('dir')).toBe('rtl')
   })
 
-  it('leaves the words to set it where no language is declared or known', () => {
+  it('leaves the words to set it otherwise, since a notice saved without a language is stored as en', () => {
+    expect(noticeDirection('en')).toBe('auto')
+    expect(noticeDirection('es-419')).toBe('auto')
+    expect(noticeDirection('und')).toBe('auto')
+    const hebrew = operatorText(document, 'p', 'x', 'למטרות מחקר בלבד.', 'en')
+    expect(hebrew.getAttribute('dir')).toBe('auto')
     expect(noticeDirection(null)).toBe('auto')
     expect(noticeDirection('not a tag!')).toBe('auto')
   })
@@ -319,7 +338,7 @@ describe('createDataNoticeStrip', () => {
     expect(b.getAttribute('aria-controls')).toBe(DATA_NOTICE_TEXT_ID)
     const label = b.querySelector<HTMLElement>('.data-notice-label')!
     expect(label.getAttribute('lang')).toBe('en')
-    expect(label.getAttribute('dir')).toBe('ltr')
+    expect(label.getAttribute('dir')).toBe('auto')
     expect(b.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true')
     expect(b.querySelector('.data-notice-action-arrow')!.getAttribute('aria-hidden')).toBe('true')
     const body = text(strip).querySelector<HTMLElement>('.data-notice-body')!
@@ -522,7 +541,7 @@ describe('catalog markers', () => {
     const label = marker.querySelector('.data-notice-label')!
     expect(label.textContent).toBe(hostile.label)
     expect(label.getAttribute('lang')).toBe('es')
-    expect(label.getAttribute('dir')).toBe('ltr')
+    expect(label.getAttribute('dir')).toBe('auto')
     const text = host.querySelector('.browse-card-notice-text')!
     expect(text.textContent).toBe(hostile.text)
     expect(text.getAttribute('lang')).toBe('es')

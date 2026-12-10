@@ -47,27 +47,6 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
   }
 }
 
-/**
- * Push a polite announcement to the app-wide ARIA live region
- * (`#a11y-announcer`, in `src/index.html`).
- *
- * Shared rather than copied because the clear-then-set-next-frame
- * dance is the part that is easy to leave out and impossible to
- * notice: a live region whose text is assigned the value it already
- * holds is not a change, so the second identical announcement is
- * silently dropped — which is exactly the shape of an announcement
- * worth making twice ("link stale", again, about a different output).
- *
- * Announcements made in the same frame are read together, each its
- * own line, and a repeat within the frame is read once. At most the
- * last `MAX_ANNOUNCEMENT_LINES` are kept, since a hidden tab runs no
- * frames and a tour left playing behind it would otherwise queue
- * everything it said for the moment the tab comes back.
- *
- * Absence of the region is not an error. `src/orbit.html` carries one
- * and so does the SPA, but a module mounted into some other document
- * should cost its caller nothing.
- */
 /** One run of an announcement in a language other than the page's:
  *  an operator's words, read in their own voice (WCAG 3.1.2). */
 export interface AnnouncementPart {
@@ -90,6 +69,27 @@ function announcementKey(message: Announcement): string {
   return typeof message === 'string' ? message : JSON.stringify(message)
 }
 
+/**
+ * Push a polite announcement to the app-wide ARIA live region
+ * (`#a11y-announcer`, in `src/index.html`).
+ *
+ * Shared rather than copied because the clear-then-set-next-frame
+ * dance is the part that is easy to leave out and impossible to
+ * notice: a live region whose text is assigned the value it already
+ * holds is not a change, so the second identical announcement is
+ * silently dropped — which is exactly the shape of an announcement
+ * worth making twice ("link stale", again, about a different output).
+ *
+ * Announcements made in the same frame are read together, each its
+ * own line, and a repeat within the frame is read once. At most the
+ * last `MAX_ANNOUNCEMENT_LINES` are kept, since a hidden tab runs no
+ * frames and a tour left playing behind it would otherwise queue
+ * everything it said for the moment the tab comes back.
+ *
+ * Absence of the region is not an error. `src/orbit.html` carries one
+ * and so does the SPA, but a module mounted into some other document
+ * should cost its caller nothing.
+ */
 export function announcePolite(message: Announcement): void {
   const live = document.getElementById('a11y-announcer')
   if (!live) return

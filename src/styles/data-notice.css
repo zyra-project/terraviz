@@ -84,14 +84,12 @@
     overflow-wrap: anywhere;
 }
 
+/* No tracking: spacing out a joined script (Arabic, Devanagari's
+   headline) breaks its letters apart, and the label's language says
+   nothing reliable about its script, since one saved without a
+   language is stored as `en`. */
 .data-notice-label {
     font-weight: 700;
-    letter-spacing: 0.02em;
-}
-/* Spacing out a joined script can break its letters apart. */
-.data-notice-label[dir="rtl"],
-:root[dir="rtl"] .data-notice-label:not([dir="ltr"]) {
-    letter-spacing: normal;
 }
 
 .data-notice-panels {

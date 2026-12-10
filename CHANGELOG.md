@@ -30,7 +30,8 @@ not assigned notices.
   a browser sees a given wording, and stays closed after that until
   the wording changes. Screen readers hear the full text the first
   time in a page, and the label after that, in the notice's own
-  language; the text also takes its direction from that language.
+  language, and a notice in a right-to-left language reads right to
+  left whatever letter it opens with.
   With several globes, panels sharing a wording are grouped and named
   ("panels 1 and 3").
 - **It stays on screen (behaviour change):** turning off *Dataset

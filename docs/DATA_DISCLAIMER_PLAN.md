@@ -1299,7 +1299,7 @@ first ([Phase 0](#phase-0--fix-133)).
 | Contrast | Label ≥ 4.5:1 on the glass surface, icon ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
 | Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
 | Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
-| RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its direction from the notice's `lang` (its script, through `Intl.Locale`), and from `dir="auto"` when there is no `lang` |
+| RTL | Logical properties throughout (`check:css-logical`); the operator's text is `rtl` when the notice's `lang` is written right to left (its script, through `Intl.Locale`), and `dir="auto"` otherwise: never `ltr`, since a notice saved without a language is stored as `en` |
 | Operator text in capitals | Shown as entered. GSL's wording uses capitals on purpose, for the two points that need the emphasis (Shannon, #548). The portal hint mentions once that sentence case is easier to read; it is information, never an edit. 1b checks NVDA, JAWS and VoiceOver on GSL's text, since a screen reader can spell out a short capitalised word ("NO") letter by letter |
 
 ### Localisation
@@ -1743,9 +1743,11 @@ mixed node.
     stay inside the name (WCAG 2.5.3).
   - **The operator's words are read in their own language.** An
     announcement can carry runs with a `lang`, written as spans in
-    the live region, and the text's direction comes from its
-    language's script (`Intl.Locale`), with `dir="auto"` only when
-    there is no `lang`.
+    the live region. A notice whose language is written right to left
+    is drawn right to left whatever letter it opens with; any other is
+    left to `dir="auto"`, since a Hebrew notice saved without a
+    language is stored as `en`. The label lost its 0.02em tracking,
+    which pulled joined scripts apart.
   - **Notices are grouped by their full wording**, not by the hash
     the seen-memory stores, so two wordings that hash alike are never
     shown as one.

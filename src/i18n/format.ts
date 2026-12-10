@@ -85,7 +85,9 @@ export function formatList(items: readonly string[], opts?: Intl.ListFormatOptio
     fmt = null
     try {
       const made = new Intl.ListFormat(locale, opts)
-      const language = (tag: string) => tag.split('-')[0].toLowerCase()
+      // Canonical languages, so a legacy tag (`iw`) matches what the
+      // browser resolves it to (`he`).
+      const language = (tag: string) => new Intl.Locale(tag).language
       if (language(made.resolvedOptions().locale) === language(locale)) fmt = made
     } catch {
       // Left null: joined below.
