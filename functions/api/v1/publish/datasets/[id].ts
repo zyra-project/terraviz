@@ -11,11 +11,40 @@
  *       offer the mutation controls.
  * PUT → Patch metadata. Owner-scoped: only the row's publisher (or a
  *       privileged caller) may write; others get 404 from the
- *       ownership gate.
+ *       ownership gate. `data_notice_id` changes the dataset's data
+ *       notice: an id, or `"none"` for "No notice"; `null` takes an
+ *       assigned notice off and otherwise changes nothing. Taking a
+ *       notice off where one showed (the default an undecided dataset
+ *       shows included) needs an editor or admin signed in as
+ *       themselves, else 403 on that field (a service token never
+ *       may). An entry that shows visitors nothing is refused (400
+ *       `unreadable`) unless the dataset already holds it, and a write
+ *       whose notice moved between the server's own read and its write
+ *       in this request is refused 409 `concurrent_update`, with
+ *       nothing written; sending it again is safe. The audit row
+ *       carries the notice the row resolves to after the write; the
+ *       old and new choice and the notice it resolved to before, when
+ *       the choice changed; the draft fields the body named (other keys
+ *       only counted); and the slug, title, data, legacy_id, visibility
+ *       and is_hidden before and after, where the write changed them.
+ *       404 `not_found` (the `{ error, message }` envelope) when the
+ *       row is deleted before the write lands, and when it is deleted
+ *       after the write, while its decorations are written or before
+ *       the row is read back, in which case the write and its audit
+ *       row stand (with no `notice`, since the row is gone; the
+ *       delete's own audit row has it). A write that changed no row
+ *       for another reason is refused 409 (`concurrent_update` from a
+ *       guard or the closing check, `transcoding_in_progress`) or 403
+ *       when the notice re-check finds the caller may no longer take a
+ *       notice off.
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and
- *       `transcode_in_progress` for rows mid-encode.
+ *       `transcode_in_progress` for rows mid-encode; 404 for a row
+ *       another call deleted first. The audit row is
+ *       written in the delete's own batch and records the deleted row's
+ *       slug, legacy_id, title, data_ref, digests and notice, since a
+ *       row created in its place can carry the same ones.
  *
  * `publish`, `retract`, `preview` are sibling files under
  * [id]/ to keep each handler small.
@@ -25,6 +54,7 @@ import type { CatalogEnv } from '../../_lib/env'
 import type { PublisherData } from '../_middleware'
 import { writeDatasetAudit } from '../../_lib/audit-store'
 import { getDecorations } from '../../_lib/catalog-store'
+import { auditedDraftFields } from '../../_lib/validators'
 import {
   canMutateDataset,
   deleteDataset,
@@ -126,6 +156,9 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as UpdateContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
+  // What the audit row records of the body, worked out before the write
+  // so nothing between the write and its audit row walks a large body.
+  const named = auditedDraftFields(body as Record<string, unknown>)
   const result = await updateDataset(
     context.env,
     publisher,
@@ -134,6 +167,9 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     { jobQueue },
   )
   if (!result.ok) {
+    // A row deleted under the write answers as GET and DELETE answer a
+    // missing row, not in the field-error envelope a 400 uses.
+    if (result.status === 404) return jsonError(404, 'not_found', `Dataset ${id} not found.`)
     return new Response(JSON.stringify({ errors: result.errors }), {
       status: result.status,
       headers: { 'Content-Type': CONTENT_TYPE },
@@ -144,8 +180,26 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
     publisher,
     'dataset.update',
     id,
-    { fields: Object.keys(body as Record<string, unknown>).sort() },
+    {
+      // The draft fields the body named; keys the write ignores are
+      // counted, not listed, so the row stays small enough to write.
+      ...named,
+      // The old and new notice when the choice changed; who and when
+      // are the audit row's own actor and time.
+      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
+      // The slug, title, data, legacy_id, visibility or is_hidden before
+      // and after, where this write changed them. With the notice the audit
+      // writer adds, that is how a dataset moved onto a row without a
+      // notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+      ...(result.changed ? { changed: result.changed } : {}),
+    },
   )
+  // The write committed and its audit row is written, but a delete
+  // landed before the row could be read back: there is no dataset to
+  // return, so answer as a read of it would (found in review).
+  if (!result.dataset) {
+    return jsonError(404, 'not_found', `Dataset ${id} was deleted after this change was saved.`)
+  }
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
@@ -163,7 +217,8 @@ export const onRequestDelete: PagesFunction<CatalogEnv, 'id'> = async context =>
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
   const result = await deleteDataset(context.env, publisher, id, { jobQueue })
   if (!result.ok) return jsonError(result.status, result.error, result.message)
-  await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.delete', id)
+  // deleteDataset wrote the `dataset.delete` audit row in the delete's
+  // own batch, from the row it deleted.
   return new Response(JSON.stringify({ deleted_id: result.deleted_id }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE },

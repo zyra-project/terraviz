@@ -23,6 +23,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import type Database from 'better-sqlite3'
 import { onRequestPost as completeHandler } from './complete'
 import { asD1, makeKV, seedFixtures } from '../../../../../_lib/test-helpers'
 import type { PublisherRow } from '../../../../../_lib/publisher-store'
@@ -169,6 +170,15 @@ async function readJson<T>(res: Response): Promise<T> {
 
 const HELLO_BYTES = new TextEncoder().encode('hello world')
 
+/** The metadata of each `dataset.update` audit row for `datasetId`. */
+function dataAudits(sqlite: Database.Database, datasetId: string): unknown[] {
+  return (
+    sqlite
+      .prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.update' AND subject_id = ? ORDER BY rowid`)
+      .all(datasetId) as Array<{ metadata_json: string }>
+  ).map(r => JSON.parse(r.metadata_json))
+}
+
 describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
   it('atomically applies the dataset row and marks upload completed', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: true })
@@ -220,6 +230,7 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
       mime: 'image/png',
       claimed_digest: HELLO_DIGEST,
     })
+    const previous = (sqlite.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).get(datasetId) as { data_ref: string }).data_ref
     const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-DATA' }))
     expect(res.status).toBe(200)
 
@@ -238,6 +249,194 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
 
     // Snapshot was invalidated because the dataset is currently published.
     expect(await kv.get(SNAPSHOT_KEY)).toBeNull()
+
+    // The data change is audited with every column it wrote, the ref
+    // before and after, the digest under the column it went to (the
+    // same for the same bytes on any row) and the notice the row
+    // resolves to, so data given to another row by upload can be
+    // followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+    expect(previous).not.toBe(dataset.data_ref)
+    const audited = [
+      {
+        fields: [
+          'bbox_evidence', 'bbox_provenance', 'content_digest', 'data_ref',
+          'source_digest', 'temporal_evidence', 'temporal_semantics',
+        ],
+        reason: 'asset_complete',
+        upload_id: 'UP-DATA',
+        content_digest: HELLO_DIGEST,
+        changed: { data_ref: { from: previous, to: dataset.data_ref } },
+        notice: { choice: 'undecided', shown: null },
+      },
+    ]
+    expect(dataAudits(sqlite, datasetId)).toEqual(audited)
+
+    // A second call for the same upload applies nothing new and adds no
+    // second row.
+    const again = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-DATA' }))
+    expect(again.status).toBe(200)
+    expect(dataAudits(sqlite, datasetId)).toEqual(audited)
+  })
+
+  it('writes and audits nothing when a racing call completed the upload first', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    // The racing call applied the upload and completed it after this
+    // call's reads and before its batch, and the publisher has since
+    // moved the data on. This call must not put the upload's data back.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'completed' WHERE id = 'UP-RACE'`).run()
+        sqlite.prepare(`UPDATE datasets SET data_ref = 'url:https://example.com/moved-on.png' WHERE id = ?`).run(datasetId)
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-RACE',
+      datasetId,
+      kind: 'data',
+      target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png',
+      claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-RACE', jobQueue: queue }))
+    // Answered as a retry after the other call: idempotent, nothing done.
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ idempotent: true })
+    const row = sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)
+    expect(row).toEqual({ data_ref: 'url:https://example.com/moved-on.png', content_digest: null })
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
+  it('writes nothing and answers 409 when a racing call failed the upload first', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    const before = sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)
+    // A second call found other bytes at the key (the object was
+    // overwritten while this call hashed it) and failed the upload.
+    // This call's verified bytes must not be applied as if completed.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'failed', failure_reason = 'digest_mismatch' WHERE id = 'UP-FAILED'`).run()
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-FAILED', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-FAILED', jobQueue: queue }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'upload_failed' })
+    expect(sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)).toEqual(before)
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
+  it('answers 409, not a completed upload, when nothing applied it and it is still pending', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    const before = sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)
+    // The upload reads as settled while the batch runs, so nothing
+    // applies, and pending again afterwards: no call completed it.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      async batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'completed' WHERE id = 'UP-LIMBO'`).run()
+        const results = await db.batch(statements)
+        sqlite.prepare(`UPDATE asset_uploads SET status = 'pending' WHERE id = 'UP-LIMBO'`).run()
+        return results
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-LIMBO', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-LIMBO', jobQueue: queue }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'concurrent_update' })
+    expect(sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(datasetId)).toEqual(before)
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
+  it('answers 404 when the dataset and its upload went while the upload was verified', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`DELETE FROM asset_uploads WHERE id = 'UP-GONE'`).run()
+        sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-GONE', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    const queue = new CapturingJobQueue()
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-GONE', jobQueue: queue }))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
+    expect(queue.records).toEqual([])
+  })
+
+  it('records the data the upload replaced as it was when the upload landed', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    sqlite.prepare(`UPDATE datasets SET format = 'image/png' WHERE id = ?`).run(datasetId)
+    // Another write moves the data after this call's first reads.
+    const db = asD1(sqlite)
+    const racing = {
+      ...db,
+      batch(statements: Parameters<typeof db.batch>[0]) {
+        sqlite.prepare(`UPDATE datasets SET data_ref = 'url:https://example.com/between.png' WHERE id = ?`).run(datasetId)
+        return db.batch(statements)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-LATE', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    expect((await completeHandler(ctx({ env, datasetId, uploadId: 'UP-LATE' }))).status).toBe(200)
+    const [row] = dataAudits(sqlite, datasetId) as Array<{ changed: { data_ref: { from: string } } }>
+    expect(row.changed.data_ref.from).toBe('url:https://example.com/between.png')
+  })
+
+  it('records no change of data_ref when the upload carries the ref the row already has', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const ref = `r2:datasets/${datasetId}/by-digest/sha256/${SHA64_HELLO}/asset.png`
+    sqlite.prepare(`UPDATE datasets SET data_ref = ?, format = 'image/png' WHERE id = ?`).run(ref, datasetId)
+    insertPending(sqlite, {
+      uploadId: 'UP-SAME', datasetId, kind: 'data', target: 'r2', target_ref: ref,
+      mime: 'image/png', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, CATALOG_R2: makeBucket(HELLO_BYTES.buffer as ArrayBuffer) }
+    expect((await completeHandler(ctx({ env, datasetId, uploadId: 'UP-SAME' }))).status).toBe(200)
+    const [row] = dataAudits(sqlite, datasetId) as Array<Record<string, unknown>>
+    expect(row).toMatchObject({ reason: 'asset_complete', content_digest: HELLO_DIGEST })
+    expect(row).not.toHaveProperty('changed')
   })
 
   it('flips thumbnail_ref and merges into auxiliary_digests', async () => {
@@ -271,6 +470,8 @@ describe('POST .../asset/{upload_id}/complete — R2 happy paths', () => {
     expect(aux.thumbnail).toBe(HELLO_DIGEST)
     // Existing legend digest survives the merge.
     expect(aux.legend).toBeDefined()
+    // Only a change of the dataset's data is audited here.
+    expect(dataAudits(sqlite, datasetId)).toEqual([])
   })
 
   it('flips sphere_thumbnail_ref under auxiliary_digests.sphere_thumbnail', async () => {
@@ -328,6 +529,16 @@ describe('POST .../asset/{upload_id}/complete — Stream', () => {
     expect(dataset.data_ref).toBe('stream:abc123def456')
     expect(dataset.source_digest).toBe(OTHER_DIGEST)
     expect(dataset.content_digest).toBeNull()
+    // A Stream upload's digest is the publisher's claim, recorded under
+    // the column it went to; nothing is said of content_digest.
+    const [streamAudit] = dataAudits(sqlite, datasetId) as Array<Record<string, unknown>>
+    expect(streamAudit).toMatchObject({
+      reason: 'asset_complete',
+      upload_id: 'UP-STREAM',
+      source_digest: OTHER_DIGEST,
+      changed: { data_ref: { to: 'stream:abc123def456' } },
+    })
+    expect(streamAudit).not.toHaveProperty('content_digest')
   })
 
   it('returns 202 transcode_in_progress when Stream is still processing', async () => {
@@ -830,7 +1041,14 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
       )
       .run(uploadId, HELLO_DIGEST, '2026-04-29T12:00:00.000Z', datasetId)
 
-    const res = await completeHandler(ctx({ env, datasetId, uploadId }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let res: Response
+    try {
+      res = await completeHandler(ctx({ env, datasetId, uploadId }))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not reverting the transcoding stamp'))
+    } finally {
+      warn.mockRestore()
+    }
     // The route did NOT short-circuit with `recovered: true`.
     // It re-stamped (a no-op on the same upload), attempted
     // dispatch, and 503d on missing GitHub config.
@@ -842,6 +1060,16 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
       .prepare(`SELECT status FROM asset_uploads WHERE id = ?`)
       .get(uploadId) as { status: string }
     expect(row.status).toBe('pending')
+    // And the dataset is left as this call found it, still stamped for
+    // the upload. This call's snapshot is the earlier stamp's output,
+    // and the same row state is a first call still dispatching: reverting
+    // with that snapshot released a draft with its data blank, and left
+    // the first call's revert, which holds the data, nothing to match
+    // (found in security review). A retry whose dispatch succeeds clears
+    // it, as an operator can.
+    expect(
+      sqlite.prepare(`SELECT transcoding, active_transcode_upload_id FROM datasets WHERE id = ?`).get(datasetId),
+    ).toEqual({ transcoding: 1, active_transcode_upload_id: uploadId })
   })
 
   it('does NOT recover via a planted data_ref alone (attack vector closed)', async () => {
@@ -858,9 +1086,9 @@ describe('POST .../asset/{upload_id}/complete — refusals', () => {
     //      guard rejects)
     //   3. call /complete: alreadyCompleted matches, upload
     //      marked completed without ever dispatching
-    // The branch is now gone — only the alreadyStamped path
-    // (transcoding=1 + active=uploadId, a state the publisher
-    // can't forge via PUT) recovers without dispatching.
+    // The branch is now gone, and so is the `alreadyStamped`
+    // shortcut for `transcoding=1 + active=uploadId` that followed
+    // it: every retry re-dispatches.
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     const env = {
       CATALOG_DB: asD1(sqlite),
@@ -1466,6 +1694,71 @@ describe('POST .../asset/{upload_id}/complete — video transcode dispatch (3pd)
     expect(upload.status).toBe('pending')
   })
 
+  it.each([true, false])(
+    'keeps data written between its read and its stamp when dispatch fails (published=%s)',
+    async published => {
+      const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: published })
+      sqlite.prepare(`UPDATE datasets SET data_ref = ? WHERE id = ?`).run(`r2:videos/${datasetId}/A/master.m3u8`, datasetId)
+      // Another write moves the data after the route's first read and
+      // before its stamp. The revert used to put back the route's
+      // stale read, replacing that data with no audit row (found in
+      // security review): a published row's, which the stamp never
+      // touched, and a draft's, which the stamp blanked.
+      const moved = `r2:videos/${datasetId}/X/master.m3u8`
+      const db = asD1(sqlite)
+      let raced = false
+      const racing = {
+        ...db,
+        prepare(sql: string) {
+          if (!raced && sql.includes('SET transcoding = 1')) {
+            raced = true
+            sqlite.prepare(`UPDATE datasets SET data_ref = ? WHERE id = ?`).run(moved, datasetId)
+          }
+          return db.prepare(sql)
+        },
+      }
+      insertPending(sqlite, {
+        uploadId: 'UP-RACE-REVERT', datasetId, kind: 'data', target: 'r2',
+        target_ref: `r2:uploads/${datasetId}/${'X'.repeat(26)}/source.mp4`,
+        mime: 'video/mp4', claimed_digest: HELLO_DIGEST,
+      })
+      const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-RACE-REVERT' }))
+      expect(raced).toBe(true)
+      expect(res.status).toBe(503)
+      expect(sqlite.prepare(`SELECT data_ref, transcoding FROM datasets WHERE id = ?`).get(datasetId)).toEqual({
+        data_ref: moved,
+        transcoding: null,
+      })
+    },
+  )
+
+  it('answers 404 when the dataset is deleted between its read and its stamp', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const db = asD1(sqlite)
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!raced && sql.includes('SET transcoding = 1')) {
+          raced = true
+          sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    insertPending(sqlite, {
+      uploadId: 'UP-GONE', datasetId, kind: 'data', target: 'r2',
+      target_ref: `r2:uploads/${datasetId}/${'X'.repeat(26)}/source.mp4`,
+      mime: 'video/mp4', claimed_digest: HELLO_DIGEST,
+    })
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true', MOCK_GITHUB_DISPATCH: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-GONE' }))
+    expect(raced).toBe(true)
+    expect(res.status).toBe(404)
+    expect((await readJson<{ error: string }>(res)).error).toBe('not_found')
+  })
+
   it('returns 503 github_dispatch_unconfigured when neither real config nor mock is set', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     const env = {
@@ -1792,6 +2085,116 @@ describe('POST .../asset/{upload_id}/complete — image-sequence dispatch (3pf)'
     expect(res.status).toBe(409)
     expect((await readJson<{ error: string }>(res)).error).toBe('transcoding_in_progress')
   })
+
+  it("puts back a draft's prior frames when its dispatch fails", async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const prior = {
+      data_ref: `r2:videos/${datasetId}/OLD/master.m3u8`,
+      content_digest: null,
+      frame_count: 5,
+      frame_extension: 'jpg',
+      frame_source_filenames_ref: `r2:uploads/${datasetId}/OLD/source_filenames.json`,
+    }
+    sqlite
+      .prepare(
+        `UPDATE datasets SET data_ref = ?, content_digest = ?, frame_count = ?, frame_extension = ?,
+                frame_source_filenames_ref = ? WHERE id = ?`,
+      )
+      .run(...Object.values(prior), datasetId)
+    seedFrameUpload(sqlite, datasetId, 3)
+    // No dispatch configured: the stamp lands, the dispatch throws, and
+    // the revert must put back the frames as well as the data.
+    const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, MOCK_R2: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+    expect(res.status).toBe(503)
+    expect(
+      sqlite
+        .prepare(
+          `SELECT data_ref, content_digest, frame_count, frame_extension, frame_source_filenames_ref, transcoding
+             FROM datasets WHERE id = ?`,
+        )
+        .get(datasetId),
+    ).toEqual({ ...prior, transcoding: null })
+  })
+
+  it('answers 404 when the dataset is deleted between its read and its stamp', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    const db = asD1(sqlite)
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!raced && sql.includes('SET transcoding = 1')) {
+          raced = true
+          sqlite.prepare(`DELETE FROM datasets WHERE id = ?`).run(datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    seedFrameUpload(sqlite, datasetId, 3)
+    const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true', MOCK_GITHUB_DISPATCH: 'true' }
+    const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+    expect(raced).toBe(true)
+    expect(res.status).toBe(404)
+    expect((await readJson<{ error: string }>(res)).error).toBe('not_found')
+  })
+
+  it('leaves the revert to the call that stamped first when this upload was already stamped', async () => {
+    const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
+    // The video path's rule, for frames: the row is already stamped for
+    // this upload, so this call's snapshot is that stamp's blank.
+    sqlite
+      .prepare(`UPDATE datasets SET data_ref = '', transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`)
+      .run(UPLOAD_ID, datasetId)
+    seedFrameUpload(sqlite, datasetId, 3)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+      expect(res.status).toBe(503)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('not reverting the frame-source stamp'))
+    } finally {
+      warn.mockRestore()
+    }
+    expect(
+      sqlite.prepare(`SELECT transcoding, active_transcode_upload_id FROM datasets WHERE id = ?`).get(datasetId),
+    ).toEqual({ transcoding: 1, active_transcode_upload_id: UPLOAD_ID })
+  })
+
+  it.each([true, false])(
+    'keeps data and frames written between its read and its stamp when dispatch fails (published=%s)',
+    async published => {
+      const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: published })
+      sqlite
+        .prepare(`UPDATE datasets SET data_ref = ?, frame_count = 5, frame_extension = 'jpg' WHERE id = ?`)
+        .run(`r2:videos/${datasetId}/A/master.m3u8`, datasetId)
+      // The video path's race, for frames: another write moves the data
+      // and its frames after the route's first read and before its stamp.
+      const moved = { data_ref: `r2:videos/${datasetId}/X/master.m3u8`, frame_count: 7, frame_extension: 'webp' }
+      const db = asD1(sqlite)
+      let raced = false
+      const racing = {
+        ...db,
+        prepare(sql: string) {
+          if (!raced && sql.includes('SET transcoding = 1')) {
+            raced = true
+            sqlite
+              .prepare(`UPDATE datasets SET data_ref = ?, frame_count = ?, frame_extension = ? WHERE id = ?`)
+              .run(moved.data_ref, moved.frame_count, moved.frame_extension, datasetId)
+          }
+          return db.prepare(sql)
+        },
+      }
+      seedFrameUpload(sqlite, datasetId, 3)
+      const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: UPLOAD_ID }))
+      expect(raced).toBe(true)
+      expect(res.status).toBe(503)
+      expect(
+        sqlite.prepare(`SELECT data_ref, frame_count, frame_extension, transcoding FROM datasets WHERE id = ?`).get(datasetId),
+      ).toEqual({ ...moved, transcoding: null })
+    },
+  )
 
   // Frames are content-addressed: /complete reads source_filenames.json
   // to learn each frame's digest, then HEADs

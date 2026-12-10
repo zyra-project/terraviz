@@ -341,17 +341,38 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
 
   // Audit lists every column `clearTranscoding` mutates so the
   // operator-facing history captures the full server-managed
-  // state change, not just the publisher-visible columns. The
-  // earlier list (`data_ref`, `transcoding`) omitted the two
-  // companions: `active_transcode_upload_id` (cleared in
-  // lockstep with `transcoding`) and `content_digest` (cleared
-  // atomically with the data_ref swap — HLS bundles don't
-  // carry a single digest). PR #112 followup —
-  // transcode-complete.ts audit completeness.
+  // state change, not just the publisher-visible columns: the
+  // companions `active_transcode_upload_id` (cleared in lockstep
+  // with `transcoding`) and `content_digest` (cleared atomically
+  // with the data_ref swap — HLS bundles don't carry a single
+  // digest), and an image sequence's frame columns, which swap
+  // here too (PR #112 followup; the frame columns found in review).
+  //
+  // It also records the data_ref it replaced, as every write that
+  // moves a dataset's data does (`changed.data_ref`), and the source's
+  // digest (an image sequence's is its frame list's, which names the
+  // files): the digest claimed at upload, which this request had to
+  // repeat. The runner re-hashes the source before it encodes, but
+  // this route does not see that check, so the row records the digest
+  // as claimed (found in review). A video's data_ref names its row, but
+  // the same bytes carry the same digest on any row, so with the notice
+  // the audit writer adds, a video moved onto another row by a delete
+  // and a fresh upload can be followed (`docs/DATA_DISCLAIMER_PLAN.md`,
+  // question 19). `from` is `existing.data_ref`, read before the swap
+  // rather than in its batch: the row is transcoding, which holds back
+  // a PUT of its data and an R2 video upload, but not a Stream data
+  // upload completed meanwhile, which can leave `from` stale. On a
+  // draft it is '', since the upload that started the transcode
+  // blanked it and recorded nothing (a row no visitor is shown).
   await writeDatasetAudit(db, publisher, 'dataset.update', id, {
-    fields: ['data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest'],
+    fields: [
+      'data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest',
+      ...(frameSource ? Object.keys(frameSource) : []),
+    ],
     reason: 'transcode_complete',
     upload_id: validated.upload_id,
+    source_digest: validated.source_digest,
+    ...(existing.data_ref !== dataRef ? { changed: { data_ref: { from: existing.data_ref, to: dataRef } } } : {}),
   })
 
   return new Response(

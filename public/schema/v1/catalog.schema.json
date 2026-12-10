@@ -352,6 +352,26 @@
               "count",
               "urlTemplate"
             ]
+          },
+          "dataNotice": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "lang": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ]
           }
         },
         "required": [

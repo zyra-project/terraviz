@@ -11,7 +11,20 @@
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
- *        slug collisions by appending `-N`.
+ *        slug collisions by appending `-N`. `data_notice_id` (a
+ *        notice id, or `"none"` for "No notice") is checked against
+ *        the library and stamped with who chose it and when; left out
+ *        or `null`, the dataset is undecided
+ *        (`docs/DATA_DISCLAIMER_PLAN.md`). Field errors on
+ *        `data_notice_id`: 400 `unknown` (no such entry) or
+ *        `unreadable` (an entry that shows visitors nothing); 403
+ *        `forbidden` for "none" while the node shows its default on
+ *        undecided datasets, unless an editor or admin signed in as
+ *        themselves sends it (a service token never may); 409
+ *        `concurrent_update` when that default changed between the
+ *        server's own read and its write in this request, where
+ *        nothing is written and sending it again is safe. 503
+ *        `migration_missing` for a choice on a node without 0062.
  *
  * Both routes assume the publish middleware has already attached
  * `context.data.publisher`.
@@ -128,8 +141,15 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
     result.dataset.id,
     {
       slug: result.dataset.slug,
+      title: result.dataset.title,
+      // A row created in place of a deleted one can carry its slug,
+      // title, legacy_id or data; the audit ties the two by them
+      // (question 19).
+      ...(result.dataset.legacy_id ? { legacy_id: result.dataset.legacy_id } : {}),
+      ...(result.dataset.data_ref ? { data_ref: result.dataset.data_ref } : {}),
       format: result.dataset.format,
       visibility: result.dataset.visibility,
+      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
     },
   )
   return new Response(JSON.stringify({ dataset: result.dataset }), {

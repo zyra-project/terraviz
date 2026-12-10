@@ -30,7 +30,11 @@
  *      data, or `auxiliary_digests.<kind>` for auxiliary assets).
  *   5. Mark the asset_uploads row `completed`.
  *   6. Invalidate the KV catalog snapshot if the dataset is
- *      currently published — same rule as `updateDataset`.
+ *      currently published — same rule as `updateDataset`. A `data`
+ *      upload this call applied writes a `dataset.update` audit row with
+ *      the columns written, the old and new ref and the digest, under
+ *      the column it went to (a video's is audited on
+ *      /transcode-complete).
  *   7. Return the updated dataset row in the same envelope shape as
  *      `GET /api/v1/publish/datasets/{id}`.
  *
@@ -52,6 +56,7 @@ import {
   runBoundedPool,
 } from '../../../../../_lib/bounded-pool'
 import { invalidateSnapshot } from '../../../../../_lib/snapshot'
+import { writeDatasetAudit } from '../../../../../_lib/audit-store'
 import {
   buildContentAddressedFrameKey,
   buildFrameSourceFilenamesKey,
@@ -65,6 +70,7 @@ import { dispatchTranscode } from '../../../../../_lib/github-dispatch'
 import { mimeMatchesFormat } from '../../asset'
 import {
   applyAssetAndMarkCompleted,
+  dataUploadColumns,
   extForMime,
   getAssetUpload,
   markAssetUploadFailed,
@@ -74,6 +80,7 @@ import {
   stampTranscodingForFrameSource,
   stampTranscodingForVideoSource,
   type AssetUploadRow,
+  type TranscodingStampSnapshot,
 } from '../../../../../_lib/asset-uploads'
 import {
   type JobQueue,
@@ -130,46 +137,8 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     return jsonError(404, 'not_found', `Upload ${uploadId} not found.`)
   }
 
-  if (upload.status === 'completed') {
-    // Idempotent retry — the row was already applied. Re-read the
-    // dataset so the caller sees the latest persisted state — the
-    // initial load happens before the upload-status check, so it
-    // misses any background mutations (e.g. sphere-thumbnail
-    // generation against the just-applied asset, or the workflow's
-    // /transcode-complete callback flipping data_ref) that landed
-    // since.
-    //
-    // The `transcoding` boolean mirrors the success-path response
-    // shape so a client that retries /complete inside the
-    // transcoding window (the upload row is `completed` but the
-    // workflow hasn't fired /transcode-complete yet) still gets
-    // routed to the "transcoding" branch of the uploader UI rather
-    // than the "direct upload done" branch. Without this the
-    // asset-uploader would set `stage = 'done-direct'` and notify
-    // the parent with `mode: 'direct'`, which mis-paints the form
-    // state for a row that's actually still waiting on the GHA
-    // workflow.
-    const currentDataset =
-      (await getDatasetForPublisher(context.env.CATALOG_DB!, publisher, datasetId)) ?? dataset
-    return new Response(
-      JSON.stringify({
-        dataset: currentDataset,
-        upload,
-        idempotent: true,
-        transcoding: currentDataset.transcoding === 1,
-      }),
-      {
-        status: 200,
-        headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
-      },
-    )
-  }
-  if (upload.status === 'failed') {
-    return jsonError(
-      409,
-      'upload_failed',
-      `Upload ${uploadId} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
-    )
+  if (upload.status === 'completed' || upload.status === 'failed') {
+    return answerSettledUpload(context.env.CATALOG_DB!, publisher, dataset, upload)
   }
 
   // Phase 3pf image-sequence branch: a non-NULL `frame_count` on
@@ -495,8 +464,8 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     //     active_transcode_upload_id = NULL WHERE id = '...')
     //     before any new upload can take over.
     //   • `transcoding=1 AND active=uploadId` — retry of THIS
-    //     upload, falls through to the alreadyStamped recovery
-    //     branch below; not a conflict.
+    //     upload, falls through to the stamp below (see
+    //     `revertOwnStamp`); not a conflict.
     //
     // The upload-row status check above already short-circuits
     // a true status='completed' repeat before we get here.
@@ -539,7 +508,10 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     // (3pd-followup/AQ on transcode-complete.ts), so a duplicate
     // workflow caused by the rare "mark step failed after
     // dispatch succeeded" case is bounded cost (≈ a few extra
-    // minutes of compute) rather than a stranded row.
+    // minutes of compute) rather than a stranded row. The stamp's
+    // `restamped` flag names the same row state and is used for one
+    // thing only: a retry whose dispatch fails too leaves the
+    // revert to the call that stamped first (`revertOwnStamp`).
 
     // 1. Persist the dataset-row half (transcoding=1, +
     //    conditional data_ref clear, + source_digest, +
@@ -548,40 +520,28 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     //    after the dispatch confirms.
     //
     //    The stamp is conditional in SQL on
-    //    `active_transcode_upload_id IS NULL OR = uploadId`,
+    //    `COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = uploadId`,
     //    so it's atomic with the JS-level overlap check above:
     //    if a concurrent /complete swapped the binding to a
     //    different upload in the gap between our SELECT and
     //    this UPDATE, changes=0 and we surface 409 instead of
     //    launching a stale workflow (PR #112 followup —
     //    asset-uploads.ts:407).
-    // Capture the pre-stamp integrity snapshot. The stamp
-    // clears (drafts) or preserves (published) content_digest
-    // and overwrites source_digest with the new claim — without
-    // capturing the prior values here, a dispatch-failure
-    // revert can only restore data_ref and leaves the row in
-    // an inconsistent "asset present, no integrity hash" shape.
-    // PR #112 followup — asset-uploads.ts:revertTranscodingStamp.
-    const priorStampState = {
-      data_ref: dataset.data_ref,
-      content_digest: dataset.content_digest,
-      source_digest: dataset.source_digest,
-      // The MP4 stamp doesn't write these, so the revert leaves
-      // them at the row's pre-stamp values (NULL on a fresh row,
-      // or the prior upload's values if this is a re-upload of an
-      // image-sequence row — in that case the revert is a no-op
-      // on the frame columns, which is what we want).
-      frame_count: dataset.frame_count,
-      frame_extension: dataset.frame_extension,
-      frame_source_filenames_ref: dataset.frame_source_filenames_ref,
-    }
-    const stamped = await stampTranscodingForVideoSource(
+    // The stamp returns the columns it may overwrite as they stood
+    // just before it, read in its own batch: the dispatch-failure
+    // revert puts back those it changed (PR #112 followup), and a
+    // snapshot taken from this handler's first read would be stale
+    // after any write landing since (found in security review). No
+    // snapshot means the row is gone: deleted since the first read.
+    const stamp = await stampTranscodingForVideoSource(
       context.env.CATALOG_DB!,
       datasetId,
       upload,
       now,
     )
-    if (stamped === 0) {
+    const priorStampState = stamp.prior
+    if (!priorStampState) return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+    if (stamp.changes === 0) {
       return jsonError(
         409,
         'transcoding_in_progress',
@@ -611,28 +571,9 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
       // different upload's id (in the gap between our stamp and
       // this dispatch failure) won't be clobbered — changes will
       // be 0 and we log it as "lost the race" rather than wiping
-      // the newer upload's in-flight state.
-      try {
-        const reverted = await revertTranscodingStamp(
-          context.env.CATALOG_DB!,
-          datasetId,
-          upload,
-          priorStampState,
-          new Date().toISOString(),
-        )
-        if (reverted === 0) {
-          console.warn(
-            `[asset/complete] revert of transcoding stamp on ${datasetId} was a ` +
-              `no-op — another upload took over the active binding before the ` +
-              `dispatch-failure handler ran (upload ${uploadId} lost the race).`,
-          )
-        }
-      } catch (revertErr) {
-        console.error(
-          `[asset/complete] failed to revert transcoding stamp on ${datasetId}:`,
-          revertErr,
-        )
-      }
+      // the newer upload's in-flight state. A second call for this
+      // same upload leaves the revert to the first (`revertOwnStamp`).
+      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'transcoding')
       if (isConfigurationError(err)) {
         return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
       }
@@ -663,13 +604,26 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     )
   }
 
-  await applyAssetAndMarkCompleted(
+  const applied = await applyAssetAndMarkCompleted(
     context.env.CATALOG_DB!,
     datasetId,
     upload,
     verifiedDigest,
     now,
   )
+  if (!applied.applied) {
+    // Another call settled the upload while this one verified it: it
+    // completed it (and applied and audited it), or a digest mismatch
+    // failed it. Nothing was written here, so answer as a call arriving
+    // after either would, and enqueue nothing (found in review: this
+    // answered 200 "completed" for an upload another call had failed).
+    // An upload that is gone went with its dataset.
+    const settled = await getAssetUpload(context.env.CATALOG_DB!, uploadId)
+    if (!settled || settled.dataset_id !== datasetId) {
+      return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+    }
+    return answerSettledUpload(context.env.CATALOG_DB!, publisher, dataset, settled)
+  }
 
   // Read the updated row so we can return it + decide whether the
   // public catalog snapshot needs invalidation.
@@ -679,6 +633,30 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     .first<DatasetRow>()
   if (updated?.published_at && !updated.retracted_at) {
     await invalidateSnapshot(context.env)
+  }
+
+  // A dataset's data replaced by an upload is a step the audit must
+  // show: an upload is the portal's way to give one row another's data,
+  // and with the notice the audit writer adds and the digest, which is
+  // the same for the same bytes on any row, the move can be followed
+  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). A video's data
+  // changes later, on /transcode-complete, which audits it there. Only
+  // the call that applied the upload writes the row, so a duplicate
+  // /complete adds none. The digest is recorded under the column it was
+  // written to: an R2 object's `content_digest` was recomputed here
+  // (except under MOCK_R2, which only a loopback host honours), a
+  // Stream upload's `source_digest` is the publisher's claim.
+  if (upload.kind === 'data' && applied.applied) {
+    const digestColumn = upload.target === 'stream' ? 'source_digest' : 'content_digest'
+    await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.update', datasetId, {
+      fields: dataUploadColumns(),
+      reason: 'asset_complete',
+      upload_id: uploadId,
+      [digestColumn]: verifiedDigest,
+      ...(applied.previousDataRef !== upload.target_ref
+        ? { changed: { data_ref: { from: applied.previousDataRef, to: upload.target_ref } } }
+        : {}),
+    })
   }
 
   // Kick off sphere-thumbnail generation when the source asset is
@@ -736,11 +714,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
  *      blow past the 128 MB memory cap).
  *
  * Mock-mode handling, transcoding-overlap guards, dispatch-failure
- * revert + lost-race logging — all mirror the MP4 path. The
- * compensating revert clears the three new frame columns via
- * `revertTranscodingStamp` (extended in 3pf/B to do so), so a
- * dispatch failure on a frames upload leaves the row in exactly
- * the state it was in before /complete fired.
+ * revert + lost-race logging — all mirror the MP4 path. On a row
+ * stamped as a draft, the compensating revert puts the three frame
+ * columns back with its data (`revertTranscodingStamp`, extended in
+ * 3pf/B to do so) while the data is still the stamp's blank; a data
+ * upload applied during the transcode keeps them as it left them.
  */
 async function handleFrameSourceComplete(
   context: Parameters<PagesFunction<CatalogEnv, keyof RouteParams>>[0],
@@ -919,22 +897,14 @@ async function handleFrameSourceComplete(
     }
   }
 
-  // Capture the pre-stamp snapshot for the revert path. All three
-  // frame columns are NULL on a fresh row; on a re-upload of an
-  // already-transcoded sequence they're the prior upload's values
-  // (the revert restores them, which is a no-op for a successful
-  // dispatch and lossless for a failed one).
+  // The stamp returns the pre-stamp snapshot the revert path puts
+  // back, read in its own batch (see the video path); none means the
+  // row is gone. All three frame columns are NULL on a fresh row; on
+  // a re-upload of an already-transcoded sequence they're the prior
+  // upload's values.
   const now = new Date().toISOString()
-  const priorStampState = {
-    data_ref: dataset.data_ref,
-    content_digest: dataset.content_digest,
-    source_digest: dataset.source_digest,
-    frame_count: dataset.frame_count,
-    frame_extension: dataset.frame_extension,
-    frame_source_filenames_ref: dataset.frame_source_filenames_ref,
-  }
   const sourceFilenamesKey = buildFrameSourceFilenamesKey(datasetId, uploadId)
-  const stamped = await stampTranscodingForFrameSource(
+  const stamp = await stampTranscodingForFrameSource(
     context.env.CATALOG_DB!,
     datasetId,
     upload,
@@ -943,7 +913,9 @@ async function handleFrameSourceComplete(
     `r2:${sourceFilenamesKey}`,
     now,
   )
-  if (stamped === 0) {
+  const priorStampState = stamp.prior
+  if (!priorStampState) return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+  if (stamp.changes === 0) {
     return jsonError(
       409,
       'transcoding_in_progress',
@@ -959,18 +931,7 @@ async function handleFrameSourceComplete(
     if (!isLoopbackHost(url.hostname)) {
       // Roll back the stamp before refusing so the row doesn't
       // sit stuck `transcoding=1`.
-      await revertTranscodingStamp(
-        context.env.CATALOG_DB!,
-        datasetId,
-        upload,
-        priorStampState,
-        new Date().toISOString(),
-      ).catch(err =>
-        console.error(
-          `[asset/complete] failed to revert frame-source stamp on ${datasetId}:`,
-          err,
-        ),
-      )
+      await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'frame-source')
       return jsonError(
         500,
         'mock_github_dispatch_unsafe',
@@ -993,27 +954,7 @@ async function handleFrameSourceComplete(
       source_digest: upload.claimed_digest,
     })
   } catch (err) {
-    try {
-      const reverted = await revertTranscodingStamp(
-        context.env.CATALOG_DB!,
-        datasetId,
-        upload,
-        priorStampState,
-        new Date().toISOString(),
-      )
-      if (reverted === 0) {
-        console.warn(
-          `[asset/complete] revert of frame-source transcoding stamp on ${datasetId} was a ` +
-            `no-op — another upload took over the active binding before the ` +
-            `dispatch-failure handler ran (upload ${uploadId} lost the race).`,
-        )
-      }
-    } catch (revertErr) {
-      console.error(
-        `[asset/complete] failed to revert frame-source stamp on ${datasetId}:`,
-        revertErr,
-      )
-    }
+    await revertOwnStamp(context.env.CATALOG_DB!, datasetId, upload, stamp.restamped, priorStampState, 'frame-source')
     if (isConfigurationError(err)) {
       return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
     }
@@ -1038,4 +979,113 @@ async function handleFrameSourceComplete(
       headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
     },
   )
+}
+
+/**
+ * The answer for an upload another call has already settled: a
+ * completed one is an idempotent success, a failed one a 409, and one
+ * not settled at all a 409 `concurrent_update`. Used
+ * when a call arrives after the upload settled and when one loses the
+ * race to settle it.
+ *
+ * Idempotent retry — the row was already applied. Re-read the dataset
+ * so the caller sees the latest persisted state: the initial load
+ * happens before the upload-status check, so it misses any background
+ * mutations (e.g. sphere-thumbnail generation against the just-applied
+ * asset, or the workflow's /transcode-complete callback flipping
+ * data_ref) that landed since.
+ *
+ * The `transcoding` boolean mirrors the success-path response shape so
+ * a client that retries /complete inside the transcoding window (the
+ * upload row is `completed` but the workflow hasn't fired
+ * /transcode-complete yet) still gets routed to the "transcoding"
+ * branch of the uploader UI rather than the "direct upload done"
+ * branch. Without this the asset-uploader would set `stage =
+ * 'done-direct'` and notify the parent with `mode: 'direct'`, which
+ * mis-paints the form state for a row that's actually still waiting on
+ * the GHA workflow.
+ */
+async function answerSettledUpload(
+  db: D1Database,
+  publisher: PublisherData['publisher'],
+  dataset: DatasetRow,
+  upload: AssetUploadRow,
+): Promise<Response> {
+  if (upload.status === 'failed') {
+    return jsonError(
+      409,
+      'upload_failed',
+      `Upload ${upload.id} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
+    )
+  }
+  if (upload.status !== 'completed') {
+    // Only a settled upload is answered here. One still pending after
+    // an apply that changed nothing was not applied by anyone, so
+    // reporting it completed would tell the caller its data is in place
+    // when it is not (found in review).
+    return jsonError(409, 'concurrent_update', `Upload ${upload.id} was not applied; retry the completion.`)
+  }
+  const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
+  return new Response(
+    JSON.stringify({
+      dataset: currentDataset,
+      upload,
+      idempotent: true,
+      transcoding: currentDataset.transcoding === 1,
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
+    },
+  )
+}
+
+/**
+ * Undo this call's transcoding stamp after its dispatch failed or was
+ * refused. Best effort and logged, since the response is already an
+ * error. Skipped when the row was already stamped for this upload
+ * (`restamped`): this call's snapshot is then that stamp's output, and
+ * reverting with it would release the row with a draft's data still
+ * blank, leaving the revert of a first call still dispatching, which
+ * holds the real snapshot, nothing to match (found in security review).
+ * If that first call is gone (it died, or its own revert failed), the
+ * row stays `transcoding=1` until a retry's dispatch succeeds and its
+ * transcode finishes, `/transcode-failed` is called for the upload, or
+ * an operator clears it; on a draft the data the first call blanked is
+ * lost either way, since only that call held it. Storing the snapshot
+ * with the upload would let any call restore it.
+ *
+ * Not settled here either: if a retry dispatches and the first call's
+ * dispatch then fails, the first call's revert releases the row under
+ * the retry's workflow, whose `/transcode-complete` then finds nothing
+ * to complete. That needs to know a dispatch succeeded, which no column
+ * records.
+ */
+async function revertOwnStamp(
+  db: D1Database,
+  datasetId: string,
+  upload: AssetUploadRow,
+  restamped: boolean,
+  prior: TranscodingStampSnapshot,
+  what: 'transcoding' | 'frame-source',
+): Promise<void> {
+  if (restamped) {
+    console.warn(
+      `[asset/complete] not reverting the ${what} stamp on ${datasetId}: upload ${upload.id} ` +
+        'had already stamped the row, so the call that stamped it first holds the snapshot to restore.',
+    )
+    return
+  }
+  try {
+    const reverted = await revertTranscodingStamp(db, datasetId, upload, prior, new Date().toISOString())
+    if (reverted === 0) {
+      console.warn(
+        `[asset/complete] revert of the ${what} stamp on ${datasetId} was a no-op — another ` +
+          `upload took over the active binding before the dispatch-failure handler ran ` +
+          `(upload ${upload.id} lost the race).`,
+      )
+    }
+  } catch (revertErr) {
+    console.error(`[asset/complete] failed to revert the ${what} stamp on ${datasetId}:`, revertErr)
+  }
 }

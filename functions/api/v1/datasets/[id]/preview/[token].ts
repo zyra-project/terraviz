@@ -38,7 +38,7 @@
 import type { CatalogEnv } from '../../../_lib/env'
 import { resolveSigningSecret, verifyPreviewToken } from '../../../_lib/preview-token'
 import {
-  type DatasetRow,
+  getDatasetWithNotice,
   getDecorations,
   getNodeIdentity,
   IDENTITY_MISSING_MESSAGE,
@@ -107,10 +107,7 @@ export const onRequestGet: PagesFunction<CatalogEnv, Params> = async context => 
   const db = context.env.CATALOG_DB
   const [identity, row] = await Promise.all([
     getNodeIdentity(db),
-    db
-      .prepare('SELECT * FROM datasets WHERE id = ? LIMIT 1')
-      .bind(id)
-      .first<DatasetRow>(),
+    getDatasetWithNotice(db, id),
   ])
   if (!identity) {
     return jsonError(

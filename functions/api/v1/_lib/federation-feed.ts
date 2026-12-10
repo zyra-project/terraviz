@@ -102,7 +102,14 @@ export interface FederationFeedStore {
   getNodeIdentity(): Promise<NodeIdentityRow | null>
   /** Published, non-hidden, local-origin, `visibility IN ('public', 'federated')` rows
    *  strictly after `after` (or from the start), with `updated_at <= until`,
-   *  ordered by `updated_at` then `id`, at most `limit` of them. */
+   *  ordered by `updated_at` then `id`, at most `limit` of them.
+   *
+   *  Each row arrives with its data notice resolved (`notice_label`,
+   *  `notice_text`, `notice_lang`, `notice_icon`; all null for none),
+   *  read in the same statement as the row: the assigned entry, or the
+   *  node's default on an undecided row when the node shows it
+   *  (`docs/DATA_DISCLAIMER_PLAN.md` §Resolution). A store on another
+   *  backend has to resolve it too, or its feed drops every notice. */
   listFederatedRows(query: {
     nodeId: string
     after: FeedPosition | null

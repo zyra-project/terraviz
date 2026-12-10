@@ -17,6 +17,61 @@ migration note. The first such bump waits until readers that skip
 what they cannot read are in use. [`README.md`](README.md)
 §Versioning states the rule.
 
+## v1 (additive, plus one behaviour change) — unreleased
+
+- **The dataset record gains optional `dataNotice`**, an operator's
+  notice about the data, such as "for research purposes only, not for
+  operational decision making" (`docs/DATA_DISCLAIMER_PLAN.md`):
+  `{ text, label?, lang?, icon? }`, all strings, with `text` required
+  inside it. `dataset.schema.json`, `catalog.schema.json` and
+  `feed.schema.json` regenerate with it. In the catalog and record
+  responses it is appended after every existing field, so the order
+  the Second Life scripts read by position is unchanged; the signed
+  feed's body is RFC 8785 canonical JSON, whose keys are sorted, so
+  position means nothing there and nothing reads it by position. A
+  reader that ignores it misreads nothing; it shows no notice.
+  **Absence claims nothing:** a record without `dataNotice` says the
+  origin attached no notice, not that the data is fit for any use
+  ([`README.md`](README.md) §Showing Mirrored Rows).
+- **Inside the object, only `text` is required.** No `label` means the
+  origin gave no short name: show the text under a heading of the
+  reader's own ("Data notice"), never another notice's label. No
+  `lang` means the language is not stated: mark the text's language
+  unknown (`lang=""` in HTML) rather than taking the page's.
+- **The schema carries no length limits, and a reader enforces none.**
+  This node's rules (`label` 40, `text` 600, counted in UTF-16 code
+  units, one paragraph, `lang` a BCP 47 tag) are the producer's, in
+  [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md), and may widen.
+  So a reader shows a notice past them whole (it may fold a long one
+  behind a disclosure), reads a `label` or `lang` it cannot use as
+  absent, removes the characters the display-line rule forbids (listed
+  in Unicode terms in the data model; the breaks become a space), and
+  drops the notice only when no `text` remains after that and
+  trimming. A reader isolates the label and text it shows (`dir="auto"`
+  or `<bdi>`) and draws a peer's attribution outside them
+  ([`README.md`](README.md) §Showing Mirrored Rows). Refusing what is longer than today's limits would drop a
+  notice a later node, or another implementation, is required to
+  show.
+- **`icon` is an open string, and the one a reader ignores rather than
+  refuses.** The known values are `research`, `notice` (the default)
+  and `info`. A value a reader does not know is treated as absent,
+  which draws `notice`, and the notice is still shown: dropping a
+  required notice over its icon would be the wrong failure. A new icon
+  is therefore additive, not a version bump.
+- **Behaviour change: `updatedAt` moves when a dataset's notice
+  changes**, though none of the dataset's own fields did: when the
+  notice it uses is reworded, when one is assigned or taken off, and,
+  for a dataset nobody decided for, when the node starts or stops
+  showing its default notice on such datasets, or that default changes.
+  That is how a subscriber holding the old wording receives the new:
+  the touched rows are delivered again past its cursor. A change
+  confined to `dataNotice` across many rows is expected, not a mass
+  edit.
+- **After deploying:** no resync. No row carries a notice until an
+  operator creates one and assigns it (or turns on the default for
+  undecided datasets), and each of those writes touches the rows it
+  changes.
+
 ## v1 (behaviour change, no schema change) — unreleased
 
 - **`thumbnailLink`, `legendLink`, `closedCaptionLink` and

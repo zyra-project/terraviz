@@ -285,6 +285,17 @@ describe('runPublish', () => {
     expect(publishDataset).not.toHaveBeenCalled()
   })
 
+  it('sends data_notice_id "none" (No notice) as it is: the API reads it', async () => {
+    const createDataset = vi.fn(() =>
+      Promise.resolve({ ok: true as const, status: 201, body: { dataset: { id: 'DS1', slug: 'd', title: 'T', published_at: null } } }),
+    )
+    const { ctx } = makeCtx(['/tmp/m.json'], ['--draft-only'], fakeClient({ createDataset }), {
+      '/tmp/m.json': JSON.stringify({ title: 'T', format: 'video/mp4', data_notice_id: 'none' }),
+    })
+    expect(await runPublish(ctx)).toBe(0)
+    expect(createDataset).toHaveBeenCalledWith({ title: 'T', format: 'video/mp4', data_notice_id: 'none' })
+  })
+
   it('surfaces validation errors and exits 1', async () => {
     const createDataset = vi.fn(() =>
       Promise.resolve({
@@ -320,6 +331,19 @@ describe('runUpdate', () => {
     })
     expect(await runUpdate(ctx)).toBe(0)
     expect(updateDataset).toHaveBeenCalledWith('DS1', { title: 'X' })
+  })
+
+  it('sends a metadata file\'s data_notice_id as it is: "none", an id, or null', async () => {
+    for (const given of ['none', '01JNOTICE0000000000000000A', null] as const) {
+      const updateDataset = vi.fn(() =>
+        Promise.resolve({ ok: true as const, status: 200, body: { dataset: { id: 'DS1', slug: 's', title: 'X', published_at: null } } }),
+      )
+      const { ctx } = makeCtx(['DS1', '/tmp/m.json'], [], fakeClient({ updateDataset }), {
+        '/tmp/m.json': JSON.stringify({ title: 'X', data_notice_id: given }),
+      })
+      expect(await runUpdate(ctx)).toBe(0)
+      expect(updateDataset).toHaveBeenCalledWith('DS1', { title: 'X', data_notice_id: given })
+    }
   })
 })
 

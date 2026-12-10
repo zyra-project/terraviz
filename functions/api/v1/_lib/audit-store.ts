@@ -21,6 +21,13 @@
  * was rejected when in fact it landed.
  */
 
+import {
+  DATA_NOTICE_STATE_COLUMNS,
+  dataNoticeAuditState,
+  isMissingDataNoticeSchema,
+  type DataNoticeAuditState,
+  type DataNoticeStateRow,
+} from './catalog-store'
 import { newUlid } from './ulid'
 
 /** Distinct kinds of actor recognised by the schema. */
@@ -42,6 +49,7 @@ export type AuditSubjectKind =
   | 'blog_post'
   | 'youtube_channel'
   | 'video_source'
+  | 'data_notice'
 
 /**
  * `action` is a free-form, dotted token recording *what happened*.
@@ -86,6 +94,13 @@ export type AuditAction =
   | 'node_profile.update'
   | 'node_profile.logo_update'
   | 'node_settings.update'
+  // Written by data-notice-store.ts in the same batch as the change,
+  // not through writeAuditEvent: the previous wording is read in SQL.
+  // `dataset.delete` above is written the same way, by deleteDataset.
+  | 'data_notice.create'
+  | 'data_notice.update'
+  | 'data_notice.delete'
+  | 'data_notice.assign'
   | 'blog.create'
   | 'blog.update'
   | 'blog.publish'
@@ -159,8 +174,23 @@ export async function writeAuditEvent(
 /**
  * Convenience builder for the dataset-mutation routes. Computes the
  * actor metadata from the publisher row and stamps `subject_kind:
- * 'dataset'` so the call sites stay terse. The four current
- * publisher-API dataset mutations call this directly.
+ * 'dataset'` so the call sites stay terse. The dataset routes call it
+ * after their write, best effort; the delete (`deleteDataset`) writes
+ * its own row in its batch instead.
+ *
+ * Every row it writes also records the dataset's data notice
+ * (`notice`: the choice, and the notice the row resolves to), read here
+ * so no call site can leave it out. The removal gate reads only the row
+ * being written, so a dataset can be moved onto a row without a notice
+ * (deleted and created again, or its data given to another row); the
+ * maintainer accepted that and asked that every such step show each
+ * row's notice in the audit (`docs/DATA_DISCLAIMER_PLAN.md`, question
+ * 19). It is read as this row is written, just after the step,
+ * so a change landing between the two (itself audited) can show in it.
+ * Without 0062, or with the row gone, there is no notice to record and
+ * the field is left out; a failed read is logged and costs the field,
+ * never the row. A delete writes its own row in its batch
+ * (`deleteDataset`), since its row is gone by the time this could run.
  */
 export async function writeDatasetAudit(
   db: D1Database,
@@ -169,14 +199,59 @@ export async function writeDatasetAudit(
   datasetId: string,
   metadata?: Record<string, unknown>,
 ): Promise<string | null> {
+  const notice = await readNoticeForAudit(db, datasetId)
+  const recorded = boundAuditText(notice ? { ...metadata, notice } : metadata)
   return writeAuditEvent(db, {
     actor_kind: 'publisher',
     actor_id: publisher.id,
     action,
     subject_kind: 'dataset',
     subject_id: datasetId,
-    metadata_json: metadata ? JSON.stringify(metadata) : null,
+    metadata_json: recorded ? JSON.stringify(recorded) : null,
   })
+}
+
+/** The longest string a dataset audit row keeps whole. A row's own
+ *  values are recorded, and a value stored before its validator was
+ *  tightened, or one a validator measures after trimming, can be large
+ *  enough to make the row too large to write; since `writeAuditEvent`
+ *  swallows that failure, the change it records would land unaudited
+ *  (found in review, through a title padded with spaces). */
+export const AUDIT_TEXT_MAX = 1024
+
+/** `value` with every string longer than {@link AUDIT_TEXT_MAX} cut to
+ *  that length and marked with how much was dropped, so a cut value
+ *  never reads as whole. Objects and arrays are walked; anything else
+ *  is kept. A cut that would split a surrogate pair stops before it. */
+export function boundAuditText<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (value.length <= AUDIT_TEXT_MAX) return value
+    const end = /[\uD800-\uDBFF]/.test(value[AUDIT_TEXT_MAX - 1]) ? AUDIT_TEXT_MAX - 1 : AUDIT_TEXT_MAX
+    return `${value.slice(0, end)}… [${value.length - end} more characters]` as T
+  }
+  if (Array.isArray(value)) return value.map(boundAuditText) as T
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, boundAuditText(v)])) as T
+  }
+  return value
+}
+
+async function readNoticeForAudit(db: D1Database, datasetId: string): Promise<DataNoticeAuditState | undefined> {
+  try {
+    const row = await db
+      .prepare(`SELECT ${DATA_NOTICE_STATE_COLUMNS} FROM datasets WHERE datasets.id = ?`)
+      .bind(datasetId)
+      .first<DataNoticeStateRow>()
+    return row ? dataNoticeAuditState(row) : undefined
+  } catch (err) {
+    if (!isMissingDataNoticeSchema(err)) {
+      console.error('[audit] failed to read the dataset notice for its audit row', {
+        subject_id: datasetId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+    return undefined
+  }
 }
 
 /**

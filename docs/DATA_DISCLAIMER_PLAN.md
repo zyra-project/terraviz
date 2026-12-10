@@ -36,6 +36,153 @@ the rows whose notice changed, under the conditions in
 at the costs listed there. The review also reshaped the wire field:
 its own type, no schema length limit, and last in the record.
 
+**Phase 0 shipped 2026-12-08** in
+[#549](https://github.com/zyra-project/terraviz/pull/549): #133 is
+fixed, and the first-launch banner is announced to screen readers. The
+maintainer heard it read reasonably in NVDA with Chrome. Not tried:
+JAWS, VoiceOver, and the Safari mouse-click focus return outside unit
+tests. What it left for later is under [Phase 0](#phase-0--fix-133).
+
+**Phase 1a implemented 2026-12-07** (data, API, wire, CLI). Where the
+code settled something this plan left open, or differs from its
+wording, the plan now says what the code does:
+- **One join, not two.** The read path resolves the notice id first
+  (`RESOLVED_DATA_NOTICE_ID_SQL` in `catalog-store.ts`: the assigned
+  id, else the default for an undecided row when the option is on) and
+  joins `data_notices` once on it. The bulk assignment uses the same
+  expression to choose the rows it touches, and the dataset write uses
+  it for the removal guard. The library and option writes restate the
+  rule for the one case each can change (rows assigned the entry, or
+  undecided rows while the default shows), and tests hold each
+  restatement to the read path.
+- **Readers are lenient; `parseDataNotice` is the producer's.** The
+  fail-closed parse binds this node's writes and its read-back of its
+  own notices, where widen-only keeps it safe. A reader, the public
+  app's inbound copy in 1b and the mirror in Phase 2, cannot hold
+  another producer, or a later build of this one, to today's bounds
+  without dropping a notice it may be required to show. So a reader
+  enforces no length, reads an unusable `label` or `lang` as absent,
+  removes forbidden characters, and drops a notice only when no text
+  remains ([`protocol/CHANGELOG.md`](protocol/CHANGELOG.md)). This
+  settles a contradiction the Federation Reviewer raised between
+  "the SPA runs the same parse" and "the bounds may widen", in favour
+  of widening; it is the maintainer's to reverse.
+- **`"none"` is *No notice* on the wire; `null` is not.** A read gives
+  an undecided dataset and one marked *No notice* the same
+  `data_notice_id: null`, so a form that saves every field it read
+  would decide every undecided dataset it touched if `null` meant *No
+  notice*. So the API takes `"none"` (never a notice id, since ids are
+  ULIDs) for *No notice*, and `null` only takes an assigned notice off
+  (recorded as *No notice*); against no assigned notice it changes
+  nothing, and on create it leaves the dataset undecided.
+- **The removal gate counts what visitors saw.** Taking a notice off
+  needs an editor or admin when the dataset showed one before the
+  write: its assigned notice, or the default an undecided dataset
+  shows while the option is on, a create included. Without the second
+  half an author could clear the node's default by creating or saving
+  a dataset as *No notice*.
+- **A write holds the notice it read.** An update's `WHERE` requires
+  the dataset's choice and the notice it shows to be what the route
+  read, since the removal gate and the audit row's change were both
+  judged against them. A notice assigned or taken off, or a default
+  set or moved, between the read and the write refuses it: 403 when
+  the removal gate no longer passes, else 409 `concurrent_update` on
+  `data_notice_id`. Without this, a save sending back the notice it
+  read would restore it over another admin's change, with a fresh
+  decision stamp and no change in the audit row. A change in place
+  when the write ran and undone before the server looked again (a
+  default turned on, then off) is refused too, since nothing was
+  written; sending the same request again is safe. A create that makes
+  a choice holds the default an undecided dataset shows the same way
+  (`INSERT … SELECT … WHERE`), since a new dataset is undecided until
+  it lands, and is refused with nothing written by the same rule:
+  without it, an author could mark a dataset *No notice* in the moment
+  an admin turned the default on (found in review).
+- **A service token may never take a notice off.** It holds
+  `content.publish.any`, which the plan's "editor or admin" did not
+  reckon with, and is held to an author's rule instead. 1a first let
+  it on create, for the snapshot importer marking SOS content *No
+  notice*, but a leaked token could then delete a dataset and create
+  it again as *No notice*, slug and `legacy_id` included, since the
+  gate reads only the row being written (found in review). The
+  maintainer dropped the exemption (2026-12-09, question 17). The
+  importer still marks new rows *No notice* while the node shows no
+  default, since nothing showed on them before; while it shows one,
+  `import-snapshot --data-notice=none` is refused up front, and the
+  rows are imported undecided and assigned *No notice* afterwards by
+  an admin. (Importing with the option off is not offered: while it is
+  off, any author or token may mark every undecided dataset *No
+  notice*, and those stay that way when it is turned back on.) With
+  the option on this closes a token's delete-and-recreate. It does not
+  close the wider gap, since the gate reads only the row being
+  written: with the option off a token can still delete a draft or
+  retracted dataset that held a notice and create it again as *No
+  notice*, and with it on or off it can give a dataset's data to a
+  row marked *No notice* and hide the original. The maintainer
+  accepted that gap and asked that the audit show it: every dataset
+  audit row records the notice of the row it touches, and what ties
+  that row to the one that took its place (question 19).
+- **An entry the library cannot read cannot be assigned.** An entry a
+  hand edit has left without usable text, label or language (the
+  library's `problem: 'unreadable'`) shows visitors nothing, so
+  assigning it would take a notice off where the removal gate cannot
+  see it. A dataset write and the bulk assign refuse it as a field
+  error, `unreadable` (found in review; the maintainer, 2026-12-09,
+  question 17), except a dataset write naming the entry the dataset
+  already holds, which changes nothing visitors see: refusing it would
+  block every edit to that dataset, since the form sends every field.
+  The check is made at the server's read and not held in the write, so
+  a hand edit landing between the two is an accepted residual: the
+  check is a TypeScript parse that cannot move into SQL, and no API
+  write can store an unreadable entry. Text or a label made only of
+  characters that draw nothing alone (joiners, directional marks,
+  combining marks) counts as empty, in the write rules and the parse
+  alike (found in review, before any notice was stored).
+  An entry whose only fault is an icon this build does not draw is
+  marked `problem: 'unknown-icon'` and may be assigned, since a reader
+  draws it with the default icon. A library save that leaves `lang`
+  out keeps the stored one, so a stored language that is not a tag is
+  a field error on `lang` there, rather than a 200 that repaired
+  nothing.
+- **The decision stamp moves only when the choice does,** so the
+  form's every-field save keeps the original decider. The bulk assign
+  stamps every row it names, since that is a fresh decision.
+- **The bulk assign is whole or nothing, and safe to retry.** An
+  unknown dataset is named by its index (`datasetIds[N]`), and so is
+  one deleted between the check and the batch, which then writes
+  nothing; a notice deleted before the batch is refused as unknown.
+  The cap is on the array as sent, `assigned` counts distinct
+  datasets, and sending the same body again repeats only the decision
+  stamp.
+- **Which audit rows are in the batch.** The library writes and the
+  bulk assign write theirs in the same batch as the change, with the
+  previous wording, or each dataset's previous choice and the notice
+  it showed. A single dataset's choice (`dataset.create`,
+  `dataset.update`) and the node options (`node_settings.update`,
+  `{ previous, next }`) are audited after the write, best effort, like
+  the rest of the publisher API. No visitor sees a notice before 1b,
+  so 1a's record is of decisions, not yet of what visitors were shown;
+  1b moves a single dataset's choice into its write's batch (the
+  maintainer, 2026-12-09).
+- **The publisher API returns the decision.** Dataset responses on
+  `/api/v1/publish/datasets` carry `data_notice_id`,
+  `data_notice_decided_at` and `data_notice_decided_by`, which the
+  public wire never does.
+- **`dataNotices` needs both keys** on `PUT node-settings`, since the
+  section is replaced whole. Its one 409 is `no_default_notice`;
+  `default_in_use` is the library routes'. The condition is in the
+  upsert itself, so a default deleted mid-write cannot slip through.
+- **The CLI** sends a metadata file's `data_notice_id` as written, so
+  `"none"` is *No notice* there too, and `import-snapshot
+  --data-notice` applies to the rows it creates, never to rows already
+  imported. The importer reads the library and the option before it
+  creates anything, and refuses a run the publish rule would refuse
+  row by row, which would otherwise leave a draft behind for every
+  row. It also refuses an id the library does not hold, listing the
+  library either way. Against a node with no library, without 0062
+  or on a build from before data notices, it needs no flag and
+  refuses one.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -176,8 +323,9 @@ a run PATCHes a dataset that already exists through `updateDataset`.
 The module is shared by the publish API, the portal form, the
 serializer and the SPA's inbound copy. That's the pattern
 `node-profile-lines.ts` and `color-scale.ts` follow, so the form never
-sends what the API refuses and the SPA never shows what the API would
-have refused.
+sends what the API refuses. The SPA reads more leniently than the API
+writes (below), since a notice may come from a peer or a later build
+held to wider bounds.
 
 ```ts
 export interface DataNotice {
@@ -234,9 +382,14 @@ export interface DataNotice {
   is an admin-set `https` URL on the library entry, sent as `url` in
   the wire object, which is additive.
 - **`parseDataNotice(value): DataNotice | null`** is fail-closed: a
-  malformed value is no notice, never a partial one. The SPA runs the
-  same parse on what arrives, because a static snapshot or a peer may
-  send anything (the stance `parseColorScale` takes).
+  malformed value is no notice, never a partial one. It is the
+  producer's: this node's read-back of what it stored. A reader (the
+  SPA's inbound copy, the mirror) uses a lenient parse, added with
+  1b: no length limit, an unusable `label` or `lang` read as absent,
+  forbidden characters removed, and a notice dropped only when no
+  text remains. Still a parse, because a static snapshot or a peer may
+  send anything, but one that never drops a notice for being longer
+  than today's limits ([`protocol/CHANGELOG.md`](protocol/CHANGELOG.md)).
 
 ### The library and the assignment (migration `0062`)
 
@@ -367,10 +520,10 @@ review, point 1), so the node chooses:
 
 `serializeDataset` reads the notice off the row. The queries behind
 its four callers (the catalog, `datasets/:id`, the preview route and
-the federation feed) fetch it with two `LEFT JOIN`s on `data_notices`:
-the assigned entry, and the default entry for an undecided row when
-`node_settings.data_notice_undecided` is `default`, that setting read
-by a scalar subquery in the same statement. The serializer stays pure
+the federation feed) fetch it with one `LEFT JOIN` on `data_notices`,
+on the resolved id: the assigned entry, else the default entry for an
+undecided row when `node_settings.data_notice_undecided` is `default`,
+that setting read by a scalar subquery in the same statement. The serializer stays pure
 and the notice arrives in the same query as the data it describes. The field is an object so a later `url` is
 additive, and it is omitted when absent, as the licence fields are.
 
@@ -449,26 +602,166 @@ the text), so this response is unchanged.
 ### Publish API
 
 - **`GET /api/v1/publish/data-notices`** returns the library, each
-  entry with its usage count. Any publisher may read it, since the
-  dataset form needs the list. **`POST`**, **`PUT /:id`** and
-  **`DELETE /:id`** are admin-only. Errors are field-shaped (`label`,
-  `text`); a duplicate label is 409 `label_taken`, deleting a notice
-  in use is 409 `notice_in_use` with the count, and a database without
-  0062 is 503 `migration_missing`. Each write is audit-logged with the
-  previous and the new text, read in the same D1 batch as the write.
+  entry with its usage count and, when its stored values no longer
+  pass the rules, a `problem` (`DATA_NOTICE_ENTRY_PROBLEMS`):
+  `unreadable` shows visitors nothing and may not be assigned,
+  `unknown-icon` is drawn with the default icon and may be. A value a
+  client does not know is a warning; the server decides what may be
+  assigned. Any publisher may read it, since the dataset form needs
+  the list. **`POST`**, **`PUT /:id`** and **`DELETE /:id`** are
+  admin-only. Errors are field-shaped (`label`, `text`, `lang`,
+  `icon`); a `PUT` that leaves `lang` out while the stored one is not
+  a tag is 400 `required` on `lang`, a duplicate label is 409
+  `label_taken`, deleting a notice in use is 409 `notice_in_use` with
+  the count, and a database without 0062 is 503 `migration_missing`.
+  Each write is audit-logged with the previous and the new text, read
+  in the same D1 batch as the write.
 - **`POST /api/v1/publish/data-notices/assign`**, with body
   `{ datasetIds, noticeId }` (`noticeId: null` for *No notice*). It is
-  admin-only and capped per call (500), writes one audit row listing
-  the ids, stamps `updated_at` on every row whose resolved notice
-  changes, and busts the snapshot once. This is the bulk path for
-  triaging a node's existing datasets. (The single-dataset path already
-  stamps `updated_at` through `updateDataset`.)
-- **Dataset create and update** accept `data_notice_id` (an id or
-  `null`) and stamp `data_notice_decided_at` and `data_notice_decided_by`.
-  An unknown id is a field error. Changing an assigned notice to `null`
-  needs `content.publish.any` (editor or admin), and the update's
-  `dataset.update` audit row carries the old and new notice with who
-  and when.
+  admin-only and capped per call (500), refuses an entry marked
+  `unreadable` (400 `unreadable` on `noticeId`), writes one audit row
+  listing the ids, stamps `updated_at` on every row whose resolved
+  notice changes, and busts the snapshot once. This is the bulk path
+  for triaging a node's existing datasets. (The single-dataset path
+  already stamps `updated_at` through `updateDataset`.)
+- **Dataset create and update** accept `data_notice_id` (an id, or
+  `"none"` for *No notice*) and stamp `data_notice_decided_at` and
+  `data_notice_decided_by`. `null` takes an assigned notice off and
+  otherwise changes nothing, so a row saved as it was read stays
+  undecided. An unknown id is a field error, and so is an entry that
+  shows visitors nothing (`unreadable`), unless the dataset already
+  holds it. Taking a notice off needs `content.publish.any` and is
+  never a service token's (editor or admin), and the update's
+  `dataset.update` audit row carries the old and new notice, and the
+  notice shown before, with who and when.
+- **Every dataset audit row records the row's notice** (question 19).
+  `dataset.create`, `.update`, `.publish`, `.retract` and `.delete`
+  carry `notice: { choice, shown }`: the choice (an id, `none` or
+  `undecided`) and the notice the row resolves to, the default an
+  undecided dataset shows included. That is what a visitor reaching
+  the row would be shown, not what anyone saw: a draft, hidden or
+  deleted row has no visitors, and an entry the library cannot read
+  shows nothing. It is read as the audit row is written, just after
+  the step. Each row also records the values a dataset keeps only the
+  latest of, which are what tie a row to the one that took its place:
+  - **A delete writes its audit row in its own batch**, from the row
+    it deletes and under the same guard, so the row exists exactly
+    when the delete happens and a delete that cannot write it does not
+    happen. It records the slug, `legacy_id`, title, `data_ref`,
+    `content_digest` and `source_digest` with the notice. Every other
+    dataset audit row is still written after its write, best effort;
+    moving them into their batches is 1b's.
+  - **A create** records its title, `legacy_id` and `data_ref` with its
+    slug.
+  - **An update** records `changed`: the slug, title, `data_ref`,
+    `legacy_id`, `visibility` and `is_hidden` it changed, before and
+    after, read either side of the UPDATE in its own batch, so no
+    other writer's change is put down to it. Its `fields` are the
+    draft fields the body named; any other key is only counted, since
+    listing them let a padded body make the audit row too large to
+    write while the change itself landed (found in review). An update
+    whose row is deleted before it lands answers 404, whichever guard
+    held it back, and writes no audit row; one whose row is deleted
+    after it lands, while its categories, keywords and tags are
+    written or before it is read back, is audited, then answers 404
+    (its audit row has no `notice`, since the row is gone; the
+    delete's row, written first, has it); one that changed no row for any other reason is refused (409,
+    or 403 when the notice re-check refuses it), never answered 200.
+  - **An upload of a dataset's data** records every column it writes
+    and the digest, under the column it went to: `content_digest`
+    recomputed from an R2 object, or `source_digest`, a Stream upload's
+    claim (`dataset.update`, `reason: 'asset_complete'`). The row is
+    written only while the upload is pending, so a duplicate call
+    writes nothing, not even the data. A video's data changes on
+    `/transcode-complete`, whose row records the `source_digest` as
+    claimed at upload (the runner re-hashes the source before encoding,
+    a check the route does not see). A digest is the same for the same
+    bytes on any row, which is how a video is followed: its `data_ref`
+    names the row it was encoded for. It follows the same bytes and no
+    more: one byte changed, or an image sequence's files renamed (its
+    digest is its frame list's), gives a new digest, and such a move is
+    followed by the actor and the order of the rows (a delete, then a
+    create), which every row records.
+  - **A move of a dataset's data is recorded one way**: an update, an
+    upload and a transcode each record `changed.data_ref: { from, to }`
+    when they change it, and a create or delete records the row's
+    `data_ref` as it stood. Two steps are not recorded, and neither
+    moves data onto a row from elsewhere. A video or image-sequence
+    upload to a draft blanks its `data_ref` when the transcode starts,
+    so the transcode's row records `from: ''`, and a transcode that
+    fails leaves the draft with no data and no row saying what it held.
+    And if the dispatch fails, the revert puts back what the stamp
+    took, which it reads in its own batch, and only where the row
+    still holds what the stamp wrote, judged by whether the row was a
+    draft when the stamp ran. On a draft it puts back the data and its
+    content digest while `data_ref` is still the stamp's blank, and the
+    frame columns, which nothing else writes while the row is bound to
+    the upload; `source_digest`, while it holds the stamp's claim and
+    the data is as the stamp left it. So a digest is never put beside
+    data it did not describe. On a published row it puts back nothing
+    of the data, which the stamp leaves alone. It used to write
+    back the route's first read unconditionally, which replaced a
+    published row's data with no audit row when a write landed between
+    that read and the stamp, and undid an audited data upload completed
+    during the transcode (found in security review). A publish refuses
+    a row stamped after its checks, in its UPDATE's own condition, so a
+    draft cannot go public blank. A second `/complete` for an upload
+    that has already stamped the row reads the blank as its snapshot,
+    so it leaves the revert to the call that stamped first; if that
+    call is gone, the row stays transcoding until an operator or a
+    successful retry clears it, and the draft's data is lost with the
+    call (keeping the snapshot with the upload is a follow-up). A blank
+    only takes data away, so it shows no dataset without its notice,
+    though a draft is not hidden: a preview link shows it to anyone
+    holding the link. The trail just does not show when the draft's
+    earlier data left it. The transcode's own `from` is read before its
+    write rather than in its batch, so a data upload completed during
+    the transcode can make it stale.
+  - **No audit row is too large to write.** Any string a dataset audit
+    row records is cut at 1,024 characters and marked with how much
+    was dropped. The delete's are cut in SQL, which counts code points
+    where TypeScript counts UTF-16 units. SQLite's `length` stops at a
+    NUL while `json_object` writes the whole value, so a value holding
+    one is recorded up to the NUL, cut, and marked with its size in
+    bytes. A title is also
+    refused above 1,024 characters with the spaces around it, which
+    the 200-character rule does not count; before that, a padded title
+    could make an update's row too large to write while the move it
+    recorded landed (found in review).
+  - **Not covered: bytes replaced under an unchanged key.** A data
+    upload's object key is the dataset's id and the claimed digest, not
+    the upload's, and the presigned PUT signs no checksum, so anyone who
+    may edit a row can mint an upload for the digest the row already
+    holds, put other bytes there and never call `/complete`: the row
+    serves them with no column changed and no audit row, and its
+    recorded digest no longer describes them (found in review). That is
+    the asset pipeline's to close (a per-upload staging key copied into
+    place at `/complete`, or a mint refused when the key exists), and
+    until it is, a digest names what was verified at upload, not what
+    is served now.
+  - **Still after the write:** every dataset audit row but the delete's
+    is written after its write, so a failure between the two (a D1
+    error, a Worker cut off) leaves the change unaudited. The bounds
+    above, and bounded category facet names, remove the ways review
+    found for a caller to cause that; moving the rows into their
+    writes' batches is 1b's. One way remains, and it is the reason the
+    move should take the decorations with it: they are written after
+    the row commits, one statement a value (`replaceDecorations`), so a
+    PUT naming 6 categories, 20 keywords and 20 tags makes 55 to 58 D1
+    calls depending on its other fields, one more with the middleware's
+    read of the publisher, the audit row's last; on a published row the embed job adds more in the same
+    invocation. Cloudflare documents 50 D1 queries a Worker invocation
+    on the Free plan, counting a batch as one, so on Free such a PUT
+    can commit the row and then fail during its tags, with partial
+    decorations and no audit row (found in security review; pre-
+    existing for the decorations, and not reproduced on a Free node).
+    Batching the decorations with the UPDATE and the audit INSERT
+    closes it on any plan. (A delete landing during the decorations,
+    which made the next insert fail its foreign key, is handled: the
+    write is audited and answered 404.)
+
+  Without 0062 there is no notice to record and the field is left out;
+  a failed read costs the field, never the audit row.
 - **The publish rule is a server rule.** `publishDataset` refuses the
   draft-to-published step with a field error (`data_notice`,
   `required`, 400, the shape the licence rule returns) when the
@@ -482,8 +775,12 @@ the text), so this response is unchanged.
 - **The CLI and imports send the choice.** The CLI's dataset fields
   gain `data_notice_id` (`none` for *No notice*), and `import-snapshot`
   gains `--data-notice <id|none>` for the rows it imports, so an
-  operator can import SOS content as *No notice* in one run. On a node
-  whose option is `default` they may leave it out.
+  operator can import SOS content as *No notice* in one run while the
+  node shows no default. On a node whose option is `default` they may
+  leave it out, and `none` is refused there, since it would take the
+  default off and the importer signs in with a service token: the
+  rows are imported undecided and an admin assigns them *No notice*
+  afterwards.
 - **The node option** is saved through `PUT /api/v1/publish/node-settings`,
   which already takes `{ embedding }` alone from the Embedding card:
   it gains `{ dataNotices: { undecided, output } }`, admin-only, with
@@ -1271,7 +1568,9 @@ mixed node.
   who), and the editor gate on removal. `validators.ts`: the publish
   rule in `validateForPublish`, fed by `publishDataset`.
 - `publish/node-settings.ts`: `dataNotices.undecided` and
-  `dataNotices.output`, with `no_default_notice` and `default_in_use`.
+  `dataNotices.output`, with `no_default_notice` (`default_in_use` is
+  the library routes', which refuse unmarking or deleting the default
+  while the option is on).
 - `cli/`: `data_notice_id` among the dataset fields, and
   `import-snapshot --data-notice`.
 - `catalog-store.ts` and the detail, preview and feed queries: the
@@ -1308,8 +1607,22 @@ mixed node.
   update); and the resolution table row by row.
 
 **1b. The public SPA.**
+- **The dataset write audits its notice choice in its own batch**
+  (`dataset-mutations.ts` and the dataset routes), as the library
+  writes and the bulk assign already do, before any visitor is shown a
+  notice. Best effort was enough while the record was of decisions;
+  from 1b it is a record of what visitors saw (the maintainer,
+  2026-12-09).
+- **The publish rule reads the entry**, before visitors are shown one
+  (found reviewing 1a's decisions). It counts an undecided dataset as
+  showing the default whenever a default entry exists, even one marked
+  `unreadable`, and a draft assigned an entry a hand edit later broke
+  publishes as decided; both show visitors nothing. The rule should
+  ask what a reader would draw, through the check the write uses
+  (`noticeEntryState` in `data-notice-store.ts`).
 - `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
-  re-parse on the way in. (A `legacy` catalog source has no notices,
+  re-parse on the way in, with the lenient reader parse (added to
+  `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
   which is right: it serves SOS content.)
 - `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
   announcement, and the info-panel mode decision. `datasetLoader.ts`
@@ -1348,7 +1661,8 @@ mixed node.
 
 **1d. The output page and the exhibit card.** After 1b, and before a
 node whose exhibit shows research datasets turns notices on.
-- `src/output/webDataset.ts`: returns the parsed notice beside the
+- `src/output/webDataset.ts`: returns the notice, read with the
+  lenient reader parse (1b), beside the
   `MirroredDataset`, rather than adding it to the protocol type the
   desktop link shares. `src/output/webNotice.ts` (new): the caption,
   and the viewer check as a pure function. `webOutput.ts`: shows the
@@ -1396,8 +1710,8 @@ it, and Shannon's review):
   older builds too. Existing mirrors pick it up because the peer
   touches the rows ([Mirrored rows](#mirrored-rows)).
 - What remains is reading it: wherever mirrored rows are first shown
-  to visitors, the notice goes through `parseDataNotice` and the same
-  strip, attributed to the peer, since its label is the peer's
+  to visitors, the notice goes through the lenient reader parse (1b)
+  and the same strip, attributed to the peer, since its label is the peer's
   untrusted text. Nothing shows mirrored rows yet, so this phase lands
   with whatever first does.
 - **Review:** federation code, high-scrutiny (see
@@ -1504,17 +1818,129 @@ Resolved, with who answered and where:
     (the Federation Reviewer). Whether `updatedAt` should instead keep
     meaning "row edited", with a separate feed-position column, is a
     decision for the whole feed, outside this plan.
+15. **Mirrored rows.** The origin's notice only; a local admin cannot
+    add one to a peer's dataset, so no editing path for mirrored rows
+    is opened (the maintainer, 2026-12-09).
 
-Still open (the previous revision numbered mirrored rows 14 and feed
-propagation 15):
+Decided after 1a (16 and 18 are still open, below):
 
-15. **Mirrored rows** (for the maintainer): show the origin's notice
-    only (proposed), or also let a local admin add a local notice to a
-    peer's dataset? Mirrored rows aren't edited locally today, so the
-    second is a new capability.
+17. **How far the removal gate reaches.** Decided by the maintainer on
+    2026-12-09, after the 1a reviews widened the question (the
+    question as raised is kept below):
+    - A service token may never take a notice off, on create included
+      (done in 1a). That closes a token's delete-and-recreate while the
+      node shows its default, not the wider gap, which question 19
+      accepts and the audit records.
+    - An entry that shows visitors nothing cannot be assigned (done in
+      1a), though a dataset already holding one may be saved.
+    - An author marking a dataset *No notice* when nothing showed,
+      including after deleting and recreating it or before a default
+      is turned on, is accepted: authors are trusted publishers, every
+      step is audited, and it keeps operational datasets (NODD, SOS)
+      markable *No notice* without an editor.
+    - Swaps between notices stay open while a library holds one
+      notice: question 18.
+    - A single dataset's choice is audited in its write's batch from
+      1b.
+
+    As raised building 1a: two paths let an author end up without a
+    notice an editor assigned, and 1a leaves both open. Swapping one
+    notice for another is an author's to make, so an author can trade
+    a strict notice for a milder one; the plan only ever said *taking
+    one off* needs an editor. And with the undecided option off, an
+    author can delete a draft (or retract a dataset and recreate it)
+    and save the new row as *No notice*, since nothing showed on the
+    new row before. Closing the first means a rule about which notice
+    may replace which; closing the second means remembering a decision
+    past its row. Both are audited, so neither is silent.
+    The security review of the 1a follow-ups widened both. A service
+    token reaches further than an author: it can swap the strictest
+    notice for the mildest on every dataset, and delete a dataset and
+    create it again as *No notice* with the option **on**, since its
+    create exemption reads only the new row. Assigning an entry the
+    library holds but cannot read (a hand-edited row the read path
+    drops) is a removal the gate does not see. And with the option off,
+    an author can mark undecided datasets *No notice* before an admin
+    turns the default on, keeping them out of it; no delete is needed.
+    The audit rows for a single dataset's choice are written after the
+    write, best effort (above), so "audited" holds unless that write
+    fails; a repeated tag, which used to fail it on purpose, no longer
+    does.
+19. **The gate reads only the row being written.** Accepted, and made
+    visible in the audit: decided by the maintainer on 2026-12-09,
+    choosing the third of the options below. Every dataset audit row
+    records the notice of the row it touches, and the values that tie
+    it to another row: a delete, written in its own batch, the slug,
+    `legacy_id`, title, data and digests of the row it removed; a
+    create its slug, title, `legacy_id` and data; an update the
+    identity columns it changed, before and after; an upload of a
+    dataset's data, and a transcode, the data it replaced and the
+    digest (see [Publish API](#publish-api)). A reviewer can follow a
+    dataset from a row with a notice to a row without one. Nothing
+    refuses the step.
+
+    As raised by the security review of 1a's decisions: a caller who
+    may not take a notice off can still move a dataset onto a row
+    without one. With the undecided option off, a service token (or an
+    author, for their own rows) can delete a draft or retracted
+    dataset that held a notice and create it again as *No notice*,
+    with its slug and data (and its `legacy_id`, which only an admin
+    or a token may set), since nothing shows on a new row then. With
+    the option on or off, it can give a dataset's data and title to a
+    row marked *No notice*, by a PUT or an upload, and retract or hide
+    the original; and a token can move a `legacy_id`, which old links
+    and tour files resolve and nothing locks, from a published dataset
+    to such a row with two PUTs. A published dataset's slug is locked
+    (`slug_locked`, which holds after a retract too), so moving the
+    slug itself needs the delete. The audit used to record these as
+    ordinary edits, or not at all: `dataset.delete` named only the id,
+    a slug or data change did not say which notice each row showed,
+    and an upload wrote no audit row. Refusing the delete alone
+    would not close it. The options weighed: tie a notice to what
+    visitors reach (a slug or a data reference) rather than to the
+    row, which is a model change; hold the gate on identity edits too
+    (a slug or data change, a retract, a hide or a delete by such a
+    caller refused while the row shows a notice); or accept it, as
+    question 17 accepts an author's steps, and record the resolved
+    notice of every row such a step touches.
+
+Still open:
+
 16. **Does GSL refuse noticed datasets on the output page?** Its call
     once 1d ships; the plan recommends *allow* for a node whose exhibit
     shows research data.
+
+And one the maintainer deferred from 17:
+
+18. **Swaps between notices** (for the maintainer). An author,
+    or a service token across the catalog, may replace a dataset's
+    notice with any other library entry, so a strict notice can be
+    traded for a milder one. GSL's library holds one notice, so there
+    is nothing to swap to; decide when any node's library holds a
+    second (the maintainer, 2026-12-09). The options weighed: an editor
+    needed to replace an assigned notice, or notices ranked by
+    strictness with only a move to a milder one needing an editor.
+
+Follow-ups 1a leaves for 1c:
+- An undecided filter on the publisher datasets list
+  (`?notice=undecided`), so the portal's triage view can list what the
+  bulk assign is for without paging the whole catalog.
+- **The dataset form sends `data_notice_id` only when its select
+  changed.** A read gives an undecided dataset `null`, and `null` sent
+  back takes an assigned notice off. An editor's form loaded before
+  another admin assigned a notice would otherwise send `null` on its
+  next save and remove that notice, and the server would allow it,
+  since an editor may take one off. The server cannot tell a stale
+  `null` from a meant one; the form can, by sending only what the
+  editor changed. The WordPress plugin's `PublishClient.php` needs the
+  same rule if it ever saves a dataset it read.
+- **The form reads the notice refusals.** A choice can draw a 403
+  `forbidden` or a 409 `concurrent_update` on `data_notice_id`, in the
+  field envelope (`src/ui/publisher/api.ts` sends only 400 and 409 to
+  the form's validation path today, and `sectionForField` maps neither
+  `data_notice_id` nor `metadata`). On `concurrent_update` the form
+  offers to save again rather than to reload, since the race was in
+  the server's own read and a reload would discard the edit.
 
 And one check before 1d ships: the user-agent token each supported
 Second Life viewer sends, verified in-world.

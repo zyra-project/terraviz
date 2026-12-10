@@ -28,6 +28,7 @@ import {
   type RenderEncoding,
 } from '../../../../src/types/color-scale'
 import type { DatasetRow, DecorationRows, NodeIdentityRow } from './catalog-store'
+import { parseDataNotice } from '../../../../src/types/data-notice'
 
 /**
  * The wire `Dataset` shape — additive superset of the existing
@@ -183,6 +184,45 @@ export interface WireDataset {
    * the same rule locally without an extra round-trip.
    */
   frames?: WireDatasetFrames
+  /**
+   * The operator's data notice for this dataset (a disclaimer such as
+   * "RESEARCH PURPOSES ONLY" and its paragraph): the notice the origin
+   * node resolved for it, shown verbatim as plain text. Omitted when
+   * the origin attached none, which claims nothing about the data's
+   * fitness for any use. `docs/DATA_DISCLAIMER_PLAN.md`.
+   *
+   * **Last in the record, and it stays last.** Second Life scripts
+   * already rezzed in-world read a record by byte position, and a
+   * 600-character notice anywhere earlier would push the fields they
+   * read out of their byte budgets. Any field added later goes before
+   * this one.
+   */
+  dataNotice?: WireDataNotice
+}
+
+/**
+ * A dataset's data notice on the wire. Optional members are omitted
+ * rather than null, the serializer's convention.
+ *
+ * The bounds a producer applies (label 40, text 600, in
+ * `src/types/data-notice.ts`) are deliberately not part of the wire
+ * contract: a reader validating against a later, wider bound would
+ * refuse records it can show.
+ */
+export interface WireDataNotice {
+  /** The full notice: one paragraph of plain text, never markup. */
+  text: string
+  /** A short label for a collapsed display. Absent: show a generic one. */
+  label?: string
+  /** BCP 47 tag for `text`. */
+  lang?: string
+  /**
+   * Which icon to draw: `research`, `notice` or `info` today. A plain
+   * string rather than a closed set, so a new icon is not a version
+   * bump; a reader ignores a value it does not know as if absent and
+   * still shows the notice.
+   */
+  icon?: string
 }
 
 /**
@@ -555,6 +595,33 @@ export function serializeDataset(
   }
   if (Object.keys(enriched).length) wire.enriched = enriched
 
+  // Last, after every other field (see `WireDataset.dataNotice`).
+  const dataNotice = serializeDataNotice(row)
+  if (dataNotice) wire.dataNotice = dataNotice
+
+  return wire
+}
+
+/**
+ * The row's resolved notice, from the columns the readers join in
+ * (`catalog-store.ts` `DATA_NOTICE_JOIN`), re-checked by the shared
+ * parse: a stored value that no longer passes is no notice rather than
+ * a partial one. Only these four values go out; the row's
+ * `data_notice_id` and the decision columns never do.
+ */
+export function serializeDataNotice(row: DatasetRow): WireDataNotice | undefined {
+  if (row.notice_text == null) return undefined
+  const notice = parseDataNotice({
+    text: row.notice_text,
+    label: row.notice_label,
+    lang: row.notice_lang,
+    icon: row.notice_icon,
+  })
+  if (!notice) return undefined
+  const wire: WireDataNotice = { text: notice.text }
+  if (notice.label !== null) wire.label = notice.label
+  if (notice.lang !== null) wire.lang = notice.lang
+  wire.icon = notice.icon
   return wire
 }
 

@@ -196,7 +196,7 @@ plan deliberately leaves the door open to non-portal authoring
 
 | Field | Server-side rule | Client-side hint |
 |---|---|---|
-| Title | 3 ≤ length ≤ 200 chars; trim whitespace; reject control characters | Live char counter; warn at 180. |
+| Title | 3 ≤ length ≤ 200 chars, trimmed; ≤ 1024 chars with the whitespace around it (stored as sent); no control characters but tab, LF and CR, checked on the title as sent | Live char counter; warn at 180. |
 | Slug | regex `^[a-z][a-z0-9-]{2,63}$`; unique on `datasets.slug`; not in reserved-slug list (`api`, `publish`, `assets`, `tours`, `well-known`, `admin`) | Auto-derived from title with a debounced collision check; manual edit unlocks the field. |
 | Abstract | length ≤ 8000 chars; markdown allow-list (no raw HTML, no script-equivalent tags) | Char counter; live render preview. |
 | Organization | length ≤ 100 chars | Autocomplete from prior values across this org. |
@@ -205,7 +205,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Thumbnail | image/* with dimensions ≥ 256×256, ≤ 4096×4096; aspect ≈ 16:9 (warn if outside ±10%) | Crop tool offered when uploaded image's aspect is off. |
 | Legend | image/* same dimension caps as thumbnail; aspect free | — |
 | Closed captions | text/vtt only; size ≤ 1 MB; at least one cue parses | VTT parser runs in browser; surfaces line numbers on syntax error. |
-| Categories | each ≤ 80 chars; max 6 per dataset | Chip removal at 6; suggest from existing values. |
+| Categories | each value and each facet name 1-80 chars, facet names with no control characters; max 6 values and 32 facets per dataset | Chip removal at 6; suggest from existing values. |
 | Keywords / tags | each ≤ 40 chars; lowercase normalized; max 20 per dataset | Suggest from existing values; warn on near-duplicate (Levenshtein ≤ 2). |
 | Time range | ISO 8601 strings; `start_time ≤ end_time`; both-or-neither set | Date picker with range linkage. |
 | Period | ISO 8601 duration (`P1D`, `PT1H`, …) | Picker emits the canonical form. |
@@ -214,12 +214,18 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
+| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows its default on undecided datasets (field `data_notice`, code `required`). Taking a notice off needs an editor or admin; a service token never may, on create as well as update. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
 of `{ errors: [{ field, code, message }] }`; the form binds these
-to the corresponding inputs and surfaces them inline. The same
-shape is consumed by the authoring CLI (see below).
+to the corresponding inputs and surfaces them inline. A refusal tied
+to a field that is not a validation error, such as the data notice's
+403 and 409, uses the same body. A refusal not tied to a field, such
+as a dataset that does not exist, uses `{ error, message }` instead,
+so a client reads `errors[].code` when the body has `errors` and
+`error` otherwise: a 404 or a 409 can come in either. The same shapes
+are consumed by the authoring CLI (see below).
 
 Two cross-cutting policies sit on top of the per-field rules:
 
@@ -790,6 +796,8 @@ columns and the review-queue rows are the Phase 6 target.
 | Issue a read-side `dataset_grant` | ✓ | ✓ if owner | — | — |
 | Manage federation peers | ✓ | — | — | — |
 | Manage user accounts (Users tab) | ✓ | — | — | — |
+| Manage data notices: the library, bulk assignment, the node's undecided and output options | ✓ | — | — | — |
+| Take a dataset's data notice off (*No notice* where one showed, the default an undecided dataset shows included) | ✓ | — (editor, `content.publish.any`) | — | — |
 | View audit log for a dataset | ✓ | ✓ if owner | ✓ | — |
 | View audit log node-wide | ✓ | — | — | — |
 
@@ -799,6 +807,70 @@ column (`INTEGER NOT NULL DEFAULT 0`) is kept as a synced mirror of
 strict `isAdmin` (`role === 'admin'`, excluding service tokens) and
 write `audit_events` rows with `subject_kind = 'publisher'` and a
 `publisher.{approve,reject,suspend,reactivate,role_change}` action.
+
+Data-notice writes gate on the same strict `isAdmin`, so a service
+token cannot change a notice an operator may be legally required to
+show. Each library write and the bulk assign writes its `audit_events`
+row in the same D1 batch as the change, with `subject_kind =
+'data_notice'`: `data_notice.create` (the wording),
+`data_notice.update` and `data_notice.delete` (the wording as it was,
+read inside the batch), and `data_notice.assign` (the notice, and for
+each dataset named its previous choice and the notice it showed).
+The single-dataset rows are audited after the write, best effort,
+like the rest of the publisher API, except the delete. A single
+dataset's choice is recorded on its `dataset.create` or
+`dataset.update` row as `dataNotice: { from, to, shownBefore }`
+(each side an id, `none` or `undecided`; `shownBefore` the notice the
+row resolved to before the write, an undecided dataset's default
+included), and the node options on `node_settings.update` as
+`dataNotices: { previous, next }`. Every `dataset.*` row also carries
+`notice: { choice, shown }`, the notice the row resolves to when the
+audit row is written, and the values a row keeps only the latest of.
+A delete writes its own `dataset.delete` row in the delete's batch,
+from the row it deletes, with its slug, `legacy_id`, title,
+`data_ref`, `content_digest` and `source_digest`, so no delete lands
+without it. A create records its title, `legacy_id` and `data_ref`.
+The PUT records `changed`, the slug, title, `data_ref`, `legacy_id`,
+`visibility` and `is_hidden` it changed, each `{ from, to }`, read
+either side of the UPDATE in its batch, and `fields`, the draft fields
+the body named (other keys are counted as `ignoredFields`, so a padded
+body cannot make the row too large to write). A data upload applied by
+`/asset/{upload_id}/complete` records a `dataset.update` row
+(`reason: 'asset_complete'`) with every column it writes and the
+digest under the column it went to: `content_digest`, recomputed from
+an R2 object, or `source_digest`, the publisher's claim for a Stream
+upload. The dataset row is written only while the upload is still
+pending, so a duplicate call writes nothing and audits nothing. A
+video's data is audited on `/transcode-complete`, with its
+`source_digest` as claimed at upload (the runner re-hashes the source
+before encoding, a check the route does not see). An update, an upload
+and a transcode record a change of data as
+`changed.data_ref: { from, to }`, and a create or delete records the
+row's `data_ref` as it stood, so an operator following a dataset
+queries both `$.data_ref` and `$.changed.data_ref`. A video or
+image-sequence upload to a draft blanks the draft's `data_ref` when
+its transcode starts and records nothing then, so the transcode's row
+records `from: ''`; a failed dispatch's revert puts back only what that
+stamp took and the row still holds: on a row stamped as a draft, its
+data with its content digest while the data is still the stamp's
+blank, and its frame columns, and nothing of a published row's data.
+A publish refuses a row a
+transcode stamped after its checks, so a draft does not go public
+blank. Neither moves data onto a row from elsewhere, so neither shows
+a dataset without its notice. A digest is the
+same for the same bytes on any row, so that is how data moved onto a
+row whose `data_ref` names the row is matched; it follows the same
+bytes and nothing more, so a move by someone avoiding it (a byte
+changed, an image sequence's files renamed) is followed by the actor
+and the order of the rows instead. Any string an audit
+row records is cut at 1,024 characters and marked, so no row is too
+large to write (the delete's in SQL, by code points; a value holding a
+NUL is recorded up to it and marked with its size in bytes). That is how a dataset moved onto a row without a
+notice is followed, a step the removal gate does not refuse
+(`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+Dataset responses on the publisher API carry the decision columns
+(`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);
+the public wire carries only the resolved `dataNotice`.
 
 ## Cross-publisher collaboration
 

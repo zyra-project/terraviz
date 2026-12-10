@@ -134,9 +134,9 @@ describe('STAC Item Search', () => {
       const search = async () => await (await serveStac(new Request(`${root}/search?collections=NODE000-${ids[0]}`), env)).json() as Page
       expect((await browse()).features).toHaveLength(2)
       const source = sqlite.prepare('SELECT source_digest FROM datasets WHERE id=?').get(ids[0]) as { source_digest: string | null }
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
         id: 'retranscode', claimed_digest: source.source_digest,
-      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).toBe(1)
+      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).changes).toBe(1)
       expect((await search()).features).toEqual((await browse()).features)
       expect((await search()).features).toHaveLength(2)
       const saved = (await browse()).features
@@ -204,9 +204,9 @@ describe('STAC Item Search', () => {
       expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
       const before = await readStacPublication(env)
       expect(before.products).toHaveLength(1)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
         id: 'retranscode', claimed_digest: digest,
-      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).toBe(1)
+      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).changes).toBe(1)
       const browse = await (await serveStac(new Request(`${root}/collections/NODE000-${ids[0]}/items`), env)).json() as Page
       const search = await (await serveStac(new Request(`${root}/search?collections=NODE000-${ids[0]}`), env)).json() as Page
       expect(browse.features).toHaveLength(1)

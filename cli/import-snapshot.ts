@@ -38,6 +38,21 @@
  * (commit 1d/H) requires a dry-run pass before running the live
  * import.
  *
+ * `--data-notice=<id|none>` gives every row the importer creates that
+ * data notice, or "No notice" (`docs/DATA_DISCLAIMER_PLAN.md`), so an
+ * operator can import SOS content as No notice in one run. On a node
+ * whose library holds a notice and whose option does not show the
+ * default on undecided datasets, the publish step refuses rows sent
+ * without one, so before creating anything the importer reads the
+ * library and the option and refuses that run whole, dry run included,
+ * rather than leaving a draft behind for every row. An id the library
+ * does not hold is refused the same way, and both refusals list the
+ * library. While the node shows its default on undecided datasets,
+ * `none` takes it off, which a service token may never do, so that run
+ * is refused up front too. Rows already imported are left as they are, the
+ * `--update-existing` backfill included: a decision made since is not
+ * the importer's to overwrite.
+ *
  * Inputs default to the snapshot files committed under
  * `public/assets/`; `--list`, `--enriched`, and `--crosswalk` override paths so
  * a self-hosting operator can point the importer at a fork of the
@@ -108,8 +123,8 @@ function readJson<T>(ctx: CommandContext, path: string): T {
  * next import-snapshot run to silently skip the row as
  * "already imported" — yet the draft is stuck and the operator
  * never sees the chip in the SPA. By filtering to status=published
- * the importer surfaces the 409 from createDataset on the next
- * run instead, which prints the existing draft id and gives the
+ * the importer surfaces the `legacy_id` 409 from createDataset on the
+ * next run instead, which prints the existing draft id and gives the
  * operator something actionable to clean up (raised by the 1d/L
  * Copilot review).
  */
@@ -292,6 +307,180 @@ function summarisePlan(
   }
 }
 
+interface NoticeLibraryEnvelope {
+  /** `problem` (`DATA_NOTICE_ENTRY_PROBLEMS`): `unreadable` marks an
+   *  entry that shows visitors nothing, which may not be assigned; any
+   *  other value, `unknown-icon` included, is left to the node. */
+  notices?: Array<{ id: string; label: string; isDefault: boolean; problem?: string }>
+}
+interface NodeSettingsEnvelope {
+  dataNotices?: { undecided?: string }
+}
+interface MeEnvelope {
+  role?: string
+  capabilities?: string[]
+}
+
+/**
+ * Whether the run's new rows can be published as `--data-notice` leaves
+ * them (`docs/DATA_DISCLAIMER_PLAN.md` §The publish rule), asked of the
+ * node before anything is created: null to go ahead, or the exit code
+ * after saying why not. Without this the publish step would refuse each
+ * row after its draft was created, leaving one stranded draft per row.
+ * An unreadable library is refused too (exit 1), since the importer
+ * cannot tell the run would succeed; a node without one
+ * ({@link libraryAbsence}) needs no choice, so only a run that names a
+ * notice is refused there.
+ */
+async function checkDataNoticeRun(
+  ctx: CommandContext,
+  dataNotice: string | undefined,
+  newRows: number,
+): Promise<number | null> {
+  if (newRows === 0) return null
+  const lib = await ctx.client.listDataNotices<NoticeLibraryEnvelope>()
+  if (!lib.ok) {
+    const absent = await libraryAbsence(ctx, lib)
+    if (absent) {
+      if (dataNotice === undefined) {
+        // Said, because it rests on reading an error as an old node, and a
+        // dry run should show that reading before anything is created.
+        ctx.stdout.write(
+          `  data notice on new rows: none chosen; this node has no data-notice library (${lib.status})\n`,
+        )
+        return null
+      }
+      ctx.stderr.write(
+        (absent === 'migration'
+          ? 'This node has not applied catalog migration 0062, so it has no data notices'
+          : 'This node runs a build from before data notices, so it has none') +
+          ': drop --data-notice. No rows were imported.\n',
+      )
+      return 2
+    }
+    ctx.stderr.write(
+      `Could not read the node's data notices (${lib.status}): ${lib.error}` +
+        (lib.message ? ` — ${lib.message}` : '') +
+        '. No rows were imported.\n',
+    )
+    return 1
+  }
+  const notices = lib.body?.notices ?? []
+  if (dataNotice === 'none') return checkNoNoticeRun(ctx, notices)
+  if (dataNotice !== undefined) {
+    const named = notices.find(n => n.id === dataNotice)
+    if (named && named.problem !== 'unreadable') return null
+    ctx.stderr.write(
+      named
+        ? `--data-notice=${dataNotice} can't be read, so it would show visitors nothing and can't be ` +
+            'assigned. An admin must save it again in the library, with every field. No rows were imported.\n'
+        : `--data-notice=${dataNotice} is not a data notice on this node. No rows were imported.\n`,
+    )
+    writeLibrary(ctx, notices)
+    return 2
+  }
+  if (notices.length === 0) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok) {
+    ctx.stderr.write(
+      `Could not read the node's settings (${settings.status}): ${settings.error}` +
+        (settings.message ? ` — ${settings.message}` : '') +
+        '. No rows were imported.\n',
+    )
+    return 1
+  }
+  const fallback = settings.body?.dataNotices?.undecided === 'default' ? notices.find(n => n.isDefault) : undefined
+  if (fallback) {
+    ctx.stdout.write(`  data notice on new rows: none chosen; the node shows its default (${fallback.label})\n`)
+    return null
+  }
+  ctx.stderr.write(
+    `This node's data-notice library holds ${notices.length} notice${notices.length === 1 ? '' : 's'} and ` +
+      'shows none on undecided datasets, so publishing these rows would be refused. ' +
+      'Re-run with --data-notice=<id> or --data-notice=none. No rows were imported.\n',
+  )
+  writeLibrary(ctx, notices)
+  return 2
+}
+
+/**
+ * Why a failed library read means the node has no library, or null when
+ * it is a real failure. `migration`: the route exists and 0062 does not
+ * (503 `migration_missing`). `build`: the node runs a build from before
+ * data notices, which has no such route, so the request is a 404 or
+ * falls through to the app's own page (a 2xx that is not JSON, Pages'
+ * answer for a path no function serves). Either way the node has no
+ * notice to show and no rule refusing an undecided row, so a run making
+ * no choice is fine. An error status with a body that is not JSON (an
+ * Access or firewall page) is a failure, not an old build.
+ *
+ * A missing route is an inference, so `build` is confirmed before it is
+ * believed: the node-settings route predates data notices, and a build
+ * that has them names `dataNotices` in its answer. Anything else there
+ * (the key present, or the read failing) leaves it a failure, since a
+ * current node whose library read was blocked on its way would
+ * otherwise proceed and strand a draft per row.
+ */
+async function libraryAbsence(
+  ctx: CommandContext,
+  lib: { status: number; error: string },
+): Promise<'migration' | 'build' | null> {
+  if (lib.status === 503 && lib.error === 'migration_missing') return 'migration'
+  const routeMissing =
+    lib.status === 404 || (lib.error === 'non_json_response' && lib.status >= 200 && lib.status < 300)
+  if (!routeMissing) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok || typeof settings.body !== 'object' || settings.body === null) return null
+  return 'dataNotices' in settings.body ? null : 'build'
+}
+
+/**
+ * Whether `--data-notice=none` can go through: marking a new row No
+ * notice takes off the default a node shows on undecided datasets, and
+ * only an editor or admin signed in as themselves may do that, never a
+ * service token (`docs/DATA_DISCLAIMER_PLAN.md`, the maintainer's
+ * decision of 2026-12-09). This command signs in with a service token
+ * (or the local dev bypass), so on a node showing its default the
+ * answer is normally no. The node refuses each such row before writing
+ * it, so nothing is stranded either way; asking first turns a run of
+ * identical refusals into one message. It exits 3, the CLI's code
+ * for an authorization refusal, where the importer's other refusals
+ * are 2. A read that fails leaves the call to the node, and `/me` is
+ * asked only when the default shows.
+ */
+async function checkNoNoticeRun(
+  ctx: CommandContext,
+  notices: NonNullable<NoticeLibraryEnvelope['notices']>,
+): Promise<number | null> {
+  const fallback = notices.find(n => n.isDefault)
+  if (!fallback) return null
+  const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
+  if (!settings.ok || settings.body?.dataNotices?.undecided !== 'default') return null
+  const me = await ctx.client.me<MeEnvelope>()
+  if (!me.ok) return null
+  const mayTakeOff = me.body?.role !== 'service' && (me.body?.capabilities ?? []).includes('content.publish.any')
+  if (mayTakeOff) return null
+  ctx.stderr.write(
+    `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
+      'No notice takes it off, which only an editor or admin signed in as themselves may do, never a service ' +
+      'token. Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
+      "them No notice afterwards with the library's bulk assign. No rows were imported.\n",
+  )
+  return 3
+}
+
+function writeLibrary(ctx: CommandContext, notices: NonNullable<NoticeLibraryEnvelope['notices']>): void {
+  if (notices.length === 0) {
+    ctx.stderr.write('  The library is empty: use --data-notice=none.\n')
+    return
+  }
+  ctx.stderr.write('  Data notices on this node:\n')
+  for (const n of notices) {
+    const marks = [n.isDefault ? 'default' : '', n.problem === 'unreadable' ? "can't be read" : ''].filter(Boolean)
+    ctx.stderr.write(`    ${n.id}  ${n.label}${marks.length > 0 ? ` (${marks.join('; ')})` : ''}\n`)
+  }
+}
+
 export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   const listPath = resolve(getString(ctx.args.options, 'list') ?? DEFAULT_LIST_PATH)
   const enrichedPath = resolve(
@@ -301,6 +490,12 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   const dryRun = getBool(ctx.args.options, 'dry-run')
   const reindex = getBool(ctx.args.options, 'reindex')
   const updateExisting = getBool(ctx.args.options, 'update-existing')
+  const dataNoticeRaw = ctx.args.options['data-notice']
+  if (dataNoticeRaw !== undefined && (typeof dataNoticeRaw !== 'string' || dataNoticeRaw === '')) {
+    ctx.stderr.write('--data-notice needs a value: a data notice id, or none for No notice.\n')
+    return 2
+  }
+  const dataNotice: string | undefined = dataNoticeRaw
 
   if (reindex) {
     return runReindexAll(ctx, dryRun)
@@ -353,6 +548,14 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
   }
 
   summarisePlan(ctx, plan, alreadyImported, backfillCandidates, updateExisting)
+  if (dataNotice !== undefined) {
+    ctx.stdout.write(
+      `  data notice on new rows: ${dataNotice === 'none' ? 'No notice' : dataNotice}\n`,
+    )
+  }
+  const newRows = plan.outcomes.filter(o => o.kind === 'ok' && !index.has(o.row.legacyId)).length
+  const refused = await checkDataNoticeRun(ctx, dataNotice, newRows)
+  if (refused !== null) return refused
 
   if (dryRun) {
     ctx.stdout.write('\nDry run — no rows will be imported. Re-run without --dry-run to apply.\n')
@@ -416,6 +619,7 @@ export async function runImportSnapshot(ctx: CommandContext): Promise<number> {
     const created = await ctx.client.createDataset<DatasetEnvelope>({
       ...draft,
       legacy_id: legacyId,
+      ...(dataNotice !== undefined ? { data_notice_id: dataNotice } : {}),
     })
     if (!created.ok) {
       counts.failedCreate++

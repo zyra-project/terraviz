@@ -148,6 +148,74 @@ export interface DatasetDraftBody {
    * publisher created by hand.
    */
   legacy_id?: string
+  /**
+   * The dataset's data notice (`docs/DATA_DISCLAIMER_PLAN.md`): a
+   * library entry's id, or `'none'` for an explicit "No notice"
+   * (notice ids are server-minted ULIDs, so `'none'` is never one).
+   * `null` means no assigned notice, as a read returns it: it takes
+   * an assigned notice off (recorded as "No notice") and otherwise
+   * changes nothing, so a row read and sent back unchanged keeps an
+   * undecided dataset undecided. Omission leaves the choice as it is,
+   * which on create is undecided. Checked for shape here; whether the
+   * id names an entry is the mutation's to check.
+   */
+  data_notice_id?: string | null
+}
+
+/**
+ * Every field a dataset draft body can carry. A key not listed here is
+ * ignored by create and update, so the update's audit row records
+ * only these: recording the body's own keys let a caller pad the
+ * request with enough junk keys to make the audit row too large to
+ * write, with the change itself still committed.
+ */
+export const DATASET_DRAFT_FIELDS = [
+  'title', 'slug', 'abstract', 'organization', 'format', 'data_ref',
+  'thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref',
+  'probing_info', 'bounding_box', 'bbox_provenance', 'bbox_evidence',
+  'temporal_semantics', 'temporal_evidence', 'resource_kind',
+  'celestial_body', 'radius_mi', 'lon_origin', 'is_flipped_in_y',
+  'render_encoding', 'color_scale', 'playback_fps', 'website_link',
+  'start_time', 'end_time', 'period', 'weight', 'visibility', 'is_hidden',
+  'run_tour_on_load', 'license_spdx', 'license_url', 'license_statement',
+  'attribution_text', 'rights_holder', 'doi', 'citation_text',
+  'categories', 'keywords', 'tags', 'legacy_id', 'data_notice_id',
+] as const satisfies readonly (keyof DatasetDraftBody)[]
+
+/** Fails to compile when a field is added to `DatasetDraftBody`
+ *  without being listed in `DATASET_DRAFT_FIELDS`. A constraint rather
+ *  than a value, since an empty array is assignable to every array
+ *  type and so would check nothing. */
+type AssertNoneMissing<T extends never> = T
+type _DraftFieldsAreExhaustive = AssertNoneMissing<
+  Exclude<keyof DatasetDraftBody, (typeof DATASET_DRAFT_FIELDS)[number]>
+>
+
+const DRAFT_FIELD_SET: ReadonlySet<string> = new Set(DATASET_DRAFT_FIELDS)
+
+/**
+ * The fields a body names, as an audit row records them: the
+ * recognised keys, sorted, and how many others the body carried
+ * (ignored by the write, and counted rather than listed so the row
+ * stays bounded whatever the body holds).
+ */
+export function auditedDraftFields(body: Record<string, unknown>): { fields: string[]; ignoredFields?: number } {
+  const keys = Object.keys(body)
+  const fields = keys.filter(key => DRAFT_FIELD_SET.has(key)).sort()
+  const ignored = keys.length - fields.length
+  return ignored ? { fields, ignoredFields: ignored } : { fields }
+}
+
+/**
+ * What the publish rule reads besides the row (`validateForPublish`):
+ * how many entries the node's data-notice library holds, whether an
+ * undecided dataset would show the default, and whether this row has
+ * a decision. `publishDataset` reads them; the validator stays pure.
+ */
+export interface PublishNoticeContext {
+  libraryCount: number
+  undecidedShowsDefault: boolean
+  decided: boolean
 }
 
 export interface TourDraftBody {
@@ -214,6 +282,13 @@ export function deriveSlug(title: string): string {
   return base
 }
 
+/** The most a title may be with the whitespace around it, which the
+ *  200-character rule does not count. The title is stored as sent, so
+ *  without this a title padded with spaces could reach the size of a
+ *  row (found in review, where it made an audit row too large to
+ *  write). Generous enough that no title a person types reaches it. */
+const TITLE_RAW_MAX = 1024
+
 function validateTitle(title: unknown, errors: ValidationError[]): void {
   if (typeof title !== 'string') {
     errors.push(err('title', 'required', 'Title is required.'))
@@ -224,8 +299,13 @@ function validateTitle(title: unknown, errors: ValidationError[]): void {
     errors.push(err('title', 'too_short', 'Title must be at least 3 characters.'))
   } else if (trimmed.length > 200) {
     errors.push(err('title', 'too_long', 'Title must be at most 200 characters.'))
+  } else if (title.length > TITLE_RAW_MAX) {
+    errors.push(err('title', 'too_long', `Title must be at most ${TITLE_RAW_MAX} characters with the spaces around it.`))
   }
-  if (hasControlChars(trimmed)) {
+  // The whole title, not the trimmed one: `trim()` takes \v and \f as
+  // whitespace, so a title padded with them passed while each one
+  // grows six-fold in an audit row's JSON (found in review).
+  if (hasControlChars(title)) {
     errors.push(err('title', 'invalid_characters', 'Title contains control characters.'))
   }
 }
@@ -776,6 +856,11 @@ function validateTimeRange(body: DatasetDraftBody, errors: ValidationError[]): v
   // publish-readiness check will trip if they're not paired.
 }
 
+/** The most category facets a body may name. Six values at most are
+ *  allowed in all, so a body naming more facets than this is sending
+ *  empty ones. */
+const MAX_CATEGORY_FACETS = 32
+
 function validateCategories(value: unknown, errors: ValidationError[]): void {
   if (value == null) return
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -783,7 +868,29 @@ function validateCategories(value: unknown, errors: ValidationError[]): void {
     return
   }
   let total = 0
-  for (const [facet, values] of Object.entries(value as Record<string, unknown>)) {
+  const facets = Object.entries(value as Record<string, unknown>)
+  // Facet names were unbounded, and the decorations are written after
+  // the row: a facet name too large for D1 failed that write with the
+  // row already changed, so a move landed with a 500 and no audit row
+  // (found in review). The names are held to the values' length, 1-80
+  // characters, and refused with a control character in them, and the
+  // facets are bounded in number, before anything is written.
+  if (facets.length > MAX_CATEGORY_FACETS) {
+    errors.push(err('categories', 'too_many_facets', `Datasets may have at most ${MAX_CATEGORY_FACETS} category facets.`))
+    return
+  }
+  let badFacet = false
+  for (const [facet, values] of facets) {
+    if (facet.length === 0 || facet.length > 80 || hasControlChars(facet)) {
+      // Named `categories`, not after the facet, so the error does not
+      // echo a name it refused for its size, and said once however many
+      // names it refused.
+      if (!badFacet) {
+        errors.push(err('categories', 'invalid_facet', 'Each category facet name must be 1-80 characters, with no control characters.'))
+        badFacet = true
+      }
+      continue
+    }
     if (facet === '__proto__' || facet === 'constructor') {
       errors.push(err(`categories.${facet}`, 'reserved', 'This category facet name is reserved.'))
       continue
@@ -831,6 +938,17 @@ function validateStringArray(
         err(field, 'invalid_value', `Each ${field} entry must be 1-${perItemMax} characters.`),
       )
     }
+  }
+}
+
+/** A data notice id (a non-empty string of at most 64 characters with
+ *  no control characters), `'none'`, or `null`. */
+function validateDataNoticeId(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined || value === null) return
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || hasControlChars(value)) {
+    errors.push(
+      err('data_notice_id', 'invalid', 'data_notice_id must be a data notice id, or "none" for No notice.'),
+    )
   }
 }
 
@@ -886,6 +1004,7 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validateOptionalString('doi', body.doi, 200, errors)
   validateOptionalString('citation_text', body.citation_text, 4000, errors)
   validateLegacyId(body.legacy_id, errors)
+  validateDataNoticeId(body.data_notice_id, errors)
   return errors
 }
 
@@ -936,6 +1055,7 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   validateUrlField('license_url', body.license_url, errors)
   validateOptionalString('license_statement', body.license_statement, 4000, errors)
   validateLegacyId(body.legacy_id, errors)
+  validateDataNoticeId(body.data_notice_id, errors)
   return errors
 }
 
@@ -943,8 +1063,20 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
  * Stricter validation run by the publish handler before flipping
  * `published_at`. Requires the full Phase-3 required set: title,
  * slug, format, data_ref, visibility, license.
+ *
+ * With `notice`, also the data-notice rule
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §Undecided datasets): on a node
+ * whose library holds an entry, a dataset nobody has decided for may
+ * not go public showing nothing, so it needs a decision (a notice, or
+ * an explicit "No notice") unless the node shows its default on
+ * undecided datasets. A server rule, so a CLI or service-token
+ * publish meets it too. Never applied to an update: only the publish
+ * step passes `notice`.
  */
-export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
+export function validateForPublish(
+  body: DatasetDraftBody,
+  notice?: PublishNoticeContext,
+): ValidationError[] {
   const errors: ValidationError[] = []
   validateTitle(body.title, errors)
   // A row stored before refs were validated must not be published as is.
@@ -966,6 +1098,15 @@ export function validateForPublish(body: DatasetDraftBody): ValidationError[] {
         'license',
         'required',
         'Either license_spdx or license_statement must be set to publish.',
+      ),
+    )
+  }
+  if (notice && notice.libraryCount > 0 && !notice.decided && !notice.undecidedShowsDefault) {
+    errors.push(
+      err(
+        'data_notice',
+        'required',
+        'Choose a data notice for this dataset, or No notice, before publishing.',
       ),
     )
   }

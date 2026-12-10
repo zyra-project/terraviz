@@ -107,6 +107,13 @@ CREATE TABLE datasets (
   doi                TEXT,                    -- optional persistent identifier
   citation_text      TEXT,                    -- optional preformatted citation (BibTeX-friendly)
 
+  -- Data notice (0062). A reference into the node's notice library,
+  -- never a copy; see "Data notices" below. NULL id with a decision
+  -- is an explicit "No notice"; NULL with no decision is undecided.
+  data_notice_id         TEXT,                -- FK to data_notices(id)
+  data_notice_decided_at TEXT,                -- when someone chose (a notice or "No notice")
+  data_notice_decided_by TEXT,                -- FK to publishers(id): who chose
+
   -- Docent search index tracking (Phase 1b). Null until the
   -- embedding pipeline has run for this row. Updated by the
   -- queue consumer after a successful upsert to Vectorize. See
@@ -427,6 +434,127 @@ CREATE TABLE featured_datasets (
 CREATE INDEX idx_featured_datasets_position ON featured_datasets(position);
 ```
 
+## Data notices
+
+An operator's notice about the data, such as "for research purposes
+only, not for operational decision making", shown with every dataset
+that carries it (migration 0062; design and reasoning in
+[`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)). A node keeps a
+small library of named notices, and each dataset references one, so
+rewording a notice changes it on every dataset at once.
+
+```sql
+CREATE TABLE data_notices (
+  id          TEXT PRIMARY KEY,               -- ULID
+  label       TEXT NOT NULL,                  -- short title, unique ignoring case
+  text        TEXT NOT NULL,                  -- the notice, one paragraph
+  lang        TEXT NOT NULL DEFAULT 'en',     -- BCP 47 tag of the wording
+  icon        TEXT NOT NULL DEFAULT 'notice', -- 'research' | 'notice' | 'info'
+  is_default  INTEGER NOT NULL DEFAULT 0,     -- at most one row is 1
+  created_by  TEXT NOT NULL,                  -- publishers.id
+  created_at  TEXT NOT NULL,
+  updated_by  TEXT NOT NULL,                  -- publishers.id
+  updated_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_data_notices_label   ON data_notices(lower(label));
+CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE is_default = 1;
+
+-- On node_settings: what an undecided dataset shows, and whether the
+-- output page shows datasets that carry a notice.
+-- data_notice_undecided  'none' | 'default'   (NULL is 'none')
+-- data_notice_output     'allow' | 'refuse'   (NULL is 'allow'; stored
+--                        from 1a, enforced by the output page from 1d)
+```
+
+**Bounds**, the producer's and deliberately absent from
+`/schema/v1` so they can widen: `label` 40 characters, `text` 600
+(both counted in UTF-16 code units, JavaScript's `length`, so a
+character outside the Basic Multilingual Plane counts as two, after
+trimming), both under the display lines' character rule
+(`src/types/node-profile-lines.ts`), so the text is one paragraph. In
+Unicode terms that rule forbids general categories Cc, Cs, Zl, Zp and
+Cf, except U+061C (ALM) and U+200C–U+200F (ZWNJ, ZWJ, LRM, RLM), which
+right-to-left text, Persian, Indic scripts and emoji need, plus the
+blank-drawing U+034F, U+115F, U+1160, U+2800, U+3164 and U+FFA0. Of
+those, tab, LF, VT, FF, CR, U+0085, U+2028 and U+2029 become a space
+when a line is cleaned and the rest are removed; `lang` a BCP 47 tag of at
+most 35 characters; `icon` one of the three values. The rules live in
+`src/types/data-notice.ts`, shared by the API and the portal. They
+**widen only**: a stored notice is re-checked on every read, so a
+tighter rule would hide a notice that was valid when saved. They bind
+this node's writes and its read-back of its own notices, never a
+reader's: a notice arriving from a peer, or from this node through a
+static snapshot, is read leniently (below).
+
+**Resolution.** What goes on the wire for one of this node's datasets:
+
+| Dataset | `dataNotice` on the wire |
+|---|---|
+| Assigned a notice | that notice, as the library holds it now |
+| Marked *No notice* (`data_notice_id` NULL, decided) | absent |
+| Undecided, `data_notice_undecided` `none` | absent |
+| Undecided, `data_notice_undecided` `default` | the default entry, as the library holds it now (absent if there is none) |
+
+The catalog, `datasets/:id`, the preview route and the federation feed
+resolve it in the same query as the row (`RESOLVED_DATA_NOTICE_ID_SQL`
+in `catalog-store.ts`), and a stored notice that no longer passes the
+rules is served as none rather than in part. A mirrored peer row keeps
+whatever its origin sent. The decision columns never reach the wire.
+
+**The wire field**, `WireDataset.dataNotice`, is appended after every
+other field (Second Life scripts read records by position;
+[`protocol/README.md`](protocol/README.md) §Design choices):
+
+```
+dataNotice?: { text: string; label?: string; lang?: string; icon?: string }
+```
+
+It is last in the catalog and record responses; the signed feed's
+canonical JSON sorts keys, so there it falls where `d` sorts. Optional
+members are omitted rather than `null`, and only `text` is required.
+No `label`: the origin gave no short name, and a reader shows the text
+under its own heading ("Data notice"). No `lang`: the language is not
+stated, and a reader marks it unknown (`lang=""`) rather than taking
+the page's. `icon` is an open string: a reader treats a value it does
+not know as absent (which draws `notice`) and still shows the notice.
+
+**A reader is lenient.** It enforces none of the bounds above, which
+may widen: it shows a longer notice whole (folding it behind a
+disclosure if it likes; a long `label` may be clipped on screen if the
+whole of it stays reachable), reads a `label` or `lang` it cannot use
+as absent, removes characters the display-line rule above forbids (the
+breaks it lists becoming a space), and drops the notice only when no
+`text` remains after that and trimming. A reader that must cap what it
+stores caps the whole row: it never keeps a row with its notice
+stripped off.
+**Absence claims nothing:** a record without `dataNotice` says the
+origin attached no notice, not that the data is fit for any use.
+
+**What moves `updated_at`.** Besides an edit of the row itself, a
+change to its *resolved* notice, so a subscriber holding the old
+wording is sent the row again past its cursor
+([`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md)):
+
+| Write | Rows whose `updated_at` moves |
+|---|---|
+| A notice's `label`, `text`, `lang` or `icon` changes | every dataset assigned it, and the undecided ones while it is the default and the option is on (a save changing none of the four moves none) |
+| Assigning a notice or *No notice*, one dataset or in bulk | each dataset whose resolved notice changes |
+| Creating a default, or moving the default, while the option is on | the undecided datasets |
+| Turning `data_notice_undecided` on or off while a default exists | the undecided datasets |
+
+The rows are chosen in SQL in the same batch as the write (the
+assignment and the dataset write by `RESOLVED_DATA_NOTICE_ID_SQL`
+itself; the library and option writes by the one case each can
+change, held to the read path by tests), and stamped
+in the ISO form every writer of `datasets.updated_at` uses
+(`new Date().toISOString()`), since the feed cursor compares strings.
+A deploy that changes how notices resolve touches nothing, and its
+CHANGELOG entry asks peers for a full resync instead.
+
+**Publishing.** On a node whose library holds a notice, a dataset with
+no decision cannot be published unless the node shows its default on
+undecided datasets (`validateForPublish`, field `data_notice`).
+
 ## Migration from the existing public catalog
 
 A Phase-1 importer reads `public/assets/sos-dataset-list.json` plus
@@ -545,7 +673,7 @@ use cases.
 
 | Mode | Behaviour | When to use |
 |---|---|---|
-| **In-place edit** | `UPDATE datasets SET ... WHERE id = ?`. `updated_at` bumps; `published_at` unchanged. Subscribers re-fetch on next sync. | Typo fixes, abstract rewording, license corrections. |
+| **In-place edit** | `UPDATE datasets SET ... WHERE id = ?`. `updated_at` bumps; `published_at` unchanged. Subscribers re-fetch on next sync. A change to the dataset's resolved data notice bumps it too, with no column of the row's own changed ([Data notices](#data-notices)). | Typo fixes, abstract rewording, license corrections. |
 | **Versioned revision** | New row with new `id`, same `lineage_id`, `revision_of` pointing at the previous row. Both rows visible until the older is retracted. | Reanalysis, methodology change, time-range extension, anything a citation should distinguish. |
 
 The schema accommodates both:

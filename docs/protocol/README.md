@@ -86,6 +86,21 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   record against its version's schema would reject it. Type it
   optional on the wire (`foo?:`) and let the reader's own code cope
   with its absence.
+- **`dataNotice.icon` is ignored when unknown, not refused.** It is an
+  open `string` like any field meant to grow, but the usual rule for
+  one (a reader refuses a value it does not know) would drop a notice
+  an operator may be legally required to show. So a reader treats an
+  unknown `icon` as absent, which draws `notice`, and shows the notice.
+  The known values are `research`, `notice` and `info`. The same
+  reasoning makes the reader lenient about the rest of the object: it
+  enforces none of the producer's length limits, which the schema
+  leaves out so they can widen, reads a `label` or `lang` it cannot
+  use as absent, removes the characters the display-line rule forbids,
+  and drops a notice only when no `text` remains after that
+  ([`CHANGELOG.md`](CHANGELOG.md) states the rule;
+  [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md) lists the
+  characters). The record's semantics are in
+  [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md).
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.
   Field *semantics* live in
@@ -630,6 +645,20 @@ yet. A subscriber that does show them follows these rules.
   no digest of their media; the `content_digest` claim
   [`CATALOG_FEDERATION_PROTOCOL.md`](../CATALOG_FEDERATION_PROTOCOL.md)
   describes is not implemented.
+- **A peer's `dataNotice` is the peer's, and its absence claims
+  nothing.** A record without `dataNotice` says the origin attached no
+  notice, not that the data is fit for any use, and a subscriber must
+  not show a notice of its own in place of a peer's or leave a peer's
+  off: a node's default notice never applies to someone else's data.
+  Show a peer's notice with the row, attributed to that peer, in its
+  words and language (`lang`), as untrusted plain text like the rest
+  of the row. The attribution is the subscriber's own text, drawn
+  outside the peer's label and never inserted into it, since a label
+  can claim anything. Isolate the label and the text from what
+  surrounds them (an element of their own with `dir="auto"`, or
+  `<bdi>`): right-to-left text, or the RLM and LRM the character rule
+  keeps, would otherwise reorder digits and punctuation around the
+  attribution.
 - **Removing a peer removes its rows.**
   `DELETE /api/v1/publish/federation/peers/:id` drops every row
   mirrored from that peer in one call. That is the response to a
@@ -642,7 +671,10 @@ yet. A subscriber that does show them follows these rules.
   that would empty the mirror. It has no equivalent for a pull that
   rewrites most of the mirror, such as every title or `weight` at
   once. A subscriber should flag such a pull for an operator to
-  check. This is not implemented yet.
+  check. This is not implemented yet. A pull that changes only
+  `dataNotice` on many rows is the expected shape of a peer rewording
+  one of its notices ([`CHANGELOG.md`](CHANGELOG.md)), and should not
+  be flagged for that alone.
 
 ## Deferred
 
