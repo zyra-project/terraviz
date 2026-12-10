@@ -349,11 +349,11 @@ export function showDisclosureBannerIfNeeded(): boolean {
  *
  * Not said at show time, because the notice is built during boot, and
  * a polite line said then (about ten seconds of speech for the
- * banner) is cut off by what follows within the second: the loading
- * screen's assertive "Ready" and the catalog search box taking focus.
- * `main.ts` calls this as the loading screen starts to fade, after
- * both. A no-op when nothing is pending, so later calls (each dataset
- * load hides the loading screen again) say nothing.
+ * banner) is cut off by what follows within the second: the catalog
+ * search box taking focus. `main.ts` calls this as the loading
+ * screen starts to fade, after that. A no-op when nothing is
+ * pending, so later calls (each dataset load hides the loading
+ * screen again) say nothing.
  */
 export function announceDisclosureBanner(): void {
   if (!launchAnnouncementPending) return

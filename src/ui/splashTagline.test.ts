@@ -130,10 +130,32 @@ describe('the splash markup and stylesheet', () => {
   const html = readFileSync(resolve(process.cwd(), 'src/index.html'), 'utf8')
   const css = readFileSync(resolve(process.cwd(), 'src/styles/loading.css'), 'utf8')
 
-  it('starts the subtitle held back, and never announced', () => {
-    const tag = html.match(/<div class="loading-subtitle"[^>]*>/)?.[0] ?? ''
-    expect(tag).toContain(`${SPLASH_TAGLINE_PENDING_ATTR}="pending"`)
-    expect(tag).toContain('aria-live="off"')
+  /** A region a screen reader reads changes in: by attribute, or by a
+   *  role or element whose implicit `aria-live` is not `off`. */
+  const LIVE = '[aria-live]:not([aria-live="off"]), [role~="status"], [role~="alert"], [role~="log"], output'
+  const splash = (): Element =>
+    new DOMParser().parseFromString(html, 'text/html').getElementById('loading-screen')!
+
+  it('starts the subtitle held back, outside every live region', () => {
+    const subtitle = splash().querySelector('.loading-subtitle')!
+    expect(subtitle.getAttribute(SPLASH_TAGLINE_PENDING_ATTR)).toBe('pending')
+    // Outside every live region, so the swap to the node's own line
+    // is not read out.
+    expect(subtitle.closest(LIVE)).toBeNull()
+  })
+
+  it('marks up one live region, its status line, and no busy flag', () => {
+    // The screen was an assertive live region marked busy, and at the
+    // end of loading NVDA in Chrome was heard to skip and start over,
+    // most likely the screen read again as the flag cleared, cut off
+    // by the search box taking focus. The markup only: main.ts can
+    // reach no test, and holds no aria-live or aria-busy of its own.
+    const screen = splash()
+    expect(screen.matches(LIVE)).toBe(false)
+    expect(screen.closest(LIVE)).toBeNull()
+    expect([...screen.querySelectorAll(LIVE)].map(e => e.id)).toEqual(['loading-status'])
+    expect(screen.hasAttribute('aria-busy')).toBe(false)
+    expect(screen.querySelector('[aria-busy]')).toBeNull()
   })
 
   it('hides it while pending, and reveals it by itself as a safety net', () => {

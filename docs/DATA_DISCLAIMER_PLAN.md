@@ -1453,10 +1453,9 @@ and the tabs stay put.
   …"), goes through the page's `#a11y-announcer`. At launch that waits
   until the loading screen starts to fade (`announceDisclosureBanner`,
   called from `main.ts`). The line is about ten seconds of speech, and
-  said as the banner is built it would be cut off by the loading
-  screen's assertive "Ready" and the search box taking focus. The badge's
-  launch line waits too. Expanding the badge announces the banner at
-  once, since focus lands on "Got it".
+  said as the banner is built it would be cut off by the search box
+  taking focus. The badge's launch line waits too. Expanding the badge
+  announces the banner at once, since focus lands on "Got it".
 
 Both measurements go through one helper, `publishLayoutPx` in
 `domUtils.ts`: a `ResizeObserver` on the element's border box, the
