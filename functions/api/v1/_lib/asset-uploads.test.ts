@@ -691,7 +691,7 @@ describe('asset source provenance invalidation', () => {
   it('does not invalidate evidence when a stale transcode stamp is rejected', async () => {
     const db = setup()
     db.sqlite.prepare("UPDATE datasets SET transcoding = 1, active_transcode_upload_id = 'OTHER' WHERE id = ?").run(id)
-    expect(await stampTranscodingForVideoSource(db.d1, id, db.upload, now)).toBe(0)
+    expect((await stampTranscodingForVideoSource(db.d1, id, db.upload, now)).changes).toBe(0)
     expect(db.read()).toMatchObject(annotations)
   })
 
@@ -709,7 +709,7 @@ describe('asset source provenance invalidation', () => {
     const db = setup()
     db.sqlite.prepare('UPDATE datasets SET published_at = ?, source_digest = ? WHERE id = ?')
       .run(now, HAPPY_DIGEST, id)
-    expect(await stampTranscodingForVideoSource(db.d1, id, db.upload, now)).toBe(1)
+    expect((await stampTranscodingForVideoSource(db.d1, id, db.upload, now)).changes).toBe(1)
     if (failure === 'rollback') {
       expect(await revertTranscodingStamp(db.d1, id, db.upload, {
         data_ref: 'r2:old-source', content_digest: null, source_digest: HAPPY_DIGEST,
@@ -1067,6 +1067,36 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
     expect(row.source_digest).toBeNull()
   })
 
+  it('revertTranscodingStamp puts back only what the stamp changed and the row still holds', async () => {
+    const { d1, sqlite } = makeDb()
+    const { revertTranscodingStamp, stampTranscodingForVideoSource } = await import('./asset-uploads')
+    const upload = uploadStub(UPLOAD_A)
+    const priorContent = `sha256:${'c'.repeat(64)}`
+    sqlite.prepare(`UPDATE datasets SET data_ref = 'r2:old.mp4', content_digest = ? WHERE id = ?`).run(priorContent, DATASET_ID)
+    const stamp = await stampTranscodingForVideoSource(d1, DATASET_ID, upload, '2026-04-29T12:01:00.000Z')
+    expect(stamp).toMatchObject({ changes: 1, prior: { data_ref: 'r2:old.mp4', content_digest: priorContent } })
+    // A data upload completed during the transcode (audited by its own
+    // route) moved the data and its digests on. A dispatch failure must
+    // not put the stamp's snapshot back over it.
+    const uploaded = `sha256:${'d'.repeat(64)}`
+    sqlite
+      .prepare(`UPDATE datasets SET data_ref = 'r2:uploaded.png', content_digest = ?, source_digest = ? WHERE id = ?`)
+      .run(uploaded, uploaded, DATASET_ID)
+    expect(await revertTranscodingStamp(d1, DATASET_ID, upload, stamp.prior!, '2026-04-29T12:02:00.000Z')).toBe(1)
+    expect(sqlite.prepare(`SELECT data_ref, content_digest, source_digest, transcoding FROM datasets WHERE id = ?`).get(DATASET_ID))
+      .toEqual({ data_ref: 'r2:uploaded.png', content_digest: uploaded, source_digest: uploaded, transcoding: null })
+
+    // On a published row the stamp leaves the data and content digest
+    // alone, so the revert does too, whatever snapshot it is handed.
+    sqlite.prepare(`UPDATE datasets SET published_at = '2026-04-29T00:00:00.000Z', data_ref = 'r2:live.m3u8', content_digest = ? WHERE id = ?`)
+      .run(priorContent, DATASET_ID)
+    const live = await stampTranscodingForVideoSource(d1, DATASET_ID, upload, '2026-04-29T12:03:00.000Z')
+    expect(live.changes).toBe(1)
+    await revertTranscodingStamp(d1, DATASET_ID, upload, { ...live.prior!, data_ref: 'r2:stale.m3u8', content_digest: null }, '2026-04-29T12:04:00.000Z')
+    expect(sqlite.prepare(`SELECT data_ref, content_digest FROM datasets WHERE id = ?`).get(DATASET_ID))
+      .toEqual({ data_ref: 'r2:live.m3u8', content_digest: priorContent })
+  })
+
   it('revertTranscodingStamp is a no-op (changes=0) when another upload has taken over', async () => {
     // Race window: we stamped UPLOAD_A, dispatch failed, but
     // meanwhile UPLOAD_B's /complete swapped the binding. The
@@ -1115,7 +1145,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       .prepare(`UPDATE datasets SET content_digest = ? WHERE id = ?`)
       .run(`sha256:${'b'.repeat(64)}`, DATASET_ID)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),
@@ -1149,7 +1179,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
     const { d1, sqlite } = makeDb()
     seedTranscodingRow(sqlite, UPLOAD_A)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),
@@ -1169,7 +1199,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
     const { d1, sqlite } = makeDb()
     seedTranscodingRow(sqlite, UPLOAD_B)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),
@@ -1203,7 +1233,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       .prepare(`UPDATE datasets SET transcoding = 0 WHERE id = ?`)
       .run(DATASET_ID)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),
@@ -1244,7 +1274,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       )
       .run('2026-04-29T12:00:00.000Z', DATASET_ID)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),
@@ -1286,7 +1316,7 @@ describe('transcoding lifecycle UPDATEs are scoped to active_transcode_upload_id
       )
       .run('2026-04-01T00:00:00.000Z', previousDigest, DATASET_ID)
     const { stampTranscodingForVideoSource } = await import('./asset-uploads')
-    const changes = await stampTranscodingForVideoSource(
+    const { changes } = await stampTranscodingForVideoSource(
       d1,
       DATASET_ID,
       uploadStub(UPLOAD_A),

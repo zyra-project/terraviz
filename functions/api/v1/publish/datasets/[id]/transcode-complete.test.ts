@@ -208,7 +208,7 @@ describe('POST .../transcode-complete — happy path', () => {
         sqlite.prepare('UPDATE asset_uploads SET claimed_digest=? WHERE id=?').run(digest, uploadId)
         const upload = await env.CATALOG_DB.prepare('SELECT * FROM asset_uploads WHERE id=?').bind(uploadId).first<AssetUploadRow>()
         if (scenario !== 'abandoned') sqlite.exec("UPDATE datasets SET start_time='2026-02-01T00:00:00Z', end_time='2026-02-02T00:00:00Z'")
-        expect(await stampTranscodingForVideoSource(env.CATALOG_DB, datasetId, upload!, '2026-10-02T12:00:00Z')).toBe(1)
+        expect((await stampTranscodingForVideoSource(env.CATALOG_DB, datasetId, upload!, '2026-10-02T12:00:00Z')).changes).toBe(1)
         if (scenario === 'new-source-failed') {
           expect(await abandonTranscoding(env.CATALOG_DB, datasetId, uploadId, '2026-10-02T12:01:00Z')).toBe(1)
           expect((await publishDataset(configured, datasetId)).ok).toBe(true)

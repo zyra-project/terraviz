@@ -523,33 +523,19 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     //    this UPDATE, changes=0 and we surface 409 instead of
     //    launching a stale workflow (PR #112 followup —
     //    asset-uploads.ts:407).
-    // Capture the pre-stamp integrity snapshot. The stamp
-    // clears (drafts) or preserves (published) content_digest
-    // and overwrites source_digest with the new claim — without
-    // capturing the prior values here, a dispatch-failure
-    // revert can only restore data_ref and leaves the row in
-    // an inconsistent "asset present, no integrity hash" shape.
-    // PR #112 followup — asset-uploads.ts:revertTranscodingStamp.
-    const priorStampState = {
-      data_ref: dataset.data_ref,
-      content_digest: dataset.content_digest,
-      source_digest: dataset.source_digest,
-      // The MP4 stamp doesn't write these, so the revert leaves
-      // them at the row's pre-stamp values (NULL on a fresh row,
-      // or the prior upload's values if this is a re-upload of an
-      // image-sequence row — in that case the revert is a no-op
-      // on the frame columns, which is what we want).
-      frame_count: dataset.frame_count,
-      frame_extension: dataset.frame_extension,
-      frame_source_filenames_ref: dataset.frame_source_filenames_ref,
-    }
-    const stamped = await stampTranscodingForVideoSource(
+    // The stamp returns the columns it may overwrite as they stood
+    // just before it, read in its own batch: the dispatch-failure
+    // revert puts back exactly those (PR #112 followup), and a
+    // snapshot taken from this handler's first read would be stale
+    // after any write landing since (found in security review).
+    const stamp = await stampTranscodingForVideoSource(
       context.env.CATALOG_DB!,
       datasetId,
       upload,
       now,
     )
-    if (stamped === 0) {
+    const priorStampState = stamp.prior
+    if (stamp.changes === 0 || !priorStampState) {
       return jsonError(
         409,
         'transcoding_in_progress',
@@ -924,22 +910,13 @@ async function handleFrameSourceComplete(
     }
   }
 
-  // Capture the pre-stamp snapshot for the revert path. All three
-  // frame columns are NULL on a fresh row; on a re-upload of an
-  // already-transcoded sequence they're the prior upload's values
-  // (the revert restores them, which is a no-op for a successful
-  // dispatch and lossless for a failed one).
+  // The stamp returns the pre-stamp snapshot the revert path puts
+  // back, read in its own batch (see the video path). All three frame
+  // columns are NULL on a fresh row; on a re-upload of an
+  // already-transcoded sequence they're the prior upload's values.
   const now = new Date().toISOString()
-  const priorStampState = {
-    data_ref: dataset.data_ref,
-    content_digest: dataset.content_digest,
-    source_digest: dataset.source_digest,
-    frame_count: dataset.frame_count,
-    frame_extension: dataset.frame_extension,
-    frame_source_filenames_ref: dataset.frame_source_filenames_ref,
-  }
   const sourceFilenamesKey = buildFrameSourceFilenamesKey(datasetId, uploadId)
-  const stamped = await stampTranscodingForFrameSource(
+  const stamp = await stampTranscodingForFrameSource(
     context.env.CATALOG_DB!,
     datasetId,
     upload,
@@ -948,7 +925,8 @@ async function handleFrameSourceComplete(
     `r2:${sourceFilenamesKey}`,
     now,
   )
-  if (stamped === 0) {
+  const priorStampState = stamp.prior
+  if (stamp.changes === 0 || !priorStampState) {
     return jsonError(
       409,
       'transcoding_in_progress',

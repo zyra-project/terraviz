@@ -29,8 +29,10 @@
  *       and is_hidden before and after, where the write changed them.
  *       404 `not_found` (the `{ error, message }` envelope) when the
  *       row is deleted before the write lands, and when it is deleted
- *       after the write but before the row is read back, in which case
- *       the write and its audit row stand. A write that changed no row
+ *       after the write, while its decorations are written or before
+ *       the row is read back, in which case the write and its audit
+ *       row stand (with no `notice`, since the row is gone; the
+ *       delete's own audit row has it). A write that changed no row
  *       for another reason is refused 409 (`concurrent_update` from a
  *       guard or the closing check, `transcoding_in_progress`) or 403
  *       when the notice re-check finds the caller may no longer take a

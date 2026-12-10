@@ -742,6 +742,12 @@ export async function markAssetUploadFailed(
  * Does not invalidate the KV snapshot or stamp the asset_uploads
  * row — `applyAssetAndMarkCompleted` below batches both into a
  * single D1 transaction.
+ *
+ * Not called by any route: `/complete` uses
+ * {@link applyAssetAndMarkCompleted}, which writes only while the
+ * upload is pending and whose route audits a data upload. Kept for
+ * the tests that exercise the apply statement directly; a new caller
+ * should use that instead (noted in security review).
  */
 export async function applyAssetToDataset(
   db: D1Database,
@@ -850,7 +856,7 @@ export async function stampTranscodingForVideoSource(
   datasetId: string,
   upload: AssetUploadRow,
   now: string,
-): Promise<number> {
+): Promise<TranscodingStamp> {
   // SQL guard mirrors the route's JS-level overlap check:
   //   • non-transcoding row → stamp (transcoding IS NULL or 0;
   //     both are idle states per the migration / type comments,
@@ -871,22 +877,24 @@ export async function stampTranscodingForVideoSource(
   //     which could start a second workflow alongside whatever
   //     workflow left the row in that shape. PR #112 followup.
   const metadata = sourceMetadataReset(upload.claimed_digest)
-  const result = await db
-    .prepare(
-      `UPDATE datasets
-         SET transcoding = 1,
-             active_transcode_upload_id = ?,
-             ${metadata.sql},
-             data_ref = CASE WHEN published_at IS NULL THEN '' ELSE data_ref END,
-             source_digest = ?,
-             content_digest = CASE WHEN published_at IS NULL THEN NULL ELSE content_digest END,
-             updated_at = ?
-       WHERE id = ?
-         AND (COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = ?)`,
-    )
-    .bind(upload.id, ...metadata.binds, upload.claimed_digest, now, datasetId, upload.id)
-    .run()
-  return result.meta?.changes ?? 0
+  return stampWithSnapshot(
+    db,
+    datasetId,
+    db
+      .prepare(
+        `UPDATE datasets
+           SET transcoding = 1,
+               active_transcode_upload_id = ?,
+               ${metadata.sql},
+               data_ref = CASE WHEN published_at IS NULL THEN '' ELSE data_ref END,
+               source_digest = ?,
+               content_digest = CASE WHEN published_at IS NULL THEN NULL ELSE content_digest END,
+               updated_at = ?
+         WHERE id = ?
+           AND (COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = ?)`,
+      )
+      .bind(upload.id, ...metadata.binds, upload.claimed_digest, now, datasetId, upload.id),
+  )
 }
 
 /**
@@ -922,7 +930,7 @@ export async function stampTranscodingForFrameSource(
   frameExtension: string,
   frameSourceFilenamesRef: string,
   now: string,
-): Promise<number> {
+): Promise<TranscodingStamp> {
   // The three `frame_*` columns are wrapped in the same
   // `published_at IS NULL` guard as `data_ref` / `content_digest`
   // so a re-upload of an already-published image-sequence row
@@ -938,35 +946,37 @@ export async function stampTranscodingForFrameSource(
   // the bundle is ready. Phase 3pf-review/E — Copilot
   // discussion suppressed-confidence #3.
   const metadata = sourceMetadataReset(upload.claimed_digest)
-  const result = await db
-    .prepare(
-      `UPDATE datasets
-         SET transcoding = 1,
-             active_transcode_upload_id = ?,
-             ${metadata.sql},
-             data_ref = CASE WHEN published_at IS NULL THEN '' ELSE data_ref END,
-             source_digest = ?,
-             content_digest = CASE WHEN published_at IS NULL THEN NULL ELSE content_digest END,
-             frame_count = CASE WHEN published_at IS NULL THEN ? ELSE frame_count END,
-             frame_extension = CASE WHEN published_at IS NULL THEN ? ELSE frame_extension END,
-             frame_source_filenames_ref = CASE WHEN published_at IS NULL THEN ? ELSE frame_source_filenames_ref END,
-             updated_at = ?
-       WHERE id = ?
-         AND (COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = ?)`,
-    )
-    .bind(
-      upload.id,
-      ...metadata.binds,
-      upload.claimed_digest,
-      frameCount,
-      frameExtension,
-      frameSourceFilenamesRef,
-      now,
-      datasetId,
-      upload.id,
-    )
-    .run()
-  return result.meta?.changes ?? 0
+  return stampWithSnapshot(
+    db,
+    datasetId,
+    db
+      .prepare(
+        `UPDATE datasets
+           SET transcoding = 1,
+               active_transcode_upload_id = ?,
+               ${metadata.sql},
+               data_ref = CASE WHEN published_at IS NULL THEN '' ELSE data_ref END,
+               source_digest = ?,
+               content_digest = CASE WHEN published_at IS NULL THEN NULL ELSE content_digest END,
+               frame_count = CASE WHEN published_at IS NULL THEN ? ELSE frame_count END,
+               frame_extension = CASE WHEN published_at IS NULL THEN ? ELSE frame_extension END,
+               frame_source_filenames_ref = CASE WHEN published_at IS NULL THEN ? ELSE frame_source_filenames_ref END,
+               updated_at = ?
+         WHERE id = ?
+           AND (COALESCE(transcoding, 0) = 0 OR active_transcode_upload_id = ?)`,
+      )
+      .bind(
+        upload.id,
+        ...metadata.binds,
+        upload.claimed_digest,
+        frameCount,
+        frameExtension,
+        frameSourceFilenamesRef,
+        now,
+        datasetId,
+        upload.id,
+      ),
+  )
 }
 
 /**
@@ -1028,6 +1038,36 @@ export interface TranscodingStampSnapshot {
   frame_source_filenames_ref: string | null
 }
 
+/** A transcoding stamp's outcome: how many rows it changed (0 when
+ *  another upload holds the row) and the columns it may overwrite as
+ *  they stood just before it, read in the stamp's own batch, which is
+ *  what the revert puts back. Read there rather than by the route
+ *  before its checks, since a write landing between the two would
+ *  otherwise be undone by a revert restoring the older value (found in
+ *  security review). Null only when the row is gone. */
+export interface TranscodingStamp {
+  changes: number
+  prior: TranscodingStampSnapshot | null
+}
+
+async function stampWithSnapshot(
+  db: D1Database,
+  datasetId: string,
+  stamp: D1PreparedStatement,
+): Promise<TranscodingStamp> {
+  const [read, write] = await db.batch([
+    db
+      .prepare(
+        `SELECT data_ref, content_digest, source_digest, frame_count, frame_extension, frame_source_filenames_ref
+           FROM datasets WHERE id = ?`,
+      )
+      .bind(datasetId),
+    stamp,
+  ])
+  const prior = ((read.results ?? []) as TranscodingStampSnapshot[])[0] ?? null
+  return { changes: write.meta?.changes ?? 0, prior }
+}
+
 /**
  * Compensating update for the dispatch-failure path: revert the
  * transcoding stamp set by `stampTranscodingForVideoSource` so
@@ -1066,23 +1106,34 @@ export async function revertTranscodingStamp(
   // Do not resurrect annotations invalidated when a distinct source was
   // accepted. A curator may have edited them since the stamp; restoring an
   // old snapshot could overwrite that decision. Unknown is the safe fallback.
+  //
+  // Each column is put back only where the stamp changed it and the row
+  // still holds what the stamp wrote: the stamp leaves a published row's
+  // data, content digest and frame columns alone, so the revert does
+  // too, and a draft's data and content digest only while they are
+  // still the stamp's '' and NULL. Writing the snapshot back
+  // unconditionally replaced a published row's data, silently, when a
+  // write landed between the route's read and its stamp, and undid an
+  // audited data upload completed during the transcode (found in
+  // security review).
   const result = await db
     .prepare(
       `UPDATE datasets
          SET transcoding = NULL,
              active_transcode_upload_id = NULL,
-             data_ref = ?,
-             content_digest = ?,
-             source_digest = ?,
-             frame_count = ?,
-             frame_extension = ?,
-             frame_source_filenames_ref = ?,
+             data_ref = CASE WHEN published_at IS NULL AND data_ref = '' THEN ? ELSE data_ref END,
+             content_digest = CASE WHEN published_at IS NULL AND content_digest IS NULL THEN ? ELSE content_digest END,
+             source_digest = CASE WHEN source_digest IS ? THEN ? ELSE source_digest END,
+             frame_count = CASE WHEN published_at IS NULL THEN ? ELSE frame_count END,
+             frame_extension = CASE WHEN published_at IS NULL THEN ? ELSE frame_extension END,
+             frame_source_filenames_ref = CASE WHEN published_at IS NULL THEN ? ELSE frame_source_filenames_ref END,
              updated_at = ?
        WHERE id = ? AND active_transcode_upload_id = ?`,
     )
     .bind(
       prior.data_ref,
       prior.content_digest,
+      upload.claimed_digest,
       prior.source_digest,
       prior.frame_count,
       prior.frame_extension,

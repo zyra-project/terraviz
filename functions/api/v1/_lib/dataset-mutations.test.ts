@@ -326,7 +326,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
       const { env, sqlite, id, row } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
       if (failure === 'published-abandon') expect(await publishDataset(env, id)).toMatchObject({ ok: true })
       const replacement = upload(id)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).toBe(1)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).changes).toBe(1)
       const pending = await getDatasetById(env.CATALOG_DB, id)
       expect(pending).toMatchObject({ ...unknown, transcoding: 1 })
       expect(await updateDataset(env, PUBLISHER, id, {
@@ -366,7 +366,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
     ] satisfies DatasetDraftBody[])('rejects setting/reaffirming an assertion or evidence even for same-source transcodes: %j', async patch => {
       const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4' })
       sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)).toBe(1)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)).changes).toBe(1)
       const pending = await getDatasetById(env.CATALOG_DB, id)
       expect(pending).toMatchObject({ bbox_provenance: assertion.bbox_provenance, temporal_semantics: 'represented' })
       expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({
@@ -409,7 +409,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
         const sqls = statements.map(st => (st as unknown as { __sql: string }).__sql)
         if (!stamped && sqls.some(sql => sql.startsWith('UPDATE datasets SET'))) {
           stamped = true
-          expect(await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).toBe(1)
+          expect((await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).changes).toBe(1)
         }
         return batch(statements)
       })
@@ -686,7 +686,7 @@ describe('updateDataset — slug lock', () => {
 
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.abstract).toBe('Edited while published.')
+    expect(result.dataset?.abstract).toBe('Edited while published.')
     expect(await storedSlug(env, ds.id)).toBe(ds.slug)
   })
 
@@ -721,8 +721,8 @@ describe('updateDataset', () => {
     const result = await updateDataset(env, ADMIN, created.dataset.id, { title: 'Updated' })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Updated')
-    expect(result.dataset.abstract).toBe('Original abstract')
+    expect(result.dataset?.title).toBe('Updated')
+    expect(result.dataset?.abstract).toBe('Original abstract')
   })
 
   it('invalidates the KV snapshot when the row is currently published', async () => {
@@ -867,7 +867,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Renamed during transcode')
+    expect(result.dataset?.title).toBe('Renamed during transcode')
   })
 
   it('allows format updates after transcoding clears', async () => {
@@ -886,7 +886,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.format).toBe('image/png')
+    expect(result.dataset?.format).toBe('image/png')
   })
 
   it('rejects data_ref mutation while the row is mid-transcode', async () => {

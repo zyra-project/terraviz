@@ -198,6 +198,13 @@ export interface DraftCreateFailure {
 }
 export type DraftCreateOutcome = DraftCreateResult | DraftCreateFailure
 
+/** An update's outcome. Its `dataset` is null when a delete landed after
+ *  the write committed: the write stands, so the route audits it and
+ *  then answers 404, and the type makes every reader say so. */
+export type UpdateOutcome =
+  | DraftCreateFailure
+  | (Omit<DraftCreateResult, 'dataset'> & { dataset: DatasetRow | null })
+
 /**
  * Apply the role-aware *mutation* predicate to an existing query.
  * Returns the WHERE fragment + binds to splice into the caller's
@@ -814,7 +821,7 @@ export async function updateDataset(
   id: string,
   body: DatasetDraftBody,
   deps: MutationDeps = {},
-): Promise<DraftCreateOutcome> {
+): Promise<UpdateOutcome> {
   const errors = validateDraftUpdate(body)
   if (errors.length) return { ok: false, status: 400, errors }
 
@@ -1325,7 +1332,23 @@ export async function updateDataset(
       }
     }
   }
-  await replaceDecorations(db, id, body)
+  try {
+    await replaceDecorations(db, id, body)
+  } catch (err) {
+    // The UPDATE has committed. A delete landing while the decorations
+    // are written makes the next insert fail its foreign key: the write
+    // stands and must still be audited, so it is reported like a row
+    // deleted before the read-back (found in review). Anything else,
+    // with the row still there, is a real failure.
+    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+    if (present) throw err
+    return {
+      ok: true,
+      dataset: null,
+      ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+      ...(changed ? { changed } : {}),
+    }
+  }
 
   // If the row is currently published, mutating it changes what
   // public consumers see — invalidate the snapshot so the next
@@ -1345,7 +1368,7 @@ export async function updateDataset(
     ok: true,
     // Null only when a delete landed after the write committed: the
     // route still audits the write and then answers 404.
-    dataset: after!,
+    dataset: after,
     ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
     ...(changed ? { changed } : {}),
   }
@@ -1551,20 +1574,20 @@ export async function retractDataset(
  *  here and twice there. Both are bounded, and that is what matters.
  *
  *  SQLite's `length` and `substr` stop at a NUL while `json_object`
- *  writes the whole value, so a value with a NUL near its start reads
- *  as short and would be recorded whole: at 2 MB the audit INSERT, and
- *  with it the delete, would fail. Such a value is cut by its UTF-8
- *  length instead (more than 4 bytes a character is more characters
- *  than the cap), and the marker gives its size in bytes, since its
- *  length in characters is the one thing SQLite cannot report. The
- *  validators refuse a NUL in what a publisher writes, so only a row
- *  older than them can hold one. `column` is a fixed name, never input. */
+ *  writes the whole value, so a value holding one reads as short: at
+ *  2 MB its audit INSERT, and with it the delete, would fail. So any
+ *  value with a NUL in its bytes is recorded as the text before the
+ *  NUL, cut to the cap, and marked with its whole size in bytes, the
+ *  one length SQLite can report for it (found in review). A title is
+ *  refused with a NUL in it; `data_ref` and `legacy_id` are not checked
+ *  for one, but are capped well below the size that matters.
+ *  `column` is a fixed name, never input. */
 function auditText(column: string): string {
   const bytes = `length(CAST(${column} AS BLOB))`
-  return `(CASE WHEN length(${column}) > ${AUDIT_TEXT_MAX}` +
-    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || (length(${column}) - ${AUDIT_TEXT_MAX}) || ' more characters]'` +
-    ` WHEN ${bytes} > ${AUDIT_TEXT_MAX * 4}` +
+  return `(CASE WHEN instr(CAST(${column} AS BLOB), x'00') > 0` +
     ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || ${bytes} || ' bytes in all]'` +
+    ` WHEN length(${column}) > ${AUDIT_TEXT_MAX}` +
+    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || (length(${column}) - ${AUDIT_TEXT_MAX}) || ' more characters]'` +
     ` ELSE ${column} END)`
 }
 

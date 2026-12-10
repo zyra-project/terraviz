@@ -50,8 +50,9 @@ and no node has one until an admin creates it, so this lands dark.
   resolves to. A delete writes its row in its own batch, with what
   identified the row it removed; an update records the slug, title,
   `data_ref`, `legacy_id`, visibility and hidden flag it changed, before
-  and after; a data upload and `/transcode-complete` now write a row
-  (an upload wrote none before). Any string an audit row records is cut
+  and after; a data upload now writes a row (it wrote none), and
+  `/transcode-complete`'s records the data it replaced and the
+  digest. Any string an audit row records is cut
   at 1,024 characters. The queries are in
   [`docs/CATALOG_PUBLISHING_TOOLS.md`](docs/CATALOG_PUBLISHING_TOOLS.md).
 - **Behaviour change (publish API):**
@@ -74,19 +75,26 @@ and no node has one until an admin creates it, so this lands dark.
   - `/asset/{upload_id}/complete` writes the dataset only while the
     upload is pending. A call that loses the race to settle it writes
     nothing and answers as a later call would: 200 `idempotent`, 409
-    `upload_failed`, 404 if the dataset went with it, or 409 `conflict`
-    if nothing applied it. It answered 200 "completed" before, even for
-    an upload the other call had failed.
+    `upload_failed`, or 404 if the dataset went with it. It answered
+    200 "completed" before, even for an upload the other call had
+    failed.
 - **Operators, before upgrading:** a stored value outside the title or
   facet rules blocks every save that sends it, and a title blocks
   publishing. Find them, and fix each through the portal or the CLI
-  (a PUT of `categories` replaces the whole set):
+  (a PUT of `categories` replaces the whole set). The `GLOB` matches
+  the control characters the rules refuse (every C0 control but tab,
+  LF and CR, and DEL). SQLite counts code points where the rules count
+  UTF-16 units, so a name or title with emoji in it is refused at a
+  smaller count than these show; a value just under a bound may still
+  be refused.
 
   ```sql
   SELECT id, length(title) AS chars FROM datasets
-   WHERE length(title) > 1024 OR instr(title, char(11)) > 0 OR instr(title, char(12)) > 0;
+   WHERE length(title) > 1024
+      OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
   SELECT dataset_id, facet FROM dataset_categories
-   WHERE length(facet) NOT BETWEEN 1 AND 80;
+   WHERE length(facet) NOT BETWEEN 1 AND 80
+      OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
   SELECT dataset_id, COUNT(DISTINCT facet) AS facets FROM dataset_categories
    GROUP BY dataset_id HAVING COUNT(DISTINCT facet) > 32;
   ```

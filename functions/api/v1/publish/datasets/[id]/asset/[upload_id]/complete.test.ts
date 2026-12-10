@@ -1677,6 +1677,45 @@ describe('POST .../asset/{upload_id}/complete — video transcode dispatch (3pd)
     expect(upload.status).toBe('pending')
   })
 
+  it.each([true, false])(
+    'keeps data written between its read and its stamp when dispatch fails (published=%s)',
+    async published => {
+      const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: published })
+      sqlite.prepare(`UPDATE datasets SET data_ref = ? WHERE id = ?`).run(`r2:videos/${datasetId}/A/master.m3u8`, datasetId)
+      // Another write moves the data after the route's first read and
+      // before its stamp. The revert used to put back the route's
+      // stale read, replacing that data with no audit row (found in
+      // security review): a published row's, which the stamp never
+      // touched, and a draft's, which the stamp blanked.
+      const moved = `r2:videos/${datasetId}/X/master.m3u8`
+      const db = asD1(sqlite)
+      let raced = false
+      const racing = {
+        ...db,
+        prepare(sql: string) {
+          if (!raced && sql.includes('SET transcoding = 1')) {
+            raced = true
+            sqlite.prepare(`UPDATE datasets SET data_ref = ? WHERE id = ?`).run(moved, datasetId)
+          }
+          return db.prepare(sql)
+        },
+      }
+      insertPending(sqlite, {
+        uploadId: 'UP-RACE-REVERT', datasetId, kind: 'data', target: 'r2',
+        target_ref: `r2:uploads/${datasetId}/${'X'.repeat(26)}/source.mp4`,
+        mime: 'video/mp4', claimed_digest: HELLO_DIGEST,
+      })
+      const env = { CATALOG_DB: racing as typeof db, CATALOG_KV: kv, MOCK_R2: 'true' }
+      const res = await completeHandler(ctx({ env, datasetId, uploadId: 'UP-RACE-REVERT' }))
+      expect(raced).toBe(true)
+      expect(res.status).toBe(503)
+      expect(sqlite.prepare(`SELECT data_ref, transcoding FROM datasets WHERE id = ?`).get(datasetId)).toEqual({
+        data_ref: moved,
+        transcoding: null,
+      })
+    },
+  )
+
   it('returns 503 github_dispatch_unconfigured when neither real config nor mock is set', async () => {
     const { sqlite, datasetId, kv } = setupEnv({ datasetPublished: false })
     const env = {

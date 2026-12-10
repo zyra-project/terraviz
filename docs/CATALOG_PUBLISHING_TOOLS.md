@@ -847,16 +847,17 @@ row's `data_ref` as it stood, so an operator following a dataset
 queries both `$.data_ref` and `$.changed.data_ref`. A video or
 image-sequence upload to a draft blanks the draft's `data_ref` when
 its transcode starts and records nothing then, so the transcode's row
-records `from: ''`; the step only takes data away from a row no
-visitor sees. A digest is the
+records `from: ''`; a failed dispatch's revert puts back only what that
+stamp took, nothing on a published row. Neither puts data on a row, so
+neither shows a dataset without its notice. A digest is the
 same for the same bytes on any row, so that is how data moved onto a
 row whose `data_ref` names the row is matched; it follows the same
 bytes and nothing more, so a move by someone avoiding it (a byte
 changed, an image sequence's files renamed) is followed by the actor
 and the order of the rows instead. Any string an audit
 row records is cut at 1,024 characters and marked, so no row is too
-large to write (the delete's in SQL, by code points, and by UTF-8
-length for a value holding a NUL). That is how a dataset moved onto a row without a
+large to write (the delete's in SQL, by code points; a value holding a
+NUL is recorded up to it and marked with its size in bytes). That is how a dataset moved onto a row without a
 notice is followed, a step the removal gate does not refuse
 (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
 Dataset responses on the publisher API carry the decision columns

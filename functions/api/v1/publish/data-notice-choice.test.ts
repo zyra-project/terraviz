@@ -1096,19 +1096,22 @@ describe('what the audit records of each row (question 19)', () => {
     const id = await make(env, ADMIN)
     const long = (lead: string) => lead + 'x'.repeat(5000)
     const cut = (lead: string) => `${long(lead).slice(0, 1024)}… [${long(lead).length - 1024} more characters]`
-    // SQLite's length() stops at the NUL, so only the byte length can
-    // see that this title is 3 MB, which would make the delete's batch
-    // fail with its audit row (found in review).
-    const nul = 'ab\u0000' + 'x'.repeat(3_000_000)
+    // SQLite's length() stops at the NUL, so this title reads as two
+    // characters long while json_object() writes all 1.9 MB of it,
+    // near D1's 2 MB cap, which would make the delete's batch fail
+    // with its audit row (found in review). A short value holding a NUL
+    // is cut at the NUL and marked too, so no NUL value is recorded
+    // whole.
+    const nul = 'ab\u0000' + 'x'.repeat(1_900_000)
     sqlite
       .prepare(`UPDATE datasets SET slug = ?, legacy_id = ?, data_ref = ?, content_digest = ?, source_digest = ?, title = ? WHERE id = ?`)
-      .run(long('s'), long('l'), long('d'), long('c'), long('g'), nul, id)
+      .run(long('s'), 'L\u0000tail', long('d'), long('c'), long('g'), nul, id)
     expect((await del(env, id)).status).toBe(200)
     const row = sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.delete'`).get() as { metadata_json: string }
     expect(row.metadata_json.length).toBeLessThan(10_000)
     expect(JSON.parse(row.metadata_json)).toMatchObject({
       slug: cut('s'),
-      legacy_id: cut('l'),
+      legacy_id: 'L… [6 bytes in all]',
       data_ref: cut('d'),
       content_digest: cut('c'),
       source_digest: cut('g'),
@@ -1123,6 +1126,42 @@ describe('what the audit records of each row (question 19)', () => {
     const res = await put(racing, id, { title: 'Renamed' })
     expect(res.status).toBe(404)
     expect(await res.json()).toMatchObject({ error: 'not_found' })
+    expect(audits(sqlite, 'dataset.update')).toEqual([])
+  })
+
+  it('audits a write that committed, then answers 404 when the row was deleted while its decorations were written', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    // The delete lands after the UPDATE's batch, before the decoration
+    // inserts, which then fail their foreign key: the write stands.
+    const racing = raceBefore(env, sqlite, 'DELETE FROM dataset_categories', `DELETE FROM datasets WHERE id = '${id}'`)
+    const res = await put(racing, id, {
+      slug: 'smoke-moved',
+      categories: { Theme: ['Air'] },
+      keywords: ['smoke'],
+      tags: ['wildfire'],
+    })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
+    const [row] = audits(sqlite, 'dataset.update')
+    expect(row.metadata).toMatchObject({ changed: { slug: { from: expect.any(String), to: 'smoke-moved' } } })
+    // The row is gone, so its audit row cannot say which notice it
+    // resolved to; the delete's own row, written first, does.
+    expect(row.metadata).not.toHaveProperty('notice')
+  })
+
+  it('still fails a decorations write that fails while the row is there', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    const db = env.CATALOG_DB
+    const failing = {
+      ...db,
+      prepare(sql: string) {
+        if (sql.startsWith('INSERT INTO dataset_keywords')) throw new Error('D1 is down')
+        return db.prepare(sql)
+      },
+    }
+    await expect(put({ ...env, CATALOG_DB: failing as typeof db }, id, { keywords: ['smoke'] })).rejects.toThrow('D1 is down')
     expect(audits(sqlite, 'dataset.update')).toEqual([])
   })
 
