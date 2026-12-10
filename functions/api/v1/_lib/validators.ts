@@ -876,12 +876,14 @@ function validateCategories(value: unknown, errors: ValidationError[]): void {
   }
   let total = 0
   const facets = Object.entries(value as Record<string, unknown>)
-  // Facet names were unbounded, and the decorations are written after
-  // the row: a facet name too large for D1 failed that write with the
-  // row already changed, so a move landed with a 500 and no audit row
-  // (found in review). The names are held to the values' length, 1-80
+  // Facet names were unbounded, and the decorations were then written
+  // after the row: a facet name too large for D1 failed that write with
+  // the row already changed, so a move landed with a 500 and no audit
+  // row (found in review). They are in the row's batch now, so such a
+  // failure takes the row with it, but a body is still refused before
+  // anything is written: the names are held to the values' length, 1-80
   // characters, and refused with a control character in them, and the
-  // facets are bounded in number, before anything is written.
+  // facets are bounded in number.
   if (facets.length > MAX_CATEGORY_FACETS) {
     errors.push(err('categories', 'too_many_facets', `Datasets may have at most ${MAX_CATEGORY_FACETS} category facets.`))
     return

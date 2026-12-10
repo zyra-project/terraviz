@@ -8,7 +8,9 @@
  * snapshot. The row stays put as a tombstone for the audit trail
  * and federation tombstone fan-out (Phase 4). The public read
  * endpoint already filters retracted rows out (see Commit B's
- * `listPublicDatasets`).
+ * `listPublicDatasets`). The `dataset.retract` audit row is written in
+ * the retract's own batch; a row deleted after it was read answers 404
+ * and is not audited.
  */
 
 import type { CatalogEnv } from '../../../_lib/env'

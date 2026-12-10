@@ -16,6 +16,40 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1b, server)
+
+The two server changes 1b needs before visitors are shown a notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+migration, and no change to the public wire.
+
+- **Audit:** every `dataset.*` audit row (create, update, publish,
+  retract, delete, a data upload's `/complete`, and both transcode
+  callbacks) is now written in its write's own D1 batch, under the
+  write's own condition. The row exists exactly when the change lands:
+  a change that cannot write its audit row does not land, and a change
+  held back writes none. Before, all but the delete's were written
+  after the change, best effort. Values the row records from the
+  dataset, such as `changed.data_ref.from`, are read in that batch, so
+  `/transcode-complete` records what the swap actually replaced.
+- **Decorations in the same batch:** a dataset's categories, keywords
+  and tags are written with the row and its audit row, or not at all.
+  A `PUT` naming 6 categories, 20 keywords and 20 tags made 55 to 58 D1
+  calls, past the 50 the Workers Free plan allows a request, and could
+  save the row and stop partway through its tags with no audit row. It
+  now makes the same few calls whatever it names.
+- **Publishing (behaviour change):** the data-notice rule now asks what
+  a visitor would be shown. An undecided dataset is refused (400
+  `required` on `data_notice`) when the node's default notice is one
+  the library marks `unreadable`, where it was allowed. A dataset
+  assigned an entry marked `unreadable` is refused with a new code,
+  400 `unreadable` on `data_notice`, whose message names the entry; it
+  was published. Fix the entry in the library (an admin saving it again
+  with every field), or choose another. An entry marked `unknown-icon`
+  is shown, and does not hold a publish back.
+- **Behaviour change (publish API):** `POST /publish/datasets/{id}/retract`
+  answers 404 `not_found` for a dataset deleted while the request ran;
+  it failed with a 500.
+
 ## Unreleased - Data notices (Phase 1a)
 
 Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),

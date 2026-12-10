@@ -8,10 +8,15 @@
  * `validateForPublish` rule set (see `validators.ts`); on success
  * stamps `published_at` and invalidates the KV catalog snapshot so
  * the next public read sees the change. That includes the data-notice
- * rule (`docs/DATA_DISCLAIMER_PLAN.md`): on a node whose library holds
- * a notice, a dataset with no decision is refused (400, field
- * `data_notice`, code `required`) unless the node shows its default on
- * undecided datasets.
+ * rule (`docs/DATA_DISCLAIMER_PLAN.md`), which asks what a visitor
+ * would be shown: on a node whose library holds a notice, a dataset
+ * with no decision is refused (400, field `data_notice`, code
+ * `required`) unless the node shows a default a reader can draw on
+ * undecided datasets; and a dataset assigned an entry a reader cannot
+ * draw is refused (400, field `data_notice`, code `unreadable`, the
+ * message naming the entry). The `dataset.publish` audit row is
+ * written in the publish's own batch, so it exists exactly when the
+ * row goes public.
  *
  * Community publishers can only publish their own rows; staff see
  * everything. 404 — same as GET — when the row isn't visible.

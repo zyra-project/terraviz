@@ -21,18 +21,18 @@
  *       `unreadable`) unless the dataset already holds it, and a write
  *       whose notice moved between the server's own read and its write
  *       in this request is refused 409 `concurrent_update`, with
- *       nothing written; sending it again is safe. The audit row
- *       carries the notice the row resolves to after the write; the
+ *       nothing written; sending it again is safe. The audit row,
+ *       written in the write's own batch with the categories, keywords
+ *       and tags, so all of them land together or none does, carries
+ *       the notice the row resolves to after the write; the
  *       old and new choice and the notice it resolved to before, when
  *       the choice changed; the draft fields the body named (other keys
  *       only counted); and the slug, title, data, legacy_id, visibility
  *       and is_hidden before and after, where the write changed them.
  *       404 `not_found` (the `{ error, message }` envelope) when the
  *       row is deleted before the write lands, and when it is deleted
- *       after the write, while its decorations are written or before
- *       the row is read back, in which case the write and its audit
- *       row stand (with no `notice`, since the row is gone; the
- *       delete's own audit row has it). A write that changed no row
+ *       after the write's batch commits, before the row is read back,
+ *       in which case the write and its audit row stand. A write that changed no row
  *       for another reason is refused 409 (`concurrent_update` from a
  *       guard or the closing check, `transcoding_in_progress`) or 403
  *       when the notice re-check finds the caller may no longer take a
