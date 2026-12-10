@@ -40,6 +40,8 @@ import { logger } from '../utils/logger'
 import { emit } from '../analytics'
 import { t } from '../i18n'
 import { announcePolite } from '../ui/domUtils'
+import { noticeIcon } from '../ui/dataNoticeUI'
+import type { DataNoticeIcon } from '../types/data-notice'
 import { maxVideoPanels } from '../utils/deviceCapability'
 
 /** Map the internal ViewLayout string into the bucket the analytics
@@ -135,6 +137,10 @@ export interface ViewportManagerCallbacks {
 export interface PanelSubject {
   surface: string | null
   volume: string | null
+  /** The data notice the surface dataset carries, by its label (the
+   *  app's default for one without), and its icon, which the panel's
+   *  indicator shows (`docs/DATA_DISCLAIMER_PLAN.md`, multi-globe). */
+  notice?: { label: string; icon: DataNoticeIcon } | null
 }
 
 /**
@@ -144,7 +150,10 @@ export interface PanelSubject {
  * only what differs between globes.
  */
 export function globeLabel(subject: PanelSubject, index: number, count: number): string {
-  const surface = subject.surface || t('viewport.globe.earth')
+  const title = subject.surface || t('viewport.globe.earth')
+  const surface = subject.notice
+    ? t('viewport.globe.withNotice', { surface: title, label: subject.notice.label })
+    : title
   const shown = subject.volume
     ? t('viewport.globe.withVolume', { surface, volume: subject.volume })
     : surface
@@ -176,6 +185,25 @@ const NOTICE_TEXT = {
     spoken: t('viewport.panel.timeMismatchSpoken', { date }),
   }),
 } satisfies Record<NoticeKind, (date: string) => { shown: string; spoken: string | null }>
+
+/**
+ * Put a notice's icon on a panel's indicator, or take it off. The icon
+ * is decoration (`aria-hidden`): the globe's own name carries the
+ * label, and the strip names the panels each notice is on. It matches
+ * the strip's icon, so a sighted visitor can tell which panels carry
+ * which notice at a glance. Rewritten only when the icon changes.
+ */
+export function markIndicatorNotice(
+  indicator: HTMLElement,
+  notice: { icon: DataNoticeIcon } | null,
+): void {
+  const current = indicator.querySelector<SVGSVGElement>('svg.data-notice-icon')
+  const want = notice ? `data-notice-icon--${notice.icon}` : null
+  if (current && want && current.classList.contains(want)) return
+  current?.remove()
+  indicator.classList.toggle('viewport-indicator--noticed', notice !== null)
+  if (notice) indicator.append(noticeIcon(notice.icon, indicator.ownerDocument))
+}
 
 /** What a screen reader hears when a panel becomes the active one. */
 export function activePanelAnnouncement(index: number, title: string | null): string {
@@ -445,8 +473,9 @@ export class ViewportManager {
   setPanelSubject(slot: number, subject: PanelSubject): void {
     const vp = this.viewports[slot]
     if (!vp) return
-    vp.subject = { surface: subject.surface, volume: subject.volume }
+    vp.subject = { surface: subject.surface, volume: subject.volume, notice: subject.notice ?? null }
     vp.renderer.setCanvasDescription(globeLabel(vp.subject, slot, this.viewports.length))
+    markIndicatorNotice(vp.indicator, vp.subject.notice ?? null)
   }
 
   /** Name every globe again, after the count or the subjects change. */

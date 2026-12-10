@@ -15,6 +15,9 @@ import {
   DATA_NOTICE_SEEN_STORAGE_KEY,
   DATA_NOTICE_TEXT_ID,
   INFO_PANEL_NOTICED_CLASS,
+  noticeMarkerHtml,
+  noticeTextHtml,
+  titleWithNotice,
   INFO_PANEL_STRIP_CLASS,
   applyInfoPanelMode,
   createDataNoticeStrip,
@@ -282,12 +285,20 @@ describe('createDataNoticeStrip', () => {
     expect(body.getAttribute('lang')).toBe('en')
   })
 
-  it('writes lang="" for a notice without a language, and the default label for one without a label', () => {
+  it('writes lang="" for a notice without a language', () => {
     const { strip } = make()
-    strip.update({ notices: [{ ...smoke(), notice: { ...GSL, label: null, lang: null } }], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [{ ...smoke(), notice: { ...GSL, lang: null } }], panelCount: 1, mode: 'full' })
+    expect(button(strip).querySelector('.data-notice-label')!.getAttribute('lang')).toBe('')
+    expect(text(strip).querySelector('.data-notice-body')!.getAttribute('lang')).toBe('')
+  })
+
+  it("writes the app's default label for a notice without one, in the page's language", () => {
+    const { strip } = make()
+    strip.update({ notices: [{ ...smoke(), notice: { ...GSL, label: null, lang: 'fr' } }], panelCount: 1, mode: 'full' })
     const label = button(strip).querySelector<HTMLElement>('.data-notice-label')!
     expect(label.textContent).toBe('Data notice')
-    expect(label.getAttribute('lang')).toBe('')
+    expect(label.hasAttribute('lang')).toBe(false)
+    expect(text(strip).querySelector('.data-notice-body')!.getAttribute('lang')).toBe('fr')
   })
 
   it('never writes markup from the operator', () => {
@@ -398,8 +409,16 @@ describe('createDataNoticeStrip', () => {
       'Provisional,  · panel 4. ',
     ])
     const heads = [...text(strip).querySelectorAll('.data-notice-entry-head')].map(h => h.textContent)
-    expect(heads).toEqual(['RESEARCH PURPOSES ONLY, panels 2 and 3', 'Provisional, panel 4'])
+    expect(heads).toEqual(['RESEARCH PURPOSES ONLY,  · panels 2 and 3', 'Provisional,  · panel 4'])
     expect([...text(strip).querySelectorAll('.data-notice-body')].map(b => b.textContent)).toEqual([GSL.text, PROVISIONAL.text])
+  })
+
+  it('heads no text with the label the button above already gives, for one wording', () => {
+    const { strip } = make()
+    strip.update({ notices: [smoke(0), { ...smoke(1), datasetId: 'SMOKE2' }], panelCount: 2, mode: 'full' })
+    expect(button(strip).textContent).toContain('panels 1 and 2')
+    expect(text(strip).querySelector('.data-notice-entry-head')).toBeNull()
+    expect(text(strip).textContent).toBe(GSL.text)
   })
 
   it('makes the text a named, focusable region only when it scrolls', async () => {
@@ -419,6 +438,31 @@ describe('createDataNoticeStrip', () => {
     await new Promise(r => requestAnimationFrame(() => r(null)))
     expect(t.hasAttribute('tabindex')).toBe(false)
     expect(t.hasAttribute('role')).toBe(false)
+  })
+})
+
+describe('catalog markers', () => {
+  it("names a dataset with its notice's label, and alone without one", () => {
+    expect(titleWithNotice('HRRR Smoke', GSL)).toBe('HRRR Smoke, RESEARCH PURPOSES ONLY')
+    expect(titleWithNotice('HRRR Smoke', { ...GSL, label: null })).toBe('HRRR Smoke, Data notice')
+    expect(titleWithNotice('Sea Surface Temperature', undefined)).toBe('Sea Surface Temperature')
+  })
+
+  it('writes the marker and full text as text, in the notice\'s language', () => {
+    const hostile: DataNotice = { label: '<img src=x onerror=alert(1)>', text: '<b>bold</b> & "quoted"', lang: 'es', icon: 'notice' }
+    const host = document.createElement('div')
+    host.innerHTML = noticeMarkerHtml(hostile, 'browse-card-notice') + noticeTextHtml(hostile, 'browse-card-notice-text')
+    expect(host.querySelector('img, b')).toBeNull()
+    const marker = host.querySelector('.browse-card-notice')!
+    expect(marker.classList.contains('data-notice-marker')).toBe(true)
+    expect(marker.querySelector('svg.data-notice-icon--notice')!.getAttribute('aria-hidden')).toBe('true')
+    const label = marker.querySelector('.data-notice-label')!
+    expect(label.textContent).toBe(hostile.label)
+    expect(label.getAttribute('lang')).toBe('es')
+    expect(label.getAttribute('dir')).toBe('auto')
+    const text = host.querySelector('.browse-card-notice-text')!
+    expect(text.textContent).toBe(hostile.text)
+    expect(text.getAttribute('lang')).toBe('es')
   })
 })
 

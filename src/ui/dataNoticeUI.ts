@@ -299,6 +299,55 @@ export function operatorText(doc: Document, tag: string, className: string, text
   return el
 }
 
+/**
+ * A notice's label as an element: the operator's words in their own
+ * language and direction, or, for a notice without one, the app's
+ * default label in the page's language, which the notice's `lang`
+ * would mislabel.
+ */
+export function noticeLabelElement(doc: Document, notice: DataNotice): HTMLElement {
+  if (notice.label !== null) return operatorText(doc, 'span', 'data-notice-label', notice.label, notice.lang)
+  const el = doc.createElement('span')
+  el.className = 'data-notice-label'
+  el.textContent = t('dataNotice.label.default')
+  return el
+}
+
+// --- Catalog markers -------------------------------------------------
+
+/**
+ * A dataset's name on a catalog surface, with its notice's label when
+ * it carries one ("HRRR Smoke, RESEARCH PURPOSES ONLY"): for a card's,
+ * the hero's or a timeline row's accessible name, and a tooltip. The
+ * label is how a visitor tells a research run from an operational
+ * product before loading either.
+ */
+export function titleWithNotice(title: string, notice: DataNotice | null | undefined): string {
+  return notice ? t('dataNotice.titleWithLabel', { title, label: noticeLabel(notice) }) : title
+}
+
+/**
+ * A notice as a small marker for a catalog surface, as markup: the icon
+ * and the label, written as text and serialised, so the operator's
+ * words cannot become markup. `className` names the surface's own
+ * marker class; the stylesheet never cuts the label.
+ */
+export function noticeMarkerHtml(notice: DataNotice, className: string, doc: Document = document): string {
+  const marker = doc.createElement('span')
+  marker.className = `data-notice-marker ${className}`
+  marker.append(noticeIcon(notice.icon, doc), noticeLabelElement(doc, notice))
+  return marker.outerHTML
+}
+
+/**
+ * A notice's full text for a catalog card's details, as markup, in the
+ * notice's own language and direction.
+ */
+export function noticeTextHtml(notice: DataNotice, className: string, doc: Document = document): string {
+  const p = operatorText(doc, 'p', `data-notice-card-text ${className}`, notice.text, notice.lang)
+  return p.outerHTML
+}
+
 function srOnly(doc: Document, text: string): HTMLElement {
   const el = doc.createElement('span')
   el.className = 'sr-only'
@@ -437,6 +486,21 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     setExpanded(!expanded)
   })
 
+  /** The panels a wording is on, after its label: " · panels 2 and 3"
+   *  on screen, ", panels 2 and 3" to a screen reader. */
+  const appendPanels = (words: HTMLElement, group: NoticeGroup, panelCount: number, separator: string): void => {
+    const panels = panelsText(group.slots, panelCount)
+    if (!panels) return
+    const sep = doc.createElement('span')
+    sep.className = 'data-notice-sep'
+    sep.setAttribute('aria-hidden', 'true')
+    sep.textContent = ' · '
+    const panelsEl = doc.createElement('span')
+    panelsEl.className = 'data-notice-panels'
+    panelsEl.textContent = panels
+    words.append(srOnly(doc, separator), sep, panelsEl)
+  }
+
   const render = (state: DataNoticeStripState, groups: NoticeGroup[]) => {
     const separator = t('dataNotice.listSeparator')
     const strip = state.mode === 'strip'
@@ -447,18 +511,8 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       const words = doc.createElement('span')
       words.className = 'data-notice-words'
       if (strip) words.append(srOnly(doc, t('dataNotice.forDataset', { title: formatList(group.titles) })))
-      words.append(operatorText(doc, 'span', 'data-notice-label', noticeLabel(group.notice), group.notice.lang))
-      const panels = panelsText(group.slots, state.panelCount)
-      if (panels) {
-        const sep = doc.createElement('span')
-        sep.className = 'data-notice-sep'
-        sep.setAttribute('aria-hidden', 'true')
-        sep.textContent = ' · '
-        const panelsEl = doc.createElement('span')
-        panelsEl.className = 'data-notice-panels'
-        panelsEl.textContent = panels
-        words.append(srOnly(doc, separator), sep, panelsEl)
-      }
+      words.append(noticeLabelElement(doc, group.notice))
+      appendPanels(words, group, state.panelCount, separator)
       // A pause before the next label, or before the action, for a
       // screen reader reading the button's name.
       words.append(srOnly(doc, i < groups.length - 1 ? separator : t('dataNotice.nameSeparator')))
@@ -467,22 +521,20 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     })
 
     text.replaceChildren()
-    const headed = groups.length > 1 || state.panelCount > 1
+    // With one wording the button above already names it and its
+    // panels; a head would only repeat them.
+    const headed = groups.length > 1
     for (const group of groups) {
       const entry = doc.createElement('div')
       entry.className = 'data-notice-entry'
       if (headed) {
         const head = doc.createElement('p')
         head.className = 'data-notice-entry-head'
-        head.append(noticeIcon(group.notice.icon, doc))
-        head.append(operatorText(doc, 'span', 'data-notice-label', noticeLabel(group.notice), group.notice.lang))
-        const panels = panelsText(group.slots, state.panelCount)
-        if (panels) {
-          const panelsEl = doc.createElement('span')
-          panelsEl.className = 'data-notice-panels'
-          panelsEl.textContent = `${separator}${panels}`
-          head.append(panelsEl)
-        }
+        const words = doc.createElement('span')
+        words.className = 'data-notice-words'
+        words.append(noticeLabelElement(doc, group.notice))
+        appendPanels(words, group, state.panelCount, separator)
+        head.append(noticeIcon(group.notice.icon, doc), words)
         entry.append(head)
       }
       entry.append(operatorText(doc, 'p', 'data-notice-body', group.notice.text, group.notice.lang))

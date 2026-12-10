@@ -52,6 +52,17 @@ describe('renderHeroPanel', () => {
     expect(host.querySelector('.hero-panel-title')?.textContent).toBe('Live Storm')
   })
 
+  it("marks a hero carrying a data notice, and names the card with its label", async () => {
+    const noticed = {
+      ...realtime,
+      dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' },
+    } as Dataset
+    await renderHeroPanel({ datasets: [noticed], onSelect: vi.fn(), isCatalogMode: true })
+    const card = document.querySelector('.hero-panel-card')!
+    expect(card.querySelector('.hero-panel-notice')?.textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(card.getAttribute('aria-label')).toContain('Live Storm, RESEARCH PURPOSES ONLY')
+  })
+
   it('stays hidden outside catalog mode', async () => {
     await renderHeroPanel({ datasets: [realtime], onSelect: vi.fn(), isCatalogMode: false })
     expect(document.getElementById('hero-panel')!.classList.contains('hidden')).toBe(true)

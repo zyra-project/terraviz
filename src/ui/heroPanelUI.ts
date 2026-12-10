@@ -39,6 +39,7 @@
 import type { Dataset } from '../types'
 import { getHeroCandidate, type HeroCandidate } from '../services/heroService'
 import { escapeHtml, escapeAttr } from './domUtils'
+import { noticeMarkerHtml, titleWithNotice } from './dataNoticeUI'
 import { t } from '../i18n'
 import { logger } from '../utils/logger'
 
@@ -152,12 +153,15 @@ function renderCard(
     `<div class="hero-panel-inner">`
     + `<button type="button" class="hero-panel-dismiss" aria-label="${escapeAttr(t('browse.hero.dismiss.aria'))}">&#x2715;</button>`
     + `<button type="button" class="hero-panel-card" data-id="${escapeAttr(dataset.id)}"`
-    + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title }))}">`
+    + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title: titleWithNotice(title, dataset.dataNotice) }))}">`
     + thumb
     + `<span class="hero-panel-text">`
     + `<span class="hero-panel-eyebrow">${escapeHtml(t('browse.hero.heading'))}</span>`
     + `<span class="hero-panel-title">${escapeHtml(title)}</span>`
     + `<span class="hero-panel-badge">${escapeHtml(t('browse.hero.label'))}</span>`
+    // A real-time hero is often an experimental run, which is when its
+    // notice matters most before a visitor loads it.
+    + (dataset.dataNotice ? noticeMarkerHtml(dataset.dataNotice, 'hero-panel-notice') : '')
     + `</span>`
     + `</button>`
     + cite

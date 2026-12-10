@@ -90,6 +90,8 @@
 
 .data-notice-panels {
     font-weight: 400;
+    /* "panel 1" is one phrase: it wraps whole. */
+    white-space: nowrap;
 }
 
 .data-notice-action {
@@ -187,4 +189,53 @@ body.tour-active #info-panel.info-panel--noticed {
     .data-notice-entry-head {
         color: CanvasText;
     }
+}
+
+/* A panel's indicator carries its notice's icon in a multi-globe
+   layout, beside the panel number (`markIndicatorNotice`). */
+.viewport-indicator--noticed {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(0.25rem * var(--ui-scale));
+}
+.viewport-indicator .data-notice-icon {
+    inline-size: calc(0.8rem * var(--ui-scale));
+    block-size: calc(0.8rem * var(--ui-scale));
+    margin: 0;
+    color: var(--color-warning);
+}
+
+/* A notice's marker on a catalog surface (`noticeMarkerHtml`): the
+   icon and the label, never cut. On a card it sits by the categories,
+   not over the thumbnail the visitor is choosing by. */
+.data-notice-marker {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: calc(0.3rem * var(--ui-scale));
+    max-inline-size: 100%;
+    color: var(--color-warning);
+    font-size: calc(0.65rem * var(--ui-scale));
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.data-notice-marker .data-notice-icon {
+    inline-size: calc(0.8rem * var(--ui-scale));
+    block-size: calc(0.8rem * var(--ui-scale));
+    margin: 0;
+}
+.browse-card-notice {
+    display: flex;
+    margin-block-end: calc(0.35rem * var(--ui-scale));
+}
+
+/* The full text leads a card's details. */
+.data-notice-card-text {
+    margin: 0 0 calc(0.5rem * var(--ui-scale));
+    padding-inline-start: calc(0.5rem * var(--ui-scale));
+    border-inline-start: 2px solid var(--color-warning);
+    color: var(--color-text);
+    font-size: calc(0.7rem * var(--ui-scale));
+    line-height: 1.45;
+    overflow-wrap: anywhere;
 }

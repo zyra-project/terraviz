@@ -43,7 +43,7 @@ import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatT
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
-import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
+import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
 import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
@@ -2116,9 +2116,13 @@ class InteractiveSphere {
    */
   private refreshGlobeLabels(): void {
     for (let slot = 0; slot < this.panelStates.length; slot++) {
+      const dataset = this.panelStates[slot]?.dataset
       this.viewports.setPanelSubject(slot, {
-        surface: this.panelStates[slot]?.dataset?.title ?? null,
+        surface: dataset?.title ?? null,
         volume: this.panelVolumes.get(slot)?.title ?? null,
+        notice: dataset?.dataNotice
+          ? { label: noticeLabel(dataset.dataNotice), icon: dataset.dataNotice.icon }
+          : null,
       })
     }
   }
