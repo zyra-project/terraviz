@@ -56,7 +56,6 @@ import {
   runBoundedPool,
 } from '../../../../../_lib/bounded-pool'
 import { invalidateSnapshot } from '../../../../../_lib/snapshot'
-import { writeDatasetAudit } from '../../../../../_lib/audit-store'
 import {
   buildContentAddressedFrameKey,
   buildFrameSourceFilenamesKey,
@@ -604,12 +603,38 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     )
   }
 
+  // A dataset's data replaced by an upload is a step the audit must
+  // show: an upload is the portal's way to give one row another's data,
+  // and with the notice the audit row records and the digest, which is
+  // the same for the same bytes on any row, the move can be followed
+  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). A video's data
+  // changes later, on /transcode-complete, which audits it there. The
+  // row is written in the apply's own batch, under the same pending
+  // check, so only the call that applies the upload writes one and a
+  // duplicate /complete adds none. The digest is recorded under the
+  // column it was written to: an R2 object's `content_digest` was
+  // recomputed here (except under MOCK_R2, which only a loopback host
+  // honours), a Stream upload's `source_digest` is the publisher's
+  // claim. The data it replaced (`changed.data_ref`) is read from the
+  // row as the apply found it.
+  const digestColumn = upload.target === 'stream' ? 'source_digest' : 'content_digest'
   const applied = await applyAssetAndMarkCompleted(
     context.env.CATALOG_DB!,
     datasetId,
     upload,
     verifiedDigest,
     now,
+    upload.kind === 'data'
+      ? {
+          actorId: publisher.id,
+          metadata: {
+            fields: dataUploadColumns(),
+            reason: 'asset_complete',
+            upload_id: uploadId,
+            [digestColumn]: verifiedDigest,
+          },
+        }
+      : undefined,
   )
   if (!applied.applied) {
     // Another call settled the upload while this one verified it: it
@@ -633,30 +658,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
     .first<DatasetRow>()
   if (updated?.published_at && !updated.retracted_at) {
     await invalidateSnapshot(context.env)
-  }
-
-  // A dataset's data replaced by an upload is a step the audit must
-  // show: an upload is the portal's way to give one row another's data,
-  // and with the notice the audit writer adds and the digest, which is
-  // the same for the same bytes on any row, the move can be followed
-  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). A video's data
-  // changes later, on /transcode-complete, which audits it there. Only
-  // the call that applied the upload writes the row, so a duplicate
-  // /complete adds none. The digest is recorded under the column it was
-  // written to: an R2 object's `content_digest` was recomputed here
-  // (except under MOCK_R2, which only a loopback host honours), a
-  // Stream upload's `source_digest` is the publisher's claim.
-  if (upload.kind === 'data' && applied.applied) {
-    const digestColumn = upload.target === 'stream' ? 'source_digest' : 'content_digest'
-    await writeDatasetAudit(context.env.CATALOG_DB!, publisher, 'dataset.update', datasetId, {
-      fields: dataUploadColumns(),
-      reason: 'asset_complete',
-      upload_id: uploadId,
-      [digestColumn]: verifiedDigest,
-      ...(applied.previousDataRef !== upload.target_ref
-        ? { changed: { data_ref: { from: applied.previousDataRef, to: upload.target_ref } } }
-        : {}),
-    })
   }
 
   // Kick off sphere-thumbnail generation when the source asset is

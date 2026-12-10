@@ -208,14 +208,21 @@ export function auditedDraftFields(body: Record<string, unknown>): { fields: str
 
 /**
  * What the publish rule reads besides the row (`validateForPublish`):
- * how many entries the node's data-notice library holds, whether an
- * undecided dataset would show the default, and whether this row has
- * a decision. `publishDataset` reads them; the validator stays pure.
+ * how many entries the node's data-notice library holds, and what a
+ * visitor reaching the row would be shown. `publishDataset` reads them
+ * (`readPublishNoticeState`); the validator stays pure.
  */
 export interface PublishNoticeContext {
   libraryCount: number
-  undecidedShowsDefault: boolean
-  decided: boolean
+  /** As the read path resolves the row, and counting only an entry a
+   *  reader can draw: `notice`, one it can (the row's own, or the
+   *  default an undecided row shows); `none`, the row is decided "No
+   *  notice"; `nothing`, the row is undecided and shows nothing, the
+   *  node showing no default or one a reader cannot draw; and
+   *  `unreadable`, the row's own entry is one a reader cannot draw
+   *  (`noticeId`). */
+  shows: 'notice' | 'none' | 'nothing' | 'unreadable'
+  noticeId?: string
 }
 
 export interface TourDraftBody {
@@ -1101,12 +1108,22 @@ export function validateForPublish(
       ),
     )
   }
-  if (notice && notice.libraryCount > 0 && !notice.decided && !notice.undecidedShowsDefault) {
+  if (notice && notice.libraryCount > 0 && notice.shows === 'nothing') {
     errors.push(
       err(
         'data_notice',
         'required',
         'Choose a data notice for this dataset, or No notice, before publishing.',
+      ),
+    )
+  }
+  if (notice && notice.shows === 'unreadable') {
+    errors.push(
+      err(
+        'data_notice',
+        'unreadable',
+        `The data notice ${notice.noticeId} can't be read, so this dataset would show visitors nothing. ` +
+          'Choose another notice, or No notice, or have an admin save it again in the library, with every field, before publishing.',
       ),
     )
   }

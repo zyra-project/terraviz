@@ -143,6 +143,44 @@ describe('immutable STAC history', () => {
     } finally { batch.mockRestore(); warning.mockRestore(); sqlite.close() }
   })
 
+  it('writes the publish audit row with the history, and with the write retried without it', async () => {
+    for (const historyFails of [false, true]) {
+      const { sqlite, ids, env } = sequenceFixture()
+      sqlite.exec(`INSERT INTO publishers (id,email,display_name,role,status,created_at)
+        VALUES ('PUB','publisher@example.test','Publisher','service','active','2026-01-01')`)
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
+      const batch = vi.spyOn(env.CATALOG_DB!, 'batch')
+      if (historyFails) batch.mockRejectedValueOnce(new Error('History storage unavailable'))
+      try {
+        expect((await publishDataset(env, ids[0], { actor: { id: 'PUB' } })).ok).toBe(true)
+        expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get())
+          .toEqual({ total: historyFails ? 0 : 1 })
+        expect(sqlite.prepare(`SELECT subject_id, json_extract(metadata_json, '$.slug') AS slug
+          FROM audit_events WHERE action = 'dataset.publish'`).all()).toEqual([{ subject_id: ids[0], slug: 'frame-sequence' }])
+      } finally { batch.mockRestore(); warning.mockRestore(); sqlite.close() }
+    }
+  })
+
+  it('logs no history failure when the audit row cannot read a notice, and publishes with history', async () => {
+    const { sqlite, ids, env } = sequenceFixture()
+    sqlite.exec(`INSERT INTO publishers (id,email,display_name,role,status,created_at)
+      VALUES ('PUB','publisher@example.test','Publisher','service','active','2026-01-01')`)
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { headers: { 'content-type': 'image/png' } })))
+    // What a node that has not run 0062 answers the audit row's notice read.
+    const batch = vi.spyOn(env.CATALOG_DB!, 'batch')
+      .mockRejectedValueOnce(new Error('D1_ERROR: no such column: datasets.data_notice_id'))
+    try {
+      expect((await publishDataset(env, ids[0], { actor: { id: 'PUB' } })).ok).toBe(true)
+      expect(warning).not.toHaveBeenCalledWith(expect.stringContaining('history transaction failed'), expect.anything())
+      // Retried whole, without the notice: the history is kept.
+      expect(sqlite.prepare('SELECT count(*) AS total FROM stac_history_publications').get()).toEqual({ total: 1 })
+      expect(sqlite.prepare(`SELECT metadata_json FROM audit_events WHERE action = 'dataset.publish'`).all())
+        .toEqual([{ metadata_json: JSON.stringify({ slug: 'frame-sequence' }) }])
+    } finally { batch.mockRestore(); warning.mockRestore(); sqlite.close() }
+  })
+
   it('reads only the capture dataset and no prior history', async () => {
     const { sqlite, ids, env } = stacRouteFixture(3)
     try {

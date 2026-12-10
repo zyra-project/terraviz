@@ -27,6 +27,8 @@
  */
 
 import type { AssetKind } from './r2-store'
+import { changedValue, datasetAuditStatement } from './audit-store'
+import { withDataNotices } from './catalog-store'
 // Frame-count cap is shared with the GHA runner + portal
 // uploader via a single source of truth in
 // `src/types/image-sequence-constants.ts`. Re-exported below so
@@ -759,6 +761,18 @@ export async function applyAssetToDataset(
   await buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now).run()
 }
 
+/** Who wrote a dataset's data and what the audit row records of it
+ *  beside what it reads from the row, for the write's audit row in its
+ *  own batch (`datasetAuditStatement`). */
+export interface DatasetWriteAudit {
+  actorId: string
+  metadata: Record<string, unknown>
+}
+
+/** True while upload `?` is still pending: the condition a data upload's
+ *  apply, and so its audit row, is written under. */
+const UPLOAD_PENDING_SQL = "EXISTS (SELECT 1 FROM asset_uploads WHERE id = ? AND status = 'pending')"
+
 /**
  * Apply the asset to the dataset row and mark the upload row
  * `completed` as a single D1 transaction (`db.batch`). If either
@@ -776,9 +790,13 @@ export async function applyAssetToDataset(
  * route's own pending check after another call completed the upload
  * writes nothing at all. `applied` says this call wrote the row (and
  * so completed the upload); a duplicate, or a dataset deleted before
- * the write, applied nothing and is audited by nobody.
- * `previousDataRef` is the row's data before the write, read inside
- * the same transaction.
+ * the write, applied nothing.
+ *
+ * With `audit` (a data upload), the write's `dataset.update` audit row
+ * is written in the same transaction, under the same pending check, so
+ * it exists exactly when the data lands: `metadata` with the data it
+ * replaced (`changed.data_ref`, read from the row as the write found
+ * it) and the row's notice.
  */
 export async function applyAssetAndMarkCompleted(
   db: D1Database,
@@ -786,23 +804,36 @@ export async function applyAssetAndMarkCompleted(
   upload: AssetUploadRow,
   verifiedDigest: string,
   now: string,
-): Promise<{ applied: boolean; previousDataRef: string | null }> {
-  const [before, dataset] = await db.batch([
-    db.prepare(`SELECT data_ref FROM datasets WHERE id = ?`).bind(datasetId),
-    buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true }),
-    db
-      .prepare(
-        `UPDATE asset_uploads
-           SET status = 'completed', completed_at = ?, failure_reason = NULL
-         WHERE id = ? AND status = 'pending'`,
-      )
-      .bind(now, upload.id),
-  ])
-  const previous = (before.results?.[0] as { data_ref?: string | null } | undefined)?.data_ref ?? null
-  return {
-    applied: (dataset.meta?.changes ?? 0) > 0,
-    previousDataRef: previous,
-  }
+  audit?: DatasetWriteAudit,
+): Promise<{ applied: boolean }> {
+  const results = await withDataNotices(async withNotices => {
+    const statements = [
+      buildApplyAssetStatement(db, datasetId, upload, verifiedDigest, now, { onlyWhilePending: true }),
+      db
+        .prepare(
+          `UPDATE asset_uploads
+             SET status = 'completed', completed_at = ?, failure_reason = NULL
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .bind(now, upload.id),
+    ]
+    if (audit) {
+      const { statement } = datasetAuditStatement(db, {
+        actorId: audit.actorId,
+        action: 'dataset.update',
+        datasetId,
+        now,
+        metadata: audit.metadata,
+        fromRow: [changedValue('data_ref', upload.target_ref)],
+        notice: withNotices,
+        guard: { sql: UPLOAD_PENDING_SQL, binds: [upload.id] },
+      })
+      statements.unshift(statement)
+    }
+    return db.batch(statements)
+  })
+  const dataset = results[audit ? 1 : 0]
+  return { applied: (dataset.meta?.changes ?? 0) > 0 }
 }
 
 /** The `datasets` columns a `data` upload's apply writes
@@ -1225,6 +1256,7 @@ export async function clearTranscoding(
   now: string,
   frameSource: FrameSourceCompleteFields | null = null,
   historyStatements: D1PreparedStatement[] = [],
+  audit?: DatasetWriteAudit,
 ): Promise<number> {
   // `content_digest = NULL` here is the atomic counterpart to
   // the *conditional* clear in `stampTranscodingForVideoSource`:
@@ -1247,8 +1279,41 @@ export async function clearTranscoding(
   // unconditionally on drafts (where there's no prior published
   // state to preserve), so on the draft path this UPDATE is just
   // re-asserting the same values.
+  //
+  // With `audit`, the `dataset.update` audit row goes in the same
+  // transaction under the same binding check, so it exists exactly when
+  // the swap lands, with the data it replaced read from the row as the
+  // swap found it (`changed.data_ref`) and the row's notice.
+  return withDataNotices(async withNotices => {
+    const alongside = audit
+      ? [
+          datasetAuditStatement(db, {
+            actorId: audit.actorId,
+            action: 'dataset.update',
+            datasetId,
+            now,
+            metadata: audit.metadata,
+            fromRow: [changedValue('data_ref', dataRef)],
+            notice: withNotices,
+            guard: { sql: 'active_transcode_upload_id = ?', binds: [uploadId] },
+          }).statement,
+        ]
+      : []
+    const { writeWithHistory } = await import('./stac-history')
+    return writeWithHistory(db, clearStatement(db, datasetId, uploadId, dataRef, now, frameSource), historyStatements, alongside)
+  })
+}
+
+function clearStatement(
+  db: D1Database,
+  datasetId: string,
+  uploadId: string,
+  dataRef: string,
+  now: string,
+  frameSource: FrameSourceCompleteFields | null,
+): D1PreparedStatement {
   if (frameSource) {
-    const statement = db
+    return db
       .prepare(
         `UPDATE datasets
            SET transcoding = NULL,
@@ -1270,10 +1335,8 @@ export async function clearTranscoding(
         datasetId,
         uploadId,
       )
-    const { writeWithHistory } = await import('./stac-history')
-    return writeWithHistory(db, statement, historyStatements)
   }
-  const statement = db
+  return db
     .prepare(
       `UPDATE datasets
          SET transcoding = NULL,
@@ -1284,8 +1347,6 @@ export async function clearTranscoding(
        WHERE id = ? AND active_transcode_upload_id = ?`,
     )
     .bind(dataRef, now, datasetId, uploadId)
-  const { writeWithHistory } = await import('./stac-history')
-  return writeWithHistory(db, statement, historyStatements)
 }
 
 /**
@@ -1312,26 +1373,41 @@ export async function clearTranscoding(
  *
  * Guarded by the active-upload binding so a stale failure callback can't
  * unstick a *newer* upload's in-flight transcode. Returns the affected
- * row count (0 ⇒ the binding had already moved on).
+ * row count (0 ⇒ the binding had already moved on). With `audit`, the
+ * `dataset.update` audit row goes in the same transaction under the
+ * same check, so it exists exactly when the lock is released.
  */
 export async function abandonTranscoding(
   db: D1Database,
   datasetId: string,
   uploadId: string,
   now: string,
+  audit?: DatasetWriteAudit,
 ): Promise<number> {
-  const result = await db
-    .prepare(
-      `UPDATE datasets
-         SET transcoding = NULL,
-             active_transcode_upload_id = NULL,
-             source_digest = NULL,
-             updated_at = ?
-       WHERE id = ? AND active_transcode_upload_id = ?`,
-    )
-    .bind(now, datasetId, uploadId)
-    .run()
-  return result.meta?.changes ?? 0
+  return withDataNotices(async withNotices => {
+    const abandon = db
+      .prepare(
+        `UPDATE datasets
+           SET transcoding = NULL,
+               active_transcode_upload_id = NULL,
+               source_digest = NULL,
+               updated_at = ?
+         WHERE id = ? AND active_transcode_upload_id = ?`,
+      )
+      .bind(now, datasetId, uploadId)
+    if (!audit) return (await abandon.run()).meta?.changes ?? 0
+    const { statement } = datasetAuditStatement(db, {
+      actorId: audit.actorId,
+      action: 'dataset.update',
+      datasetId,
+      now,
+      metadata: audit.metadata,
+      notice: withNotices,
+      guard: { sql: 'active_transcode_upload_id = ?', binds: [uploadId] },
+    })
+    const [, result] = await db.batch([statement, abandon])
+    return result.meta?.changes ?? 0
+  })
 }
 
 /**
@@ -1352,9 +1428,7 @@ function buildApplyAssetStatement(
   // that passed the route's own check after another call completed the
   // upload then writes nothing, rather than putting that upload's data
   // back over a change made since (found in review).
-  const pending = options.onlyWhilePending
-    ? " AND EXISTS (SELECT 1 FROM asset_uploads WHERE id = ? AND status = 'pending')"
-    : ''
+  const pending = options.onlyWhilePending ? ` AND ${UPLOAD_PENDING_SQL}` : ''
   const pendingBinds = options.onlyWhilePending ? [upload.id] : []
   if (upload.kind === 'data') {
     const metadata = sourceMetadataReset(verifiedDigest)

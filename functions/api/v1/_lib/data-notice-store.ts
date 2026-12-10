@@ -53,6 +53,7 @@ import {
 } from '../../../../src/types/data-notice'
 import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_NOTICE_ID_SQL } from './catalog-store'
 import { newUlid } from './ulid'
+import type { PublishNoticeContext } from './validators'
 
 /** The most datasets one assignment may name (the plan's cap). */
 export const DATA_NOTICE_ASSIGN_MAX = 500
@@ -154,7 +155,8 @@ function entryProblem(row: Pick<DataNoticeRow, 'label' | 'text' | 'lang' | 'icon
  *  visitors nothing (marked `unreadable`), or one it may assign. */
 export type NoticeEntryState = 'missing' | 'unreadable' | 'ok'
 
-const ENTRY_STATE_SQL = 'SELECT n.id IS NOT NULL AS found, n.label, n.text, n.lang, n.icon'
+const ENTRY_STATE_COLUMNS = 'n.id IS NOT NULL AS found, n.label, n.text, n.lang, n.icon'
+const ENTRY_STATE_SQL = `SELECT ${ENTRY_STATE_COLUMNS}`
 type EntryStateRow = { found: number | null; label: string | null; text: string | null; lang: string | null; icon: string | null }
 
 function noticeEntryState(row: EntryStateRow | null): NoticeEntryState {
@@ -204,26 +206,35 @@ export async function getDataNotice(db: D1Database, id: string): Promise<DataNot
 
 /**
  * What the publish rule needs (`validateForPublish`): how many notices
- * the library holds, and whether an undecided dataset would show the
- * default. The second is true only with the option on **and** a
- * default entry present, so a library left without a default can
- * never let an undecided dataset publish showing nothing.
+ * the library holds, and what a reader would draw for dataset `id`,
+ * asked the way the write asks of an entry it is sent
+ * ({@link noticeEntryState}). The notice the row resolves to, through
+ * the read path's own rule, counts only if a reader can draw it: an
+ * undecided row whose default entry is marked `unreadable` shows
+ * nothing, and so does a row assigned an entry a hand edit broke since
+ * (found reviewing 1a's decisions). A row that is gone reads as having
+ * nothing to check; its publish then finds no row.
  */
-export async function readPublishNoticeState(
-  db: D1Database,
-): Promise<{ libraryCount: number; undecidedShowsDefault: boolean }> {
+export async function readPublishNoticeState(db: D1Database, id: string): Promise<PublishNoticeContext> {
   try {
     const row = await db
       .prepare(
-        `SELECT (SELECT COUNT(*) FROM data_notices) AS library_count,
-                (${UNDECIDED_OPTION_SQL} = 'default'
-                 AND EXISTS (SELECT 1 FROM data_notices WHERE is_default = 1)) AS shows_default`,
+        `SELECT ${ENTRY_STATE_COLUMNS}, datasets.data_notice_id AS assigned,
+                datasets.data_notice_decided_at IS NOT NULL AS decided,
+                (SELECT COUNT(*) FROM data_notices) AS library_count
+           FROM datasets LEFT JOIN data_notices AS n ON n.id = ${RESOLVED_DATA_NOTICE_ID_SQL}
+          WHERE datasets.id = ?`,
       )
-      .first<{ library_count: number; shows_default: number | null }>()
-    return { libraryCount: Number(row?.library_count ?? 0), undecidedShowsDefault: row?.shows_default === 1 }
+      .bind(id)
+      .first<EntryStateRow & { assigned: string | null; decided: number; library_count: number }>()
+    if (!row) return { libraryCount: 0, shows: 'none' }
+    const libraryCount = Number(row.library_count ?? 0)
+    if (noticeEntryState(row) === 'ok') return { libraryCount, shows: 'notice' }
+    if (row.assigned !== null) return { libraryCount, shows: 'unreadable', noticeId: row.assigned }
+    return { libraryCount, shows: row.decided ? 'none' : 'nothing' }
   } catch (err) {
     // No 0062: no library, so the rule has nothing to enforce.
-    if (isMissingDataNoticeSchema(err)) return { libraryCount: 0, undecidedShowsDefault: false }
+    if (isMissingDataNoticeSchema(err)) return { libraryCount: 0, shows: 'none' }
     throw err
   }
 }

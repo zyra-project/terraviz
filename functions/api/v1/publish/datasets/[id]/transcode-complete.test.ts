@@ -399,6 +399,62 @@ describe('POST .../transcode-complete — happy path', () => {
     expect(meta.upload_id).toBe(uploadId)
   })
 
+  it('records the data the swap replaced as it stood when the swap landed', async () => {
+    const { sqlite, datasetId, uploadId, env } = setupEnv()
+    const db = env.CATALOG_DB
+    const MOVED = 'url:https://example.com/edited-meanwhile.png'
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        // A data change lands between the route's read and the swap.
+        if (!raced && sql.trimStart().startsWith('INSERT INTO audit_events')) {
+          raced = true
+          sqlite.prepare('UPDATE datasets SET data_ref = ? WHERE id = ?').run(MOVED, datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    const res = await transcodeComplete(
+      ctx({ env: { ...env, CATALOG_DB: racing }, datasetId, body: { upload_id: uploadId, source_digest: DEFAULT_SOURCE_DIGEST } }),
+    )
+    expect(raced).toBe(true)
+    expect(res.status).toBe(200)
+    const audits = sqlite
+      .prepare(`SELECT metadata_json FROM audit_events WHERE subject_id = ? AND action = 'dataset.update'`)
+      .all(datasetId) as Array<{ metadata_json: string }>
+    expect(audits).toHaveLength(1)
+    expect(JSON.parse(audits[0].metadata_json).changed.data_ref).toEqual({
+      from: MOVED,
+      to: `r2:videos/${datasetId}/${uploadId}/master.m3u8`,
+    })
+  })
+
+  it('swaps and audits nothing when a newer upload takes the binding after the read', async () => {
+    const { sqlite, datasetId, uploadId, env } = setupEnv()
+    const db = env.CATALOG_DB
+    const newer = 'KP000' + 'B'.repeat(21)
+    const before = sqlite.prepare('SELECT data_ref FROM datasets WHERE id = ?').get(datasetId)
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        if (!raced && sql.trimStart().startsWith('INSERT INTO audit_events')) {
+          raced = true
+          sqlite.prepare('UPDATE datasets SET active_transcode_upload_id = ? WHERE id = ?').run(newer, datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    const res = await transcodeComplete(
+      ctx({ env: { ...env, CATALOG_DB: racing }, datasetId, body: { upload_id: uploadId, source_digest: DEFAULT_SOURCE_DIGEST } }),
+    )
+    expect(raced).toBe(true)
+    expect(res.status).toBe(409)
+    expect(sqlite.prepare('SELECT data_ref FROM datasets WHERE id = ?').get(datasetId)).toEqual(before)
+    expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE subject_id = ?`).get(datasetId)).toEqual({ n: 0 })
+  })
+
   it('accepts an image-sequence upload (target_ref points at frames/ prefix)', async () => {
     // Phase 3pf — the frames source completion path. The upload
     // row's `target_ref` is the `uploads/{ds}/{up}/frames/`

@@ -48,7 +48,6 @@
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
 import type { DatasetRow } from '../../../_lib/catalog-store'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import { isPrivileged } from '../../../_lib/publisher-store'
 import { abandonTranscoding } from '../../../_lib/asset-uploads'
 
@@ -163,7 +162,18 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   }
 
   const now = new Date().toISOString()
-  const changes = await abandonTranscoding(db, id, validated.upload_id, now)
+  // The `dataset.update` audit row is written in the release's own
+  // batch, under the same binding check, so it exists exactly when the
+  // lock is released.
+  const changes = await abandonTranscoding(db, id, validated.upload_id, now, {
+    actorId: publisher.id,
+    metadata: {
+      fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
+      reason: 'transcode_failed',
+      upload_id: validated.upload_id,
+      error_summary: validated.error_summary,
+    },
+  })
   if (changes === 0) {
     // The binding moved between the SELECT and the UPDATE (a newer
     // /asset/.../complete swapped it). Same shape as the explicit
@@ -183,12 +193,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
 
   // No snapshot invalidation: data_ref is unchanged, so public clients
   // keep serving the prior good bundle — nothing to refresh.
-  await writeDatasetAudit(db, publisher, 'dataset.update', id, {
-    fields: ['transcoding', 'active_transcode_upload_id', 'source_digest'],
-    reason: 'transcode_failed',
-    upload_id: validated.upload_id,
-    error_summary: validated.error_summary,
-  })
 
   return ok({ dataset: updated })
 }

@@ -19,7 +19,6 @@
 
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import {
   getDatasetForPublisher,
   publishDataset,
@@ -59,7 +58,9 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as PublishContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
-  const result = await publishDataset(context.env, id, { jobQueue })
+  // With the actor, publishDataset writes the `dataset.publish` audit
+  // row in the publish's own batch.
+  const result = await publishDataset(context.env, id, { jobQueue, actor: publisher })
   if (!result.ok) {
     // Structural errors collapse to {error, message}; the structured
     // 400 validateForPublish errors keep {errors} so the CLI surfaces
@@ -75,13 +76,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
       headers: { 'Content-Type': CONTENT_TYPE },
     })
   }
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.publish',
-    id,
-    { slug: result.dataset.slug },
-  )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },

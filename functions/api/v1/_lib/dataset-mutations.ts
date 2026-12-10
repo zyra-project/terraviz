@@ -37,7 +37,6 @@ import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
 import { normalizeRole } from '../../../../src/types/publisher-roles'
 import {
-  DATA_NOTICE_CHOICE_SQL,
   RESOLVED_DATA_NOTICE_ID_SQL,
   UNDECIDED_DATA_NOTICE_ID_SQL,
   dataNoticeChoice,
@@ -45,10 +44,17 @@ import {
   type DatasetRow,
 } from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
-import { AUDIT_TEXT_MAX } from './audit-store'
+import {
+  auditRowText,
+  auditRowWritten,
+  changedValue,
+  datasetAuditNoticeStatement,
+  datasetAuditStatement,
+} from './audit-store'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
 import {
+  auditedDraftFields,
   deriveSlug,
   validateDraftCreate,
   validateDraftUpdate,
@@ -85,6 +91,13 @@ import {
  */
 export interface MutationDeps {
   jobQueue?: JobQueue
+}
+
+/** A publish or retract's dependencies, and who is acting: with
+ *  `actor`, the write's audit row is written in its batch. The routes
+ *  always pass one; a caller without one (a test) writes no audit row. */
+export interface PublishDeps extends MutationDeps {
+  actor?: { id: string }
 }
 
 /** Job-queue task name for embed work. Stable across phases. */
@@ -148,12 +161,9 @@ async function enqueueDeleteEmbedding(
 export interface DraftCreateResult {
   ok: true
   dataset: DatasetRow
-  /** Set when the write changed the dataset's data-notice choice, for
-   *  the route's audit row. */
+  /** Set when the write changed the dataset's data-notice choice, as
+   *  its audit row records it. */
   dataNotice?: DataNoticeChange
-  /** On an update, each of {@link IDENTITY_COLUMNS} the write changed,
-   *  before and after, for the route's audit row. */
-  changed?: IdentityChanges
 }
 
 /** The columns that decide which dataset a visitor reaches and whether
@@ -165,22 +175,6 @@ export interface DraftCreateResult {
  *  its validator, so the audit row stays small. */
 export const IDENTITY_COLUMNS = ['slug', 'title', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
 type IdentityColumn = (typeof IDENTITY_COLUMNS)[number]
-export type IdentityChanges = Partial<Record<IdentityColumn, { from: unknown; to: unknown }>>
-
-/** The identity columns that differ between `before` and `after`, or
- *  undefined when none does. Both are read in the update's own batch,
- *  either side of the UPDATE, so every difference is that write's and
- *  none of another writer's is put down to it. */
-export function identityChanges(
-  before: Pick<DatasetRow, IdentityColumn>,
-  after: Pick<DatasetRow, IdentityColumn>,
-): IdentityChanges | undefined {
-  const changed: IdentityChanges = {}
-  for (const column of IDENTITY_COLUMNS) {
-    if (before[column] !== after[column]) changed[column] = { from: before[column], to: after[column] }
-  }
-  return Object.keys(changed).length ? changed : undefined
-}
 
 /** A change to a dataset's data-notice choice: `from` and `to` are each
  *  a notice id, `none` ("No notice") or `undecided`, and `shownBefore`
@@ -199,8 +193,8 @@ export interface DraftCreateFailure {
 export type DraftCreateOutcome = DraftCreateResult | DraftCreateFailure
 
 /** An update's outcome. Its `dataset` is null when a delete landed after
- *  the write committed: the write stands, so the route audits it and
- *  then answers 404, and the type makes every reader say so. */
+ *  the write's batch committed: the write and its audit row stand, the
+ *  route answers 404, and the type makes every reader say so. */
 export type UpdateOutcome =
   | DraftCreateFailure
   | (Omit<DraftCreateResult, 'dataset'> & { dataset: DatasetRow | null })
@@ -371,51 +365,58 @@ async function ensureUniqueSlug(
   return candidate
 }
 
-async function replaceDecorations(
+/**
+ * The statements that replace a dataset's categories, keywords and
+ * tags, for its write's batch. Replace-all semantics: a missing field
+ * leaves the decoration alone, a present one replaces it. The CLI sends
+ * the full set on each PUT so a partial patch on the wire never
+ * silently drops rows it didn't include.
+ *
+ * Each runs only where `written` holds (the write's audit row exists),
+ * so the decorations land exactly when the write does. In the batch,
+ * not after it: written one statement a value after the row committed,
+ * a PUT naming 6 categories, 20 keywords and 20 tags made 55 to 58 D1
+ * calls, past the 50 the Free plan allows an invocation, and could
+ * commit the row and fail partway through its tags with no audit row
+ * (found in security review). Each kind is one statement over a JSON
+ * list, so a batch is the same size whatever the body names. Each list
+ * is deduplicated first, since the tables' primary keys refuse a
+ * repeat and the refusal would fail the whole write.
+ */
+function decorationStatements(
   db: D1Database,
   id: string,
   body: DatasetDraftBody,
-): Promise<void> {
-  // Replace-all semantics: a missing field clears the decoration,
-  // a present field overwrites. The CLI sends the full set on each
-  // PUT so a partial patch on the wire never silently drops rows it
-  // didn't include.
-  //
-  // Each list is deduplicated first: the tables' primary keys refuse a
-  // repeat, and that refusal would come after the dataset row has been
-  // written, failing the request with no audit row for a write that
-  // landed (a notice taken off included).
+  written: { sql: string; binds: unknown[] },
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = []
+  const replace = (table: string, columns: string, values: string, rows: unknown[]) => {
+    statements.push(
+      db.prepare(`DELETE FROM ${table} WHERE dataset_id = ? AND ${written.sql}`).bind(id, ...written.binds),
+    )
+    if (!rows.length) return
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO ${table} (dataset_id, ${columns})
+           SELECT ?, ${values} FROM json_each(?) WHERE ${written.sql}`,
+        )
+        .bind(id, JSON.stringify(rows), ...written.binds),
+    )
+  }
   if (body.categories !== undefined) {
-    await db.prepare('DELETE FROM dataset_categories WHERE dataset_id = ?').bind(id).run()
-    for (const [facet, values] of Object.entries(body.categories ?? {})) {
-      for (const v of new Set(values)) {
-        await db
-          .prepare(
-            'INSERT INTO dataset_categories (dataset_id, facet, value) VALUES (?, ?, ?)',
-          )
-          .bind(id, facet, v)
-          .run()
-      }
-    }
+    const pairs = Object.entries(body.categories ?? {}).flatMap(([facet, values]) =>
+      [...new Set(values)].map(value => [facet, value]),
+    )
+    replace('dataset_categories', 'facet, value', "json_extract(value, '$[0]'), json_extract(value, '$[1]')", pairs)
   }
   if (body.keywords !== undefined) {
-    await db.prepare('DELETE FROM dataset_keywords WHERE dataset_id = ?').bind(id).run()
-    for (const k of new Set(body.keywords ?? [])) {
-      await db
-        .prepare('INSERT INTO dataset_keywords (dataset_id, keyword) VALUES (?, ?)')
-        .bind(id, k)
-        .run()
-    }
+    replace('dataset_keywords', 'keyword', 'value', [...new Set(body.keywords ?? [])])
   }
   if (body.tags !== undefined) {
-    await db.prepare('DELETE FROM dataset_tags WHERE dataset_id = ?').bind(id).run()
-    for (const t of new Set(body.tags ?? [])) {
-      await db
-        .prepare('INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, ?)')
-        .bind(id, t)
-        .run()
-    }
+    replace('dataset_tags', 'tag', 'value', [...new Set(body.tags ?? [])])
   }
+  return statements
 }
 
 /**
@@ -766,9 +767,38 @@ export async function createDataset(
       ...(noticeWrite ? [noticeWrite.id, now, publisher.id] : []),
       ...(noticeExpect ? [noticeExpect.shown] : []),
     )
+  // What identifies the new row, which a row created in place of a
+  // deleted one can share with it: its slug, title, legacy_id or data
+  // (question 19).
+  const auditMetadata = {
+    slug,
+    title: body.title,
+    ...(body.legacy_id ? { legacy_id: body.legacy_id } : {}),
+    ...(body.data_ref ? { data_ref: body.data_ref } : {}),
+    format: body.format,
+    visibility: body.visibility ?? 'public',
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+  }
   let inserted: D1Result
   try {
-    inserted = await insert.run()
+    inserted = await withDataNotices(async withNotices => {
+      // Selected from the new row, after the insert in its batch: written
+      // exactly when the row is, with the notice the row starts with.
+      const audit = datasetAuditStatement(db, {
+        actorId: publisher.id,
+        action: 'dataset.create',
+        datasetId: id,
+        now,
+        metadata: auditMetadata,
+        notice: withNotices,
+      })
+      const [result] = await db.batch([
+        insert,
+        audit.statement,
+        ...decorationStatements(db, id, body, auditRowWritten(audit.id)),
+      ])
+      return result
+    })
   } catch (err) {
     if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
     throw err
@@ -790,8 +820,6 @@ export async function createDataset(
       ],
     }
   }
-
-  await replaceDecorations(db, id, body)
 
   const row = await db
     .prepare('SELECT * FROM datasets WHERE id = ?')
@@ -1163,9 +1191,12 @@ export async function updateDataset(
   // save that doesn't touch format/data_ref still has them in
   // the body.
   const needsTranscodingGuard = formatChanges || dataRefChanges
-  let whereSql = 'WHERE id = ?'
+  // The conditions beside the row's id, over `datasets`. The audit row
+  // is selected under the same ones, so it is written exactly when the
+  // UPDATE matches.
+  const guards: string[] = []
   if (needsTranscodingGuard) {
-    whereSql += ' AND (transcoding IS NULL OR transcoding = 0)'
+    guards.push('(transcoding IS NULL OR transcoding = 0)')
   }
   // The notice as read must still be the notice when the row is
   // written: the change the audit row records, and the removal gate,
@@ -1176,9 +1207,10 @@ export async function updateDataset(
   const noticeBinds: unknown[] = []
   const expected = noticeWrite?.expect
   if (expected) {
-    whereSql +=
-      ' AND data_notice_id IS ? AND (data_notice_decided_at IS NOT NULL) = ?' +
-      ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS ?`
+    guards.push(
+      'data_notice_id IS ? AND (data_notice_decided_at IS NOT NULL) = ?' +
+        ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS ?`,
+    )
     noticeBinds.push(expected.id, expected.decided ? 1 : 0, expected.shown)
   }
   // A workflow/publisher can change metadata between the SELECT and UPDATE.
@@ -1193,29 +1225,62 @@ export async function updateDataset(
       'bbox_n', 'bbox_s', 'bbox_w', 'bbox_e', 'bbox_provenance', 'bbox_evidence',
       'start_time', 'end_time', 'period', 'temporal_semantics', 'temporal_evidence', 'resource_kind',
     ] as const) {
-      whereSql += ` AND ${field} IS ?`
+      guards.push(`${field} IS ?`)
       metadataBinds.push(currentMetadata[field])
     }
   }
+  const guard = guards.length ? { sql: guards.join(' AND '), binds: [...noticeBinds, ...metadataBinds] } : undefined
+  const whereSql = `WHERE id = ?${guard ? ` AND ${guard.sql}` : ''}`
 
-  let changed: IdentityChanges | undefined
+  // Each identity column the write sets, and what it sets it to: the
+  // audit row records the ones that move, before and after (question
+  // 19). `from` is read from the row in the batch, as the write finds
+  // it, so another writer's change is never put down to this one.
+  const identityTo: Partial<Record<IdentityColumn, unknown>> = {}
+  if (body.slug !== undefined) identityTo.slug = body.slug
+  if (body.title !== undefined) identityTo.title = body.title
+  if (body.data_ref !== undefined) identityTo.data_ref = body.data_ref
+  if (body.legacy_id !== undefined) identityTo.legacy_id = body.legacy_id
+  if (body.visibility !== undefined) identityTo.visibility = body.visibility
+  if (body.is_hidden !== undefined) identityTo.is_hidden = body.is_hidden ? 1 : 0
+  // What the audit row records of the body: the draft fields it named,
+  // with any other key only counted, so the row stays small enough to
+  // write; and the old and new notice when the choice changes.
+  const auditMetadata = {
+    ...auditedDraftFields(body as Record<string, unknown>),
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+  }
+
   if (sets.length) {
     let result: D1Result
-    // The identity columns either side of the UPDATE, in its batch, so
-    // the audit's before and after are this write's alone.
-    const readIdentity = () =>
-      db.prepare(`SELECT ${IDENTITY_COLUMNS.join(', ')} FROM datasets WHERE id = ?`).bind(id)
     try {
-      const [before, updated, after] = await db.batch([
-        readIdentity(),
-        db
-          .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
-          .bind(...binds, id, ...noticeBinds, ...metadataBinds),
-        readIdentity(),
-      ])
-      result = updated
-      const [was, is] = [before.results?.[0], after.results?.[0]] as Array<Pick<DatasetRow, IdentityColumn> | undefined>
-      if ((updated.meta?.changes ?? 0) > 0 && was && is) changed = identityChanges(was, is)
+      result = await withDataNotices(async withNotices => {
+        // The audit row is selected before the UPDATE, under its guard,
+        // so it reads the row as the write found it and exists exactly
+        // when the write lands; the notice the write left is set after
+        // it. The decorations then land only with both.
+        const audit = datasetAuditStatement(db, {
+          actorId: publisher.id,
+          action: 'dataset.update',
+          datasetId: id,
+          now,
+          metadata: auditMetadata,
+          fromRow: IDENTITY_COLUMNS.filter(column => column in identityTo).map(column =>
+            changedValue(column, identityTo[column]),
+          ),
+          notice: false,
+          guard,
+        })
+        const [, updated] = await db.batch([
+          audit.statement,
+          db
+            .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
+            .bind(...binds, id, ...(guard?.binds ?? [])),
+          ...(withNotices ? [datasetAuditNoticeStatement(db, audit.id, id)] : []),
+          ...decorationStatements(db, id, body, auditRowWritten(audit.id)),
+        ])
+        return updated
+      })
     } catch (err) {
       if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
       throw err
@@ -1231,8 +1296,8 @@ export async function updateDataset(
         )
         .bind(id)
         .first<{ id: string | null; decided: number; shown: string | null }>()
-      // Gone since the read: nothing was written, so neither the route's
-      // audit row nor a 200 may claim otherwise.
+      // Gone since the read: nothing was written, its audit row
+      // included, so a 200 may not claim otherwise.
       if (!held) {
         return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
       }
@@ -1253,10 +1318,10 @@ export async function updateDataset(
     }
     if (!expected && (result.meta?.changes ?? 0) === 0) {
       // Whichever guard held the write back, a row deleted since the
-      // read is a 404: nothing was written, so neither a 200, a 409
-      // asking for a retry, nor the route's audit row may claim
-      // otherwise (found in review). The notice path above asks this
-      // itself. A row that is still there is one a guard held back.
+      // read is a 404: nothing was written, its audit row included, so
+      // neither a 200 nor a 409 asking for a retry may claim otherwise
+      // (found in review). The notice path above asks this itself. A
+      // row that is still there is one a guard held back.
       const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
       if (!present) {
         return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
@@ -1321,9 +1386,9 @@ export async function updateDataset(
     if ((result.meta?.changes ?? 0) === 0) {
       // Every guard above answers for a write it held back. One added to
       // the WHERE clause without its own answer lands here, refused,
-      // rather than in a 200 and an audit row for a write that never
-      // happened (found in review). Logged, since reaching it means a
-      // guard lost its answer, which only the code can fix.
+      // rather than in a 200 for a write that never happened (found in
+      // review). Logged, since reaching it means a guard lost its
+      // answer, which only the code can fix.
       console.error(`[dataset-mutations] update of ${id} changed no row and no guard explains it`)
       return {
         ok: false,
@@ -1332,26 +1397,6 @@ export async function updateDataset(
       }
     }
   }
-  try {
-    await replaceDecorations(db, id, body)
-  } catch (err) {
-    // The UPDATE has committed. A delete landing while the decorations
-    // are written makes the next insert fail its foreign key: the write
-    // stands and must still be audited, so it is reported like a row
-    // deleted before the read-back (found in review). Anything else,
-    // with the row still there, is a real failure. Logged first, so a
-    // probe that fails too cannot lose it.
-    console.error(`[dataset-mutations] decorations for ${id} failed after the row was written:`, err)
-    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
-    if (present) throw err
-    return {
-      ok: true,
-      dataset: null,
-      ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
-      ...(changed ? { changed } : {}),
-    }
-  }
-
   // If the row is currently published, mutating it changes what
   // public consumers see — invalidate the snapshot so the next
   // `/api/v1/catalog` read sees the change, and re-embed so the
@@ -1368,11 +1413,10 @@ export async function updateDataset(
   }
   return {
     ok: true,
-    // Null only when a delete landed after the write committed: the
-    // route still audits the write and then answers 404.
+    // Null only when a delete landed after the write's batch committed:
+    // the write and its audit row stand, and the route answers 404.
     dataset: after,
     ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
-    ...(changed ? { changed } : {}),
   }
 }
 
@@ -1385,7 +1429,7 @@ export async function updateDataset(
 export async function publishDataset(
   env: CatalogEnv,
   id: string,
-  deps: MutationDeps = {},
+  deps: PublishDeps = {},
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1427,8 +1471,9 @@ export async function publishDataset(
     }
   }
 
-  // The data-notice rule's inputs (no library before 0062, so no rule).
-  const noticeState = await readPublishNoticeState(db)
+  // The data-notice rule's inputs (no library before 0062, so no rule):
+  // what a reader would draw for the row.
+  const noticeState = await readPublishNoticeState(db, id)
   const errors = validateForPublish({
     title: row.title,
     slug: row.slug,
@@ -1442,10 +1487,7 @@ export async function publishDataset(
     legend_ref: row.legend_ref ?? undefined,
     caption_ref: row.caption_ref ?? undefined,
     color_table_ref: row.color_table_ref ?? undefined,
-  }, {
-    ...noticeState,
-    decided: row.data_notice_id != null || row.data_notice_decided_at != null,
-  })
+  }, noticeState)
   if (errors.length) return { ok: false, status: 400, errors }
 
   const now = new Date().toISOString()
@@ -1455,13 +1497,34 @@ export async function publishDataset(
   // stamped after the read would otherwise be published mid-flight, and
   // a failed dispatch's revert would then find a published row whose
   // data the stamp had blanked (found in security review).
-  const publish = db
-    .prepare(
-      `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ?
-        WHERE id = ? AND COALESCE(transcoding, 0) = 0`,
+  const publishGuard = 'COALESCE(transcoding, 0) = 0'
+  const published = await withDataNotices(async withNotices => {
+    // In the publish's batch, under its guard: written exactly when the
+    // row goes public, with the slug and the notice it goes public with.
+    const audit = deps.actor
+      ? datasetAuditStatement(db, {
+          actorId: deps.actor.id,
+          action: 'dataset.publish',
+          datasetId: id,
+          now,
+          fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
+          notice: withNotices,
+          guard: { sql: publishGuard, binds: [] },
+        })
+      : undefined
+    const publish = db
+      .prepare(
+        `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ?
+          WHERE id = ? AND ${publishGuard}`,
+      )
+      .bind(now, now, id)
+    return writeWithHistory(
+      db,
+      publish,
+      history ? historyInsertStatements(db, history) : [],
+      audit ? [audit.statement] : [],
     )
-    .bind(now, now, id)
-  const published = await writeWithHistory(db, publish, history ? historyInsertStatements(db, history) : [])
+  })
   if (published === 0) {
     const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
     if (!present) {
@@ -1561,7 +1624,7 @@ export async function reindexDataset(
 export async function retractDataset(
   env: CatalogEnv,
   id: string,
-  deps: MutationDeps = {},
+  deps: PublishDeps = {},
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1576,10 +1639,31 @@ export async function retractDataset(
     }
   }
   const now = new Date().toISOString()
-  await db
-    .prepare('UPDATE datasets SET retracted_at = ?, updated_at = ? WHERE id = ?')
-    .bind(now, now, id)
-    .run()
+  const retracted = await withDataNotices(async withNotices => {
+    const retract = db
+      .prepare('UPDATE datasets SET retracted_at = ?, updated_at = ? WHERE id = ?')
+      .bind(now, now, id)
+    if (!deps.actor) return (await retract.run()).meta?.changes ?? 0
+    // In the retract's batch: written exactly when the row is retracted.
+    const audit = datasetAuditStatement(db, {
+      actorId: deps.actor.id,
+      action: 'dataset.retract',
+      datasetId: id,
+      now,
+      fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
+      notice: withNotices,
+    })
+    const [, result] = await db.batch([audit.statement, retract])
+    return result.meta?.changes ?? 0
+  })
+  if (retracted === 0) {
+    // Deleted since the read: nothing was retracted and nothing audited.
+    return {
+      ok: false,
+      status: 404,
+      errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }],
+    }
+  }
   await invalidateSnapshot(env)
   // Drop the row from the docent's vector index so retracted
   // datasets don't surface in search results. Idempotent at the
@@ -1591,30 +1675,6 @@ export async function retractDataset(
     .bind(id)
     .first<DatasetRow>()
   return { ok: true, dataset: after! }
-}
-
-/** SQL for `column` as a dataset audit row records it: cut to
- *  {@link AUDIT_TEXT_MAX} characters and marked, as `boundAuditText`
- *  cuts a value in TypeScript, though SQLite counts code points where
- *  TypeScript counts UTF-16 units, so an astral character counts once
- *  here and twice there. Both are bounded, and that is what matters.
- *
- *  SQLite's `length` and `substr` stop at a NUL while `json_object`
- *  writes the whole value, so a value holding one reads as short: at
- *  2 MB its audit INSERT, and with it the delete, would fail. So any
- *  value with a NUL in its bytes is recorded as the text before the
- *  NUL, cut to the cap, and marked with its whole size in bytes, the
- *  one length SQLite can report for it (found in review). A title is
- *  refused with a NUL in it; `data_ref` and `legacy_id` are not checked
- *  for one, but are capped well below the size that matters.
- *  `column` is a fixed name, never input. */
-function auditText(column: string): string {
-  const bytes = `length(CAST(${column} AS BLOB))`
-  return `(CASE WHEN instr(CAST(${column} AS BLOB), x'00') > 0` +
-    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || ${bytes} || ' bytes in all]'` +
-    ` WHEN length(${column}) > ${AUDIT_TEXT_MAX}` +
-    ` THEN substr(${column}, 1, ${AUDIT_TEXT_MAX}) || '… [' || (length(${column}) - ${AUDIT_TEXT_MAX}) || ' more characters]'` +
-    ` ELSE ${column} END)`
 }
 
 /**
@@ -1672,37 +1732,31 @@ export async function deleteDataset(
   // us to re-diagnose (PR #177 Copilot review, TOCTOU).
   const guard = '(published_at IS NULL OR retracted_at IS NOT NULL) AND (transcoding IS NULL OR transcoding = 0)'
   const now = new Date().toISOString()
-  const auditId = newUlid()
   // The audit row is written from the row itself, in the delete's own
   // batch and under the same guard, so it exists exactly when the row
-  // is deleted: a delete cannot land without it, which a best-effort
-  // write afterwards could not promise (found in review). Once the row
-  // is gone its slug, legacy_id, title, data_ref and digests are what
-  // tie this delete to a row created in its place (a video's data_ref
-  // names its row, so a re-upload is matched by its digest), and its
-  // notice is what the step took away (`docs/DATA_DISCLAIMER_PLAN.md`,
-  // question 19).
-  // Without 0062 the batch is run again with no notice to record. Each
-  // value is cut as `writeDatasetAudit` cuts it, since a row too large
-  // to write would hold the delete back.
+  // is deleted, as every dataset write's does (`datasetAuditStatement`).
+  // Once the row is gone its slug, legacy_id, title, data_ref and
+  // digests are what tie this delete to a row created in its place (a
+  // video's data_ref names its row, so a re-upload is matched by its
+  // digest), and its notice is what the step took away
+  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). Without 0062 the
+  // batch is run again with no notice to record. Each value is cut, since
+  // a row too large to write would hold the delete back.
   const changes = await withDataNotices(async withNotices => {
-    const notice = withNotices
-      ? `, 'notice', json_object('choice', ${DATA_NOTICE_CHOICE_SQL}, 'shown', ${RESOLVED_DATA_NOTICE_ID_SQL})`
-      : ''
+    const audit = datasetAuditStatement(db, {
+      actorId: publisher.id,
+      action: 'dataset.delete',
+      datasetId: id,
+      now,
+      fromRow: ['slug', 'legacy_id', 'title', 'data_ref', 'content_digest', 'source_digest'].map(column => ({
+        key: column,
+        sql: auditRowText(`datasets.${column}`),
+      })),
+      notice: withNotices,
+      guard: { sql: guard, binds: [] },
+    })
     const [, deleted] = await db.batch([
-      db
-        .prepare(
-          `INSERT INTO audit_events
-             (id, actor_kind, actor_id, action, subject_kind, subject_id, metadata_json, created_at)
-           SELECT ?, 'publisher', ?, 'dataset.delete', 'dataset', datasets.id,
-                  json_object('slug', ${auditText('datasets.slug')}, 'legacy_id', ${auditText('datasets.legacy_id')},
-                              'title', ${auditText('datasets.title')}, 'data_ref', ${auditText('datasets.data_ref')},
-                              'content_digest', ${auditText('datasets.content_digest')},
-                              'source_digest', ${auditText('datasets.source_digest')}${notice}),
-                  ?
-             FROM datasets WHERE datasets.id = ? AND ${guard}`,
-        )
-        .bind(auditId, publisher.id, now, id),
+      audit.statement,
       db.prepare(`DELETE FROM datasets WHERE id = ? AND ${guard}`).bind(id),
     ])
     return deleted.meta?.changes ?? 0

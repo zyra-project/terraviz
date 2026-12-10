@@ -125,6 +125,29 @@ describe('POST .../transcode-failed', () => {
     expect(meta.error_summary).toBe('boom timed out') // \u0007 collapsed to a space
   })
 
+  it('audits nothing when a newer upload takes the binding after the read', async () => {
+    const { sqlite, datasetId, uploadId, env } = setupEnv()
+    const db = env.CATALOG_DB
+    let raced = false
+    const racing = {
+      ...db,
+      prepare(sql: string) {
+        // The newer upload's /complete lands between the route's read
+        // and the release.
+        if (!raced && sql.trimStart().startsWith('INSERT INTO audit_events')) {
+          raced = true
+          sqlite.prepare('UPDATE datasets SET active_transcode_upload_id = ? WHERE id = ?').run(OTHER_UPLOAD, datasetId)
+        }
+        return db.prepare(sql)
+      },
+    }
+    const res = await transcodeFailed(ctx({ env: { ...env, CATALOG_DB: racing }, datasetId, body: { upload_id: uploadId } }))
+    expect(raced).toBe(true)
+    expect(res.status).toBe(409)
+    expect(sqlite.prepare('SELECT transcoding FROM datasets WHERE id = ?').get(datasetId)).toEqual({ transcoding: 1 })
+    expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE subject_id = ?`).get(datasetId)).toEqual({ n: 0 })
+  })
+
   it('is idempotent when the lock is already fully released (both columns NULL)', async () => {
     const { datasetId, uploadId, env } = setupEnv({ transcoding: false, activeUploadId: null })
     const res = await transcodeFailed(ctx({ env, datasetId, body: { upload_id: uploadId } }))

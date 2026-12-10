@@ -52,9 +52,7 @@
 
 import type { CatalogEnv } from '../../_lib/env'
 import type { PublisherData } from '../_middleware'
-import { writeDatasetAudit } from '../../_lib/audit-store'
 import { getDecorations } from '../../_lib/catalog-store'
-import { auditedDraftFields } from '../../_lib/validators'
 import {
   canMutateDataset,
   deleteDataset,
@@ -156,9 +154,8 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as UpdateContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
-  // What the audit row records of the body, worked out before the write
-  // so nothing between the write and its audit row walks a large body.
-  const named = auditedDraftFields(body as Record<string, unknown>)
+  // updateDataset writes the `dataset.update` audit row in the write's
+  // own batch.
   const result = await updateDataset(
     context.env,
     publisher,
@@ -175,25 +172,6 @@ export const onRequestPut: PagesFunction<CatalogEnv, 'id'> = async context => {
       headers: { 'Content-Type': CONTENT_TYPE },
     })
   }
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.update',
-    id,
-    {
-      // The draft fields the body named; keys the write ignores are
-      // counted, not listed, so the row stays small enough to write.
-      ...named,
-      // The old and new notice when the choice changed; who and when
-      // are the audit row's own actor and time.
-      ...(result.dataNotice ? { dataNotice: result.dataNotice } : {}),
-      // The slug, title, data, legacy_id, visibility or is_hidden before
-      // and after, where this write changed them. With the notice the audit
-      // writer adds, that is how a dataset moved onto a row without a
-      // notice is followed (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
-      ...(result.changed ? { changed: result.changed } : {}),
-    },
-  )
   // The write committed and its audit row is written, but a delete
   // landed before the row could be read back: there is no dataset to
   // return, so answer as a read of it would (found in review).
