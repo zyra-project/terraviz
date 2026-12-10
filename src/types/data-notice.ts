@@ -194,8 +194,8 @@ export function parseDataNotice(value: unknown): DataNotice | null {
 
 /**
  * A notice as a reader of a served record takes it: the public app's
- * inbound copy (`dataService.wireToDataset`), and from Phase 2 the
- * mirror and the output page. Lenient where {@link parseDataNotice} is
+ * inbound copy (`dataService.wireToDataset`), from 1d the output page,
+ * and from Phase 2 the mirror. Lenient where {@link parseDataNotice} is
  * strict, because a record may come from a later build or a peer held
  * to wider bounds, and a reader that refused a notice longer than
  * today's limit would drop one its producer is required to show
@@ -210,14 +210,20 @@ export function parseDataNotice(value: unknown): DataNotice | null {
  *   shows the app's translated "Data notice", and the text carries
  *   `lang=""`. Neither drops the notice.
  * - **An unknown icon draws the default**, as everywhere.
- * - **Dropped only when no text remains**, after cleaning.
+ * - **Dropped only when no text remains**, after cleaning and
+ *   trimming: the rule the protocol publishes for every reader
+ *   (`docs/protocol/README.md`). A text of marks or joiners alone is
+ *   kept, as a reader built to that rule keeps it, though the producer
+ *   refuses to write one; erring toward showing costs an empty-looking
+ *   paragraph under the label, and dropping it would cost the label.
  */
 export function parseDataNoticeForReader(value: unknown): DataNotice | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const v = value as Record<string, unknown>
   if (typeof v.text !== 'string') return null
+  // `cleanDisplayLineInput` trims, so empty means nothing remains.
   const text = cleanDisplayLineInput(v.text)
-  if (!drawsSomething(text)) return null
+  if (text === '') return null
 
   let label: string | null = null
   if (typeof v.label === 'string') {

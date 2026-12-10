@@ -158,10 +158,22 @@ describe('parseDataNoticeForReader', () => {
       { text: '' },
       { text: '  \n\t ' },
       { text: '\u200B\u202E\u0007' },
-      { text: '\u0301\u200D', label: 'Label' },
     ]) {
       expect(parseDataNoticeForReader(value)).toBeNull()
     }
+  })
+
+  it('keeps a notice whose text is only marks or joiners, as the protocol says', () => {
+    // The producer refuses to write one; a reader built to the published
+    // rule shows it, and so does this one, label and all.
+    expect(parseDataNoticeForReader({ text: '\u0301\u200D', label: 'Label' })).toEqual({
+      label: 'Label',
+      text: '\u0301\u200D',
+      lang: null,
+      icon: 'notice',
+    })
+    expect(parseDataNoticeForReader({ text: '\u200E', label: 'RESEARCH PURPOSES ONLY' })?.label)
+      .toBe('RESEARCH PURPOSES ONLY')
   })
 
   it('keeps the joiners and directional marks real scripts need', () => {
