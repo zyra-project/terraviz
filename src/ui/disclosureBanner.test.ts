@@ -130,8 +130,8 @@ describe('disclosureBanner — a11y shape', () => {
     const live = document.getElementById('a11y-announcer')!
     showDisclosureBannerIfNeeded()
     await nextFrame()
-    // Said during boot, the line would be cut off by the loading
-    // screen's assertive "Ready" and the search box's autofocus.
+    // Said during boot, the line would be cut off by the search box's
+    // autofocus.
     expect(live.textContent).toBe('')
     announceDisclosureBanner()
     await nextFrame()
