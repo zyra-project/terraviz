@@ -151,6 +151,9 @@ describe('a picture legend under a volume', () => {
     expect(btn.querySelector('img')?.alt).toBe('')
     btn.click()
     expect(onOpen).toHaveBeenCalledOnce()
+    // The button is handed over so the legend modal can return focus to
+    // it: a mouse click does not focus a button in Safari.
+    expect(onOpen).toHaveBeenCalledWith(btn)
   })
 })
 

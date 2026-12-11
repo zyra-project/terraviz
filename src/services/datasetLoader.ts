@@ -790,15 +790,11 @@ let legendModalOpener: HTMLElement | null = null
  * overlay is shared, whichever copy created it owned its close handlers
  * for the rest of the session.
  *
- * `opener` is where focus returns on close. It defaults to whatever had
- * focus when the modal opened, which for a keyboard user is the control
- * they activated.
+ * `opener` is where focus returns on close: the control itself, passed
+ * in rather than read from `document.activeElement`, because a mouse
+ * click does not focus a button in Safari or in Firefox on macOS.
  */
-export function openLegendModal(
-  src: string,
-  title: string,
-  opener: HTMLElement | null = focusedElement(),
-): void {
+export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
   let overlay = document.getElementById('legend-modal-overlay')
   if (!overlay) {
     overlay = document.createElement('div')
@@ -812,15 +808,24 @@ export function openLegendModal(
       overlay!.classList.add('hidden')
       const target = legendModalOpener
       legendModalOpener = null
-      // A render can replace the opener while the modal is open. Focusing
-      // a detached element moves nothing, so leave focus alone then.
-      if (target?.isConnected) target.focus()
+      // If a render replaced or hid the opener while the modal was open,
+      // focus() does nothing and focus falls to <body>. Not handled here.
+      target?.focus()
     }
     overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
       e.stopPropagation()
       closeModal()
     })
     overlay.addEventListener('click', closeModal)
+    // Opening moves focus to the close button, so a held Enter or Space
+    // repeats onto it. A native button clicks on each repeat, and each
+    // click closes the modal and returns focus to the opener, whose next
+    // repeat opens it again: a full-screen overlay flashing ~15 times a
+    // second. Cancelling the repeats keeps it open until the key is
+    // pressed afresh.
+    overlay.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+    })
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
     })
@@ -835,11 +840,6 @@ export function openLegendModal(
   // Move focus into the modal
   const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement | null
   closeBtn?.focus()
-}
-
-function focusedElement(): HTMLElement | null {
-  const el = document.activeElement
-  return el instanceof HTMLElement && el !== document.body ? el : null
 }
 
 /** Populate and display the dataset info panel with metadata, legend, related datasets, and event wiring. */
@@ -1053,7 +1053,11 @@ export function displayDatasetInfo(
     const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
     legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open() }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        if (e.repeat) return // one open per press, as on #info-header
+        open()
+      }
     })
   }
 

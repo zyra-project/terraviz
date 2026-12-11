@@ -921,6 +921,9 @@ describe('ViewportManager.setPanelLegend', () => {
     const legend = grid.querySelector('.panel-legend') as HTMLButtonElement
     legend.click()
     expect(onClick).toHaveBeenCalledTimes(1)
+    // The button is handed over so the legend modal can return focus to
+    // it: a mouse click does not focus a button in Safari.
+    expect(onClick).toHaveBeenCalledWith(legend)
     vm.dispose()
   })
 

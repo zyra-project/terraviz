@@ -585,9 +585,10 @@ export class ViewportManager {
    * Mount, update, or clear the floating legend inside a panel.
    *
    * - `legendLink` non-null → render an <img> button showing the
-   *   legend; clicking it invokes `onClick` so callers can open
-   *   their full-size modal. The button is lazily created on first
-   *   call and reused on subsequent calls.
+   *   legend; clicking it invokes `onClick` with the button so callers
+   *   can open their full-size modal and return focus to it. The
+   *   button is lazily created on first call and reused on subsequent
+   *   calls.
    * - `legendLink` null → hide the legend element if it exists.
    *
    * The visible/hidden toggle is managed via a `.hidden` class so
@@ -597,7 +598,9 @@ export class ViewportManager {
   setPanelLegend(
     slot: number,
     legendLink: string | null,
-    options: { title?: string; onClick?: () => void } = {},
+    /** `onClick` receives the button, so the legend modal can return
+     *  focus to it. */
+    options: { title?: string; onClick?: (button: HTMLButtonElement) => void } = {},
   ): void {
     const vp = this.viewports[slot]
     if (!vp) return
@@ -617,8 +620,8 @@ export class ViewportManager {
       btn.appendChild(img)
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation()
-        const handler = (vp.legend as HTMLButtonElement & { _onClick?: () => void })._onClick
-        handler?.()
+        const handler = (btn as HTMLButtonElement & { _onClick?: (button: HTMLButtonElement) => void })._onClick
+        handler?.(btn)
       })
       vp.container.appendChild(btn)
       vp.legend = btn
@@ -635,7 +638,7 @@ export class ViewportManager {
     vp.legend.setAttribute('aria-label', name)
     // Stash the current click handler on the element so the single
     // stable click listener above can dispatch to the latest one.
-    ;(vp.legend as HTMLButtonElement & { _onClick?: () => void })._onClick = options.onClick
+    ;(vp.legend as HTMLButtonElement & { _onClick?: (button: HTMLButtonElement) => void })._onClick = options.onClick
     vp.legend.classList.remove('hidden')
   }
 

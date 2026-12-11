@@ -48,6 +48,11 @@ describe('displayDatasetInfo', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    // The legend overlay's Escape listener lives on `document` and
+    // outlives the body reset in `setupInfoDOM`. It ignores a hidden
+    // overlay, so hiding it here stops one test's modal answering the
+    // next test's Escape.
+    document.getElementById('legend-modal-overlay')?.classList.add('hidden')
   })
 
   it('shows the info panel and sets the title', () => {
@@ -653,7 +658,7 @@ describe('displayDatasetInfo', () => {
     }
   })
 
-  it('returns focus to the current legend thumbnail when the legend modal closes after a re-render', () => {
+  it('returns focus to the legend thumbnail a re-render rebuilt, not the one it replaced', () => {
     // `#legend-modal-overlay` is created once and kept on <body>, but the
     // thumbnail is rebuilt on every render. The overlay's close handlers
     // used to focus the thumbnail of the render that created them, which
@@ -686,8 +691,7 @@ describe('displayDatasetInfo', () => {
     // first owned its close handlers for the rest of the session.
     const floatingLegend = document.createElement('button')
     document.body.appendChild(floatingLegend)
-    floatingLegend.focus()
-    openLegendModal('/assets/floating.png', 'Floating')
+    openLegendModal('/assets/floating.png', 'Floating', floatingLegend)
     const overlay = document.getElementById('legend-modal-overlay')!
     expect(overlay.classList.contains('hidden')).toBe(false)
     expect(overlay.getAttribute('aria-label')).toBe('Floating legend')
@@ -702,6 +706,37 @@ describe('displayDatasetInfo', () => {
     expect(overlay.classList.contains('hidden')).toBe(false)
     ;(overlay.querySelector('.legend-modal-close') as HTMLElement).click()
     expect(document.activeElement).toBe(thumb)
+  })
+
+  it('keeps the legend modal open while Enter or Space is held', () => {
+    // Opening moves focus to the close button, so a held key's repeats
+    // land on it. A native button clicks on each repeated Enter, which
+    // closed the modal, returned focus to the opener, and let the next
+    // repeat open it again: a full-screen overlay flashing ~15 times a
+    // second. happy-dom does not turn Enter into a click, so this checks
+    // the repeat is cancelled, which is what stops the browser doing so.
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    const heldOnThumb = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    thumb.dispatchEvent(heldOnThumb)
+    expect(heldOnThumb.defaultPrevented).toBe(true)
+    expect(document.getElementById('legend-modal-overlay')).toBeNull()
+
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    for (const key of ['Enter', ' ']) {
+      const held = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true })
+      closeBtn.dispatchEvent(held)
+      expect(held.defaultPrevented).toBe(true)
+    }
+    // A fresh press is left alone, so the close button still works.
+    const press = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    closeBtn.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(false)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    closeBtn.click()
   })
 
   it('does nothing when DOM elements are missing', () => {
