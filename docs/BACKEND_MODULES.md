@@ -1,6 +1,7 @@
 # Backend module map (`functions/` + `cli/`)
 
-This is the **backend** counterpart to the SPA + Rust module maps in
+This is the **backend** counterpart to the SPA module map in
+[`SPA_MODULES.md`](SPA_MODULES.md) and the Rust map in
 [`CLAUDE.md`](../CLAUDE.md): one row per non-test module under
 `functions/` (Cloudflare Pages Functions) and `cli/` (the `terraviz`
 publisher CLI). It lives here rather than in CLAUDE.md because the
@@ -108,7 +109,7 @@ Phase 2 opt-in public projection:
 | `functions/api/general-feedback-export.ts` | Route: /api/general-feedback-export |
 | `functions/api/general-feedback-screenshot.ts` | Route: /api/general-feedback-screenshot |
 | `functions/api/general-feedback.ts` | Route: /api/general-feedback — the Help → Feedback form, origin-gated. No sign-in, and the rows land in the catalog's database, so it limits each caller per IPv6 /64 before reading the body, caps the body (`MAX_BODY_BYTES`, counted while reading) and every stored field (the screenshot must be base64 throughout, so its cap is in bytes), and inserts under the daily budget (`_lib/feedback-budget.ts`) |
-| `functions/api/ingest.ts` | Route: /api/ingest |
+| `functions/api/ingest.ts` | Route: /api/ingest — receives telemetry batches, stamps `event_type` / `environment` / `country` / `internal` server-side, writes to Workers Analytics Engine |
 | `functions/api/legend.ts` | Route: /api/legend — the image proxy behind Orbit's legend description, serving from the node's own origin. Fetches only from an allow-list (the SOS legend hosts, the shared S3 endpoint held to its one bucket, the `R2_PUBLIC_BASE` host, and exact hostnames in `LEGEND_PROXY_HOSTS`), refuses redirects, passes PNG/JPEG/WebP/GIF only, bounds the body at 1 MB, and makes every answer inert as a document (`nosniff`, a sandboxing CSP, an attachment disposition). CORS only for this node and the dev servers |
 | `functions/api/models.ts` | Route: /api/models — 403 `feature_disabled` while `orbit` is off |
 | `functions/api/voice/_voice-lib.ts` | Shared helpers for the voice Pages Functions — Workers AI model IDs, `KILL_VOICE` kill switch, CORS/origin, per-caller rate limiter (re-exported from `_lib/client-rate-key.ts`: keyed by `clientRateKey`, so an IPv6 /64 is one caller, and capped at `RATE_MAP_MAX` callers per isolate), base64 (`docs/ORBIT_VOICE_PLAN.md` §7). `VoiceEnv` carries the catalog bindings so every voice route can apply the `orbit` gate after `KILL_VOICE` |

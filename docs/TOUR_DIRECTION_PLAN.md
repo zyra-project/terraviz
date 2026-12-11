@@ -343,7 +343,7 @@ Each phase is independently shippable and independently reversible.
 
 - Pure transform in `src/services/` or `functions/api/v1/_lib/`, thin wiring in
   `src/ui/` — the split `catalogGraph.ts` / `catalogGraphUI.ts` models.
-- A module-map row in `CLAUDE.md` (or `docs/BACKEND_MODULES.md`) in the same PR;
+- A module-map row in `docs/SPA_MODULES.md` (or `docs/BACKEND_MODULES.md`) in the same PR;
   `npm run check:doc-coverage` enforces it.
 - Every user-facing string through i18n; a `Scene` in
   `scripts/screenshots/scenes.ts` for any new UI surface.

@@ -285,7 +285,7 @@ migration once the table is large.
 
 - Pure reducers, no DOM and no fetch, mirroring
   [`datasetStats.ts`](../src/services/datasetStats.ts).
-- A module-map row in `CLAUDE.md` or [`BACKEND_MODULES.md`](BACKEND_MODULES.md)
+- A module-map row in [`SPA_MODULES.md`](SPA_MODULES.md) or [`BACKEND_MODULES.md`](BACKEND_MODULES.md)
   in the same PR; `npm run check:doc-coverage` enforces it.
 - Every user-facing string through i18n; a `Scene` in
   `scripts/screenshots/scenes.ts` for any new UI surface.

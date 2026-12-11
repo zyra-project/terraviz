@@ -146,9 +146,12 @@ GitHub, as [SECURITY.md](SECURITY.md) describes, not in an issue.
 - **Module organization**: services in `src/services/`, UI controllers in
   `src/ui/`, types in `src/types/`, utilities in `src/utils/`. New code
   should fit this layout. When you add a module, add a one-line row to the
-  matching module map in the same PR — [CLAUDE.md](CLAUDE.md) for `src/` and
-  `src-tauri/src/`, [docs/BACKEND_MODULES.md](docs/BACKEND_MODULES.md) for
-  `functions/` and `cli/`. `npm run check:doc-coverage` (part of
+  matching module map in the same PR —
+  [docs/SPA_MODULES.md](docs/SPA_MODULES.md) for `src/`,
+  [CLAUDE.md](CLAUDE.md) for `src-tauri/src/`,
+  [docs/BACKEND_MODULES.md](docs/BACKEND_MODULES.md) for `functions/` and
+  `cli/`, [docs/SCRIPTS_MODULES.md](docs/SCRIPTS_MODULES.md) for
+  `scripts/lib/`. `npm run check:doc-coverage` (part of
   `type-check`) fails CI otherwise. For a module that genuinely needs no
   row, add a `// doc-exempt: <reason>` comment to its source.
 - **Licence headers**: a new source file needs the two-line SPDX header before CI will accept it. See
