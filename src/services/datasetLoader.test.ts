@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { displayDatasetInfo, pickDirectFile } from './datasetLoader'
+import { displayDatasetInfo, openLegendModal, pickDirectFile } from './datasetLoader'
 import type { Dataset } from '../types'
 import { until } from '../test-utils'
 
@@ -651,6 +651,57 @@ describe('displayDatasetInfo', () => {
     } finally {
       observer.disconnect()
     }
+  })
+
+  it('returns focus to the current legend thumbnail when the legend modal closes after a re-render', () => {
+    // `#legend-modal-overlay` is created once and kept on <body>, but the
+    // thumbnail is rebuilt on every render. The overlay's close handlers
+    // used to focus the thumbnail of the render that created them, which
+    // is detached by the next render, so focus fell to <body>.
+    displayDatasetInfo(makeDataset({ id: 'first', legendLink: '/assets/first.png' }), [], vi.fn())
+    const firstThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    firstThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    closeBtn.click()
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(firstThumb)
+
+    displayDatasetInfo(makeDataset({ id: 'second', legendLink: '/assets/second.png' }), [], vi.fn())
+    const secondThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    expect(secondThumb).not.toBe(firstThumb)
+    secondThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(document.activeElement).toBe(closeBtn)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(secondThumb)
+  })
+
+  it('shares one legend modal with the floating legends, each returning focus to its own opener', () => {
+    // The floating panel legends (main.ts) open the same overlay. When
+    // each module carried its own copy, whichever created the overlay
+    // first owned its close handlers for the rest of the session.
+    const floatingLegend = document.createElement('button')
+    document.body.appendChild(floatingLegend)
+    floatingLegend.focus()
+    openLegendModal('/assets/floating.png', 'Floating')
+    const overlay = document.getElementById('legend-modal-overlay')!
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(overlay.getAttribute('aria-label')).toBe('Floating legend')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(floatingLegend)
+
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/panel.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    ;(overlay.querySelector('.legend-modal-close') as HTMLElement).click()
+    expect(document.activeElement).toBe(thumb)
   })
 
   it('does nothing when DOM elements are missing', () => {
