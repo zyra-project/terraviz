@@ -492,6 +492,32 @@ export function noticeTextHtml(notice: DataNotice, className: string, doc: Docum
   return p.outerHTML
 }
 
+/**
+ * "for {title}" as nodes, each title in its own `<bdi>`. Drawn on
+ * screen, a title written in the other direction from the sentence, or
+ * one opening with digits, was reordered with the words around it: an
+ * English "2024 Atlantic Hurricane Season" in an Arabic sentence read
+ * its year last. The titles pass through the translation and the list
+ * formatter as private-use marks, then become elements, so each is
+ * isolated and the joining words stay in the sentence's language.
+ */
+function datasetPhraseNodes(doc: Document, titles: readonly string[]): (string | HTMLElement)[] {
+  const marks = titles.map((_, i) => `\uE000${i}\uE001`)
+  const phrase = t('dataNotice.forDataset', { title: formatList(marks) })
+  const nodes: (string | HTMLElement)[] = []
+  for (const part of phrase.split(/(\uE000\d+\uE001)/)) {
+    const mark = /^\uE000(\d+)\uE001$/.exec(part)
+    if (mark) {
+      const bdi = doc.createElement('bdi')
+      bdi.textContent = titles[Number(mark[1])] ?? ''
+      nodes.push(bdi)
+    } else if (part) {
+      nodes.push(part)
+    }
+  }
+  return nodes
+}
+
 function srOnly(doc: Document, text: string): HTMLElement {
   const el = doc.createElement('span')
   el.className = 'sr-only'
@@ -712,11 +738,11 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
    *  screen reader alone when the header is hidden (`strip`), where
    *  nothing on screen names a dataset to confuse it with
    *  (`docs/DATA_DISCLAIMER_PLAN.md`, question 21). The dot is held to
-   *  the phrase so it never ends a line alone. */
+   *  the phrase so it never ends a line alone, and each title shown is
+   *  isolated (`datasetPhraseNodes`). */
   const appendDataset = (words: HTMLElement, titles: readonly string[], separator: string, visible: boolean): void => {
-    const phrase = t('dataNotice.forDataset', { title: formatList(titles) })
     if (!visible) {
-      words.append(srOnly(doc, `${separator}${phrase}`))
+      words.append(srOnly(doc, `${separator}${t('dataNotice.forDataset', { title: formatList(titles) })}`))
       return
     }
     const sep = doc.createElement('span')
@@ -724,7 +750,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     sep.textContent = '·\u00a0'
     const datasetEl = doc.createElement('span')
     datasetEl.className = 'data-notice-dataset'
-    datasetEl.append(srOnly(doc, separator), sep, phrase)
+    datasetEl.append(srOnly(doc, separator), sep, ...datasetPhraseNodes(doc, titles))
     words.append(' ', datasetEl)
   }
 

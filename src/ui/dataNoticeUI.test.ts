@@ -555,6 +555,20 @@ describe('createDataNoticeStrip', () => {
     expect(strip.element.querySelector('.data-notice-dataset')).toBeNull()
   })
 
+  it('isolates each title it shows, so one in the other direction keeps its order', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    const season: PanelNotice = { slot: 1, datasetId: 'SEASON', title: '2024 Atlantic Hurricane Season', notice: GSL }
+    strip.update({ notices: [{ ...smoke(), lingering: true }, { ...season, lingering: true }], panelCount: 2, mode: 'full' })
+    const shown = button(strip).querySelector('.data-notice-dataset')!
+    expect([...shown.querySelectorAll('bdi')].map(b => b.textContent))
+      .toEqual(['HRRR Smoke', '2024 Atlantic Hurricane Season'])
+    // The joining words stay outside the isolates, in the sentence.
+    expect(shown.textContent).toBe(', ·\u00a0for HRRR Smoke and 2024 Atlantic Hurricane Season')
+    // The name reads the same words, unmarked.
+    expect(button(strip).getAttribute('aria-label')).toContain('for HRRR Smoke and 2024 Atlantic Hurricane Season')
+  })
+
   it('keeps the dataset for screen readers alone in a strip, where no header names another', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
     const { strip } = make()
