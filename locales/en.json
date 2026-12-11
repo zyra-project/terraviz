@@ -244,6 +244,8 @@
   "chat.announce.handsFreeOn": "Hands-free is on: {mode}",
   "chat.announce.loading": "Loading dataset",
   "chat.announce.loadingFrame": "Loading frame",
+  "chat.announce.offered": "Orbit is ready: open it with the {button} button, after the data notice.",
+  "chat.announce.offeredWithQuestion": "Orbit is ready, with your question waiting: open it with the {button} button, after the data notice.",
   "chat.announce.opened": "Chat opened",
   "chat.announce.settingsSaved": "Settings saved",
   "chat.announce.settingsSavedWith": "Settings saved. {detail}",

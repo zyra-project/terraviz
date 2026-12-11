@@ -447,9 +447,37 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(input().style.height).toBe('40px')
   })
 
+  it('says the offer when told to, naming the button as a screen reader hears it', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    // Not yet: the page waits for the notice to be said first.
+    expect(cb.announce).not.toHaveBeenCalled()
+    say!()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready, with your question waiting: open it with the Open digital docent chat button, after the data notice.',
+    )
+    cb.announce.mockClear()
+    offerChat()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready: open it with the Open digital docent chat button, after the data notice.',
+    )
+  })
+
+  it('makes one offer: the dataset prompt beside the button goes', () => {
+    initChatUI(makeCallbacks())
+    const prompt = document.getElementById('chat-dataset-prompt')!
+    prompt.classList.remove('hidden')
+    offerChat('What am I looking at?')
+    expect(prompt.classList.contains('hidden')).toBe(true)
+  })
+
   it('offers nothing on a node with Orbit off', () => {
     setOrbitAvailable(false)
-    offerChat('What am I looking at?')
+    const defer = vi.fn()
+    offerChat('What am I looking at?', defer)
+    expect(defer).not.toHaveBeenCalled()
     expect(trigger().classList.contains('visible')).toBe(false)
     expect(document.body.classList.contains('embed-show-chat')).toBe(false)
     expect(input().value).toBe('')

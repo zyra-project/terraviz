@@ -548,6 +548,12 @@ export interface DataNoticeStrip {
    * while held is not said, and its wording is not remembered as seen.
    */
   releaseAnnouncements(): void
+  /**
+   * Run `fn` once what this strip holds has been said: now, when it
+   * holds nothing, or else just after the next release. What `fn` says
+   * is then heard after the notice, not ahead of it.
+   */
+  afterRelease(fn: () => void): void
 }
 
 export const DATA_NOTICE_TEXT_ID = 'data-notice-text'
@@ -561,6 +567,8 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   let held = deps.held ?? false
   /** Entries that came on screen while held, by `entryKey`. */
   const pending = new Set<string>()
+  /** What waits to run until the held announcements are said. */
+  const afterReleaseQueue: (() => void)[] = []
   const entryKey = (n: PanelNotice): string => `${n.slot}\u0000${n.datasetId}`
   /** Says what came on screen as one announcement, a line each, so a
    *  layout bringing four notices at once takes one of the announcer's
@@ -798,6 +806,11 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       // The visitor meets now what the screen covered; a wording that
       // came and went under it was never seen.
       if (shownKeys.some(key => !memory.has(key))) memory.mark(shownKeys)
+      for (const fn of afterReleaseQueue.splice(0)) fn()
+    },
+    afterRelease(fn) {
+      if (held) afterReleaseQueue.push(fn)
+      else fn()
     },
     update(state) {
       const visible = state.mode !== 'hidden' && state.notices.length > 0

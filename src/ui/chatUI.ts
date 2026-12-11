@@ -2570,13 +2570,33 @@ export function yieldToNotice(): void {
  * where opening would cover a data notice (`chatWouldCoverNotice`).
  * The input is sized when the panel opens: measured while it is
  * hidden, it reads as nothing.
+ *
+ * The button is the one offer: the dataset prompt beside it ("Ask the
+ * Docent about …") goes, as opening the panel would have sent it, so
+ * a link makes one offer, and the prompt cannot replace the link's
+ * question with its own. A screen reader hears of the offer, since
+ * nothing else tells it Orbit was asked for and left closed, and
+ * focus stays where it is: moving it to the button, which follows the
+ * info panel, would start the visitor past the notice. `defer` says
+ * when to speak; the page passes one that waits for the notice to be
+ * said, so the offer is heard after it.
+ *
+ * `body.embed-show-chat` is added outside an embed too, where nothing
+ * reads it (`embed.css`); the Orbit smoke check waits on it as the
+ * sign that the link's request was offered.
  */
-export function offerChat(query?: string): void {
+export function offerChat(query?: string, defer: (say: () => void) => void = (say) => say()): void {
   if (!orbitAvailable) return
   document.body.classList.add('embed-show-chat')
+  dismissDatasetPrompt()
   showChatTrigger()
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
   if (input && query) input.value = query
+  const button = t('chat.trigger.aria')
+  const message = query
+    ? t('chat.announce.offeredWithQuestion', { button })
+    : t('chat.announce.offered', { button })
+  defer(() => callbacks?.announce(message))
 }
 
 // --- Contextual dataset prompt ---

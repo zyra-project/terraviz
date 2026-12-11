@@ -594,6 +594,32 @@ describe('createDataNoticeStrip', () => {
     expect(toggles).toEqual([false, true])
   })
 
+  it('runs what waits on the held notice after the notice is said', () => {
+    const order: string[] = []
+    const strip = createDataNoticeStrip({
+      storage,
+      announce: (lines) => order.push(...lines.map(announcementText)),
+      held: true,
+    })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.afterRelease(() => order.push('after'))
+    expect(order).toEqual([])
+    strip.releaseAnnouncements()
+    expect(order).toHaveLength(2)
+    expect(order[0]).toContain('HRRR Smoke has a notice')
+    expect(order[1]).toBe('after')
+    // Run once: a later release says nothing more of it.
+    strip.releaseAnnouncements()
+    expect(order).toHaveLength(2)
+  })
+
+  it('runs what waits at once when nothing is held', () => {
+    const strip = createDataNoticeStrip({ storage, announce: hear })
+    const ran = vi.fn()
+    strip.afterRelease(ran)
+    expect(ran).toHaveBeenCalledOnce()
+  })
+
   it('remembers a held wording as seen only once the screen lifts on it', () => {
     const key = noticeWordingKey(GSL)
     const strip = createDataNoticeStrip({ storage, announce: hear, held: true })

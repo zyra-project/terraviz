@@ -595,6 +595,18 @@ const checks: Check[] = [
       // panel gets, which leaves Orbit the least room. Closed, Orbit was
       // short enough to miss the top row even where its cap was wrong.
       await page.addInitScript(key => localStorage.removeItem(key), DATA_NOTICE_SEEN_KEY)
+      // Everything the live region says, in order, so the offer can be
+      // checked to come after the notice it gave way to.
+      await page.addInitScript(() => {
+        const said: string[] = []
+        ;(window as unknown as { __said: string[] }).__said = said
+        document.addEventListener('DOMContentLoaded', () => {
+          const live = document.getElementById('a11y-announcer')
+          if (!live) return
+          new MutationObserver(() => { if (live.textContent) said.push(live.textContent) })
+            .observe(live, { childList: true, subtree: true, characterData: true })
+        })
+      })
       const sizes = [
         { width: 390, height: 844, above: true },
         { width: 667, height: 375, above: true },
@@ -613,7 +625,23 @@ const checks: Check[] = [
           assert(await page.locator('#chat-panel').isHidden(), `${where}: orbit=open should not open Orbit over the notice`)
           const hits = await noticeHits(page)
           assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice: ${hits.join(', ')}`)
-          await page.locator('#chat-trigger').click()
+          // One offer: the button, not the dataset prompt beside it.
+          assert(await page.locator('#chat-dataset-prompt').isHidden(), `${where}: the dataset prompt should give way to the offer`)
+          // Said, since nothing else tells a screen reader, and after
+          // the notice rather than ahead of it.
+          const said = await page.waitForFunction(() => {
+            const log = (window as unknown as { __said: string[] }).__said
+            return log.some(s => s.includes('Orbit is ready')) ? log : null
+          }).then(h => h.jsonValue() as Promise<string[]>)
+          const orbitAt = said.findIndex(s => s.includes('Orbit is ready'))
+          const noticeAt = said.findIndex(s => s.includes('has a notice'))
+          assert(
+            noticeAt !== -1 && (noticeAt < orbitAt || (noticeAt === orbitAt && said[orbitAt].indexOf('has a notice') < said[orbitAt].indexOf('Orbit is ready'))),
+            `${where}: the offer should be said after the notice: ${JSON.stringify(said)}`,
+          )
+          // By keyboard, as a visitor who heard that would.
+          await page.locator('#chat-trigger').focus()
+          await page.keyboard.press('Enter')
         }
         await page.locator('#chat-panel').waitFor({ state: 'visible' })
         if (size.above) {
@@ -656,7 +684,8 @@ const checks: Check[] = [
       await page.locator('#chat-trigger').click()
       await page.locator('#chat-panel').waitFor({ state: 'visible' })
       const seeded = await page.locator('#chat-input').inputValue()
-      assert(seeded.length > 0, 'embed at 320x256: the link\'s question should be waiting in Orbit\'s input')
+      // `prompt=tour`'s text (ORBIT_PROMPT_TEMPLATES in posterDeepLinks.ts).
+      assert(seeded === "I'm new here. What tour should I start with?", `embed at 320x256: the link's question should be waiting in Orbit's input, not "${seeded}"`)
 
       // Above a closed notice there is room for Orbit, and none once
       // the visitor opens it: Orbit gives way rather than cover the

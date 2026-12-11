@@ -994,7 +994,9 @@ class InteractiveSphere {
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
       chatWouldCoverNotice,
-      offerChatWithQuery: offerChat,
+      // Said after the notice, which the loading screen may still be
+      // holding: the offer is news about Orbit, the notice comes first.
+      offerChatWithQuery: (query) => offerChat(query, (say) => this.noticeStrip.afterRelease(say)),
     })
 
     // Dev server only: `?volumeFixture` puts a synthetic smoke volume on
@@ -3212,15 +3214,12 @@ class InteractiveSphere {
   /** Open the chat panel and optionally pre-fill the input with a query string. */
   private openChatWithQuery(query?: string): void {
     if (!isOrbitAvailable()) return
-    openChat()
     if (query) {
       const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
-      if (input) {
-        input.value = query
-        input.style.height = 'auto'
-        input.style.height = Math.min(input.scrollHeight, 96) + 'px'
-      }
+      if (input) input.value = query
     }
+    // Sizes the input to the query once the panel shows.
+    openChat()
   }
 
 
