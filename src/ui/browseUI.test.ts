@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import { escapeHtml, escapeAttr, showBrowseUI, hideBrowseUI, notifyBrowseOpened, refreshBrowseNewSinceBadge, type BrowseCallbacks } from './browseUI'
 import { recordVisit, resetVisitsForTests, LAST_SESSION_STORAGE_KEY } from '../services/visitMemory'
 import type { Dataset } from '../types'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { hashQuery } from '../analytics/hash'
+import { fetchApprovedEvents } from '../services/eventsService'
+
+// showBrowseUI fetches the approved current events, fire-and-forget, and
+// the client caches the answer for 60 s per module. Fill that cache here,
+// from a stub, so the read never leaves the test or outlives one.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ events: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  )
+  await fetchApprovedEvents()
+  expect(fetchSpy).toHaveBeenCalledOnce()
+  fetchSpy.mockRestore()
+})
 
 // Mock dataService — used only for isVideoDataset check in card rendering
 vi.mock('../services/dataService', () => ({

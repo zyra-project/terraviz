@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import {
   initChatUI,
   openChat,
@@ -25,6 +25,19 @@ import {
   markDegraded,
   resetForTests as resetDegradedForTests,
 } from '../services/docentDegradedState'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 vi.mock('../services/docentService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/docentService')>()

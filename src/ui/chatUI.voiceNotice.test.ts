@@ -9,7 +9,20 @@
  * watched rather than run, since arming it for real needs a microphone.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from 'vitest'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 const engineStart = vi.fn()
 /** Which engine the mocked single-tap resolver hands out. */

@@ -39,8 +39,37 @@ const disabledConfig: DocentConfig = {
   visionEnabled: false,
 }
 
+/** The test-setup network guard, captured before any test spies on it. */
+const networkGuard = globalThis.fetch
+
+/**
+ * Answers for the reads the LLM path makes on its own, before and
+ * beside the model round: the catalog pre-search (`search_datasets`),
+ * the approved-events list, and the Q&A index. Each is empty, which is
+ * what the code already fell back to when the guard refused the read —
+ * but without the refusal, and without `search_datasets` logging it.
+ * Anything else still goes to the guard, so a new unstubbed read is not
+ * hidden here.
+ */
+const DEFAULT_READS: Record<string, unknown> = {
+  '/api/v1/search': { datasets: [] },
+  '/api/v1/events': { events: [] },
+  '/assets/sos_qa_pairs.json': {},
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
+  // A test that needs a particular answer spies on `fetch` itself; that
+  // reuses this spy and replaces its implementation.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const body = DEFAULT_READS[new URL(url, 'http://localhost').pathname]
+    if (body === undefined) return networkGuard(input, init)
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
   // Clear localStorage
   try { localStorage.clear() } catch { /* ok */ }
   // Drop the per-session pre-search LRU so cache hits from one
