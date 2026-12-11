@@ -4,29 +4,36 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { TourFile, TourCallbacks, GlobeRenderer } from '../types'
 
-// Mock the tourUI module — no DOM in test environment
-vi.mock('../ui/tourUI', () => ({
-  showTourTextBox: vi.fn(),
-  hideTourTextBox: vi.fn(),
-  hideAllTourTextBoxes: vi.fn(),
-  updateTourProgress: vi.fn(),
-  showTourImage: vi.fn(),
-  hideTourImage: vi.fn(),
-  hideAllTourImages: vi.fn(),
-  showTourVideo: vi.fn(),
-  hideTourVideo: vi.fn(),
-  hideAllTourVideos: vi.fn(),
-  showTourPopup: vi.fn(),
-  hideTourPopup: vi.fn(),
-  hideAllTourPopups: vi.fn(),
-  showTourQuestion: vi.fn(),
-  hideAllTourQuestions: vi.fn(),
-  showTourControls: vi.fn(),
-  hideTourControls: vi.fn(),
-  updateTourPlayState: vi.fn(),
-  showTourLegend: vi.fn(),
-  hideTourLegend: vi.fn(),
-}))
+// Mock the tourUI module — no DOM in test environment. The two text
+// helpers stay real: they are pure, and the announcement tests assert
+// on the words they produce.
+vi.mock('../ui/tourUI', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ui/tourUI')>()
+  return {
+    tourCaptionText: actual.tourCaptionText,
+    tourStepCounterText: actual.tourStepCounterText,
+    showTourTextBox: vi.fn(),
+    hideTourTextBox: vi.fn(),
+    hideAllTourTextBoxes: vi.fn(),
+    updateTourProgress: vi.fn(),
+    showTourImage: vi.fn(),
+    hideTourImage: vi.fn(),
+    hideAllTourImages: vi.fn(),
+    showTourVideo: vi.fn(),
+    hideTourVideo: vi.fn(),
+    hideAllTourVideos: vi.fn(),
+    showTourPopup: vi.fn(),
+    hideTourPopup: vi.fn(),
+    hideAllTourPopups: vi.fn(),
+    showTourQuestion: vi.fn(),
+    hideAllTourQuestions: vi.fn(),
+    showTourControls: vi.fn(),
+    hideTourControls: vi.fn(),
+    updateTourPlayState: vi.fn(),
+    showTourLegend: vi.fn(),
+    hideTourLegend: vi.fn(),
+  }
+})
 
 // Mock logger to suppress output
 vi.mock('../utils/logger', () => ({
@@ -39,6 +46,8 @@ vi.mock('../utils/deviceCapability', () => ({
 }))
 
 import { TourEngine } from './tourEngine'
+import { __installMessagesForTests, __resetI18nForTests, t } from '../i18n'
+import { until } from '../test-utils'
 
 // --- Helpers ---
 
@@ -170,7 +179,9 @@ describe('TourEngine', () => {
 
       expect(engine.state).toBe('paused')
       expect(engine.currentIndex).toBe(1)
-      expect(cb.announce).toHaveBeenCalledWith('Tour paused — press play to continue')
+      expect(cb.announce).toHaveBeenCalledWith(
+        t('tour.announce.paused', { step: 'Step 2 of 3' }),
+      )
 
       // Resume
       await engine.play()
@@ -284,6 +295,197 @@ describe('TourEngine', () => {
       engine.play()
       await playPromise
       expect(cb.onTourEnd).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('screen-reader announcements', () => {
+    afterEach(() => {
+      __resetI18nForTests()
+    })
+
+    /** Everything the engine has said, in order. */
+    function said(cb: TourCallbacks): string[] {
+      return vi.mocked(cb.announce).mock.calls.map(([message]) => message)
+    }
+
+    function rect(rectID: string, caption: string): { showRect: object } {
+      return { showRect: { rectID, caption, xPct: 50, yPct: 50, widthPct: 30, heightPct: 20 } }
+    }
+
+    it('says each caption as it appears, as plain words', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        rect('a', 'Sea ice\\n<i>thins</i> in <color=#4da6ff>summer</color>'),
+        rect('b', 'Then <b>refreezes</b>'),
+        rect('c', '  \\n  '),
+      ]), cb)
+
+      await engine.play()
+
+      // The SOS markup the box renders is gone; the `<b>` it shows
+      // literally is said literally; a caption with no words says
+      // nothing at all.
+      expect(said(cb)).toEqual(['Sea ice thins in summer', 'Then <b>refreezes</b>'])
+    })
+
+    it('never says the position as the tour moves from task to task', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        { envShowDayNightLighting: 'on' },
+        { setGlobeRotationRate: 0.5 },
+        { envShowClouds: 'off' },
+        { setTime: '2020-01-01T00:00:00Z' },
+      ]), cb)
+
+      await engine.play()
+
+      // Four tasks, four counter updates, not one announcement.
+      expect(engine.state).toBe('stopped')
+      expect(cb.announce).not.toHaveBeenCalled()
+    })
+
+    it('says the caption, then the position and the pause on one line', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        { envShowDayNightLighting: 'on' },
+        rect('a', 'Arctic sea ice'),
+        { pauseForInput: '' },
+        { hideRect: 'a' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the pause')
+
+      expect(said(cb)).toEqual([
+        'Arctic sea ice',
+        t('tour.announce.paused', { step: 'Step 3 of 4' }),
+      ])
+      // The position is the one the visible counter shows at the
+      // pause, and the English carries it.
+      expect(said(cb)[1]).toContain('Step 3 of 4')
+
+      await engine.play()
+      await playPromise
+      expect(said(cb)).toHaveLength(2)
+    })
+
+    it('says the position after Next, then the next section as it plays', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        { pauseForInput: '' },
+        { envShowClouds: 'on' },
+        rect('b', 'Second section'),
+        { pauseForInput: '' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the first pause')
+      vi.mocked(cb.announce).mockClear()
+
+      engine.next()
+      // Said at the press, before the section it resumed plays.
+      expect(said(cb)).toEqual(['Step 2 of 4'])
+
+      await until(() => engine.state === 'paused' && engine.currentIndex === 3, 'the second pause')
+      expect(said(cb)).toEqual([
+        'Step 2 of 4',
+        'Second section',
+        t('tour.announce.paused', { step: 'Step 4 of 4' }),
+      ])
+
+      await engine.play()
+      await playPromise
+    })
+
+    it('says the position after Previous, then the replayed section', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        rect('a', 'First section'),
+        { pauseForInput: '' },
+        { envShowClouds: 'on' },
+        { pauseForInput: '' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the first pause')
+      void engine.play()
+      await until(() => engine.state === 'paused' && engine.currentIndex === 3, 'the second pause')
+      vi.mocked(cb.announce).mockClear()
+
+      engine.prev()
+      expect(said(cb)).toEqual(['Step 1 of 4'])
+
+      await until(() => engine.state === 'paused' && engine.currentIndex === 1, 'the replayed pause')
+      expect(said(cb)).toEqual([
+        'Step 1 of 4',
+        'First section',
+        t('tour.announce.paused', { step: 'Step 2 of 4' }),
+      ])
+
+      engine.stop()
+      await playPromise
+    })
+
+    it('says nothing when Previous or Next has nowhere to go', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([{ pauseForInput: '' }]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the pause')
+      vi.mocked(cb.announce).mockClear()
+
+      engine.prev()
+      engine.next()
+      expect(engine.currentIndex).toBe(0)
+      expect(cb.announce).not.toHaveBeenCalled()
+
+      engine.stop()
+      await playPromise
+    })
+
+    it('says why it paused when the browser blocks the audio', async () => {
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+        .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+      try {
+        const cb = makeCallbacks()
+        const engine = new TourEngine(makeTour([
+          { envShowClouds: 'on' },
+          { playAudio: { filename: 'narration.mp3' } },
+        ]), cb)
+
+        const playPromise = engine.play()
+        await until(() => engine.state === 'paused', 'the audio-blocked pause')
+
+        expect(said(cb)).toEqual([
+          t('tour.announce.audioBlocked', { step: 'Step 2 of 2' }),
+        ])
+        expect(said(cb)[0]).toContain('Step 2 of 2')
+
+        engine.stop()
+        await playPromise
+      } finally {
+        play.mockRestore()
+      }
+    })
+
+    it("speaks the visitor's language", async () => {
+      __installMessagesForTests('es', {
+        'tour.announce.paused': '{step}. Recorrido en pausa.',
+        'tour.stepCounter.aria': 'Paso {current} de {total}',
+      })
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        { pauseForInput: '' },
+        { envShowClouds: 'on' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the pause')
+      engine.next()
+
+      expect(said(cb)).toEqual(['Paso 1 de 2. Recorrido en pausa.', 'Paso 2 de 2'])
+
+      await playPromise
     })
   })
 

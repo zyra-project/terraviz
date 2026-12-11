@@ -26,8 +26,10 @@ import type {
   ShowPopupHtmlTaskParams, AddPlacemarkTaskParams,
 } from '../types'
 import { syncToolsMenuState } from '../ui/toolsMenuUI'
+import { t } from '../i18n'
 import {
   showTourTextBox, hideTourTextBox, hideAllTourTextBoxes, updateTourProgress,
+  tourCaptionText, tourStepCounterText,
   showTourImage, hideTourImage, hideAllTourImages,
   showTourVideo, hideTourVideo, hideAllTourVideos,
   showTourPopup, hideTourPopup, hideAllTourPopups,
@@ -302,6 +304,7 @@ export class TourEngine {
     this.index++
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
+    this.announcePosition()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -355,6 +358,7 @@ export class TourEngine {
     this.index = segmentStart
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
+    this.announcePosition()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -448,6 +452,45 @@ export class TourEngine {
     this.emitEnded('completed')
     this.cleanup()
     this.callbacks.onTourEnd()
+  }
+
+  // ── Screen-reader announcements ────────────────────────────────────
+  //
+  // What a screen-reader user hears while a tour plays, through the
+  // host's polite live region (`callbacks.announce`):
+  //
+  // - each caption as it appears, since the overlay container is not
+  //   a live region and nothing moves focus to it;
+  // - the position and the pause together, wherever the tour waits
+  //   for them (`pauseAndWait`);
+  // - the new position after Previous or Next.
+  //
+  // Never the position from the run loop's per-task updates. The
+  // counter counts tasks, including camera moves and loads nobody
+  // sees, so announcing those would read "Step 4 of 42, Step 5 of
+  // 42…" over the captions. The position said is always the one the
+  // visible counter shows at that moment.
+
+  /** The step counter's spoken form ("Step 5 of 42") for now. */
+  private spokenStep(): string {
+    return tourStepCounterText(this.index, this.tasks.length).spoken
+  }
+
+  /** Say a caption the tour just put on screen, as plain words. */
+  private announceCaption(caption: string): void {
+    const text = tourCaptionText(caption)
+    if (text) this.callbacks.announce(text)
+  }
+
+  /**
+   * Say where Previous or Next left the visitor. Only `next()` and
+   * `prev()` call this, and only the visitor's own controls call
+   * those, so this is the status message WCAG 2.1 SC 4.1.3 asks for
+   * after an action, not position chatter.
+   */
+  private announcePosition(): void {
+    const step = this.spokenStep()
+    if (step) this.callbacks.announce(step)
   }
 
   // ── Telemetry helpers ──────────────────────────────────────────────
@@ -639,9 +682,12 @@ export class TourEngine {
         return
 
       // Resources
-      case 'showRect':
-        showTourTextBox(value as ShowRectTaskParams)
+      case 'showRect': {
+        const params = value as ShowRectTaskParams
+        showTourTextBox(params)
+        this.announceCaption(params.caption)
         return
+      }
       case 'hideRect':
         hideTourTextBox(value as string)
         return
@@ -732,20 +778,28 @@ export class TourEngine {
   // ── Flow executors ─────────────────────────────────────────────────
 
   private async execPauseForInput(): Promise<void> {
-    await this.pauseAndWait('Tour paused — press play to continue')
+    await this.pauseAndWait('tour.announce.paused')
   }
 
   /**
    * Pause the tour and wait for the user to resume via play(). Used by
    * pauseForInput and by media executors that need a user gesture to
-   * unblock browser autoplay policies.
+   * unblock browser autoplay policies. `announcement` says why, and
+   * carries the position as its `{step}`.
    */
-  private async pauseAndWait(message: string): Promise<void> {
+  private async pauseAndWait(
+    announcement: 'tour.announce.paused' | 'tour.announce.audioBlocked',
+  ): Promise<void> {
     this._state = 'paused'
     this.pauseStartedAt = Date.now()
     this.emitPaused('pauseForInput')
     updateTourPlayState(false)
-    this.callbacks.announce(message)
+    // One line with the position inside it, not two. A pause usually
+    // follows its captions in the same frame, and the host's live
+    // region keeps only the last few lines one frame says
+    // (`announcePolite`), so a separate position line would cost a
+    // caption on a pause that shows several.
+    this.callbacks.announce(t(announcement, { step: this.spokenStep() }))
     await new Promise<void>(resolve => { this.resumeResolver = resolve })
   }
 
@@ -1042,7 +1096,7 @@ export class TourEngine {
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotAllowedError') {
           logger.warn('[Tour] Audio autoplay blocked — pausing for user gesture')
-          await this.pauseAndWait('Audio blocked by browser — press play to continue')
+          await this.pauseAndWait('tour.announce.audioBlocked')
           if (this.isStopped() || audio !== this.activeAudio) return
           await audio.play()
         } else {

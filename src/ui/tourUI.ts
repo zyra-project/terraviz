@@ -285,6 +285,32 @@ function parseCaptionMarkup(raw: string): string {
     .replace(/&lt;\/color&gt;/gi, '</span>')
 }
 
+/**
+ * A caption as a screen reader should hear it: the words
+ * {@link parseCaptionMarkup} puts on screen, without the markup.
+ *
+ * Built from the parser's output rather than from the raw caption, so
+ * the two cannot disagree about what counts as a tag. A `<b>` the
+ * parser escapes shows on screen as "<b>" and is said as "<b>"; a
+ * `<color=…>` it drops is in neither. Line breaks become spaces,
+ * because the caption is announced as one line.
+ */
+export function tourCaptionText(raw: string): string {
+  return parseCaptionMarkup(raw)
+    .replace(/<br>/g, ' ')
+    // Every tag left is one the parser wrote (`em`, `span`). The
+    // caption's own angle brackets are entities by now.
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    // Last, so a caption that spells out "&lt;" is decoded only once.
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /** Get or create the tour overlay container (lives inside #ui). */
 function getOverlayContainer(): HTMLElement {
   let container = document.getElementById('tour-overlay-container')
@@ -1124,6 +1150,12 @@ export function tourStepCounterText(
  * differs. The engine updates the counter on every task, often with
  * the same step twice, and replacing the nodes each time could move
  * a screen reader's reading cursor off the counter.
+ *
+ * The counter is deliberately not a live region. It counts tasks,
+ * including camera moves and dataset loads nobody sees, so a live
+ * counter would read "Step 4 of 42, Step 5 of 42…" over the
+ * captions. The engine announces the position itself, only at
+ * pauses and after Previous or Next (see `TourEngine`).
  */
 export function updateTourProgress(index: number, total: number): void {
   const el = document.getElementById('tour-step-counter')

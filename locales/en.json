@@ -2081,6 +2081,8 @@
   "tools.uiScale.default": "Default",
   "tools.uiScale.section": "Display",
   "tools.uiScale.section.aria": "Display size",
+  "tour.announce.audioBlocked": "{step}. Tour paused because the browser blocked its audio. Press Continue tour to start the audio.",
+  "tour.announce.paused": "{step}. Tour paused. Press Continue tour when you're ready.",
   "tour.close": "Close",
   "tour.controls.continue.aria": "Continue tour",
   "tour.controls.pause.aria": "Pause tour",
