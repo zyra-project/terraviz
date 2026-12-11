@@ -135,11 +135,15 @@ export function plural(
   params?: Readonly<Record<string, string | number>>,
 ): string {
   let key = pluralKey(activeLocale, count, forms)
-  // No translation for that form means `t()` will render English, so
-  // English rules have to choose the form. Categories differ between
+  // No translation for that form means `t()` would render English, so
+  // English rules choose the form again. Categories differ between
   // languages: Kabyle and French put 0 in `one`, and English `one`
   // forms often say a literal "1" ("1 dataset"), so keeping the
   // active locale's category would show "1 dataset" for zero results.
+  // The second choice can land on a form the locale *has* translated
+  // (kab `other` for 0). Its grammar may not be what CLDR files that
+  // count under, which is a deliberate trade: a slightly wrong form
+  // in the reader's language beats a false number in English.
   if (activeLocale !== SOURCE_LOCALE && activeMessages[key] === undefined) {
     key = pluralKey(SOURCE_LOCALE, count, forms)
   }
