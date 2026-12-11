@@ -218,6 +218,9 @@
 
 .data-notice-body {
     margin: 0;
+    /* A long unbroken word (an address, an identifier) wraps rather
+       than making the text scroll sideways as well as down. */
+    overflow-wrap: anywhere;
 }
 
 /* During a tour, a panel showing a notice sits above the tour's own

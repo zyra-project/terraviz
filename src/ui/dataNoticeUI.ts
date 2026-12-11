@@ -16,13 +16,20 @@
  * the label beside a separate toggle. Inside the button, it needs no
  * second tab stop and no repeat of the label in the name. The button
  * is built once and only its contents change, so a repaint while it
- * has focus keeps focus where it was: the strip never moves focus.
+ * has focus keeps focus where it was. The strip moves focus only to
+ * keep it on the page: from the text to the button, when the text
+ * closes or stops scrolling and so stops being a place focus can be.
  *
  * **What is shown.** A notice is shown while **any** visible panel's
  * dataset carries one, not only the panel the info panel describes
  * ("Multi-globe layouts"). Panels sharing a wording are grouped and
  * named ("panels 2 and 3"), one group a line, and each group's full
- * text sits under its label when expanded.
+ * text sits under its label when expanded. A panel answers for the
+ * dataset it was asked for and, while a load is in flight or after one
+ * failed, for the earlier picture still on it ({@link noticesOnScreen}).
+ * The header names only the first, so while a picture lingers the
+ * button's name and the headings name each notice's dataset, as they
+ * do in `strip` mode, where the header is hidden.
  *
  * **First contact.** The strip opens expanded when this browser has not
  * seen one of its wordings (label, text and language, hashed), and is
@@ -30,15 +37,22 @@
  * with an in-memory copy for the page, so storage that cannot be
  * written means expanded once per page load. That errs toward showing
  * the notice, the opposite of the privacy banner, which treats
- * unwritable storage as seen so as not to nag.
+ * unwritable storage as seen so as not to nag. A wording that opens
+ * under the loading screen is remembered once the screen lifts on it,
+ * not before. Only a wording arriving decides again: one leaving, as a
+ * lingering picture gives way to the one loaded, keeps the strip as it
+ * was, so a first contact does not shut as the new picture lands.
  *
  * **Announcement.** When a dataset with a notice comes on screen, its
  * notice is said once per wording per page in full ("HRRR Smoke has a
  * notice: …"), and after that by its label alone, through
- * the app-wide announcer; a repaint says nothing. While the loading
- * screen is up the page holds it, and says it as the screen fades, in
- * the frame the first-launch privacy notice is said in, and only for
- * a dataset still on screen.
+ * the app-wide announcer; a repaint says nothing. Notices that come on
+ * screen together are one announcement, a line each and a dataset on
+ * several panels once, so four globes cannot push other announcements
+ * out. While the loading screen is up
+ * the page holds them, and says them as the screen fades, in the frame
+ * the first-launch privacy notice is said in, and only for datasets
+ * still on screen.
  *
  * **One way to hide the info panel.** The strip is the panel's child,
  * so anything that hides the panel hides the notice. Every caller goes
@@ -57,7 +71,7 @@
 import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
 import { interpolate, plural, t } from '../i18n'
 import { formatList, formatNumber } from '../i18n/format'
-import { announcePolite, publishLayoutPx, type Announcement, type AnnouncementPart } from './domUtils'
+import { announcePoliteLines, publishLayoutPx, type Announcement, type AnnouncementPart } from './domUtils'
 
 /** How the info panel is shown: the whole panel, the notice strip
  *  alone, or nothing. */
@@ -70,6 +84,49 @@ export interface PanelNotice {
   datasetId: string
   title: string
   notice: DataNotice
+  /** Set for the dataset whose picture is still on a panel that has
+   *  moved on to another ({@link noticesOnScreen}). The info panel's
+   *  header names the other one, so the strip names this one. */
+  lingering?: true
+}
+
+/** The parts of a dataset a notice needs. */
+export interface NoticedDataset {
+  id: string
+  title: string
+  dataNotice?: DataNotice
+}
+
+/**
+ * The two datasets a panel can answer for: the one it was asked to
+ * show, and the one whose picture is on it. They differ while a load
+ * is in flight and after one fails, since the earlier picture stays
+ * up until another replaces it.
+ */
+export interface PanelDatasets {
+  requested: NoticedDataset | null | undefined
+  shown: NoticedDataset | null | undefined
+}
+
+/**
+ * Every notice the panels answer for, in panel order: the requested
+ * dataset's and, when it differs, the one still on the globe. Read from
+ * the request alone, a load that failed took the notice off a picture
+ * still showing.
+ */
+export function noticesOnScreen(panels: readonly (PanelDatasets | null | undefined)[]): PanelNotice[] {
+  const notices: PanelNotice[] = []
+  panels.forEach((panel, slot) => {
+    if (!panel) return
+    const { requested, shown } = panel
+    if (requested?.dataNotice) {
+      notices.push({ slot, datasetId: requested.id, title: requested.title, notice: requested.dataNotice })
+    }
+    if (shown?.dataNotice && shown.id !== requested?.id) {
+      notices.push({ slot, datasetId: shown.id, title: shown.title, notice: shown.dataNotice, lingering: true })
+    }
+  })
+  return notices
 }
 
 /** Panels whose datasets share one wording. */
@@ -440,7 +497,9 @@ function srOnly(doc: Document, text: string): HTMLElement {
 // --- The strip ------------------------------------------------------
 
 export interface DataNoticeStripState {
-  /** Every visible panel's dataset that carries a notice. */
+  /** Every notice the visible panels answer for: each one's dataset
+   *  and, while it differs, the one whose picture is still on it
+   *  ({@link noticesOnScreen}). */
   notices: readonly PanelNotice[]
   /** Panels in the layout (1, 2 or 4). */
   panelCount: number
@@ -452,8 +511,9 @@ export interface DataNoticeStripState {
 export interface DataNoticeStripDeps {
   /** Defaults to `localStorage`; null for none. */
   storage?: SeenStorage | null
-  /** Defaults to the app-wide announcer. */
-  announce?: (message: Announcement) => void
+  /** Defaults to the app-wide announcer. Called once for everything
+   *  one update or release brings on screen, a line each. */
+  announce?: (lines: readonly Announcement[]) => void
   /** Start with announcements held, as the page does while its
    *  loading screen is up at boot. */
   held?: boolean
@@ -474,7 +534,8 @@ export interface DataNoticeStrip {
   holdAnnouncements(): void
   /**
    * Say what came on screen while held and is on screen still, in
-   * panel order. A dataset that came and went while held is not said.
+   * panel order, as one announcement. A dataset that came and went
+   * while held is not said, and its wording is not remembered as seen.
    */
   releaseAnnouncements(): void
 }
@@ -484,16 +545,29 @@ export const DATA_NOTICE_TEXT_ID = 'data-notice-text'
 export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNoticeStrip {
   const doc = deps.doc ?? document
   const memory = createSeenMemory(deps.storage === undefined ? defaultStorage() : deps.storage)
-  const announce = deps.announce ?? announcePolite
+  const announce = deps.announce ?? announcePoliteLines
   /** Wordings this page has said in full. */
   const announced = new Set<string>()
   let held = deps.held ?? false
   /** Entries that came on screen while held, by `entryKey`. */
   const pending = new Set<string>()
   const entryKey = (n: PanelNotice): string => `${n.slot}\u0000${n.datasetId}`
-  const say = (entry: PanelNotice): void => {
-    announce(noticeAnnouncement(entry, announced))
-    announced.add(noticeWordingKey(entry.notice))
+  /** Says what came on screen as one announcement, a line each, so a
+   *  layout bringing four notices at once takes one of the announcer's
+   *  four places rather than all of them. A wording said twice in it is
+   *  in full the first time and by its label after, and a dataset on
+   *  several panels is said once. */
+  const say = (entries: readonly PanelNotice[]): void => {
+    const lines: Announcement[] = []
+    const said = new Set<string>()
+    for (const entry of entries) {
+      const key = `${entry.title}\u0000${wordingIdentity(entry.notice)}`
+      if (said.has(key)) continue
+      said.add(key)
+      lines.push(noticeAnnouncement(entry, announced))
+      announced.add(noticeWordingKey(entry.notice))
+    }
+    if (lines.length > 0) announce(lines)
   }
 
   const root = doc.createElement('div')
@@ -531,7 +605,10 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   if (doc === document) publishLayoutPx(button, '--data-notice-button-height', box => box.height)
 
   let expanded = false
-  let groupKeys = ''
+  /** The wordings on screen when the strip last decided whether to open. */
+  let groupKeys: readonly string[] = []
+  /** The wordings on screen, by `NoticeGroup.key`. */
+  let shownKeys: string[] = []
   let shownEntries = new Set<string>()
   let last: DataNoticeStripState | null = null
   /** The button's name up to its action, built by `render`. */
@@ -576,6 +653,9 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         text.setAttribute('role', 'region')
         text.setAttribute('aria-label', t('dataNotice.text.aria'))
       } else {
+        // A text that no longer scrolls is no longer a stop, so a
+        // visitor in it would fall to the page: hand them the button.
+        if (doc.activeElement === text) button.focus()
         text.removeAttribute('tabindex')
         text.removeAttribute('role')
         text.removeAttribute('aria-label')
@@ -604,17 +684,24 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     words.append(' ', panelsEl)
   }
 
+  /** What of a notice the strip draws: a change to any of it redraws.
+   *  A picture starting to linger changes nothing else, but the strip
+   *  then names the datasets. */
+  const drawn = (n: PanelNotice) => [n.slot, n.title, wordingIdentity(n.notice), n.notice.icon, n.lingering === true]
+
   const render = (state: DataNoticeStripState, groups: NoticeGroup[]) => {
     const separator = t('dataNotice.listSeparator')
-    const strip = state.mode === 'strip'
+    // The header names one dataset, or none in `strip`; the strip names
+    // them itself when the header is hidden or a notice belongs to a
+    // picture it does not describe.
+    const named = state.mode === 'strip' || state.notices.some(n => n.lingering)
     const names: string[] = []
     labels.replaceChildren()
     for (const group of groups) {
       const panels = panelsText(group.slots, state.panelCount)
-      // With the header hidden the name says which dataset this is,
-      // after the label, so the name starts with the words on the
-      // button (WCAG 2.5.3's advice).
-      const dataset = strip ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
+      // The name says which dataset this is after the label, so it
+      // starts with the words on the button (WCAG 2.5.3's advice).
+      const dataset = named ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
       names.push([noticeLabel(group.notice), panels, dataset].filter(Boolean).join(separator))
       const item = doc.createElement('span')
       item.className = 'data-notice-label-item'
@@ -644,6 +731,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         words.className = 'data-notice-words'
         words.append(noticeLabelElement(doc, group.notice))
         appendPanels(words, panelsText(group.slots, state.panelCount), separator)
+        if (named) words.append(srOnly(doc, `${separator}${t('dataNotice.forDataset', { title: formatList(group.titles) })}`))
         head.append(noticeIcon(group.notice.icon, doc), words)
         entry.append(head)
       }
@@ -663,11 +751,11 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     releaseAnnouncements() {
       held = false
       const onScreen = last ? [...last.notices].sort((a, b) => a.slot - b.slot) : []
-      for (const entry of onScreen) {
-        const key = entryKey(entry)
-        if (pending.has(key) && shownEntries.has(key)) say(entry)
-      }
+      say(onScreen.filter(entry => pending.has(entryKey(entry)) && shownEntries.has(entryKey(entry))))
       pending.clear()
+      // The visitor meets now what the screen covered; a wording that
+      // came and went under it was never seen.
+      if (shownKeys.some(key => !memory.has(key))) memory.mark(shownKeys)
     },
     update(state) {
       const visible = state.mode !== 'hidden' && state.notices.length > 0
@@ -678,16 +766,17 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       // Announce what came on screen, never what was repainted.
       const nowShown = new Set(state.notices.map(entryKey))
       if (visible) {
-        for (const entry of [...state.notices].sort((a, b) => a.slot - b.slot)) {
-          if (shownEntries.has(entryKey(entry))) continue
-          if (held) pending.add(entryKey(entry))
-          else say(entry)
-        }
+        const arrived = [...state.notices]
+          .sort((a, b) => a.slot - b.slot)
+          .filter(entry => !shownEntries.has(entryKey(entry)))
+        if (held) for (const entry of arrived) pending.add(entryKey(entry))
+        else say(arrived)
       }
       shownEntries = visible ? nowShown : new Set()
+      shownKeys = keys
 
       if (!visible) {
-        groupKeys = ''
+        groupKeys = []
         last = state
         if (expanded) setExpanded(false)
         return
@@ -697,25 +786,28 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         !last ||
         last.mode !== state.mode ||
         last.panelCount !== state.panelCount ||
-        JSON.stringify(last.notices.map(n => [n.slot, n.title, wordingIdentity(n.notice), n.notice.icon])) !==
-          JSON.stringify(state.notices.map(n => [n.slot, n.title, wordingIdentity(n.notice), n.notice.icon]))
+        JSON.stringify(last.notices.map(drawn)) !== JSON.stringify(state.notices.map(drawn))
       if (renderChanged) render(state, groups)
       last = state
 
-      const nextKeys = keys.join('|')
-      if (nextKeys !== groupKeys) {
-        groupKeys = nextKeys
+      // Only a wording arriving decides again. One leaving, as the
+      // earlier picture gives way to the one being loaded, leaves the
+      // rest of what was open showing, and closing it then would shut a
+      // first contact a moment after it opened.
+      const arrivedKey = keys.some(key => !groupKeys.includes(key))
+      groupKeys = keys
+      if (arrivedKey) {
         const unseen = keys.some(key => !memory.has(key))
         // First contact opens it; a change to wordings already seen
         // closes it, since what was open no longer is what shows.
         setExpanded(unseen)
-        // Marked as soon as it opens, even under the loading screen:
-        // the strip stays open for the rest of this page, so the visitor
-        // meets it open whenever the screen lifts.
-        if (unseen) memory.mark(keys)
+        // Marked as soon as it opens, unless the loading screen covers
+        // it: a wording that came and went under the screen was never
+        // seen, so release marks what is on screen then instead.
+        if (unseen && !held) memory.mark(keys)
       } else {
-        // Same wordings: keep the visitor's choice, but refresh the
-        // action's words, which a locale change would have changed.
+        // Same wordings or fewer: keep the visitor's choice, but refresh
+        // the action's words, which a locale change would have changed.
         setExpanded(expanded)
       }
     },

@@ -35,6 +35,10 @@ import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
 const VIEWPORT = { width: 1440, height: 900 }
 
+/** A catalog picture the failed-load check serves a 404 for. */
+const FAILING_IMAGE_ID = 'INTERNAL_OCEAN_SST'
+const FAILING_IMAGE_URL = '/assets/smoke-missing.png'
+
 /** Thrown by `assert` so a failed check is distinguishable from a crash. */
 export class AssertionError extends Error {
   constructor(message: string) {
@@ -675,6 +679,47 @@ const checks: Check[] = [
           assert(overlaps.length === 0, `${where}: these overlap: ${overlaps.join('; ')}`)
         }
       }
+    },
+  },
+  {
+    // A panel's dataset changes when a load starts, but its picture only
+    // when the load succeeds: a failed image load leaves the old texture
+    // on the globe. The notice follows the picture, so a noticed picture
+    // left up by a failed load keeps its notice, and a good load that
+    // replaces it takes the notice away. Unit tests cover
+    // `noticesOnScreen`; this covers `main.ts` handing it the picture.
+    name: 'a data notice stays while its picture does, through a failed load',
+    fixtures: dataNoticeFixtures(catalogFixtures()).map(rule => {
+      if (rule.url !== '/api/v1/catalog') return rule
+      const { datasets } = rule.json as { datasets: { id: string }[] }
+      return { ...rule, json: { datasets: datasets.map(d => (d.id === FAILING_IMAGE_ID ? { ...d, dataLink: FAILING_IMAGE_URL } : d)) } }
+    }),
+    async run(page) {
+      await page.route(`**${FAILING_IMAGE_URL}*`, route => route.fulfill({ status: 404, body: '' }))
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      const strip = page.locator('#data-notice')
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const loadFromCatalog = async (id: string, title: string) => {
+        await page.locator('#tools-menu-browse').click()
+        await page.locator('#browse-search').fill(title)
+        await page.locator(`.browse-card[data-id="${id}"] .browse-card-load`).click()
+      }
+
+      await loadFromCatalog(FAILING_IMAGE_ID, 'Ocean Surface Temperature')
+      await page.locator('#error-message:not(.hidden)').waitFor({ state: 'visible' })
+      assert(await strip.isVisible(), 'the notice should stay while its picture is still on the globe')
+      // The header names the dataset that failed, so the notice names
+      // its own.
+      const name = await page.locator('.data-notice-toggle').getAttribute('aria-label')
+      assert(name?.includes('for Experimental Smoke Forecast') === true, `the notice should name its dataset, not leave it to the header: "${name}"`)
+
+      await loadFromCatalog('INTERNAL_OCEAN_CURRENTS', 'Ocean Surface Currents')
+      // The title changes as the load starts, in the same task that puts
+      // up the panel's loading cover; the cover comes down once the
+      // picture is up, after the notice has been redrawn.
+      await page.locator('#info-title', { hasText: 'Ocean Surface Currents' }).waitFor()
+      await page.waitForFunction(() => !document.querySelector('.panel-loading:not(.hidden)'))
+      assert(await strip.isHidden(), 'the notice should go once a picture without one replaces it')
     },
   },
   {

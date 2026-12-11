@@ -81,16 +81,30 @@ function announcementKey(message: Announcement): string {
  * worth making twice ("link stale", again, about a different output).
  *
  * Announcements made in the same frame are read together, each its
- * own line, and a repeat within the frame is read once. At most the
- * last `MAX_ANNOUNCEMENT_LINES` are kept, since a hidden tab runs no
- * frames and a tour left playing behind it would otherwise queue
- * everything it said for the moment the tab comes back.
+ * own line, and an announcement repeated within the frame is read
+ * once. At most the last `MAX_PENDING_ANNOUNCEMENTS` are kept, since a
+ * hidden tab runs no frames and a tour left playing behind it would
+ * otherwise queue everything it said for the moment the tab comes
+ * back.
  *
  * Absence of the region is not an error. `src/orbit.html` carries one
  * and so does the SPA, but a module mounted into some other document
  * should cost its caller nothing.
  */
 export function announcePolite(message: Announcement): void {
+  announcePoliteLines([message])
+}
+
+/**
+ * Say several lines as one announcement: each its own block, as
+ * `announcePolite` writes them, but taking one of the
+ * `MAX_PENDING_ANNOUNCEMENTS` places rather than one each. For one event
+ * with several things to say, such as a notice on each of four globes
+ * coming on screen in the frame the first-launch privacy notice is
+ * said: as four announcements they pushed that notice out.
+ */
+export function announcePoliteLines(lines: readonly Announcement[]): void {
+  if (lines.length === 0) return
   const live = document.getElementById('a11y-announcer')
   if (!live) return
   // Several announcements in one frame are read together. The region
@@ -100,20 +114,20 @@ export function announcePolite(message: Announcement): void {
   // test, a remount) never inherits a frame that will not come.
   const waiting = pendingAnnouncements.get(live)
   if (waiting) {
-    const key = announcementKey(message)
-    if (waiting.some(m => announcementKey(m) === key)) return
-    waiting.push(message)
-    if (waiting.length > MAX_ANNOUNCEMENT_LINES) waiting.shift()
+    const key = groupKey(lines)
+    if (waiting.some(group => groupKey(group) === key)) return
+    waiting.push(lines)
+    if (waiting.length > MAX_PENDING_ANNOUNCEMENTS) waiting.shift()
     return
   }
-  pendingAnnouncements.set(live, [message])
+  pendingAnnouncements.set(live, [lines])
   live.textContent = ''
   requestAnimationFrame(() => {
-    const messages = pendingAnnouncements.get(live) ?? [message]
+    const groups = pendingAnnouncements.get(live) ?? [lines]
     pendingAnnouncements.delete(live)
     // One block each, so a screen reader pauses between them without
     // this joining sentences in any one language's punctuation.
-    live.replaceChildren(...messages.map((message) => {
+    live.replaceChildren(...groups.flat().map((message) => {
       const line = document.createElement('p')
       if (typeof message === 'string') {
         line.textContent = message
@@ -136,12 +150,19 @@ export function announcePolite(message: Announcement): void {
   })
 }
 
-/** Messages waiting for the next frame, per live region. */
-const pendingAnnouncements = new WeakMap<HTMLElement, Announcement[]>()
+/** What makes two announcements the same, every line included. */
+function groupKey(lines: readonly Announcement[]): string {
+  return JSON.stringify(lines.map(announcementKey))
+}
 
-/** One line per globe in the largest layout, which is the most one
- *  check can have to say at once. */
-const MAX_ANNOUNCEMENT_LINES = 4
+/** Announcements waiting for the next frame, per live region. */
+const pendingAnnouncements = new WeakMap<HTMLElement, (readonly Announcement[])[]>()
+
+/** Announcements kept for one frame: one per globe in the largest
+ *  layout, which is the most one check can have to say at once. An
+ *  announcement of several lines (`announcePoliteLines`) takes one
+ *  place, however many lines it has, and the oldest is dropped whole. */
+const MAX_PENDING_ANNOUNCEMENTS = 4
 
 /**
  * Keep a custom property on `<html>` set to one measurement of `el`'s

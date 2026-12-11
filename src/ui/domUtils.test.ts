@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { announcePolite, announcementText, publishLayoutPx } from './domUtils'
+import { announcePolite, announcePoliteLines, announcementText, publishLayoutPx } from './domUtils'
 import { until } from '../test-utils'
 
 const lines = (live: HTMLElement) => Array.from(live.children, (el) => el.textContent)
@@ -64,9 +64,46 @@ describe('announcePolite', () => {
     expect(announcementText(message)).toBe('HRRR Smoke has a notice: Solo para investigación.')
   })
 
+  it('reads several lines said as one, each its own block, in one place of the four', async () => {
+    // The first-launch privacy notice, then a notice on each of four
+    // globes: as four announcements they pushed the privacy notice out.
+    announcePolite('Privacy notice')
+    announcePoliteLines(['Panel 1 notice', 'Panel 2 notice', 'Panel 3 notice', 'Panel 4 notice'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['Privacy notice', 'Panel 1 notice', 'Panel 2 notice', 'Panel 3 notice', 'Panel 4 notice'])
+    expect(Array.from(live.children, (el) => el.tagName)).toEqual(['P', 'P', 'P', 'P', 'P'])
+  })
+
+  it('reads a repeated group once', async () => {
+    announcePoliteLines(['A', 'B'])
+    announcePoliteLines(['A', 'B'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['A', 'B'])
+  })
+
+  it('says nothing for an empty group, leaving what the region holds', async () => {
+    announcePolite('Earlier')
+    await until(() => live.childElementCount > 0, 'the earlier announcement')
+    announcePoliteLines([])
+    expect(lines(live)).toEqual(['Earlier'])
+    await nextFrame()
+    expect(lines(live)).toEqual(['Earlier'])
+  })
+
+  it('drops the oldest announcement whole, however many lines it has', async () => {
+    announcePoliteLines(['A1', 'A2'])
+    announcePolite('B')
+    announcePolite('C')
+    announcePolite('D')
+    announcePoliteLines(['E1', 'E2'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['B', 'C', 'D', 'E1', 'E2'])
+  })
+
   it('does nothing where the page has no live region', () => {
     document.body.innerHTML = ''
     expect(() => announcePolite('anything')).not.toThrow()
+    expect(() => announcePoliteLines(['anything'])).not.toThrow()
   })
 })
 

@@ -1280,8 +1280,10 @@ textures entirely.
 The privacy banner sits top-centre and the strip bottom-start, so
 they don't overlap. On a first visit both may appear. The strip's
 announcement is queued behind the banner's (`announcePolite` gathers
-announcements made in one frame, a line each), and the strip doesn't
-move focus. #133, the banner covering the catalog tabs, is unrelated
+announcements made in one frame, a line each, and the strip says
+everything one change brings as one, `announcePoliteLines`, so four
+globes cannot push the banner's out of the queue), and the strip
+doesn't move focus. #133, the banner covering the catalog tabs, is unrelated
 to the notice but named in #547, and its fix is small enough to land
 first ([Phase 0](#phase-0--fix-133)).
 

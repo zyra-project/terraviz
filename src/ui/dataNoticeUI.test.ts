@@ -30,6 +30,7 @@ import {
   withOperatorRun,
   watchTourDock,
   noticeWordingKey,
+  noticesOnScreen,
   operatorText,
   panelsText,
   type InfoPanelMode,
@@ -138,6 +139,35 @@ describe('groupNotices', () => {
       ['RESEARCH PURPOSES ONLY', [1, 2], ['HRRR Smoke']],
       ['Provisional', [3], ['Soil moisture']],
     ])
+  })
+})
+
+describe('noticesOnScreen', () => {
+  const smokeRow = { id: 'SMOKE', title: 'HRRR Smoke', dataNotice: GSL }
+  const plain = { id: 'BLUE', title: 'Blue Marble' }
+
+  it("gives each panel's notice, in panel order", () => {
+    expect(noticesOnScreen([{ requested: smokeRow, shown: smokeRow }, null, { requested: plain, shown: plain }])).toEqual([
+      { slot: 0, datasetId: 'SMOKE', title: 'HRRR Smoke', notice: GSL },
+    ])
+  })
+
+  it('keeps the notice of a picture still on the globe after a load that failed', () => {
+    // Asked for Blue Marble, still showing HRRR Smoke: a failed image
+    // load leaves the earlier picture up.
+    expect(noticesOnScreen([{ requested: plain, shown: smokeRow }])).toEqual([
+      { slot: 0, datasetId: 'SMOKE', title: 'HRRR Smoke', notice: GSL, lingering: true },
+    ])
+  })
+
+  it('gives both notices while one picture is replacing another, marking the one on its way out', () => {
+    const soil = { id: 'SOIL', title: 'Soil moisture', dataNotice: PROVISIONAL }
+    expect(noticesOnScreen([{ requested: soil, shown: smokeRow }]).map(n => [n.datasetId, n.lingering ?? false]))
+      .toEqual([['SOIL', false], ['SMOKE', true]])
+  })
+
+  it('gives the requested notice before any picture has arrived', () => {
+    expect(noticesOnScreen([{ requested: smokeRow, shown: null }]).map(n => n.datasetId)).toEqual(['SMOKE'])
   })
 })
 
@@ -256,11 +286,17 @@ describe('createSeenMemory', () => {
 describe('createDataNoticeStrip', () => {
   let storage: MemoryStorage
   let said: string[]
-  const hear = (m: Announcement) => said.push(announcementText(m))
+  /** How many lines each announcement carried. */
+  let calls: number[]
+  const hear = (lines: readonly Announcement[]) => {
+    calls.push(lines.length)
+    said.push(...lines.map(announcementText))
+  }
 
   beforeEach(() => {
     storage = new MemoryStorage()
     said = []
+    calls = []
     document.body.replaceChildren()
   })
 
@@ -437,10 +473,96 @@ describe('createDataNoticeStrip', () => {
       `Soil moisture has a notice: ${PROVISIONAL.text}`,
       `HRRR Smoke has a notice: ${GSL.text}`,
     ])
+    // One announcement of two lines: said beside the first-launch
+    // privacy notice, four of these pushed that out of the announcer.
+    expect(calls).toEqual([2])
     // Released once: a repaint after says nothing more.
     strip.releaseAnnouncements()
     strip.update({ notices: [smoke(1), soil], panelCount: 2, mode: 'full' })
     expect(said).toHaveLength(2)
+  })
+
+  it('says notices that arrive together as one announcement, a wording in full once', () => {
+    const { strip } = make()
+    const panels: PanelNotice[] = [0, 1, 2, 3].map(slot => ({ ...smoke(slot), datasetId: `SMOKE${slot}`, title: `HRRR Smoke ${slot + 1}` }))
+    strip.update({ notices: panels, panelCount: 4, mode: 'full' })
+    expect(calls).toEqual([4])
+    expect(said[0]).toBe(`HRRR Smoke 1 has a notice: ${GSL.text}`)
+    expect(said.slice(1)).toEqual([2, 3, 4].map(n => `HRRR Smoke ${n} has a notice: RESEARCH PURPOSES ONLY`))
+  })
+
+  it('says a dataset on several panels once', () => {
+    const { strip } = make()
+    strip.update({ notices: [smoke(0), smoke(1), smoke(2), smoke(3)], panelCount: 4, mode: 'full' })
+    expect(said).toEqual([`HRRR Smoke has a notice: ${GSL.text}`])
+  })
+
+  it('stays open on first contact as the picture it was loaded over leaves', () => {
+    // Panel 1 shows HRRR Smoke, already seen; the visitor loads soil
+    // moisture, which this browser has not met. Its picture lands
+    // after the load starts, and the smoke picture leaves then.
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    const soil: PanelNotice = { slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }
+    const lingering: PanelNotice = { ...smoke(), lingering: true }
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(false)
+    strip.update({ notices: [soil, lingering], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+    strip.update({ notices: [soil], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+  })
+
+  it('names each dataset while a picture lingers under another\'s header', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
+    const { strip } = make()
+    const soil: PanelNotice = { slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }
+    strip.update({ notices: [soil, { ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
+    expect(button(strip).getAttribute('aria-label'))
+      .toBe('Provisional, for Soil moisture. RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    button(strip).click()
+    expect([...text(strip).querySelectorAll('.data-notice-entry-head')].map(h => h.textContent))
+      .toEqual(['Provisional, for Soil moisture', 'RESEARCH PURPOSES ONLY, for HRRR Smoke'])
+    // Once the picture it describes is the one on screen, the header
+    // names it again and the strip does not repeat it.
+    strip.update({ notices: [soil], panelCount: 1, mode: 'full' })
+    expect(button(strip).getAttribute('aria-label')).toBe('Provisional. Hide full notice')
+  })
+
+  it('names the dataset as soon as its picture starts to linger', () => {
+    // A load that brings no notice of its own: the smoke picture's
+    // notice is unchanged in every other way, and still has to be
+    // named once the header stops describing it.
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(button(strip).getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY. Read full notice')
+    strip.update({ notices: [{ ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
+    expect(button(strip).getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+  })
+
+  it('remembers a held wording as seen only once the screen lifts on it', () => {
+    const key = noticeWordingKey(GSL)
+    const strip = createDataNoticeStrip({ storage, announce: hear, held: true })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+    expect(createSeenMemory(storage).has(key)).toBe(false)
+    strip.releaseAnnouncements()
+    expect(createSeenMemory(storage).has(key)).toBe(true)
+  })
+
+  it('does not remember a wording that came and went while held', () => {
+    const strip = createDataNoticeStrip({ storage, announce: hear, held: true })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [{ slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }], panelCount: 1, mode: 'full' })
+    strip.releaseAnnouncements()
+    const memory = createSeenMemory(storage)
+    expect(memory.has(noticeWordingKey(GSL))).toBe(false)
+    expect(memory.has(noticeWordingKey(PROVISIONAL))).toBe(true)
+    // So a later page meets it open.
+    const later = createDataNoticeStrip({ storage, announce: () => {} })
+    later.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(later.expanded).toBe(true)
   })
 
   it('says nothing on release for a dataset that came and went while held', () => {
@@ -521,6 +643,24 @@ describe('createDataNoticeStrip', () => {
     await new Promise(r => requestAnimationFrame(() => r(null)))
     expect(t.hasAttribute('tabindex')).toBe(false)
     expect(t.hasAttribute('role')).toBe(false)
+  })
+
+  it('hands focus in the text to the button when the text stops scrolling', async () => {
+    const { strip } = make()
+    const t = text(strip)
+    Object.defineProperty(t, 'scrollHeight', { configurable: true, get: () => 400 })
+    Object.defineProperty(t, 'clientHeight', { configurable: true, get: () => 120 })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    await new Promise(r => requestAnimationFrame(() => r(null)))
+    t.focus()
+    expect(document.activeElement).toBe(t)
+
+    // A wider window: the same notice, re-checked, now fits.
+    Object.defineProperty(t, 'scrollHeight', { configurable: true, get: () => 100 })
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    await new Promise(r => requestAnimationFrame(() => r(null)))
+    expect(t.hasAttribute('tabindex')).toBe(false)
+    expect(document.activeElement).toBe(button(strip))
   })
 })
 

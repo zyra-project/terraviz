@@ -42,7 +42,7 @@ import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatT
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
-import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
+import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
 import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
@@ -1371,11 +1371,14 @@ class InteractiveSphere {
         return
       } else if (dataService.isImageDataset(dataset)) {
         const img = await loadImageDataset(dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks)
-        if (gen !== this.loadGeneration) return
-        if (this.panelStates[targetSlot]) {
+        // Recorded before the generation check: the loader paints before
+        // it returns, so this picture is on the panel even when a newer
+        // load has started since, until that one replaces it.
+        if (this.panelStates[targetSlot] && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
           this.panelStates[targetSlot].image = img
-          this.panelStates[targetSlot].mediaDatasetId = dataset.id
+          this.setPanelMedia(targetSlot, dataset.id)
         }
+        if (gen !== this.loadGeneration) return
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'image', Date.now() - loadStartWall)
       } else if (dataService.isVideoDataset(dataset)) {
         // Clear any previously-cached image element for this slot —
@@ -1601,7 +1604,7 @@ class InteractiveSphere {
       )
       if (this.panelStates[targetSlot]) {
         this.panelStates[targetSlot].image = img
-        this.panelStates[targetSlot].mediaDatasetId = dataset.id
+        this.setPanelMedia(targetSlot, dataset.id)
       }
       this.emitLayerLoaded(dataset, targetSlot, 'tour', 'image', Date.now() - tourLoadStartWall)
     } else if (dataService.isVideoDataset(dataset)) {
@@ -1954,16 +1957,29 @@ class InteractiveSphere {
     this.setInfoPanelMode(this.infoPanelRequested)
   }
 
-  /** Every visible panel's dataset that carries a data notice. */
+  /**
+   * Record whose picture is on a panel (`PanelState.mediaDatasetId`),
+   * and redraw the notices to match: the picture it replaced is gone,
+   * and with it that one's notice. Every load that puts new pixels on a
+   * panel comes through here, so the strip cannot miss one.
+   */
+  private setPanelMedia(slot: number, datasetId: string): void {
+    const panel = this.panelStates[slot]
+    if (!panel) return
+    panel.mediaDatasetId = datasetId
+    this.refreshInfoPanelMode()
+  }
+
+  /** Every notice the visible panels answer for: each panel's requested
+   *  dataset's, and the one whose picture is still on it while a load is
+   *  in flight or after one failed (`noticesOnScreen`). */
   private visibleNotices(): PanelNotice[] {
-    const notices: PanelNotice[] = []
-    this.panelStates.forEach((state, slot) => {
-      const dataset = state?.dataset
-      if (dataset?.dataNotice) {
-        notices.push({ slot, datasetId: dataset.id, title: dataset.title, notice: dataset.dataNotice })
-      }
-    })
-    return notices
+    return noticesOnScreen(this.panelStates.map(state => state ? {
+      requested: state.dataset,
+      shown: state.mediaDatasetId && state.mediaDatasetId !== state.dataset?.id
+        ? dataService.getDatasetById(state.mediaDatasetId)
+        : null,
+    } : null))
   }
 
   /**
@@ -3521,9 +3537,13 @@ class InteractiveSphere {
     if (!panel) return
     panel.hlsService = result.hlsService
     panel.videoTexture = result.videoTexture
+    // The video is the picture now. An image load this one superseded
+    // can record its picture after the video load began (it paints
+    // before it can tell), so the image is let go here as well.
+    panel.image = null
     // Recorded with the stream, not with the catalog row: this is the
     // claim "the pixels on this panel are this dataset's".
-    panel.mediaDatasetId = datasetId
+    this.setPanelMedia(slot, datasetId)
 
     // A stream that dies after load used to say nothing at all, which
     // left this panel holding a frame for good while the shared time
