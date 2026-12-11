@@ -49,7 +49,8 @@ function meFetch(role: string) {
  */
 async function render(
   content: HTMLElement,
-  options: ToursPageOptions,
+  // `fetchFn` is the `/me` stub this wrapper owns; pass `role` instead.
+  options: Omit<ToursPageOptions, 'fetchFn'>,
   role = 'author',
 ): Promise<ReturnType<typeof meFetch>> {
   const me = meFetch(role)
