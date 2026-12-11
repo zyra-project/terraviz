@@ -13,6 +13,7 @@ import {
   submitFeedback,
   openChatSettings,
   showChatTrigger,
+  hideChatTrigger,
   isOrbitAvailable,
   setOrbitAvailable,
   setRatingsEnabled,
@@ -341,6 +342,17 @@ describe('openChat / closeChat / toggleChat', () => {
     closeChat()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
   })
+
+  it('says "Chat closed" when the close button is pressed', () => {
+    // closeChat is the button's click listener, so it must not take
+    // an announcement: it would be handed the click event.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    openChat()
+    cb.announce.mockClear()
+    document.getElementById('chat-close')!.click()
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
 })
 
 describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
@@ -409,6 +421,7 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     openChat()
     yieldToNotice()
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
     closeChat()
     cb.announce.mockClear()
     document.getElementById('info-panel')!.remove()
@@ -489,6 +502,11 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     offerChat('What am I looking at?', (fn) => { say = fn })
     setOrbitAvailable(false)
     cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    setOrbitAvailable(true)
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    hideChatTrigger()
     say!()
     expect(cb.announce).not.toHaveBeenCalled()
   })

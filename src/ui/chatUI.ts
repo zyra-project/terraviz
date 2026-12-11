@@ -91,7 +91,7 @@ let isStreaming = false
 let settingsOpen = false
 let datasetPromptTimer: ReturnType<typeof setTimeout> | null = null
 /** Tier B dwell handle for the chat panel — non-null while the
- * panel is open. Started in openChat(), stopped in closeChat().
+ * panel is open. Started in openChat(), stopped in hideChat().
  * Tier-gated at emit time by the dwell helper, so wiring is
  * unconditional here. */
 let chatDwellHandle: DwellHandle | null = null
@@ -2604,7 +2604,8 @@ export function yieldToNotice(): void {
  * `body.embed-show-chat` is added outside an embed too, where nothing
  * reads it (`embed.css`); the Orbit smoke check waits on it as the
  * sign that the link's request was offered. `yieldToNotice` adds it
- * too, but only with Orbit open, which nothing at boot leaves it.
+ * too, but only from the notice's `onToggle`, which only a visitor's
+ * press fires, so no page load does.
  */
 export function offerChat(query?: string, defer: (say: () => void) => void = (say) => say()): void {
   if (!orbitAvailable) return
@@ -2617,9 +2618,11 @@ export function offerChat(query?: string, defer: (say: () => void) => void = (sa
   const message = query
     ? t('chat.announce.offeredWithQuestion', { button })
     : t('chat.announce.offered', { button })
-  // Checked again when said: by then Orbit may be open, or gone.
+  // Checked again when said: by then Orbit may be open, or gone, or
+  // its button hidden by a return to the globe's home view.
   defer(() => {
-    if (orbitAvailable && !isOpen) callbacks?.announce(message)
+    const shown = document.getElementById('chat-trigger')?.classList.contains('visible')
+    if (orbitAvailable && !isOpen && shown) callbacks?.announce(message)
   })
 }
 

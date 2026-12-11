@@ -618,6 +618,16 @@ export interface DataNoticeStrip {
   afterRelease(fn: () => void): void
 }
 
+/** One `afterRelease` callback, logged rather than thrown if it
+ *  fails, whether it runs now or at a release. */
+function runAfterRelease(fn: () => void): void {
+  try {
+    fn()
+  } catch (err) {
+    logger.warn('[dataNotice] afterRelease callback failed:', err)
+  }
+}
+
 export const DATA_NOTICE_TEXT_ID = 'data-notice-text'
 
 export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNoticeStrip {
@@ -868,17 +878,11 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       // The visitor meets now what the screen covered; a wording that
       // came and went under it was never seen.
       if (shownKeys.some(key => !memory.has(key))) memory.mark(shownKeys)
-      for (const fn of afterReleaseQueue.splice(0)) {
-        try {
-          fn()
-        } catch (err) {
-          logger.warn('[dataNotice] afterRelease callback failed:', err)
-        }
-      }
+      for (const fn of afterReleaseQueue.splice(0)) runAfterRelease(fn)
     },
     afterRelease(fn) {
       if (held) afterReleaseQueue.push(fn)
-      else fn()
+      else runAfterRelease(fn)
     },
     update(state) {
       const visible = state.mode !== 'hidden' && state.notices.length > 0
