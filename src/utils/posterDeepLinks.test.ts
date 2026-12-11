@@ -214,6 +214,8 @@ describe('applyPosterDeepLinks', () => {
       catalog: fakeCatalog,
       loadDataset: vi.fn().mockResolvedValue(undefined),
       openChatWithQuery: vi.fn(),
+      chatWouldCoverNotice: vi.fn(() => false),
+      offerChatWithQuery: vi.fn(),
     }
   }
 
@@ -281,6 +283,12 @@ describe('applyPosterDeepLinks', () => {
       openChatWithQuery: vi.fn(() => {
         callOrder.push('openChat:called')
       }),
+      // Asked after the load, so it measures the panel the load left.
+      chatWouldCoverNotice: vi.fn(() => {
+        callOrder.push('coverCheck')
+        return false
+      }),
+      offerChatWithQuery: vi.fn(),
     }
 
     const dispatchPromise = applyPosterDeepLinks(ctx)
@@ -297,6 +305,7 @@ describe('applyPosterDeepLinks', () => {
     expect(callOrder).toEqual([
       'loadDataset:called',
       'loadDataset:resolved',
+      'coverCheck',
       'openChat:called',
     ])
   })
@@ -326,6 +335,7 @@ describe('applyPosterDeepLinks', () => {
 
     expect(ctx.openChatWithQuery).toHaveBeenCalledOnce()
     expect(ctx.openChatWithQuery).toHaveBeenCalledWith(undefined)
+    expect(ctx.offerChatWithQuery).not.toHaveBeenCalled()
   })
 
   it('seeds the chat input when ?orbit=open&prompt=tour', async () => {
@@ -338,6 +348,32 @@ describe('applyPosterDeepLinks', () => {
     expect(ctx.openChatWithQuery).toHaveBeenCalledWith(
       "I'm new here. What tour should I start with?",
     )
+  })
+
+  it('shows the chat button instead where the panel would cover a data notice', async () => {
+    setupToolsButtons()
+    history.replaceState({}, '', '/?orbit=open&prompt=tour')
+    const ctx = makeContext()
+    ctx.chatWouldCoverNotice.mockReturnValue(true)
+
+    await applyPosterDeepLinks(ctx)
+
+    expect(ctx.openChatWithQuery).not.toHaveBeenCalled()
+    expect(ctx.offerChatWithQuery).toHaveBeenCalledOnce()
+    expect(ctx.offerChatWithQuery).toHaveBeenCalledWith(
+      "I'm new here. What tour should I start with?",
+    )
+  })
+
+  it('does not ask about a notice without ?orbit=open', async () => {
+    setupToolsButtons()
+    history.replaceState({}, '', '/?terrain=on')
+    const ctx = makeContext()
+
+    await applyPosterDeepLinks(ctx)
+
+    expect(ctx.chatWouldCoverNotice).not.toHaveBeenCalled()
+    expect(ctx.offerChatWithQuery).not.toHaveBeenCalled()
   })
 
   it('is a no-op when no poster params are present', async () => {
@@ -375,6 +411,8 @@ describe('applyPosterDeepLinks', () => {
       openChatWithQuery: vi.fn(() => {
         callOrder.push('openChat')
       }),
+      chatWouldCoverNotice: vi.fn(() => false),
+      offerChatWithQuery: vi.fn(),
     }
 
     await applyPosterDeepLinks(ctx)

@@ -6,6 +6,7 @@
  */
 
 import type { ColorScale, RenderEncoding } from './color-scale'
+import type { DataNotice } from './data-notice'
 import type { DisplayColorScale } from './unit-scale'
 // Imported rather than restated so the telemetry `mode` field cannot
 // name a geometry the wire format does not have (or miss one it
@@ -187,6 +188,17 @@ export interface Dataset {
    * `dataLink`.
    */
   frames?: DatasetFrames
+
+  /**
+   * The operator's data notice for this dataset
+   * (`docs/DATA_DISCLAIMER_PLAN.md`), shown by the strip on the info
+   * panel and the catalog's markers whenever the dataset is on screen.
+   * Read from the wire with `parseDataNoticeForReader`, never the
+   * producer's strict parse. Absent when the record carried none, which
+   * claims nothing about the data's fitness for use: the `legacy` SOS
+   * source never carries one.
+   */
+  dataNotice?: DataNotice
 
   /**
    * Which SOS catalog surface(s) this dataset is published on.

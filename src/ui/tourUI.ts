@@ -469,12 +469,15 @@ export function showTourTextBox(params: ShowRectTaskParams): void {
   const fontSize = responsiveFontSize(params.fontSize)
 
   if (mode === 'phone-portrait') {
-    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel
+    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel.
+    // It stands above a panel showing a data notice (`--tour-notice-top`,
+    // published by `dataNoticeUI.watchTourDock`), which sits over the
+    // tour's overlays and, opened on first contact, covered the sheet.
     box.style.cssText = `
       position: absolute;
       left: 0.5rem;
       right: 0.5rem;
-      bottom: 8rem;
+      bottom: max(8rem, calc(var(--tour-notice-top, 0px) + 0.5rem));
       max-height: 30vh;
       pointer-events: auto;
       display: flex;

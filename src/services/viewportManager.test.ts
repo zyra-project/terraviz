@@ -137,7 +137,7 @@ vi.mock('./mapRenderer', () => ({
 // Imports after mocks
 // ---------------------------------------------------------------------------
 
-import { ViewportManager, activePanelAnnouncement, clampLayoutToPanelBudget, globeLabel } from './viewportManager'
+import { ViewportManager, activePanelAnnouncement, clampLayoutToPanelBudget, globeLabel, markIndicatorNotice } from './viewportManager'
 import { setActiveMapRenderer } from './mapRenderer'
 
 // ---------------------------------------------------------------------------
@@ -1257,6 +1257,38 @@ describe('globeLabel', () => {
   it('numbers a globe when there are several', () => {
     expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 1, 4))
       .toBe('Panel 2 of 4: Clouds, with Smoke in 3D')
+  })
+
+  it("names the data notice the panel's dataset carries, beside that dataset", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', icon: 'research' as const }
+    expect(globeLabel({ surface: 'HRRR Smoke', volume: null, notice }, 1, 4))
+      .toBe('Panel 2 of 4: HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
+    expect(globeLabel({ surface: 'HRRR Smoke', volume: 'Smoke', notice }, 0, 1))
+      .toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY, with Smoke in 3D')
+  })
+})
+
+describe('markIndicatorNotice', () => {
+  it("puts the notice's icon on the indicator, swaps it, and takes it off", () => {
+    const indicator = document.createElement('button')
+    indicator.textContent = '2'
+    markIndicatorNotice(indicator, { icon: 'research' })
+    const first = indicator.querySelector('svg')!
+    expect(first.classList.contains('data-notice-icon--research')).toBe(true)
+    expect(first.getAttribute('aria-hidden')).toBe('true')
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(true)
+    expect(indicator.textContent).toBe('2')
+
+    markIndicatorNotice(indicator, { icon: 'research' })
+    expect(indicator.querySelector('svg')).toBe(first)
+
+    markIndicatorNotice(indicator, { icon: 'info' })
+    expect(indicator.querySelectorAll('svg')).toHaveLength(1)
+    expect(indicator.querySelector('svg')!.classList.contains('data-notice-icon--info')).toBe(true)
+
+    markIndicatorNotice(indicator, null)
+    expect(indicator.querySelector('svg')).toBeNull()
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(false)
   })
 })
 
