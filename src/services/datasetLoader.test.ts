@@ -594,11 +594,12 @@ describe('displayDatasetInfo', () => {
     displayDatasetInfo(makeDataset({ id: 'second' }), [], vi.fn())
 
     const header = document.getElementById('info-header')!
-    // Count the aria-expanded writes rather than only reading the final
-    // value: an odd number of stacked handlers lands on the same value
-    // as one handler, so only the count tells them apart. Records are
-    // taken synchronously, because the keydown dispatch is synchronous
-    // and there is nothing to wait for.
+    // Count the aria-expanded writes as well as reading the final value.
+    // With two renders the final value alone catches the bug, but with an
+    // odd number of stacked handlers it lands where one handler would, so
+    // the count is what pins "exactly one". Records are taken
+    // synchronously, because the keydown dispatch is synchronous and
+    // there is nothing to wait for.
     const observer = new MutationObserver(() => {})
     observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
     try {
@@ -610,7 +611,8 @@ describe('displayDatasetInfo', () => {
       header.dispatchEvent(space)
       expect(observer.takeRecords()).toHaveLength(1)
       expect(header.getAttribute('aria-expanded')).toBe('false')
-      // Space on a role="button" would otherwise scroll the page.
+      // Space would otherwise scroll the page (the real header in
+      // index.html is a role="button" div, not a native button).
       expect(space.defaultPrevented).toBe(true)
     } finally {
       observer.disconnect()
