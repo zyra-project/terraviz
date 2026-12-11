@@ -52,6 +52,8 @@ import { emit } from '../analytics'
 import { round } from '../analytics/camera'
 import { MapRenderer } from '../services/mapRenderer'
 import { escapeHtml, escapeAttr } from './domUtils'
+import { noticeMarkerHtml } from './dataNoticeUI'
+import type { DataNotice } from '../types/data-notice'
 import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 
@@ -284,6 +286,8 @@ export function createCatalogMap(
   canvas.setAttribute('role', 'region')
   canvas.setAttribute('aria-label', t('browse.map.region.aria', { count: 0 }))
 
+  /** Each drawn dataset's data notice, for the tooltip, by id. */
+  const noticeById = new Map<string, DataNotice>()
   const tooltip = document.createElement('div')
   tooltip.className = 'browse-map-tooltip hidden'
   tooltip.setAttribute('role', 'tooltip')
@@ -611,9 +615,11 @@ export function createCatalogMap(
     const titles = top.map(f => {
       const p = f.properties ?? {}
       const rt = (p.isRealtime as boolean | undefined) ? ` <span class="browse-map-tooltip-realtime">${escapeHtml(t('browse.map.tooltip.realtime'))}</span>` : ''
+      const notice = noticeById.get(String(p.datasetId ?? ''))
+      const noticeHtml = notice ? noticeMarkerHtml(notice, 'browse-map-tooltip-notice') : ''
       const title = String(p.title ?? '')
       const bounds = `${formatLat(p.n as number)}, ${formatLon(p.w as number)} → ${formatLat(p.s as number)}, ${formatLon(p.e as number)}`
-      return `<div class="browse-map-tooltip-row"><span class="browse-map-tooltip-title">${escapeHtml(title)}</span>${rt}<span class="browse-map-tooltip-bounds">${escapeHtml(bounds)}</span></div>`
+      return `<div class="browse-map-tooltip-row"><span class="browse-map-tooltip-title">${escapeHtml(title)}</span>${rt}${noticeHtml}<span class="browse-map-tooltip-bounds">${escapeHtml(bounds)}</span></div>`
     })
     const moreLine = remaining > 0
       ? `<div class="browse-map-tooltip-more">${escapeHtml(t('browse.map.tooltip.more', { count: formatNumber(remaining) }))}</div>`
@@ -891,6 +897,8 @@ export function createCatalogMap(
     if (wasHidden) map.resize()
 
     const features = result.bboxes.map(bboxToPolygon)
+    noticeById.clear()
+    for (const b of result.bboxes) if (b.dataNotice) noticeById.set(b.datasetId, b.dataNotice)
     const source = map.getSource(BBOX_SOURCE_ID) as GeoJSONSource | undefined
     source?.setData({ type: 'FeatureCollection', features })
 
