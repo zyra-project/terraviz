@@ -2082,6 +2082,7 @@
   "tools.uiScale.section": "Display",
   "tools.uiScale.section.aria": "Display size",
   "tour.announce.audioBlocked": "Tour paused. Press the Continue tour button to start the sound. {step}.",
+  "tour.announce.ended": "Tour ended",
   "tour.announce.paused": "Tour paused. Press the Continue tour button when you're ready. {step}.",
   "tour.close": "Close",
   "tour.controls.continue.aria": "Continue tour",

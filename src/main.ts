@@ -147,6 +147,7 @@ import {
 import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
+import { t } from './i18n'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
 import { initShaderSettings } from './services/shaderSettingsService'
@@ -1701,8 +1702,13 @@ class InteractiveSphere {
       getRenderer: () => this.renderer!,
       getAllRenderers: () => this.viewports.getAll(),
       getPrimarySlot: () => this.viewports.getPrimaryIndex(),
+      // Silent: a `datasetAnimation` task starts or stops the video,
+      // not the visitor. Announced, it said "Playback started" on most
+      // sections, in the same breath as their captions and pause line,
+      // with the dataset transport hidden for the whole tour. The
+      // engine announces what a tour does (`tourEngine`).
       togglePlayPause: () => {
-        togglePlayPause(this.hlsService, this.appState, (m) => this.announce(m))
+        togglePlayPause(this.hlsService, this.appState, () => {})
       },
       isPlaying: () => this.appState.isPlaying,
       setPlaybackRate: (rate) => {
@@ -1760,7 +1766,7 @@ class InteractiveSphere {
     this.cleanupTourOverlays()
     this.tourEngine = null
     this.tourIsStandalone = false
-    this.announce('Tour ended')
+    this.announce(t('tour.announce.ended'))
 
     if (wasStandalone) {
       // Standalone tour (tour/json dataset) — return home so user isn't stuck
