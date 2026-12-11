@@ -585,6 +585,38 @@ describe('displayDatasetInfo', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('toggles once per Enter / Space keypress after the panel has rendered more than once', () => {
+    // `#info-header` is a persistent element and `displayDatasetInfo`
+    // runs on every info-panel render. A keydown handler added per
+    // render stacks: after two renders one Enter opened and shut the
+    // panel in the same keystroke.
+    displayDatasetInfo(makeDataset({ id: 'first' }), [], vi.fn())
+    displayDatasetInfo(makeDataset({ id: 'second' }), [], vi.fn())
+
+    const header = document.getElementById('info-header')!
+    // Count the aria-expanded writes rather than only reading the final
+    // value: an odd number of stacked handlers lands on the same value
+    // as one handler, so only the count tells them apart. Records are
+    // taken synchronously, because the keydown dispatch is synchronous
+    // and there is nothing to wait for.
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+      header.dispatchEvent(space)
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+      // Space on a role="button" would otherwise scroll the page.
+      expect(space.defaultPrevented).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('does nothing when DOM elements are missing', () => {
     document.body.innerHTML = ''
     expect(() => displayDatasetInfo(makeDataset(), [], vi.fn())).not.toThrow()
