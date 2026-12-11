@@ -142,10 +142,14 @@ describe('check-doc-coverage · findUndocumentedModules', () => {
   })
 
   it('throws CheckError when the SPA map is missing', () => {
+    // CLAUDE.md is present and names the module, so the throw can only
+    // come from the SPA map being absent.
     const root = mkdtempSync(resolve(tmpdir(), 'terraviz-doc-cov-nodoc-'))
     mkdirSync(resolve(root, 'src/services'), { recursive: true })
     writeFileSync(resolve(root, 'src/services/alpha.ts'), 'export const a = 1\n', 'utf-8')
+    writeFileSync(resolve(root, 'CLAUDE.md'), '| `src/services/alpha.ts` | A |\n', 'utf-8')
     expect(() => findUndocumentedModules(root)).toThrow(CheckError)
+    expect(() => findUndocumentedModules(root)).toThrow(SPA_MAP)
   })
 })
 

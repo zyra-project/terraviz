@@ -87,7 +87,7 @@ to change rather than the whole map.
 | `src/services/generalFeedbackService.ts` | Posts app-level feedback (bug / feature / other) to `/api/general-feedback` |
 | `src/services/playlistService.ts` | CRUD over user-curated dataset sequences (localStorage) |
 | `src/services/playlistPlayback.ts` | "Active playlist" state machine |
-| `src/services/tourEngine.ts` | Plays an SOS-format tour: runs its tasks in order against the globe, awaiting each before the next, through `TourCallbacks` rather than reaching into the app; play / pause / next / previous / stop, with `pauseForInput` waiting for play. The tasks the multi-globe layout uses are listed in CLAUDE.md's _Tours_ section |
+| `src/services/tourEngine.ts` | Plays an SOS-format tour: runs its tasks in order, awaiting each before the next; play / pause / next / previous / stop, with `pauseForInput` waiting for play. Globe and dataset actions go through `TourCallbacks`, while overlays and controls are driven through `tourUI` directly, so stubbing the callbacks does not isolate it from the DOM. The tasks the multi-globe layout uses are listed in CLAUDE.md's _Tours_ section |
 | `src/services/datasetFilter.ts` | Catalog filter predicate engine — shared by the chip rail and the Graph / Map / Timeline views |
 | `src/services/catalogGraph.ts` | Catalog **Graph** view — pure transform from a filtered catalog to a cytoscape node/edge graph (facet/keyword co-occurrence) |
 | `src/services/catalogMap.ts` | Catalog **Map** view — pure transform to one bbox overlay per dataset (geographic coverage) |
@@ -278,7 +278,6 @@ to change rather than the whole map.
 | `src/utils/embedMode.ts` | Embed mode — `?embed=1` minimal-chrome URL routing for iframe hosting (`docs/EMBED_URL_GRAMMAR.md`) |
 | `src/utils/posterDeepLinks.ts` | Poster deep-link handlers |
 | `src/utils/datasetUrl.ts` | Dataset URL grammar — the canonical `/dataset/<slug>` path form, the slug/ULID/legacy-id reference resolution `dataService.getDatasetById` delegates to, and the builders that swap a dataset in or out of the address bar while preserving the rest of the query (`?catalog=`/`?embed=`/`?layout=`/`?telemetry=`) and the part after `#`, both required parameters so no caller can drop them by leaving one out, since a host's `#telemetry=0` lost on the boot-time rewrite would report again on reload (`src/analytics/pageOptOut.ts`) |
-| `functions/api/ingest.ts` | Cloudflare Pages Function — receives telemetry batches, stamps `event_type` / `environment` / `country` / `internal` server-side, writes to Workers Analytics Engine |
 
 ## i18n runtime modules
 

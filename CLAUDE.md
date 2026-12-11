@@ -240,14 +240,15 @@ npm run screenshots:smoke   # gating interaction tests (search, Orbit, nav)
 
 The per-module map for `src/` lives in
 [`docs/SPA_MODULES.md`](docs/SPA_MODULES.md): one row per module,
-saying what it owns and which of its decisions are easy to get
-wrong. Read the rows for the files you are about to change before
+saying what it owns and, for many, which of its decisions are easy
+to get wrong. Read the rows for the files you are about to change before
 changing them, and add a row there in the same PR as a new module
 (`npm run check:doc-coverage` enforces it; see _Module-map
 coverage_ below).
 
 **Keep per-module detail out of this file.** The map moved out
-because of its size: about 300 KB, four fifths of this file.
+because of its size: about 300 KB, four fifths of what this file
+was.
 Every Claude Code session loads this file whole, and Copilot code
 review reads it as custom instructions and refuses to review a pull
 request once they pass its limit, which it did for #553. What
@@ -255,10 +256,11 @@ describes one module belongs in that module's row.
 
 Where things are:
 
-| Directory | What lives there |
+| Path | What lives there |
 |---|---|
 | `src/main.ts` | The app's entry: boot, dataset loading, the multi-output publish side |
-| `src/services/` | Rendering (MapLibre globe, Earth layer, volumes), data loading, Orbit, voice, VR / AR, analysis |
+| `src/orbitMain.ts` | Entry for the standalone Orbit character page (`/orbit`); its panels are `src/ui/orbit*.ts` |
+| `src/services/` | Rendering (MapLibre globe, Earth layer, volumes), data loading, Orbit, voice, VR / AR, analysis, tours (`tourEngine.ts`), the catalog's Graph / Map / Timeline transforms and filters, playlists, events |
 | `src/services/multiOutput/` | The control window's side of the multi-monitor outputs (manager, protocol, persistence) |
 | `src/services/orbitCharacter/` | The Orbit character's Three.js scene |
 | `src/output/` | The output window's own bundle (equirect pass, layer stack, link, web mode) |
@@ -269,6 +271,7 @@ Where things are:
 | `src/i18n/` | Translation runtime (`messages*.ts` is generated) |
 | `src/types/` | Shared types, including contracts shared with `functions/` and `cli/` |
 | `src/utils/`, `src/config/`, `src/data/` | Small helpers, endpoint configuration, region boxes |
+| `src/styles/` | CSS; `check:css-logical` holds it to logical inline-axis properties |
 
 ### Backend subsystems (`functions/` + `cli/`)
 
@@ -886,7 +889,7 @@ The desktop app shares 100% of the TypeScript source. Desktop-only behaviour is 
 > and **none of the fixes is confirmed on hardware**. That pass is
 > **step 46 parity, not the qualification** — Appendix B gates on a
 > dual-monitor Linux workstation and that run has not happened, so the
-> gate is still open. So the modules in `docs/SPA_MODULES.md` are description,
+> gate is still open. So the multi-monitor modules mapped in `docs/SPA_MODULES.md` are description,
 > not intent, and the feature is reachable: on desktop an operator can
 > add an output on a chosen monitor, toggle its camera tracking and
 > sphere split, pick its framebuffer resolution, put a debug HUD on it,
@@ -1125,8 +1128,9 @@ The desktop app shares 100% of the TypeScript source. Desktop-only behaviour is 
 > *full* Earth decoration — or seeking) and large only when one
 > advances, scaling with the **source** resolution (302 ms at
 > 4096x2048, 57.5 ms at 2160x1080). So the expensive thing is the
-> per-frame texture upload, not the ray-march. That also corrects
-> what the module map's `debugOverlay` row says of `draw`: "a GPU-bound output reads under a
+> per-frame texture upload, not the ray-march. That also corrected
+> what the `debugOverlay` row in `docs/SPA_MODULES.md` then said of
+> `draw`: "a GPU-bound output reads under a
 > millisecond" is **ANGLE-specific**, and on WebKitGTK the path is
 > synchronous and the cost sits inside the call. And `glxinfo`
 > caught what the app cannot: `D3D12 (Intel(R) UHD Graphics)` —
