@@ -48,9 +48,10 @@ not assigned notices.
   controls; on a phone held upright the caption sheet moves up above
   the panel instead. Orbit's chat panel opens above it rather than
   over it, below Help and, on a wide screen, above its own button.
-  Where there is no usable room above (a page zoomed to 400 %, or a
-  phone turned sideways with the notice open), Orbit opens where it
-  always did, over the panel, until it is closed. The Tools bar and
+  Where there is no usable room above (a page zoomed to 400 %, a
+  phone turned sideways with the notice open, or a 640 × 360 embed
+  with the notice open), Orbit opens where it always did, over the
+  panel, until it is closed. `orbit=open` included. The Tools bar and
   the playback bar move up rather than cover the notice, and stay off
   each other.
 - **Elsewhere:** each globe's panel indicator carries the notice's

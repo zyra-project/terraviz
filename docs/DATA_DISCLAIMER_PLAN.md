@@ -1769,12 +1769,19 @@ mixed node.
     row the noticed panel keeps clear, where it had run up under Help
     and the privacy badge, and on a wide screen it stays above its own
     button. **Departure:** where no usable height is left above the
-    panel (about 10 rem; a page at 400 %, or a phone turned sideways
-    with the notice open on first contact), Orbit opens where it
-    always did, over the info panel. The notice is covered until Orbit
-    closes, which the visitor chose. An Orbit too short to read helps
-    nobody, and collapsing the notice to make room would take the full
-    text away on first contact.
+    panel (about 10 rem), Orbit opens where it always did, over the
+    info panel, and the notice is covered until Orbit closes. That
+    happens on a page at 400 %, on a phone turned sideways with the
+    notice open, and on a 640 × 360 embed opened with `orbit=open` on
+    first contact, where the host, not the visitor, opened Orbit.
+    Nothing removes the notice or stops it being announced. An Orbit
+    too short to read helps nobody, and collapsing the notice to make
+    room would take the full text away on first contact. **Open
+    question for the maintainer:** the Federation reviewer recommends
+    that `orbit=open` not open Orbit where this applies, and show the
+    Orbit button instead (in embed mode too), so that no parameter
+    covers a notice. The grammar states the current behavior
+    ("Orbit can cover the notice while it is open").
   - **A phone's tour caption stands above the notice.** Opened on
     first contact, the notice covered the whole caption sheet on a
     phone held upright. The panel's edge is published during a tour,
