@@ -2,7 +2,13 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderDatasetsPage } from './datasets'
+import { renderDatasetsPage, type DatasetsPageOptions } from './datasets'
+import { primeFeatures } from '../test-features'
+import { until } from '../../../test-utils'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 interface RawDataset {
   id: string
@@ -48,6 +54,59 @@ function jsonResponse(body: unknown): Response {
   })
 }
 
+/**
+ * Stub for the page's `/me` create-gate, answering with `role`.
+ *
+ * The gate is fire-and-forget: `renderDatasetsPage` resolves before it
+ * does. Its last step reads `role` off the parsed body and acts on it
+ * in the same synchronous callback, so once `role` has been read the
+ * gate has finished — `gateDone` is the signal `render` waits for. The
+ * body is handed back as an object rather than serialized, because
+ * `JSON.stringify` would read the getter itself.
+ */
+function meFetch(role: string) {
+  let roleReads = 0
+  const body = {
+    get role() {
+      roleReads++
+      return role
+    },
+  }
+  const fetchFn = vi.fn(
+    async () =>
+      ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        json: async () => body,
+        text: async () => JSON.stringify({ role }),
+      }) as unknown as Response,
+  )
+  return { fetchFn, gateDone: () => roleReads > 0 }
+}
+
+/**
+ * `renderDatasetsPage` with the `/me` create-gate stubbed (as `role`)
+ * and waited for, so no test ends with the gate's read still in flight.
+ * Unstubbed, that read went to the network and was refused by the
+ * test-setup guard — after the test had finished.
+ */
+async function render(
+  mount: HTMLElement,
+  // `meFetchFn` is the `/me` stub this wrapper owns; pass `role` instead.
+  options: Omit<DatasetsPageOptions, 'meFetchFn'>,
+  role = 'author',
+): Promise<ReturnType<typeof meFetch>> {
+  const me = meFetch(role)
+  await renderDatasetsPage(mount, { ...options, meFetchFn: me.fetchFn })
+  // `publisherGet` issues its fetch synchronously, so by now the gate
+  // has either started or been skipped — a failed list never runs it.
+  if (me.fetchFn.mock.calls.length > 0) {
+    await until(me.gateDone, 'the /me create-gate to read the role')
+  }
+  return me
+}
+
 describe('renderDatasetsPage', () => {
   const originalPath = window.location.pathname + window.location.search
   let mount: HTMLDivElement
@@ -65,29 +124,28 @@ describe('renderDatasetsPage', () => {
   it('hides the New-draft button for a reviewer (no content.create)', async () => {
     window.history.replaceState(null, '', '/publish/datasets')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
-    const meFetchFn = vi.fn(async () => jsonResponse({ role: 'reviewer' }))
-    await renderDatasetsPage(mount, {
-      fetchFn: fetchFn as unknown as typeof fetch,
-      meFetchFn: meFetchFn as unknown as typeof fetch,
-      fetchCounts: false,
-    })
-    // Let the progressive create-gate resolve and re-render.
-    await new Promise(r => setTimeout(r, 0))
-    await new Promise(r => setTimeout(r, 0))
+    // `render` waits for the progressive create-gate to resolve and
+    // re-render.
+    const me = await render(
+      mount,
+      { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false },
+      'reviewer',
+    )
+    expect(me.fetchFn).toHaveBeenCalledOnce()
     expect(mount.querySelector('.publisher-datasets-new-btn')).toBeNull()
   })
 
   it('keeps the New-draft button for an author (content.create)', async () => {
     window.history.replaceState(null, '', '/publish/datasets')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
-    const meFetchFn = vi.fn(async () => jsonResponse({ role: 'author' }))
-    await renderDatasetsPage(mount, {
-      fetchFn: fetchFn as unknown as typeof fetch,
-      meFetchFn: meFetchFn as unknown as typeof fetch,
-      fetchCounts: false,
-    })
-    await new Promise(r => setTimeout(r, 0))
-    await new Promise(r => setTimeout(r, 0))
+    const me = await render(
+      mount,
+      { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false },
+      'author',
+    )
+    // The gate ran and finished (render waited on it), so the button
+    // surviving means the gate kept it, not that it hadn't decided yet.
+    expect(me.fetchFn).toHaveBeenCalledOnce()
     expect(mount.querySelector('.publisher-datasets-new-btn')).not.toBeNull()
   })
 
@@ -102,7 +160,7 @@ describe('renderDatasetsPage', () => {
         next_cursor: null,
       }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     const thumbs = mount.querySelectorAll<HTMLImageElement>('img.publisher-table-thumb')
     // Only the row with a resolved thumbnail renders an <img>.
     expect(thumbs).toHaveLength(1)
@@ -112,7 +170,7 @@ describe('renderDatasetsPage', () => {
   it('fetches with status=draft by default and renders three tabs', async () => {
     window.history.replaceState(null, '', '/publish/datasets')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
 
     expect(fetchFn).toHaveBeenCalledWith(
       expect.stringContaining('status=draft'),
@@ -130,7 +188,7 @@ describe('renderDatasetsPage', () => {
   it('reads the active status from the URL query string', async () => {
     window.history.replaceState(null, '', '/publish/datasets?status=published')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
 
     expect(fetchFn).toHaveBeenCalledWith(
       expect.stringContaining('status=published'),
@@ -144,7 +202,7 @@ describe('renderDatasetsPage', () => {
   it('falls back to draft on an invalid ?status= value', async () => {
     window.history.replaceState(null, '', '/publish/datasets?status=garbage')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     expect(fetchFn).toHaveBeenCalledWith(
       expect.stringContaining('status=draft'),
       expect.anything(),
@@ -162,7 +220,7 @@ describe('renderDatasetsPage', () => {
         next_cursor: null,
       }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
 
     const rows = mount.querySelectorAll('tbody tr')
     expect(rows.length).toBe(2)
@@ -183,7 +241,7 @@ describe('renderDatasetsPage', () => {
         next_cursor: null,
       }),
     )
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       fetchCounts: false,
     })
@@ -227,7 +285,7 @@ describe('renderDatasetsPage', () => {
       }),
     )
     const routerNavigate = vi.fn<(path: string) => void>()
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       routerNavigate,
     })
@@ -247,7 +305,7 @@ describe('renderDatasetsPage', () => {
       }),
     )
     const routerNavigate = vi.fn<(path: string) => void>()
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       routerNavigate,
     })
@@ -271,7 +329,7 @@ describe('renderDatasetsPage', () => {
         next_cursor: null,
       }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     const badge = mount.querySelector<HTMLElement>('.publisher-badge-status')
     expect(badge?.textContent).toBe('Draft')
   })
@@ -281,7 +339,7 @@ describe('renderDatasetsPage', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [dataset({ id: 'X' })], next_cursor: null }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     const count = mount.querySelector('.publisher-list-count')
     expect(count?.textContent).toBe('1 dataset')
   })
@@ -291,7 +349,7 @@ describe('renderDatasetsPage', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [], next_cursor: null }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     expect(mount.textContent).toContain('No drafts yet')
   })
 
@@ -300,7 +358,7 @@ describe('renderDatasetsPage', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [], next_cursor: null }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     expect(mount.textContent).toContain('No published datasets yet')
   })
 
@@ -309,7 +367,7 @@ describe('renderDatasetsPage', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [dataset()], next_cursor: 'CURSOR1' }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     const loadMore = mount.querySelector<HTMLButtonElement>('.publisher-load-more')
     expect(loadMore?.textContent).toBe('Load more')
   })
@@ -319,7 +377,7 @@ describe('renderDatasetsPage', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [dataset()], next_cursor: null }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     expect(mount.querySelector('.publisher-load-more')).toBeNull()
   })
 
@@ -339,7 +397,7 @@ describe('renderDatasetsPage', () => {
           next_cursor: null,
         }),
       )
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       fetchCounts: false,
     })
@@ -364,7 +422,7 @@ describe('renderDatasetsPage', () => {
       jsonResponse({ datasets: [], next_cursor: null }),
     )
     const routerNavigate = vi.fn()
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       routerNavigate,
     })
@@ -383,7 +441,7 @@ describe('renderDatasetsPage', () => {
       jsonResponse({ datasets: [], next_cursor: null }),
     )
     const routerNavigate = vi.fn()
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       routerNavigate,
     })
@@ -405,7 +463,7 @@ describe('renderDatasetsPage', () => {
   it('renders the server-error card on a 5xx response', async () => {
     window.history.replaceState(null, '', '/publish/datasets')
     const fetchFn = vi.fn().mockResolvedValue(new Response('', { status: 503 }))
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     expect(mount.querySelector('.publisher-error')?.getAttribute('role')).toBe('alert')
     expect(mount.textContent).toContain('server returned an error')
   })
@@ -415,7 +473,7 @@ describe('renderDatasetsPage', () => {
     sessionStorage.clear()
     const fetchFn = vi.fn().mockResolvedValue(new Response('', { status: 401 }))
     const navigate = vi.fn()
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       navigate,
     })
@@ -453,7 +511,7 @@ describe('renderDatasetsPage — delete action', () => {
       dataset({ id: '01AAA', published_at: null }),
       dataset({ id: '01BBB' }), // published
     ])
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     const rows = mount.querySelectorAll('tbody tr')
     expect(rows[0].querySelector('.publisher-row-delete')).not.toBeNull()
     expect(rows[1].querySelector('.publisher-row-delete')).toBeNull()
@@ -463,7 +521,7 @@ describe('renderDatasetsPage — delete action', () => {
     const fetchFn = listThen(jsonResponse({ deleted_id: '01AAA' }), [
       dataset({ id: '01AAA', published_at: null }),
     ])
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       confirm: () => false,
       fetchCounts: false,
@@ -478,7 +536,7 @@ describe('renderDatasetsPage — delete action', () => {
     const fetchFn = listThen(jsonResponse({ deleted_id: '01AAA' }), [
       dataset({ id: '01AAA', published_at: null }),
     ])
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       confirm: () => true,
       fetchCounts: false,
@@ -498,7 +556,7 @@ describe('renderDatasetsPage — delete action', () => {
     const fetchFn = vi.fn().mockResolvedValue(
       jsonResponse({ datasets: [dataset({ id: 'P', published_at: '2026-04-30T12:00:00Z' })], next_cursor: null }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
     expect(mount.querySelector('.publisher-row-edit')?.getAttribute('href')).toBe('/publish/datasets/P/edit')
     expect(mount.querySelector('.publisher-row-retract')).not.toBeNull()
     expect(mount.querySelector('.publisher-row-delete')).toBeNull()
@@ -512,7 +570,7 @@ describe('renderDatasetsPage — delete action', () => {
         next_cursor: null,
       }),
     )
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
     expect(mount.querySelector('.publisher-row-edit')).toBeNull()
     expect(mount.querySelector('.publisher-row-retract')).toBeNull()
     expect(mount.querySelector('.publisher-row-delete')).toBeNull()
@@ -529,7 +587,7 @@ describe('renderDatasetsPage — delete action', () => {
       if (String(url).includes('/retract')) return Promise.resolve(jsonResponse({ dataset: {} }))
       return Promise.resolve(jsonResponse({ datasets: [dataset({ id: 'P', published_at: '2026-04-30T12:00:00Z' })], next_cursor: null }))
     })
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       confirm: () => true,
       fetchCounts: false,
@@ -551,7 +609,7 @@ describe('renderDatasetsPage — delete action', () => {
         jsonResponse({ datasets: Array.from({ length: n }, (_, i) => dataset({ id: `${u}-${i}` })), next_cursor: null }),
       )
     })
-    await renderDatasetsPage(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
     await vi.waitFor(() => {
       const counts = Array.from(mount.querySelectorAll('.publisher-tab-count')).map(c => c.textContent)
       expect(counts).toEqual(['2', '8', '1'])
@@ -563,7 +621,7 @@ describe('renderDatasetsPage — delete action', () => {
       new Response(JSON.stringify({ error: 'published' }), { status: 409 }),
       [dataset({ id: '01AAA', published_at: null })],
     )
-    await renderDatasetsPage(mount, {
+    await render(mount, {
       fetchFn: fetchFn as unknown as typeof fetch,
       confirm: () => true,
     })

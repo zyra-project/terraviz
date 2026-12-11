@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi } from 'vitest'
-import { renderEventDetail } from './event-detail'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { renderEventDetail, type EventDetailCallbacks } from './event-detail'
 import { AUTO_PAIR_THRESHOLD } from './events-model'
 import type { ReviewEvent, ReviewLink } from './events-model'
+import { primeFeatures } from '../../test-features'
+import { until } from '../../../../test-utils'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 function okFetch() {
   return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({
@@ -21,6 +27,42 @@ function link(datasetId: string): ReviewLink {
 }
 
 const flush = () => new Promise<void>(r => setTimeout(r, 0))
+
+/**
+ * `renderEventDetail` for a test that is not about media. Rendering
+ * floats the media-suggestion reads (Commons, YouTube, the video
+ * sitemaps, …) for any event with a title or a location; with no
+ * `fetchFn` they went to the network and were refused by the test-setup
+ * guard. Here every read is answered empty — each fetcher degrades to
+ * no suggestions, as it did on the refusal — and waited for: a fetcher's
+ * last async step is reading the body, so once every request's body has
+ * been read, no chain is left to outlive the test.
+ */
+async function renderSettled(
+  evt: ReviewEvent,
+  cb: Omit<EventDetailCallbacks, 'fetchFn'>,
+): Promise<HTMLElement> {
+  let bodiesRead = 0
+  const fetchFn = vi.fn(
+    async () =>
+      ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        json: async () => {
+          bodiesRead++
+          return {}
+        },
+        text: async () => '{}',
+      }) as unknown as Response,
+  )
+  const pane = renderEventDetail(evt, { ...cb, fetchFn })
+  await until(
+    () => bodiesRead === fetchFn.mock.calls.length,
+    'the media-suggestion reads to settle',
+  )
+  return pane
+}
 
 function event(overrides: Partial<ReviewEvent> = {}): ReviewEvent {
   return {
@@ -283,10 +325,10 @@ describe('renderEventDetail — suggested media (task: media suggestion engine)'
 })
 
 describe('renderEventDetail — locator coordinates', () => {
-  it('renders the hemisphere suffix without the numeric sign', () => {
+  it('renders the hemisphere suffix without the numeric sign', async () => {
     // A southern/western point: the suffix conveys the hemisphere, so the
     // magnitude must be shown unsigned (not "-46.4°S").
-    const pane = renderEventDetail(
+    const pane = await renderSettled(
       event({ geometry: { point: { lat: -46.4, lon: -73.2 } } }),
       { onEventStatusChange: vi.fn() },
     )
@@ -294,8 +336,8 @@ describe('renderEventDetail — locator coordinates', () => {
     expect(coords).toBe('46.4°S, 73.2°W')
   })
 
-  it('uses N/E for a northern/eastern point', () => {
-    const pane = renderEventDetail(
+  it('uses N/E for a northern/eastern point', async () => {
+    const pane = await renderSettled(
       event({ geometry: { point: { lat: 12.5, lon: 100.1 } } }),
       { onEventStatusChange: vi.fn() },
     )
@@ -375,8 +417,8 @@ describe('renderEventDetail — onLinksChanged', () => {
 })
 
 describe('renderEventDetail — AI-inferred badge (slice C)', () => {
-  it('badges inferred fields with readable names', () => {
-    const pane = renderEventDetail(
+  it('badges inferred fields with readable names', async () => {
+    const pane = await renderSettled(
       event({ inferredFields: ['occurredStart', 'geometry'] }),
       { onEventStatusChange: vi.fn() },
     )
@@ -385,8 +427,8 @@ describe('renderEventDetail — AI-inferred badge (slice C)', () => {
     expect(badge?.getAttribute('title')).toBeTruthy()
   })
 
-  it('renders no badge when nothing was inferred', () => {
-    const pane = renderEventDetail(event(), { onEventStatusChange: vi.fn() })
+  it('renders no badge when nothing was inferred', async () => {
+    const pane = await renderSettled(event(), { onEventStatusChange: vi.fn() })
     expect(pane.querySelector('.publisher-events-inferred-badge')).toBeNull()
   })
 })
@@ -435,8 +477,8 @@ describe('renderEventDetail — curator metadata override', () => {
     expect(onEventStatusChange).toHaveBeenCalledWith('EVT1', 'proposed')
   })
 
-  it('offers the region vocabulary as a datalist', () => {
-    const pane = renderEventDetail(event(), { onEventStatusChange: vi.fn() })
+  it('offers the region vocabulary as a datalist', async () => {
+    const pane = await renderSettled(event(), { onEventStatusChange: vi.fn() })
     const options = pane.querySelectorAll('datalist option')
     expect(options.length).toBeGreaterThan(50)
   })

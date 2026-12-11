@@ -7,9 +7,14 @@
  * selections, and the publish transition.
  */
 
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderBlogEditPage } from './blog-edit'
 import { fetchFeatures, resetFeaturesCache } from '../features'
+import { primeFeatures } from '../test-features'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const ADMIN_ME = { role: 'admin', is_admin: true }
 const DATASETS = {

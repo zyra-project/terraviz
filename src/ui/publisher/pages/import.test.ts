@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   renderImportPage,
+  type ImportPageOptions,
   parseCsv,
   parseManifest,
   deriveSlug,
@@ -11,6 +12,7 @@ import {
   validateRows,
   countByStatus,
 } from './import'
+import { until } from '../../../test-utils'
 
 // Keep the feature toggles deterministic: fetchFeatures otherwise does a
 // live no-store network read (ECONNREFUSED in tests, with racy timing),
@@ -93,18 +95,52 @@ describe('import pure helpers', () => {
   })
 })
 
-/** Minimal `/me` fetch stub returning the given role. */
+/**
+ * Stub for the page's `/me` role gate, answering with `role`.
+ *
+ * The gate is fire-and-forget, and runs only after the feature read
+ * resolves. Its last step reads `role` off the parsed body and acts on
+ * it in the same synchronous callback, so once `role` has been read the
+ * gate has finished — `gateDone` is the signal `render` waits for.
+ */
 function meFetch(role: string) {
-  return vi.fn(async () => ({
-    ok: true,
-    status: 200,
-    type: 'basic',
-    json: async () => ({ role }),
-    text: async () => JSON.stringify({ role }),
-  }) as unknown as Response)
+  let roleReads = 0
+  const body = {
+    get role() {
+      roleReads++
+      return role
+    },
+  }
+  const fetchFn = vi.fn(
+    async () =>
+      ({
+        ok: true,
+        status: 200,
+        type: 'basic',
+        json: async () => body,
+        text: async () => JSON.stringify({ role }),
+      }) as unknown as Response,
+  )
+  return { fetchFn, gateDone: () => roleReads > 0 }
 }
 
-const flush = () => new Promise<void>(r => setTimeout(r, 0))
+/**
+ * `renderImportPage` with the `/me` role gate stubbed (as `role`) and
+ * waited for. Unstubbed, that read went to the network and was refused
+ * by the test-setup guard — after the test had finished.
+ */
+async function render(
+  mount: HTMLElement,
+  // `fetchFn` is the `/me` stub this wrapper owns; pass `role` instead.
+  options: Omit<ImportPageOptions, 'fetchFn'> = {},
+  role = 'author',
+): Promise<ReturnType<typeof meFetch>> {
+  const me = meFetch(role)
+  renderImportPage(mount, { ...options, fetchFn: me.fetchFn })
+  // Features are mocked all-on above, so the gate always runs.
+  await until(me.gateDone, 'the /me role gate to read the role')
+  return me
+}
 
 describe('renderImportPage', () => {
   let mount: HTMLDivElement
@@ -114,8 +150,8 @@ describe('renderImportPage', () => {
     document.body.appendChild(mount)
   })
 
-  it('renders the header, three method cards, and the dropzone', () => {
-    renderImportPage(mount)
+  it('renders the header, three method cards, and the dropzone', async () => {
+    await render(mount)
     expect(mount.querySelector('.publisher-import')).not.toBeNull()
     expect(mount.querySelectorAll('.publisher-import-method').length).toBe(3)
     expect(mount.querySelector('.publisher-import-dropzone')).not.toBeNull()
@@ -127,7 +163,7 @@ describe('renderImportPage', () => {
 
   it('switches to the CLI panel and copies the command', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
-    renderImportPage(mount, { clipboard: { writeText } })
+    await render(mount, { clipboard: { writeText } })
     const cliCard = Array.from(mount.querySelectorAll<HTMLButtonElement>('.publisher-import-method')).find(
       b => b.textContent?.includes('Command line'),
     )!
@@ -140,8 +176,8 @@ describe('renderImportPage', () => {
     expect(writeText).toHaveBeenCalledWith('terraviz import ./datasets.csv --as-drafts')
   })
 
-  it('shows the coming-soon note on the remote-node method', () => {
-    renderImportPage(mount)
+  it('shows the coming-soon note on the remote-node method', async () => {
+    await render(mount)
     const remoteCard = Array.from(mount.querySelectorAll<HTMLButtonElement>('.publisher-import-method')).find(
       b => b.textContent?.includes('Remote node'),
     )!
@@ -149,31 +185,27 @@ describe('renderImportPage', () => {
     expect(mount.querySelector('.publisher-import-soon')).not.toBeNull()
   })
 
-  it('the submit button is present but disabled (no backend yet)', () => {
+  it('the submit button is present but disabled (no backend yet)', async () => {
     // Drive a parse through the render path by simulating the file read
     // result: re-render is internal, so assert the disabled state after
     // a manual validate + preview is not directly reachable; instead
     // confirm the control contract on the CLI-free default view.
-    renderImportPage(mount)
+    await render(mount)
     // No preview until a file is dropped, so no submit yet.
     expect(mount.querySelector('.publisher-import-submit')).toBeNull()
   })
 
   it('shows a restricted card for a reviewer (no content.create) and hides the import UI', async () => {
-    renderImportPage(mount, { fetchFn: meFetch('reviewer') })
-    // Sequenced probes: fetchFeatures resolves, then the /me gate — two
-    // async hops, so settle both before asserting.
-    await flush()
-    await flush()
+    // Sequenced probes: fetchFeatures resolves, then the /me gate;
+    // `render` waits for the gate to finish before asserting.
+    await render(mount, {}, 'reviewer')
     expect(mount.querySelector('.publisher-import-restricted')).not.toBeNull()
     expect(mount.querySelector('.publisher-import-dropzone')).toBeNull()
     expect(mount.querySelectorAll('.publisher-import-method').length).toBe(0)
   })
 
   it('leaves the import UI in place for a role that can create (author)', async () => {
-    renderImportPage(mount, { fetchFn: meFetch('author') })
-    await flush()
-    await flush()
+    await render(mount, {}, 'author')
     expect(mount.querySelector('.publisher-import-restricted')).toBeNull()
     expect(mount.querySelector('.publisher-import-dropzone')).not.toBeNull()
   })

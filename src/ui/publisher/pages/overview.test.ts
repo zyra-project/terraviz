@@ -11,6 +11,11 @@ import {
 } from './overview'
 import { fetchFeatures, resetFeaturesCache } from '../features'
 import type { PublisherDataset } from '../types'
+import { primeFeatures } from '../test-features'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const NOW = new Date('2026-07-08T12:00:00Z')
 

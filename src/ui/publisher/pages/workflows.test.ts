@@ -5,6 +5,11 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { renderWorkflowsPage } from './workflows'
 import type { PublisherWorkflow } from '../workflows-api'
 import { until } from '../../../test-utils'
+import { primeFeatures } from '../test-features'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 function workflow(overrides: Partial<PublisherWorkflow> = {}): PublisherWorkflow {
   return {
@@ -35,13 +40,27 @@ describe('renderWorkflowsPage', () => {
   })
 
   it('renders a row per workflow with enabled badge and links', async () => {
+    // The per-row last-run probe is floated. Stub it (no runs yet) and
+    // count reads of its answer: reading `runs` is the probe's last
+    // async step, so two reads mean neither row's probe outlives the test.
+    let runsRead = 0
     await renderWorkflowsPage(mount, {
       listFn: async () => ({
         ok: true,
         data: { workflows: [workflow(), workflow({ id: '01HX0000000000000000000003', enabled: false })] },
       }),
+      runsFn: async () => ({
+        ok: true,
+        data: {
+          get runs() {
+            runsRead++
+            return []
+          },
+        },
+      }),
       navigate: () => {},
     })
+    await until(() => runsRead === 2, "both rows' last-run probes")
     const rows = mount.querySelectorAll('tbody tr')
     expect(rows).toHaveLength(2)
     const badges = mount.querySelectorAll('.publisher-badge')

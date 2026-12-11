@@ -4,6 +4,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetDetailPage } from './dataset-detail'
 import type { PublisherDatasetDetail } from '../types'
+import { primeFeatures } from '../test-features'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 function dataset(
   overrides: Partial<PublisherDatasetDetail> = {},

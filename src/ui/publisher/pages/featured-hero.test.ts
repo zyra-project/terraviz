@@ -3,6 +3,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderFeaturedHeroPage } from './featured-hero'
+import { primeFeatures } from '../test-features'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const DS = 'DS000' + 'A'.repeat(21)
 
