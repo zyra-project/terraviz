@@ -47,15 +47,15 @@ if (typeof HTMLCanvasElement !== 'undefined') {
 }
 
 // No test reaches the network. happy-dom's `fetch` is a real HTTP client,
-// and it resolves a relative path against the page's default URL,
+// and it resolves a relative path against the page's URL — by default
 // `http://localhost:3000` — so a `fetch('/api/...')` that a test forgot
 // to stub opens a socket. On a quiet machine that is an ECONNREFUSED the
-// code under test logs and degrades from; after a test has navigated the
-// window to an https page it is a Mixed Content SecurityError instead;
-// and on a loaded machine the failure can arrive after the test has
-// ended, so its log is still pending when the worker closes its RPC —
-// an `EnvironmentTeardownError` that exits a run 1 with every test
-// green. A whole-suite run found ~40 files doing this.
+// code under test logs and degrades from. Once a test has followed a link
+// to an https page, the same relative path resolves to *that* host and
+// goes out for real. And on a loaded machine the failure can arrive after
+// the test has ended, so its log is still pending when the worker closes
+// its RPC — an `EnvironmentTeardownError` that exits a run 1 with every
+// test green. A whole-suite run found ~20 files sending such requests.
 //
 // This default fails the request the way a network error does — a
 // rejected promise, so code that degrades on a failed fetch takes the
@@ -64,20 +64,24 @@ if (typeof HTMLCanvasElement !== 'undefined') {
 // (`vi.stubGlobal`, `vi.spyOn`, or an injected `fetchFn`), which takes
 // precedence over this. `data:` and `blob:` URLs never leave the process,
 // so they still go to the environment's own `fetch`.
+const LOCAL_SCHEME = /^(data|blob):/i
+const networkDisabled = (what: string): TypeError =>
+  new TypeError(
+    `[test-setup] network disabled in tests: ${what} was not stubbed. ` +
+      'Stub it in the test (vi.stubGlobal, vi.spyOn, or an injected fetchFn).',
+  )
+
 const environmentFetch = globalThis.fetch
 if (typeof environmentFetch === 'function') {
   const blockedFetch: typeof fetch = (input, init) => {
-    const url =
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    if (/^(data|blob):/i.test(url)) return environmentFetch(input, init)
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    // Duck-typed, not `instanceof`: a `URL` or `Request` from another
+    // realm (`node:url` under happy-dom) fails the global's check.
+    const request = typeof input === 'object' && 'url' in input ? input : undefined
+    const url = typeof input === 'string' ? input : request ? request.url : String(input)
+    if (LOCAL_SCHEME.test(url)) return environmentFetch(input, init)
+    const signal = init?.signal ?? request?.signal
     if (signal?.aborted) return Promise.reject(signal.reason)
-    return Promise.reject(
-      new TypeError(
-        `[test-setup] network disabled in tests: fetch(${url}) was not stubbed. ` +
-          'Stub it in the test (vi.stubGlobal, vi.spyOn, or an injected fetchFn).',
-      ),
-    )
+    return Promise.reject(networkDisabled(`fetch(${url})`))
   }
   Object.defineProperty(globalThis, 'fetch', {
     value: blockedFetch,
@@ -85,4 +89,28 @@ if (typeof environmentFetch === 'function') {
     configurable: true,
     enumerable: true,
   })
+}
+
+// happy-dom's own requests — `XMLHttpRequest`, `navigator.sendBeacon` —
+// go through its internal fetcher, not `globalThis.fetch`, so the guard
+// above never sees them; with only that guard in place both still reached
+// a listener on :3000. Its interceptor sees every one. Refusing there
+// fails an XHR with an `error` event, as a dead network would. A beacon
+// has no caller to hand the failure to — happy-dom does not catch it — so
+// a leaked one surfaces as an unhandled rejection that fails the run,
+// naming the URL — as a beacon refused by the empty :3000 did before.
+// (Page loads from `window.open` / `target="_blank"` are off altogether:
+// see `navigation` in vitest.config.ts.)
+type HappyDomRequest = { request: { url: string } }
+const happyDOM = (
+  globalThis as { happyDOM?: { settings: { fetch: { interceptor: unknown } } } }
+).happyDOM
+if (happyDOM) {
+  const refuse = ({ request }: HappyDomRequest): void => {
+    if (!LOCAL_SCHEME.test(request.url)) throw networkDisabled(`request to ${request.url}`)
+  }
+  happyDOM.settings.fetch.interceptor = {
+    beforeAsyncRequest: async (context: HappyDomRequest) => refuse(context),
+    beforeSyncRequest: (context: HappyDomRequest) => refuse(context),
+  }
 }
