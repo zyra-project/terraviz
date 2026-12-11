@@ -50,10 +50,18 @@ not assigned notices.
   over it, below Help and, on a wide screen, above its own button.
   Where there is no usable room above (a page zoomed to 400 %, a
   phone turned sideways with the notice open, or a 640 × 360 embed
-  with the notice open), Orbit opens where it always did, over the
-  panel, until it is closed. `orbit=open` included. The Tools bar and
-  the playback bar move up rather than cover the notice, and stay off
-  each other.
+  with the notice open), Orbit still opens when a visitor asks for it,
+  where it always did, over the panel, until it is closed.
+  **`orbit=open` no longer does (behaviour change):** where its panel
+  would cover the notice when the link's dataset or tour has loaded,
+  it shows Orbit's button instead, in an embed without `chat=1` too,
+  with the link's question waiting in the input, and tells screen
+  readers so after the notice. And when a visitor opens a notice that
+  leaves an open Orbit no room, Orbit closes to its button, keeping
+  the conversation, and says why. `docs/EMBED_URL_GRAMMAR.md` records
+  both, kept in v1 by the maintainer, with what a host should do. The
+  Tools bar and the playback bar move up rather than cover the
+  notice, and stay off each other.
 - **Elsewhere:** each globe's panel indicator carries the notice's
   icon, and the globe's name for screen readers carries its label.
   Catalog cards, the "Right now" card and the Map and Timeline

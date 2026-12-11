@@ -2137,7 +2137,8 @@ Decided after 1a (16 and 18 are still open, below):
     guarantee that no parameter covers a notice; Orbit stays one press
     away with the link's question kept; and no consumer known to
     compose `orbit=open` pairs it with a dataset. The grammar's
-    changelog row of 2026-12-10 records it. The options
+    changelog row of 2026-12-11 records it, with the yield of question
+    26, and #553 is where the decision is recorded. The options
     weighed: keep the fallback for the parameter too, which the grammar
     had stated; keep Orbit above the notice at any height, which makes
     it unusable at 400 % (WCAG 1.4.10); or collapse the notice text
@@ -2189,9 +2190,12 @@ Decided after 1a (16 and 18 are still open, below):
     back over the very text they asked to read, at 640 × 360 and
     812 × 375, whoever had opened Orbit. Now Orbit closes to its
     button there, as it does when the visitor opens the dataset's
-    details, with the conversation and anything typed kept and focus
+    details, with the conversation and any text in its input kept and focus
     left on the notice's button (`yieldToNotice`, through the strip's
-    `onToggle`). Only the visitor's press does it: the strip opening
+    `onToggle`). A screen reader hears why Orbit closed, since the
+    visitor did not ask it to, and an embed without `chat=1` shows the
+    button too, since closing Orbit there would otherwise leave no way
+    back to the conversation. Only the visitor's press does it: the strip opening
     itself on first contact never closes Orbit, and where Orbit still
     fits above the opened notice it stays. The alternative weighed was
     to leave it and document it.
