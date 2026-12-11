@@ -14,6 +14,9 @@
  *     JSON-Schema file to keep in sync.
  *   - Diffs every non-source locale against `en.json`. Missing-in-
  *     target = warn. Extra-in-target = fail. Missing-in-source = fail.
+ *   - Checks that each translation keeps its English string's `{name}`
+ *     placeholders (see "Placeholder parity" below). `--check` fails on a
+ *     mismatch; the write run only warns.
  *   - Canonicalizes each `locales/*.json` to the exact format
  *     Weblate's GitHub bridge writes (2-space indent, LF, trailing
  *     newline, no interior blank lines, keys sorted alphabetically,
@@ -29,7 +32,105 @@
  * generated TS files are gitignored next to `src/styles/tokens.css`;
  * the canonicalized JSON files ARE checked in.
  *
- * See `docs/I18N_PLAN.md`.
+ * Placeholder parity
+ * ------------------
+ * `t(key, params)` fills `{name}` from `params`. A translation that
+ * leaves out `{title}` loses that value on screen and in screen-reader
+ * text, and nothing fails. A translation that renames `{button}` to
+ * `{boton}` also loses the value, and shows `{boton}` as typed. So
+ * every non-empty translation must use the same set of placeholders as
+ * its `en.json` string. The check compares sets, not sequences:
+ * translators reorder for grammar, and may repeat a placeholder.
+ *
+ *   - **What counts as a placeholder.** The check uses `interpolate()`'s
+ *     pattern from `src/i18n/index.ts`: ASCII word characters between
+ *     single braces. `{título}` is not a placeholder to either side. A
+ *     test runs both patterns over the same strings so they cannot
+ *     drift apart.
+ *   - **Double-brace tokens.** `{{run_id}}` is template syntax that
+ *     publishers type, shown as written. `interpolate()` sees the
+ *     `{run_id}` inside it, so the placeholder check alone would pass a
+ *     translation that turned `{{run_id}}` into `{run_id}`. So the
+ *     check also compares `{{name}}` tokens as sets. A token reported
+ *     as missing is not also reported as a missing placeholder.
+ *   - **Empty values are skipped.** Weblate writes `""` for an
+ *     untranslated key (most of `kab.json`). The coverage count
+ *     already treats `""` as missing, not as a translation that drops
+ *     everything.
+ *   - **Plural families.** A plural family is a set of keys that share
+ *     a stem and end in different CLDR categories (`browse.count.one`
+ *     and `browse.count.other`). A key that ends in `.other` or
+ *     `.zero` with no sibling form (`browse.filter.format.other`, the
+ *     word "Other") is an ordinary key. Every family in `src/` is
+ *     read through `plural()`, which passes every form the same
+ *     `params` plus `count`. Each form is checked against the family's
+ *     placeholders, the set that any of its English forms uses:
+ *       - a form may use any placeholder in the family's set, and no
+ *         other. That allows `{count}` in a `one` form where the
+ *         English writes "1", because the English `other` uses it.
+ *         It does not allow `{count}` in a family whose English never
+ *         uses it. The volume families pass a raw slider value as
+ *         `count` and show it formatted through `{factor}`;
+ *       - if the family uses `{count}`, every form must have it,
+ *         even one whose English writes "1". The exception is a form
+ *         whose category covers exactly one number in the
+ *         translation's own plural rules, which may write the number
+ *         in words. Arabic `zero`, `one` and `two`, and Spanish,
+ *         Hebrew or Danish `one`, each cover one number. Russian `one`
+ *         (1, 21, 31…), Kabyle or French `one` (0 and 1) and Slovenian
+ *         `one` (1, 101…) do not. A language with no `one` category
+ *         (Japanese) never shows that form, and gets the strict rule.
+ *         `other` always keeps `{count}`, because `plural()` uses it
+ *         for every category the family has no form for. Rules come
+ *         from `Intl.PluralRules`, the same source `plural()` uses at
+ *         runtime, sampled over the integers 0–200. Every family that
+ *         uses `{count}` counts things; only the volume families pass
+ *         fractions, and they have no `{count}`. A locale tag `Intl`
+ *         does not know gets the strict rule, because `Intl` would
+ *         answer with another language's rules;
+ *       - every other placeholder in a form's own English string is
+ *         required in that form. `volume.chip.description.one` has no
+ *         `{factor}`, so its translation need not have one either.
+ *   - **No per-key exemption.** Outside plural forms, every placeholder
+ *     in this catalog carries a value (a title, a count, a size).
+ *     Leaving one out is a defect, not a style choice. If a language
+ *     cannot use a sentence's placeholders, fix the source: split the
+ *     key, or make it a plural family. Do not add a way to skip the
+ *     check.
+ *   - **Where it fails.** `--check` (`npm run check:locales`) lists
+ *     each mismatch and exits non-zero. The write run
+ *     (`npm run locales`) prints a one-line count, or the full list
+ *     with `--verbose`, and exits 0. That run is also `postinstall`,
+ *     `predev` and `prebuild`, and failing there would stop every
+ *     developer's `npm install` and dev server over a string they did
+ *     not write. The `type-check` chain, and so CI, runs `--check`
+ *     right after the write run. In that position only the
+ *     placeholder half of `--check` can fail: the write run has just
+ *     regenerated every file the staleness half compares.
+ *
+ *     A failure normally shows on the pull request that introduced
+ *     the mismatch. For a Weblate PR, fix the string in Weblate;
+ *     Weblate pushes the fix to the same PR. For a change to `en.json`
+ *     that renames or removes a placeholder, every existing
+ *     translation of that key fails. Rename the key so Weblate offers
+ *     the string again, or edit or delete the stale translations in
+ *     the same PR. Two PRs can still turn `main` red without either
+ *     failing on its own: an `en.json` PR that renames a placeholder,
+ *     and a Weblate PR opened before it that still uses the old name.
+ *     The plural half also reads the plural rules in Node's ICU data,
+ *     so a Node upgrade that changes a language's CLDR rules could
+ *     change a result. Both are rare. Neither is a date that ages
+ *     out on its own, which is what keeps `check:doc-freshness` out
+ *     of the chain.
+ *
+ *     Rejected alternative: drop a mismatched translation from the
+ *     generated module, so the runtime falls back to English. A string
+ *     with a lost value could then never ship, but the translator's
+ *     work would disappear without notice, and the generated module
+ *     would no longer match the JSON that Weblate and reviewers read.
+ *
+ * See `docs/I18N_PLAN.md` and `CONTRIBUTING-TRANSLATIONS.md`
+ * §Placeholders.
  */
 
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -73,6 +174,9 @@ interface RenderResult {
 interface BuildOutput {
   readonly files: readonly RenderResult[]
   readonly warnings: readonly string[]
+  /** Placeholder mismatches. `--check` fails on them; the write run only
+   *  reports them (see `placeholderReport`). */
+  readonly placeholderProblems: readonly string[]
 }
 
 class LocaleBuildError extends Error {}
@@ -176,6 +280,203 @@ export function diffAgainstSource(
     }
   }
   return { warnings, errors }
+}
+
+// ---- Placeholder parity (see the header comment) ──────────────────
+
+/** The `{name}` placeholder pattern from `interpolate()` in `src/i18n/index.ts`.
+ *  It is copied, not imported: that module imports the generated
+ *  `messages.ts`, which this script writes. A test runs both patterns
+ *  over the same strings to keep them in step. */
+const PLACEHOLDER_RE = /\{(\w+)\}/g
+
+/** A `{{name}}` template token: text publishers type, shown as written. */
+const TEMPLATE_TOKEN_RE = /\{\{(\w+)\}\}/g
+
+const PLURAL_CATEGORIES: ReadonlySet<string> = new Set([
+  'zero', 'one', 'two', 'few', 'many', 'other',
+])
+
+/** The placeholder names in one message, as `interpolate()` would fill them. */
+export function placeholdersIn(message: string): Set<string> {
+  return new Set(Array.from(message.matchAll(PLACEHOLDER_RE), (m) => m[1]!))
+}
+
+/** The names of the `{{name}}` template tokens in one message. */
+export function templateTokensIn(message: string): Set<string> {
+  return new Set(Array.from(message.matchAll(TEMPLATE_TOKEN_RE), (m) => m[1]!))
+}
+
+export interface PluralForm {
+  /** The CLDR category this key's last segment names. */
+  readonly category: string
+  /** Every placeholder any form of the family uses in the source.
+   *  `plural()` passes the same `params` to whichever form it picks, so
+   *  each of these reaches every form. */
+  readonly familyPlaceholders: ReadonlySet<string>
+}
+
+/**
+ * Find the plural families in the source: keys that end in a CLDR
+ * category and share their stem with at least one key that ends in a
+ * different category. Returns a map from each form's key to its
+ * category and to the placeholders its family uses. A key that ends in
+ * `.other` or `.zero` with no sibling form (`browse.filter.format.other`,
+ * `publisher.import.submit.zero`) is not in the map.
+ */
+export function pluralForms(
+  source: Readonly<Record<string, string>>,
+): Map<string, PluralForm> {
+  const byStem = new Map<string, string[]>()
+  for (const key of Object.keys(source)) {
+    const dot = key.lastIndexOf('.')
+    if (dot < 0 || !PLURAL_CATEGORIES.has(key.slice(dot + 1))) continue
+    const stem = key.slice(0, dot)
+    const keys = byStem.get(stem) ?? []
+    keys.push(key)
+    byStem.set(stem, keys)
+  }
+  const forms = new Map<string, PluralForm>()
+  for (const keys of byStem.values()) {
+    if (keys.length < 2) continue
+    const familyPlaceholders = new Set<string>()
+    for (const key of keys) {
+      for (const name of placeholdersIn(source[key]!)) familyPlaceholders.add(name)
+    }
+    for (const key of keys) {
+      forms.set(key, {
+        category: key.slice(key.lastIndexOf('.') + 1),
+        familyPlaceholders,
+      })
+    }
+  }
+  return forms
+}
+
+/**
+ * The plural categories that select exactly one integer in `locale`.
+ * For example, `one` in English, Spanish or Hebrew (1), and `zero`,
+ * `one` and `two` in Arabic. A form for one of these may write the
+ * number in words instead of `{count}`.
+ *
+ * The function samples the integers 0–200. That range reaches
+ * Slovenian `one`, which covers 1 and 101. Fractions are left out:
+ * every family that uses `{count}` counts things, and the volume
+ * families, which pass a fraction, have no `{count}`. Returns an
+ * empty set when `Intl.PluralRules` does not know the locale. `Intl`
+ * would then answer with the host's default locale, which says
+ * nothing about the translator's language. Weblate file names use `_`
+ * (`pt_BR`), so `_` is read as `-`. Never includes `other`.
+ */
+export function singleNumberCategories(locale: string): ReadonlySet<string> {
+  const tag = locale.replace(/_/g, '-')
+  let rules: Intl.PluralRules
+  try {
+    if (Intl.PluralRules.supportedLocalesOf([tag]).length === 0) return new Set()
+    rules = new Intl.PluralRules(tag)
+  } catch {
+    // A malformed tag throws RangeError. Treat it like an unknown one.
+    return new Set()
+  }
+  const hits = new Map<string, number>()
+  for (let n = 0; n <= 200; n++) {
+    const category = rules.select(n)
+    hits.set(category, (hits.get(category) ?? 0) + 1)
+  }
+  // `other` never qualifies, whatever it covers: `plural()` also uses it
+  // for every category a family has no form for.
+  return new Set(
+    [...hits]
+      .filter(([category, count]) => count === 1 && category !== 'other')
+      .map(([category]) => category),
+  )
+}
+
+function difference(a: ReadonlySet<string>, b: ReadonlySet<string>): string[] {
+  return [...a].filter((n) => !b.has(n)).sort()
+}
+
+/**
+ * Compare each non-empty translation's placeholders and `{{name}}`
+ * tokens with its source string's. Returns one report per mismatched
+ * key, and an empty array when every key matches. The rules are in the
+ * header comment ("Placeholder parity"). Keys missing from the source
+ * are skipped; `diffAgainstSource` reports those as orphans.
+ */
+export function checkPlaceholders(
+  locale: string,
+  source: Readonly<Record<string, string>>,
+  target: Readonly<Record<string, string>>,
+  plurals: ReadonlyMap<string, PluralForm> = pluralForms(source),
+): string[] {
+  const problems: string[] = []
+  const singleNumber = singleNumberCategories(locale)
+  for (const key of Object.keys(target).sort()) {
+    const translation = target[key]!
+    const english = source[key]
+    if (translation === '' || english === undefined) continue
+    const found = placeholdersIn(translation)
+    const form = plurals.get(key)
+    const allowed = form ? form.familyPlaceholders : placeholdersIn(english)
+    const required = new Set(placeholdersIn(english))
+    if (form && allowed.has('count')) {
+      if (singleNumber.has(form.category)) required.delete('count')
+      else required.add('count')
+    }
+    const tokensMissing = difference(templateTokensIn(english), templateTokensIn(translation))
+    const tokensUnknown = difference(templateTokensIn(translation), templateTokensIn(english))
+    // A dropped `{{run_id}}` also drops `{run_id}`: name it once.
+    const missing = [
+      ...difference(required, found).filter((n) => !tokensMissing.includes(n)).map((n) => `{${n}}`),
+      ...tokensMissing.map((n) => `{{${n}}}`),
+    ]
+    const unknown = [
+      ...difference(found, allowed).filter((n) => !tokensUnknown.includes(n)).map((n) => `{${n}}`),
+      ...tokensUnknown.map((n) => `{{${n}}}`),
+    ]
+    if (missing.length === 0 && unknown.length === 0) continue
+    const faults: string[] = []
+    if (missing.length > 0) faults.push(`leaves out ${missing.join(', ')}`)
+    if (unknown.length > 0) {
+      faults.push(`has ${unknown.join(', ')}, which the English string does not`)
+    }
+    problems.push(
+      `[locales] ${locale}.json: "${key}" ${faults.join(' and ')}\n` +
+        `    en: ${JSON.stringify(english)}\n` +
+        `    ${locale}: ${JSON.stringify(translation)}`,
+    )
+  }
+  return problems
+}
+
+/** Printed once after the list of placeholder mismatches. */
+const PLACEHOLDER_HINT =
+  '[locales] A translation must keep its English string\'s {placeholders}: a missing one ' +
+  'loses its value on screen and in screen-reader text, and an unknown one shows as typed. ' +
+  'See CONTRIBUTING-TRANSLATIONS.md §Placeholders. Fix a translation in Weblate (or in its ' +
+  'locale file). If en.json changed a placeholder, rename the key or update the stale ' +
+  'translations in the same PR.'
+
+/**
+ * How a run reports placeholder mismatches. `--check` lists every one
+ * as an error and fails. The write run never fails, because it is also
+ * `postinstall`, `predev` and `prebuild`. It prints a one-line count,
+ * or the full list with `--verbose`. In the `type-check` chain,
+ * `--check` runs next and lists them, so the count keeps them from
+ * being printed twice.
+ */
+export function placeholderReport(
+  problems: readonly string[],
+  mode: { readonly check: boolean; readonly verbose: boolean },
+): { readonly fail: boolean; readonly lines: readonly string[] } {
+  if (problems.length === 0) return { fail: false, lines: [] }
+  if (mode.check) {
+    return { fail: true, lines: [...problems.map((p) => `✗ ${p}`), PLACEHOLDER_HINT] }
+  }
+  const count =
+    `[locales] ${problems.length} placeholder mismatch(es). ` +
+    '`npm run check:locales` lists them and fails on them; it runs in the type-check chain.'
+  return { fail: false, lines: mode.verbose ? [...problems, PLACEHOLDER_HINT, count] : [count] }
 }
 
 /**
@@ -465,6 +766,17 @@ export function build(localesDir: string = LOCALES_DIR): BuildOutput {
     throw new LocaleBuildError(errors.join('\n'))
   }
 
+  // Not thrown: a mismatch fails `--check` only. The header comment
+  // says why the write run must not fail.
+  const plurals = pluralForms(source.messages)
+  const placeholderProblems: string[] = []
+  for (const loc of locales) {
+    if (loc.locale === SOURCE_LOCALE) continue
+    placeholderProblems.push(
+      ...checkPlaceholders(loc.locale, source.messages, loc.messages, plurals),
+    )
+  }
+
   // Validate the optional explanations sidecar against the source key
   // set. Doesn't affect generated output (explanations are pushed to
   // Weblate by `scripts/sync-weblate-metadata.ts`, not bundled into
@@ -525,7 +837,7 @@ export function build(localesDir: string = LOCALES_DIR): BuildOutput {
       contents: renderLocaleModule(loc.locale, loc.messages),
     })
   }
-  return { files, warnings }
+  return { files, warnings, placeholderProblems }
 }
 
 // ---- CLI entry point ────────────────────────────────────────────────
@@ -576,6 +888,10 @@ function run(): void {
 
   emitWarnings(output.warnings, process.argv.includes('--verbose'))
 
+  const placeholders = placeholderReport(output.placeholderProblems, {
+    check: checkMode,
+    verbose: process.argv.includes('--verbose'),
+  })
   if (checkMode) {
     let stale = false
     for (const file of output.files) {
@@ -603,11 +919,15 @@ function run(): void {
         stale = true
       }
     }
-    if (stale) process.exit(1)
+    for (const line of placeholders.lines) console.error(line)
+    if (stale || placeholders.fail) process.exit(1)
     // eslint-disable-next-line no-console
     console.log(`✓ ${output.files.length} locale artifact(s) up to date`)
     return
   }
+
+  // Never fails here: see placeholderReport.
+  for (const line of placeholders.lines) console.warn(line)
 
   for (const file of output.files) {
     let current = ''

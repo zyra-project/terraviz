@@ -7,14 +7,21 @@ import { tmpdir } from 'node:os'
 import { basename, resolve } from 'node:path'
 import {
   build,
+  checkPlaceholders,
   diffAgainstSource,
   LocaleBuildError,
+  placeholderReport,
+  placeholdersIn,
+  pluralForms,
   readExplanations,
   renderEntryModule,
   renderLocaleJson,
   renderLocaleModule,
+  singleNumberCategories,
+  templateTokensIn,
   validateLocale,
 } from './generate-locales'
+import { interpolate } from '../src/i18n/index'
 
 function tmpLocalesDir(files: Record<string, unknown>): string {
   const dir = mkdtempSync(resolve(tmpdir(), 'terraviz-locales-'))
@@ -109,6 +116,335 @@ describe('diffAgainstSource', () => {
     )
     expect(warnings).toEqual([])
     expect(errors).toEqual([])
+  })
+})
+
+describe('placeholdersIn', () => {
+  it('collects each {name} once, in any order', () => {
+    expect(placeholdersIn('{b} then {a} then {b}')).toEqual(new Set(['a', 'b']))
+  })
+
+  it('ignores braces that interpolate() would not fill', () => {
+    expect(placeholdersIn('{} { spaced } {título} {a-b}')).toEqual(new Set())
+  })
+
+  it('reads the {run_id} inside {{run_id}}, as interpolate() does', () => {
+    expect(placeholdersIn('Use {{run_id}} here')).toEqual(new Set(['run_id']))
+  })
+
+  it('finds exactly the names interpolate() asks params for', () => {
+    // The script copies interpolate()'s pattern rather than importing it.
+    // This pins the copy: a Proxy records every name the runtime looks up.
+    const samples = [
+      'for {title}',
+      'Orbit is ready. Its button, {button}, comes after the data notice.',
+      '{a}{b} {a} {} { c } {título} {{run_id}} {x_1} {1}',
+      'No placeholders here.',
+    ]
+    for (const sample of samples) {
+      const asked = new Set<string>()
+      const params = new Proxy({} as Record<string, string>, {
+        get(_target, name) {
+          if (typeof name === 'string') asked.add(name)
+          return undefined
+        },
+      })
+      interpolate(sample, params)
+      expect(placeholdersIn(sample), sample).toEqual(asked)
+    }
+  })
+})
+
+describe('templateTokensIn', () => {
+  it('collects {{name}} tokens and nothing single-braced', () => {
+    expect(templateTokensIn('{{run_date}} and {{run_id}}, not {title}')).toEqual(
+      new Set(['run_date', 'run_id']),
+    )
+  })
+})
+
+describe('pluralForms', () => {
+  it('groups keys that share a stem and end in different CLDR categories', () => {
+    const forms = pluralForms({
+      'browse.count.one': '1 dataset',
+      'browse.count.other': '{count} datasets',
+      'volume.desc.one': 'True scale, {bottom} to {top}',
+      'volume.desc.other': '{factor} times, {bottom} to {top}',
+    })
+    expect(forms.get('browse.count.one')).toEqual({
+      category: 'one',
+      familyPlaceholders: new Set(['count']),
+    })
+    expect(forms.get('volume.desc.one')?.familyPlaceholders).toEqual(
+      new Set(['bottom', 'top', 'factor']),
+    )
+  })
+
+  it('leaves a lone .other or .zero out: it is an ordinary key', () => {
+    const forms = pluralForms({
+      'browse.filter.format.other': 'Other',
+      'publisher.import.submit': 'Import {count} as drafts',
+      'publisher.import.submit.zero': 'Import as drafts',
+    })
+    expect(forms.size).toBe(0)
+  })
+})
+
+describe('singleNumberCategories', () => {
+  it('names the categories that cover one integer in the locale', () => {
+    expect(singleNumberCategories('en')).toEqual(new Set(['one']))
+    expect(singleNumberCategories('es')).toEqual(new Set(['one']))
+    expect(singleNumberCategories('ar')).toEqual(new Set(['zero', 'one', 'two']))
+  })
+
+  it('samples integers only', () => {
+    // Hebrew `one` also covers 0.5 and Danish `one` 0.5 and 1.5, but no
+    // family that uses {count} is handed a fraction.
+    expect(singleNumberCategories('he')).toEqual(new Set(['one', 'two']))
+    expect(singleNumberCategories('da')).toEqual(new Set(['one']))
+  })
+
+  it('leaves out a one that covers several numbers', () => {
+    // Kabyle and French `one` are 0 and 1; Russian `one` is 1, 21, 31…
+    expect(singleNumberCategories('kab').has('one')).toBe(false)
+    expect(singleNumberCategories('fr').has('one')).toBe(false)
+    expect(singleNumberCategories('ru').has('one')).toBe(false)
+    // Slovenian `one` is 1 and 101: exactly two hits, and only past 100.
+    expect(singleNumberCategories('sl').has('one')).toBe(false)
+  })
+
+  it('never names other', () => {
+    for (const locale of ['en', 'ar', 'ja', 'ru']) {
+      expect(singleNumberCategories(locale).has('other')).toBe(false)
+    }
+  })
+
+  it('reads a Weblate underscore tag as BCP 47', () => {
+    expect(singleNumberCategories('es_MX')).toEqual(new Set(['one']))
+  })
+
+  it('is empty for a tag Intl does not know, or cannot parse', () => {
+    // Intl would fall back to the host's default locale, whose rules say
+    // nothing about the translator's language, so the strict rule applies.
+    expect(singleNumberCategories('qqq')).toEqual(new Set())
+    expect(singleNumberCategories('not a tag')).toEqual(new Set())
+  })
+})
+
+describe('checkPlaceholders', () => {
+  const source = {
+    'dataNotice.forDataset': 'for {title}',
+    'chat.announce.offered': 'Orbit is ready. Its button, {button}, comes after the data notice.',
+    'playback.range': 'From {start} to {end}',
+    'browse.filter.format.other': 'Other',
+    'browse.count.one': '1 dataset',
+    'browse.count.other': '{count} datasets',
+    'publisher.datasets.count.one': '{count} dataset',
+    'publisher.datasets.count.other': '{count} datasets',
+    'outputs.warp.arrived.one': 'Read 1 mesh: {ids}.',
+    'outputs.warp.arrived.other': 'Read {count} meshes: {ids}.',
+    'volume.desc.one': 'True scale, {bottom} to {top}',
+    'volume.desc.other': '{factor} times, {bottom} to {top}',
+    'publisher.workflows.hint': 'Strings may use {{run_date}} and {{run_id}}.',
+  }
+
+  it('passes a translation with the same placeholders', () => {
+    expect(checkPlaceholders('es', source, {
+      'dataNotice.forDataset': 'para {title}',
+    })).toEqual([])
+  })
+
+  it('passes reordered and repeated placeholders: it compares sets', () => {
+    expect(checkPlaceholders('es', source, {
+      'playback.range': 'Hasta {end}, desde {start} ({start})',
+    })).toEqual([])
+  })
+
+  it('reports a dropped placeholder, naming the key and both strings', () => {
+    const problems = checkPlaceholders('es', source, {
+      'dataNotice.forDataset': 'para el conjunto',
+    })
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('es.json: "dataNotice.forDataset" leaves out {title}')
+    expect(problems[0]).toContain('en: "for {title}"')
+    expect(problems[0]).toContain('es: "para el conjunto"')
+  })
+
+  it('reports a renamed placeholder as both missing and unknown', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'chat.announce.offered': 'Orbit está listo. Su botón, {boton}, va después del aviso.',
+    })
+    expect(problem).toContain('leaves out {button}')
+    expect(problem).toContain('has {boton}, which the English string does not')
+  })
+
+  it('reports a translated placeholder name as missing', () => {
+    // `{botón}` is not a placeholder to interpolate() either: it would be
+    // shown as typed, and {button}'s value lost.
+    const [problem] = checkPlaceholders('es', source, {
+      'chat.announce.offered': 'Su botón, {botón}, va después del aviso.',
+    })
+    expect(problem).toContain('leaves out {button}')
+  })
+
+  it('skips an empty translation: that is how Weblate writes untranslated', () => {
+    expect(checkPlaceholders('kab', source, { 'dataNotice.forDataset': '' })).toEqual([])
+  })
+
+  it('skips a key missing from the source: the orphan check owns that', () => {
+    expect(checkPlaceholders('es', source, { 'gone.key': 'x {y}' })).toEqual([])
+  })
+
+  it('holds {{name}} tokens to the exact set', () => {
+    expect(checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_id}} y {{run_date}}.',
+    })).toEqual([])
+  })
+
+  it('reports a {{token}} that lost a brace, which the placeholder set alone misses', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {run_date} y {{run_id}}.',
+    })
+    expect(problem).toContain('leaves out {{run_date}}')
+    expect(problem).not.toContain('has ')
+  })
+
+  it('names a dropped {{token}} once, not also as a placeholder', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_id}}.',
+    })
+    expect(problem).toContain('leaves out {{run_date}}')
+    expect(problem).not.toMatch(/[^{]\{run_date\}/)
+  })
+
+  it('reports a {{token}} the English string does not have', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_date}}, {{run_id}} y {{extra}}.',
+    })
+    expect(problem).toContain('has {{extra}}')
+  })
+
+  it('holds an ordinary key ending in .other to the exact rule', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'browse.filter.format.other': 'Otro ({count})',
+    })
+    expect(problem).toContain('has {count}')
+  })
+
+  describe('plural families', () => {
+    it('lets a form use {count} where its English writes "1"', () => {
+      expect(checkPlaceholders('ru', source, {
+        'browse.count.one': '{count} набор данных',
+      })).toEqual([])
+    })
+
+    it('requires {count} where its English writes "1", if the category covers several numbers', () => {
+      // Kabyle `one` is also used for 0, so "1 n isefka" would show "1" for none.
+      expect(checkPlaceholders('kab', source, {
+        'browse.count.one': '1 n isefka',
+      })[0]).toContain('leaves out {count}')
+      expect(checkPlaceholders('ru', source, {
+        'browse.count.one': '1 набор данных',
+      })[0]).toContain('leaves out {count}')
+      // Spanish `one` is only 1, so the number can stay in words.
+      expect(checkPlaceholders('es', source, {
+        'browse.count.one': 'Un conjunto de datos',
+      })).toEqual([])
+    })
+
+    it('rejects {count} in a family whose English never uses it', () => {
+      // The volume families pass a raw slider value as count; {factor} is
+      // the formatted one.
+      const [problem] = checkPlaceholders('es', source, {
+        'volume.desc.other': '{count} veces, de {bottom} a {top}',
+      })
+      expect(problem).toContain('has {count}')
+      expect(problem).toContain('leaves out {factor}')
+    })
+
+    it('does not ask for {count} in a family whose English never uses it', () => {
+      expect(checkPlaceholders('ar', source, {
+        'volume.desc.other': '{factor} مرات، من {bottom} إلى {top}',
+      })).toEqual([])
+    })
+
+    it('lets a form use a placeholder from another form of its family', () => {
+      expect(checkPlaceholders('es', source, {
+        'volume.desc.one': 'Escala real ({factor}), de {bottom} a {top}',
+      })).toEqual([])
+    })
+
+    it('rejects a placeholder no form of the family has', () => {
+      const [problem] = checkPlaceholders('es', source, {
+        'volume.desc.one': 'Escala real, de {bottom} a {top} {km}',
+      })
+      expect(problem).toContain('has {km}')
+    })
+
+    it('lets a single-number form write the number in words', () => {
+      expect(checkPlaceholders('es', source, {
+        'publisher.datasets.count.one': 'Un conjunto de datos',
+      })).toEqual([])
+      expect(checkPlaceholders('ar', source, {
+        'publisher.datasets.count.one': 'مجموعة بيانات واحدة',
+      })).toEqual([])
+      expect(checkPlaceholders('he', source, {
+        'publisher.datasets.count.one': 'מערך נתונים אחד',
+      })).toEqual([])
+    })
+
+    it('keeps {count} in a one that covers several numbers', () => {
+      const words = { 'publisher.datasets.count.one': 'One dataset' }
+      expect(checkPlaceholders('kab', source, words)[0]).toContain('leaves out {count}')
+      expect(checkPlaceholders('ru', source, words)[0]).toContain('leaves out {count}')
+      // An unknown tag gets the strict rule.
+      expect(checkPlaceholders('qqq', source, words)[0]).toContain('leaves out {count}')
+    })
+
+    it('keeps {count} in other, which plural() uses for every missing category', () => {
+      const [problem] = checkPlaceholders('ar', source, {
+        'publisher.datasets.count.other': 'مجموعات بيانات',
+      })
+      expect(problem).toContain('leaves out {count}')
+    })
+
+    it('requires every placeholder other than {count} in every form', () => {
+      const [problem] = checkPlaceholders('es', source, {
+        'outputs.warp.arrived.one': 'Se leyó una malla.',
+      })
+      expect(problem).toContain('leaves out {ids}')
+      expect(problem).not.toContain('{count}')
+    })
+  })
+})
+
+describe('placeholderReport', () => {
+  const problems = ['[locales] es.json: "a" leaves out {x}', '[locales] es.json: "b" leaves out {y}']
+
+  it('--check lists every mismatch, then the hint, and fails', () => {
+    const report = placeholderReport(problems, { check: true, verbose: false })
+    expect(report.fail).toBe(true)
+    expect(report.lines.slice(0, 2)).toEqual(problems.map((p) => `✗ ${p}`))
+    expect(report.lines[2]).toContain('CONTRIBUTING-TRANSLATIONS.md §Placeholders')
+  })
+
+  it('the write run never fails, and prints one count line', () => {
+    // It is also postinstall / predev / prebuild; in the type-check chain
+    // --check lists the mismatches next.
+    const report = placeholderReport(problems, { check: false, verbose: false })
+    expect(report.fail).toBe(false)
+    expect(report.lines).toHaveLength(1)
+    expect(report.lines[0]).toContain('2 placeholder mismatch(es)')
+  })
+
+  it('the write run lists them with --verbose, still without failing', () => {
+    const report = placeholderReport(problems, { check: false, verbose: true })
+    expect(report.fail).toBe(false)
+    expect(report.lines.slice(0, 2)).toEqual(problems)
+  })
+
+  it('says nothing and passes when there is nothing to report', () => {
+    expect(placeholderReport([], { check: true, verbose: true })).toEqual({ fail: false, lines: [] })
   })
 })
 
@@ -318,6 +654,27 @@ describe('build', () => {
       'es.json': { 'orphan': 'oops' },
     })
     expect(() => build(dir)).toThrow(LocaleBuildError)
+  })
+
+  it('reports a placeholder mismatch without throwing, and still renders', () => {
+    // The write run (postinstall / predev / prebuild) must not fail on a
+    // translation. Only --check turns these into an exit code.
+    const dir = tmpLocalesDir({
+      'en.json': { 'dataNotice.forDataset': 'for {title}', 'app.title': 'Terraviz' },
+      'es.json': { 'dataNotice.forDataset': 'para el conjunto', 'app.title': 'Terraviz' },
+    })
+    const out = build(dir)
+    expect(out.placeholderProblems).toHaveLength(1)
+    expect(out.placeholderProblems[0]).toContain('"dataNotice.forDataset" leaves out {title}')
+    expect(out.files.map((f) => basename(f.path))).toContain('messages.es.ts')
+  })
+
+  it('reports no placeholder problems when every translation matches', () => {
+    const dir = tmpLocalesDir({
+      'en.json': { 'dataNotice.forDataset': 'for {title}' },
+      'es.json': { 'dataNotice.forDataset': 'para {title}' },
+    })
+    expect(build(dir).placeholderProblems).toEqual([])
   })
 
   it('throws when en.json is missing', () => {
