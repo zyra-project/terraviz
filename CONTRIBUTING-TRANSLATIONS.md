@@ -66,33 +66,52 @@ as its English string:
   screen reader both lose it, and no warning appears.
 - **Do not add one the English string does not have.** The app has
   no value for it, so it shows the braces as you typed them.
-- **Keep double-brace tokens such as `{{run_date}}` exactly.** They
-  are template syntax that publishers type, not words.
+- **Keep double-brace tokens such as `{{run_date}}` exactly,** with
+  both braces on each side. They are template syntax that publishers
+  type, so the app shows them as written.
 
 **Plural forms.** Keys that end in `.one` and `.other` are forms of
-one message, and the app picks a form by a number. The app has only
-the forms the English string has, usually `one` and `other`. Any
-number your language would put in another category, such as Arabic
-`two`, `few` or `many`, uses `other`. Write your `other` form so it
-works for all of those numbers. In these forms:
+one message, and the app picks a form by a number. Your language's
+[CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html)
+decide which numbers use `one`. The app has only the forms the
+English string has, usually `one` and `other`. Any number your
+language would put in another category, such as Arabic `two`, `few`
+or `many`, or Russian `few` and `many`, uses `other`. For Russian or
+Arabic, no single `other` form reads correctly for every number. This
+is a known limitation of the app, not a mistake in your translation.
+Write `other` in the form that reads best for the most numbers. In
+these forms:
 
-- `{count}` is the number. You may add `{count}` to any form, even
-  where the English writes "1".
-- You may write the number in words instead of `{count}` only in a
-  form that your language uses for exactly one number. `one` in
-  Spanish, Estonian or Arabic is used only for 1, so "un conjunto
-  de datos" is fine there. Never leave `{count}` out of `other`.
-  Also keep it in a `one` that covers several numbers: Kabyle uses
-  `one` for 0 and 1, and Russian for 1, 21, 31 and so on.
-- You may use a placeholder from another form of the same message.
+- You may use any placeholder that another form of the same message
+  uses, and no others.
+- If any English form of the message uses `{count}`, the number,
+  every form of your translation needs `{count}`, even where the
+  English `one` writes the digit "1". Write `{count}`, not "1".
+- The exception is a form that your language uses for exactly one
+  number. There you may write the number in words instead of
+  `{count}`. `one` in Spanish, Estonian, Hebrew or Arabic is used
+  only for 1, so "un conjunto de datos" is fine there. Kabyle and
+  French use `one` for 0 and 1, and Russian for 1, 21, 31 and so on,
+  so their `one` forms need `{count}`. `other` always needs it.
+- If your language has no `one` category (Japanese, Chinese), the
+  app never shows the `one` form. Translate it the same way as
+  `other`.
+- Some messages use `.one` and `.other` for a value rather than a
+  count. The volume controls, for example, show a scale factor
+  through `{factor}`. Their English never uses `{count}`, so neither
+  may your translation.
 - Every other placeholder is required in every form.
 
 **What checks it.** `npm run check:locales` runs in CI on every pull
 request, including the ones Weblate opens. For each translation that
-breaks these rules, it reports the key, the placeholder, and both
-strings, and the check fails. If it fails on your translation, fix
-the string in Weblate, and Weblate pushes the fix to the same pull
-request. Untranslated (empty) strings are not checked.
+breaks these rules, it reports the key, the placeholder or token, and
+both strings, and the check fails. It checks only placeholders and
+tokens, not whether your sentence reads well. Weblate
+does not show you GitHub's checks. The failure appears on the pull
+request that Weblate opens, where a maintainer sees it. The
+maintainer then fixes the string in Weblate or asks you to. Weblate
+pushes the fix to the same pull request. Untranslated (empty) strings
+are not checked.
 
 If a sentence in your language cannot use the English string's
 placeholders, open an issue with the `i18n` label. The fix is to

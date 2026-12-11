@@ -716,7 +716,7 @@ from SPA CI.
 | Command | What it does |
 |---|---|
 | `npm run locales` | Regenerates the TS message modules + canonicalizes the locale JSON. Idempotent. |
-| `npm run check:locales` | Drift-check, in the `type-check` chain. Fails if generated TS or canonicalized JSON differs from a fresh render, or if a translation's `{placeholders}` differ from `en.json`'s. The plural-form rules are in the script's header. `npm run locales` reports the same mismatches as warnings only. |
+| `npm run check:locales` | Fails if generated TS or canonicalized JSON differs from a fresh render, or if a translation's `{placeholders}` or `{{tokens}}` differ from `en.json`'s (plural-form rules in the script's header). The `type-check` chain runs it right after `npm run locales` has rewritten those files, so there, and in CI, only the placeholder half can fail. `npm run locales` prints a count of mismatches and never fails. |
 | `npm run check:i18n-strings` | Scans `src/ui/` + `src/services/docent*.ts` for hard-coded user-visible strings. Runs in the `type-check` chain. |
 | `npm run sync:weblate` | Pushes `locales/_explanations.json` to Weblate's per-string Explanation field. Token via `WEBLATE_TOKEN` env var. Auto-runs in CI on push to main. |
 

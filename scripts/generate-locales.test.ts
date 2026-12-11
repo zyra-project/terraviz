@@ -10,6 +10,7 @@ import {
   checkPlaceholders,
   diffAgainstSource,
   LocaleBuildError,
+  placeholderReport,
   placeholdersIn,
   pluralForms,
   readExplanations,
@@ -17,6 +18,7 @@ import {
   renderLocaleJson,
   renderLocaleModule,
   singleNumberCategories,
+  templateTokensIn,
   validateLocale,
 } from './generate-locales'
 import { interpolate } from '../src/i18n/index'
@@ -153,6 +155,14 @@ describe('placeholdersIn', () => {
   })
 })
 
+describe('templateTokensIn', () => {
+  it('collects {{name}} tokens and nothing single-braced', () => {
+    expect(templateTokensIn('{{run_date}} and {{run_id}}, not {title}')).toEqual(
+      new Set(['run_date', 'run_id']),
+    )
+  })
+})
+
 describe('pluralForms', () => {
   it('groups keys that share a stem and end in different CLDR categories', () => {
     const forms = pluralForms({
@@ -181,17 +191,26 @@ describe('pluralForms', () => {
 })
 
 describe('singleNumberCategories', () => {
-  it('names the categories that cover one number in the locale', () => {
+  it('names the categories that cover one integer in the locale', () => {
     expect(singleNumberCategories('en')).toEqual(new Set(['one']))
     expect(singleNumberCategories('es')).toEqual(new Set(['one']))
     expect(singleNumberCategories('ar')).toEqual(new Set(['zero', 'one', 'two']))
   })
 
+  it('samples integers only', () => {
+    // Hebrew `one` also covers 0.5 and Danish `one` 0.5 and 1.5, but no
+    // family that uses {count} is handed a fraction.
+    expect(singleNumberCategories('he')).toEqual(new Set(['one', 'two']))
+    expect(singleNumberCategories('da')).toEqual(new Set(['one']))
+  })
+
   it('leaves out a one that covers several numbers', () => {
-    // Kabyle `one` is 0 and 1 (and the fractions between, since plural()
-    // also receives the volume sliders' factor). Russian `one` is 1, 21, 31…
+    // Kabyle and French `one` are 0 and 1; Russian `one` is 1, 21, 31…
     expect(singleNumberCategories('kab').has('one')).toBe(false)
+    expect(singleNumberCategories('fr').has('one')).toBe(false)
     expect(singleNumberCategories('ru').has('one')).toBe(false)
+    // Slovenian `one` is 1 and 101: exactly two hits, and only past 100.
+    expect(singleNumberCategories('sl').has('one')).toBe(false)
   })
 
   it('never names other', () => {
@@ -226,6 +245,7 @@ describe('checkPlaceholders', () => {
     'outputs.warp.arrived.other': 'Read {count} meshes: {ids}.',
     'volume.desc.one': 'True scale, {bottom} to {top}',
     'volume.desc.other': '{factor} times, {bottom} to {top}',
+    'publisher.workflows.hint': 'Strings may use {{run_date}} and {{run_id}}.',
   }
 
   it('passes a translation with the same placeholders', () => {
@@ -275,6 +295,35 @@ describe('checkPlaceholders', () => {
     expect(checkPlaceholders('es', source, { 'gone.key': 'x {y}' })).toEqual([])
   })
 
+  it('holds {{name}} tokens to the exact set', () => {
+    expect(checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_id}} y {{run_date}}.',
+    })).toEqual([])
+  })
+
+  it('reports a {{token}} that lost a brace, which the placeholder set alone misses', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {run_date} y {{run_id}}.',
+    })
+    expect(problem).toContain('leaves out {{run_date}}')
+    expect(problem).not.toContain('has ')
+  })
+
+  it('names a dropped {{token}} once, not also as a placeholder', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_id}}.',
+    })
+    expect(problem).toContain('leaves out {{run_date}}')
+    expect(problem).not.toMatch(/[^{]\{run_date\}/)
+  })
+
+  it('reports a {{token}} the English string does not have', () => {
+    const [problem] = checkPlaceholders('es', source, {
+      'publisher.workflows.hint': 'Usa {{run_date}}, {{run_id}} y {{extra}}.',
+    })
+    expect(problem).toContain('has {{extra}}')
+  })
+
   it('holds an ordinary key ending in .other to the exact rule', () => {
     const [problem] = checkPlaceholders('es', source, {
       'browse.filter.format.other': 'Otro ({count})',
@@ -283,10 +332,39 @@ describe('checkPlaceholders', () => {
   })
 
   describe('plural families', () => {
-    it('lets any form add {count}', () => {
-      // English writes "1"; Russian `one` also covers 21, so it needs the number.
+    it('lets a form use {count} where its English writes "1"', () => {
       expect(checkPlaceholders('ru', source, {
         'browse.count.one': '{count} набор данных',
+      })).toEqual([])
+    })
+
+    it('requires {count} where its English writes "1", if the category covers several numbers', () => {
+      // Kabyle `one` is also used for 0, so "1 n isefka" would show "1" for none.
+      expect(checkPlaceholders('kab', source, {
+        'browse.count.one': '1 n isefka',
+      })[0]).toContain('leaves out {count}')
+      expect(checkPlaceholders('ru', source, {
+        'browse.count.one': '1 набор данных',
+      })[0]).toContain('leaves out {count}')
+      // Spanish `one` is only 1, so the number can stay in words.
+      expect(checkPlaceholders('es', source, {
+        'browse.count.one': 'Un conjunto de datos',
+      })).toEqual([])
+    })
+
+    it('rejects {count} in a family whose English never uses it', () => {
+      // The volume families pass a raw slider value as count; {factor} is
+      // the formatted one.
+      const [problem] = checkPlaceholders('es', source, {
+        'volume.desc.other': '{count} veces, de {bottom} a {top}',
+      })
+      expect(problem).toContain('has {count}')
+      expect(problem).toContain('leaves out {factor}')
+    })
+
+    it('does not ask for {count} in a family whose English never uses it', () => {
+      expect(checkPlaceholders('ar', source, {
+        'volume.desc.other': '{factor} مرات، من {bottom} إلى {top}',
       })).toEqual([])
     })
 
@@ -309,6 +387,9 @@ describe('checkPlaceholders', () => {
       })).toEqual([])
       expect(checkPlaceholders('ar', source, {
         'publisher.datasets.count.one': 'مجموعة بيانات واحدة',
+      })).toEqual([])
+      expect(checkPlaceholders('he', source, {
+        'publisher.datasets.count.one': 'מערך נתונים אחד',
       })).toEqual([])
     })
 
@@ -334,6 +415,36 @@ describe('checkPlaceholders', () => {
       expect(problem).toContain('leaves out {ids}')
       expect(problem).not.toContain('{count}')
     })
+  })
+})
+
+describe('placeholderReport', () => {
+  const problems = ['[locales] es.json: "a" leaves out {x}', '[locales] es.json: "b" leaves out {y}']
+
+  it('--check lists every mismatch, then the hint, and fails', () => {
+    const report = placeholderReport(problems, { check: true, verbose: false })
+    expect(report.fail).toBe(true)
+    expect(report.lines.slice(0, 2)).toEqual(problems.map((p) => `✗ ${p}`))
+    expect(report.lines[2]).toContain('CONTRIBUTING-TRANSLATIONS.md §Placeholders')
+  })
+
+  it('the write run never fails, and prints one count line', () => {
+    // It is also postinstall / predev / prebuild; in the type-check chain
+    // --check lists the mismatches next.
+    const report = placeholderReport(problems, { check: false, verbose: false })
+    expect(report.fail).toBe(false)
+    expect(report.lines).toHaveLength(1)
+    expect(report.lines[0]).toContain('2 placeholder mismatch(es)')
+  })
+
+  it('the write run lists them with --verbose, still without failing', () => {
+    const report = placeholderReport(problems, { check: false, verbose: true })
+    expect(report.fail).toBe(false)
+    expect(report.lines.slice(0, 2)).toEqual(problems)
+  })
+
+  it('says nothing and passes when there is nothing to report', () => {
+    expect(placeholderReport([], { check: true, verbose: true })).toEqual({ fail: false, lines: [] })
   })
 })
 
