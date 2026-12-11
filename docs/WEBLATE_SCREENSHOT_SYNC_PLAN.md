@@ -203,7 +203,7 @@ export const scenes: Scene[] = [
 
 Scenes are deliberately coarse — one per meaningful UI surface,
 ~15–25 total to start, covering the high-traffic modules in the
-[CLAUDE.md](../CLAUDE.md) module map (`browseUI`, `toolsMenuUI`,
+[SPA module map](SPA_MODULES.md) (`browseUI`, `toolsMenuUI`,
 `chatUI`, `playbackController`, `datasetLoader` info panel,
 `helpUI`, `privacyUI`, the catalog Graph/Map/Timeline views). The
 manifest is the thing reviewers eyeball in a PR; keeping it small

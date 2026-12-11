@@ -1,6 +1,7 @@
 # Backend module map (`functions/` + `cli/`)
 
-This is the **backend** counterpart to the SPA + Rust module maps in
+This is the **backend** counterpart to the SPA module map in
+[`SPA_MODULES.md`](SPA_MODULES.md) and the Rust map in
 [`CLAUDE.md`](../CLAUDE.md): one row per non-test module under
 `functions/` (Cloudflare Pages Functions) and `cli/` (the `terraviz`
 publisher CLI). It lives here rather than in CLAUDE.md because the
