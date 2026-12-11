@@ -1373,9 +1373,12 @@ class InteractiveSphere {
         const img = await loadImageDataset(dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks)
         // Recorded before the generation check: the loader paints before
         // it returns, so this picture is on the panel even when a newer
-        // load has started since, until that one replaces it.
-        if (this.panelStates[targetSlot] && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
-          this.panelStates[targetSlot].image = img
+        // load has started since, until that one replaces it. Not on a
+        // panel an unload has cleared, though: the unload clears its
+        // dataset at once and wipes the picture after.
+        const panelNow = this.panelStates[targetSlot]
+        if (panelNow?.dataset && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
+          panelNow.image = img
           this.setPanelMedia(targetSlot, dataset.id)
         }
         if (gen !== this.loadGeneration) return
