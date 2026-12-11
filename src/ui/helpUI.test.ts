@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { until } from '../test-utils'
+import { __installMessagesForTests, __resetI18nForTests, type Locale } from '../i18n'
 
 // Mock chatUI so importing helpUI doesn't pull in the full chat module
 vi.mock('./chatUI', () => ({
@@ -22,7 +23,10 @@ vi.mock('../services/screenshotService', () => ({
 }))
 
 // Import after mocks are set up
-import { initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled, withRatingsBullet } from './helpUI'
+import {
+  initHelpUI, disposeHelpUI, openHelp, closeHelp, toggleHelp, setActiveDataset, setFeedbackEnabled, withRatingsBullet,
+  feedbackCounterText, feedbackCounterAnnouncement, counterMark,
+} from './helpUI'
 
 function setupDom(): void {
   document.body.innerHTML = `
@@ -478,6 +482,154 @@ describe('helpUI', () => {
         vi.useRealTimers()
       }
     })
+  })
+})
+
+/**
+ * The feedback form's character counter. happy-dom does no bidi
+ * layout, so these pin what the layout depends on (`dir="auto"` on the
+ * visible counter, and no FSI/PDI in any of the text), not the
+ * rendered order. That order was measured in Chromium: on a
+ * `dir="rtl"` page a bare "12 / 2,000" lays out as "2,000 / 12" and
+ * the counter with `dir="auto"` as "12 / 2,000".
+ */
+describe('feedback character counter', () => {
+  const MAX = 2000
+
+  beforeEach(() => {
+    setupDom()
+    initHelpUI()
+    openHelp()
+    document.getElementById('help-tab-feedback')!.click()
+  })
+
+  afterEach(() => {
+    closeHelp()
+    disposeHelpUI()
+    __resetI18nForTests()
+    document.body.innerHTML = ''
+  })
+
+  const el = (id: string) => document.getElementById(id)!
+
+  /** Put `length` characters in the message box, as typing or a paste would. */
+  function fill(length: number): void {
+    const textarea = el('help-feedback-message') as HTMLTextAreaElement
+    textarea.value = 'x'.repeat(length)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('shows a locale-formatted count that screen readers skip and that keeps its own direction', () => {
+    const counter = el('help-feedback-counter')
+    expect(counter.textContent).toBe('0 / 2,000')
+    expect(counter.getAttribute('dir')).toBe('auto')
+    expect(counter.getAttribute('aria-hidden')).toBe('true')
+    expect(counter.hasAttribute('aria-live')).toBe(false)
+    expect(counter.textContent).not.toMatch(/[\u2066-\u2069\u200E\u200F]/)
+    fill(1234)
+    expect(counter.textContent).toBe('1,234 / 2,000')
+  })
+
+  it('describes the message box with the limit in words, not the visible count', () => {
+    const textarea = el('help-feedback-message')
+    const hint = el(textarea.getAttribute('aria-describedby')!)
+    expect(hint.id).toBe('help-feedback-counter-hint')
+    expect(hint.classList.contains('sr-only')).toBe(true)
+    expect(hint.textContent).toBe('You can enter up to 2,000 characters.')
+  })
+
+  it('says nothing while the message is far from the limit', () => {
+    const status = el('help-feedback-counter-status')
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    expect(status.classList.contains('sr-only')).toBe(true)
+    for (const length of [1, 2, 3, 500, MAX - 201]) {
+      fill(length)
+      expect(status.textContent).toBe('')
+    }
+    expect(el('help-feedback-counter').textContent).toBe('1,799 / 2,000')
+  })
+
+  it('speaks once per mark on the way to the limit, not on every keystroke', () => {
+    const status = el('help-feedback-counter-status')
+    fill(MAX - 200)
+    expect(status.textContent).toBe('200 characters left')
+    const said = status.firstChild
+    // The next keystrokes stay inside the 200 band: the region is not
+    // touched, so a screen reader has nothing new to read.
+    fill(MAX - 199)
+    fill(MAX - 150)
+    expect(status.firstChild).toBe(said)
+    expect(status.textContent).toBe('200 characters left')
+    fill(MAX - 100)
+    expect(status.textContent).toBe('100 characters left')
+    fill(MAX - 10)
+    expect(status.textContent).toBe('10 characters left')
+    fill(MAX)
+    expect(status.textContent).toBe('Character limit reached')
+  })
+
+  it('gives the count left, not the mark, when a paste jumps past several marks', () => {
+    fill(MAX - 37)
+    expect(el('help-feedback-counter-status').textContent).toBe('37 characters left')
+  })
+
+  it('clears rather than speaks when the message moves away from the limit, and speaks again on return', () => {
+    const status = el('help-feedback-counter-status')
+    fill(MAX - 50)
+    expect(status.textContent).toBe('50 characters left')
+    fill(MAX - 80)
+    expect(status.textContent).toBe('')
+    fill(MAX - 50)
+    expect(status.textContent).toBe('50 characters left')
+    fill(10)
+    expect(status.textContent).toBe('')
+  })
+
+  it('resets the count and the spoken status after a successful send', async () => {
+    submitMock.mockResolvedValue({ ok: true, status: 200 })
+    fill(MAX)
+    expect(el('help-feedback-counter-status').textContent).toBe('Character limit reached')
+    const form = el('help-feedback-form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await until(() => el('help-feedback-status').classList.contains('success'), 'the success status')
+    expect(el('help-feedback-counter').textContent).toBe('0 / 2,000')
+    expect(el('help-feedback-counter-status').textContent).toBe('')
+  })
+})
+
+describe('feedback counter text', () => {
+  afterEach(() => __resetI18nForTests())
+
+  it('places each number in the bands it is spoken at', () => {
+    expect(counterMark(2000)).toBe(Infinity)
+    expect(counterMark(201)).toBe(Infinity)
+    expect(counterMark(200)).toBe(200)
+    expect(counterMark(101)).toBe(200)
+    expect(counterMark(100)).toBe(100)
+    expect(counterMark(11)).toBe(20)
+    expect(counterMark(1)).toBe(10)
+    expect(counterMark(0)).toBe(0)
+  })
+
+  it("uses the language's plural forms for the count left", () => {
+    expect(feedbackCounterAnnouncement(1)).toBe('1 character left')
+    expect(feedbackCounterAnnouncement(2)).toBe('2 characters left')
+    expect(feedbackCounterAnnouncement(0)).toBe('Character limit reached')
+  })
+
+  it('takes the separator and word order from the translation', () => {
+    __installMessagesForTests('ar', { 'help.feedback.counter': '{count} من {max}' })
+    expect(feedbackCounterText(12)).toBe('12 من 2,000')
+  })
+
+  it("writes the numbers in the active locale's digits", () => {
+    // As in tourUI.stepCounter.test.ts: Persian defaults to Extended
+    // Arabic-Indic digits in CLDR, where `ar` is up to the runtime's
+    // ICU. Needs a Node with full ICU, as CI's is. Missing Persian
+    // messages fall back to English.
+    __installMessagesForTests('fa' as Locale, {})
+    expect(feedbackCounterText(12)).toBe('۱۲ / ۲٬۰۰۰')
+    expect(feedbackCounterAnnouncement(200)).toBe('۲۰۰ characters left')
   })
 })
 
