@@ -738,7 +738,7 @@ const checks: Check[] = [
       assert(hits.every(h => h === 'notice'), `embed at 812x375: nothing should cover the notice the visitor opened: ${hits.join(', ')}`)
       assert(await toggle.evaluate(el => el === document.activeElement), 'embed at 812x375: focus should stay on the notice\'s button')
       // Said why, since the visitor did not ask Orbit to close.
-      await page.waitForFunction(() => document.getElementById('a11y-announcer')?.textContent?.includes('Orbit closed to show the data notice'))
+      await page.waitForFunction(() => document.getElementById('a11y-announcer')?.textContent?.includes('Orbit closed so it would not cover the data notice'))
       await page.locator('#chat-trigger').click()
       await page.locator('#chat-panel').waitFor({ state: 'visible' })
       const kept = await page.locator('#chat-input').inputValue()

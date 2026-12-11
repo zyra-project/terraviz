@@ -392,7 +392,7 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
     // Says why: the visitor did not ask Orbit to close.
     expect(cb.announce).toHaveBeenCalledWith(
-      'Orbit closed to show the data notice. Your conversation is kept: open it again with the Open digital docent chat button.',
+      "Orbit closed so it would not cover the data notice. Your conversation is still there. Orbit's button, Open digital docent chat, comes after the notice.",
     )
     expect(cb.announce).not.toHaveBeenCalledWith('Chat closed')
     expect(input().value).toBe('half a question')
@@ -467,12 +467,12 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(cb.announce).not.toHaveBeenCalled()
     say!()
     expect(cb.announce).toHaveBeenCalledWith(
-      'Orbit is ready, with a question waiting: open it with the Open digital docent chat button, after the data notice.',
+      'Orbit is ready, with a question in its message box for you to send or change. Its button, Open digital docent chat, comes after the data notice.',
     )
     cb.announce.mockClear()
     offerChat()
     expect(cb.announce).toHaveBeenCalledWith(
-      'Orbit is ready: open it with the Open digital docent chat button, after the data notice.',
+      'Orbit is ready. Its button, Open digital docent chat, comes after the data notice.',
     )
   })
 
