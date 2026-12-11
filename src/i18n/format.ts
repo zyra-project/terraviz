@@ -78,6 +78,32 @@ export function formatNumber(
  * whose `Intl.ListFormat` throws: this sits on paths that must not.
  */
 export function formatList(items: readonly string[], opts?: Intl.ListFormatOptions): string {
+  const fmt = listFormatter(opts)
+  return fmt ? fmt.format(items) : items.join(', ')
+}
+
+/**
+ * `formatList`'s result in pieces: each item, and the words between
+ * items, in order, so a caller can mark the items up (isolate each in
+ * a `<bdi>`, say) and still write exactly the words `formatList`
+ * would. Those can depend on the item that follows: Spanish writes
+ * "y" before most words and "e" before "Islandia", so joining marks
+ * in the items' place and swapping the items in afterwards can write
+ * the wrong word. Falls back to commas where `formatList` does.
+ */
+export function formatListParts(
+  items: readonly string[],
+  opts?: Intl.ListFormatOptions,
+): { type: 'element' | 'literal'; value: string }[] {
+  const fmt = listFormatter(opts)
+  if (fmt) return fmt.formatToParts(items)
+  return items.flatMap((value, i) => [
+    ...(i > 0 ? [{ type: 'literal' as const, value: ', ' }] : []),
+    { type: 'element' as const, value },
+  ])
+}
+
+function listFormatter(opts?: Intl.ListFormatOptions): Intl.ListFormat | null {
   const locale = getLocale()
   const key = cacheKey(locale, opts)
   let fmt = listFormatters.get(key)
@@ -90,11 +116,11 @@ export function formatList(items: readonly string[], opts?: Intl.ListFormatOptio
       const language = (tag: string) => new Intl.Locale(tag).language
       if (language(made.resolvedOptions().locale) === language(locale)) fmt = made
     } catch {
-      // Left null: joined below.
+      // Left null: joined with commas by the callers.
     }
     listFormatters.set(key, fmt)
   }
-  return fmt ? fmt.format(items) : items.join(', ')
+  return fmt
 }
 
 /**

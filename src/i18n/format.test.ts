@@ -6,6 +6,7 @@ import {
   __resetFormatterCacheForTests,
   formatDate,
   formatList,
+  formatListParts,
   formatNumber,
   formatRegion,
   formatRelative,
@@ -137,5 +138,17 @@ describe('formatList', () => {
       throw new RangeError('no list data')
     } as unknown as typeof Intl.ListFormat)
     expect(formatList(['1', '2'])).toBe('1, 2')
+    expect(formatListParts(['1', '2'])).toEqual([
+      { type: 'element', value: '1' },
+      { type: 'literal', value: ', ' },
+      { type: 'element', value: '2' },
+    ])
+  })
+
+  it('gives the pieces of the same words', () => {
+    const items = ['HRRR Smoke', 'Islandia', '2024 Atlantic Hurricane Season']
+    const parts = formatListParts(items)
+    expect(parts.map(p => p.value).join('')).toBe(formatList(items))
+    expect(parts.filter(p => p.type === 'element').map(p => p.value)).toEqual(items)
   })
 })

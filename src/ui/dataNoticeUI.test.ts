@@ -38,6 +38,7 @@ import {
   type SeenStorage,
 } from './dataNoticeUI'
 import { announcementText, type Announcement } from './domUtils'
+import { setLocale } from '../i18n'
 
 const GSL: DataNotice = {
   label: 'RESEARCH PURPOSES ONLY',
@@ -567,6 +568,34 @@ describe('createDataNoticeStrip', () => {
     expect(shown.textContent).toBe(', ·\u00a0for HRRR Smoke and 2024 Atlantic Hurricane Season')
     // The name reads the same words, unmarked.
     expect(button(strip).getAttribute('aria-label')).toContain('for HRRR Smoke and 2024 Atlantic Hurricane Season')
+  })
+
+  it('writes on screen the joining words the name says, which a language can choose by the next word', async () => {
+    // Spanish joins with "e" before a word opening with an "i" sound,
+    // and "y" otherwise: joined around a placeholder, the screen read
+    // "y Islandia" while the name read "e Islandia".
+    await setLocale('es')
+    try {
+      createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+      const { strip } = make()
+      const iceland: PanelNotice = { slot: 1, datasetId: 'ICELAND', title: 'Islandia', notice: GSL }
+      strip.update({ notices: [{ ...smoke(), lingering: true }, { ...iceland, lingering: true }], panelCount: 2, mode: 'full' })
+      const shown = button(strip).querySelector('.data-notice-dataset')!
+      expect([...shown.querySelectorAll('bdi')].map(b => b.textContent)).toEqual(['HRRR Smoke', 'Islandia'])
+      expect(shown.textContent).toContain('HRRR Smoke e Islandia')
+      expect(button(strip).getAttribute('aria-label')).toContain('HRRR Smoke e Islandia')
+    } finally {
+      await setLocale('en')
+    }
+  })
+
+  it('shows a title whole that holds the characters used to place the list', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    const odd: PanelNotice = { slot: 1, datasetId: 'ODD', title: 'A\uE000\uE001B', notice: GSL }
+    strip.update({ notices: [{ ...odd, lingering: true }], panelCount: 2, mode: 'full' })
+    const shown = button(strip).querySelector('.data-notice-dataset')!
+    expect([...shown.querySelectorAll('bdi')].map(b => b.textContent)).toEqual(['A\uE000\uE001B'])
   })
 
   it('keeps the dataset for screen readers alone in a strip, where no header names another', () => {

@@ -75,7 +75,7 @@
 
 import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
 import { interpolate, plural, t } from '../i18n'
-import { formatList, formatNumber } from '../i18n/format'
+import { formatList, formatListParts, formatNumber } from '../i18n/format'
 import { announcePoliteLines, publishLayoutPx, type Announcement, type AnnouncementPart } from './domUtils'
 import { logger } from '../utils/logger'
 
@@ -498,24 +498,28 @@ export function noticeTextHtml(notice: DataNotice, className: string, doc: Docum
  * screen, a title written in the other direction from the sentence, or
  * one opening with digits, was reordered with the words around it: an
  * English "2024 Atlantic Hurricane Season" in an Arabic sentence read
- * its year last. The titles pass through the translation and the list
- * formatter as private-use marks, then become elements, so each is
- * isolated and the joining words stay in the sentence's language.
+ * its year last. The list passes through the translation as a
+ * private-use mark, so a title never does, and is then written from
+ * the list formatter's own pieces: the titles become elements, and the
+ * joining words are exactly those the button's name uses. Joining
+ * marks in the titles' place would not be: a language can choose its
+ * "and" by the word after it (Spanish "e" before "Islandia", "y"
+ * before a mark), and the screen would read differently from the name
+ * (WCAG 2.5.3).
  */
 function datasetPhraseNodes(doc: Document, titles: readonly string[]): (string | HTMLElement)[] {
-  const marks = titles.map((_, i) => `\uE000${i}\uE001`)
-  const phrase = t('dataNotice.forDataset', { title: formatList(marks) })
+  const listMark = '\uE000\uE001'
+  const list = formatListParts(titles).map((part): string | HTMLElement => {
+    if (part.type === 'literal') return part.value
+    const bdi = doc.createElement('bdi')
+    bdi.textContent = part.value
+    return bdi
+  })
   const nodes: (string | HTMLElement)[] = []
-  for (const part of phrase.split(/(\uE000\d+\uE001)/)) {
-    const mark = /^\uE000(\d+)\uE001$/.exec(part)
-    if (mark) {
-      const bdi = doc.createElement('bdi')
-      bdi.textContent = titles[Number(mark[1])] ?? ''
-      nodes.push(bdi)
-    } else if (part) {
-      nodes.push(part)
-    }
-  }
+  t('dataNotice.forDataset', { title: listMark }).split(listMark).forEach((words, i) => {
+    if (i > 0) nodes.push(...list.map(node => (typeof node === 'string' ? node : (node.cloneNode(true) as HTMLElement))))
+    if (words) nodes.push(words)
+  })
   return nodes
 }
 
