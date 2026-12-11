@@ -1784,9 +1784,12 @@ mixed node.
     question 20): it shows Orbit's button instead, in embed mode too,
     with the link's seed waiting in the input, so that no parameter
     covers a notice. The decision is made once, when the link's load
-    has finished, against the panel as it stands; the grammar states
-    it ("`orbit=open` shows Orbit's button where its panel would cover
-    the notice").
+    has finished, against the panel as it stands (for a tour, once the
+    tour has started, before the datasets it loads later). A frame
+    resized afterwards meets an open Orbit as a visitor's would, and a
+    notice the visitor opens under Orbit closes it to its button
+    (question 26). The grammar states all of it ("`orbit=open` shows
+    Orbit's button where its panel would cover the notice").
   - **A phone's tour caption stands above the notice.** Opened on
     first contact, the notice covered the whole caption sheet on a
     phone held upright. The panel's edge is published during a tour,
@@ -2122,7 +2125,19 @@ Decided after 1a (16 and 18 are still open, below):
     notice. A visitor who opens Orbit there still gets the fallback
     (Orbit over the info panel until they close it). Landed in #553
     (`chatWouldCoverNotice` and `offerChat` in `src/ui/chatUI.ts`,
-    asked by `applyPosterDeepLinks`). The options
+    asked by `applyPosterDeepLinks`). The offer is said to screen
+    readers after the notice, and the dataset prompt beside the button
+    goes, so a link makes one offer. The question is asked once, when
+    the link's own load has finished; question 26 covers a notice the
+    visitor opens later. **Kept in v1**, decided by the maintainer the
+    same day after the Federation reviewer found it a v2 change by the
+    grammar's own rule (changing what an existing value does): it
+    reaches only a dataset carrying a notice, which no node shows
+    before deploying this; opening the panel there would break the
+    guarantee that no parameter covers a notice; Orbit stays one press
+    away with the link's question kept; and no consumer known to
+    compose `orbit=open` pairs it with a dataset. The grammar's
+    changelog row of 2026-12-10 records it. The options
     weighed: keep the fallback for the parameter too, which the grammar
     had stated; keep Orbit above the notice at any height, which makes
     it unusable at 400 % (WCAG 1.4.10); or collapse the notice text
@@ -2130,8 +2145,10 @@ Decided after 1a (16 and 18 are still open, below):
     and still fails at 400 %. The WordPress plugin's
     `src/Embed/UrlBuilder.php` can compose `orbit=open`, but no
     shortcode, block or renderer passes its `orbit_open` flag (checked
-    at `cdb6193`), so plugin embeds are unaffected; `poster/` composes
-    it in its iframes.
+    at `cdb6193`), so plugin embeds are unaffected. `poster/` composes
+    it in its iframes without a selector (`?orbit=open`,
+    `?orbit=open&prompt=tour`), where no dataset loads and no notice
+    shows, so the poster is unaffected too.
 21. **A lingering picture's dataset, on screen.** Decided by the
     maintainer on 2026-12-11: while a picture stays on a panel whose
     header names another dataset (a load in flight, or one that
