@@ -392,6 +392,10 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
     expect(input().value).toBe('half a question')
+    // Closed to its button, in an embed without `chat=1` too, where
+    // the button is otherwise hidden and Orbit would be gone.
+    expect(trigger().classList.contains('visible')).toBe(true)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
   })
 
   it('leaves Orbit open where it still fits above the notice, or is already closed', () => {
@@ -407,6 +411,8 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     infoPanel(200)
     yieldToNotice()
     expect(cb.announce).not.toHaveBeenCalled()
+    // A visitor who never had Orbit open is offered nothing.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
   })
 
   it('reports a noticed panel with too little room above it', () => {

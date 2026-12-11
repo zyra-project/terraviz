@@ -2558,9 +2558,17 @@ export function chatWouldCoverNotice(): boolean {
  * the conversation and anything typed kept, and focus left on the
  * notice's button (`docs/DATA_DISCLAIMER_PLAN.md`, question 26).
  * Opening Orbit again over the notice is still the visitor's choice.
+ *
+ * The button is shown in an embed too, as `offerChat` shows it: an
+ * embed without `chat=1` hides it, and there an open Orbit is one
+ * `orbit=open` opened, which closing would otherwise take away with
+ * the conversation in it.
  */
 export function yieldToNotice(): void {
-  if (isOpen && chatWouldCoverNotice()) closeChat()
+  if (!isOpen || !chatWouldCoverNotice()) return
+  document.body.classList.add('embed-show-chat')
+  showChatTrigger()
+  closeChat()
 }
 
 /**
