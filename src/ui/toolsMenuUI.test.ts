@@ -287,7 +287,9 @@ describe('Meet Orbit link', () => {
     expect(isToolsMenuOpen()).toBe(true)
 
     const link = document.getElementById('tools-menu-meet-orbit') as HTMLAnchorElement
-    // jsdom doesn't navigate on anchor click; the handler still runs.
+    // happy-dom opens the `target="_blank"` page but loads nothing —
+    // vitest.config.ts turns off child-page navigation, which would
+    // otherwise GET /orbit for real. The handler still runs.
     link.click()
 
     expect(isToolsMenuOpen()).toBe(false)
