@@ -1094,6 +1094,63 @@ describe('TourEngine', () => {
       expect(cb.onTourEnd).toHaveBeenCalledOnce()
       expect(captions()).toEqual(['A', 'B'])
     })
+
+    /** A question nobody answers: the mocked overlay never calls back. */
+    const QUESTION = {
+      question: {
+        id: 'q', imgQuestionFilename: 'q.png', imgAnswerFilename: 'a.png',
+        numberOfAnswers: 3, correctAnswerIndex: 1,
+      },
+    }
+
+    function questionTour(): TourFile {
+      return makeTour([
+        { showRect: { rectID: 'a', caption: 'A', xPct: 50, yPct: 50, widthPct: 30, heightPct: 20 } },
+        { pauseForInput: '' },
+        QUESTION,
+        { pauseForInput: '' },
+      ])
+    }
+
+    it.each([
+      ['paused first, as the VR strip resumes after Previous', true],
+      ['still playing', false],
+    ])('replays the section when Previous leaves a question (%s)', async (_name, pausedFirst) => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(questionTour(), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the first pause')
+      void engine.play()
+      await until(() => engine.currentIndex === 2, 'the question')
+
+      // Previous takes the question's overlay away, so it can no
+      // longer be answered; the run loop must not keep waiting on it.
+      if (pausedFirst) engine.pause()
+      engine.prev()
+      if (engine.state === 'paused') void engine.play()
+
+      await until(() => engine.state === 'paused' && engine.currentIndex === 1, 'the replayed pause')
+      expect(vi.mocked(cb.announce).mock.calls.filter(([m]) => m === 'A')).toHaveLength(2)
+
+      engine.stop()
+      await playPromise
+    })
+
+    it('lets the run loop end when the tour stops at a question', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(questionTour(), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the first pause')
+      void engine.play()
+      await until(() => engine.currentIndex === 2, 'the question')
+
+      engine.stop()
+      // Resolves only if the loop stopped waiting on the question.
+      await playPromise
+      expect(engine.state).toBe('stopped')
+    })
   })
 
   // ────────────────────────────────────────────────────────────

@@ -173,6 +173,11 @@ export class TourEngine {
   // Whether a run loop is alive, so play() never starts a second.
   private loopRunning = false
 
+  // Releases an in-flight `question` task. A question resolves only
+  // through its overlay's Continue button, so when prev() or cleanup()
+  // takes the overlay away, this is what lets the run loop move on.
+  private abandonQuestion: (() => void) | null = null
+
 
   // Active audio element for playAudio/stopAudio
   private activeAudio: HTMLAudioElement | null = null
@@ -397,6 +402,11 @@ export class TourEngine {
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
     this.owePosition()
+    // The overlays just went, a question's with them. Without this the
+    // run loop kept awaiting an answer nobody could give: before the
+    // loop guard in play(), a second loop papered over it when the
+    // tour was paused; with it, or while playing, the tour stalled.
+    this.abandonQuestion?.()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -423,6 +433,7 @@ export class TourEngine {
   /** Clean up all tour-created overlays and media. */
   private cleanup(): void {
     this.cancelOwedPosition()
+    this.abandonQuestion?.()
     hideAllTourTextBoxes()
     hideAllTourImages()
     hideAllTourVideos()
@@ -923,11 +934,16 @@ export class TourEngine {
     }
 
     return new Promise<void>(resolve => {
+      const finish = (): void => {
+        if (this.abandonQuestion === finish) this.abandonQuestion = null
+        resolve()
+      }
+      this.abandonQuestion = finish
       showTourQuestion({
         ...params,
         imgQuestionFilename: questionUrl,
         imgAnswerFilename: answerUrl,
-        onComplete: resolve,
+        onComplete: finish,
         onAnswered,
       })
     })
