@@ -47,6 +47,28 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
   }
 }
 
+/** One run of an announcement in a language other than the page's:
+ *  an operator's words, read in their own voice (WCAG 3.1.2). */
+export interface AnnouncementPart {
+  text: string
+  lang: string
+}
+
+/** What `announcePolite` says: a line of text, or a line in parts. */
+export type Announcement = string | readonly (string | AnnouncementPart)[]
+
+/** An announcement as plain text, as a screen reader would hear its words. */
+export function announcementText(message: Announcement): string {
+  return typeof message === 'string'
+    ? message
+    : message.map(part => (typeof part === 'string' ? part : part.text)).join('')
+}
+
+/** What makes two announcements the same, languages included. */
+function announcementKey(message: Announcement): string {
+  return typeof message === 'string' ? message : JSON.stringify(message)
+}
+
 /**
  * Push a polite announcement to the app-wide ARIA live region
  * (`#a11y-announcer`, in `src/index.html`).
@@ -59,16 +81,30 @@ export function httpUrlOrNull(value: string | null | undefined): string | null {
  * worth making twice ("link stale", again, about a different output).
  *
  * Announcements made in the same frame are read together, each its
- * own line, and a repeat within the frame is read once. At most the
- * last `MAX_ANNOUNCEMENT_LINES` are kept, since a hidden tab runs no
- * frames and a tour left playing behind it would otherwise queue
- * everything it said for the moment the tab comes back.
+ * own line, and an announcement repeated within the frame is read
+ * once. At most the last `MAX_PENDING_ANNOUNCEMENTS` are kept, since a
+ * hidden tab runs no frames and a tour left playing behind it would
+ * otherwise queue everything it said for the moment the tab comes
+ * back.
  *
  * Absence of the region is not an error. `src/orbit.html` carries one
  * and so does the SPA, but a module mounted into some other document
  * should cost its caller nothing.
  */
-export function announcePolite(message: string): void {
+export function announcePolite(message: Announcement): void {
+  announcePoliteLines([message])
+}
+
+/**
+ * Say several lines as one announcement: each its own block, as
+ * `announcePolite` writes them, but taking one of the
+ * `MAX_PENDING_ANNOUNCEMENTS` places rather than one each. For one event
+ * with several things to say, such as a notice on each of four globes
+ * coming on screen in the frame the first-launch privacy notice is
+ * said: as four announcements they pushed that notice out.
+ */
+export function announcePoliteLines(lines: readonly Announcement[]): void {
+  if (lines.length === 0) return
   const live = document.getElementById('a11y-announcer')
   if (!live) return
   // Several announcements in one frame are read together. The region
@@ -78,39 +114,63 @@ export function announcePolite(message: string): void {
   // test, a remount) never inherits a frame that will not come.
   const waiting = pendingAnnouncements.get(live)
   if (waiting) {
-    if (waiting.includes(message)) return
-    waiting.push(message)
-    if (waiting.length > MAX_ANNOUNCEMENT_LINES) waiting.shift()
+    const key = groupKey(lines)
+    if (waiting.some(group => groupKey(group) === key)) return
+    waiting.push(lines)
+    if (waiting.length > MAX_PENDING_ANNOUNCEMENTS) waiting.shift()
     return
   }
-  pendingAnnouncements.set(live, [message])
+  pendingAnnouncements.set(live, [lines])
   live.textContent = ''
   requestAnimationFrame(() => {
-    const messages = pendingAnnouncements.get(live) ?? [message]
+    const groups = pendingAnnouncements.get(live) ?? [lines]
     pendingAnnouncements.delete(live)
     // One block each, so a screen reader pauses between them without
     // this joining sentences in any one language's punctuation.
-    live.replaceChildren(...messages.map((text) => {
+    live.replaceChildren(...groups.flat().map((message) => {
       const line = document.createElement('p')
-      line.textContent = text
+      if (typeof message === 'string') {
+        line.textContent = message
+      } else {
+        // A run in another language gets its own `lang`, so a screen
+        // reader switches voice for it and back after.
+        for (const part of message) {
+          if (typeof part === 'string') {
+            line.append(part)
+          } else {
+            const run = document.createElement('span')
+            run.lang = part.lang
+            run.textContent = part.text
+            line.append(run)
+          }
+        }
+      }
       return line
     }))
   })
 }
 
-/** Messages waiting for the next frame, per live region. */
-const pendingAnnouncements = new WeakMap<HTMLElement, string[]>()
+/** What makes two announcements the same, every line included. */
+function groupKey(lines: readonly Announcement[]): string {
+  return JSON.stringify(lines.map(announcementKey))
+}
 
-/** One line per globe in the largest layout, which is the most one
- *  check can have to say at once. */
-const MAX_ANNOUNCEMENT_LINES = 4
+/** Announcements waiting for the next frame, per live region. */
+const pendingAnnouncements = new WeakMap<HTMLElement, (readonly Announcement[])[]>()
+
+/** Announcements kept for one frame: one per globe in the largest
+ *  layout, which is the most one check can have to say at once. An
+ *  announcement of several lines (`announcePoliteLines`) takes one
+ *  place, however many lines it has, and the oldest is dropped whole. */
+const MAX_PENDING_ANNOUNCEMENTS = 4
 
 /**
  * Keep a custom property on `<html>` set to one measurement of `el`'s
  * box, in whole CSS pixels rounded up, until the returned function is
  * called, which stops watching and removes the property. While `el`
- * has no box (`display: none`, or not yet laid out) the property is
- * absent, so a stylesheet reading it falls back to its default.
+ * has no box (`display: none`, or not yet laid out), or `read` returns
+ * null, the property is absent, so a stylesheet reading it falls back
+ * to its default.
  *
  * For layout facts CSS cannot derive: the catalog tabs' bottom edge
  * (`catalogTabsUI`) and the first-launch privacy banner's height
@@ -128,21 +188,25 @@ const MAX_ANNOUNCEMENT_LINES = 4
  * tabs' edge, so changing the UI scale with the banner up did
  * exactly that.) The window's `resize` writes at once, and is a
  * backstop for a change of position alone, which no observer
- * reports and which only a measurement of an edge can see. A value
+ * reports and which only a measurement of an edge can see. Where
+ * `el` moves when other elements change size (a panel docked above
+ * them), pass those as `movedBy` and they are observed too. A value
  * equal to the one already written is not written again, since a
  * resize fires on every frame of a drag.
  */
 export function publishLayoutPx(
   el: HTMLElement,
   name: string,
-  read: (box: DOMRect) => number,
+  read: (box: DOMRect) => number | null,
+  movedBy: readonly Element[] = [],
 ): () => void {
   const root = document.documentElement.style
   // `undefined` until the first measurement, so that one always writes.
   let written: string | null | undefined
   const update = (): void => {
     const box = el.getBoundingClientRect()
-    const value = box.height > 0 ? `${Math.ceil(read(box))}px` : null
+    const measured = box.height > 0 ? read(box) : null
+    const value = measured === null ? null : `${Math.ceil(measured)}px`
     if (value === written) return
     written = value
     if (value === null) root.removeProperty(name)
@@ -159,6 +223,7 @@ export function publishLayoutPx(
   }
   const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateNextFrame) : null
   observer?.observe(el, { box: 'border-box' })
+  for (const other of movedBy) observer?.observe(other, { box: 'border-box' })
   window.addEventListener('resize', update)
   return () => {
     if (frame !== null) cancelAnimationFrame(frame)

@@ -123,6 +123,7 @@ describe('playbackShortcutFor', () => {
     ['an alert dialog', '<div role="alertdialog"><p tabindex="0">Sure?</p></div>'],
     ['the open browse panel', '<div id="browse-overlay"><p tabindex="0">Catalog</p></div>'],
     ['the first-launch privacy banner', '<section id="disclosure-banner"><p tabindex="0">Notice</p></section>'],
+    ["a data notice's scrolling text", '<div id="data-notice"><p tabindex="0" role="region">Research purposes only.</p></div>'],
   ])('leaves every key to %s', (_, html) => {
     const inside = el(html, 'p')
     for (const k of [' ', ...NAV_KEYS]) expect(playbackShortcutFor(key(k, inside))).toBeNull()
@@ -136,6 +137,11 @@ describe('playbackShortcutFor', () => {
     const alone = el('<button>Got it</button>')
     for (const k of NAV_KEYS) expect(playbackShortcutFor(key(k, inBanner))).toBeNull()
     expect(playbackShortcutFor(key('ArrowRight', alone))).toBe('step-forward')
+  })
+
+  it("leaves the arrows, Home and End on a data notice's button to the notice", () => {
+    const inNotice = el('<div id="data-notice"><button>Read full notice</button></div>', 'button')
+    for (const k of NAV_KEYS) expect(playbackShortcutFor(key(k, inNotice))).toBeNull()
   })
 
   it('takes keys again once the browse panel is hidden', () => {
