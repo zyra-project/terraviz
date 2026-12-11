@@ -1743,7 +1743,9 @@ mixed node.
     ONLY, panels 2 and 3. Read full notice", with the dataset after
     the panels when the header is hidden ("…, for HRRR Smoke. Read
     full notice"), so the name starts with the words on the button.
-    The visible label and panels stay inside the name (WCAG 2.5.3).
+    The visible label and panels stay inside the name (WCAG 2.5.3),
+    and so does the dataset where it is shown, while a picture
+    lingers under another dataset's header (question 21).
   - **The operator's words are read in their own language.** An
     announcement can carry runs with a `lang`, written as spans in
     the live region. A notice whose language is written right to left
@@ -2137,7 +2139,11 @@ Decided after 1a (16 and 18 are still open, below):
     in the button's accessible name. The header points a sighted
     visitor at the wrong dataset in that case. `strip` mode, where no
     header names another dataset, keeps the name for screen readers
-    only.
+    only. Landed in #553: "RESEARCH PURPOSES ONLY · for Experimental
+    Smoke Forecast", after each label and its panels and in the
+    headings of the opened text, the same words as the button's name;
+    the phrase moves to a line of its own whole rather than breaking
+    after "for".
 22. **A failed load keeps its own notice.** Decided by the maintainer
     on 2026-12-11: after a load fails, the strip keeps the failed
     dataset's notice beside the one for the picture still up, since

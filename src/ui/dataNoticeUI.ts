@@ -28,8 +28,10 @@
  * dataset it was asked for and, while a load is in flight or after one
  * failed, for the earlier picture still on it ({@link noticesOnScreen}).
  * The header names only the first, so while a picture lingers the
- * button's name and the headings name each notice's dataset, as they
- * do in `strip` mode, where the header is hidden. A lingering picture
+ * strip names each notice's dataset after its label, on screen and in
+ * the button's name and the headings; in `strip` mode, where the
+ * header is hidden and so names nothing to confuse, only a screen
+ * reader hears the dataset. A lingering picture
  * is one the visitor has moved on from, so its notice is never said
  * and never opens or closes the strip, even when a superseded load
  * paints it late.
@@ -687,6 +689,29 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     words.append(' ', panelsEl)
   }
 
+  /** The dataset a wording applies to, after its label and panels:
+   *  visible ("· for Experimental Smoke Forecast") while a picture
+   *  lingers under a header naming another dataset, which would
+   *  otherwise point a sighted visitor at the wrong one, and for a
+   *  screen reader alone when the header is hidden (`strip`), where
+   *  nothing on screen names a dataset to confuse it with
+   *  (`docs/DATA_DISCLAIMER_PLAN.md`, question 21). The dot is held to
+   *  the phrase so it never ends a line alone. */
+  const appendDataset = (words: HTMLElement, titles: readonly string[], separator: string, visible: boolean): void => {
+    const phrase = t('dataNotice.forDataset', { title: formatList(titles) })
+    if (!visible) {
+      words.append(srOnly(doc, `${separator}${phrase}`))
+      return
+    }
+    const sep = doc.createElement('span')
+    sep.setAttribute('aria-hidden', 'true')
+    sep.textContent = '·\u00a0'
+    const datasetEl = doc.createElement('span')
+    datasetEl.className = 'data-notice-dataset'
+    datasetEl.append(srOnly(doc, separator), sep, phrase)
+    words.append(' ', datasetEl)
+  }
+
   /** What of a notice the strip draws: a change to any of it redraws.
    *  A picture starting to linger changes nothing else, but the strip
    *  then names the datasets. */
@@ -697,7 +722,10 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
     // The header names one dataset, or none in `strip`; the strip names
     // them itself when the header is hidden or a notice belongs to a
     // picture it does not describe.
-    const named = state.mode === 'strip' || state.notices.some(n => n.lingering)
+    const lingering = state.notices.some(n => n.lingering)
+    const named = state.mode === 'strip' || lingering
+    // On screen only where a header names another dataset.
+    const shownNamed = lingering && state.mode !== 'strip'
     const names: string[] = []
     labels.replaceChildren()
     for (const group of groups) {
@@ -712,6 +740,9 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       words.className = 'data-notice-words'
       words.append(noticeLabelElement(doc, group.notice))
       appendPanels(words, panels, separator)
+      // The button's name is set whole (`nameButton`), so only the
+      // visible form is drawn in it.
+      if (shownNamed) appendDataset(words, group.titles, separator, true)
       item.append(noticeIcon(group.notice.icon, doc), words)
       labels.append(item)
     }
@@ -734,7 +765,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
         words.className = 'data-notice-words'
         words.append(noticeLabelElement(doc, group.notice))
         appendPanels(words, panelsText(group.slots, state.panelCount), separator)
-        if (named) words.append(srOnly(doc, `${separator}${t('dataNotice.forDataset', { title: formatList(group.titles) })}`))
+        if (named) appendDataset(words, group.titles, separator, shownNamed)
         head.append(noticeIcon(group.notice.icon, doc), words)
         entry.append(head)
       }

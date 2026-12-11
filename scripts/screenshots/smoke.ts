@@ -733,9 +733,13 @@ const checks: Check[] = [
       await page.locator('#error-message:not(.hidden)').waitFor({ state: 'visible' })
       assert(await strip.isVisible(), 'the notice should stay while its picture is still on the globe')
       // The header names the dataset that failed, so the notice names
-      // its own.
+      // its own, to the eye as well as to a screen reader.
       const name = await page.locator('.data-notice-toggle').getAttribute('aria-label')
       assert(name?.includes('for Experimental Smoke Forecast') === true, `the notice should name its dataset, not leave it to the header: "${name}"`)
+      const shown = page.locator('.data-notice-toggle .data-notice-dataset')
+      assert(await shown.isVisible(), 'the notice should show its dataset on screen while the header names another')
+      const shownText = await shown.innerText()
+      assert(shownText.includes('for Experimental Smoke Forecast'), `the notice should show its dataset's name: "${shownText}"`)
 
       await loadFromCatalog('INTERNAL_OCEAN_CURRENTS', 'Ocean Surface Currents')
       // The title changes as the load starts, in the same task that puts

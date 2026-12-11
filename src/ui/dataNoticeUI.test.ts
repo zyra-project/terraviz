@@ -540,13 +540,32 @@ describe('createDataNoticeStrip', () => {
     strip.update({ notices: [soil, { ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
     expect(button(strip).getAttribute('aria-label'))
       .toBe('Provisional, for Soil moisture. RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    // On screen too, after each label: the header names Soil moisture
+    // and would otherwise be taken to describe the smoke picture.
+    expect([...button(strip).querySelectorAll('.data-notice-label-item')].map(i => i.textContent))
+      .toEqual(['Provisional , ·\u00a0for Soil moisture', 'RESEARCH PURPOSES ONLY , ·\u00a0for HRRR Smoke'])
     button(strip).click()
     expect([...text(strip).querySelectorAll('.data-notice-entry-head')].map(h => h.textContent))
-      .toEqual(['Provisional, for Soil moisture', 'RESEARCH PURPOSES ONLY, for HRRR Smoke'])
+      .toEqual(['Provisional , ·\u00a0for Soil moisture', 'RESEARCH PURPOSES ONLY , ·\u00a0for HRRR Smoke'])
+    expect(text(strip).querySelectorAll('.data-notice-entry-head .data-notice-dataset')).toHaveLength(2)
     // Once the picture it describes is the one on screen, the header
     // names it again and the strip does not repeat it.
     strip.update({ notices: [soil], panelCount: 1, mode: 'full' })
     expect(button(strip).getAttribute('aria-label')).toBe('Provisional. Hide full notice')
+    expect(strip.element.querySelector('.data-notice-dataset')).toBeNull()
+  })
+
+  it('keeps the dataset for screen readers alone in a strip, where no header names another', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
+    const { strip } = make()
+    const soil: PanelNotice = { slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }
+    strip.update({ notices: [soil, { ...smoke(), lingering: true }], panelCount: 1, mode: 'strip' })
+    expect(button(strip).getAttribute('aria-label'))
+      .toBe('Provisional, for Soil moisture. RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    expect(strip.element.querySelector('.data-notice-dataset')).toBeNull()
+    button(strip).click()
+    expect([...text(strip).querySelectorAll('.data-notice-entry-head .sr-only')].map(s => s.textContent))
+      .toEqual([', for Soil moisture', ', for HRRR Smoke'])
   })
 
   it('names the dataset as soon as its picture starts to linger', () => {
@@ -557,8 +576,10 @@ describe('createDataNoticeStrip', () => {
     const { strip } = make()
     strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
     expect(button(strip).getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY. Read full notice')
+    expect(button(strip).querySelector('.data-notice-dataset')).toBeNull()
     strip.update({ notices: [{ ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
     expect(button(strip).getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    expect(button(strip).querySelector('.data-notice-dataset')!.textContent).toBe(', ·\u00a0for HRRR Smoke')
   })
 
   it('remembers a held wording as seen only once the screen lifts on it', () => {

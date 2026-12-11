@@ -99,6 +99,15 @@
     white-space: nowrap;
 }
 
+/* "· for Experimental Smoke Forecast", shown while a picture lingers
+   under another dataset's header. It moves to the next line whole
+   rather than break after "for", and a title longer than a line still
+   wraps inside it, since an inline block is no wider than its line. */
+.data-notice-dataset {
+    display: inline-block;
+    font-weight: 400;
+}
+
 .data-notice-action {
     flex-shrink: 0;
     white-space: nowrap;
