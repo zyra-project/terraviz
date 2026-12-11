@@ -170,19 +170,20 @@ function drawStrip(
   ctx.font = '500 44px system-ui, -apple-system, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  // The same translated counter as the 2D bar. This canvas is never
-  // in the document, so `fillText` lays text out in an LTR paragraph
-  // whatever the page's direction. The FSI…PDI isolate around
-  // `visible` is what lets a translation in a right-to-left script
-  // ("1 من 3") still read right to left here, and it keeps a bare
-  // "1 / 3" in order should `ctx.direction` ever become `rtl`.
-  // totalSteps=0 is possible briefly between tours — fall back to
-  // "—" to avoid a confusing "0 / 0".
-  const label = state.totalSteps > 0
-    ? tourStepCounterText(state.step, state.totalSteps).visible
-    : '\u2014'
-  const stepCx = ((0.54 + 0.80) / 2) * w
-  ctx.fillText(label, stepCx, h / 2)
+  // The same translated counter as the 2D bar, dash included for an
+  // empty tour. This canvas is never in the document, so `fillText`
+  // lays text out in an LTR paragraph whatever the page's direction.
+  // The FSI…PDI isolate around `visible` is what lets a translation in
+  // a right-to-left script ("1 من 3") still read right to left here,
+  // and it keeps a bare "1 / 3" in order should `ctx.direction` ever
+  // become `rtl`.
+  const label = tourStepCounterText(state.step, state.totalSteps).visible
+  const slotMin = BUTTON_LAYOUT.next.uMax
+  const slotMax = BUTTON_LAYOUT.stop.uMin
+  const stepCx = ((slotMin + slotMax) / 2) * w
+  // The label's length is the translator's now. `maxWidth` makes a
+  // long one narrower instead of running into the next / stop glyphs.
+  ctx.fillText(label, stepCx, h / 2, (slotMax - slotMin) * w - 16)
 
   // --- Stop (✕) ---
   {

@@ -1085,21 +1085,26 @@ export function hideTourControls(): void {
  * Shared with the VR strip (`vrTourControls`) so the two cannot drift.
  *
  * `visible` is wrapped in FSI…PDI (see {@link isolate}) rather than
- * the counter getting `dir="ltr"`. With the source format's digits
- * and slash there is no strong character, so the isolate reads left
- * to right on any page and a visitor on step 1 of 3 no longer sees
- * "3 / 1" under `<html dir="rtl">`. A translation that uses words,
- * such as Arabic "{current} من {total}", resolves right to left
- * inside the isolate and reads correctly. Forcing `ltr` would
- * scramble it. The translation decides, which is the point of the key.
+ * the counter getting `dir="ltr"`. The source format's digits and
+ * slash hold no strong character, so the isolate reads left to right
+ * on any page and a visitor on step 1 of 3 no longer sees "3 / 1"
+ * under `<html dir="rtl">`. A translation that uses words, such as
+ * Arabic "{current} من {total}", resolves right to left inside the
+ * isolate and reads correctly; forcing `ltr` would scramble it. So
+ * the translation decides, which is the point of the key. The one
+ * case no wrapper changes is Arabic-Indic digits, which lay out
+ * right to left with or without one (see {@link isolate}).
  *
  * `spoken` carries no isolate: it goes to assistive technology, not
- * to layout.
+ * to layout. With no steps (`total` 0, briefly possible between
+ * tours) the counter is a dash rather than a confusing "1 / 0", and
+ * says nothing.
  */
 export function tourStepCounterText(
   index: number,
   total: number,
 ): { visible: string; spoken: string } {
+  if (total <= 0) return { visible: '\u2014', spoken: '' }
   const params = { current: formatNumber(index + 1), total: formatNumber(total) }
   return {
     visible: isolate(t('tour.stepCounter.label', params)),
@@ -1111,21 +1116,30 @@ export function tourStepCounterText(
  * Update the step counter display.
  *
  * The visible counter is `aria-hidden` and a `.sr-only` sibling holds
- * the spoken form. `aria-label` on the `<span>` would not work: ARIA
- * prohibits naming the generic role, so screen readers would ignore
- * it and read "1 slash 3".
+ * the spoken form. Not `aria-label` on the `<span>`: ARIA prohibits
+ * naming the generic role and screen readers are inconsistent about
+ * it (NVDA's browse mode ignores it, so it would read "1 slash 3").
+ *
+ * The two spans are built once and their text changed only when it
+ * differs. The engine updates the counter on every task, often with
+ * the same step twice, and replacing the nodes each time could move
+ * a screen reader's reading cursor off the counter.
  */
 export function updateTourProgress(index: number, total: number): void {
   const el = document.getElementById('tour-step-counter')
   if (!el) return
   const { visible, spoken } = tourStepCounterText(index, total)
-  const shown = document.createElement('span')
-  shown.setAttribute('aria-hidden', 'true')
-  shown.textContent = visible
-  const said = document.createElement('span')
-  said.className = 'sr-only'
-  said.textContent = spoken
-  el.replaceChildren(shown, said)
+  let shown = el.querySelector<HTMLElement>(':scope > [aria-hidden="true"]')
+  let said = el.querySelector<HTMLElement>(':scope > .sr-only')
+  if (!shown || !said) {
+    shown = document.createElement('span')
+    shown.setAttribute('aria-hidden', 'true')
+    said = document.createElement('span')
+    said.className = 'sr-only'
+    el.replaceChildren(shown, said)
+  }
+  if (shown.textContent !== visible) shown.textContent = visible
+  if (said.textContent !== spoken) said.textContent = spoken
 }
 
 /** Update the play/pause button to reflect the engine's current state. */
