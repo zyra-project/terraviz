@@ -25,6 +25,7 @@ import { ensureLoaded as ensureQALoaded } from '../services/qaService'
 import { fetchModels } from '../services/llmProvider'
 import { isAvailable as isAppleIntelligenceAvailable } from '../services/appleIntelligenceProvider'
 import { setLogLevel, logger } from '../utils/logger'
+import { isMobile } from '../utils/deviceCapability'
 import { emit, startDwell, type DwellHandle } from '../analytics'
 import { enMessages, t, getLocale, type MessageKey } from '../i18n'
 import { resolveSttEngine, resolveTtsEngine, resolveStreamingSttEngine, voiceSupportForLocale, splitIntoSpokenChunks, baseLanguage, listVoiceLanguageOptions, type SttSession, type TtsEngine } from '../services/voiceService'
@@ -87,6 +88,10 @@ export interface ChatCallbacks {
 let callbacks: ChatCallbacks | null = null
 let messages: ChatMessage[] = []
 let isOpen = false
+/** The control focus was on when Orbit opened, for a close to hand
+ *  focus back to (`focusLeavingChat`). Null when focus was on the page
+ *  itself (Orbit opened by a link) or while the panel is closed. */
+let chatOpener: HTMLElement | null = null
 let isStreaming = false
 let settingsOpen = false
 let datasetPromptTimer: ReturnType<typeof setTimeout> | null = null
@@ -360,6 +365,7 @@ export function openChat(): void {
   if (!isOpen && !chatDwellHandle) {
     chatDwellHandle = startDwell('chat')
   }
+  if (!isOpen) chatOpener = focusOutside(panel)
   isOpen = true
   panel.classList.remove('hidden')
   // Pre-load Q&A knowledge base (fire-and-forget)
@@ -411,10 +417,70 @@ export function openChatSettings(): void {
 }
 
 /**
- * Close the chat panel.
+ * Close the chat panel, moving focus out of it if it was there.
  */
 export function closeChat(): void {
+  const returnFocus = focusLeavingChat()
   hideChat(t('chat.announce.closed'))
+  returnFocus?.()
+}
+
+/** The element with focus, if that is neither the page itself nor
+ *  inside `panel`. */
+function focusOutside(panel: HTMLElement): HTMLElement | null {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || active === document.body || panel.contains(active)) return null
+  return active
+}
+
+/**
+ * Called just before the panel hides. Hiding it with focus inside, on
+ * its close button above all, takes the focused control away and drops
+ * focus to the page, leaving a keyboard or screen-reader visitor
+ * nowhere (WCAG 2.4.3). So this returns what puts focus back, to call
+ * once the panel is hidden: on the first of `prefer` that can take it,
+ * else the control that opened Orbit, else Orbit's own button, the
+ * browse panel's Orbit button, and then where `rescueFocusFromOrbit`
+ * falls back to.
+ *
+ * Null where focus is elsewhere: the page also closes Orbit to clear
+ * the way for something the visitor did (the dataset details, a tour,
+ * Help), and focus belongs where that left it.
+ */
+function focusLeavingChat(): ((prefer?: readonly (HTMLElement | null)[]) => void) | null {
+  const panel = document.getElementById('chat-panel')
+  if (!panel || !panel.contains(document.activeElement)) return null
+  const opener = chatOpener
+  return (prefer = []) => {
+    const candidates = [
+      ...prefer,
+      opener,
+      document.getElementById('chat-trigger'),
+      document.getElementById('browse-chat-btn'),
+      document.getElementById('tools-menu-toggle'),
+      document.getElementById('browse-search'),
+    ]
+    for (const el of candidates) {
+      if (!canReturnFocusTo(el)) continue
+      el.focus()
+      if (document.activeElement === el) return
+    }
+  }
+}
+
+/**
+ * Whether `el` is shown, so focus put on it is somewhere a visitor can
+ * see. A hidden control refuses focus by itself, and `focusLeavingChat`
+ * checks where focus landed; but one in the collapsed browse panel is
+ * slid off-screen rather than hidden and takes focus there, so it is
+ * ruled out here, with the class-hidden cases alongside.
+ */
+function canReturnFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if (el.closest('.hidden, #browse-overlay.collapsed, [inert]')) return false
+  // Hidden until shown by class (`chat.css`).
+  if (el.id === 'chat-trigger' && !el.classList.contains('visible')) return false
+  return true
 }
 
 /**
@@ -436,6 +502,7 @@ function hideChat(announcement: string): void {
   const browseChatBtn = document.getElementById('browse-chat-btn')
   if (!panel) return
   const wasOpen = isOpen
+  chatOpener = null
   if (chatDwellHandle) {
     chatDwellHandle.stop()
     chatDwellHandle = null
@@ -2336,8 +2403,17 @@ function wireActionButtons(container: Element): void {
   })
   container.querySelectorAll<HTMLElement>('.chat-browse-link').forEach(btn => {
     btn.addEventListener('click', () => {
-      closeChat()
+      const returnFocus = focusLeavingChat()
+      hideChat(t('chat.announce.closed'))
       callbacks?.onOpenBrowse?.()
+      // The visitor asked for the browser, so focus lands in it: on its
+      // search, as the panel's own first open does, except where that
+      // would raise a touch keyboard (`browseUI` holds back there too);
+      // there, on its Orbit button beside the search.
+      returnFocus?.([
+        isMobile() ? null : document.getElementById('browse-search'),
+        document.getElementById('browse-chat-btn'),
+      ])
     })
   })
 }

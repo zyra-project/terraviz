@@ -377,6 +377,146 @@ describe('openChat / closeChat / toggleChat', () => {
   })
 })
 
+describe('focus when the chat closes', () => {
+  const trigger = () => document.getElementById('chat-trigger')!
+  const closeButton = () => document.getElementById('chat-close')!
+
+  /** The browse panel's markup that focus can land on, `collapsed`
+   *  as it is with a dataset on the globe. */
+  function browseOverlay(state: 'open' | 'collapsed'): HTMLElement {
+    const el = document.createElement('aside')
+    el.id = 'browse-overlay'
+    if (state === 'collapsed') el.classList.add('collapsed')
+    el.innerHTML = `
+      <input type="search" id="browse-search" />
+      <button id="browse-chat-btn"></button>
+    `
+    document.body.prepend(el)
+    return el
+  }
+
+  function outsideButton(id: string): HTMLButtonElement {
+    const el = document.createElement('button')
+    el.id = id
+    document.body.prepend(el)
+    return el
+  }
+
+  beforeEach(() => {
+    // `isOpen` is module state and outlives each test's fresh DOM.
+    closeChat()
+  })
+
+  it('returns focus to the button that opened Orbit when its close button is pressed', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    trigger().click()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    closeButton().focus()
+    closeButton().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("prefers the browse panel's Orbit button where that is what opened it", () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    const browseChat = document.getElementById('browse-chat-btn')!
+    browseChat.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(browseChat)
+  })
+
+  it("falls back to Orbit's button where the opener has gone, as a closed menu's item has", () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const popover = document.createElement('div')
+    popover.id = 'tools-menu-popover'
+    popover.innerHTML = '<button id="tools-orbit-settings"></button>'
+    document.body.prepend(popover)
+    document.getElementById('tools-orbit-settings')!.focus()
+    openChat()
+    popover.classList.add('hidden')
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('skips a button slid off-screen with the collapsed browse panel', () => {
+    // Opened by a link, so no opener; Orbit's button not shown (the
+    // globe's home view hides it).
+    initChatUI(makeCallbacks())
+    browseOverlay('collapsed')
+    const tools = outsideButton('tools-menu-toggle')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('leaves focus where it is when the page closes Orbit while the visitor is elsewhere', () => {
+    // The details expand, a tour start, Help: the visitor's own action
+    // put focus there, and closing Orbit must not take it away.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    openChat()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    closeChat()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(infoHeader)
+  })
+
+  describe('Compare in Browse', () => {
+    async function pressCompareInBrowse(): Promise<HTMLElement> {
+      const { processMessage } = await import('../services/docentService')
+      vi.mocked(processMessage).mockImplementation(async function* () {
+        for (const n of [1, 2, 3]) {
+          yield { type: 'action' as const, action: { type: 'load-dataset' as const, datasetId: `DS_00${n}`, datasetTitle: `Dataset ${n}` } }
+        }
+        yield { type: 'done' as const, fallback: false }
+      })
+      const overlay = browseOverlay('collapsed')
+      // What the page's openBrowsePanel does to the overlay.
+      const onOpenBrowse = vi.fn(() => overlay.classList.remove('collapsed'))
+      const cb = { ...makeCallbacks(), onOpenBrowse }
+      initChatUI(cb)
+      showChatTrigger()
+      openChat()
+      const input = document.getElementById('chat-input') as HTMLTextAreaElement
+      input.value = 'show me ocean data'
+      document.getElementById('chat-send')!.click()
+      await until(() => cb.announce.mock.calls.some(([m]) => m === 'Docent responded'), 'the reply')
+      const link = document.querySelector<HTMLElement>('.chat-browse-link')!
+      link.focus()
+      link.click()
+      expect(onOpenBrowse).toHaveBeenCalled()
+      expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+      return link
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'maxTouchPoints')
+    })
+
+    it("lands in the browser it opened, on its search", async () => {
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-search'))
+    })
+
+    it("lands on the browser's Orbit button where focusing the search would raise a touch keyboard", async () => {
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    })
+  })
+})
+
 describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
   // At the test DOM's 16 px root and a UI scale of 1, Orbit needs its
   // 8 px gap, the 64 px kept for the top row and 160 px to be usable:
