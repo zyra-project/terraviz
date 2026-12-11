@@ -170,6 +170,9 @@ export class TourEngine {
   // unless the section it resumed says something first.
   private owedPosition: ReturnType<typeof setTimeout> | null = null
 
+  // Whether a run loop is alive, so play() never starts a second.
+  private loopRunning = false
+
 
   // Active audio element for playAudio/stopAudio
   private activeAudio: HTMLAudioElement | null = null
@@ -269,7 +272,21 @@ export class TourEngine {
       this.taskStartedAt = this.tourStartedAt
       this.emitStarted()
     }
-    await this.runLoop()
+    // Paused with no waiter means pause() landed while a task was still
+    // running, and the loop that started it is awaiting it. That loop
+    // reads the state when the task lands, and honours any index
+    // next() or prev() set meanwhile, so it is the one to resume.
+    // Starting another here ran every later task twice: each caption
+    // shown and said twice, and, once resume waits were released
+    // together (`waitForResume`), two loops to the end of the tour and
+    // two `onTourEnd` calls.
+    if (this.loopRunning) return
+    this.loopRunning = true
+    try {
+      await this.runLoop()
+    } finally {
+      this.loopRunning = false
+    }
   }
 
   /** Pause the tour. If currently executing a flyTo or timed pause, it will
@@ -1146,6 +1163,10 @@ export class TourEngine {
         await audio.play()
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          // An asynchronous playAudio's refusal can land after the tour
+          // was stopped or moved on; it must not pause a stopped engine
+          // or say the line after "Tour ended".
+          if (this.isStopped() || audio !== this.activeAudio) return
           logger.warn('[Tour] Audio autoplay blocked — pausing for user gesture')
           await this.pauseAndWait('tour.announce.audioBlocked')
           if (this.isStopped() || audio !== this.activeAudio) return
