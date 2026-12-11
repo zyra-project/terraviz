@@ -627,6 +627,15 @@ describe('createDataNoticeStrip', () => {
     expect(order).toHaveLength(2)
   })
 
+  it('runs the rest of what waits when one of them throws', () => {
+    const strip = createDataNoticeStrip({ storage, announce: hear, held: true })
+    const ran = vi.fn()
+    strip.afterRelease(() => { throw new Error('boom') })
+    strip.afterRelease(ran)
+    expect(() => strip.releaseAnnouncements()).not.toThrow()
+    expect(ran).toHaveBeenCalledOnce()
+  })
+
   it('runs what waits at once when nothing is held', () => {
     const strip = createDataNoticeStrip({ storage, announce: hear })
     const ran = vi.fn()

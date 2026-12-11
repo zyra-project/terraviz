@@ -77,6 +77,7 @@ import type { DataNotice, DataNoticeIcon } from '../types/data-notice'
 import { interpolate, plural, t } from '../i18n'
 import { formatList, formatNumber } from '../i18n/format'
 import { announcePoliteLines, publishLayoutPx, type Announcement, type AnnouncementPart } from './domUtils'
+import { logger } from '../utils/logger'
 
 /** How the info panel is shown: the whole panel, the notice strip
  *  alone, or nothing. */
@@ -575,9 +576,12 @@ export interface DataNoticeStrip {
    */
   releaseAnnouncements(): void
   /**
-   * Run `fn` once what this strip holds has been said: now, when it
-   * holds nothing, or else just after the next release. What `fn` says
-   * is then heard after the notice, not ahead of it.
+   * Run `fn` once what this strip holds has been said: now, when it is
+   * not holding announcements, or else just after the next release,
+   * even if nothing is waiting to be said. What `fn` says is then
+   * heard after the notice, not ahead of it. One that throws is logged
+   * and does not stop the rest: the release runs inside the loading
+   * screen's hide timer.
    */
   afterRelease(fn: () => void): void
 }
@@ -832,7 +836,13 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       // The visitor meets now what the screen covered; a wording that
       // came and went under it was never seen.
       if (shownKeys.some(key => !memory.has(key))) memory.mark(shownKeys)
-      for (const fn of afterReleaseQueue.splice(0)) fn()
+      for (const fn of afterReleaseQueue.splice(0)) {
+        try {
+          fn()
+        } catch (err) {
+          logger.warn('[dataNotice] afterRelease callback failed:', err)
+        }
+      }
     },
     afterRelease(fn) {
       if (held) afterReleaseQueue.push(fn)

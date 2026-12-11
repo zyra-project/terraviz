@@ -708,6 +708,44 @@ const checks: Check[] = [
     },
   },
   {
+    // The same give-way in an embed without `chat=1`, which hides
+    // Orbit's button: Orbit closes to a button it has to show, or the
+    // visitor would lose Orbit and their conversation with it. The
+    // memory of a met notice is kept for this check, so the second
+    // load starts with the notice closed and room for Orbit above it.
+    name: 'Orbit gives way to a data notice the visitor opens, in an embed too',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await page.setViewportSize({ width: 812, height: 375 })
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1`)
+      const toggle = page.locator('.data-notice-toggle')
+      // First contact opens the notice; met, it starts closed next time.
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await toggle.click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1&orbit=open`)
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+      assert(await page.locator('#chat-trigger').isHidden(), 'embed at 812x375: Orbit\'s button should be hidden without chat=1 while Orbit is open')
+      await page.locator('#chat-input').fill('half a question')
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await page.locator('#chat-trigger').waitFor({ state: 'visible' })
+      assert(await page.locator('#chat-panel').isHidden(), 'embed at 812x375: Orbit should close when the notice opened under it leaves it no room')
+      const hits = await noticeHits(page)
+      assert(hits.every(h => h === 'notice'), `embed at 812x375: nothing should cover the notice the visitor opened: ${hits.join(', ')}`)
+      assert(await toggle.evaluate(el => el === document.activeElement), 'embed at 812x375: focus should stay on the notice\'s button')
+      // Said why, since the visitor did not ask Orbit to close.
+      await page.waitForFunction(() => document.getElementById('a11y-announcer')?.textContent?.includes('Orbit closed to show the data notice'))
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      const kept = await page.locator('#chat-input').inputValue()
+      assert(kept === 'half a question', `embed at 812x375: what the visitor typed should be kept, not "${kept}"`)
+    },
+  },
+  {
     // The transport and the Tools bar both move to clear a data notice,
     // and the Tools bar stands on the transport, so each move can land
     // one on the other: on a phone the Tools bar landed on the lifted

@@ -414,6 +414,15 @@ export function openChatSettings(): void {
  * Close the chat panel.
  */
 export function closeChat(): void {
+  hideChat(t('chat.announce.closed'))
+}
+
+/**
+ * Close the panel, saying `announcement`. `closeChat` is wired as a
+ * click listener, so a reason cannot be a parameter of its own: the
+ * click's event would arrive in its place.
+ */
+function hideChat(announcement: string): void {
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
@@ -428,7 +437,7 @@ export function closeChat(): void {
   trigger?.setAttribute('aria-expanded', 'false')
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
-  callbacks?.announce(t('chat.announce.closed'))
+  callbacks?.announce(announcement)
 }
 
 /**
@@ -2555,20 +2564,23 @@ export function chatWouldCoverNotice(): boolean {
  * once the notice opens, so the text the visitor asked to read would
  * open under it (`placeChatPanel`). Orbit gives way as it does when
  * the visitor opens the dataset's details: closed to its button, with
- * the conversation and anything typed kept, and focus left on the
+ * the conversation and any text in its input kept (an unsaved
+ * settings form is not: closing Orbit closes it), and focus left on the
  * notice's button (`docs/DATA_DISCLAIMER_PLAN.md`, question 26).
  * Opening Orbit again over the notice is still the visitor's choice.
+ * It says why it closed, since the visitor did not ask it to.
  *
  * The button is shown in an embed too, as `offerChat` shows it: an
- * embed without `chat=1` hides it, and there an open Orbit is one
- * `orbit=open` opened, which closing would otherwise take away with
- * the conversation in it.
+ * embed without `chat=1` hides it, yet Orbit can be open there, from
+ * `orbit=open`, the dataset prompt or a catalog embed's chat button,
+ * and closing it would otherwise take it away with the conversation
+ * in it.
  */
 export function yieldToNotice(): void {
   if (!isOpen || !chatWouldCoverNotice()) return
   document.body.classList.add('embed-show-chat')
   showChatTrigger()
-  closeChat()
+  hideChat(t('chat.announce.yielded', { button: t('chat.trigger.aria') }))
 }
 
 /**
@@ -2591,7 +2603,8 @@ export function yieldToNotice(): void {
  *
  * `body.embed-show-chat` is added outside an embed too, where nothing
  * reads it (`embed.css`); the Orbit smoke check waits on it as the
- * sign that the link's request was offered.
+ * sign that the link's request was offered. `yieldToNotice` adds it
+ * too, but only with Orbit open, which nothing at boot leaves it.
  */
 export function offerChat(query?: string, defer: (say: () => void) => void = (say) => say()): void {
   if (!orbitAvailable) return
@@ -2604,7 +2617,10 @@ export function offerChat(query?: string, defer: (say: () => void) => void = (sa
   const message = query
     ? t('chat.announce.offeredWithQuestion', { button })
     : t('chat.announce.offered', { button })
-  defer(() => callbacks?.announce(message))
+  // Checked again when said: by then Orbit may be open, or gone.
+  defer(() => {
+    if (orbitAvailable && !isOpen) callbacks?.announce(message)
+  })
 }
 
 // --- Contextual dataset prompt ---

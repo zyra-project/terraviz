@@ -390,7 +390,11 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     input().value = 'half a question'
     yieldToNotice()
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
-    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+    // Says why: the visitor did not ask Orbit to close.
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit closed to show the data notice. Your conversation is kept: open it again with the Open digital docent chat button.',
+    )
+    expect(cb.announce).not.toHaveBeenCalledWith('Chat closed')
     expect(input().value).toBe('half a question')
     // Closed to its button, in an embed without `chat=1` too, where
     // the button is otherwise hidden and Orbit would be gone.
@@ -413,6 +417,7 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(cb.announce).not.toHaveBeenCalled()
     // A visitor who never had Orbit open is offered nothing.
     expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(trigger().classList.contains('visible')).toBe(false)
   })
 
   it('reports a noticed panel with too little room above it', () => {
@@ -462,13 +467,30 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
     expect(cb.announce).not.toHaveBeenCalled()
     say!()
     expect(cb.announce).toHaveBeenCalledWith(
-      'Orbit is ready, with your question waiting: open it with the Open digital docent chat button, after the data notice.',
+      'Orbit is ready, with a question waiting: open it with the Open digital docent chat button, after the data notice.',
     )
     cb.announce.mockClear()
     offerChat()
     expect(cb.announce).toHaveBeenCalledWith(
       'Orbit is ready: open it with the Open digital docent chat button, after the data notice.',
     )
+  })
+
+  it('says nothing of an offer that stopped being true before it was said', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    openChat()
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    closeChat()
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    setOrbitAvailable(false)
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
   })
 
   it('makes one offer: the dataset prompt beside the button goes', () => {
