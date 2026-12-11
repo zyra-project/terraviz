@@ -152,7 +152,15 @@ string as `""`, so `scripts/generate-locales.ts` leaves empty values
 out of each generated `messages.<locale>.ts` (the checked-in JSON
 keeps them). Without that, `??` would take the `""` and render a
 blank label instead of the English one. The coverage figure that
-gates the picker uses the same `isTranslated` test.
+gates the picker, and the codegen's "missing translation" count, use
+the same `isTranslated` test. When `plural()` falls back to an
+English form, it picks that form by English plural rules, because a
+locale like Kabyle puts 0 in `one`, and English `one` forms say "1".
+
+The rule lives in the codegen alone. The L2 partner overlay below
+merges bundles at runtime without going through the codegen, so it
+has to drop `""` values the same way, unless it is decided on purpose
+that a partner's blank means "hide this label".
 
 ### Key naming
 

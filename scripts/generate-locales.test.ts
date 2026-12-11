@@ -92,6 +92,18 @@ describe('diffAgainstSource', () => {
     expect(errors).toEqual([])
   })
 
+  it('reports an empty value as a missing translation (how Weblate stores one)', () => {
+    const { warnings, errors } = diffAgainstSource(
+      'kab',
+      { 'app.title': 'Terraviz', 'browse.search': 'Search' },
+      { 'app.title': '', 'browse.search': 'Nadi' },
+    )
+    expect(warnings).toEqual([
+      '[locales] kab.json: missing translation for "app.title"',
+    ])
+    expect(errors).toEqual([])
+  })
+
   it('reports orphan keys as errors', () => {
     const { warnings, errors } = diffAgainstSource(
       'es',

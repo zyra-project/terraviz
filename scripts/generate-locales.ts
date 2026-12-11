@@ -153,8 +153,10 @@ export function validateLocale(
 }
 
 /**
- * Diff a non-source locale against the source. Missing in target =
- * warning (translation pending). Extra in target = error (orphan
+ * Diff a non-source locale against the source. Missing or empty in
+ * target = warning (translation pending; `isTranslated` is the same
+ * test coverage and the runtime bundle use, so the warning count
+ * matches them). Extra in target = error (orphan
  * key). Missing in source via this locale = error (handled separately
  * by re-checking each locale against the union of all keys).
  */
@@ -168,7 +170,7 @@ export function diffAgainstSource(
   const sourceKeys = new Set(Object.keys(source))
   const targetKeys = new Set(Object.keys(target))
   for (const key of sourceKeys) {
-    if (!targetKeys.has(key)) {
+    if (!isTranslated(target[key])) {
       warnings.push(`[locales] ${locale}.json: missing translation for "${key}"`)
     }
   }
@@ -218,8 +220,12 @@ export function renderLocaleJson(
  *
  * Only the exact empty string counts. A whitespace-only value is
  * something a translator typed, and Weblate's own checks flag it.
+ *
+ * Returns `boolean`, not `value is string`: `''` is a string that
+ * fails the test, so a type guard would narrow a `string` argument to
+ * `never` in the false branch.
  */
-export function isTranslated(value: unknown): value is string {
+export function isTranslated(value: unknown): boolean {
   return typeof value === 'string' && value !== ''
 }
 
