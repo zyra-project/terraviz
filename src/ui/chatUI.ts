@@ -421,12 +421,21 @@ export function closeChat(): void {
  * Close the panel, saying `announcement`. `closeChat` is wired as a
  * click listener, so a reason cannot be a parameter of its own: the
  * click's event would arrive in its place.
+ *
+ * Says it only if the panel was open. `closeChat` also runs to make
+ * sure Orbit is out of the way — on every dataset-details expand,
+ * browse load, tour start, return to the globe's home view, and the
+ * help panel on a portrait phone — and there Orbit is nearly always
+ * closed already, so a screen reader would hear "Chat closed" of a
+ * chat the visitor never opened. The rest still runs: each step is a
+ * no-op on a closed panel, and setting `aria-expanded` again is safe.
  */
 function hideChat(announcement: string): void {
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
   if (!panel) return
+  const wasOpen = isOpen
   if (chatDwellHandle) {
     chatDwellHandle.stop()
     chatDwellHandle = null
@@ -437,7 +446,7 @@ function hideChat(announcement: string): void {
   trigger?.setAttribute('aria-expanded', 'false')
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
-  callbacks?.announce(announcement)
+  if (wasOpen) callbacks?.announce(announcement)
 }
 
 /**

@@ -353,6 +353,30 @@ describe('openChat / closeChat / toggleChat', () => {
     document.getElementById('chat-close')!.click()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
   })
+
+  it('says nothing when asked to close a chat that is not open', () => {
+    // The page calls closeChat to get Orbit out of the way (details
+    // expand, browse load, tour start, home view, help on a phone),
+    // nearly always with it closed already: "Chat closed" there names
+    // a chat the visitor never opened.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    closeChat() // a test before this one may have left it open
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    cb.announce.mockClear()
+    closeChat()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // Still closed in every other respect.
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.getElementById('chat-trigger')!.getAttribute('aria-expanded')).toBe('false')
+    // And a real close after that still speaks, once.
+    openChat()
+    cb.announce.mockClear()
+    closeChat()
+    closeChat()
+    expect(cb.announce).toHaveBeenCalledTimes(1)
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
 })
 
 describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
