@@ -11,6 +11,8 @@ import {
   formatRegion,
   formatRelative,
 } from './format'
+import { __installMessagesForTests, __resetI18nForTests } from './index'
+import { SUPPORTED_LOCALES } from './messages'
 
 describe('format helpers', () => {
   beforeEach(() => {
@@ -131,6 +133,7 @@ describe('formatList', () => {
       return new Real('de', options)
     } as unknown as typeof Intl.ListFormat)
     expect(formatList(['1', '2', '3'])).toBe('1, 2, 3')
+    expect(formatListParts(['1', '2']).map(p => p.value).join('')).toBe('1, 2')
   })
 
   it('joins with a comma when the formatter cannot be made', () => {
@@ -145,10 +148,18 @@ describe('formatList', () => {
     ])
   })
 
-  it('gives the pieces of the same words', () => {
-    const items = ['HRRR Smoke', 'Islandia', '2024 Atlantic Hurricane Season']
-    const parts = formatListParts(items)
-    expect(parts.map(p => p.value).join('')).toBe(formatList(items))
-    expect(parts.filter(p => p.type === 'element').map(p => p.value)).toEqual(items)
+  it.each(SUPPORTED_LOCALES)('gives the pieces of the same words in %s', locale => {
+    // Spanish picks "e" before "Islandia" and Arabic writes its "and"
+    // against the next item: the pieces have to say what the whole
+    // list says, wherever the joining word depends on its neighbour.
+    __installMessagesForTests(locale, {})
+    try {
+      const items = ['HRRR Smoke', 'Islandia', '2024 Atlantic Hurricane Season']
+      const parts = formatListParts(items)
+      expect(parts.map(p => p.value).join('')).toBe(formatList(items))
+      expect(parts.filter(p => p.type === 'element').map(p => p.value)).toEqual(items)
+    } finally {
+      __resetI18nForTests()
+    }
   })
 })

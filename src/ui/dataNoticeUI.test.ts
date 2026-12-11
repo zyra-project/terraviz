@@ -38,7 +38,8 @@ import {
   type SeenStorage,
 } from './dataNoticeUI'
 import { announcementText, type Announcement } from './domUtils'
-import { setLocale } from '../i18n'
+import { __installMessagesForTests, __resetI18nForTests, setLocale } from '../i18n'
+import { formatList } from '../i18n/format'
 
 const GSL: DataNotice = {
   label: 'RESEARCH PURPOSES ONLY',
@@ -586,6 +587,47 @@ describe('createDataNoticeStrip', () => {
       expect(button(strip).getAttribute('aria-label')).toContain('HRRR Smoke e Islandia')
     } finally {
       await setLocale('en')
+    }
+  })
+
+  it('keeps right-to-left joining words outside the isolates', () => {
+    // Arabic writes its "and" against the next item, with no space:
+    // it belongs to the sentence, and inside a left-to-right title's
+    // isolate it would be laid out on the wrong side.
+    __installMessagesForTests('ar', {})
+    try {
+      createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+      const { strip } = make()
+      const iceland: PanelNotice = { slot: 1, datasetId: 'ICELAND', title: 'Islandia', notice: GSL }
+      strip.update({ notices: [{ ...smoke(), lingering: true }, { ...iceland, lingering: true }], panelCount: 2, mode: 'full' })
+      const shown = button(strip).querySelector('.data-notice-dataset')!
+      expect([...shown.querySelectorAll('bdi')].map(b => b.textContent)).toEqual(['HRRR Smoke', 'Islandia'])
+      const list = formatList(['HRRR Smoke', 'Islandia'])
+      expect(shown.textContent).toContain(list)
+      expect(button(strip).getAttribute('aria-label')).toContain(list)
+    } finally {
+      __resetI18nForTests()
+    }
+  })
+
+  it('still names the titles where a translation lost its placeholder, and at each place it repeats one', () => {
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    for (const [template, said] of [
+      ['dataset:', 'dataset: HRRR Smoke'],
+      ['{title} ({title})', 'HRRR Smoke (HRRR Smoke)'],
+    ] as const) {
+      __installMessagesForTests('en', { 'dataNotice.forDataset': template })
+      try {
+        const { strip } = make()
+        strip.update({ notices: [{ ...smoke(), lingering: true }], panelCount: 2, mode: 'full' })
+        const shown = button(strip).querySelector('.data-notice-dataset')!
+        expect(shown.textContent).toContain(said)
+        expect(button(strip).getAttribute('aria-label')).toContain(said)
+        expect(shown.querySelectorAll('bdi')).toHaveLength(said.split('HRRR Smoke').length - 1)
+        document.body.replaceChildren()
+      } finally {
+        __resetI18nForTests()
+      }
     }
   })
 

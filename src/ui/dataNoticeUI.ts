@@ -494,30 +494,58 @@ export function noticeTextHtml(notice: DataNotice, className: string, doc: Docum
 }
 
 /**
+ * The words of "for {title}" around its titles: the translation split
+ * on its own placeholder before any title is in it, as
+ * `withOperatorRun` does, so a title never passes through the
+ * translation. One that lost the placeholder still names the titles,
+ * after its words, and one that repeats it names them at each place.
+ * The screen, the hidden copy and the button's name all read these
+ * same pieces, so they cannot disagree.
+ */
+function forDatasetPieces(): string[] {
+  const template = t('dataNotice.forDataset')
+  const split = template.split('{title}')
+  return split.length > 1 ? split : [`${template} `, '']
+}
+
+/** "for {title}" as text: the button's name and the hidden copy. */
+function forDatasetText(titles: readonly string[]): string {
+  return forDatasetPieces().join(formatList(titles))
+}
+
+/**
  * "for {title}" as nodes, each title in its own `<bdi>`. Drawn on
  * screen, a title written in the other direction from the sentence, or
  * one opening with digits, was reordered with the words around it: an
  * English "2024 Atlantic Hurricane Season" in an Arabic sentence read
- * its year last. The list passes through the translation as a
- * private-use mark, so a title never does, and is then written from
- * the list formatter's own pieces: the titles become elements, and the
- * joining words are exactly those the button's name uses. Joining
- * marks in the titles' place would not be: a language can choose its
- * "and" by the word after it (Spanish "e" before "Islandia", "y"
- * before a mark), and the screen would read differently from the name
- * (WCAG 2.5.3).
+ * its year last. The list is written from the list formatter's own
+ * pieces: the titles become elements, and the joining words are
+ * exactly those `formatList` gives the button's name. Joining
+ * placeholders in the titles' place would not be: a language can
+ * choose its "and" by the word after it (Spanish "e" before
+ * "Islandia", "y" before a placeholder), and the screen would read
+ * differently from the name (WCAG 2.5.3).
+ *
+ * `<bdi>`, not `isolate()` from `src/i18n/rtl.ts`: the two isolate
+ * the same way, but these words are DOM text held to an accessible
+ * name, and `isolate()`'s control characters would be in the one and
+ * not the other.
  */
 function datasetPhraseNodes(doc: Document, titles: readonly string[]): (string | HTMLElement)[] {
-  const listMark = '\uE000\uE001'
-  const list = formatListParts(titles).map((part): string | HTMLElement => {
-    if (part.type === 'literal') return part.value
-    const bdi = doc.createElement('bdi')
-    bdi.textContent = part.value
-    return bdi
-  })
+  const parts = formatListParts(titles)
   const nodes: (string | HTMLElement)[] = []
-  t('dataNotice.forDataset', { title: listMark }).split(listMark).forEach((words, i) => {
-    if (i > 0) nodes.push(...list.map(node => (typeof node === 'string' ? node : (node.cloneNode(true) as HTMLElement))))
+  forDatasetPieces().forEach((words, i) => {
+    if (i > 0) {
+      for (const part of parts) {
+        if (part.type === 'literal') {
+          nodes.push(part.value)
+          continue
+        }
+        const bdi = doc.createElement('bdi')
+        bdi.textContent = part.value
+        nodes.push(bdi)
+      }
+    }
     if (words) nodes.push(words)
   })
   return nodes
@@ -750,7 +778,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
    *  isolated (`datasetPhraseNodes`). */
   const appendDataset = (words: HTMLElement, titles: readonly string[], separator: string, visible: boolean): void => {
     if (!visible) {
-      words.append(srOnly(doc, `${separator}${t('dataNotice.forDataset', { title: formatList(titles) })}`))
+      words.append(srOnly(doc, `${separator}${forDatasetText(titles)}`))
       return
     }
     const sep = doc.createElement('span')
@@ -782,7 +810,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       const panels = panelsText(group.slots, state.panelCount)
       // The name says which dataset this is after the label, so it
       // starts with the words on the button (WCAG 2.5.3's advice).
-      const dataset = named ? t('dataNotice.forDataset', { title: formatList(group.titles) }) : ''
+      const dataset = named ? forDatasetText(group.titles) : ''
       names.push([noticeLabel(group.notice), panels, dataset].filter(Boolean).join(separator))
       const item = doc.createElement('span')
       item.className = 'data-notice-label-item'
