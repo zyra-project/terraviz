@@ -1969,8 +1969,9 @@ export function showBrowseUI(
       return
     }
     const cards = recent.slice(0, CONTINUE_MAX_CARDS).map(d => {
-      const thumb = d.thumbnailLink
-        ? `<img class="browse-continue-card-thumb" src="${escapeAttr(d.thumbnailLink)}" alt="" loading="lazy">`
+      const thumbSrc = httpUrlOrNull(d.thumbnailLink)
+      const thumb = thumbSrc
+        ? `<img class="browse-continue-card-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy">`
         : ''
       return `<button type="button" class="browse-continue-card" data-id="${escapeAttr(d.id)}" role="listitem"`
         + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title: d.title }))}">`
@@ -2084,8 +2085,10 @@ export function showBrowseUI(
         ? `<div class="browse-card-keywords">${keywords.slice(0, MAX_CARD_KEYWORDS).map(k => `<span class="browse-card-keyword" data-keyword="${escapeAttr(k)}" role="button" tabindex="0" aria-label="${escapeAttr(t('browse.card.keyword.aria', { keyword: k }))}">${escapeHtml(k)}</span>`).join('')}</div>`
         : ''
 
-      const thumbHtml = d.thumbnailLink
-        ? `<img class="browse-card-thumb" src="${escapeAttr(d.thumbnailLink)}" alt="${escapeAttr(t('browse.card.thumb.alt', { title: d.title }))}" loading="lazy">`
+      // Parsed and escaped as the info panel's links are (`httpUrlOrNull`).
+      const thumbSrc = httpUrlOrNull(d.thumbnailLink)
+      const thumbHtml = thumbSrc
+        ? `<img class="browse-card-thumb" src="${escapeHtml(thumbSrc)}" alt="${escapeAttr(t('browse.card.thumb.alt', { title: d.title }))}" loading="lazy">`
         : ''
 
       const downloadBtn = isDownloadAvailable()

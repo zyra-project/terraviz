@@ -20,6 +20,7 @@
 
 import { t } from '../../../../i18n'
 import { getRegionNames } from '../../../../data/regions'
+import { httpUrlOrNull } from '../../../domUtils'
 import { publisherSend, handleSessionError } from '../../api'
 import { fetchFeatures } from '../../features'
 import { renderMatchBadge, toDisplayScore } from './match-badge'
@@ -760,14 +761,23 @@ export function renderEventDetail(event: ReviewEvent, cb: EventDetailCallbacks):
   if (suggest) pane.append(suggest)
 
   // --- Meta strip: source / first observed / detail ---
-  const sourceLink = document.createElement('a')
-  sourceLink.className = 'publisher-events-source-link'
-  sourceLink.href = event.source.url
-  sourceLink.target = '_blank'
-  sourceLink.rel = 'noopener noreferrer'
-  sourceLink.textContent = `${event.source.name} ↗`
+  // The source URL comes from a feed. Ingest holds it to http(s); it is
+  // checked here too, and one that is not stays a name with no link.
+  // With no link, the name is an ordinary meta value, styled as its
+  // neighbours are rather than as a link.
+  const sourceHref = httpUrlOrNull(event.source.url)
+  let source: HTMLElement | string = event.source.name
+  if (sourceHref) {
+    const link = document.createElement('a')
+    link.className = 'publisher-events-source-link'
+    link.href = sourceHref
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.textContent = `${event.source.name} ↗`
+    source = link
+  }
   const meta = el('div', 'publisher-events-meta')
-  meta.append(metaField(t('publisher.events.source'), sourceLink))
+  meta.append(metaField(t('publisher.events.source'), source))
   if (event.source.publishedAt ?? event.occurredStart) {
     meta.append(metaField(t('publisher.events.occurred'), event.occurredStart ?? event.source.publishedAt ?? ''))
   }

@@ -39,12 +39,14 @@ async function main(): Promise<number> {
   const uploadId = getFlag(argv, 'upload-id')
   const errorSummary = getFlag(argv, 'error-summary') ?? 'Transcode failed.'
 
+  // A rejected value is printed through JSON.stringify, so a newline in
+  // a dispatch payload cannot start a workflow command in the log.
   if (!datasetId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(datasetId)) {
-    console.error(`error: --dataset-id must be a 26-char ULID; got ${datasetId ?? '(missing)'}`)
+    console.error(`error: --dataset-id must be a 26-char ULID; got ${datasetId === null ? '(missing)' : JSON.stringify(datasetId)}`)
     return 1
   }
   if (!uploadId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(uploadId)) {
-    console.error(`error: --upload-id must be a 26-char ULID; got ${uploadId ?? '(missing)'}`)
+    console.error(`error: --upload-id must be a 26-char ULID; got ${uploadId === null ? '(missing)' : JSON.stringify(uploadId)}`)
     return 1
   }
 

@@ -21,6 +21,7 @@
 
 import { t } from '../../i18n'
 import { renderMarkdown } from '../../services/markdownRenderer'
+import { httpUrlOrNull } from '../domUtils'
 import '../../styles/blog.css'
 
 /** The lean host-org identity from `GET /api/v1/node-profile`. */
@@ -191,13 +192,17 @@ function renderPost(post: PublicPost): HTMLElement {
   if (post.event) {
     const cite = el('p', { className: 'blog-post-citation' })
     cite.append(t('blog.public.citation') + ' ')
-    const link = el('a', {
-      href: post.event.sourceUrl,
-      textContent: `${post.event.title} — ${post.event.sourceName}`,
-    })
-    link.target = '_blank'
-    link.rel = 'noopener noreferrer'
-    cite.append(link)
+    const label = `${post.event.title} — ${post.event.sourceName}`
+    // Held to http(s) here as well as on ingest, as this page's images are.
+    const sourceHref = httpUrlOrNull(post.event.sourceUrl)
+    if (sourceHref) {
+      const link = el('a', { href: sourceHref, textContent: label })
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      cite.append(link)
+    } else {
+      cite.append(label)
+    }
     wrap.append(cite)
   }
 

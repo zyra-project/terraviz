@@ -741,6 +741,36 @@ describe('handleSend streaming', () => {
     })
   })
 
+  it('cites an event whose source is not an http(s) URL as text, with no link', async () => {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      yield {
+        type: 'action' as const,
+        action: {
+          type: 'event-citation' as const,
+          eventId: 'EVT_2',
+          title: 'A cited event',
+          sourceName: 'Somewhere',
+          sourceUrl: 'javascript:alert(1)',
+        },
+      }
+      yield { type: 'done' as const, fallback: false }
+    })
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'cite something'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await until(() => document.querySelector('.chat-event-citation') !== null, 'the citation card')
+    const card = document.querySelector('.chat-event-citation')!
+    expect(card.querySelector('.chat-event-source')!.textContent).toBe('Somewhere')
+    expect(card.querySelector('a')).toBeNull()
+  })
+
   it('suppresses the eager set-time error when a Load is pending in the same message', async () => {
     // An Orbit current-event card streams Load + Fly + Seek together at app
     // start; the seek is deferred until the Load tap, so flagging "no video
