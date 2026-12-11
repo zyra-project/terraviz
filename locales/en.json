@@ -2187,6 +2187,8 @@
   "tour.question.answer.aria": "Answer {n}",
   "tour.question.continue": "Continue",
   "tour.question.loading": "Loading question…",
+  "tour.stepCounter.aria": "Step {current} of {total}",
+  "tour.stepCounter.label": "{current} / {total}",
   "tour.stop.aria": "Stop tour",
   "tour.task.env.borders": "Borders → {state}",
   "tour.task.env.clouds": "Clouds → {state}",
