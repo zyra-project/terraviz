@@ -293,5 +293,5 @@ not individually documented):
 | `src/i18n/persistence.ts` | Locale-preference persistence — mirrors `src/utils/viewPreferences.ts` |
 | `src/i18n/format.ts` | Locale-aware formatting helpers (numbers, dates, lists) |
 | `src/i18n/applyI18nAttributes.ts` | DOM walker that translates static markup carrying `data-i18n` attributes |
-| `src/i18n/rtl.ts` | RTL locale set + `<html dir>` resolution |
+| `src/i18n/rtl.ts` | RTL locale set + `<html dir>` resolution, and `isolate()`, which wraps text in FSI…PDI so it takes its direction from its own first strong character. Use it for text with no letters, such as a `1 / 3` counter, which an RTL page otherwise lays out as `3 / 1`. It works on a 2D canvas too, which `dir` does not reach |
 | `src/i18n/screenshotTrace.ts` | Build-flag-gated (`VITE_I18N_TRACE`) recorder — `t()` mirrors every resolved key onto `window.__i18nTrace` for the Weblate screenshot-capture pipeline (`docs/WEBLATE_SCREENSHOT_SYNC_PLAN.md`); tree-shakes out of normal builds |
