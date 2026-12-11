@@ -8,6 +8,7 @@ import { basename, resolve } from 'node:path'
 import {
   build,
   diffAgainstSource,
+  isTranslated,
   LocaleBuildError,
   readExplanations,
   renderEntryModule,
@@ -283,6 +284,32 @@ describe('renderLocaleModule', () => {
     const b = renderLocaleModule('es', { 'a.key': 'A', 'b.key': 'B' })
     expect(a).toEqual(b)
   })
+
+  it('leaves out empty values so the runtime falls back to English', () => {
+    // Weblate writes an untranslated string as "". Emitted as-is, it
+    // would win `active[key] ?? en[key]` and render blank.
+    const out = renderLocaleModule('kab', {
+      'app.title': '',
+      'tools.section.view': 'Askan',
+    })
+    expect(out).not.toContain('"app.title"')
+    expect(out).not.toContain('""')
+    expect(out).toContain('"tools.section.view": "Askan"')
+  })
+
+  it('keeps a whitespace-only value (a translator typed it)', () => {
+    const out = renderLocaleModule('es', { 'app.title': ' ' })
+    expect(out).toContain('"app.title": " "')
+  })
+})
+
+describe('isTranslated', () => {
+  it('treats only a non-empty string as a translation', () => {
+    expect(isTranslated('Askan')).toBe(true)
+    expect(isTranslated(' ')).toBe(true)
+    expect(isTranslated('')).toBe(false)
+    expect(isTranslated(undefined)).toBe(false)
+  })
 })
 
 describe('build', () => {
@@ -310,6 +337,23 @@ describe('build', () => {
     expect(out.warnings.length).toBeGreaterThan(0)
     // 2 canonicalized JSON inputs + 1 entry module + 1 non-source locale
     expect(out.files.length).toBe(4)
+  })
+
+  it('keeps an empty value in the JSON but not in the module, and counts it as untranslated', () => {
+    const dir = tmpLocalesDir({
+      'en.json': { 'app.title': 'Terraviz', 'browse.search': 'Search' },
+      'kab.json': { 'app.title': '', 'browse.search': 'Nadi' },
+    })
+    const byName = new Map(build(dir).files.map((f) => [basename(f.path), f.contents]))
+    // The JSON round-trips through Weblate, which writes "" for an
+    // untranslated string. Dropping it there would churn every sync.
+    expect(byName.get('kab.json')).toContain('"app.title": ""')
+    // The runtime bundle omits it, so `t()` falls through to English.
+    const mod = byName.get('messages.kab.ts') ?? ''
+    expect(mod).not.toContain('"app.title"')
+    expect(mod).toContain('"browse.search": "Nadi"')
+    // Coverage and the bundle use the same test: 1 of 2 translated.
+    expect(byName.get('messages.ts')).toContain('"kab": 0.5000,')
   })
 
   it('throws on orphan key in non-source locale', () => {

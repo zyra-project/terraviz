@@ -147,6 +147,13 @@ messages.en[key] → raw key string` (with a one-time dev console
 warning, gated behind `__BUNDLED_DEV__` so it dead-code-eliminates
 in production).
 
+An empty value counts as missing. Weblate writes an untranslated
+string as `""`, so `scripts/generate-locales.ts` leaves empty values
+out of each generated `messages.<locale>.ts` (the checked-in JSON
+keeps them). Without that, `??` would take the `""` and render a
+blank label instead of the English one. The coverage figure that
+gates the picker uses the same `isTranslated` test.
+
 ### Key naming
 
 Flat dotted keys, namespaced by surface:

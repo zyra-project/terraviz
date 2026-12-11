@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import {
   __installMessagesForTests,
   __resetI18nForTests,
+  enMessages,
   getLocale,
   initI18n,
   interpolate,
@@ -12,6 +13,7 @@ import {
   setLocale,
   t,
   SOURCE_LOCALE,
+  SUPPORTED_LOCALES,
 } from './index'
 
 describe('i18n runtime', () => {
@@ -57,6 +59,25 @@ describe('i18n runtime', () => {
       // Wave 1 populated en.json).
       __installMessagesForTests('es', {})
       expect(t('app.title' as never)).toBe('Terraviz')
+    })
+
+    it('renders English, not a blank, for every key a shipped locale leaves untranslated', async () => {
+      // Runs over the real generated bundles. Weblate stores an
+      // untranslated string as "" (locales/kab.json holds hundreds);
+      // the codegen has to leave those out, because `??` treats ""
+      // as a value. Counts by locale so a failure names the culprit.
+      const blanks: Record<string, number> = {}
+      for (const locale of SUPPORTED_LOCALES) {
+        if (locale === SOURCE_LOCALE) continue
+        await setLocale(locale)
+        for (const key of Object.keys(enMessages)) {
+          if (enMessages[key] !== '' && t(key as never) === '') {
+            blanks[locale] = (blanks[locale] ?? 0) + 1
+          }
+        }
+        __resetI18nForTests()
+      }
+      expect(blanks).toEqual({})
     })
 
     it('interpolates params when supplied', () => {

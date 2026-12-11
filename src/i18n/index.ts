@@ -92,6 +92,12 @@ export function getLocale(): Locale {
  *   2. English (universal fallback)
  *   3. The key itself (so missing translations surface visibly)
  *
+ * `??` is enough to reach English because an untranslated key is
+ * absent from a generated locale bundle, never `''`: Weblate stores
+ * untranslated strings as empty values, and the codegen leaves
+ * those out (`renderLocaleModule` in `scripts/generate-locales.ts`).
+ * A bundle that carried `''` would render a blank label here.
+ *
  * The generic constraint narrows to `MessageKey` once `en.json`
  * has entries; while `en.json` is empty, `MessageKey` widens to
  * `string` so callers and tests aren't blocked.
