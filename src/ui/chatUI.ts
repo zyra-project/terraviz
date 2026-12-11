@@ -2550,6 +2550,20 @@ export function chatWouldCoverNotice(): boolean {
 }
 
 /**
+ * Close Orbit where it now covers a data notice the visitor has just
+ * opened. Above a short notice there can be room for Orbit, and none
+ * once the notice opens, so the text the visitor asked to read would
+ * open under it (`placeChatPanel`). Orbit gives way as it does when
+ * the visitor opens the dataset's details: closed to its button, with
+ * the conversation and anything typed kept, and focus left on the
+ * notice's button (`docs/DATA_DISCLAIMER_PLAN.md`, question 26).
+ * Opening Orbit again over the notice is still the visitor's choice.
+ */
+export function yieldToNotice(): void {
+  if (isOpen && chatWouldCoverNotice()) closeChat()
+}
+
+/**
  * Offer Orbit rather than open it: show its button, in an embed too
  * (where `chat=1` would otherwise be needed for it), and leave `query`
  * in its input for when the visitor opens it. What `orbit=open` does

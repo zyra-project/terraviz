@@ -18,6 +18,7 @@ import {
   setRatingsEnabled,
   chatWouldCoverNotice,
   offerChat,
+  yieldToNotice,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
 import { until } from '../test-utils'
@@ -359,8 +360,53 @@ describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', (
   const input = () => document.getElementById('chat-input') as HTMLTextAreaElement
 
   afterEach(() => {
+    closeChat()
     document.body.classList.remove('embed-show-chat')
     setOrbitAvailable(true)
+  })
+
+  it('asks the same question placing Orbit does, at the edge of the room', () => {
+    // 232 px is the last top that leaves 160 px usable (232 - 8 - 64);
+    // a pixel less and Orbit no longer fits above the notice. The panel
+    // is placed through the page's own resize path, so the two answers
+    // cannot drift apart unnoticed.
+    initChatUI(makeCallbacks())
+    const panel = infoPanel(232)
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(false)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(true)
+    panel.getBoundingClientRect = () =>
+      ({ top: 231, bottom: 381, height: 150, left: 0, right: 300, width: 300, x: 0, y: 231 }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(true)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(false)
+  })
+
+  it('closes Orbit when a notice opened under it leaves it no room, keeping what was typed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(200)
+    openChat()
+    input().value = 'half a question'
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+    expect(input().value).toBe('half a question')
+  })
+
+  it('leaves Orbit open where it still fits above the notice, or is already closed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(500)
+    openChat()
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeChat()
+    cb.announce.mockClear()
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200)
+    yieldToNotice()
+    expect(cb.announce).not.toHaveBeenCalled()
   })
 
   it('reports a noticed panel with too little room above it', () => {

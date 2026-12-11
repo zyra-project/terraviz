@@ -582,6 +582,18 @@ describe('createDataNoticeStrip', () => {
     expect(button(strip).querySelector('.data-notice-dataset')!.textContent).toBe(', ·\u00a0for HRRR Smoke')
   })
 
+  it('tells the page when the visitor opens or closes the text, never when it opens itself', () => {
+    const toggles: boolean[] = []
+    const strip = createDataNoticeStrip({ storage, announce: hear, onToggle: (open) => toggles.push(open) })
+    // A first contact opens the text by itself.
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+    expect(toggles).toEqual([])
+    button(strip).click()
+    button(strip).click()
+    expect(toggles).toEqual([false, true])
+  })
+
   it('remembers a held wording as seen only once the screen lifts on it', () => {
     const key = noticeWordingKey(GSL)
     const strip = createDataNoticeStrip({ storage, announce: hear, held: true })

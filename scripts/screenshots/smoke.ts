@@ -657,6 +657,25 @@ const checks: Check[] = [
       await page.locator('#chat-panel').waitFor({ state: 'visible' })
       const seeded = await page.locator('#chat-input').inputValue()
       assert(seeded.length > 0, 'embed at 320x256: the link\'s question should be waiting in Orbit\'s input')
+
+      // Above a closed notice there is room for Orbit, and none once
+      // the visitor opens it: Orbit gives way rather than cover the
+      // text they asked to read, and focus stays on the notice.
+      await page.setViewportSize({ width: 812, height: 375 })
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const toggle = page.locator('.data-notice-toggle')
+      if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      assert(await page.locator('#chat-panel').isHidden(), '812x375: Orbit should close when the notice opened under it leaves it no room')
+      const opened = await noticeHits(page)
+      assert(opened.every(h => h === 'notice'), `812x375: nothing should cover the notice the visitor opened: ${opened.join(', ')}`)
+      assert(await toggle.evaluate(el => el === document.activeElement), '812x375: focus should stay on the notice\'s button')
     },
   },
   {

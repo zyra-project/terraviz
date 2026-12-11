@@ -38,7 +38,7 @@ import {
 import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
-import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat } from './ui/chatUI'
+import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat, yieldToNotice } from './ui/chatUI'
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
@@ -357,7 +357,12 @@ class InteractiveSphere {
    *  what the panels show applies again. Its announcements are held
    *  while the loading screen is up, which it is from the first paint,
    *  and released as the screen fades (`setLoading`). */
-  private readonly noticeStrip = createDataNoticeStrip({ held: true })
+  private readonly noticeStrip = createDataNoticeStrip({
+    held: true,
+    // The visitor opening the notice's text under Orbit closes Orbit,
+    // where Orbit no longer fits above it.
+    onToggle: (expanded) => { if (expanded) yieldToNotice() },
+  })
   private infoPanelRequested: InfoPanelMode = 'hidden'
   /** Stops measuring the tour's controls for the strip's dock. */
   private stopTourDockWatch: (() => void) | null = null

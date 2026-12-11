@@ -2165,6 +2165,19 @@ Decided after 1a (16 and 18 are still open, below):
     covers most of the 40 px the height cap leaves it. The notice stays
     on screen, which is the requirement, and the description scrolls
     and can be closed.
+26. **Orbit open when the visitor opens the notice.** Decided by the
+    maintainer on 2026-12-11, after the Federation reviewer found it:
+    above a short notice there can be room for Orbit, and none once
+    the visitor presses "Read full notice", so Orbit's panel dropped
+    back over the very text they asked to read, at 640 × 360 and
+    812 × 375, whoever had opened Orbit. Now Orbit closes to its
+    button there, as it does when the visitor opens the dataset's
+    details, with the conversation and anything typed kept and focus
+    left on the notice's button (`yieldToNotice`, through the strip's
+    `onToggle`). Only the visitor's press does it: the strip opening
+    itself on first contact never closes Orbit, and where Orbit still
+    fits above the opened notice it stays. The alternative weighed was
+    to leave it and document it.
 
 Still open:
 

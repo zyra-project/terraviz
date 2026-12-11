@@ -522,6 +522,11 @@ export interface DataNoticeStripDeps {
   /** Start with announcements held, as the page does while its
    *  loading screen is up at boot. */
   held?: boolean
+  /** Called after the visitor opens or closes the full text with the
+   *  button, with whether it is now open. Never for the strip opening
+   *  itself on first contact: the page uses it to clear what would
+   *  cover the text the visitor asked for. */
+  onToggle?: (expanded: boolean) => void
   doc?: Document
 }
 
@@ -673,7 +678,10 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   // resize, a zoom, the panel's height cap.
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => requestScrollCheck()).observe(text)
 
-  button.addEventListener('click', () => setExpanded(!expanded))
+  button.addEventListener('click', () => {
+    setExpanded(!expanded)
+    deps.onToggle?.(expanded)
+  })
 
   /** The panels a wording is on, after its label: "· panels 2 and 3",
    *  wrapping as one phrase so the dot never ends a line alone, with
