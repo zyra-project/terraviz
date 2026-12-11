@@ -46,6 +46,7 @@ vi.mock('../utils/deviceCapability', () => ({
 }))
 
 import { TourEngine } from './tourEngine'
+import { updateTourProgress } from '../ui/tourUI'
 import { __installMessagesForTests, __resetI18nForTests, t } from '../i18n'
 import { until } from '../test-utils'
 
@@ -341,6 +342,7 @@ describe('TourEngine', () => {
 
       // Four tasks, four counter updates, not one announcement.
       expect(engine.state).toBe('stopped')
+      expect(updateTourProgress).toHaveBeenCalledTimes(4)
       expect(cb.announce).not.toHaveBeenCalled()
     })
 
@@ -369,7 +371,7 @@ describe('TourEngine', () => {
       expect(said(cb)).toHaveLength(2)
     })
 
-    it('says the position after Next, then the next section as it plays', async () => {
+    it('answers Next with the section, not a second number, when the section speaks at once', async () => {
       const cb = makeCallbacks()
       const engine = new TourEngine(makeTour([
         { pauseForInput: '' },
@@ -383,12 +385,14 @@ describe('TourEngine', () => {
       vi.mocked(cb.announce).mockClear()
 
       engine.next()
-      // Said at the press, before the section it resumed plays.
-      expect(said(cb)).toEqual(['Step 2 of 4'])
+      // Owed, not said at the press.
+      expect(cb.announce).not.toHaveBeenCalled()
 
+      // `until` polls on a timer queued after the one the press owes,
+      // so by the time the second pause is seen, that one has run or
+      // been dropped.
       await until(() => engine.state === 'paused' && engine.currentIndex === 3, 'the second pause')
       expect(said(cb)).toEqual([
-        'Step 2 of 4',
         'Second section',
         t('tour.announce.paused', { step: 'Step 4 of 4' }),
       ])
@@ -397,7 +401,60 @@ describe('TourEngine', () => {
       await playPromise
     })
 
-    it('says the position after Previous, then the replayed section', async () => {
+    it('says the position after Next when the section opens with a camera move', async () => {
+      let land: () => void = () => {}
+      const renderer = makeRenderer()
+      renderer.flyTo = vi.fn(() => new Promise<void>(resolve => { land = resolve }))
+      const cb = makeCallbacks({ getRenderer: () => renderer })
+      const engine = new TourEngine(makeTour([
+        { pauseForInput: '' },
+        { flyTo: { lat: 10, lon: 20, altmi: 4000, animated: true } },
+        rect('b', 'Second section'),
+        { pauseForInput: '' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the first pause')
+      vi.mocked(cb.announce).mockClear()
+
+      engine.next()
+      await until(() => vi.mocked(cb.announce).mock.calls.length > 0, 'the owed position')
+      // The counter shows the flight, and that is what is said.
+      expect(said(cb)).toEqual(['Step 2 of 4'])
+
+      land()
+      await until(() => engine.state === 'paused' && engine.currentIndex === 3, 'the second pause')
+      expect(said(cb)).toEqual([
+        'Step 2 of 4',
+        'Second section',
+        t('tour.announce.paused', { step: 'Step 4 of 4' }),
+      ])
+
+      engine.stop()
+      await playPromise
+    })
+
+    it('drops the owed position when the tour ends', async () => {
+      const cb = makeCallbacks()
+      const engine = new TourEngine(makeTour([
+        { pauseForInput: '' },
+        { envShowClouds: 'on' },
+      ]), cb)
+
+      const playPromise = engine.play()
+      await until(() => engine.state === 'paused', 'the pause')
+      vi.mocked(cb.announce).mockClear()
+
+      engine.next()
+      await playPromise
+      expect(cb.onTourEnd).toHaveBeenCalledOnce()
+      // One turn for the timer the press armed, had it survived.
+      await new Promise(r => setTimeout(r, 0))
+      // The host says "Tour ended"; a step after it would be stale.
+      expect(cb.announce).not.toHaveBeenCalled()
+    })
+
+    it('answers Previous with the replayed section', async () => {
       const cb = makeCallbacks()
       const engine = new TourEngine(makeTour([
         rect('a', 'First section'),
@@ -413,11 +470,12 @@ describe('TourEngine', () => {
       vi.mocked(cb.announce).mockClear()
 
       engine.prev()
-      expect(said(cb)).toEqual(['Step 1 of 4'])
+      expect(cb.announce).not.toHaveBeenCalled()
 
       await until(() => engine.state === 'paused' && engine.currentIndex === 1, 'the replayed pause')
+      // The replayed caption answers the press; the pause line then
+      // carries the position.
       expect(said(cb)).toEqual([
-        'Step 1 of 4',
         'First section',
         t('tour.announce.paused', { step: 'Step 2 of 4' }),
       ])
@@ -437,6 +495,8 @@ describe('TourEngine', () => {
       engine.prev()
       engine.next()
       expect(engine.currentIndex).toBe(0)
+      // One turn for a timer either press might have armed.
+      await new Promise(r => setTimeout(r, 0))
       expect(cb.announce).not.toHaveBeenCalled()
 
       engine.stop()
@@ -470,7 +530,7 @@ describe('TourEngine', () => {
 
     it("speaks the visitor's language", async () => {
       __installMessagesForTests('es', {
-        'tour.announce.paused': '{step}. Recorrido en pausa.',
+        'tour.announce.paused': 'Recorrido en pausa. {step}.',
         'tour.stepCounter.aria': 'Paso {current} de {total}',
       })
       const cb = makeCallbacks()
@@ -481,10 +541,10 @@ describe('TourEngine', () => {
 
       const playPromise = engine.play()
       await until(() => engine.state === 'paused', 'the pause')
-      engine.next()
 
-      expect(said(cb)).toEqual(['Paso 1 de 2. Recorrido en pausa.', 'Paso 2 de 2'])
+      expect(said(cb)).toEqual(['Recorrido en pausa. Paso 1 de 2.'])
 
+      engine.stop()
       await playPromise
     })
   })

@@ -36,6 +36,7 @@ describe('tourCaptionText', () => {
     ['tags the parser shows as text', 'Use <b>bold</b> & <script>x</script>'],
     ['a caption that spells out an entity', 'Write &lt; for <'],
     ['quotes', 'The "middle of the road" scenario\'s path'],
+    ['tag-shaped text split by markup', '<sc<i>ript>alert(1)</sc</i>ript>'],
   ])('says what the box shows: %s', (_name, caption) => {
     expect(tourCaptionText(caption)).toBe(onScreen(caption))
   })

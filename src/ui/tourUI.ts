@@ -294,21 +294,19 @@ function parseCaptionMarkup(raw: string): string {
  * parser escapes shows on screen as "<b>" and is said as "<b>"; a
  * `<color=…>` it drops is in neither. Line breaks become spaces,
  * because the caption is announced as one line.
+ *
+ * The words come out through the browser's own parser, into an inert
+ * `<template>`, not a regex tag-strip and hand-written entity decode.
+ * That chain is the pattern CodeQL flags (see `htmlToPlainText` in
+ * `vrTourOverlay.ts`), and the parser decodes each entity exactly
+ * once, as the rendered box does.
  */
 export function tourCaptionText(raw: string): string {
-  return parseCaptionMarkup(raw)
-    .replace(/<br>/g, ' ')
-    // Every tag left is one the parser wrote (`em`, `span`). The
-    // caption's own angle brackets are entities by now.
-    .replace(/<[^>]*>/g, '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    // Last, so a caption that spells out "&lt;" is decoded only once.
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const parsed = document.createElement('template')
+  // `<br>` is the only tag the parser writes as a bare literal, and
+  // the caption's own angle brackets are entities by now.
+  parsed.innerHTML = parseCaptionMarkup(raw).replace(/<br>/g, ' ')
+  return (parsed.content.textContent ?? '').replace(/\s+/g, ' ').trim()
 }
 
 /** Get or create the tour overlay container (lives inside #ui). */

@@ -166,6 +166,10 @@ export class TourEngine {
   // loop to skip its normal index++ at the bottom of the iteration.
   private indexOverridden = false
 
+  // The position Previous or Next owes the visitor, waiting to be said
+  // unless the section it resumed says something first.
+  private owedPosition: ReturnType<typeof setTimeout> | null = null
+
 
   // Active audio element for playAudio/stopAudio
   private activeAudio: HTMLAudioElement | null = null
@@ -304,7 +308,7 @@ export class TourEngine {
     this.index++
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
-    this.announcePosition()
+    this.owePosition()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -358,7 +362,7 @@ export class TourEngine {
     this.index = segmentStart
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
-    this.announcePosition()
+    this.owePosition()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -384,6 +388,7 @@ export class TourEngine {
 
   /** Clean up all tour-created overlays and media. */
   private cleanup(): void {
+    this.cancelOwedPosition()
     hideAllTourTextBoxes()
     hideAllTourImages()
     hideAllTourVideos()
@@ -461,36 +466,63 @@ export class TourEngine {
   //
   // - each caption as it appears, since the overlay container is not
   //   a live region and nothing moves focus to it;
-  // - the position and the pause together, wherever the tour waits
-  //   for them (`pauseAndWait`);
-  // - the new position after Previous or Next.
+  // - the position and the pause together at each pause that waits
+  //   for the Continue button (`pauseForInput`, and audio the browser
+  //   would not start without a press). A `question` task also waits
+  //   for the visitor and says nothing yet;
+  // - the new position after Previous or Next, unless the section it
+  //   resumed says something first (`owePosition`).
   //
   // Never the position from the run loop's per-task updates. The
   // counter counts tasks, including camera moves and loads nobody
   // sees, so announcing those would read "Step 4 of 42, Step 5 of
-  // 42…" over the captions. The position said is always the one the
-  // visible counter shows at that moment.
+  // 42…" over the captions. Any position said is read when it is
+  // said, so it is the one the visible counter shows at that moment.
 
   /** The step counter's spoken form ("Step 5 of 42") for now. */
   private spokenStep(): string {
     return tourStepCounterText(this.index, this.tasks.length).spoken
   }
 
-  /** Say a caption the tour just put on screen, as plain words. */
+  /** Say a caption the tour just put on screen, as plain words. It
+   *  answers a press of Previous or Next, so it settles the position
+   *  that press owes. */
   private announceCaption(caption: string): void {
     const text = tourCaptionText(caption)
-    if (text) this.callbacks.announce(text)
+    if (!text) return
+    this.cancelOwedPosition()
+    this.callbacks.announce(text)
   }
 
   /**
-   * Say where Previous or Next left the visitor. Only `next()` and
-   * `prev()` call this, and only the visitor's own controls call
-   * those, so this is the status message WCAG 2.1 SC 4.1.3 asks for
-   * after an action, not position chatter.
+   * After Previous or Next, owe the visitor their new position: the
+   * status message WCAG 2.1 SC 4.1.3 asks for after their own action.
+   * Only `next()` and `prev()` call this, and only the tour controls
+   * call those (the 2D bar's Previous / Next, the VR strip's).
+   *
+   * Owed rather than said at the press, because the section a press
+   * resumes often opens with a caption and a pause that run in the
+   * same turn. Said at once, a press there read "Step 18 of 93", the
+   * caption, then "… Step 20 of 93": two numbers for one press, the
+   * first never painted. So the position waits until the resumed
+   * section has run everything it can without waiting (a timer, which
+   * runs after those promise turns), and is dropped if a caption or a
+   * pause line has spoken by then. A section that opens with a camera
+   * move or a load still gets it.
    */
-  private announcePosition(): void {
-    const step = this.spokenStep()
-    if (step) this.callbacks.announce(step)
+  private owePosition(): void {
+    this.cancelOwedPosition()
+    this.owedPosition = setTimeout(() => {
+      this.owedPosition = null
+      const step = this.spokenStep()
+      if (step) this.callbacks.announce(step)
+    }, 0)
+  }
+
+  private cancelOwedPosition(): void {
+    if (this.owedPosition === null) return
+    clearTimeout(this.owedPosition)
+    this.owedPosition = null
   }
 
   // ── Telemetry helpers ──────────────────────────────────────────────
@@ -798,7 +830,9 @@ export class TourEngine {
     // follows its captions in the same frame, and the host's live
     // region keeps only the last few lines one frame says
     // (`announcePolite`), so a separate position line would cost a
-    // caption on a pause that shows several.
+    // caption on a pause that shows several. It also settles any
+    // position Previous or Next still owes.
+    this.cancelOwedPosition()
     this.callbacks.announce(t(announcement, { step: this.spokenStep() }))
     await new Promise<void>(resolve => { this.resumeResolver = resolve })
   }
