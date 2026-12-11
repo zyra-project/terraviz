@@ -282,6 +282,23 @@ export class TourEngine {
     updateTourPlayState(false)
   }
 
+  /**
+   * Wait for play / next / prev / stop to release the tour.
+   *
+   * Two waits can stand at once. An `asynchronous` playAudio is not
+   * awaited, so when the browser blocks it, its `pauseAndWait` and the
+   * run loop's own paused wait both sit on the one resolver. Each used
+   * to overwrite the other: Continue then released only the last, so
+   * the blocked audio was never retried, or the run loop never woke
+   * and the tour hung. Releasing them together keeps both.
+   */
+  private waitForResume(): Promise<void> {
+    return new Promise<void>(resolve => {
+      const earlier = this.resumeResolver
+      this.resumeResolver = earlier ? () => { earlier(); resolve() } : resolve
+    })
+  }
+
   /** Cancel any active pauseSeconds timer and resolve its promise. */
   private cancelPauseTimer(): void {
     if (this.pauseTimer) {
@@ -417,7 +434,7 @@ export class TourEngine {
       if (this.isStopped()) return
       if (this._state === 'paused') {
         // Wait for resume (next/prev/play will resolve this)
-        await new Promise<void>(resolve => { this.resumeResolver = resolve })
+        await this.waitForResume()
         if (this.isStopped()) return
         // next()/prev() already set the index — restart iteration
         if (this.indexOverridden) {
@@ -834,7 +851,7 @@ export class TourEngine {
     // position Previous or Next still owes.
     this.cancelOwedPosition()
     this.callbacks.announce(t(announcement, { step: this.spokenStep() }))
-    await new Promise<void>(resolve => { this.resumeResolver = resolve })
+    await this.waitForResume()
   }
 
   private async execPauseSeconds(seconds: number): Promise<void> {

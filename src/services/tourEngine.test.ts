@@ -528,6 +528,41 @@ describe('TourEngine', () => {
       }
     })
 
+    it('keeps its promise for audio that plays alongside the tour', async () => {
+      // An `asynchronous` playAudio is not awaited, so its blocked
+      // pause and the run loop's own wait both stand at once. Continue
+      // has to release both, or the sound the line promised never
+      // starts.
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+        .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+        .mockResolvedValue(undefined)
+      try {
+        const cb = makeCallbacks()
+        const engine = new TourEngine(makeTour([
+          { playAudio: { filename: 'narration.mp3', asynchronous: true } },
+          { envShowClouds: 'on' },
+          rect('a', 'After the sound'),
+          { pauseForInput: '' },
+        ]), cb)
+
+        const playPromise = engine.play()
+        await until(
+          () => said(cb).includes(t('tour.announce.audioBlocked', { step: 'Step 1 of 4' })),
+          'the audio-blocked pause',
+        )
+
+        await engine.play()
+        await until(() => play.mock.calls.length === 2, 'the retried audio')
+        await until(() => engine.state === 'paused' && engine.currentIndex === 3, 'the next pause')
+        expect(said(cb).at(-2)).toBe('After the sound')
+
+        engine.stop()
+        await playPromise
+      } finally {
+        play.mockRestore()
+      }
+    })
+
     it("speaks the visitor's language", async () => {
       __installMessagesForTests('es', {
         'tour.announce.paused': 'Recorrido en pausa. {step}.',
