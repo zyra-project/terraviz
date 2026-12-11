@@ -2111,6 +2111,51 @@ Decided after 1a (16 and 18 are still open, below):
     caller refused while the row shows a notice); or accept it, as
     question 17 accepts an author's steps, and record the resolved
     notice of every row such a step touches.
+20. **`orbit=open` where Orbit would cover a notice.** Decided by the
+    maintainer on 2026-12-11, on the Federation reviewer's
+    recommendation: where Orbit's panel has no usable height above a
+    noticed panel, `orbit=open` shows the Orbit button instead of
+    opening the panel, in embed mode too, so no parameter covers a
+    notice. A visitor who opens Orbit there still gets the fallback
+    (Orbit over the info panel until they close it). The options
+    weighed: keep the fallback for the parameter too, which the grammar
+    had stated; keep Orbit above the notice at any height, which makes
+    it unusable at 400 % (WCAG 1.4.10); or collapse the notice text
+    when Orbit opens, which takes the full text away on first contact
+    and still fails at 400 %. The WordPress plugin's
+    `src/Embed/UrlBuilder.php` can compose `orbit=open`, but no
+    shortcode, block or renderer passes its `orbit_open` flag (checked
+    at `cdb6193`), so plugin embeds are unaffected; `poster/` composes
+    it in its iframes.
+21. **A lingering picture's dataset, on screen.** Decided by the
+    maintainer on 2026-12-11: while a picture stays on a panel whose
+    header names another dataset (a load in flight, or one that
+    failed), the strip shows that picture's dataset visibly, not only
+    in the button's accessible name. The header points a sighted
+    visitor at the wrong dataset in that case. `strip` mode, where no
+    header names another dataset, keeps the name for screen readers
+    only.
+22. **A failed load keeps its own notice.** Decided by the maintainer
+    on 2026-12-11: after a load fails, the strip keeps the failed
+    dataset's notice beside the one for the picture still up, since
+    the header still describes the failed dataset and a notice that
+    errs toward showing is the safer failure.
+23. **The notice keeps its keys, button included.** Decided by the
+    maintainer on 2026-12-11: `#data-notice`, not only its scrolling
+    text, is a region the playback shortcuts leave alone, as Copilot
+    asked on #553, so Home and End on its button do not seek. On that
+    button the arrows do nothing, where on other buttons they step the
+    video.
+24. **An author-placed tour caption at 812 × 375.** Confirmed by the
+    maintainer on 2026-12-11: an open noticed panel can cover part of
+    a caption on a short landscape screen, since the notice must not
+    be covered and the case is narrow. A phone held upright already
+    moves its caption sheet above the panel.
+25. **The description at 400 %.** Confirmed by the maintainer on
+    2026-12-11: at 320 × 256 with the description open, the Tools bar
+    covers most of the 40 px the height cap leaves it. The notice stays
+    on screen, which is the requirement, and the description scrolls
+    and can be closed.
 
 Still open:
 
