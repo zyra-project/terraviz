@@ -134,9 +134,21 @@ export function plural(
   forms: PluralForms,
   params?: Readonly<Record<string, string | number>>,
 ): string {
-  const cat = new Intl.PluralRules(activeLocale).select(count)
-  const key = forms[cat] ?? forms.other
+  let key = pluralKey(activeLocale, count, forms)
+  // No translation for that form means `t()` will render English, so
+  // English rules have to choose the form. Categories differ between
+  // languages: Kabyle and French put 0 in `one`, and English `one`
+  // forms often say a literal "1" ("1 dataset"), so keeping the
+  // active locale's category would show "1 dataset" for zero results.
+  if (activeLocale !== SOURCE_LOCALE && activeMessages[key] === undefined) {
+    key = pluralKey(SOURCE_LOCALE, count, forms)
+  }
   return t(key as MessageKey, { count, ...(params ?? {}) })
+}
+
+function pluralKey(locale: Locale, count: number, forms: PluralForms): MessageKey {
+  const cat = new Intl.PluralRules(locale).select(count)
+  return forms[cat] ?? forms.other
 }
 
 export interface PluralForms {

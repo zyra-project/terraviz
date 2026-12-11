@@ -77,7 +77,10 @@ describe('i18n runtime', () => {
         }
         __resetI18nForTests()
       }
-      expect(blanks).toEqual({})
+      expect(
+        blanks,
+        'blank labels; if src/i18n/messages.*.ts predate this check, run `npm run locales`',
+      ).toEqual({})
     })
 
     it('interpolates params when supplied', () => {
@@ -116,6 +119,32 @@ describe('i18n runtime', () => {
     it('falls back to "other" if the chosen form is not provided', () => {
       __installMessagesForTests('en', { 'count.other': '{count} items' })
       expect(plural(1, { other: 'count.other' as never })).toBe('1 items')
+    })
+
+    describe('when the active locale lacks the chosen form', () => {
+      // Kabyle's CLDR rules put 0 in `one`; English's put it in
+      // `other`. English `browse.count.one` is the literal "1 dataset".
+      const forms = {
+        one: 'browse.count.one' as never,
+        other: 'browse.count.other' as never,
+      }
+
+      it('picks the English form by English rules, so zero never reads "1 dataset"', () => {
+        expect(new Intl.PluralRules('kab').select(0)).toBe('one')
+        __installMessagesForTests('kab', {})
+        expect(plural(0, forms)).toBe('0 datasets')
+        expect(plural(1, forms)).toBe('1 dataset')
+      })
+
+      it('uses a translated form the English category lands on', () => {
+        __installMessagesForTests('kab', { 'browse.count.other': '{count} (kab other)' })
+        expect(plural(0, forms)).toBe('0 (kab other)')
+      })
+
+      it('keeps the active locale\'s rules when that form is translated', () => {
+        __installMessagesForTests('kab', { 'browse.count.one': '{count} (kab one)' })
+        expect(plural(0, forms)).toBe('0 (kab one)')
+      })
     })
   })
 
