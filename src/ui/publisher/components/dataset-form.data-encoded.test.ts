@@ -6,7 +6,7 @@ import { renderDatasetForm } from './dataset-form'
 import { renderDatasetEditPage } from '../pages/dataset-edit'
 import type { PublisherDatasetDetail } from '../types'
 import { until } from '../../../test-utils'
-import { primeFeatures } from '../test-features'
+import { primeFeatures } from '../test-helpers'
 
 // The portal reads the node's feature toggles through a module-level
 // cache. Prime it (all on) so that read never leaves the test.

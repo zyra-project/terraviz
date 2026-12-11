@@ -13,6 +13,7 @@ import {
   countByStatus,
 } from './import'
 import { until } from '../../../test-utils'
+import { meFetch } from '../test-helpers'
 
 // Keep the feature toggles deterministic: fetchFeatures otherwise does a
 // live no-store network read (ECONNREFUSED in tests, with racy timing),
@@ -94,35 +95,6 @@ describe('import pure helpers', () => {
     expect(rows[501].status).toBe('error')
   })
 })
-
-/**
- * Stub for the page's `/me` role gate, answering with `role`.
- *
- * The gate is fire-and-forget, and runs only after the feature read
- * resolves. Its last step reads `role` off the parsed body and acts on
- * it in the same synchronous callback, so once `role` has been read the
- * gate has finished — `gateDone` is the signal `render` waits for.
- */
-function meFetch(role: string) {
-  let roleReads = 0
-  const body = {
-    get role() {
-      roleReads++
-      return role
-    },
-  }
-  const fetchFn = vi.fn(
-    async () =>
-      ({
-        ok: true,
-        status: 200,
-        type: 'basic',
-        json: async () => body,
-        text: async () => JSON.stringify({ role }),
-      }) as unknown as Response,
-  )
-  return { fetchFn, gateDone: () => roleReads > 0 }
-}
 
 /**
  * `renderImportPage` with the `/me` role gate stubbed (as `role`) and

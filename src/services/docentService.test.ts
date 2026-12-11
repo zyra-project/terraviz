@@ -60,7 +60,11 @@ const DEFAULT_READS: Record<string, unknown> = {
 beforeEach(() => {
   vi.restoreAllMocks()
   // A test that needs a particular answer spies on `fetch` itself; that
-  // reuses this spy and replaces its implementation.
+  // reuses this spy and replaces its implementation. Do it before the
+  // first `processMessage`: the empty search answer here is a success,
+  // which the pre-search cache keeps (a refusal was not cached), so a
+  // later re-spy for the same query would not be asked — and the reused
+  // spy's `mock.calls` would include the calls made before it.
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const body = DEFAULT_READS[new URL(url, 'http://localhost').pathname]

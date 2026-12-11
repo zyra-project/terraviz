@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetsPage, type DatasetsPageOptions } from './datasets'
-import { primeFeatures } from '../test-features'
+import { meFetch, primeFeatures } from '../test-helpers'
 import { until } from '../../../test-utils'
 
 // The portal reads the node's feature toggles through a module-level
@@ -55,37 +55,6 @@ function jsonResponse(body: unknown): Response {
 }
 
 /**
- * Stub for the page's `/me` create-gate, answering with `role`.
- *
- * The gate is fire-and-forget: `renderDatasetsPage` resolves before it
- * does. Its last step reads `role` off the parsed body and acts on it
- * in the same synchronous callback, so once `role` has been read the
- * gate has finished — `gateDone` is the signal `render` waits for. The
- * body is handed back as an object rather than serialized, because
- * `JSON.stringify` would read the getter itself.
- */
-function meFetch(role: string) {
-  let roleReads = 0
-  const body = {
-    get role() {
-      roleReads++
-      return role
-    },
-  }
-  const fetchFn = vi.fn(
-    async () =>
-      ({
-        ok: true,
-        status: 200,
-        type: 'basic',
-        json: async () => body,
-        text: async () => JSON.stringify({ role }),
-      }) as unknown as Response,
-  )
-  return { fetchFn, gateDone: () => roleReads > 0 }
-}
-
-/**
  * `renderDatasetsPage` with the `/me` create-gate stubbed (as `role`)
  * and waited for, so no test ends with the gate's read still in flight.
  * Unstubbed, that read went to the network and was refused by the
@@ -101,7 +70,7 @@ async function render(
   await renderDatasetsPage(mount, { ...options, meFetchFn: me.fetchFn })
   // `publisherGet` issues its fetch synchronously, so by now the gate
   // has either started or been skipped — a failed list never runs it.
-  if (me.fetchFn.mock.calls.length > 0) {
+  if (me.calls() > 0) {
     await until(me.gateDone, 'the /me create-gate to read the role')
   }
   return me
@@ -131,7 +100,7 @@ describe('renderDatasetsPage', () => {
       { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false },
       'reviewer',
     )
-    expect(me.fetchFn).toHaveBeenCalledOnce()
+    expect(me.calls()).toBe(1)
     expect(mount.querySelector('.publisher-datasets-new-btn')).toBeNull()
   })
 
@@ -145,7 +114,7 @@ describe('renderDatasetsPage', () => {
     )
     // The gate ran and finished (render waited on it), so the button
     // surviving means the gate kept it, not that it hadn't decided yet.
-    expect(me.fetchFn).toHaveBeenCalledOnce()
+    expect(me.calls()).toBe(1)
     expect(mount.querySelector('.publisher-datasets-new-btn')).not.toBeNull()
   })
 

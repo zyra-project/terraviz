@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { escapeHtml, escapeAttr, showBrowseUI, hideBrowseUI, notifyBrowseOpened, refreshBrowseNewSinceBadge, type BrowseCallbacks } from './browseUI'
 import { recordVisit, resetVisitsForTests, LAST_SESSION_STORAGE_KEY } from '../services/visitMemory'
 import type { Dataset } from '../types'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { hashQuery } from '../analytics/hash'
-import { fetchApprovedEvents } from '../services/eventsService'
+import { fetchApprovedEvents, resetEventsCacheForTests } from '../services/eventsService'
 
 // showBrowseUI fetches the approved current events, fire-and-forget, and
-// the client caches the answer for 60 s per module. Fill that cache here,
-// from a stub, so the read never leaves the test or outlives one.
-beforeAll(async () => {
+// the client caches the answer for 60 s. Fill that cache before every
+// test, from a stub, so the read never leaves the test or outlives one.
+// Per test, not per file: 60 s is wall-clock time (or a fake clock a
+// test advances), and a cache that expired mid-file would send the read
+// again from whichever test was running.
+beforeEach(async () => {
+  resetEventsCacheForTests()
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
     new Response(JSON.stringify({ events: [] }), {
       status: 200,

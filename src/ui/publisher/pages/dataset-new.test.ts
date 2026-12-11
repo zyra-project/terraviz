@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetNewPage, dateTimeToIso } from './dataset-new'
 import { suggestedLicense } from '../components/dataset-form'
 import { until } from '../../../test-utils'
-import { primeFeatures } from '../test-features'
+import { primeFeatures } from '../test-helpers'
 
 // The portal reads the node's feature toggles through a module-level
 // cache. Prime it (all on) so that read never leaves the test.

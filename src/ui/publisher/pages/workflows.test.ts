@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { renderWorkflowsPage } from './workflows'
 import type { PublisherWorkflow } from '../workflows-api'
 import { until } from '../../../test-utils'
-import { primeFeatures } from '../test-features'
+import { primeFeatures } from '../test-helpers'
 
 // The portal reads the node's feature toggles through a module-level
 // cache. Prime it (all on) so that read never leaves the test.

@@ -36,3 +36,44 @@ export async function primeFeatures(features: Partial<FeatureMap> = {}): Promise
       }),
   })
 }
+
+/**
+ * Stub for a page's `GET /api/v1/publish/me` role gate, answering with
+ * `role`.
+ *
+ * The gates are fire-and-forget: the page's render resolves before its
+ * gate does. A gate's last step reads `role` off the parsed body and
+ * acts on it in the same synchronous callback, so once `role` has been
+ * read the gate has finished — `gateDone` is the signal to wait for,
+ * with `until()` from src/test-utils.ts. It cannot be true before the
+ * gate has run. The body is handed back as an object rather than
+ * serialized, because `JSON.stringify` would read the getter itself.
+ *
+ * `fetchFn` is a plain function, not a `vi.fn`, so this file stays free
+ * of test-runner imports; wrap it in `vi.fn` to assert on its calls.
+ */
+export function meFetch(role: string): {
+  fetchFn: typeof fetch
+  gateDone: () => boolean
+  calls: () => number
+} {
+  let roleReads = 0
+  let calls = 0
+  const body = {
+    get role() {
+      roleReads++
+      return role
+    },
+  }
+  const fetchFn = (async () => {
+    calls++
+    return {
+      ok: true,
+      status: 200,
+      type: 'basic',
+      json: async () => body,
+      text: async () => JSON.stringify({ role }),
+    } as unknown as Response
+  }) as typeof fetch
+  return { fetchFn, gateDone: () => roleReads > 0, calls: () => calls }
+}

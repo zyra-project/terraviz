@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderEventDetail, type EventDetailCallbacks } from './event-detail'
 import { AUTO_PAIR_THRESHOLD } from './events-model'
 import type { ReviewEvent, ReviewLink } from './events-model'
-import { primeFeatures } from '../../test-features'
+import { primeFeatures } from '../../test-helpers'
 import { until } from '../../../../test-utils'
 
 // The portal reads the node's feature toggles through a module-level
@@ -37,6 +37,13 @@ const flush = () => new Promise<void>(r => setTimeout(r, 0))
  * no suggestions, as it did on the refusal — and waited for: a fetcher's
  * last async step is reading the body, so once every request's body has
  * been read, no chain is left to outlive the test.
+ *
+ * The wait anchors on at least one read having started, so it cannot
+ * pass on arrival. That holds because every event these tests use has a
+ * title, which always offers the video sources, and `renderEventDetail`
+ * starts its fetchers synchronously. If the suggestions ever move behind
+ * an async step (a feature read, say), this times out rather than
+ * letting the chains outlive the test.
  */
 async function renderSettled(
   evt: ReviewEvent,
@@ -58,7 +65,7 @@ async function renderSettled(
   )
   const pane = renderEventDetail(evt, { ...cb, fetchFn })
   await until(
-    () => bodiesRead === fetchFn.mock.calls.length,
+    () => fetchFn.mock.calls.length > 0 && bodiesRead === fetchFn.mock.calls.length,
     'the media-suggestion reads to settle',
   )
   return pane
