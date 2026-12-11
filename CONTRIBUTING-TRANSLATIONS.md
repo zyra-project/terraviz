@@ -10,6 +10,8 @@ before it lands.
 - **Translate via Weblate** (recommended): <https://hosted.weblate.org/engage/terraviz/>
 - **Or open a PR directly** if you're a developer comfortable with
   git: edit `locales/<bcp47>.json` and submit.
+- Keep every `{placeholder}` from the English string. A check fails
+  the pull request otherwise; see [§Placeholders](#placeholders).
 - Every commit needs DCO sign-off (`git commit -s`); Weblate
   enforces this on its outbound PRs.
 - Locales appear in the Tools → Language picker once they reach
@@ -49,75 +51,6 @@ build until cleaned up. A translation that does not keep its
 English string's placeholders also fails the build; see
 [§Placeholders](#placeholders).
 
-### Placeholders
-
-Some strings contain names in curly braces, like `{title}` or
-`{count}`. These are placeholders. The app replaces each one with a
-value when it shows the string, so `for {title}` becomes "for Sea
-Surface Temperature". A translation must have the same placeholders
-as its English string:
-
-- **Copy each one exactly.** Do not translate the name inside the
-  braces. `{button}` stays `{button}`, not `{botón}` or `{boton}`.
-- **Put them where your grammar needs them.** The order can change,
-  and you can use one placeholder twice.
-- **Do not leave one out.** If you do, the app shows the sentence
-  without that value. People reading the screen and people using a
-  screen reader both lose it, and no warning appears.
-- **Do not add one the English string does not have.** The app has
-  no value for it, so it shows the braces as you typed them.
-- **Keep double-brace tokens such as `{{run_date}}` exactly,** with
-  both braces on each side. They are template syntax that publishers
-  type, so the app shows them as written.
-
-**Plural forms.** Keys that end in `.one` and `.other` are forms of
-one message, and the app picks a form by a number. Your language's
-[CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html)
-decide which numbers use `one`. The app has only the forms the
-English string has, usually `one` and `other`. Any number your
-language would put in another category, such as Arabic `two`, `few`
-or `many`, or Russian `few` and `many`, uses `other`. For Russian or
-Arabic, no single `other` form reads correctly for every number. This
-is a known limitation of the app, not a mistake in your translation.
-Write `other` in the form that reads best for the most numbers. In
-these forms:
-
-- You may use any placeholder that another form of the same message
-  uses, and no others.
-- If any English form of the message uses `{count}`, the number,
-  every form of your translation needs `{count}`, even where the
-  English `one` writes the digit "1". Write `{count}`, not "1".
-- The exception is a form that your language uses for exactly one
-  number. There you may write the number in words instead of
-  `{count}`. `one` in Spanish, Estonian, Hebrew or Arabic is used
-  only for 1, so "un conjunto de datos" is fine there. Kabyle and
-  French use `one` for 0 and 1, and Russian for 1, 21, 31 and so on,
-  so their `one` forms need `{count}`. `other` always needs it.
-- If your language has no `one` category (Japanese, Chinese), the
-  app never shows the `one` form. Translate it the same way as
-  `other`.
-- Some messages use `.one` and `.other` for a value rather than a
-  count. The volume controls, for example, show a scale factor
-  through `{factor}`. Their English never uses `{count}`, so neither
-  may your translation.
-- Every other placeholder is required in every form.
-
-**What checks it.** `npm run check:locales` runs in CI on every pull
-request, including the ones Weblate opens. For each translation that
-breaks these rules, it reports the key, the placeholder or token, and
-both strings, and the check fails. It checks only placeholders and
-tokens, not whether your sentence reads well. Weblate
-does not show you GitHub's checks. The failure appears on the pull
-request that Weblate opens, where a maintainer sees it. The
-maintainer then fixes the string in Weblate or asks you to. Weblate
-pushes the fix to the same pull request. Untranslated (empty) strings
-are not checked.
-
-If a sentence in your language cannot use the English string's
-placeholders, open an issue with the `i18n` label. The fix is to
-change the English string (split it, or make it a plural message).
-There is no way to skip the check for one string.
-
 ### Canonical formatting (no whitespace churn)
 
 `scripts/generate-locales.ts` is the canonical formatter for
@@ -127,8 +60,10 @@ each locale file in the exact format Weblate's GitHub bridge
 produces — 2-space indent, LF line endings, trailing newline, no
 interior blank lines, alphabetically-sorted keys (matching
 Weblate's "Sort JSON keys" component setting), literal Unicode for
-BMP characters. CI runs `npm run check:locales`, which fails any
-PR whose locale JSON drifts from canonical.
+BMP characters. CI does not catch a file that is not in this
+format: its install step runs the formatter before any check, so
+`npm run check:locales` there sees the rewritten copy. Run
+`npm run locales` before you commit.
 
 The practical effect: no matter what style a developer types their
 edits in, predev/prebuild normalize the file before commit, so
@@ -181,6 +116,108 @@ syntax, and first-person voice strings where tone matters.
 
 ---
 
+## Placeholders
+
+Some strings contain a name in curly braces, like `{title}` or
+`{count}`. This is a placeholder. When the app shows the string, it
+puts a value in place of each placeholder, so `for {title}` becomes
+"for Sea Surface Temperature". Your translation must keep the
+English string's placeholders. Plural messages have a few more
+rules, in [§Plural messages](#plural-messages).
+
+- **Copy each placeholder exactly.** Do not translate the name
+  inside the braces. `{button}` stays `{button}`, not `{botón}` or
+  `{boton}`.
+- **Put placeholders where your grammar needs them.** You can change
+  their order, and you can use the same placeholder twice.
+- **Do not leave a placeholder out.** The app would show the
+  sentence without that value, on screen and to screen-reader users,
+  and nothing in the app would tell them.
+- **Do not add a placeholder the English string does not have.** The
+  app has no value for it, so it would show the braces and the name
+  as you typed them.
+- **Keep double-brace text such as `{{run_date}}` exactly as it
+  is,** with two braces on each side. It is code that dataset
+  publishers type into a form, so the app shows it as written.
+
+### Plural messages
+
+Some messages are a set of keys whose names differ only in the
+ending, such as `browse.count.one` and `browse.count.other`. These
+are the forms of one plural message, and the app picks a form by a
+number. The Weblate editor shows each string's key. A single key
+that ends in `.other` with no `.one` beside it, such as
+`browse.filter.format.other` ("Other"), is an ordinary string.
+
+**Which form the app shows.** Each language sorts numbers into
+plural categories. A category is a named group of numbers, such as
+`one` or `other`. The
+[Unicode CLDR plural rules](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html)
+list the categories of every language. The check uses the copy of
+these rules built into Node.js, which can be a release behind the
+chart. The app has only the forms the English string has, usually
+`one` and `other`. A number in any other category of your language,
+such as Arabic `two`, `few` or `many`, gets the `other` form.
+
+| Language | `one` is used for | `other` is used for |
+|---|---|---|
+| Arabic (`ar`) | 1 | every other number, including 0 and 2 |
+| Estonian (`et`) | 1 | every other number |
+| Kabyle (`kab`) | 0 and 1 | every other number |
+| Spanish (`es`) | 1 | every other number |
+
+In Arabic, Russian and other languages with more than two forms, no
+single `other` form reads correctly for every number. This is a
+limitation of the app, not a mistake in your translation. Write
+`other` in the form that reads best for most numbers.
+
+**The rules for each form:**
+
+- You may use any placeholder that appears in any English form of
+  the message, and no others.
+- Every placeholder in the English form must also be in your form.
+  `{count}` has its own rules, below.
+- `{count}` is the number the app used to pick the form. If any
+  English form of the message has `{count}`, every form of your
+  translation needs it, even where the English `one` form writes
+  the digit "1". This matters in Kabyle, which uses `one` for 0 as
+  well: a form that says "1" would show "1" when there are none.
+- The exception is a form your language uses for exactly one
+  number, such as `one` in Arabic, Estonian or Spanish. In that form
+  you may write `{count}`, the digit 1, or the number in words
+  ("un conjunto de datos"). `other` always needs `{count}`.
+- If your language has no `one` category (Japanese, Chinese), the
+  app never shows the `one` form. Translate it the same way as
+  `other`.
+- Some plural messages are about a value, not a count. The volume
+  controls, for example, show a scale factor through `{factor}`.
+  Their English never uses `{count}`, so your translation must not
+  use it either.
+
+### What checks it
+
+A check called `npm run check:locales` runs automatically on every
+pull request, including the ones Weblate opens for your saved
+translations. (A pull request is a request to add changes to the
+project.) For each translation that breaks a rule in this section,
+the check reports the key, the placeholder, and both strings, and
+the check fails. It looks only at placeholders and double-brace
+text, not at whether your sentence reads well. It skips
+untranslated (empty) strings.
+
+Weblate does not show you this check. A maintainer sees the failure
+on the pull request, then fixes the string in Weblate or asks you
+to. Weblate adds the fix to the same pull request.
+
+If a sentence in your language cannot use the English string's
+placeholders, open an issue at
+<https://github.com/zyra-project/terraviz/issues>, or start a thread
+on the project's Weblate page. The fix is to change the English
+string, for example by splitting it in two or by making it a plural
+message. The check cannot be turned off for one string.
+
+---
+
 ## Translating via Weblate (recommended for non-developers)
 
 Weblate is a web UI for translators: glossaries, translation
@@ -195,7 +232,8 @@ review flow as code.
 3. Translate strings in the editor. Each entry shows the English
    source, the existing translation (if any), context comments
    from the source code, and a "Save" button. Suggestions can be
-   left for review without committing.
+   left for review without committing. Keep the English string's
+   `{placeholders}` ([§Placeholders](#placeholders)).
 4. Save. Weblate batches commits and opens a PR against the
    `main` branch on this repo every few hours, or sooner via the
    "commit pending changes" action.
@@ -238,6 +276,11 @@ If you'd rather edit JSON in your editor:
    ([§Placeholders](#placeholders)).
 4. Commit with DCO sign-off: `git commit -s -m "i18n: …"`.
 5. Open a PR against `main`.
+
+If your PR changes the placeholders of an English string in
+`en.json`, every existing translation of that key fails the check.
+Give the changed string a new key, so Weblate offers it to
+translators again, or update its translations in the same PR.
 
 Both paths land the same way; Weblate just adds a friendly UI
 in front of step 2.
@@ -301,7 +344,9 @@ behind the query flag until a native-speaker team forms.
   source changes, Weblate renders the entry as needs-review and
   the runtime falls back to the (now-stale) English while the
   retranslation is pending. Translators see the stale entries
-  surfaced first in their queue.
+  surfaced first in their queue. A change that renames or removes a
+  placeholder is different: the PR that makes it must give the string
+  a new key or fix its translations ([§Placeholders](#placeholders)).
 
 ---
 
@@ -344,5 +389,5 @@ relicense).
 
 ## Questions
 
-Open an issue with the `i18n` label, or start a thread on the
-project's Weblate page.
+Open an issue at <https://github.com/zyra-project/terraviz/issues>,
+or start a thread on the project's Weblate page.

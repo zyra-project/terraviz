@@ -88,7 +88,9 @@
  *         fractions, and they have no `{count}`. A locale tag `Intl`
  *         does not know gets the strict rule, because `Intl` would
  *         answer with another language's rules;
- *       - every other placeholder is required in every form.
+ *       - every other placeholder in a form's own English string is
+ *         required in that form. `volume.chip.description.one` has no
+ *         `{factor}`, so its translation need not have one either.
  *   - **No per-key exemption.** Outside plural forms, every placeholder
  *     in this catalog carries a value (a title, a count, a size).
  *     Leaving one out is a defect, not a style choice. If a language
