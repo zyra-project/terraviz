@@ -38,8 +38,8 @@ every commit. Outputs land in `graphify-out/` (gitignored).
 The `description:` in `SKILL.md`'s frontmatter has been **rewritten
 locally** (it no longer says "use for any question about a
 codebase"). The upstream blurb nudged sessions to route ordinary
-single-file lookups through graphify, where `ripgrep` + the CLAUDE.md
-module maps are faster. The local version scopes it to cross-tier /
+single-file lookups through graphify, where `ripgrep` + the module
+maps (`docs/SPA_MODULES.md` and its siblings) are faster. The local version scopes it to cross-tier /
 whole-repo structural questions and pre-refactor impact analysis, and
 flags the build/cost. **Preserve this when updating** — see below.
 

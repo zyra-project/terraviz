@@ -513,7 +513,7 @@ Repo table stakes, listed so no phase improvises them mid-flight:
 
 - **Module maps.** Every new `functions/` / `cli/` module gets its
   row in [`BACKEND_MODULES.md`](BACKEND_MODULES.md); portal modules
-  get CLAUDE.md rows. `check:doc-coverage` enforces both.
+  get rows in [`SPA_MODULES.md`](SPA_MODULES.md). `check:doc-coverage` enforces both.
 - **Tests.** Vitest coverage for the pure logic: `next_run_at`
   computation, the stage/command allowlist validator, sidecar
   template interpolation, run-status transitions.

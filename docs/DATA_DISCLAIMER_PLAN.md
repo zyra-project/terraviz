@@ -1798,7 +1798,8 @@ mixed node.
 - *Done (SPA, second PR).* `src/styles/data-notice.css` (new),
   `locales/en.json`, `locales/_explanations.json`,
   `docs/EMBED_URL_GRAMMAR.md` (the "keeps the notice" sentence and a
-  changelog row), and the CLAUDE.md module-map row.
+  changelog row), and the module-map row (in `docs/SPA_MODULES.md`
+  since #554).
 - **Tests:** unit tests for state, memory, accessible names,
   announcement once per wording, and the preference interaction.
   Screenshot scenes for a dataset with a notice (collapsed and
