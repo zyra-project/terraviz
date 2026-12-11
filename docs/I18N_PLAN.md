@@ -211,7 +211,7 @@ joins `src/styles/tokens.css` in `.gitignore`.
 |---|---|
 | `postinstall` | `npm run tokens && npm run locales` |
 | `predev` / `prebuild` | `npm run locales` (regenerates if locale JSON changed) |
-| `type-check` | `npm run locales && tsc --noEmit` (so types stay current) |
+| `type-check` | `npm run locales && npm run check:locales && … && tsc --noEmit` (types stay current; the check fails on placeholder mismatches) |
 | CI | `npm run check:locales` — `--check` mode regenerates to a temp string and byte-compares; fails on drift |
 
 `generate-locales.ts` follows the exact shape of
@@ -331,8 +331,10 @@ wave is a stand-alone PR.
 ### CI gates
 
 - `npm run check:locales` — fails on locale drift, missing-in-
-  source keys, schema violations, or extra keys in non-source
-  locales.
+  source keys, schema violations, extra keys in non-source
+  locales, or a translation whose `{placeholders}` differ from
+  its English string's (rules in `scripts/generate-locales.ts`'s
+  header).
 - New-string lint (heuristic, in `npm test`): grep `src/ui/*.ts`
   and `src/services/docent*.ts` for string literals containing
   `≥3 consecutive ASCII letters and a space`. Flag unless
