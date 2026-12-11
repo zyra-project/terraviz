@@ -29,7 +29,10 @@
  * failed, for the earlier picture still on it ({@link noticesOnScreen}).
  * The header names only the first, so while a picture lingers the
  * button's name and the headings name each notice's dataset, as they
- * do in `strip` mode, where the header is hidden.
+ * do in `strip` mode, where the header is hidden. A lingering picture
+ * is one the visitor has moved on from, so its notice is never said
+ * and never opens or closes the strip, even when a superseded load
+ * paints it late.
  *
  * **First contact.** The strip opens expanded when this browser has not
  * seen one of its wordings (label, text and language, hashed), and is
@@ -763,12 +766,15 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       const groups = visible ? groupNotices(state.notices) : []
       const keys = groups.map(g => g.key)
 
-      // Announce what came on screen, never what was repainted.
+      // Announce what came on screen, never what was repainted. A
+      // lingering picture is one the visitor has moved on from: shown
+      // and named, but never news, even when a superseded load paints
+      // it late.
       const nowShown = new Set(state.notices.map(entryKey))
       if (visible) {
         const arrived = [...state.notices]
           .sort((a, b) => a.slot - b.slot)
-          .filter(entry => !shownEntries.has(entryKey(entry)))
+          .filter(entry => !entry.lingering && !shownEntries.has(entryKey(entry)))
         if (held) for (const entry of arrived) pending.add(entryKey(entry))
         else say(arrived)
       }
@@ -790,11 +796,12 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
       if (renderChanged) render(state, groups)
       last = state
 
-      // Only a wording arriving decides again. One leaving, as the
-      // earlier picture gives way to the one being loaded, leaves the
-      // rest of what was open showing, and closing it then would shut a
-      // first contact a moment after it opened.
-      const arrivedKey = keys.some(key => !groupKeys.includes(key))
+      // Only a wording arriving with a dataset asked for decides again.
+      // One leaving, as the earlier picture gives way to the one being
+      // loaded, leaves the rest of what was open showing, and closing it
+      // then would shut a first contact a moment after it opened; one
+      // on a lingering picture is not news (above).
+      const arrivedKey = state.notices.some(n => !n.lingering && !groupKeys.includes(noticeWordingKey(n.notice)))
       groupKeys = keys
       if (arrivedKey) {
         const unseen = keys.some(key => !memory.has(key))

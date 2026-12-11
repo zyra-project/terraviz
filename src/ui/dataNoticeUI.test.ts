@@ -513,6 +513,26 @@ describe('createDataNoticeStrip', () => {
     expect(strip.expanded).toBe(true)
   })
 
+  it('says nothing and decides nothing for a superseded picture that paints late', () => {
+    // Smoke is on screen; the visitor asks for soil moisture, then for
+    // a third dataset before soil moisture's picture arrives. That
+    // picture paints anyway, late, while the third is still loading.
+    createSeenMemory(storage).mark([noticeWordingKey(GSL)])
+    const { strip } = make()
+    const soil: PanelNotice = { slot: 0, datasetId: 'SOIL', title: 'Soil moisture', notice: PROVISIONAL }
+    const draft: DataNotice = { label: 'Draft', text: 'A draft product.', lang: 'en', icon: 'notice' }
+    const third: PanelNotice = { slot: 0, datasetId: 'DRAFT', title: 'Draft winds', notice: draft }
+    strip.update({ notices: [smoke()], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [soil, { ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
+    strip.update({ notices: [third, { ...smoke(), lingering: true }], panelCount: 1, mode: 'full' })
+    expect(strip.expanded).toBe(true)
+    said = []
+    strip.update({ notices: [third, { ...soil, lingering: true }], panelCount: 1, mode: 'full' })
+    expect(said).toEqual([])
+    expect(strip.expanded).toBe(true)
+    expect(button(strip).getAttribute('aria-label')).toContain('Provisional, for Soil moisture')
+  })
+
   it('names each dataset while a picture lingers under another\'s header', () => {
     createSeenMemory(storage).mark([noticeWordingKey(GSL), noticeWordingKey(PROVISIONAL)])
     const { strip } = make()
