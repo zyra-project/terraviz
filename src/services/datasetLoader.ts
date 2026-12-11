@@ -1089,7 +1089,10 @@ export function displayDatasetInfo(
   infoHeader.onclick = toggleInfoPanel
   infoHeader.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault() // Space would otherwise scroll the page
+      e.preventDefault() // Space would otherwise scroll the page, held or not
+      // A held key auto-repeats. Toggle once per press: toggling per
+      // repeat flickers the panel and commits a dwell on every collapse.
+      if (e.repeat) return
       toggleInfoPanel()
     }
   }

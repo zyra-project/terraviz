@@ -619,6 +619,40 @@ describe('displayDatasetInfo', () => {
     }
   })
 
+  it('toggles once per press when a held key auto-repeats, and still stops a held Space from scrolling', () => {
+    // Holding Enter toggled the panel on every auto-repeat, and every
+    // collapse committed a Tier B dwell.
+    displayDatasetInfo(makeDataset(), [], vi.fn())
+    const header = document.getElementById('info-header')!
+    const key = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      header.dispatchEvent(ev)
+      return ev
+    }
+
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      key({ key: 'Enter', repeat: true })
+      const heldSpace = key({ key: ' ', repeat: true })
+      expect(observer.takeRecords()).toHaveLength(0)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+      expect(heldSpace.defaultPrevented).toBe(true)
+
+      // The handler is still live: the next real press toggles again,
+      // which is what gives the zero above its meaning.
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('does nothing when DOM elements are missing', () => {
     document.body.innerHTML = ''
     expect(() => displayDatasetInfo(makeDataset(), [], vi.fn())).not.toThrow()
