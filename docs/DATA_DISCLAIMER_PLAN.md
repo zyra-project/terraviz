@@ -1771,19 +1771,20 @@ mixed node.
     row the noticed panel keeps clear, where it had run up under Help
     and the privacy badge, and on a wide screen it stays above its own
     button. **Departure:** where no usable height is left above the
-    panel (about 10 rem), Orbit opens where it always did, over the
-    info panel, and the notice is covered until Orbit closes. That
-    happens on a page at 400 %, on a phone turned sideways with the
-    notice open, and on a 640 × 360 embed opened with `orbit=open` on
-    first contact, where the host, not the visitor, opened Orbit.
-    Nothing removes the notice or stops it being announced. An Orbit
-    too short to read helps nobody, and collapsing the notice to make
-    room would take the full text away on first contact. **Open
-    question for the maintainer:** the Federation reviewer recommends
-    that `orbit=open` not open Orbit where this applies, and show the
-    Orbit button instead (in embed mode too), so that no parameter
-    covers a notice. The grammar states the current behavior
-    ("Orbit can cover the notice while it is open").
+    panel (about 10 rem), a visitor who opens Orbit gets it where it
+    always opened, over the info panel, and the notice is covered
+    until Orbit closes. That happens on a page at 400 % and, with the
+    notice open, on larger phones turned sideways (812 × 375) and a
+    640 × 360 embed. Nothing removes the notice or stops it being
+    announced. An Orbit too short to read helps nobody, and collapsing
+    the notice to make room would take the full text away on first
+    contact. **`orbit=open` does not open it there** (decided,
+    question 20): it shows Orbit's button instead, in embed mode too,
+    with the link's seed waiting in the input, so that no parameter
+    covers a notice. The decision is made once, when the link's load
+    has finished, against the panel as it stands; the grammar states
+    it ("`orbit=open` shows Orbit's button where its panel would cover
+    the notice").
   - **A phone's tour caption stands above the notice.** Opened on
     first contact, the notice covered the whole caption sheet on a
     phone held upright. The panel's edge is published during a tour,
@@ -2117,7 +2118,9 @@ Decided after 1a (16 and 18 are still open, below):
     noticed panel, `orbit=open` shows the Orbit button instead of
     opening the panel, in embed mode too, so no parameter covers a
     notice. A visitor who opens Orbit there still gets the fallback
-    (Orbit over the info panel until they close it). The options
+    (Orbit over the info panel until they close it). Landed in #553
+    (`chatWouldCoverNotice` and `offerChat` in `src/ui/chatUI.ts`,
+    asked by `applyPosterDeepLinks`). The options
     weighed: keep the fallback for the parameter too, which the grammar
     had stated; keep Orbit above the notice at any height, which makes
     it unusable at 400 % (WCAG 1.4.10); or collapse the notice text

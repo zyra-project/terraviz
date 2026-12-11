@@ -38,7 +38,7 @@ import {
 import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
-import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled } from './ui/chatUI'
+import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat } from './ui/chatUI'
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
@@ -988,6 +988,8 @@ class InteractiveSphere {
         this.runUrlLoadUiSync()
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
+      chatWouldCoverNotice,
+      offerChatWithQuery: offerChat,
     })
 
     // Dev server only: `?volumeFixture` puts a synthetic smoke volume on

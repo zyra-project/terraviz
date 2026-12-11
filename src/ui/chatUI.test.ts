@@ -16,6 +16,8 @@ import {
   isOrbitAvailable,
   setOrbitAvailable,
   setRatingsEnabled,
+  chatWouldCoverNotice,
+  offerChat,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
 import { until } from '../test-utils'
@@ -337,6 +339,74 @@ describe('openChat / closeChat / toggleChat', () => {
     expect(cb.announce).toHaveBeenCalledWith('Chat opened')
     closeChat()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+})
+
+describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
+  // At the test DOM's 16 px root and a UI scale of 1, Orbit needs its
+  // 8 px gap, the 64 px kept for the top row and 160 px to be usable:
+  // a noticed panel whose top is under 232 px leaves too little.
+  function infoPanel(top: number, classes = 'info-panel--noticed'): HTMLElement {
+    const el = document.createElement('div')
+    el.id = 'info-panel'
+    el.className = classes
+    el.getBoundingClientRect = () =>
+      ({ top, bottom: top + 150, height: 150, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect
+    document.body.appendChild(el)
+    return el
+  }
+  const trigger = () => document.getElementById('chat-trigger')!
+  const input = () => document.getElementById('chat-input') as HTMLTextAreaElement
+
+  afterEach(() => {
+    document.body.classList.remove('embed-show-chat')
+    setOrbitAvailable(true)
+  })
+
+  it('reports a noticed panel with too little room above it', () => {
+    infoPanel(200)
+    expect(chatWouldCoverNotice()).toBe(true)
+  })
+
+  it('leaves Orbit to open where there is room above the notice', () => {
+    infoPanel(500)
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('has nothing to cover without a notice, or with the panel hidden', () => {
+    infoPanel(200, '')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200, 'info-panel--noticed hidden')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('offers Orbit: its button shows, in an embed too, with the question waiting', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(trigger().classList.contains('visible')).toBe(true)
+    // What lets `body.embed-mode` show the button without `chat=1`.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+    expect(input().value).toBe('What am I looking at?')
+  })
+
+  it('sizes the waiting question once the visitor opens Orbit', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    Object.defineProperty(input(), 'scrollHeight', { configurable: true, value: 40 })
+    openChat()
+    expect(input().style.height).toBe('40px')
+  })
+
+  it('offers nothing on a node with Orbit off', () => {
+    setOrbitAvailable(false)
+    offerChat('What am I looking at?')
+    expect(trigger().classList.contains('visible')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(input().value).toBe('')
   })
 })
 

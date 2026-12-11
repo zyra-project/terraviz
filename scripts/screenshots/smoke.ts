@@ -583,8 +583,11 @@ const checks: Check[] = [
     // it learned to open above a noticed panel. Above it, it must still
     // be usable: its Close button once sat under Help on a phone turned
     // sideways, and on a desktop it covered its own button. Where there
-    // is no room above (a page zoomed to 400 %, 320 x 256), it opens
-    // where it always did, and must be usable there.
+    // is no room above (a page zoomed to 400 %, 320 x 256), `orbit=open`
+    // shows Orbit's button instead of opening over the notice, in an
+    // embed too, with the link's question waiting in the input; the
+    // visitor who presses it gets the panel where it always opened, and
+    // must be able to use it there.
     name: 'Orbit opens above a data notice, not over it, and stays usable',
     fixtures: dataNoticeFixtures(catalogFixtures()),
     async run(page) {
@@ -602,8 +605,17 @@ const checks: Check[] = [
         await page.setViewportSize({ width: size.width, height: size.height })
         await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&orbit=open`)
         await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
-        await page.locator('#chat-panel').waitFor({ state: 'visible' })
         const where = `${size.width}x${size.height}`
+        if (!size.above) {
+          // Offered, not opened: the class only the offer adds outside
+          // an embed is the sign the link's request has been decided.
+          await page.locator('body.embed-show-chat').waitFor({ state: 'attached' })
+          assert(await page.locator('#chat-panel').isHidden(), `${where}: orbit=open should not open Orbit over the notice`)
+          const hits = await noticeHits(page)
+          assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice: ${hits.join(', ')}`)
+          await page.locator('#chat-trigger').click()
+        }
+        await page.locator('#chat-panel').waitFor({ state: 'visible' })
         if (size.above) {
           await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
           const hits = await noticeHits(page)
@@ -633,6 +645,18 @@ const checks: Check[] = [
         if (size.above) assert(layout.aboveNotice, `${where}: Orbit's panel should sit above the info panel`)
         if (size.width > 768) assert(layout.clearOfTrigger, `${where}: Orbit's panel should not cover its own button`)
       }
+      // An embed hides Orbit's button unless `chat=1` asks for it, so
+      // the button `orbit=open` falls back to has to show regardless,
+      // or the link's request would leave no Orbit at all.
+      await page.setViewportSize({ width: 320, height: 256 })
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1&orbit=open&prompt=tour`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      await page.locator('body.embed-show-chat').waitFor({ state: 'attached' })
+      assert(await page.locator('#chat-panel').isHidden(), 'embed at 320x256: orbit=open should not open Orbit over the notice')
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      const seeded = await page.locator('#chat-input').inputValue()
+      assert(seeded.length > 0, 'embed at 320x256: the link\'s question should be waiting in Orbit\'s input')
     },
   },
   {

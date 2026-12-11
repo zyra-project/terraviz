@@ -380,6 +380,12 @@ export function openChat(): void {
   }
   scrollToBottom()
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  // A question left in the input while the panel was hidden
+  // (`offerChat`) was sized as nothing; size it now it shows.
+  if (input?.value) {
+    input.style.height = 'auto'
+    input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+  }
   input?.focus()
   callbacks?.announce(t('chat.announce.opened'))
 }
@@ -2488,15 +2494,25 @@ const CHAT_MIN_USABLE_REM = 10
 function placeChatPanel(noticePanel: DOMRect | null): void {
   const panel = document.getElementById('chat-panel')
   if (!panel) return
-  const unplace = () => {
+  const room = noticePanel ? roomAboveNotice(noticePanel.top) : null
+  if (room === null) {
     panel.classList.remove('chat-panel--above-notice')
     panel.style.bottom = ''
     panel.style.maxHeight = ''
-  }
-  if (!noticePanel) {
-    unplace()
     return
   }
+  panel.classList.add('chat-panel--above-notice')
+  panel.style.bottom = `${Math.max(0, window.innerHeight - room)}px`
+  panel.style.maxHeight =
+    `min(var(--component-chat-panel-max-height), calc(${room}px - var(--notice-panel-top-room)))`
+}
+
+/**
+ * How far from the top of the screen Orbit's panel can reach down to,
+ * above a noticed info panel whose top is at `noticeTop`, or null where
+ * that leaves too little room to use Orbit in (`placeChatPanel`).
+ */
+function roomAboveNotice(noticeTop: number): number | null {
   const rootStyle = getComputedStyle(document.documentElement)
   const rootPx = parseFloat(rootStyle.fontSize) || 16
   const scale = parseFloat(rootStyle.getPropertyValue('--ui-scale')) || 1
@@ -2504,20 +2520,49 @@ function placeChatPanel(noticePanel: DOMRect | null): void {
   // inset, which only lowers the answer's precision near the floor.
   const topRoom = Math.max(4 * rootPx * scale, 60)
   const usable = CHAT_MIN_USABLE_REM * rootPx * scale
-  let room = noticePanel.top - CHAT_ABOVE_NOTICE_GAP
-  if (room - topRoom < usable) {
-    unplace()
-    return
-  }
+  let room = noticeTop - CHAT_ABOVE_NOTICE_GAP
+  if (room - topRoom < usable) return null
   const trigger = document.getElementById('chat-trigger')
   if (trigger && window.matchMedia('(min-width: 769px)').matches) {
     const triggerHeight = parseFloat(getComputedStyle(trigger).height) || 0
     if (room - triggerHeight - topRoom >= usable) room -= triggerHeight
   }
-  panel.classList.add('chat-panel--above-notice')
-  panel.style.bottom = `${Math.max(0, window.innerHeight - room)}px`
-  panel.style.maxHeight =
-    `min(var(--component-chat-panel-max-height), calc(${room}px - var(--notice-panel-top-room)))`
+  return room
+}
+
+/**
+ * Whether Orbit's panel, opened now, would cover a data notice: the
+ * info panel shows one, and too little height is left above it, so
+ * the panel would open over it (`placeChatPanel`). `orbit=open` asks
+ * before opening, since no parameter may cover a notice
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 20); a visitor who opens
+ * Orbit there still gets the panel, over the notice until they close
+ * it. The panel is measured as it stands: one a tour has expanded,
+ * which opening Orbit would collapse, reads as leaving less room than
+ * it would, which errs toward the button.
+ */
+export function chatWouldCoverNotice(): boolean {
+  const infoPanel = document.getElementById('info-panel')
+  if (!infoPanel || infoPanel.classList.contains('hidden')) return false
+  if (!infoPanel.classList.contains('info-panel--noticed')) return false
+  const rect = infoPanel.getBoundingClientRect()
+  return rect.height > 0 && roomAboveNotice(rect.top) === null
+}
+
+/**
+ * Offer Orbit rather than open it: show its button, in an embed too
+ * (where `chat=1` would otherwise be needed for it), and leave `query`
+ * in its input for when the visitor opens it. What `orbit=open` does
+ * where opening would cover a data notice (`chatWouldCoverNotice`).
+ * The input is sized when the panel opens: measured while it is
+ * hidden, it reads as nothing.
+ */
+export function offerChat(query?: string): void {
+  if (!orbitAvailable) return
+  document.body.classList.add('embed-show-chat')
+  showChatTrigger()
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  if (input && query) input.value = query
 }
 
 // --- Contextual dataset prompt ---
