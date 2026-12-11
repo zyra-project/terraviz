@@ -1,0 +1,325 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
+/**
+ * The data notice strip (`src/ui/dataNoticeUI.ts`,
+ * `docs/DATA_DISCLAIMER_PLAN.md` "The notice strip"): the first row of
+ * the info panel, drawn in the warning colour, with the operator's full
+ * notice one activation away. Logical properties throughout, since the
+ * operator's words set their own direction.
+ */
+
+/* Strip mode: the panel shows the notice and nothing else, for every
+   request to hide the panel while a notice is on screen. */
+#info-panel.info-panel--strip > :not(#data-notice) {
+    display: none !important;
+}
+
+.data-notice {
+    color: var(--color-warning);
+}
+
+#info-panel:not(.info-panel--strip) .data-notice {
+    border-block-end: 1px solid var(--white-o08);
+}
+
+/* The whole row is the disclosure button: icon, label, panels and
+   "Read full notice". */
+.data-notice-toggle {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: calc(0.5rem * var(--ui-scale));
+    inline-size: 100%;
+    min-block-size: 24px;
+    margin: 0;
+    padding: calc(0.4rem * var(--ui-scale)) calc(0.75rem * var(--ui-scale));
+    font: inherit;
+    font-size: calc(0.75rem * var(--ui-scale));
+    line-height: 1.35;
+    text-align: start;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: calc(8px * var(--ui-scale));
+    cursor: pointer;
+}
+.data-notice-toggle:hover {
+    background: var(--white-o05);
+}
+.data-notice-toggle:focus-visible {
+    outline: 2px solid var(--color-warning);
+    outline-offset: -2px;
+}
+@media (pointer: coarse) {
+    .data-notice-toggle {
+        min-block-size: 44px;
+    }
+}
+
+.data-notice-labels {
+    display: flex;
+    flex-direction: column;
+    gap: calc(0.2rem * var(--ui-scale));
+    flex: 1;
+    min-inline-size: 0;
+}
+
+.data-notice-label-item {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.4rem * var(--ui-scale));
+}
+
+.data-notice-icon {
+    flex-shrink: 0;
+    inline-size: calc(1rem * var(--ui-scale));
+    block-size: calc(1rem * var(--ui-scale));
+    margin-block-start: calc(0.05rem * var(--ui-scale));
+}
+
+/* Never cut: the label wraps rather than ending in an ellipsis that
+   says something else ("RESEARCH PURPOSES ON…"). */
+.data-notice-words {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+/* No tracking: spacing out a joined script (Arabic, Devanagari's
+   headline) breaks its letters apart, and the label's language says
+   nothing reliable about its script, since one saved without a
+   language is stored as `en`. */
+.data-notice-label {
+    font-weight: 700;
+}
+
+.data-notice-panels {
+    font-weight: 400;
+    /* "· panel 1" is one phrase: it wraps whole, dot and all. */
+    white-space: nowrap;
+}
+
+/* "· for Experimental Smoke Forecast", shown while a picture lingers
+   under another dataset's header. It moves to the next line whole
+   rather than break after "for", and a title longer than a line still
+   wraps inside it, since an inline block is no wider than its line. */
+.data-notice-dataset {
+    display: inline-block;
+    font-weight: 400;
+}
+
+.data-notice-action {
+    flex-shrink: 0;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.data-notice-action-arrow {
+    display: none;
+}
+
+/* Below ~400 px the words shorten to an arrow; they stay in the
+   button's name, through the visually hidden text. */
+@media (max-width: 400px) {
+    .data-notice-action-text {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+    .data-notice-action {
+        text-decoration: none;
+    }
+    .data-notice-action-arrow {
+        display: inline-block;
+    }
+}
+
+/* A closed disclosure points the way the line reads. */
+:root[dir="rtl"] .data-notice-toggle[aria-expanded="false"] .data-notice-action-arrow {
+    transform: scaleX(-1);
+}
+
+/* A panel showing a notice is a column no taller than the space
+   between its bottom edge and the top row of controls (the privacy
+   badge and Help, about 60 px down), so nothing can push the notice off
+   the top of a short screen or under those controls: a phone on its
+   side, or a page zoomed to 400 %. The info body gives way first and
+   scrolls; the notice's own text gives way after it; the notice's
+   button never does. On a screen too short for even the button and
+   the header, the panel cuts off the header, below the button. */
+:root {
+    /* Shared with Orbit's panel, which stops at the same row when it
+       opens above a noticed panel (`placeChatPanel` in chatUI.ts). */
+    --notice-panel-top-room: calc(max(4rem * var(--ui-scale), 60px) + var(--safe-top, 0px));
+}
+#info-panel.info-panel--noticed {
+    --notice-panel-bottom: calc(0.75rem * var(--ui-scale));
+    display: flex;
+    flex-direction: column;
+    bottom: var(--notice-panel-bottom);
+    /* `vh` first, for an engine without `dvh`, which would otherwise
+       drop the cap altogether. */
+    max-block-size: calc(100vh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
+    max-block-size: calc(100dvh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
+}
+#info-panel.info-panel--noticed > * {
+    flex: none;
+}
+/* The strip gives way down to its button and no further: allowed to
+   shrink to nothing, it slid its button under the header. The button's
+   height is measured (`createDataNoticeStrip`), since the label wraps;
+   no intrinsic size can say it, because in the block axis they all
+   count the text as well. */
+#info-panel.info-panel--noticed > #data-notice {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: calc(var(--data-notice-button-height, 0px) + 1px);
+}
+#info-panel.info-panel--noticed > #info-body {
+    /* Shrink factor far above the notice's: the body empties first. */
+    flex: 0 1000 auto;
+    min-block-size: 0;
+}
+#info-panel.info-panel--noticed.expanded > #info-body {
+    overflow-y: auto;
+}
+
+/* The full text scrolls inside its own height, and gives way after the
+   info body when the panel meets the top of the screen. */
+.data-notice-text {
+    max-block-size: 30vh;
+    min-block-size: 0;
+    flex: 0 1 auto;
+    overflow-y: auto;
+    padding: 0 calc(0.75rem * var(--ui-scale)) calc(0.6rem * var(--ui-scale));
+    font-size: calc(0.75rem * var(--ui-scale));
+    line-height: 1.5;
+    color: var(--color-text);
+    overscroll-behavior: contain;
+}
+.data-notice-text[hidden] {
+    display: none;
+}
+.data-notice-text:focus-visible {
+    outline: 2px solid var(--color-warning);
+    outline-offset: -2px;
+}
+
+.data-notice-entry + .data-notice-entry {
+    margin-block-start: calc(0.6rem * var(--ui-scale));
+}
+
+.data-notice-entry-head {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.4rem * var(--ui-scale));
+    margin: 0 0 calc(0.2rem * var(--ui-scale));
+    color: var(--color-warning);
+}
+
+.data-notice-body {
+    margin: 0;
+    /* A long unbroken word (an address, an identifier) wraps rather
+       than making the text scroll sideways as well as down. */
+    overflow-wrap: anywhere;
+}
+
+/* During a tour, a panel showing a notice sits above the tour's own
+   overlays (600), so an author's caption or image cannot cover the
+   notice. It stays under the first-launch banner (630), the Help
+   dialog's backdrop and panel (640, 650) and the tour controls (700).
+   The panel's glass is a stacking context, so the notice cannot be
+   lifted without the rest of the panel: an open info body sits over
+   the tour's overlays too, within the height cap above. */
+body.tour-active #info-panel.info-panel--noticed {
+    z-index: 620;
+}
+
+/* A tour on a narrow screen: a noticed panel sits above the tour's
+   controls and the lifted playback controls. The controls are centred,
+   so below about 900 px their edge reaches the panel's (340 px from
+   the start edge) and would cover the notice's end, which a phone
+   turned sideways (812 px) showed. The offsets are measured while a
+   tour runs (`watchTourDock`). */
+@media (max-width: 900px) {
+    body.tour-active #info-panel.info-panel--noticed {
+        --notice-panel-bottom: calc(max(var(--tour-controls-top, 3.5rem), var(--tour-playback-top, 0px)) + 0.4rem);
+    }
+}
+
+/* At 768 px and below a tour hides the panel's header and details, and
+   the strip left alone runs full width. */
+@media (max-width: 768px) {
+    body.tour-active #info-panel.info-panel--strip {
+        inset-inline: calc(0.5rem * var(--ui-scale));
+        max-width: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .data-notice-toggle {
+        color: ButtonText;
+        border: 1px solid ButtonText;
+    }
+    .data-notice-text,
+    .data-notice-entry-head {
+        color: CanvasText;
+    }
+}
+
+/* A panel's indicator carries its notice's icon in a multi-globe
+   layout, beside the panel number (`markIndicatorNotice`). */
+.viewport-indicator--noticed {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(0.25rem * var(--ui-scale));
+}
+.viewport-indicator .data-notice-icon {
+    inline-size: calc(0.8rem * var(--ui-scale));
+    block-size: calc(0.8rem * var(--ui-scale));
+    margin: 0;
+    color: var(--color-warning);
+}
+
+/* A notice's marker on a catalog surface (`noticeMarkerHtml`): the
+   icon and the label, never cut. On a card it sits by the categories,
+   not over the thumbnail the visitor is choosing by. */
+.data-notice-marker {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: calc(0.3rem * var(--ui-scale));
+    max-inline-size: 100%;
+    color: var(--color-warning);
+    font-size: calc(0.65rem * var(--ui-scale));
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.data-notice-marker .data-notice-icon {
+    inline-size: calc(0.8rem * var(--ui-scale));
+    block-size: calc(0.8rem * var(--ui-scale));
+    margin: 0;
+}
+.browse-card-notice {
+    display: flex;
+    margin-block-end: calc(0.35rem * var(--ui-scale));
+}
+
+/* The full text leads a card's details. */
+.data-notice-card-text {
+    margin: 0 0 calc(0.5rem * var(--ui-scale));
+    padding-inline-start: calc(0.5rem * var(--ui-scale));
+    border-inline-start: 2px solid var(--color-warning);
+    color: var(--color-text);
+    font-size: calc(0.7rem * var(--ui-scale));
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}

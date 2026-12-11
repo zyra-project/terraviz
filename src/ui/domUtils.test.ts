@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { announcePolite, publishLayoutPx } from './domUtils'
+import { announcePolite, announcePoliteLines, announcementText, publishLayoutPx } from './domUtils'
 import { until } from '../test-utils'
 
 const lines = (live: HTMLElement) => Array.from(live.children, (el) => el.textContent)
@@ -50,9 +50,60 @@ describe('announcePolite', () => {
     expect(lines(live)).toEqual(['Message 3', 'Message 4', 'Message 5', 'Message 6'])
   })
 
+  it("reads a run in another language in that language's voice", async () => {
+    // An operator's Spanish notice on an English page: the framing is
+    // the page's, the words are theirs.
+    const message = ['HRRR Smoke has a notice: ', { text: 'Solo para investigación.', lang: 'es' }, ''] as const
+    announcePolite(message)
+    announcePolite(['HRRR Smoke has a notice: ', { text: 'Solo para investigación.', lang: 'es' }, ''])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['HRRR Smoke has a notice: Solo para investigación.'])
+    const run = live.querySelector('span')!
+    expect(run.lang).toBe('es')
+    expect(run.textContent).toBe('Solo para investigación.')
+    expect(announcementText(message)).toBe('HRRR Smoke has a notice: Solo para investigación.')
+  })
+
+  it('reads several lines said as one, each its own block, in one place of the four', async () => {
+    // The first-launch privacy notice, then a notice on each of four
+    // globes: as four announcements they pushed the privacy notice out.
+    announcePolite('Privacy notice')
+    announcePoliteLines(['Panel 1 notice', 'Panel 2 notice', 'Panel 3 notice', 'Panel 4 notice'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['Privacy notice', 'Panel 1 notice', 'Panel 2 notice', 'Panel 3 notice', 'Panel 4 notice'])
+    expect(Array.from(live.children, (el) => el.tagName)).toEqual(['P', 'P', 'P', 'P', 'P'])
+  })
+
+  it('reads a repeated group once', async () => {
+    announcePoliteLines(['A', 'B'])
+    announcePoliteLines(['A', 'B'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['A', 'B'])
+  })
+
+  it('says nothing for an empty group, leaving what the region holds', async () => {
+    announcePolite('Earlier')
+    await until(() => live.childElementCount > 0, 'the earlier announcement')
+    announcePoliteLines([])
+    expect(lines(live)).toEqual(['Earlier'])
+    await nextFrame()
+    expect(lines(live)).toEqual(['Earlier'])
+  })
+
+  it('drops the oldest announcement whole, however many lines it has', async () => {
+    announcePoliteLines(['A1', 'A2'])
+    announcePolite('B')
+    announcePolite('C')
+    announcePolite('D')
+    announcePoliteLines(['E1', 'E2'])
+    await until(() => live.childElementCount > 0, 'the announcement')
+    expect(lines(live)).toEqual(['B', 'C', 'D', 'E1', 'E2'])
+  })
+
   it('does nothing where the page has no live region', () => {
     document.body.innerHTML = ''
     expect(() => announcePolite('anything')).not.toThrow()
+    expect(() => announcePoliteLines(['anything'])).not.toThrow()
   })
 })
 
@@ -69,8 +120,8 @@ describe('publishLayoutPx', () => {
   /** Every publisher a test starts, stopped after it, so one test's
    *  window listener cannot write into the next. */
   let stops: (() => void)[] = []
-  const publish = (read: (b: DOMRect) => number): (() => void) => {
-    const stop = publishLayoutPx(el, NAME, read)
+  const publish = (read: (b: DOMRect) => number | null, movedBy: Element[] = []): (() => void) => {
+    const stop = publishLayoutPx(el, NAME, read, movedBy)
     stops.push(stop)
     return stop
   }
@@ -186,6 +237,35 @@ describe('publishLayoutPx', () => {
     box = { bottom: 90, height: 46 }
     window.dispatchEvent(new Event('resize'))
     expect(value()).toBe('')
+  })
+
+  it('leaves the property absent while read says there is nothing to publish', async () => {
+    let publishing = false
+    publish((b) => (publishing ? b.bottom : null))
+    expect(value()).toBe('')
+    publishing = true
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('63px')
+    publishing = false
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('')
+  })
+
+  it('also observes the elements whose size moves it, and measures again when they change', async () => {
+    const below = document.createElement('div')
+    document.body.append(below)
+    publish((b) => b.bottom, [below])
+    expect(observed).toEqual([
+      { target: el, options: { box: 'border-box' } },
+      { target: below, options: { box: 'border-box' } },
+    ])
+    // The element moved because `below` grew; it did not change size.
+    box = { bottom: 40, height: 46 }
+    resize!()
+    await nextFrame()
+    expect(value()).toBe('40px')
   })
 
   it('measures once, and follows the window, where ResizeObserver is unavailable', () => {

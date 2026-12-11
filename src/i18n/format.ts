@@ -32,6 +32,9 @@ const dateFormatters = new Map<string, Intl.DateTimeFormat>()
 const numberFormatters = new Map<string, Intl.NumberFormat>()
 const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>()
 const regionFormatters = new Map<string, Intl.DisplayNames>()
+/** A formatter, or null where the browser has no list data for the
+ *  locale's language and would answer in another one's words. */
+const listFormatters = new Map<string, Intl.ListFormat | null>()
 
 /** Format a `Date` (or ISO string) with the active locale. */
 export function formatDate(
@@ -62,6 +65,62 @@ export function formatNumber(
     numberFormatters.set(key, fmt)
   }
   return fmt.format(value)
+}
+
+/**
+ * Join items as a list in the active locale ("2 and 3", "2, 3 und 4").
+ * Items are joined as given, so format any numbers first.
+ *
+ * Where the browser has no list data for the locale's language
+ * (Kabyle, in Chromium and Node, resolves to English) it would write
+ * another language's "and" into the sentence, so the items are joined
+ * with a comma instead, which reads in any language. So is a browser
+ * whose `Intl.ListFormat` throws: this sits on paths that must not.
+ */
+export function formatList(items: readonly string[], opts?: Intl.ListFormatOptions): string {
+  const fmt = listFormatter(opts)
+  return fmt ? fmt.format(items) : items.join(', ')
+}
+
+/**
+ * `formatList`'s result in pieces: each item, and the words between
+ * items, in order, so a caller can mark the items up (isolate each in
+ * a `<bdi>`, say) and still write exactly the words `formatList`
+ * would. Those can depend on the item that follows: Spanish writes
+ * "y" before most words and "e" before "Islandia", so joining marks
+ * in the items' place and swapping the items in afterwards can write
+ * the wrong word. Falls back to commas where `formatList` does.
+ */
+export function formatListParts(
+  items: readonly string[],
+  opts?: Intl.ListFormatOptions,
+): { type: 'element' | 'literal'; value: string }[] {
+  const fmt = listFormatter(opts)
+  if (fmt) return fmt.formatToParts(items)
+  return items.flatMap((value, i) => [
+    ...(i > 0 ? [{ type: 'literal' as const, value: ', ' }] : []),
+    { type: 'element' as const, value },
+  ])
+}
+
+function listFormatter(opts?: Intl.ListFormatOptions): Intl.ListFormat | null {
+  const locale = getLocale()
+  const key = cacheKey(locale, opts)
+  let fmt = listFormatters.get(key)
+  if (fmt === undefined) {
+    fmt = null
+    try {
+      const made = new Intl.ListFormat(locale, opts)
+      // Canonical languages, so a legacy tag (`iw`) matches what the
+      // browser resolves it to (`he`).
+      const language = (tag: string) => new Intl.Locale(tag).language
+      if (language(made.resolvedOptions().locale) === language(locale)) fmt = made
+    } catch {
+      // Left null: joined with commas by the callers.
+    }
+    listFormatters.set(key, fmt)
+  }
+  return fmt
 }
 
 /**
@@ -128,5 +187,6 @@ export function __resetFormatterCacheForTests(): void {
   dateFormatters.clear()
   numberFormatters.clear()
   relativeFormatters.clear()
+  listFormatters.clear()
   regionFormatters.clear()
 }

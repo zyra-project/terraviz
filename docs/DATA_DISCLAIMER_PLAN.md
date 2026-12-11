@@ -220,7 +220,7 @@ away. Where this plan says "notice", read "disclaimer".
   second read to fail, race or time out, and federation peers and API
   consumers get it for free.
 - **On screen it is a one-line strip on the dataset's info panel**,
-  showing an icon, a short label and a "Read notice" control, and it
+  showing an icon, a short label and a "Read full notice" control, and it
   expands in place to the full text. It is never fully dismissible. It
   opens expanded the first time a visitor meets each wording, and is
   compact after that. It is not a top banner, a modal or a lone icon;
@@ -1031,18 +1031,19 @@ technologies.
   inline SVG rather than an emoji, whose presentation varies by
   platform (the reason the transport buttons carry U+FE0E). Then the
   operator's label, or "Data notice" for a peer's notice without one,
-  and a "Read notice" / "Hide notice" toggle. Drawn in the existing
+  and a "Read full notice" / "Hide full notice" toggle. Drawn in the existing
   `warning` token (`#ffcc66`), not an error red, so it doesn't read as
   a broken dataset.
 - **Growth is already handled.** The chat trigger and, in portrait,
   the playback controls track the info panel's height through the
   existing `ResizeObserver`s (`chatUI.updateTriggerForInfoPanel`,
   `playbackController.initPlaybackPositioning`), so the expanded
-  strip pushes them rather than covering them. The expanded text gets
-  a `max-height` and scrolls, so the strip plus an open info body
-  can't run off a short screen.
+  strip pushes them rather than covering them. A noticed panel is
+  held to the height of the screen: the info body gives way and
+  scrolls first, then the notice's text, so the strip's label never
+  runs off a short screen.
 - **Small viewports.** The label is never truncated or replaced.
-  Below ~400 px wide, "Read notice" shortens to "▸" (the words stay in
+  Below ~400 px wide, "Read full notice" shortens to "▸" (the words stay in
   the button's accessible name), and the label wraps to a second line
   if it must; 40 characters fit in two lines at 320 CSS px. The first
   revision truncated the label at ≤ 600 px and dropped it for the
@@ -1168,10 +1169,10 @@ turns up the rest. Seven places add `.hidden` to the panel:
 
 - The strip shows while **any** visible panel's dataset carries a
   notice, not only the panel the info panel is describing. Panels
-  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2, 3".
+  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2 and 3".
 - Each panel with a notice carries the notice's icon on its viewport
   indicator, and `globeLabel` adds the label to the globe's accessible
-  name ("Panel 2 of 4: HRRR Smoke, RESEARCH PURPOSES ONLY"). A panel with
+  name ("Panel 2 of 4: HRRR Smoke, notice: RESEARCH PURPOSES ONLY"). A panel with
   no notice carries nothing, which is how a research run beside an
   operational one reads at a glance.
 - Panels with different notices are listed one per line in the
@@ -1279,8 +1280,10 @@ textures entirely.
 The privacy banner sits top-centre and the strip bottom-start, so
 they don't overlap. On a first visit both may appear. The strip's
 announcement is queued behind the banner's (`announcePolite` gathers
-announcements made in one frame, a line each), and the strip doesn't
-move focus. #133, the banner covering the catalog tabs, is unrelated
+announcements made in one frame, a line each, and the strip says
+everything one change brings as one, `announcePoliteLines`, so four
+globes cannot push the banner's out of the queue), and the strip
+doesn't move focus. #133, the banner covering the catalog tabs, is unrelated
 to the notice but named in #547, and its fix is small enough to land
 first ([Phase 0](#phase-0--fix-133)).
 
@@ -1298,13 +1301,13 @@ first ([Phase 0](#phase-0--fix-133)).
 | Contrast | Label ≥ 4.5:1 on the glass surface, icon ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
 | Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
 | Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
-| RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its own direction from `dir="auto"` |
+| RTL | Logical properties throughout (`check:css-logical`); the operator's text is `rtl` when the notice's `lang` is written right to left (its script, through `Intl.Locale`), and `dir="auto"` otherwise: never `ltr`, since a notice saved without a language is stored as `en` |
 | Operator text in capitals | Shown as entered. GSL's wording uses capitals on purpose, for the two points that need the emphasis (Shannon, #548). The portal hint mentions once that sentence case is easier to read; it is information, never an edit. 1b checks NVDA, JAWS and VoiceOver on GSL's text, since a screen reader can spell out a short capitalised word ("NO") letter by letter |
 
 ### Localisation
 
-The app's own strings go through `t()`: the default label, "Read
-notice" and "Hide notice", the accessible-name and announcement
+The app's own strings go through `t()`: the default label, "Read full
+notice" and "Hide full notice", the accessible-name and announcement
 templates, the panel list, the catalog marker's name, the Orbit
 caveat, and the portal card. Each template with a placeholder gets an
 `_explanations.json` entry. The operator's label and text are shown
@@ -1678,20 +1681,133 @@ mixed node.
   decision nobody checked (found in review). The importer's preflight
   reads the default the same way, and refuses a run over a default it
   cannot read.
-- `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
-  re-parse on the way in, with the lenient reader parse (added to
-  `src/types/data-notice.ts` here), never `parseDataNotice`. (A `legacy` catalog source has no notices,
-  which is right: it serves SOS content.)
-- `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
-  announcement, and the info-panel mode decision. `datasetLoader.ts`
-  mounts it. `main.ts`: the seven call sites through
-  `setInfoPanelMode`. `tour.css`: the strip's place in tour mode.
-- `viewportManager.ts`: indicator icon, the `globeLabel` addition and
-  the any-panel rule. `browseUI.ts`, `heroPanelUI.ts`, and the
-  Map/Timeline tooltips: catalog markers.
-- `src/styles/data-notice.css` (new), `locales/en.json`,
-  `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md` (the
-  "keeps the notice" sentence), and CLAUDE.md module-map rows.
+- *Done (SPA, second PR).* `src/types/index.ts`: `Dataset.dataNotice`.
+  `dataService.wireToDataset`: re-parse on the way in, with the
+  lenient reader parse (`parseDataNoticeForReader`, added to
+  `src/types/data-notice.ts` here), never `parseDataNotice`. It has no
+  length bound, removes the characters the producer refuses rather
+  than refusing the notice, and reads an unusable label or language as
+  absent and an unknown icon as `notice`; only a notice with no text
+  left is dropped. (A `legacy` catalog source has no notices, which is
+  right: it serves SOS content.)
+- *Done (SPA, second PR).* `src/ui/dataNoticeUI.ts` (new): strip,
+  disclosure, versioned memory, announcement, and the info-panel mode
+  decision. Three departures from the plan as written:
+  - **`main.ts` mounts the strip**, not `datasetLoader.ts`, since the
+    strip describes every visible panel and only `main.ts` knows them
+    all. The seven call sites go through `setInfoPanelMode`.
+  - **The announcement is held while the loading screen is up** and
+    said as it fades, in the frame the first-launch privacy notice is
+    said in, and only for a dataset still on screen. Said at load, it
+    went out under the loading screen's status line for a dataset
+    nobody could see yet.
+  - **The tour placement is in `data-notice.css`**, not `tour.css`, so
+    the strip's rules stay in one file. A noticed panel sits over the
+    tour's own overlays at any width, not only at ≤ 768 px, since an
+    author's caption could cover it on a laptop too. It also sits
+    above the tour's controls below 900 px, not only at ≤ 768 px: the
+    controls are centred, and a phone turned sideways (812 px) had
+    them over the end of the notice. The strip runs full width only
+    at ≤ 768 px, where the tour hides the rest of the panel.
+  The Orbit button and its dataset prompt now follow the panel's top
+  rather than its height, since a lifted panel left the button under
+  it. The *Dataset info* switch says, in a description of its own,
+  that a notice stays on screen either way.
+- *Done (SPA, second PR).* `viewportManager.ts`: indicator icon, the
+  `globeLabel` addition and the any-panel rule. `browseUI.ts`,
+  `heroPanelUI.ts`, and the Map/Timeline tooltips: catalog markers,
+  written by shared helpers in `dataNoticeUI.ts` so the label reads
+  one way everywhere. A notice without a label is marked with the
+  app's default label in the page's language, not the notice's.
+- *Review (SPA, second PR).* Five reviewers (Section 508, Science
+  Communicator, Internationalization, Code Reviewer, Federation) read
+  the first build. What changed, and the departures it made:
+  - **A noticed panel is held to the screen's height.** It is a flex
+    column capped to the room between the privacy badge and the bars
+    below it; the info body gives way and scrolls first, then the
+    notice's text, and the button and header never shrink. Without
+    the cap an expanded notice beside an open description ran off a
+    phone turned sideways, which the plan had said could not happen.
+  - **During a tour the panel sits at layer 620**, over the tour's
+    overlays (600) and under the privacy banner (630), Help
+    (640/650) and the tour controls (700). The first build put it
+    at 650, over Help's dialog. The whole panel is lifted, not only
+    the strip, so an expanded description can cover part of an
+    author's caption at 812 × 375; that is the accepted cost of the
+    notice never being covered.
+  - **Orbit's chat panel opens above a noticed panel** rather than
+    over it, and the Tools bar, and on a portrait phone the playback
+    bar, move up rather than cover it. The first build had Orbit's
+    panel over the notice at every size.
+  - **The button is named for what it does**: "RESEARCH PURPOSES
+    ONLY, panels 2 and 3. Read full notice", with the dataset after
+    the panels when the header is hidden ("…, for HRRR Smoke. Read
+    full notice"), so the name starts with the words on the button.
+    The visible label and panels stay inside the name (WCAG 2.5.3),
+    and so does the dataset where it is shown, while a picture
+    lingers under another dataset's header (question 21).
+  - **The operator's words are read in their own language.** An
+    announcement can carry runs with a `lang`, written as spans in
+    the live region. A notice whose language is written right to left
+    is drawn right to left whatever letter it opens with; any other is
+    left to `dir="auto"`, since a Hebrew notice saved without a
+    language is stored as `en`. The label lost its 0.02em tracking,
+    which pulled joined scripts apart.
+  - **Notices are grouped by their full wording**, not by the hash
+    the seen-memory stores, so two wordings that hash alike are never
+    shown as one.
+  - **The reader parse drops a notice only when its text is empty**,
+    as the protocol says, rather than when it draws nothing alone.
+- *Second review (SPA, second PR).* The Section 508, Code Reviewer
+  and Internationalization reviewers read those fixes, and found that
+  the surfaces moved off the notice landed on other things. What
+  changed:
+  - **The two bars keep off each other.** The Tools bar placed itself
+    by the playback bar's height, as if that bar sat at the bottom, so
+    on a phone it landed on the lifted playback bar. It now measures
+    where the playback bar is, and the playback bar places it again
+    after moving. The playback bar now clears the notice at any width,
+    not only on a portrait phone: on a phone turned sideways (667 px)
+    it covered "Read full notice".
+  - **Orbit's panel stays usable above the notice.** It stops at the
+    row the noticed panel keeps clear, where it had run up under Help
+    and the privacy badge, and on a wide screen it stays above its own
+    button. **Departure:** where no usable height is left above the
+    panel (about 10 rem), a visitor who opens Orbit gets it where it
+    always opened, over the info panel, and the notice is covered
+    until Orbit closes. That happens on a page at 400 % and, with the
+    notice open, on larger phones turned sideways (812 × 375) and a
+    640 × 360 embed. Nothing removes the notice or stops it being
+    announced. An Orbit too short to read helps nobody, and collapsing
+    the notice to make room would take the full text away on first
+    contact. **`orbit=open` does not open it there** (decided,
+    question 20): it shows Orbit's button instead, in embed mode too,
+    with the link's seed waiting in the input, so that no parameter
+    covers a notice. The decision is made once, when the link's load
+    has finished, against the panel as it stands (for a tour, once the
+    tour has started, before the datasets it loads later). A frame
+    resized afterwards meets an open Orbit as a visitor's would, and a
+    notice the visitor opens under Orbit closes it to its button
+    (question 26). The grammar states all of it ("`orbit=open` shows
+    Orbit's button where its panel would cover the notice").
+  - **A phone's tour caption stands above the notice.** Opened on
+    first contact, the notice covered the whole caption sheet on a
+    phone held upright. The panel's edge is published during a tour,
+    and the sheet stands above it. At 812 × 375 an author-placed
+    caption can still meet an open panel, as recorded above.
+  - **The strip stops at its button.** On a screen too short for the
+    button and the header, the strip shrank below its button, which
+    slid under the header. It now stops at the button's measured
+    height, and the header is what the panel cuts off.
+  - **Accepted:** at 320 × 256 (400 %) with the description open, the
+    Tools bar covers most of the 40 px the height cap leaves the
+    description, which scrolls. The bar sits where it did before the
+    cap. Without the cap the notice could leave the top of the screen.
+- *Done (SPA, second PR).* `src/styles/data-notice.css` (new),
+  `locales/en.json`, `locales/_explanations.json`,
+  `docs/EMBED_URL_GRAMMAR.md` (the "keeps the notice" sentence and a
+  changelog row), and the module-map row (in `docs/SPA_MODULES.md`
+  since #554).
 - **Tests:** unit tests for state, memory, accessible names,
   announcement once per wording, and the preference interaction.
   Screenshot scenes for a dataset with a notice (collapsed and
@@ -1704,6 +1820,17 @@ mixed node.
   and the test that nothing else hides the panel. A smoke assertion
   that the strip is present and expands by keyboard, and one that it
   is still present during a tour at phone width.
+  *SPA (done):* the unit tests above, and the table test reads each
+  row's methods out of `main.ts` and checks they still ask
+  `setInfoPanelMode`. The screenshot budget (45 scenes,
+  `scenes.test.ts`) holds three of the scenes: the strip expanded, a
+  catalog card, and a tour on a phone, each at desktop and mobile
+  width. The rest are smoke assertions, which check more than a
+  picture would: the strip opens and closes by keyboard with focus
+  kept and outlasts the *Dataset info* switch; embed mode and a
+  two-globe layout keep it, with one indicator marked; and during a
+  tour at 390 × 844 and 812 × 375 nothing covers it, it is in view,
+  and it is clear of the tour's controls.
   *Server (done):* every audited dataset write's audit row exists
   exactly when its write lands: none for a publish a transcode stamped
   after the read, a publish whose notice or option changed after the
@@ -1792,6 +1919,15 @@ it, and Shannon's review):
   and the same strip, attributed to the peer, since its label is the peer's
   untrusted text. Nothing shows mirrored rows yet, so this phase lands
   with whatever first does.
+- **Carried from 1b's review** for whichever change first shows
+  mirrored rows: two nodes can use the same wording, and 1b groups
+  and remembers notices by wording alone, so a peer's notice would
+  share a group and a "seen" mark with this node's. Key both by
+  origin as well. A peer's label is bounded only by what the strip
+  can lay out, so hold it to a length on screen (it is never cut on
+  this node's own rows, whose label is at most 40 characters).
+  Attribution ("from <peer>") goes outside the label, so it is not
+  read as part of the peer's words.
 - **Review:** federation code, high-scrutiny (see
   [Review routing](#review-routing)).
 
@@ -1981,6 +2117,88 @@ Decided after 1a (16 and 18 are still open, below):
     caller refused while the row shows a notice); or accept it, as
     question 17 accepts an author's steps, and record the resolved
     notice of every row such a step touches.
+20. **`orbit=open` where Orbit would cover a notice.** Decided by the
+    maintainer on 2026-12-11, on the Federation reviewer's
+    recommendation: where Orbit's panel has no usable height above a
+    noticed panel, `orbit=open` shows the Orbit button instead of
+    opening the panel, in embed mode too, so no parameter covers a
+    notice. A visitor who opens Orbit there still gets the fallback
+    (Orbit over the info panel until they close it). Landed in #553
+    (`chatWouldCoverNotice` and `offerChat` in `src/ui/chatUI.ts`,
+    asked by `applyPosterDeepLinks`). The offer is said to screen
+    readers after the notice, and the dataset prompt beside the button
+    goes, so a link makes one offer. The question is asked once, when
+    the link's own load has finished; question 26 covers a notice the
+    visitor opens later. **Kept in v1**, decided by the maintainer the
+    same day after the Federation reviewer found it a v2 change by the
+    grammar's own rule (changing what an existing value does): it
+    reaches only a dataset carrying a notice, which no node shows
+    before deploying this; opening the panel there would break the
+    guarantee that no parameter covers a notice; Orbit stays one press
+    away with the link's question kept; and no consumer known to
+    compose `orbit=open` pairs it with a dataset. The grammar's
+    changelog row of 2026-12-11 records it, with the yield of question
+    26, and #553 is where the decision is recorded. The options
+    weighed: keep the fallback for the parameter too, which the grammar
+    had stated; keep Orbit above the notice at any height, which makes
+    it unusable at 400 % (WCAG 1.4.10); or collapse the notice text
+    when Orbit opens, which takes the full text away on first contact
+    and still fails at 400 %. The WordPress plugin's
+    `src/Embed/UrlBuilder.php` can compose `orbit=open`, but no
+    shortcode, block or renderer passes its `orbit_open` flag (checked
+    at `cdb6193`), so plugin embeds are unaffected. `poster/` composes
+    it in its iframes without a selector (`?orbit=open`,
+    `?orbit=open&prompt=tour`), where no dataset loads and no notice
+    shows, so the poster is unaffected too.
+21. **A lingering picture's dataset, on screen.** Decided by the
+    maintainer on 2026-12-11: while a picture stays on a panel whose
+    header names another dataset (a load in flight, or one that
+    failed), the strip shows that picture's dataset visibly, not only
+    in the button's accessible name. The header points a sighted
+    visitor at the wrong dataset in that case. `strip` mode, where no
+    header names another dataset, keeps the name for screen readers
+    only. Landed in #553: "RESEARCH PURPOSES ONLY · for Experimental
+    Smoke Forecast", after each label and its panels and in the
+    headings of the opened text, the same words as the button's name;
+    the phrase moves to a line of its own whole rather than breaking
+    after "for".
+22. **A failed load keeps its own notice.** Decided by the maintainer
+    on 2026-12-11: after a load fails, the strip keeps the failed
+    dataset's notice beside the one for the picture still up, since
+    the header still describes the failed dataset and a notice that
+    errs toward showing is the safer failure.
+23. **The notice keeps its keys, button included.** Decided by the
+    maintainer on 2026-12-11: `#data-notice`, not only its scrolling
+    text, is a region the playback shortcuts leave alone, as Copilot
+    asked on #553, so Home and End on its button do not seek. On that
+    button the arrows do nothing, where on other buttons they step the
+    video.
+24. **An author-placed tour caption at 812 × 375.** Confirmed by the
+    maintainer on 2026-12-11: an open noticed panel can cover part of
+    a caption on a short landscape screen, since the notice must not
+    be covered and the case is narrow. A phone held upright already
+    moves its caption sheet above the panel.
+25. **The description at 400 %.** Confirmed by the maintainer on
+    2026-12-11: at 320 × 256 with the description open, the Tools bar
+    covers most of the 40 px the height cap leaves it. The notice stays
+    on screen, which is the requirement, and the description scrolls
+    and can be closed.
+26. **Orbit open when the visitor opens the notice.** Decided by the
+    maintainer on 2026-12-11, after the Federation reviewer found it:
+    above a short notice there can be room for Orbit, and none once
+    the visitor presses "Read full notice", so Orbit's panel dropped
+    back over the very text they asked to read, at 640 × 360 and
+    812 × 375, whoever had opened Orbit. Now Orbit closes to its
+    button there, as it does when the visitor opens the dataset's
+    details, with the conversation and any text in its input kept and focus
+    left on the notice's button (`yieldToNotice`, through the strip's
+    `onToggle`). A screen reader hears why Orbit closed, since the
+    visitor did not ask it to, and an embed without `chat=1` shows the
+    button too, since closing Orbit there would otherwise leave no way
+    back to the conversation. Only the visitor's press does it: the strip opening
+    itself on first contact never closes Orbit, and where Orbit still
+    fits above the opened notice it stays. The alternative weighed was
+    to leave it and document it.
 
 Still open:
 
@@ -2057,7 +2275,7 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 |---|---|---|
 | 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/ui/playbackController.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
-| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
+| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/data-notice.ts`, `src/types/index.ts`, `dataService.ts`, `main.ts`, `chatUI.ts`, `toolsMenuUI.ts`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes, smoke |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |

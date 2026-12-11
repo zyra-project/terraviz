@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { AssertionError, assert, summarizeSmoke } from './smoke'
+import { DATA_NOTICE_SEEN_STORAGE_KEY } from '../../src/ui/dataNoticeUI'
+import { AssertionError, DATA_NOTICE_SEEN_KEY, assert, summarizeSmoke } from './smoke'
 
 describe('assert', () => {
   it('passes through truthy conditions', () => {
@@ -36,5 +37,14 @@ describe('summarizeSmoke', () => {
 
   it('is ok for an empty run', () => {
     expect(summarizeSmoke([])).toEqual({ passed: 0, failed: 0, ok: true })
+  })
+})
+
+describe('DATA_NOTICE_SEEN_KEY', () => {
+  it("is the key the app keeps a notice's seen wordings under", () => {
+    // The tour check clears it to make each load a first contact; a
+    // stale copy would leave it clearing nothing and checking the
+    // closed notice twice.
+    expect(DATA_NOTICE_SEEN_KEY).toBe(DATA_NOTICE_SEEN_STORAGE_KEY)
   })
 })
