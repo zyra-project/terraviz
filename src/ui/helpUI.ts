@@ -27,7 +27,7 @@ import { submitGeneralFeedback } from '../services/generalFeedbackService'
 import { closeChat } from './chatUI'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
-import { plural, t, tAttr, tHtml, type MessageKey } from '../i18n'
+import { t, tAttr, tHtml, type MessageKey } from '../i18n'
 import { formatNumber } from '../i18n/format'
 import { sanitizeGuideHtml } from './sanitizeHtml'
 import { announcePolite, escapeHtml } from './domUtils'
@@ -35,10 +35,13 @@ import { announcePolite, escapeHtml } from './domUtils'
 const IS_TAURI = !!(window as any).__TAURI__
 const MESSAGE_MAX = 2000
 const MESSAGE_MIN = 10
-/** Characters left at which the counter speaks, largest first. A
- *  screen reader hears the count only as a message crosses one of
- *  these on its way to the limit, not on every keystroke. */
-const COUNTER_MARKS = [200, 100, 50, 20, 10, 0] as const
+/** Within this many characters of the limit, the counter speaks the
+ *  count left once the visitor pauses typing. */
+const COUNTER_SPEAK_REMAINING = 200
+/** How long typing must pause before the counter speaks. Speech that
+ *  starts while keys are still being pressed is cut off by the next
+ *  one: NVDA, JAWS and VoiceOver all stop speaking on a keypress. */
+const COUNTER_SPEAK_DELAY_MS = 750
 
 type TabKey = 'guide' | 'feedback'
 
@@ -195,44 +198,40 @@ export function withRatingsBullet(orbitHtml: string, bulletHtml: string, shown: 
 }
 
 /**
- * The feedback counter's visible text, "12 / 2,000", with both numbers
- * in the active locale's digits and grouping.
+ * The feedback counter's two forms, with both numbers in the active
+ * locale's digits and grouping: `visible`, the short counter on screen
+ * ("12 / 2,000"), and `spoken`, the `.sr-only` sibling a screen reader
+ * finds in its place ("Characters used: 12 of 2,000"), the split the
+ * tour step counter uses (`tourStepCounterText`).
  *
- * The element showing it carries `dir="auto"`, which lays it out the
- * way `isolate()` in `src/i18n/rtl.ts` does without putting FSI…PDI
- * into its text. The English form has no strong character, so it
- * reads left to right on any page. Bare on a `dir="rtl"` page, rule N1
- * of the bidi algorithm sent the spaced slash right to left and
- * "12 / 2000" read "2000 / 12". A translation with Arabic or Hebrew
- * words, or a leading U+200F, reads right to left instead, as its
- * translator chose. Arabic-Indic digits read right to left whatever
- * the attribute says (see `isolate()`).
- *
- * Screen readers do not get this text: the element is `aria-hidden`,
- * the message box is described by `help.feedback.counter.hint`, and
- * {@link feedbackCounterAnnouncement} speaks near the limit.
+ * The visible element carries `dir="auto"`, which lays it out the way
+ * `isolate()` in `src/i18n/rtl.ts` does. The English form has no
+ * strong character, so it reads left to right on any page. Bare on a
+ * `dir="rtl"` page, rule N1 of the bidi algorithm sent the spaced
+ * slash right to left and "12 / 2000" read "2000 / 12". A translation
+ * with Arabic or Hebrew words, or a leading U+200F, reads right to
+ * left instead, as its translator chose. Arabic-Indic digits read
+ * right to left whatever the attribute says (see `isolate()`). The
+ * attribute rather than FSI…PDI because this is DOM text, where
+ * `rtl.ts` prefers it, and a visitor who copies the count gets no
+ * invisible control characters.
  */
-export function feedbackCounterText(count: number): string {
-  return t('help.feedback.counter', { count: formatNumber(count), max: formatNumber(MESSAGE_MAX) })
+export function feedbackCounterText(count: number): { visible: string; spoken: string } {
+  const params = { count: formatNumber(count), max: formatNumber(MESSAGE_MAX) }
+  return {
+    visible: t('help.feedback.counter', params),
+    spoken: t('help.feedback.counter.aria', params),
+  }
 }
 
-/** The {@link COUNTER_MARKS} band `remaining` falls in: the smallest
- *  mark at or above it, or `Infinity` while it is above them all. */
-export function counterMark(remaining: number): number {
-  let mark = Infinity
-  for (const m of COUNTER_MARKS) if (remaining <= m) mark = m
-  return mark
-}
-
-/** What a screen reader hears as a message nears the limit: "200
- *  characters left", then "Character limit reached" at the limit. */
+/** What a screen reader hears once typing pauses near the limit:
+ *  "Characters left: 150", or at the limit that nothing more can be
+ *  added. Empty while the message is further from the limit than
+ *  {@link COUNTER_SPEAK_REMAINING}. */
 export function feedbackCounterAnnouncement(remaining: number): string {
+  if (remaining > COUNTER_SPEAK_REMAINING) return ''
   if (remaining <= 0) return t('help.feedback.counter.full')
-  return plural(
-    remaining,
-    { one: 'help.feedback.counter.remaining.one', other: 'help.feedback.counter.remaining.other' },
-    { count: formatNumber(remaining) },
-  )
+  return t('help.feedback.counter.remaining', { remaining: formatNumber(remaining) })
 }
 
 /** Build the feedback tab HTML (form). Translator content arrives
@@ -267,7 +266,8 @@ function renderFeedbackHtml(): string {
         placeholder="${tAttr('help.feedback.message.placeholder')}"
       ></textarea>
       <div class="help-form-meta">
-        <span id="help-feedback-counter" dir="auto" aria-hidden="true">${escapeHtml(feedbackCounterText(0))}</span>
+        <span id="help-feedback-counter" dir="auto" aria-hidden="true">${escapeHtml(feedbackCounterText(0).visible)}</span>
+        <span id="help-feedback-counter-spoken" class="sr-only">${escapeHtml(feedbackCounterText(0).spoken)}</span>
         <span id="help-feedback-counter-hint" class="sr-only">${tHtml('help.feedback.counter.hint', { max: formatNumber(MESSAGE_MAX) })}</span>
         <span id="help-feedback-counter-status" class="sr-only" aria-live="polite"></span>
       </div>
@@ -384,34 +384,41 @@ function wireFeedbackForm(): void {
   const form = document.getElementById('help-feedback-form') as HTMLFormElement | null
   const textarea = document.getElementById('help-feedback-message') as HTMLTextAreaElement | null
   const counter = document.getElementById('help-feedback-counter')
+  const counterSpoken = document.getElementById('help-feedback-counter-spoken')
   const counterStatus = document.getElementById('help-feedback-counter-status')
   const status = document.getElementById('help-feedback-status')
   const submit = document.getElementById('help-feedback-submit') as HTMLButtonElement | null
-  if (!form || !textarea || !counter || !counterStatus || !status || !submit) return
+  if (!form || !textarea || !counter || !counterSpoken || !counterStatus || !status || !submit) return
 
   // Attach to the same AbortController signal used by initHelpUI() so
   // disposeHelpUI() tears these listeners down alongside the global
   // ones. Prevents listener accumulation on hot-reload / repeat init.
   const signal = listenerController?.signal
 
-  // The visible count changes on every keystroke. The spoken one, in
-  // its own polite live region, changes only when the message crosses
-  // a mark toward the limit, so a screen reader is not read a number
-  // after each character. Moving back across a mark clears it rather
-  // than speaking, so browse mode does not find a count well out of
-  // date; within a band it keeps the last one said.
-  let lastMark = Infinity
+  // The count and its `.sr-only` wording change on every keystroke;
+  // neither is a live region or the box's description, so nothing is
+  // read aloud. Near the limit the polite region below speaks the
+  // count left, but only once typing pauses: written on the keystroke,
+  // the next one would cut it off. It changes only when its text does,
+  // and empties on the pause after the message moves back out of range.
   const updateCounter = () => {
-    const length = textarea.value.length
-    const visible = feedbackCounterText(length)
+    const { visible, spoken } = feedbackCounterText(textarea.value.length)
     if (counter.textContent !== visible) counter.textContent = visible
-    const remaining = MESSAGE_MAX - length
-    const mark = counterMark(remaining)
-    if (mark < lastMark) counterStatus.textContent = feedbackCounterAnnouncement(remaining)
-    else if (mark > lastMark) counterStatus.textContent = ''
-    lastMark = mark
+    if (counterSpoken.textContent !== spoken) counterSpoken.textContent = spoken
   }
-  textarea.addEventListener('input', updateCounter, signal ? { signal } : undefined)
+  let speakTimer: ReturnType<typeof setTimeout> | undefined
+  const speakCounter = () => {
+    clearTimeout(speakTimer)
+    speakTimer = undefined
+    const said = feedbackCounterAnnouncement(MESSAGE_MAX - textarea.value.length)
+    if (counterStatus.textContent !== said) counterStatus.textContent = said
+  }
+  textarea.addEventListener('input', () => {
+    updateCounter()
+    clearTimeout(speakTimer)
+    speakTimer = setTimeout(speakCounter, COUNTER_SPEAK_DELAY_MS)
+  }, signal ? { signal } : undefined)
+  signal?.addEventListener('abort', () => clearTimeout(speakTimer))
   updateCounter()
 
   form.addEventListener('submit', async (e) => {
@@ -424,7 +431,7 @@ function wireFeedbackForm(): void {
     try {
       const message = textarea.value.trim()
       if (message.length < MESSAGE_MIN) {
-        status.textContent = t('help.feedback.status.tooShort', { min: MESSAGE_MIN })
+        status.textContent = t('help.feedback.status.tooShort', { min: formatNumber(MESSAGE_MIN) })
         status.className = 'help-form-status error'
         textarea.focus()
         return
@@ -486,6 +493,7 @@ function wireFeedbackForm(): void {
       if (result.ok) {
         form.reset()
         updateCounter()
+        speakCounter()
         status.textContent = t('help.feedback.status.success')
         status.className = 'help-form-status success'
       } else {
