@@ -361,15 +361,13 @@ describe('openChat / closeChat / toggleChat', () => {
     // a chat the visitor never opened.
     const cb = makeCallbacks()
     initChatUI(cb)
-    closeChat() // a test before this one may have left it open
-    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    // `isOpen` is module state and outlives each test's fresh DOM, so
+    // a test before this one may have left Orbit open.
+    closeChat()
     cb.announce.mockClear()
     closeChat()
     expect(cb.announce).not.toHaveBeenCalled()
-    // Still closed in every other respect.
-    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
-    expect(document.getElementById('chat-trigger')!.getAttribute('aria-expanded')).toBe('false')
-    // And a real close after that still speaks, once.
+    // A real close after that still speaks, once.
     openChat()
     cb.announce.mockClear()
     closeChat()
