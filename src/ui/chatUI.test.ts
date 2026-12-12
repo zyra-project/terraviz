@@ -6,7 +6,6 @@ import {
   initChatUI,
   openChat,
   closeChat,
-  toggleChat,
   getMessages,
   clearChat,
   notifyDatasetChanged,
@@ -303,7 +302,7 @@ describe('degraded-mode badge', () => {
   })
 })
 
-describe('openChat / closeChat / toggleChat', () => {
+describe('openChat / closeChat', () => {
   it('opens the chat panel', () => {
     initChatUI(makeCallbacks())
     openChat()
@@ -319,11 +318,12 @@ describe('openChat / closeChat / toggleChat', () => {
     expect(panel?.classList.contains('hidden')).toBe(true)
   })
 
-  it('toggles the chat panel', () => {
+  it("toggles the chat panel from Orbit's button", () => {
     initChatUI(makeCallbacks())
-    toggleChat() // open
+    const trigger = document.getElementById('chat-trigger')!
+    trigger.click() // open
     expect(document.getElementById('chat-panel')?.classList.contains('hidden')).toBe(false)
-    toggleChat() // close
+    trigger.click() // close
     expect(document.getElementById('chat-panel')?.classList.contains('hidden')).toBe(true)
   })
 
@@ -409,6 +409,18 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(document.body)
   }
 
+  /** The globe's main region around Orbit, as the page has it: it
+   *  takes focus, so a click Safari or an iOS tap does not give the
+   *  button lands there. */
+  function wrapInMain(): HTMLElement {
+    const main = document.createElement('div')
+    main.id = 'container'
+    main.tabIndex = -1
+    main.append(document.getElementById('chat-trigger')!, document.getElementById('chat-panel')!)
+    document.body.append(main)
+    return main
+  }
+
   beforeEach(() => {
     // `isOpen` is module state and outlives each test's fresh DOM.
     closeChat()
@@ -450,18 +462,31 @@ describe('focus when the chat closes', () => {
   })
 
   it('returns focus to the button pressed, not to a field a tap left focus in', () => {
-    // A tap, or a click in Safari, does not focus the button it
-    // presses: focus stays in the search the visitor was typing in.
-    browseOverlay('open') // before init, so its Orbit button is wired
+    // A tap does not focus the button it presses, so focus can still be
+    // in the search the visitor was typing in. Orbit's own button, with
+    // the browse panel's open: that is the first fallback, so landing
+    // on Orbit's says the press was recorded, not just the field
+    // refused.
     initChatUI(makeCallbacks())
     showChatTrigger()
-    const browseChat = document.getElementById('browse-chat-btn')!
+    browseOverlay('open')
     document.getElementById('browse-search')!.focus()
-    browseChat.click()
+    trigger().click()
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
     closeButton().focus()
     closeButton().click()
-    expect(document.activeElement).toBe(browseChat)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('takes neither the page nor the main region around Orbit for the opener', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const main = wrapInMain()
+    main.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
   })
 
   it('takes no text field for the opener where the page opens Orbit', () => {
@@ -521,6 +546,31 @@ describe('focus when the chat closes', () => {
     }
   })
 
+  it("counts Orbit's button uncovered where its own icon is on top, or where its centre is off-screen", () => {
+    // What a browser hands back at the button's centre is its icon, not
+    // the button.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    const icon = document.createElement('span')
+    trigger().append(icon)
+    trigger().getBoundingClientRect = () =>
+      ({ top: 700, bottom: 740, height: 40, left: 12, right: 52, width: 40, x: 12, y: 700 }) as DOMRect
+    const atPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(icon)
+    try {
+      for (const top of [icon, null]) {
+        atPoint.mockReturnValue(top)
+        trigger().focus()
+        trigger().click()
+        closeButton().focus()
+        closeButton().click()
+        expect(document.activeElement, top ? 'icon on top' : 'off-screen').toBe(trigger())
+      }
+    } finally {
+      atPoint.mockRestore()
+    }
+  })
+
   it("falls back to Orbit's button where the control that opened it has gone", () => {
     // The browse panel's no-results hint, re-rendered away.
     initChatUI(makeCallbacks())
@@ -546,8 +596,8 @@ describe('focus when the chat closes', () => {
   })
 
   it('skips a control that refuses focus, as one hidden by a stylesheet does', () => {
-    // jsdom applies no stylesheet, so a disabled button stands in for
-    // one an embed's or `orbit-disabled`'s CSS hides.
+    // happy-dom applies no stylesheet, so a disabled button stands in
+    // for one an embed's or `orbit-disabled`'s CSS hides.
     initChatUI(makeCallbacks())
     showChatTrigger()
     trigger().setAttribute('disabled', '')
@@ -560,17 +610,14 @@ describe('focus when the chat closes', () => {
 
   it("lands on the globe's main region where nothing else can take focus, as in an embed", () => {
     initChatUI(makeCallbacks())
-    const main = document.createElement('div')
-    main.id = 'container'
-    main.tabIndex = -1
-    document.body.prepend(main)
+    const main = wrapInMain()
     openChat()
     closeButton().focus()
     closeButton().click()
     expect(document.activeElement).toBe(main)
   })
 
-  it('returns focus for a press that did not focus the button: an iOS tap, or after a reply', () => {
+  it('returns focus for a press that did not focus the button: after a reply, or with nothing around Orbit to take it', () => {
     initChatUI(makeCallbacks())
     showChatTrigger()
     trigger().focus()
@@ -578,6 +625,41 @@ describe('focus when the chat closes', () => {
     focusOnPage()
     closeButton().click()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  it('returns focus for a press that focused the main region, as a click in Safari or an iOS tap does', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const main = wrapInMain()
+    trigger().focus()
+    openChat()
+    main.focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('returns focus to the button pressed to close Orbit, ahead of what opened it', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    outsideButton('tools-menu-toggle')
+    openChatSettings() // opened from the Tools button
+    focusOnPage()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('leaves focus where it is when a press to close finds it on another control', () => {
+    // A tap on Orbit's button while typing in the browse search.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    trigger().click()
+    const search = document.getElementById('browse-search')!
+    search.focus()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(search)
   })
 
   it('leaves focus where it is when the page closes Orbit while the visitor is elsewhere', () => {
@@ -621,7 +703,7 @@ describe('focus when the chat closes', () => {
   })
 
   describe('Compare in Browse', () => {
-    async function pressCompareInBrowse(): Promise<HTMLElement> {
+    async function pressCompareInBrowse(focusOn: 'link' | 'main' = 'link'): Promise<HTMLElement> {
       const { processMessage } = await import('../services/docentService')
       vi.mocked(processMessage).mockImplementation(async function* () {
         for (const n of [1, 2, 3]) {
@@ -634,6 +716,7 @@ describe('focus when the chat closes', () => {
       const onOpenBrowse = vi.fn(() => overlay.classList.remove('collapsed'))
       const cb = { ...makeCallbacks(), onOpenBrowse }
       initChatUI(cb)
+      const main = wrapInMain()
       showChatTrigger()
       openChat()
       const input = document.getElementById('chat-input') as HTMLTextAreaElement
@@ -641,7 +724,7 @@ describe('focus when the chat closes', () => {
       document.getElementById('chat-send')!.click()
       await until(() => cb.announce.mock.calls.some(([m]) => m === 'Docent responded'), 'the reply')
       const link = document.querySelector<HTMLElement>('.chat-browse-link')!
-      link.focus()
+      ;(focusOn === 'link' ? link : main).focus()
       link.click()
       expect(onOpenBrowse).toHaveBeenCalled()
       expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
@@ -654,6 +737,11 @@ describe('focus when the chat closes', () => {
 
     it("lands in the browser it opened, on its search", async () => {
       await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-search'))
+    })
+
+    it('lands there too where the press focused the main region, as a click in Safari does', async () => {
+      await pressCompareInBrowse('main')
       expect(document.activeElement).toBe(document.getElementById('browse-search'))
     })
 
@@ -914,9 +1002,7 @@ describe('a node with Orbit turned off (setOrbitAvailable)', () => {
   it('refuses every programmatic way into the panel', () => {
     // As boot does it: the chat is never initialized.
     setOrbitAvailable(false)
-    // Checked after each call: toggleChat would close a panel an
-    // earlier call wrongly opened, and hide the leak.
-    for (const enter of [openChat, openChatSettings, toggleChat]) {
+    for (const enter of [openChat, openChatSettings]) {
       enter()
       expect(panel().classList.contains('hidden'), enter.name).toBe(true)
     }
