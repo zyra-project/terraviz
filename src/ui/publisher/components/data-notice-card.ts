@@ -236,6 +236,10 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
    *  that a per-button flag would not stop. */
   const inFlight = { editor: false, undecided: false, assign: false, deletes: new Set<string>() }
   let resultsTimer: ReturnType<typeof setTimeout> | null = null
+  /** The drawer's result count. One node for the card's life, moved
+   *  into each repaint's drawer, so a repaint for anything else is not
+   *  a new live region with the same count to say again. */
+  const resultsStatus = el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-drawer-results-status`, role: 'status' })
   const preview = createNoticePreview()
   /** Said in the preview's place while the editor's text is empty. */
   const previewEmpty = el('p', {
@@ -266,13 +270,22 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     body,
   )
 
+  /** Whether the status holds the editor's "fix the marked fields",
+   *  which goes once the last marked field is typed in. */
+  let fieldsSaid = false
   const say = (message: string, error = false): void => {
     status.textContent = message
     status.classList.toggle('publisher-nodeprofile-status-error', error)
+    fieldsSaid = false
+  }
+  const sayFields = (): void => {
+    say(t('publisher.dataNotices.error.fields'), true)
+    fieldsSaid = true
   }
 
-  const link = (href: string, text: string): HTMLAnchorElement => {
-    const a = el('a', { href, textContent: text, className: 'publisher-nodeprofile-notice-usage-link' })
+  /** A usage link. `linkId` lets a repaint put focus back on it. */
+  const link = (href: string, text: string, linkId: string): HTMLAnchorElement => {
+    const a = el('a', { href, textContent: text, className: 'publisher-nodeprofile-notice-usage-link', id: linkId })
     if (options.routerNavigate) {
       a.addEventListener('click', e => {
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
@@ -302,16 +315,23 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
 
   // ----- Focus -----
 
-  /** Whether focus sits in an open editor or drawer that is not the
-   *  one `own` names (a draft, or a drawer's state). Read before a
-   *  finished write changes the state, so the write's own editor or
+  /** Whether the admin has moved on from the write that just finished:
+   *  focus sits outside the card (another card, the nav), or in an open
+   *  editor or drawer that is none of the write's own (`own`: a draft,
+   *  or a drawer's state). Focus on the page's body has nowhere to stay
+   *  (the element that held it was removed), so that is not elsewhere.
+   *  Read before the write changes the state, so its own editor or
    *  drawer still counts as its own. */
-  const focusIsElsewhere = (own: Draft | DrawerState | null): boolean => {
+  const focusIsElsewhere = (...own: (Draft | DrawerState | null)[]): boolean => {
     const active = document.activeElement
-    if (!(active instanceof HTMLElement) || !body.contains(active)) return false
+    if (!(active instanceof HTMLElement) || active === document.body) return false
+    if (!card.contains(active)) return true
+    if (!body.contains(active)) return false
     const region = active.closest(REGION_SELECTOR)
     if (!region) return false
-    return region.classList.contains('publisher-nodeprofile-notice-editor') ? editing !== own : drawerState !== own
+    return region.classList.contains('publisher-nodeprofile-notice-editor')
+      ? !own.includes(editing)
+      : !own.includes(drawerState)
   }
 
   /** Focus the first of `ids` the card holds, else the heading. */
@@ -368,7 +388,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       el('legend', { className: 'publisher-field-label', textContent: t('publisher.dataNotices.undecided.legend') }),
       el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-undecided-help`, textContent: t('publisher.dataNotices.undecided.help') }),
       el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-undecided-count` }, [
-        count > 0 ? link(noticeListHref('undecided'), countText) : countText,
+        count > 0 ? link(noticeListHref('undecided'), countText, `${id}-undecided-link`) : countText,
       ]),
     )
     const describedBy = [`${id}-undecided-help`, `${id}-undecided-count`]
@@ -440,16 +460,22 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         { method: 'PUT', fetchFn },
       )
         .then(async res => {
+          const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          // The library read first, with the save still flagged: until
+          // it lands the old buttons are still drawn and must not send.
+          if (res.ok || conflict) await reload()
           inFlight.undecided = false
+          // Read after the reload, which is the last wait before the
+          // repaint, so a move the admin made during it counts.
           const elsewhere = focusIsElsewhere(null)
           if (res.ok) {
-            undecidedPick = null
-            await reload()
+            // A pick made while the save was out is the admin's next
+            // choice, not this one: it stays.
+            if (undecidedPick === chosen) undecidedPick = null
             finish(elsewhere, [`${id}-undecided-${chosen}`], { text: t('publisher.dataNotices.saved') })
             return
           }
-          if (res.kind === 'server' && res.status === 409) {
-            await reload()
+          if (conflict) {
             finish(elsewhere, [`${id}-undecided-save`], { text: t('publisher.dataNotices.error.noDefault'), error: true })
             return
           }
@@ -504,7 +530,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       { one: 'publisher.dataNotices.entry.assigned.one', other: 'publisher.dataNotices.entry.assigned.other' },
       { count: entry.usage },
     )
-    usage.append(entry.usage > 0 ? link(noticeListHref(entry.id), assigned) : assigned)
+    usage.append(entry.usage > 0 ? link(noticeListHref(entry.id), assigned, `${id}-usage-${entry.id}`) : assigned)
     li.append(usage)
     if (entry.isDefault && library.options.undecided === 'default' && library.undecidedDatasets > 0) {
       const shown = plural(
@@ -513,7 +539,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         { count: library.undecidedDatasets },
       )
       li.append(el('p', { className: 'publisher-nodeprofile-hint publisher-nodeprofile-notice-usage' }, [
-        link(noticeListHref('undecided'), shown),
+        link(noticeListHref('undecided'), shown, `${id}-shown-${entry.id}`),
       ]))
     }
 
@@ -619,10 +645,20 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           undefined,
           { method: 'DELETE', fetchFn },
         ).then(async res => {
+          const gone = res.ok || res.kind === 'not_found'
+          const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          // The read first, with the delete still flagged (see the
+          // undecided save).
+          if (gone || conflict) await reload()
           inFlight.deletes.delete(entry.id)
-          const elsewhere = focusIsElsewhere(null)
-          if (res.ok || res.kind === 'not_found') {
-            await reload()
+          // The entry's own editor or drawer is the delete's own: it
+          // closes with the entry, so focus there is not elsewhere.
+          const elsewhere = focusIsElsewhere(
+            null,
+            editing?.id === entry.id ? editing : null,
+            drawerState?.entryId === entry.id ? drawerState : null,
+          )
+          if (gone) {
             // Gone either way, whatever the read said.
             library = { ...library, notices: library.notices.filter(n => n.id !== entry.id) }
             if (editing?.id === entry.id) editing = null
@@ -630,8 +666,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
             finish(elsewhere, [`${id}-heading`], { text: t('publisher.dataNotices.deleted', { label: entry.label }) })
             return
           }
-          if (res.kind === 'server' && res.status === 409) {
-            await reload()
+          if (conflict) {
             finish(elsewhere, [headingId], {
               text:
                 conflictCode(res.body) === 'default_in_use'
@@ -691,6 +726,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
             input.removeAttribute('aria-invalid')
             err.remove()
             input.setAttribute('aria-describedby', described.join(' '))
+            if (editorErrors.length === 0 && fieldsSaid) say('')
           },
           { once: true },
         )
@@ -816,6 +852,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     if (inFlight.editor) save.setAttribute('aria-disabled', 'true')
     const cancel = el('button', {
       type: 'button',
+      id: `${id}-cancel`,
       className: 'publisher-button publisher-button-secondary',
       textContent: t('publisher.dataNotices.editor.cancel'),
     })
@@ -843,7 +880,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         editorErrors = local.errors
         render()
         focusFirstError()
-        say(t('publisher.dataNotices.error.fields'), true)
+        sayFields()
         return
       }
       const mine = draft
@@ -853,14 +890,19 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       const path = draft.id ? `${DATA_NOTICES_ENDPOINT}/${encodeURIComponent(draft.id)}` : DATA_NOTICES_ENDPOINT
       void publisherSend<{ notice: DataNoticeEntry }>(path, body, { method: draft.id ? 'PUT' : 'POST', fetchFn })
         .then(async res => {
+          const code = !res.ok && res.kind === 'server' && res.status === 409 ? conflictCode(res.body) : null
+          // The read first, with the save still flagged (see the
+          // undecided save): a saved entry, one that went away, or a
+          // default another admin moved.
+          if (res.ok || res.kind === 'not_found' || code === 'default_conflict') await reload()
           inFlight.editor = false
-          // Read before the state changes: this editor still counts as
-          // the save's own while `editing` is its draft.
+          // Read after the last wait and before the state changes: this
+          // editor still counts as the save's own while `editing` is its
+          // draft, and an editor the admin opened meanwhile is not.
           const elsewhere = focusIsElsewhere(mine)
           const stillMine = editing === mine
           if (res.ok) {
             const saved = res.data.notice
-            await reload()
             // The answer is the entry as stored, whatever the read said.
             const others = saved.isDefault
               ? library.notices.filter(n => n.id !== saved.id).map(n => (n.isDefault ? { ...n, isDefault: false } : n))
@@ -886,13 +928,13 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
               if (fields.length > 0) focusFirstError()
               else focusFirst(`${id}-save`)
             }
-            say(other && fields.length === 0 ? fieldErrorText(other) : t('publisher.dataNotices.error.fields'), true)
+            if (other && fields.length === 0) say(fieldErrorText(other), true)
+            else sayFields()
             return
           }
           if (res.kind === 'server' && res.status === 409) {
-            const code = conflictCode(res.body)
-            // Another admin moved the default: show where it is now.
-            if (code === 'default_conflict') await reload()
+            // Another admin moved the default: the read above shows
+            // where it is now.
             finish(elsewhere || !stillMine, [`${id}-save`], {
               text: code === 'default_conflict' ? t('publisher.dataNotices.error.defaultConflict') : t('publisher.dataNotices.error.defaultInUse'),
               error: true,
@@ -901,7 +943,6 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           }
           if (res.kind === 'not_found') {
             if (stillMine) editing = null
-            await reload()
             finish(elsewhere, [`${id}-heading`], { text: t('publisher.dataNotices.error.gone'), error: true })
             return
           }
@@ -983,8 +1024,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     if (resultsTimer) clearTimeout(resultsTimer)
     resultsTimer = null
     const apply = (): void => {
-      const node = card.querySelector<HTMLElement>(`#${id}-drawer-results-status`)
-      if (node && node.textContent !== text) node.textContent = text
+      if (resultsStatus.textContent !== text) resultsStatus.textContent = text
     }
     if (now) apply()
     else resultsTimer = setTimeout(apply, RESULTS_SAY_DELAY_MS)
@@ -1056,6 +1096,11 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     )
     if (st.picks.size === 0 || inFlight.assign) btn.setAttribute('aria-disabled', 'true')
     else btn.removeAttribute('aria-disabled')
+    // Why it does nothing yet, said beside it and read with it.
+    const help = card.querySelector<HTMLElement>(`#${id}-drawer-assign-help`)
+    if (help) help.hidden = st.picks.size > 0
+    if (st.picks.size === 0) btn.setAttribute('aria-describedby', `${id}-drawer-assign-help`)
+    else btn.removeAttribute('aria-describedby')
   }
 
   const drawer = (entry: DataNoticeEntry, st: DrawerState): HTMLElement => {
@@ -1127,7 +1172,6 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       textContent: t('publisher.dataNotices.drawer.truncated'),
     })
     truncated.hidden = !(st.all && st.truncated)
-    const resultsStatus = el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-drawer-results-status`, role: 'status' })
     const results = el('ul', { className: 'publisher-nodeprofile-notice-results', id: `${id}-drawer-results` })
     results.setAttribute('aria-label', t('publisher.dataNotices.drawer.resultsAria'))
     const assignBtn = el('button', {
@@ -1146,12 +1190,14 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         { datasetIds: [...st.picks.keys()], noticeId },
         { method: 'POST', fetchFn },
       ).then(async res => {
+        // The read first, with the assign still flagged (see the
+        // undecided save).
+        if (res.ok || res.kind === 'validation') await reload()
         inFlight.assign = false
         const elsewhere = focusIsElsewhere(st)
         if (res.ok) {
           const assigned = res.data.assigned
           if (drawerState === st) drawerState = null
-          await reload()
           finish(elsewhere, [entryButtonId('assign', entry.id)], {
             text: plural(
               assigned,
@@ -1169,7 +1215,6 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           st.picks.clear()
           st.all = null
           st.loadedUndecided = null
-          await reload()
           finish(elsewhere || drawerState !== st, [`${id}-drawer-search`], {
             text: t('publisher.dataNotices.drawer.refused'),
             error: true,
@@ -1184,6 +1229,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
 
     const close = el('button', {
       type: 'button',
+      id: `${id}-drawer-close`,
       className: 'publisher-button publisher-button-secondary',
       textContent: t('publisher.dataNotices.drawer.close'),
     })
@@ -1192,7 +1238,18 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       render()
       focusFirst(entryButtonId('assign', entry.id))
     })
-    region.append(truncated, resultsStatus, results, el('div', { className: 'publisher-nodeprofile-actions' }, [assignBtn, close]))
+    const assignHelp = el('p', {
+      className: 'publisher-nodeprofile-hint',
+      id: `${id}-drawer-assign-help`,
+      textContent: t('publisher.dataNotices.drawer.assignNeedsPick'),
+    })
+    region.append(
+      truncated,
+      resultsStatus,
+      results,
+      assignHelp,
+      el('div', { className: 'publisher-nodeprofile-actions' }, [assignBtn, close]),
+    )
     return region
   }
 

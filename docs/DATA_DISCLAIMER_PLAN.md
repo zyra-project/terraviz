@@ -216,9 +216,10 @@ code settled something, or differs from this plan's wording:
 - **The card keeps its own state and focus.** The draft, the drawer
   and the undecided pick are the card's, so a repaint for one save
   redraws the rest as the admin left it, and a write that answers late
-  does not pull focus out of an editor or drawer the admin has since
-  opened. Its one status line sits near the top, outside the repainted
-  part. The undecided option will not save when the node's settings
+  (its library read included) does not pull focus out of an editor or
+  drawer the admin has since opened, or back from wherever else on the
+  page they went. Its one status line sits near the top, outside the
+  repainted part. The undecided option will not save when the node's settings
   could not be read, since it sends `output` back as read.
 - **Wording.** The undecided choice reads *Show no notice* (this plan
   says *Show nothing* above), to match *No notice* in the dataset
@@ -229,7 +230,8 @@ code settled something, or differs from this plan's wording:
   exists only while a notice filter is set. That is what the card's
   usage links open. A tab the address named keeps the filter; on a tab
   that only defaulted to Drafts, a filter opens *All*. The filter
-  applies on an *Apply* button rather than on the select's change. The
+  applies on an *Apply* button rather than on the select's change, and
+  the new list's count is said once it draws. The
   tab counts are counted within it, and a malformed value is ignored
   rather than sent. On
   the server, an invalid value is a 400 `invalid_notice`, and a

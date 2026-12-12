@@ -1529,10 +1529,15 @@ function licensingCard(state: FormState, update: () => void): HTMLElement {
  *   again rather than reload, since the race was in the server's own
  *   read and a reload would discard the edit.
  */
+/** The notice field's *Save again*, which goes once its save lands:
+ *  focus then moves to the field's select rather than to the page. */
+const DATA_NOTICE_SAVE_AGAIN_ID = 'dataset-data-notice-save-again'
+
 function dataNoticeField(
   state: FormState,
   previewStrip: () => NoticePreview,
-  update: () => void,
+  /** Paints this field and the readiness rail again, in place. */
+  repaint: () => void,
   saveAgain: () => void,
 ): HTMLElement | null {
   const library = state.noticeLibrary
@@ -1592,7 +1597,13 @@ function dataNoticeField(
   select.value = state.noticeChoice
   select.addEventListener('change', () => {
     state.noticeChoice = select.value
-    update()
+    // A new choice answers the refusal that stood on the old one, so
+    // its message goes rather than be said again as an alert on every
+    // arrow key. In place, not the whole form: the change fires on
+    // each arrow key in some browsers, and a whole-form repaint would
+    // say the error summary again too.
+    state.errors = state.errors.filter(e => e.field !== 'data_notice_id')
+    repaint()
   })
 
   const describedBy: string[] = [`${id}-help`]
@@ -1633,10 +1644,16 @@ function dataNoticeField(
     if (error.code === 'concurrent_update') {
       const again = document.createElement('button')
       again.type = 'button'
+      // An id, so the repaint the save starts keeps focus on it; and
+      // never `disabled`, which would drop focus from it mid-save.
+      again.id = DATA_NOTICE_SAVE_AGAIN_ID
       again.className = 'publisher-button publisher-button-secondary publisher-form-notice-save-again'
       again.textContent = t('publisher.datasetForm.dataNotice.saveAgain')
-      again.disabled = state.isSaving
-      again.addEventListener('click', saveAgain)
+      if (state.isSaving) again.setAttribute('aria-disabled', 'true')
+      again.addEventListener('click', () => {
+        if (state.isSaving) return
+        saveAgain()
+      })
       err.appendChild(again)
     }
     wrap.appendChild(err)
@@ -2587,16 +2604,24 @@ function renderForm(
   mediaEl.insertBefore(dataUploadEl, encodingEl.nextSibling)
   const licensingEl = licensingCard(state, update)
   const noticeField = (): HTMLElement | null =>
-    dataNoticeField(state, () => (ctx.lifecycle.noticePreview ??= createNoticePreview()), update, () => void onSubmit())
+    dataNoticeField(
+      state,
+      () => (ctx.lifecycle.noticePreview ??= createNoticePreview()),
+      () => ctx.lifecycle.paintNotice?.(),
+      () => void onSubmit(),
+    )
   const noticeEl = noticeField()
   if (noticeEl) licensingEl.appendChild(noticeEl)
   ctx.lifecycle.paintNotice = () => {
+    // The select (or Save again) had focus: it goes back on it.
+    const keep = focusToKeep(licensingEl)
     const fresh = noticeField()
     const current = licensingEl.querySelector(':scope > .publisher-form-notice')
     if (current && fresh) current.replaceWith(fresh)
     else if (current) current.remove()
     else if (fresh) licensingEl.appendChild(fresh)
     rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+    if (keep) licensingEl.querySelector<HTMLElement>(`#${CSS.escape(keep)}`)?.focus()
   }
   licensingEl.id = 'ds-section-licensing'
   licensingEl.dataset.section = 'ds-section-licensing'
@@ -2675,7 +2700,13 @@ function renderForm(
     if (ctx.lifecycle.disposed) return
     const keep = focusToKeep(content)
     renderForm(content, state, ctx)
-    if (keep) content.querySelector<HTMLElement>(`#${CSS.escape(keep)}`)?.focus()
+    if (!keep) return
+    const again =
+      content.querySelector<HTMLElement>(`#${CSS.escape(keep)}`) ??
+      // Save again is gone once its save lands: its field's select is
+      // where the admin was.
+      (keep === DATA_NOTICE_SAVE_AGAIN_ID ? content.querySelector<HTMLElement>('#dataset-data-notice') : null)
+    again?.focus()
   }
 
   /** Build the create/edit request body from the current form
@@ -3151,9 +3182,10 @@ export function renderDatasetForm(
       if (fallback) state.noticeChoice = fallback.id
     }
     // In place, not a re-render: the user may be typing in a field
-    // whose value reaches the state only when it changes. A save in
-    // flight repaints the whole form when it answers, field included.
-    if (state.isSaving) return
+    // whose value reaches the state only when it changes. It touches
+    // only the notice field and the readiness rail, so it is safe while
+    // a save is out too (a create's upload save keeps the form mounted
+    // and never repaints it).
     lifecycle.paintNotice?.()
   })
 }

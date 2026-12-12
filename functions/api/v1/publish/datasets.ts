@@ -16,7 +16,9 @@
  *        `?notice=`, deliberately: a filter left blank by a client bug
  *        should fail loudly rather than quietly list everything.
  *        `?limit=` is an integer from 1 (values above 200 are capped
- *        at 200); anything else is 400 `invalid_limit`. 503
+ *        at 200); an empty `?limit=` is the same as none (50), as it
+ *        always has been, and any other value is 400
+ *        `invalid_limit`. 503
  *        `migration_missing` for `?notice=` on a database without
  *        0062.
  * POST → Create a new draft dataset. Body validated against the

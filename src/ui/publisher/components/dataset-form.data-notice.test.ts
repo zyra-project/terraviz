@@ -332,10 +332,40 @@ describe('the notice refusals', () => {
     expect(root.querySelector('#dataset-data-notice-err')?.textContent).toContain('save again')
     expect(select(root)!.value).toBe(PROVISIONAL.id)
 
-    fetchFn.mockImplementation(async () => okResponse())
-    root.querySelector<HTMLButtonElement>('.publisher-form-notice-save-again')!.click()
+    let answer!: (r: Response) => void
+    fetchFn.mockImplementation(() => new Promise<Response>(r => { answer = r }))
+    const again = root.querySelector<HTMLButtonElement>('.publisher-form-notice-save-again')!
+    again.focus()
+    again.click()
     await until(() => fetchFn.mock.calls.length === 2, 'the second save')
     expect(sentBody(fetchFn).data_notice_id).toBe(PROVISIONAL.id)
+    // The save clears the refusal, taking Save again with it: focus
+    // goes to the field's select rather than to the page.
+    expect(root.querySelector('.publisher-form-notice-save-again')).toBeNull()
+    expect(document.activeElement).toBe(select(root))
+    answer(okResponse())
+  })
+
+  it('takes a refusal away when the choice changes, painting only the field', async () => {
+    primeDataNotices({ notices: [GSL] })
+    const fetchFn = refusing(403, 'forbidden')
+    const { root } = await mountReady({
+      mode: 'edit',
+      initial: row({ data_notice_id: GSL.id, data_notice_decided_at: '2026-12-01T00:00:00Z' }),
+      fetchFn,
+    })
+    choose(root, 'none')
+    save(root)
+    await until(() => root.querySelector('#dataset-data-notice-err') !== null, 'the field error')
+    const summary = root.querySelector('.publisher-form-error-summary')
+    expect(summary).not.toBeNull()
+    select(root)!.focus()
+    choose(root, GSL.id)
+    expect(root.querySelector('#dataset-data-notice-err')).toBeNull()
+    expect(select(root)!.hasAttribute('aria-invalid')).toBe(false)
+    expect(document.activeElement).toBe(select(root))
+    // The summary's alert is not inserted again on the change.
+    expect(root.querySelector('.publisher-form-error-summary')).toBe(summary)
   })
 })
 
@@ -356,14 +386,17 @@ describe('focus, timing and readiness', () => {
     expect(select(root)!.value).toBe(GSL.id)
   })
 
-  it('keeps focus on the select when a choice repaints the form', async () => {
+  it('keeps focus on the select when a choice repaints the field', async () => {
     primeDataNotices({ notices: [GSL, PROVISIONAL] })
     const { root } = await mountReady({ mode: 'edit', initial: row() })
     const before = select(root)!
+    const title = root.querySelector('#dataset-title')
     before.focus()
     choose(root, PROVISIONAL.id)
     expect(select(root)).not.toBe(before)
     expect(document.activeElement).toBe(select(root))
+    // The field alone, not the whole form.
+    expect(root.querySelector('#dataset-title')).toBe(title)
   })
 
   it('records the choice it sent, not one picked while the save was out', async () => {
@@ -378,8 +411,10 @@ describe('focus, timing and readiness', () => {
     choose(root, GSL.id)
     answer(okResponse())
     await until(() => routerNavigate.mock.calls.length === 1, 'the save to settle')
-    // Repaint out of the saving state (the router is a stub), then save.
-    choose(root, GSL.id)
+    // Repaint out of the saving state (the router is a stub), then
+    // save. The section nav repaints the whole form; the select only
+    // paints its own field.
+    root.querySelector<HTMLButtonElement>('.publisher-form-nav-link[data-section="ds-section-licensing"]')!.click()
     fetchFn.mockImplementation(async () => okResponse())
     save(root)
     await until(() => fetchFn.mock.calls.length === 2, 'the second save')

@@ -252,13 +252,15 @@ describe('buildDataNoticeCard', () => {
     expect(labelAfter.getAttribute('aria-invalid')).toBe('true')
     expect(card.querySelector(`#${labelAfter.id}-err`)!.textContent).toBe('Keep this to 40 characters or fewer.')
     expect(document.activeElement).toBe(labelAfter)
-    expect(card.querySelector('[role="status"]')!.textContent).toBe("The notice wasn't saved. Check the fields marked above.")
+    expect(card.querySelector('[role="status"]')!.textContent).toBe("The notice wasn't saved. Fix the fields marked with an error.")
     // Typing in the field takes its error away.
     labelAfter.value = 'X'.repeat(40)
     labelAfter.dispatchEvent(new Event('input'))
     expect(labelAfter.hasAttribute('aria-invalid')).toBe(false)
     expect(card.querySelector(`#${labelAfter.id}-err`)).toBeNull()
     expect(labelAfter.getAttribute('aria-describedby')).not.toContain('-err')
+    // With no field marked any more, the message about them goes too.
+    expect(card.querySelector('[role="status"]')!.textContent).toBe('')
   })
 
   it('creates the first entry as the default, with the circled exclamation and the text cleaned', async () => {
@@ -319,7 +321,7 @@ describe('buildDataNoticeCard', () => {
     await until(() => card.querySelector('.publisher-form-error') !== null, 'the field error')
     const label = card.querySelector<HTMLInputElement>('input[id$="-label"]')!
     expect(card.querySelector(`#${label.id}-err`)!.textContent).toBe('Another notice already has this label.')
-    expect(card.querySelector('[role="status"]')!.textContent).toBe("The notice wasn't saved. Check the fields marked above.")
+    expect(card.querySelector('[role="status"]')!.textContent).toBe("The notice wasn't saved. Fix the fields marked with an error.")
   })
 
   it('says why unmarking the default was refused while undecided datasets show it', async () => {
@@ -395,6 +397,10 @@ describe('buildDataNoticeCard', () => {
     )
     const assign = drawer.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-assign')!
     expect(assign.getAttribute('aria-disabled')).toBe('true')
+    // Why it does nothing yet is said beside it, and read with it.
+    const assignHelp = drawer.querySelector<HTMLElement>(`#${assign.getAttribute('aria-describedby')}`)!
+    expect(assignHelp.textContent).toBe('Tick one or more datasets to assign.')
+    expect(assignHelp.hidden).toBe(false)
     // The search narrows the list by title.
     const search = drawer.querySelector<HTMLInputElement>('input[type="search"]')!
     search.value = 'hurr'
@@ -404,6 +410,8 @@ describe('buildDataNoticeCard', () => {
     picks[0].click()
     expect(assign.textContent).toBe('Assign to 1 dataset')
     expect(assign.hasAttribute('aria-disabled')).toBe(false)
+    expect(assign.hasAttribute('aria-describedby')).toBe(false)
+    expect(assignHelp.hidden).toBe(true)
     assign.click()
     await until(() => card.querySelector('[role="region"]') === null, 'the drawer to close')
     expect(server.sent.find(s => s.url.endsWith('/assign'))!.body).toEqual({ datasetIds: ['DS-B'], noticeId: 'NOTICE-GSL' })
@@ -490,6 +498,7 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     const search = card.querySelector<HTMLInputElement>('input[type="search"]')!
     search.value = 'sea'
     search.dispatchEvent(new Event('input'))
+    const results = card.querySelector('[id$="-drawer-results-status"]')
     // A save elsewhere on the card repaints it.
     card.querySelector<HTMLInputElement>('input[id$="-undecided-default"]')!.click()
     card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-undecided-save')!.click()
@@ -499,6 +508,8 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     expect(card.querySelector('.publisher-nodeprofile-notice-assign')!.textContent).toBe('Assign to 1 dataset')
     // Read once: the repaint drew the list it already had.
     expect(server.sent.filter(s => s.url.startsWith('/api/v1/publish/datasets'))).toHaveLength(1)
+    // The same live region, not a new one with the count to say again.
+    expect(card.querySelector('[id$="-drawer-results-status"]')).toBe(results)
   })
 
   it('leaves another editor open, and focus in it, when a save answers late', async () => {
@@ -526,6 +537,78 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     expect(editor).not.toBeNull()
     expect(card.querySelector<HTMLInputElement>('input[id$="-label"]')!.value).toBe('RESEARCH ONLY')
     expect(editor.contains(document.activeElement)).toBe(true)
+  })
+
+  it('keeps a save flagged until the read after it lands, and leaves an editor opened meanwhile', async () => {
+    const server = fakeServer({ notices: [noticeEntry(), OTHER] })
+    let release: (() => void) | undefined
+    let saved = false
+    const held = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (method === 'PUT') saved = true
+      // The library read after the save waits until the test says.
+      if (saved && method === 'GET' && String(input).startsWith('/api/v1/publish/data-notices')) {
+        return new Promise<Response>(r => {
+          release = () => r((server.fetchFn as unknown as typeof fetch)(input, init) as unknown as Response)
+        })
+      }
+      return (server.fetchFn as unknown as typeof fetch)(input, init)
+    }) as unknown as typeof fetch
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: held }))
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit').click()
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => release !== undefined, 'the read after the save')
+    // The old editor is still drawn while the read is out: its Save
+    // must not send again.
+    const stillDrawn = button(card, '.publisher-nodeprofile-notice-editor', 'Save notice')
+    expect(stillDrawn.getAttribute('aria-disabled')).toBe('true')
+    stillDrawn.click()
+    expect(server.sent.filter(s => s.method === 'PUT')).toHaveLength(1)
+    // And an editor the admin opens in that window is theirs.
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Edit').click()
+    const label = card.querySelector<HTMLInputElement>('input[id$="-label"]')!
+    label.value = 'RESEARCH ONLY'
+    label.dispatchEvent(new Event('input'))
+    release!()
+    await until(() => status(card).textContent !== '', 'the save to finish')
+    const editor = card.querySelector('.publisher-nodeprofile-notice-editor')!
+    expect(editor).not.toBeNull()
+    expect(card.querySelector<HTMLInputElement>('input[id$="-label"]')!.value).toBe('RESEARCH ONLY')
+    expect(editor.contains(document.activeElement)).toBe(true)
+  })
+
+  it('leaves focus where it is when the admin has moved out of the card', async () => {
+    let answer!: (r: Response) => void
+    const server = fakeServer({ notices: [noticeEntry(), OTHER] })
+    const held = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Promise<Response>(r => { answer = r })
+      return (server.fetchFn as unknown as typeof fetch)(input, init)
+    }) as unknown as typeof fetch
+    const card = mount(
+      buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: held, confirm: () => true }),
+    )
+    const outside = document.createElement('input')
+    document.body.append(outside)
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
+    await until(() => answer !== undefined, 'the held delete')
+    outside.focus()
+    answer(json(200, { deleted: true }))
+    await until(() => status(card).textContent !== '', 'the delete')
+    expect(card.querySelector('[data-notice-id="NOTICE-EXP"]')).toBeNull()
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('lands on the card heading when a delete closes the drawer focus was in', async () => {
+    const server = fakeServer({ notices: [noticeEntry(), OTHER] })
+    const card = mount(
+      buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn, confirm: () => true }),
+    )
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Assign to datasets…').click()
+    expect(document.activeElement?.id).toMatch(/-drawer-heading$/)
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
+    await until(() => status(card).textContent !== '', 'the delete')
+    expect(card.querySelector('[role="region"]')).toBeNull()
+    expect(document.activeElement).toBe(card.querySelector('h2'))
   })
 
   it('says a refused delete of the default, and lands on the entry', async () => {
@@ -625,7 +708,14 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     await until(() => answers.length === 2, 'the second read')
     answers[1](json(200, { datasets: [{ id: 'DS-ALL', title: 'Every dataset', slug: 'all' }], next_cursor: null }))
     await until(() => card.querySelector('input[id$="-pick-DS-ALL"]') !== null, 'the newer list')
-    answers[0](json(200, { datasets: [{ id: 'DS-OLD', title: 'Stale', slug: 'old' }], next_cursor: null }))
+    // The anchor: the stale answer's body was read, so its chain is
+    // down to microtasks, which the one turn below settles.
+    const stale = json(200, { datasets: [{ id: 'DS-OLD', title: 'Stale', slug: 'old' }], next_cursor: null })
+    let staleRead = false
+    const readBody = stale.json.bind(stale)
+    stale.json = () => readBody().finally(() => (staleRead = true))
+    answers[0](stale)
+    await until(() => staleRead, 'the stale answer read')
     await new Promise(r => setTimeout(r, 0))
     expect(card.querySelector('input[id$="-pick-DS-OLD"]')).toBeNull()
     expect(card.querySelector('input[id$="-pick-DS-ALL"]')).not.toBeNull()

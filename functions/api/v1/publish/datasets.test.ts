@@ -213,6 +213,18 @@ describe('GET /api/v1/publish/datasets', () => {
       expect((await readJson<{ error: string }>(res)).error).toBe('invalid_limit')
     }
   })
+
+  it('takes any spelling Number() reads as a whole number, and an empty ?limit as none', async () => {
+    // Pinned, not endorsed: `1e2` and `0x10` are integers to Number(),
+    // and harmless, since the value is bound and capped at 200.
+    const { env } = setupEnv()
+    for (const spelling of ['1e2', '0x10', '+5', '']) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?limit=${spelling}` }),
+      )
+      expect(res.status, spelling).toBe(200)
+    }
+  })
 })
 
 describe('GET /api/v1/publish/datasets?notice=', () => {

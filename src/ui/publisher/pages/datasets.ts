@@ -41,6 +41,7 @@ import type {
 import { dataNoticeChoiceOf, lifecycleOf } from '../types'
 import { fetchDataNoticeLibrary, noticeChoiceText, type DataNoticeLibrary } from '../data-notice-library'
 import { operatorText } from '../../dataNoticeUI'
+import { announcePolite } from '../../domUtils'
 
 const ME_ENDPOINT = '/api/v1/publish/me'
 
@@ -110,7 +111,9 @@ function currentStatus(notice: string | null): DatasetLifecycle | null {
 
 /** The control to focus once the page has drawn again after a
  *  navigation this page started (the notice filter's Apply), so focus
- *  comes back to where the admin was rather than to the page. */
+ *  comes back to where the admin was rather than to the page. Taken
+ *  and cleared as the next page load starts, whatever it ends in, so
+ *  it never outlives that load. */
 let focusAfterNavigation: string | null = null
 
 /** The page's own address for a tab and a notice filter. */
@@ -176,6 +179,8 @@ function renderTabs(
     : STATUSES
   for (const status of tabs) {
     const a = document.createElement('a')
+    // An id, so a repaint (the counts landing) puts focus back on it.
+    a.id = `publisher-datasets-tab-${status.value ?? 'all'}`
     // A tab keeps the notice filter; the filter keeps the tab.
     a.href = datasetsListPath(status.value ?? null, notice)
     a.className = 'publisher-tab'
@@ -235,6 +240,9 @@ function renderTable(
   confirmFn: (message: string) => boolean = message => window.confirm(message),
   noticeLibrary: DataNoticeLibrary | null = null,
   keepRowsOnRetract = false,
+  /** A row's write landed: it was retracted, or (`removed`) it left
+   *  this tab. `d`, the page's own copy, already says so. */
+  onChanged: (d: PublisherDataset, removed: boolean) => void = () => {},
 ): HTMLElement {
   const showNotice = noticeLibrary !== null && noticeLibrary.notices.length > 0
   const tableWrap = document.createElement('div')
@@ -272,6 +280,9 @@ function renderTable(
   const keepRows = keepRowsOnRetract
   const buildRow = (d: PublisherDataset): HTMLTableRowElement => {
     const tr = document.createElement('tr')
+    // Each control's id is the row's, so a repaint (the counts or the
+    // role landing, Load more) puts focus back on the one that had it.
+    const rowId = `publisher-datasets-row-${d.id}`
     // Haystack for the client-side search box (title + slug, lowered).
     tr.dataset.search = `${d.title} ${d.slug}`.toLowerCase()
 
@@ -297,6 +308,7 @@ function renderTable(
     const titleLink = document.createElement('a')
     const detailHref = `/publish/datasets/${encodeURIComponent(d.id)}`
     titleLink.href = detailHref
+    titleLink.id = `${rowId}-title`
     titleLink.className = 'publisher-row-link'
     titleLink.textContent = d.title
     if (routerNavigate) {
@@ -387,6 +399,7 @@ function renderTable(
       const detailHrefRO = `/publish/datasets/${encodeURIComponent(d.id)}`
       const viewLink = document.createElement('a')
       viewLink.href = detailHrefRO
+      viewLink.id = `${rowId}-view`
       viewLink.className = 'publisher-row-action publisher-row-view'
       viewLink.textContent = t('publisher.datasets.action.view')
       viewLink.setAttribute('aria-label', t('publisher.datasets.action.view.aria', { title: d.title }))
@@ -405,6 +418,7 @@ function renderTable(
     const editHref = `/publish/datasets/${encodeURIComponent(d.id)}/edit`
     const editLink = document.createElement('a')
     editLink.href = editHref
+    editLink.id = `${rowId}-edit`
     editLink.className = 'publisher-row-action publisher-row-edit'
     editLink.textContent = t('publisher.datasets.action.edit')
     editLink.setAttribute('aria-label', t('publisher.datasets.action.edit.aria', { title: d.title }))
@@ -425,6 +439,7 @@ function renderTable(
       if (d.can_publish !== false) {
         const retractBtn = document.createElement('button')
         retractBtn.type = 'button'
+        retractBtn.id = `${rowId}-retract`
         retractBtn.className = 'publisher-row-action publisher-row-retract'
         retractBtn.textContent = t('publisher.datasets.action.retract')
         retractBtn.setAttribute('aria-label', t('publisher.datasets.action.retract.aria', { title: d.title }))
@@ -446,19 +461,29 @@ function renderTable(
               statusSpan.classList.add('publisher-row-action-status-error')
               return
             }
+            // The row's own result, said whichever tab it was on.
+            announcePolite(t('publisher.datasets.retract.done', { title: d.title }))
+            // The page's own copy of the row changes first (`d` is that
+            // copy), so any later repaint draws it as it now is.
+            const returned = (result.data as { dataset?: { retracted_at?: unknown } } | null)?.dataset
+            d.retracted_at = typeof returned?.retracted_at === 'string' ? returned.retracted_at : new Date().toISOString()
+            // A row a repaint has since replaced is left to that repaint's
+            // owner (`onChanged`) to draw again.
             if (!keepRows) {
               // No longer published — drop it from the Published tab.
               tr.remove()
+              onChanged(d, true)
               return
             }
-            // Still on the All tab, now as a retracted row: its badge
-            // and its actions (Delete, now) are drawn again, and focus
-            // moves to the action that took Retract's place.
-            const returned = (result.data as { dataset?: { retracted_at?: unknown } } | null)?.dataset
-            const retractedAt = typeof returned?.retracted_at === 'string' ? returned.retracted_at : new Date().toISOString()
-            const again = buildRow({ ...d, retracted_at: retractedAt })
-            tr.replaceWith(again)
-            ;(again.querySelector<HTMLElement>('.publisher-row-delete') ?? again.querySelector<HTMLElement>('.publisher-row-edit'))?.focus()
+            if (tr.isConnected) {
+              // Still on the All tab, now as a retracted row: its badge
+              // and its actions (Delete, now) are drawn again, and focus
+              // moves to the action that took Retract's place.
+              const again = buildRow(d)
+              tr.replaceWith(again)
+              ;(again.querySelector<HTMLElement>('.publisher-row-delete') ?? again.querySelector<HTMLElement>('.publisher-row-edit'))?.focus()
+            }
+            onChanged(d, false)
           })
         })
         actionsCell.appendChild(retractBtn)
@@ -466,6 +491,7 @@ function renderTable(
     } else {
       const deleteBtn = document.createElement('button')
       deleteBtn.type = 'button'
+      deleteBtn.id = `${rowId}-delete`
       deleteBtn.className = 'publisher-row-action publisher-row-delete'
       deleteBtn.textContent = t('publisher.datasets.action.delete')
       deleteBtn.setAttribute('aria-label', t('publisher.datasets.action.delete.aria', { title: d.title }))
@@ -487,7 +513,9 @@ function renderTable(
             statusSpan.classList.add('publisher-row-action-status-error')
             return
           }
+          announcePolite(t('publisher.datasets.delete.done', { title: d.title }))
           tr.remove()
+          onChanged(d, true)
         })
       })
       actionsCell.appendChild(deleteBtn)
@@ -554,6 +582,9 @@ interface PageState {
   statusExplicit: boolean
   /** The `?notice=` filter, or null. */
   notice: string | null
+  /** The filter's select as the admin left it ('' for All), applied or
+   *  not, so a repaint before Apply keeps their choice. */
+  noticeChoice: string
   /** The node's notice library; null or empty hides the column and
    *  the filter (unless a filter is already set, so it can be cleared). */
   noticeLibrary: DataNoticeLibrary | null
@@ -621,7 +652,10 @@ function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => 
   if (state.notice && ![...select.options].some(o => o.value === state.notice)) {
     select.append(option(state.notice, state.notice))
   }
-  select.value = state.notice ?? ''
+  select.value = state.noticeChoice
+  select.addEventListener('change', () => {
+    state.noticeChoice = select.value
+  })
   const apply = document.createElement('button')
   apply.type = 'submit'
   apply.id = 'publisher-datasets-notice-apply'
@@ -630,7 +664,12 @@ function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => 
   wrap.addEventListener('submit', event => {
     event.preventDefault()
     const notice = select.value || null
-    if (notice === state.notice) return
+    if (notice === state.notice) {
+      // Nothing to change: say what the list already holds, so Apply
+      // is never silent.
+      announcePolite(listSummary(state))
+      return
+    }
     // A tab the admin chose is kept. One that only defaulted to Drafts
     // is not: a filter opens *All*, every lifecycle. Clearing the
     // filter from All lands on the default tab, since All exists only
@@ -682,6 +721,9 @@ function renderListShell(
     confirm?: (message: string) => boolean
     routerNavigate: (path: string) => void
   },
+  /** The control to focus instead of the one that had focus (after the
+   *  filter's Apply). */
+  focusOverride: string | null = null,
 ): void {
   // A repaint (the tab counts or the role arriving, Load more) builds
   // every control again: note which one had focus, and its caret, to
@@ -712,7 +754,7 @@ function renderListShell(
     if (noticeFilter) shell.appendChild(noticeFilter)
     shell.appendChild(renderEmpty(state.status, state.notice))
     content.replaceChildren(shell)
-    restoreFocus(content, keepFocus, caret)
+    restoreFocus(content, focusOverride ?? keepFocus, caret)
     return
   }
 
@@ -741,6 +783,16 @@ function renderListShell(
     options.confirm,
     state.noticeLibrary,
     state.status === null,
+    (changed, removed) => {
+      // The page's list loses a removed row too, so a later repaint
+      // does not draw it again.
+      if (removed) state.datasets = state.datasets.filter(d => d !== changed)
+      // This table still on the page: the row is already drawn as it
+      // is, and the count says what is left. One a repaint replaced
+      // while the write was out: draw the page again from the list.
+      if (table.isConnected) applyFilter()
+      else renderListShell(content, state, options)
+    },
   )
   shell.appendChild(table)
 
@@ -814,19 +866,27 @@ function renderListShell(
   }
 
   content.replaceChildren(shell)
-  restoreFocus(content, keepFocus, caret)
+  restoreFocus(content, focusOverride ?? keepFocus, caret)
 }
 
-/** Focus the control `id` names in the new tree, with its caret, or,
- *  after a navigation this page started, the control it asked for. */
+/** Focus the control `id` names in the new tree, with its caret. */
 function restoreFocus(content: HTMLElement, id: string | null, caret: (number | null)[] | null): void {
-  const target = focusAfterNavigation ?? id
-  focusAfterNavigation = null
-  if (!target) return
-  const node = content.querySelector<HTMLElement>(`#${CSS.escape(target)}`)
+  if (!id) return
+  const node = content.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
   if (!node) return
   node.focus()
-  if (caret && node instanceof HTMLInputElement && node.id === id) node.setSelectionRange(caret[0], caret[1])
+  if (caret && node instanceof HTMLInputElement) node.setSelectionRange(caret[0], caret[1])
+}
+
+/** What the list holds now, in words: its count, or why it is empty. */
+function listSummary(state: PageState): string {
+  return state.datasets.length === 0
+    ? renderEmpty(state.status, state.notice).textContent ?? ''
+    : plural(
+        state.datasets.length,
+        { one: 'publisher.datasets.count.one', other: 'publisher.datasets.count.other' },
+        { count: state.datasets.length },
+      )
 }
 
 /**
@@ -839,6 +899,9 @@ export async function renderDatasetsPage(
   content: HTMLElement,
   options: DatasetsPageOptions = {},
 ): Promise<void> {
+  // Taken now, so it applies to this load alone, however it ends.
+  const arrivedFocus = focusAfterNavigation
+  focusAfterNavigation = null
   if (!(await fetchFeatures()).datasets) {
     renderFeatureDisabledCard(content, 'datasets')
     return
@@ -857,7 +920,6 @@ export async function renderDatasetsPage(
     fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
   ])
   if (!result.ok) {
-    focusAfterNavigation = null
     if (result.kind === 'session') {
       if (handleSessionError({ navigate: options.navigate }) === 'show-error') {
         renderError(content, 'session')
@@ -879,6 +941,7 @@ export async function renderDatasetsPage(
     status,
     statusExplicit: explicitStatus() !== null,
     notice,
+    noticeChoice: notice ?? '',
     noticeLibrary,
     datasets: result.data.datasets,
     nextCursor: result.data.next_cursor,
@@ -902,7 +965,11 @@ export async function renderDatasetsPage(
         window.location.href = path
       }),
   }
-  renderListShell(content, state, shellOptions)
+  renderListShell(content, state, shellOptions, arrivedFocus)
+  // After the filter's Apply, say what the new list holds: the count
+  // is drawn into a page built afresh, which a screen reader does not
+  // read out on its own.
+  if (arrivedFocus) announcePolite(listSummary(state))
 
   // Create-gate: drop the New-draft button for a caller without
   // `content.create` (a reviewer). Progressive + fail-open, and on a
