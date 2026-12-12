@@ -23,13 +23,16 @@
  * fails closed: a failed read leaves the key out and the answer
  * uncached, and the page shows no noticed dataset until it can read
  * the setting. A database without 0062 has no notices and reads
- * `allow`.
+ * `allow`. The pair is closed to the output page, which fails closed on
+ * any other value (`src/output/webDataset.ts`), so every page bundle
+ * open at the time would show no noticed dataset: a third value needs a
+ * key of its own, not a new value here.
  *
  * Caching mirrors the public blog list: KV at `node-profile:v5` with
  * a 300 s TTL (the profile changes rarely), busted by the profile
  * PUT, the logo upload/remove routes, and the node-settings PUT.
- * A failed profile read answers `{ profile: null, features }` with the
- * stored toggles still read, and a failed toggles read answers them
+ * A failed profile read answers `{ profile: null, features,
+ * dataNotices? }` with the stored toggles and the setting still read, and a failed toggles read answers them
  * all-enabled; either is `no-store`, so nothing caches an error and a
  * storage blip never dark-launches a disabled feature.
  */

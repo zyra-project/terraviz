@@ -261,13 +261,18 @@ shows it in two places:
 - **The floating text** puts the label on the line under the title. It
   is never cut, except to leave the title its 32 bytes, which only a
   label of 40 characters in a script of three bytes each, with every
-  other line up, would need.
+  other line up, would need. It comes before the credit's share, so a
+  long label with every other line up leaves the credit shorter, or
+  out: the credit is whole in About.
 - **"About"** says the label and the operator's text, whole, straight
   after the title, before the abstract and before a notecard named by
   the dataset's id, which the owner wrote and which may not carry it.
   The abstract then gets what the notice leaves of the 500 characters
-  "About" gives, and none when that is under 100, so the script holds
-  no more than it did before notices. When the card had no room for the
+  "About" gives, and none when that is under 100, so "About" gives at
+  most 640 characters of the three, against 500 before notices, and the
+  script holds a notice of up to 600 beside the card while reading it.
+  Step 12 of the smoke test reads its memory with the longest notice.
+  When the card had no room for the
   text (600 characters of a script of three bytes each can pass 1,800
   of its 2,048 bytes), "About" gives the label and the dataset's page,
   where the text is.
@@ -280,9 +285,10 @@ viewers' source and not yet checked in-world; step 12 of the smoke test
 checks it.
 
 A node can also keep datasets with a notice **off its output page**.
-Then the card says the dataset can't be shown, the globe goes back to
-the live Earth, and the owner is told that it has a data notice the node
-may keep off the page. The card is read once each time a dataset is
+Then the card says the dataset can't be shown and why
+(`noticeRefused`), the globe goes back to the live Earth, and the owner
+is told that the node keeps datasets with a notice off its output page,
+which its operator sets in the publisher portal. The card is read once each time a dataset is
 chosen, so a notice the operator adds or changes later reaches the
 floating text when the dataset is next chosen. The page on the globe
 checks every five minutes, so a node that starts keeping a dataset off
@@ -550,9 +556,13 @@ stand at the globe.
     itself should show **no** caption along its bottom: if it does, the
     viewer's user agent didn't say `SecondLife/`, so say which viewer and
     version. Open the address `/9 status` gives in an ordinary browser:
-    it should show the caption. Then `/9 memory`: the info script's most
-    while reading a card or answering About is the number to report,
-    since the notice added to both.
+    it should show the caption. Then `/9 memory`, after showing a
+    dataset whose notice is 600 characters and whose abstract is long,
+    and answering About for it: the info script's most while reading a
+    card or answering About is the number to report, since the notice
+    added to both, and **it must stay under 64 KB with room to spare**
+    (it had about 5 KB before notices). If it doesn't, don't turn notices
+    on for the exhibit until the script is trimmed.
 
 When you report results, say which viewer and version (Help → About)
 each avatar used, and what steps 2, 9 and 11 showed.

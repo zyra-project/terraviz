@@ -32,7 +32,9 @@
 //   cut with "..." when it has to be. Nothing else is cut, so neither
 //   notice is lost, except that the data notice's label is cut so the
 //   title keeps its 32 bytes, which takes a label of 40 characters in a
-//   script of three bytes each with every other line up.
+//   script of three bytes each with every other line up. The label is
+//   counted before the credit's 48, so a long one with every other line
+//   up leaves the credit less, or none: the credit is whole in About.
 // - "About", from the touch menu. If the globe holds a notecard named by
 //   the dataset's id, the visitor is given it. Otherwise they get the
 //   abstract, the full credit, the licence and a link to the dataset's
@@ -43,9 +45,9 @@
 //   A dataset with a data notice has it said first, after the title and
 //   before the notecard or the abstract: the label, then the operator's
 //   text whole. The abstract then gets what the notice leaves of those 500
-//   characters, or none when that is under 100, so About holds no more
-//   than it did. A notice whose text the card had no room for is said as
-//   its label and where to read it.
+//   characters, or none when that is under 100, so About gives at most
+//   640 characters of them, against 500 before. A notice whose text the
+//   card had no room for is said as its label and where to read it.
 //
 // A DATE is the dataset's start time plus the share of its span that the
 // clip has played, the arithmetic of the app's videoTimeToDate. How it is
@@ -465,13 +467,14 @@ hover()
     end += "\n" + TOUCH_LINE;
 
     integer avail = 254 - bytes(tail) - bytes(end);
+    if (credit != "") avail -= 1;
     // The data notice's label is cut only so the title keeps its least.
+    // It comes before the credit's floor: the credit is whole in About.
     if (label != "")
     {
         label = fit(label, avail - MIN_TITLE);
         avail -= bytes(label);
     }
-    if (credit != "") avail -= 1;
     integer t = bytes(title);
     integer c = bytes(credit);
     if (t + c > avail)
@@ -604,8 +607,10 @@ card(string b, integer cut)
     if (llJsonGetValue(b, ["showable"]) != JSON_TRUE || (kind != "video" && kind != "image"))
     {
         string why = "is a dataset (" + kind + ") the page can't show";
-        // A node can keep datasets with a data notice off its output page.
-        if (value(b, "noticeLabel") != "") why += ". It has a data notice, which the node may keep off the page";
+        // The node says when the reason is its setting for data notices.
+        if (llJsonGetValue(b, ["noticeRefused"]) == JSON_TRUE)
+            why = "has a data notice, and " + gNode + " keeps datasets with one off its output page "
+                + "(its operator sets that under Data notices in the publisher portal)";
         unshowable(why);
         return;
     }
@@ -624,11 +629,12 @@ card(string b, integer cut)
     gLabel = value(b, "noticeLabel");
     gNotice = value(b, "noticeText");
     // The abstract gets what the notice's text leaves of ABSTRACT_MAX, so
-    // About holds no more than it did before notices, in a script with
-    // little room to spare (the README's memory notes).
+    // About gives at most the notice and its label over the 500 it gave
+    // before notices, in a script with little room to spare (the README's
+    // memory notes; smoke step 12 reads it with the longest notice).
     integer room = ABSTRACT_MAX - llStringLength(gNotice);
     gAbstract = value(b, "abstract");
-    if (llStringLength(gAbstract) > room)
+    if (gAbstract != "" && llStringLength(gAbstract) > room)
     {
         gCut = TRUE;
         if (room < ABSTRACT_MIN) gAbstract = "";

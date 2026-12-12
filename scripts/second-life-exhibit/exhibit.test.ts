@@ -232,7 +232,7 @@ describe('second-life exhibit scripts', () => {
     const gate = 'if (llJsonGetValue(b, ["showable"]) != JSON_TRUE || (kind != "video" && kind != "image"))'
     expect(card).toContain('if (kind == "tour") { unshowable(')
     expect(card).toMatch(
-      /if \(llJsonGetValue\(b, \["showable"\]\) != JSON_TRUE \|\| \(kind != "video" && kind != "image"\)\)\n\s+\{\n\s+string why = [^\n]+\n(\s+\/\/[^\n]*\n)*\s+if \(value\(b, "noticeLabel"\) != ""\) why \+= [^\n]+\n\s+unshowable\(why\);\n\s+return;/,
+      /if \(llJsonGetValue\(b, \["showable"\]\) != JSON_TRUE \|\| \(kind != "video" && kind != "image"\)\)\n\s+\{\n\s+string why = [^\n]+\n(\s+\/\/[^\n]*\n)*\s+if \(llJsonGetValue\(b, \["noticeRefused"\]\) == JSON_TRUE\)\n\s+why = [^\n]+\n[^\n]+;\n\s+unshowable\(why\);\n\s+return;/,
     )
     // The chooser is kept only until the node has answered about their
     // choice, and the README's account of what the scripts keep says so.
@@ -367,7 +367,7 @@ describe('second-life exhibit scripts', () => {
     const read = [...all(card, /value\(b, "(\w+)"\)/g), ...all(card, /llJsonGetValue\(b, \["(\w+)"\]\)/g)]
     expect(new Set(read)).toEqual(new Set([
       'kind', 'showable', 'title', 'page', 'credit', 'license', 'licenseText', 'truncated', 'abstract',
-      'startTime', 'endTime', 'period', 'exactDuration', 'retry', 'noticeLabel', 'noticeText',
+      'startTime', 'endTime', 'period', 'exactDuration', 'retry', 'noticeRefused', 'noticeLabel', 'noticeText',
     ]))
     for (const name of read) expect(Object.keys(shape), name).toContain(name)
     // Numbers are cast, and the one boolean is compared with JSON_TRUE,
@@ -595,9 +595,16 @@ describe('second-life exhibit scripts', () => {
       expect(left - bytes(`\n${'W'.repeat(40)}`), node).toBeGreaterThanOrEqual(minTitle)
     }
     // A longer one (the card allows 120 bytes, 40 characters of a script
-    // of three bytes each) is cut only to leave the title its floor.
-    expect(hover).toMatch(/if \(label != ""\)\n\s+\{\n\s+label = fit\(label, avail - MIN_TITLE\);\n\s+avail -= bytes\(label\);/)
+    // of three bytes each) is cut only to leave the title its floor, out
+    // of what is left once the credit's newline is counted, so `left`
+    // above, with its `- 1`, is what the script has.
+    expect(hover).toMatch(/if \(credit != ""\) avail -= 1;\n(\s+\/\/.*\n)+\s+if \(label != ""\)\n\s+\{\n\s+label = fit\(label, avail - MIN_TITLE\);\n\s+avail -= bytes\(label\);/)
     expect(hover.indexOf('label = fit(label')).toBeLessThan(hover.indexOf('if (t + c > avail)'))
+    // The label comes before the credit's floor, which it can take (on
+    // the production node with every other line up, a 40-character label
+    // leaves the credit under its 48), so the script says so rather than
+    // promising the credit its floor: the credit is whole in About.
+    expect(info).toContain("The label is\n//   counted before the credit's 48")
   })
 
   it("show a dataset's data notice: its label on the hover text, and the notice first in About", () => {
@@ -625,11 +632,13 @@ describe('second-life exhibit scripts', () => {
     expect(notice).toContain('if (gNotice != "") return gLabel + "\\n" + gNotice;')
     expect(notice).toContain('return gLabel + ": the full notice is at " + link;')
     // The abstract takes what the notice leaves of ABSTRACT_MAX, so About
-    // holds no more than before notices, and none under ABSTRACT_MIN. The
-    // guard matters: at a room of 0 or less, llGetSubString(s, 0, room - 1)
-    // would be the whole abstract.
+    // gives at most the notice and its label over the 500 it gave before,
+    // and none under ABSTRACT_MIN. The guard matters: at a room of 0 or
+    // less, llGetSubString(s, 0, room - 1) would be the whole abstract.
+    // A dataset with no abstract is never said to have been cut, however
+    // long its notice (a room under 0 is less than an empty string's 0).
     expect(card).toContain('integer room = ABSTRACT_MAX - llStringLength(gNotice);')
-    expect(card).toMatch(/if \(llStringLength\(gAbstract\) > room\)\n\s+\{\n\s+gCut = TRUE;\n\s+if \(room < ABSTRACT_MIN\) gAbstract = "";/)
+    expect(card).toMatch(/if \(gAbstract != "" && llStringLength\(gAbstract\) > room\)\n\s+\{\n\s+gCut = TRUE;\n\s+if \(room < ABSTRACT_MIN\) gAbstract = "";/)
     const min = Number(constant(info, 'integer', 'ABSTRACT_MIN'))
     expect(min).toBeGreaterThan(0)
     expect(min).toBeLessThan(Number(constant(info, 'integer', 'ABSTRACT_MAX')))

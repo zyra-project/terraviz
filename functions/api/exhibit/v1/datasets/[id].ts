@@ -7,15 +7,17 @@
  * A dataset's card for the Second Life exhibit's info script, at most
  * `CARD_BUDGET` bytes: `{ id, page, kind, showable, title, startTime,
  * endTime, period, exactDuration, retry, credit, license, licenseText,
- * noticeLabel, noticeText, abstract, truncated }`. `_lib/exhibit-reads.ts`
- * has the contract and the caps, and the data notice's rule: whole or
- * label alone, and not `showable` on a node whose output page refuses
- * noticed datasets.
+ * noticeRefused, noticeLabel, noticeText, abstract, truncated }`.
+ * `_lib/exhibit-reads.ts` has the contract and the caps, and the data
+ * notice's rule: whole or label alone, and not `showable`, with
+ * `noticeRefused` set, on a node whose output page refuses noticed
+ * datasets.
  *
  * A tour is a 200 with `kind: "tour"` and `showable: false`, since the
  * dataset exists: the script says why it isn't shown. `showable` is
  * whether the output page can show it, which `kind` alone doesn't say (a
- * video on a `peer:` reference can't be). `exactDuration` is the clip's
+ * video on a `peer:` reference can't be, nor a noticed dataset on a node
+ * that keeps those off its output page). `exactDuration` is the clip's
  * exact length from its own HLS playlists, a bundle the node holds or a
  * Vimeo stream (whose API gives only whole seconds), or 0 when the node
  * has none, as for a single file. `retry` is set when that length read

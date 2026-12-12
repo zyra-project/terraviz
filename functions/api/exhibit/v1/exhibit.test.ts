@@ -39,6 +39,7 @@ import {
   type ExhibitTags,
 } from '../../v1/_lib/exhibit-reads'
 import { jsonBytes } from '../../v1/_lib/exhibit-text'
+import { DATA_NOTICE_LABEL_MAX_LEN } from '../../../../src/types/data-notice'
 import { resetHlsDurationsForTests, type PlaylistBucket } from '../../v1/_lib/hls-duration'
 import { onRequestGet as getCard, onRequestHead as headCard } from './datasets/[id]'
 import { onRequestGet as getPage, onRequestHead as headPage } from './datasets'
@@ -216,7 +217,7 @@ describe('GET /api/exhibit/v1/datasets/{id}, the card', () => {
     expect(status).toBe(200)
     expect(Object.keys(body)).toEqual([
       'id', 'page', 'kind', 'showable', 'title', 'startTime', 'endTime', 'period', 'exactDuration', 'retry',
-      'credit', 'license', 'licenseText', 'noticeLabel', 'noticeText', 'abstract', 'truncated',
+      'credit', 'license', 'licenseText', 'noticeRefused', 'noticeLabel', 'noticeText', 'abstract', 'truncated',
     ])
     expect(Object.keys(JSON.parse(CARD_SKELETON))).toEqual(Object.keys(body))
     // The notice's text and the abstract share what the caps leave.
@@ -226,10 +227,12 @@ describe('GET /api/exhibit/v1/datasets/{id}, the card', () => {
       id: 'string', page: 'string', kind: 'string', showable: 'boolean', title: 'string',
       startTime: 'string', endTime: 'string',
       period: 'string', exactDuration: 'number', retry: 'number', credit: 'string', license: 'string',
-      licenseText: 'string', noticeLabel: 'string', noticeText: 'string', abstract: 'string', truncated: 'boolean',
+      licenseText: 'string', noticeRefused: 'boolean', noticeLabel: 'string', noticeText: 'string', abstract: 'string',
+      truncated: 'boolean',
     })
     // A dataset with no notice: both empty, the card's convention for an absent value.
     expect([body.noticeLabel, body.noticeText]).toEqual(['', ''])
+    expect(body.noticeRefused).toBe(false)
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60')
     expect(res.headers.get('Content-Type')).toContain('application/json')
   })
@@ -628,7 +631,8 @@ describe('GET /api/exhibit/v1/datasets/{id}, the card', () => {
   it('leaves the abstract room by the sum of the other caps', () => {
     const fixed = byteLength(JSON.parse(CARD_SKELETON))
     const caps = Object.values(CARD_CAPS).reduce((a, b) => a + b, 0)
-    // At least 500 bytes of abstract on any card: 724 in fact.
+    // At least 500 bytes for the notice's text and the abstract to share
+    // on any card: 546 in fact. A noticed card's abstract can be none.
     expect(CARD_BUDGET - fixed - caps).toBeGreaterThanOrEqual(500)
   })
 
@@ -1220,9 +1224,12 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
       id: ULID(1), slug: 'x', title: 'T', format: 'video/mp4', data_ref: 'url:https://x/v.mp4',
       notice_label: '観'.repeat(39) + '"', notice_text: 'Text.', notice_lang: 'en', notice_icon: 'notice',
     } as unknown as Parameters<typeof buildCard>[0]['row']
-    const built = buildCard({ row, kind: 'video', showable: true, tags: [] }, { seconds: 0, settled: true })
+    const built = buildCard({ row, kind: 'video', showable: true, noticeRefused: false, tags: [] }, { seconds: 0, settled: true })
     expect(built.noticeLabel).toBe('観'.repeat(39) + '"')
     expect(jsonBytes(built.noticeLabel)).toBeLessThanOrEqual(CARD_CAPS.noticeLabel)
+    // The cap leans on the library's limit, which may only widen: a
+    // wider one must widen the cap with it (three bytes a unit at most).
+    expect(3 * DATA_NOTICE_LABEL_MAX_LEN).toBeLessThanOrEqual(CARD_CAPS.noticeLabel)
   })
 
   it('marks a noticed dataset not showable on a node that refuses them, and only that one', async () => {
@@ -1237,6 +1244,9 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
     resetExhibitListForTests()
     const refused = (await card(sqlite, ULID(1))).body
     expect(refused.showable).toBe(false)
+    // And says why, so a script needn't guess.
+    expect(refused.noticeRefused).toBe(true)
+    expect((await card(sqlite, ULID(2))).body.noticeRefused).toBe(false)
     // The notice still goes, so About can say what it is.
     expect(refused.noticeText).toBe('For research purposes only.')
     expect((await card(sqlite, ULID(2))).body.showable).toBe(true)
@@ -1244,6 +1254,31 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
     const listed = (await page(sqlite)).body
     expect(listed.datasets.map(d => d.id)).toEqual([ULID(2)])
     expect((await tags(sqlite)).body.tags).toEqual([{ tag: 'Air', count: 1 }, { tag: 'Water', count: 1 }])
+  })
+
+  it('says a notice is the reason only when the page could show the dataset otherwise', async () => {
+    const sqlite = setup([{ id: ULID(1), format: 'tour/json', data_ref: 'url:https://x/t.json' }])
+    addNotice(sqlite, NOTICE)
+    assign(sqlite, ULID(1), NOTICE)
+    options(sqlite, { output: 'refuse' })
+    expect((await card(sqlite, ULID(1))).body).toMatchObject({ kind: 'tour', showable: false, noticeRefused: false })
+  })
+
+  it('builds the menu without the setting on a node whose public datasets carry no notice', async () => {
+    const sqlite = setup([{ id: ULID(1), tags: ['Air'] }])
+    const db = asD1(sqlite)
+    const failing = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key !== 'prepare') return Reflect.get(target, key, receiver)
+        return (sql: string) => {
+          if (sql.includes('data_notice_output')) throw new Error('D1_ERROR: Network connection lost.')
+          return target.prepare(sql)
+        }
+      },
+    })
+    const listed = await call<ExhibitPage>(getPage as never, sqlite, '/api/exhibit/v1/datasets', { env: { CATALOG_DB: failing } })
+    expect(listed.status).toBe(200)
+    expect(listed.body.total).toBe(1)
   })
 
   it('refuses an undecided dataset that shows the default, since it carries a notice', async () => {

@@ -55,9 +55,15 @@
  * beside the other fields, it is left out, the label goes alone and
  * `truncated` is set, and the info script points to the dataset's page for
  * the rest. A node whose output page refuses noticed datasets
- * (`node_settings.data_notice_output`) marks them not `showable`, so pages
- * and tags leave them out and no script offers one; that setting is read
- * with every card and every list.
+ * (`node_settings.data_notice_output`) marks them not `showable`, with
+ * `noticeRefused` saying that is why, so pages and tags leave them out and
+ * no script offers one; that setting is read for a card with a notice and
+ * for a list that holds one.
+ *
+ * Two rules a reader can lean on: `noticeLabel` is never "" when the
+ * dataset has a notice (`NOTICE_LABEL_FALLBACK` stands in for a missing
+ * one), and `noticeText` is "" beside a label only when it didn't fit, and
+ * then `truncated` is true.
  */
 
 import {
@@ -101,10 +107,12 @@ export const CARD_CAPS = {
   credit: 200,
   license: 64,
   licenseText: 400,
+  noticeRefused: 5,
   // A notice's label is at most 40 UTF-16 units (`DATA_NOTICE_LABEL_MAX_LEN`),
   // and none takes more than 3 bytes as sent: a surrogate pair is 4 for 2,
   // a quote or a backslash escaped is 2, and a control character is
   // refused. The text has no cap of its own: it takes the abstract's share.
+  // A test holds this to the label's limit, which may only widen.
   noticeLabel: 120,
   truncated: 5,
 } as const
@@ -112,8 +120,9 @@ export const CARD_CAPS = {
 /**
  * The most of an abstract a card sends, in characters: the 500 the info
  * script keeps (its `ABSTRACT_MAX`, which every copy that reads a card has
- * had), so the script never cuts it again and About shows nearly what it
- * showed: the node's `...` falls inside the 500, so a short word or two
+ * had), so a script without notices never cuts it again and About shows
+ * nearly what it showed (one that reads a notice gives the abstract what
+ * the notice's text leaves of those 500, and cuts it again to fit): the node's `...` falls inside the 500, so a short word or two
  * can go, and in a long run with no space the node cuts within it where
  * the script cut at a space before it. Counted in UTF-16 units, which is
  * what a script holds, two bytes each, and never fewer than it counts. A
@@ -151,8 +160,8 @@ export const RETRY_SECONDS = 15
 /** A card with nothing in its prose: the fixed part every card spends. */
 export const CARD_SKELETON = JSON.stringify({
   id: '', page: '', kind: '', showable: false, title: '', startTime: '', endTime: '', period: '',
-  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', noticeLabel: '', noticeText: '',
-  abstract: '', truncated: false,
+  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', noticeRefused: false, noticeLabel: '',
+  noticeText: '', abstract: '', truncated: false,
 })
 
 /** What a notice's label reads as when the notice has none, which this
@@ -174,6 +183,9 @@ export interface ExhibitCard {
   credit: string
   license: string
   licenseText: string
+  /** Not `showable` only because the node keeps noticed datasets off its
+   *  output page: the page could show it otherwise. */
+  noticeRefused: boolean
   noticeLabel: string
   noticeText: string
   abstract: string
@@ -198,6 +210,8 @@ interface ListEntry {
   row: DatasetRow
   kind: string
   showable: boolean
+  /** Not showable only for its notice (`ExhibitCard.noticeRefused`). */
+  noticeRefused: boolean
   tags: string[]
 }
 
@@ -205,8 +219,9 @@ interface ListEntry {
  * `video` for a `video/*` format, `image` for `image/*`, and a word of its
  * own for anything else: `tour` for `tour/json`, otherwise the format's
  * first part. The set is open. What a kind says is the media, not whether
- * the output page can show it, which is `canShow`'s: a script shows a
- * card that says `showable`, and only a kind it knows.
+ * the output page can show it, which is `canShow`'s and, on a node that
+ * keeps noticed datasets off its output page, the notice's: a script
+ * shows a card that says `showable`, and only a kind it knows.
  */
 export function kindOf(format: string): string {
   const major = (format.split('/')[0] ?? '').toLowerCase()
@@ -273,14 +288,18 @@ function hasNotice(row: DatasetRow): boolean {
 
 /** `refuseNoticed`: the node's output page leaves noticed datasets off. */
 function entryFor(row: DatasetRow, tags: string[], refuseNoticed: boolean): ListEntry {
-  const showable = canShow(row) && !(refuseNoticed && hasNotice(row))
-  return { row, kind: kindOf(row.format), showable, tags }
+  const showable = canShow(row)
+  // The notice is the reason only for a row the page could show.
+  const noticeRefused = showable && refuseNoticed && hasNotice(row)
+  return { row, kind: kindOf(row.format), showable: showable && !noticeRefused, noticeRefused, tags }
 }
 
 async function buildList(db: D1Database): Promise<ListEntry[]> {
   const rows = await listPublicDatasets(db)
   const tags = await tagsFor(db, rows.map(r => r.id))
-  const refuse = (await getDataNoticeOutput(db)) === 'refuse'
+  // Only a list holding a noticed row needs the setting, so a node with
+  // none never fails its menu over a read it has no use for.
+  const refuse = rows.some(hasNotice) && (await getDataNoticeOutput(db)) === 'refuse'
   return rows.map(row => entryFor(row, tags.get(row.id) ?? [], refuse)).sort(browseOrder)
 }
 
@@ -438,6 +457,7 @@ export function buildCard(entry: ListEntry, length: HlsDurationReading): Exhibit
     credit,
     license: machineValue(row.license_spdx?.trim(), SPDX, CARD_CAPS.license),
     licenseText,
+    noticeRefused: entry.noticeRefused,
     noticeLabel: '',
     noticeText: '',
     abstract: '',
