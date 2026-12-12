@@ -10,15 +10,16 @@
  *        mutate. `?notice=` lists one data-notice choice: a library
  *        entry's id (datasets assigned it), `none` (marked *No
  *        notice*) or `undecided` (nobody has decided; the worklist the
- *        bulk assignment serves). An id is matched as given, so an
- *        unknown one lists nothing (200, empty); anything that cannot
- *        be an id is 400 `invalid_notice`, and so is an empty
- *        `?notice=`, deliberately: a filter left blank by a client bug
- *        should fail loudly rather than quietly list everything.
- *        `?limit=` is an integer from 1 (values above 200 are capped
+ *        bulk assignment serves). A well-formed id (a ULID) is
+ *        matched as given, so an unknown one lists nothing (200,
+ *        empty); anything else is 400 `invalid_notice`, an empty
+ *        `?notice=` included, deliberately: a typo or a filter left
+ *        blank by a client bug should fail loudly rather than quietly
+ *        list nothing or everything. `?limit=` is any value `Number()`
+ *        reads as a whole number from 1 (values above 200 are capped
  *        at 200); an empty `?limit=` is the same as none (50), as it
- *        always has been, and any other value is 400
- *        `invalid_limit`. 503
+ *        always has been, and anything else is 400 `invalid_limit`.
+ *        503
  *        `migration_missing` for `?notice=` on a database without
  *        0062.
  * POST → Create a new draft dataset. Body validated against the
@@ -71,6 +72,12 @@ function validationFailure(errors: unknown[], status = 400): Response {
   })
 }
 
+/** `?notice=`: an entry's id, which the store mints as a ULID
+ *  (`newUlid`, Crockford base32) and nothing else writes, or one of the
+ *  two choices that name no entry. Strict from the start, since
+ *  loosening it later is additive and tightening it is not. */
+const NOTICE_FILTER = /^(?:[0-9A-HJKMNP-TV-Z]{26}|none|undecided)$/
+
 export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
   const publisher = (context.data as unknown as PublisherData).publisher
   const url = new URL(context.request.url)
@@ -87,11 +94,11 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
     return jsonError(400, 'invalid_limit', '?limit= must be a positive integer.')
   }
 
-  // A notice id is a ULID; `none` and `undecided` are the two choices
-  // that name no entry. The pattern only keeps a malformed value from
-  // reading as "no datasets": the id is bound, never spliced.
+  // Exactly what a filter can be, so a typo (`None`, `undecide`, an id
+  // lowercased) is refused rather than read as "no datasets". The id is
+  // bound either way, never spliced.
   const noticeParam = url.searchParams.get('notice')
-  if (noticeParam !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(noticeParam)) {
+  if (noticeParam !== null && !NOTICE_FILTER.test(noticeParam)) {
     return jsonError(400, 'invalid_notice', '?notice= must be a notice id, none or undecided.')
   }
 

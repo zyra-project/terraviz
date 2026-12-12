@@ -48,8 +48,9 @@ migration 0062, the portal looks as it did before.
 - **API (additive):** `GET /api/v1/publish/datasets` takes
   `?notice=<id>|none|undecided`. An id lists the datasets *assigned*
   that notice, not the undecided ones that show it as the default. An
-  id the library doesn't hold is a 200 with no rows. A value that
-  can't be an id, an empty one included, is a 400 `invalid_notice`.
+  id the library doesn't hold is a 200 with no rows. Anything that
+  isn't an id (a ULID), `none` or `undecided` is a 400
+  `invalid_notice`, an empty value and a typo such as `None` included.
   On a node without 0062, a filtered request is a 503
   `migration_missing`, and the unfiltered list is unchanged.
 - **API (tightened):** `?limit=` on the same list must now be a whole

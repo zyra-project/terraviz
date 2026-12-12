@@ -228,6 +228,9 @@ describe('GET /api/v1/publish/datasets', () => {
 })
 
 describe('GET /api/v1/publish/datasets?notice=', () => {
+  // Ids as the store mints them: 26 Crockford base32 characters.
+  const NOTICE_A = '01JA' + '0'.repeat(22)
+  const NOTICE_B = '01JB' + '0'.repeat(22)
   // Four rows, one per choice: assigned A, assigned B, marked No
   // notice, and undecided. A is the default and the node shows it on
   // undecided rows, so the filter must still list only what was
@@ -245,8 +248,8 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
        VALUES (?, ?, 'Some text.', 'en', 'research', ?, ?, ?, ?, ?)`,
     )
     const at = '2026-01-01T00:00:00.000Z'
-    notice.run('NOTICEA', 'Notice A', 1, ADMIN.id, at, ADMIN.id, at)
-    notice.run('NOTICEB', 'Notice B', 0, ADMIN.id, at, ADMIN.id, at)
+    notice.run(NOTICE_A, 'Notice A', 1, ADMIN.id, at, ADMIN.id, at)
+    notice.run(NOTICE_B, 'Notice B', 0, ADMIN.id, at, ADMIN.id, at)
     return { env, sqlite }
   }
 
@@ -267,8 +270,8 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
   }
 
   async function seedFour(env: ReturnType<typeof setupEnv>['env']) {
-    await createWith(env, 'Assigned A', 'NOTICEA')
-    await createWith(env, 'Assigned B', 'NOTICEB')
+    await createWith(env, 'Assigned A', NOTICE_A)
+    await createWith(env, 'Assigned B', NOTICE_B)
     await createWith(env, 'Marked none', 'none')
     await createWith(env, 'Left undecided')
   }
@@ -276,8 +279,8 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
   it('lists the datasets assigned an entry, not the undecided ones showing it', async () => {
     const { env } = setupNotices()
     await seedFour(env)
-    expect(await listTitles(env, 'notice=NOTICEA')).toEqual(['Assigned A'])
-    expect(await listTitles(env, 'notice=NOTICEB')).toEqual(['Assigned B'])
+    expect(await listTitles(env, `notice=${NOTICE_A}`)).toEqual(['Assigned A'])
+    expect(await listTitles(env, `notice=${NOTICE_B}`)).toEqual(['Assigned B'])
   })
 
   it('lists No notice and undecided apart', async () => {
@@ -297,7 +300,7 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
   it('lists nothing for an id the library does not hold', async () => {
     const { env } = setupNotices()
     await seedFour(env)
-    expect(await listTitles(env, 'notice=NOSUCHNOTICE')).toEqual([])
+    expect(await listTitles(env, `notice=${'01JZ' + '0'.repeat(22)}`)).toEqual([])
   })
 
   // Pages one row at a time, following next_cursor, so the cursor
@@ -324,14 +327,18 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
     const { env } = setupNotices()
     await seedFour(env)
     await createWith(env, 'Also undecided')
-    await createWith(env, 'Another A', 'NOTICEA')
+    await createWith(env, 'Another A', NOTICE_A)
     expect(await walkTitles(env, 'notice=undecided')).toEqual(['Also undecided', 'Left undecided'])
-    expect(await walkTitles(env, 'notice=NOTICEA&status=draft')).toEqual(['Another A', 'Assigned A'])
+    expect(await walkTitles(env, `notice=${NOTICE_A}&status=draft`)).toEqual(['Another A', 'Assigned A'])
   })
 
-  it('rejects a value that cannot be an id', async () => {
+  it('rejects a value that is not an id, none or undecided', async () => {
     const { env } = setupNotices()
-    for (const bad of ['', 'a%20b', 'x%27%20OR%201%3D1', 'a'.repeat(65)]) {
+    // A typo is refused, not read as "no datasets": a choice in the
+    // wrong case or cut short, an id lowercased, one a character short,
+    // one with a letter Crockford base32 leaves out.
+    const typos = ['None', 'UNDECIDED', 'undecide', NOTICE_A.toLowerCase(), NOTICE_A.slice(1), NOTICE_A.slice(0, -1) + 'U']
+    for (const bad of ['', 'a%20b', 'x%27%20OR%201%3D1', 'a'.repeat(65), ...typos]) {
       const res = await onRequestGet(
         ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?notice=${bad}` }),
       )

@@ -925,13 +925,21 @@ describe('renderDatasetsPage: data notices', () => {
     expect(select.value).toBe('NOTICE-GONE')
   })
 
-  it('ignores a malformed ?notice= rather than sending it', async () => {
-    window.history.replaceState(null, '', '/publish/datasets?notice=%3Cscript%3E')
-    const fetchFn = listFetch()
+  it('sends an unrecognised ?notice= on, and shows the server\'s refusal', async () => {
+    window.history.replaceState(null, '', '/publish/datasets?notice=None')
+    const fetchFn = vi.fn((_input: RequestInfo | URL) =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: 'invalid_notice', message: '?notice= must be a notice id, none or undecided.' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
     await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
-    const url = String(fetchFn.mock.calls[0][0])
-    expect(url).toContain('status=draft')
-    expect(url).not.toContain('notice=')
+    expect(String(fetchFn.mock.calls[0][0])).toContain('notice=None')
+    // Said, not swapped for a list the address did not ask for.
+    expect(mount.querySelector('.publisher-error')).not.toBeNull()
+    expect(mount.querySelector('tbody')).toBeNull()
   })
 
   it('counts each tab within the notice filter', async () => {

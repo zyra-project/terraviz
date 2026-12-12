@@ -85,15 +85,13 @@ type TabLabelKey =
   | 'publisher.datasets.tab.published'
   | 'publisher.datasets.tab.retracted'
 
-/** The server's own bound on `?notice=` (`publish/datasets.ts`): a
- *  value outside it is ignored here rather than sent to a 400. */
-const NOTICE_PARAM = /^[A-Za-z0-9_-]{1,64}$/
-
 /** Read the `?notice=` query param: an entry id, `none`, `undecided`,
- *  or null for no notice filter. */
+ *  or null for no notice filter. Any other value is sent on as it is,
+ *  and the server's 400 shows: a typo in a bookmark or a hand-edited
+ *  address is said, not dropped in favour of a list it did not ask for.
+ *  The server alone says what a filter can be. */
 function currentNotice(): string | null {
-  const raw = new URLSearchParams(window.location.search).get('notice')
-  return raw && NOTICE_PARAM.test(raw) ? raw : null
+  return new URLSearchParams(window.location.search).get('notice') || null
 }
 
 /** The `?status=` query param, if it names a lifecycle. */

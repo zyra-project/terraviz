@@ -232,10 +232,11 @@ code settled something, or differs from this plan's wording:
   that only defaulted to Drafts, a filter opens *All*. The filter
   applies on an *Apply* button rather than on the select's change, and
   the new list's count is said once it draws. The
-  tab counts are counted within it, and a malformed value is ignored
-  rather than sent. On
-  the server, an invalid value is a 400 `invalid_notice`, and a
-  filter on a node without 0062 is a 503 `migration_missing` while
+  tab counts are counted within it. On the server, anything that is
+  not an id (a ULID), `none` or `undecided` is a 400 `invalid_notice`,
+  so a typo such as `None` is said rather than read as an empty list,
+  and the portal sends what the address holds and shows that refusal.
+  A filter on a node without 0062 is a 503 `migration_missing` while
   the unfiltered list keeps working.
 - **A field-shaped 403 reaches the form.** `src/ui/publisher/api.ts`
   sends a 403 carrying `errors: [...]` to the validation path, so the
