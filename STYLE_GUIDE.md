@@ -279,3 +279,4 @@ Focus indicators use the accent blue in a glow style that matches the frosted-gl
 - Use `aria-pressed` on toggle filter chips
 - Use `role="alert"` for error messages, `aria-live="polite"` for status updates
 - Use a hidden announcer (`#a11y-announcer`) for transient status — never put `aria-live` on rapidly updating elements (e.g., time display at 60fps)
+- Inside an `aria-modal` dialog, put the live region inside the dialog instead: assistive technology can treat everything outside a modal as hidden (VoiceOver does), `#a11y-announcer` included. The help panel's feedback counter (`src/ui/helpUI.ts`) is the example

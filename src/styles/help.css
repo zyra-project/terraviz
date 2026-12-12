@@ -312,6 +312,9 @@ body.tour-authoring-open #help-trigger {
     border-color: var(--accent-o50);
 }
 .help-form-meta {
+    /* Positions the counter's .sr-only spans here, inside the scrolling
+       tab panel, rather than against the fixed #help-panel. */
+    position: relative;
     text-align: end;
     font-size: calc(0.7rem * var(--ui-scale));
     color: var(--color-text-faint);
