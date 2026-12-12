@@ -112,13 +112,15 @@ describe('toggleTerrain', () => {
     expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
   })
 
-  it('reports terrain still off when the style has not parsed, and leaves the sphere flat', () => {
+  it('reports terrain still off when the style has not parsed, and leaves the sphere alone', () => {
     const map = fakeMap({ parsed: false })
     const r = rendererWith(map)
 
     expect(r.toggleTerrain(true)).toBe(false)
     expect(r.isTerrainEnabled()).toBe(false)
-    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalledWith(5)
+    // Not even 0 again: the layer already holds it, and each hand-off
+    // repaints (and re-warns over a volume with no surface tile).
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
   })
 
   it('reports what MapLibre has when a change applies without throwing', () => {
@@ -141,9 +143,11 @@ describe('toggleTerrain', () => {
     r.toggleTerrain(true)
     map.state.parsed = false
 
+    earthLayer.setTerrainExaggeration.mockClear()
+
     expect(r.toggleTerrain(false)).toBe(true)
     expect(r.isTerrainEnabled()).toBe(true)
-    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
+    expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
   })
 
   it('applies once the style has parsed', () => {

@@ -1147,15 +1147,16 @@ export class MapRenderer implements GlobeRenderer {
       logger.warn('[MapRenderer] 3D terrain not changed:', err)
     }
     const now = this.isTerrainEnabled()
+    // A refused change leaves the earth layer as it is: it already holds
+    // the drawn factor, and handing it again costs a repaint.
+    if (now === drawn) return now
     this.earthLayer?.setTerrainExaggeration(now ? TERRAIN_EXAGGERATION : 0)
-    if (now !== drawn) {
-      // Isolated, so a listener that throws cannot stop the caller's loop
-      // over panels partway, leaving the rest untoggled.
-      try {
-        this.onTerrainChange?.()
-      } catch (err) {
-        logger.warn('[MapRenderer] terrain change listener failed:', err)
-      }
+    // Isolated, so a listener that throws cannot stop the caller's loop
+    // over panels partway, leaving the rest untoggled.
+    try {
+      this.onTerrainChange?.()
+    } catch (err) {
+      logger.warn('[MapRenderer] terrain change listener failed:', err)
     }
     return now
   }
