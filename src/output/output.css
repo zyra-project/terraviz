@@ -82,3 +82,59 @@ body.output-fit-fill #output-canvas {
 #output-debug-overlay[hidden] {
   display: none;
 }
+
+/*
+ * The data notice caption (web mode, `src/output/webNotice.ts`; Phase 1d
+ * of `docs/DATA_DISCLAIMER_PLAN.md`). A band along the bottom of the
+ * page, always expanded, above the debug HUD. While one is up a
+ * letterboxed picture moves to the top, so the band sits in the
+ * letterbox when the page leaves room for it, and over the picture's
+ * bottom edge when it doesn't. Never built in a Second Life viewer or a
+ * desktop output window, so nothing here reaches a sphere's texture.
+ */
+body.output-has-notice #output-canvas {
+  object-position: 50% 0;
+}
+
+#output-data-notice {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6em;
+  padding: 0.6em 1em;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* Scaled to the page, as the HUD is: the page is shown anywhere from
+     a small embed to a full screen. */
+  font-size: clamp(13px, 1.8vh, 22px);
+  line-height: 1.45;
+  color: #f2f6ff;
+  background: rgb(0 0 0 / 80%);
+  border-block-start: 1px solid rgb(255 255 255 / 35%);
+  /* The page hides the cursor for capture; a reader of the caption in a
+     browser may want to select its words. */
+  cursor: auto;
+}
+
+/* The id outranks the UA stylesheet's `[hidden]`, as for the HUD. */
+#output-data-notice[hidden] {
+  display: none;
+}
+
+#output-data-notice svg {
+  flex: none;
+  inline-size: 1.3em;
+  block-size: 1.3em;
+  margin-block-start: 0.05em;
+}
+
+#output-data-notice p {
+  margin: 0;
+}
+
+.output-notice-label {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}

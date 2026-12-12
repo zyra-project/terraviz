@@ -33,12 +33,23 @@
  * this page took only the one it picked, so a dataset the app showed
  * could leave the page on the live Earth (found in review).
  * `imageCandidates` gives the rest in the order to try them.
+ *
+ * **The data notice** (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d). The
+ * record's `dataNotice`, read with the lenient reader parse every reader
+ * of a served record uses, comes back beside the dataset rather than in
+ * the `MirroredDataset` the desktop link shares. A record with a notice
+ * also costs one read of the node's output-page setting (the public
+ * `GET /api/v1/node-profile`, `dataNotices.output`): under `refuse` the
+ * page resolves to {@link RefusedWebDataset} before reading the manifest,
+ * and under `allow` it goes on. A setting it can't read is a failure, never
+ * `allow`, so a node that refuses never has a noticed dataset on its page.
  */
 
 import type { MirroredDataset } from '../services/multiOutput/protocol'
 import type { DatasetOverlayOptions } from '../types'
 import { RENDER_ENCODING_DATA_LUMA, parseColorScale } from '../types/color-scale'
 import { toDisplayUnits } from '../types/unit-scale'
+import { parseDataNoticeForReader, type DataNotice } from '../types/data-notice'
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -130,10 +141,31 @@ export function imageCandidates(variants: readonly Variant[], fallback: string |
 
 /** A dataset to show, and other addresses for the same picture. */
 export interface WebDataset {
+  refused?: false
   dataset: MirroredDataset
   /** Addresses to try in order if `dataset.url` will not load: the rest
    *  of an image's candidates, or a video's single file after its stream. */
   alternateUrls: string[]
+  /** The record's data notice, for the caption; absent or `null` for none. */
+  notice?: DataNotice | null
+}
+
+/** A dataset this node's output page will not show, since it carries a
+ *  notice and the node refuses noticed datasets there. */
+export interface RefusedWebDataset {
+  refused: true
+  id: string
+  notice: DataNotice
+}
+
+/** Whether this node's output page shows datasets that carry a notice. */
+export type OutputNoticePolicy = 'allow' | 'refuse'
+
+/** What the address's dataset's notice is now, and whether the page may
+ *  show it: what the page reads again while a dataset is up. */
+export interface NoticeState {
+  notice: DataNotice | null
+  refused: boolean
 }
 
 function variantsOf(value: unknown): Variant[] {
@@ -179,7 +211,52 @@ async function getJson(fetchFn: FetchFn, url: string, what: string): Promise<Rec
 }
 
 /**
- * Fetch dataset `id` from the node and build what `datasetMirror` plays.
+ * The node's output-page setting for noticed datasets. Every failure is
+ * a `WebDatasetError` that a retry may cure, a 404 included, which here
+ * means no profile route rather than no dataset; so is a profile without
+ * the setting, which is how the node answers when it can't read it.
+ */
+export async function fetchOutputNoticePolicy(
+  opts: { fetchFn?: FetchFn; apiBase?: string } = {},
+): Promise<OutputNoticePolicy> {
+  const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
+  let profile: Record<string, unknown>
+  try {
+    profile = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/node-profile`, 'node profile')
+  } catch (err) {
+    if (err instanceof WebDatasetError && err.failure === 'not_found') {
+      throw new WebDatasetError('http', 'node profile: HTTP 404')
+    }
+    throw err
+  }
+  const output = isRecord(profile.dataNotices) ? profile.dataNotices.output : undefined
+  if (output === 'allow' || output === 'refuse') return output
+  throw new WebDatasetError('bad_response', 'node profile carries no output-page setting')
+}
+
+/** The record's notice, or `null`. */
+function noticeOf(record: Record<string, unknown>): DataNotice | null {
+  return parseDataNoticeForReader(record.dataNotice)
+}
+
+/**
+ * The notice dataset `id` carries now, and whether this node's output
+ * page refuses it: the record, and the setting only when it has a notice.
+ */
+export async function fetchNoticeState(
+  id: string,
+  opts: { fetchFn?: FetchFn; apiBase?: string } = {},
+): Promise<NoticeState> {
+  const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
+  const record = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/datasets/${encodeURIComponent(id)}`, `dataset ${id}`)
+  const notice = noticeOf(record)
+  const refused = notice !== null && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase })) === 'refuse'
+  return { notice, refused }
+}
+
+/**
+ * Fetch dataset `id` from the node and build what `datasetMirror` plays,
+ * or say the node's output page refuses it.
  *
  * Rejects with a `WebDatasetError` saying why, rather than resolving to
  * `null`, so the caller's log names the cause.
@@ -187,7 +264,7 @@ async function getJson(fetchFn: FetchFn, url: string, what: string): Promise<Rec
 export async function fetchWebDataset(
   id: string,
   opts: { frameWidth: number; fetchFn?: FetchFn; apiBase?: string },
-): Promise<WebDataset> {
+): Promise<WebDataset | RefusedWebDataset> {
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
   const base = `${opts.apiBase ?? ''}/api/v1/datasets/${encodeURIComponent(id)}`
 
@@ -200,6 +277,12 @@ export async function fetchWebDataset(
   const format = typeof record.format === 'string' ? record.format : ''
   const kind = format.startsWith('video/') ? 'video' : format.startsWith('image/') ? 'image' : null
   if (!kind) throw new WebDatasetError('not_playable', `dataset ${id} is ${format || 'of no format'}, not an image or a video`)
+
+  // Before the manifest: a refused dataset's media is never asked for.
+  const notice = noticeOf(record)
+  if (notice && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase })) === 'refuse') {
+    return { refused: true, id: recordId, notice }
+  }
 
   const manifest = await getJson(fetchFn, `${base}/manifest`, `manifest for ${id}`)
   if (manifest.kind !== kind) {
@@ -225,5 +308,6 @@ export async function fetchWebDataset(
       endTime: str(record.endTime) ?? null,
     },
     alternateUrls,
+    notice,
   }
 }

@@ -52,6 +52,22 @@
  * since that browser would refuse again, rather than holding a still
  * frame. Second Life's own viewer lets a page on a prim play aloud by
  * itself.
+ *
+ * **The data notice follows the mirror too** (Phase 1d). Each dataset
+ * handed to the mirror carries its notice beside it, and every redraw
+ * shows the notice of what the mirror holds (`webNotice.ts`'s caption),
+ * so the caption never names a dataset that isn't on the glass. On a
+ * node that refuses noticed datasets on this page, one is never loaded:
+ * the page shows the live Earth, reports nothing, since it is the
+ * operator's setting and not a failure, and logs it as information.
+ * While the address asks for a dataset that is up or refused, the page
+ * reads its notice and the setting again every `NOTICE_RECHECK_MS`, so a
+ * rewording reaches the caption, and a notice assigned, or the setting
+ * turned to refuse, takes a dataset off a page that is never reloaded
+ * (and turned back, puts it on again) within about the time a visitor's
+ * newly loaded page would. A read that fails then changes nothing: the
+ * last answer stands until one succeeds. Only the first load fails
+ * closed, since it has no answer yet.
  */
 
 import type { DatasetMirror } from './datasetMirror'
@@ -59,7 +75,14 @@ import type { OutputScene } from './outputScene'
 import type { SyncOutcome } from './outputSync'
 import { createViewGlide, viewParams } from './webCamera'
 import { createWebClockSteer } from './webClock'
-import { WebDatasetError, fetchWebDataset, type WebDataset } from './webDataset'
+import {
+  WebDatasetError,
+  fetchNoticeState,
+  fetchWebDataset,
+  type NoticeState,
+  type RefusedWebDataset,
+  type WebDataset,
+} from './webDataset'
 import type { WebTelemetry } from './webTelemetry'
 import {
   defaultWebFramebufferWidth,
@@ -69,11 +92,17 @@ import {
   type WebOutputSettings,
 } from './webMode'
 import type { FramebufferWidth, MirroredDataset } from '../services/multiOutput/protocol'
+import type { DataNotice } from '../types/data-notice'
 import { logger } from '../utils/logger'
 
 /** Waits before each retry of a failure that may be temporary; the last
  *  repeats for as long as the address asks for the dataset. */
 export const RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000, 300_000]
+
+/** How often the page reads the notice and the setting again while a
+ *  dataset is up or refused: the five minutes the node lets both be
+ *  cached, so a sooner read would mostly see the same answer. */
+export const NOTICE_RECHECK_MS = 300_000
 
 /** The page as displayed, in device pixels. */
 export interface DisplaySize {
@@ -152,7 +181,11 @@ export interface WebOutputDeps {
   displaySizePx(): DisplaySize
   /** Ask for a frame: something changed the scene can't see. */
   markDirty(): void
-  fetchDataset?: (id: string, opts: { frameWidth: number }) => Promise<WebDataset>
+  /** Show the data notice of what is on the glass, or none
+   *  (`webNotice.ts`). Absent, as in a Second Life viewer, nothing shows. */
+  showNotice?: (notice: DataNotice | null) => void
+  fetchDataset?: (id: string, opts: { frameWidth: number }) => Promise<WebDataset | RefusedWebDataset>
+  fetchNoticeState?: (id: string) => Promise<NoticeState>
   /** Start the page's own telemetry (`webTelemetry.ts`), the first time
    *  an address turns it on. Absent, the page reports nothing. */
   loadTelemetry?: () => Promise<WebTelemetry | null>
@@ -189,6 +222,10 @@ const NOT_READY: SyncOutcome = { kind: 'not-ready', driftS: null, seeked: false 
 export function createWebOutput(deps: WebOutputDeps): WebOutput {
   const { mirror, scene } = deps
   const fetchDataset = deps.fetchDataset ?? fetchWebDataset
+  const readNoticeState = deps.fetchNoticeState ?? (id => fetchNoticeState(id))
+  const showNotice = deps.showNotice ?? (() => {})
+  /** Each dataset handed to the mirror, and its notice. */
+  const noticeFor = new WeakMap<MirroredDataset, DataNotice | null>()
   const nowMs = deps.nowMs ?? (() => Date.now())
   const monotonicMs = deps.monotonicMs ?? (() => performance.now())
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
@@ -251,6 +288,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
    *  applies to loads, one step earlier. */
   let generation = 0
   let retryTimer: unknown = null
+  let recheckTimer: unknown = null
   /** Whether the element was mid-seek at the last steer. */
   let wasSeeking = false
 
@@ -261,6 +299,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
     const media = mirror.current()
     const shown = mirror.currentDataset()
     scene.setLayers(media && shown ? [{ kind: media.kind, element: media.element, overlay: shown.overlay }] : [])
+    showNotice(media && shown ? (noticeFor.get(shown) ?? null) : null)
     deps.markDirty()
   }
 
@@ -272,6 +311,50 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
   const cancelRetry = (): void => {
     if (retryTimer !== null) clearTimer(retryTimer)
     retryTimer = null
+    if (recheckTimer !== null) clearTimer(recheckTimer)
+    recheckTimer = null
+  }
+
+  /** Read the notice and the setting again in `NOTICE_RECHECK_MS`, while
+   *  the address still asks for `id`. */
+  const scheduleRecheck = (id: string, mine: number): void => {
+    if (recheckTimer !== null) clearTimer(recheckTimer)
+    recheckTimer = setTimer(() => {
+      recheckTimer = null
+      if (mine === generation && !disposed) void recheck(id, mine)
+    }, NOTICE_RECHECK_MS)
+  }
+
+  const recheck = async (id: string, mine: number): Promise<void> => {
+    let state: NoticeState
+    try {
+      state = await readNoticeState(id)
+    } catch (err) {
+      // The last answer stands until a read succeeds.
+      logger.warn(`[Output] could not read the notice of ${id} again:`, err)
+      if (mine === generation && !disposed) scheduleRecheck(id, mine)
+      return
+    }
+    if (mine !== generation || disposed) return
+    // Rechecked only while it is up or refused, so anything on the glass
+    // in this generation is this dataset.
+    const shown = mirror.currentDataset()
+    if (state.refused) {
+      if (shown) {
+        logger.info(`[Output] dataset ${id} now carries a notice this node keeps off its output page`)
+        await apply(null)
+      }
+      if (mine === generation && !disposed) scheduleRecheck(id, mine)
+      return
+    }
+    // Refused before, shown now: loaded as the address asked.
+    if (!shown) {
+      showDataset(id)
+      return
+    }
+    noticeFor.set(shown, state.notice)
+    recomposite()
+    scheduleRecheck(id, mine)
   }
 
   /** Try each address in turn, until one is on screen or the address
@@ -280,6 +363,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
     for (const url of [found.dataset.url, ...found.alternateUrls]) {
       if (mine !== generation || disposed) return 'superseded'
       const candidate = url === found.dataset.url ? found.dataset : { ...found.dataset, url }
+      noticeFor.set(candidate, found.notice ?? null)
       await apply(candidate)
       // On screen, but counted as shown only while it is still what the
       // address asks for: the next address may still be fetching.
@@ -302,11 +386,19 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
       try {
         const found = await fetchDataset(id, { frameWidth: scene.size.width })
         if (mine !== generation || disposed) return
+        if (found.refused) {
+          // The operator's setting, not a failure: nothing reported.
+          logger.info(`[Output] dataset ${id} carries a notice this node keeps off its output page`)
+          await apply(null)
+          if (mine === generation && !disposed) scheduleRecheck(id, mine)
+          return
+        }
         const outcome = await tryCandidates(found, mine)
         if (outcome === 'superseded') return
         if (outcome === 'shown') {
           const loadMs = monotonicMs() - startedMs
           report(t => t.datasetShown(found.dataset, loadMs))
+          scheduleRecheck(id, mine)
           return
         }
         failure = new Error(`no address for ${id} would load`)

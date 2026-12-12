@@ -7,9 +7,10 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { RETRY_DELAYS_MS, createWebOutput, followAddress, framebufferFor, isRetryable } from './webOutput'
+import { NOTICE_RECHECK_MS, RETRY_DELAYS_MS, createWebOutput, followAddress, framebufferFor, isRetryable } from './webOutput'
 import { createDatasetMirror, type MediaLoader, type MediaSource } from './datasetMirror'
-import { WebDatasetError, type WebDataset } from './webDataset'
+import { WebDatasetError, type NoticeState, type RefusedWebDataset, type WebDataset } from './webDataset'
+import type { DataNotice } from '../types/data-notice'
 import { readWebSettings } from './webMode'
 import { viewParams } from './webCamera'
 import type { SyncTarget } from './outputSync'
@@ -71,7 +72,11 @@ function deferredLoader() {
 }
 
 function harness(
-  opts: { fetchDataset?: (id: string) => Promise<WebDataset>; motion?: { reduced: boolean } } = {},
+  opts: {
+    fetchDataset?: (id: string) => Promise<WebDataset | RefusedWebDataset>
+    fetchNoticeState?: (id: string) => Promise<NoticeState>
+    motion?: { reduced: boolean }
+  } = {},
 ) {
   const media = deferredLoader()
   const mirror = createDatasetMirror({ loader: media.loader })
@@ -86,8 +91,11 @@ function harness(
   const report = { shown: telemetry.datasetShown, failed: telemetry.datasetFailed }
   const markDirty = vi.fn()
   const fetchDataset = vi.fn(
-    opts.fetchDataset ?? (async (id: string): Promise<WebDataset> => ({ dataset: dataset(id), alternateUrls: [] })),
+    opts.fetchDataset ?? (async (id: string): Promise<WebDataset | RefusedWebDataset> => ({ dataset: dataset(id), alternateUrls: [] })),
   )
+  const fetchNoticeState = vi.fn(opts.fetchNoticeState ?? (async (): Promise<NoticeState> => ({ notice: null, refused: false })))
+  /** Every notice the caption was told to show, in order. */
+  const notices: (DataNotice | null)[] = []
   const out = createWebOutput({
     mirror,
     scene: {
@@ -101,6 +109,8 @@ function harness(
     displaySizePx: () => ({ width: 2048, height: 1024 }),
     markDirty,
     fetchDataset,
+    fetchNoticeState,
+    showNotice: n => notices.push(n),
     loadTelemetry,
     nowMs: () => now,
     monotonicMs: () => mono,
@@ -126,8 +136,19 @@ function harness(
     layers,
     params,
     timers,
+    /** The timers still waiting: retries, and the notice's rechecks. */
+    live: () => timers.filter(t => !t.cleared),
+    /** Run a timer, which is then no longer waiting. */
+    fire(t: { fn: () => void; cleared: boolean }) {
+      t.cleared = true
+      t.fn()
+    },
     markDirty,
     fetchDataset,
+    fetchNoticeState,
+    notices,
+    /** The notice the caption shows now. */
+    caption: () => (notices.length ? notices[notices.length - 1] : null),
     report,
     telemetry,
     loadTelemetry,
@@ -237,11 +258,11 @@ describe('guards that review found no test held', () => {
     h.show('#dataset=A')
     await until(() => h.media.pending.length === 2, 'A to start loading')
     h.media.reject(url('A'))
-    await until(() => h.timers.length === 1, 'a retry to be scheduled')
+    await until(() => h.live().length === 1, 'a retry to be scheduled')
     expect(h.onScreen()).toBeNull()
     expect(h.mirror.current()).toBeNull()
 
-    h.timers[0].fn()
+    h.live()[0].fn()
     await until(() => h.media.pending.length === 3, 'A to load again')
     h.media.pending[2].resolve()
     await until(() => h.onScreen() === url('A'), 'A on screen')
@@ -264,7 +285,8 @@ describe('converging on what every copy can show', () => {
     h.show('#dataset=B')
     await until(() => h.mirror.current() === null, 'the live Earth')
     expect(h.onScreen()).toBeNull()
-    expect(h.timers).toEqual([])
+    // A's notice recheck went with A, and B is not retried.
+    expect(h.live()).toEqual([])
   })
 
   it('retries a failure that may pass, and shows the dataset when it does', async () => {
@@ -320,7 +342,11 @@ describe('converging on what every copy can show', () => {
     await until(() => h.media.pending.length === 2, 'the original to start loading')
     h.media.resolve('https://i.example/orig.jpg')
     await until(() => h.onScreen() === 'https://i.example/orig.jpg', 'the original on screen')
-    expect(h.timers).toEqual([])
+    // No retry: the one timer is the notice's recheck, which loads nothing.
+    expect(h.live().map(t => t.ms)).toEqual([NOTICE_RECHECK_MS])
+    h.live()[0].fn()
+    await until(() => h.fetchNoticeState.mock.calls.length === 1, 'the recheck')
+    expect(h.fetchDataset).toHaveBeenCalledTimes(1)
   })
 
   it('retries anything but a dataset the node does not have or cannot show', () => {
@@ -864,5 +890,154 @@ describe('sound', () => {
       return !h.video.paused
     }, 'the video playing after the interruption')
     expect(h.element.muted).toBe(false)
+  })
+})
+
+describe('the data notice (Phase 1d)', () => {
+  const NOTICE: DataNotice = { label: 'RESEARCH PURPOSES ONLY', text: 'Not for operational use.', lang: 'en', icon: 'research' }
+  const REWORDED: DataNotice = { ...NOTICE, text: 'Not for operational use. Subject to revision.' }
+  const noticed = async (id: string): Promise<WebDataset> => ({ dataset: dataset(id), alternateUrls: [], notice: NOTICE })
+
+  it('shows the notice of what is on the glass, and only once it is', async () => {
+    const h = harness({ fetchDataset: async id => (id === 'N' ? noticed(id) : { dataset: dataset(id), alternateUrls: [] }) })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    // Nothing on the glass yet, so nothing to caption.
+    expect(h.caption()).toBeNull()
+    h.media.resolve(url('N'))
+    await until(() => h.onScreen() === url('N'), 'N on screen')
+    expect(h.caption()).toEqual(NOTICE)
+
+    // While P loads, N is still up, and so is its notice.
+    h.show('#dataset=P')
+    await until(() => h.media.pending.length === 2, 'P to start loading')
+    expect(h.caption()).toEqual(NOTICE)
+    h.media.resolve(url('P'))
+    await until(() => h.onScreen() === url('P'), 'P on screen')
+    expect(h.caption()).toBeNull()
+
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 3, 'N to load again')
+    h.media.pending[2].resolve()
+    await until(() => h.onScreen() === url('N'), 'N on screen again')
+    expect(h.caption()).toEqual(NOTICE)
+    h.show('')
+    await until(() => h.onScreen() === null, 'the live Earth')
+    expect(h.caption()).toBeNull()
+  })
+
+  it('takes the notice down with a dataset that will not load', async () => {
+    const h = harness({ fetchDataset: noticed })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.caption() !== null, 'the caption')
+    h.show('#dataset=M')
+    await until(() => h.media.pending.length === 2, 'M to start loading')
+    h.media.reject(url('M'))
+    await until(() => h.onScreen() === null, 'the live Earth')
+    expect(h.caption()).toBeNull()
+  })
+
+  it('shows the live Earth for a refused dataset, loads none of its media and reports nothing', async () => {
+    const h = harness({ fetchDataset: async id => ({ refused: true, id, notice: NOTICE }) })
+    h.show('#dataset=N&telemetry=1')
+    await until(() => h.live().length === 1, 'the recheck to be scheduled')
+    expect(h.live()[0].ms).toBe(NOTICE_RECHECK_MS)
+    expect(h.media.pending).toEqual([])
+    expect(h.onScreen()).toBeNull()
+    expect(h.caption()).toBeNull()
+    await until(() => h.loadTelemetry.mock.calls.length === 1, 'telemetry to load')
+    expect(h.report.failed).not.toHaveBeenCalled()
+    expect(h.report.shown).not.toHaveBeenCalled()
+  })
+
+  it('shows a refused dataset once the node allows it, without the address changing', async () => {
+    let refused = true
+    const h = harness({
+      fetchDataset: async id => (refused ? { refused: true, id, notice: NOTICE } : noticed(id)),
+      fetchNoticeState: async () => ({ notice: NOTICE, refused }),
+    })
+    h.show('#dataset=N')
+    await until(() => h.live().length === 1, 'the recheck to be scheduled')
+    // Still refused: nothing loads, and it asks again later.
+    h.fire(h.live()[0])
+    await until(() => h.fetchNoticeState.mock.calls.length === 1, 'the first recheck')
+    await until(() => h.live().length === 1, 'the next recheck')
+    expect(h.media.pending).toEqual([])
+
+    refused = false
+    h.fire(h.live()[0])
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.onScreen() === url('N'), 'N on screen')
+    expect(h.caption()).toEqual(NOTICE)
+  })
+
+  it('follows a rewording, and takes the dataset off when the node starts refusing it', async () => {
+    let state: NoticeState = { notice: REWORDED, refused: false }
+    const h = harness({ fetchDataset: noticed, fetchNoticeState: async () => state })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.caption() !== null, 'the caption')
+    expect(h.caption()).toEqual(NOTICE)
+
+    h.fire(h.live()[0])
+    await until(() => h.caption()?.text === REWORDED.text, 'the new wording')
+    expect(h.onScreen()).toBe(url('N'))
+
+    state = { notice: REWORDED, refused: true }
+    h.fire(h.live()[0])
+    await until(() => h.onScreen() === null, 'the live Earth')
+    expect(h.caption()).toBeNull()
+    // And it keeps asking, so the node can allow it again.
+    await until(() => h.live().length === 1, 'the next recheck')
+  })
+
+  it('takes off a dataset that has just been given a notice on a node that refuses them', async () => {
+    let state: NoticeState = { notice: null, refused: false }
+    const h = harness({ fetchNoticeState: async () => state })
+    h.show('#dataset=P')
+    await until(() => h.media.pending.length === 1, 'P to start loading')
+    h.media.resolve(url('P'))
+    await until(() => h.onScreen() === url('P'), 'P on screen')
+    state = { notice: NOTICE, refused: true }
+    h.fire(h.live()[0])
+    await until(() => h.onScreen() === null, 'the live Earth')
+  })
+
+  it('leaves things as they are when a recheck fails, and asks again', async () => {
+    const h = harness({
+      fetchDataset: noticed,
+      fetchNoticeState: async () => {
+        throw new WebDatasetError('network', 'no answer')
+      },
+    })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.caption() !== null, 'the caption')
+    const first = h.live()[0]
+    h.fire(first)
+    await until(() => h.live().length === 1 && h.live()[0] !== first, 'the next recheck')
+    expect(h.onScreen()).toBe(url('N'))
+    expect(h.caption()).toEqual(NOTICE)
+  })
+
+  it('forgets a recheck once the address moves on', async () => {
+    const h = harness({ fetchDataset: noticed })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.live().length === 1, 'the recheck')
+    const recheck = h.live()[0]
+    h.show('')
+    await until(() => h.onScreen() === null, 'the live Earth')
+    expect(recheck.cleared).toBe(true)
+    // Even fired late, it reads nothing.
+    recheck.fn()
+    await new Promise(r => setTimeout(r, 0))
+    expect(h.fetchNoticeState).not.toHaveBeenCalled()
   })
 })
