@@ -5,9 +5,15 @@
  * /api/v1/publish/datasets
  *
  * GET  → List datasets visible to the caller (`?status=`,
- *        `?cursor=`, `?limit=`). Community publishers see only
- *        their own rows; staff see everything (role-aware filter
- *        in `dataset-mutations.ts`).
+ *        `?notice=`, `?cursor=`, `?limit=`). Every publisher sees the
+ *        whole catalog; `can_edit` marks the rows the caller may
+ *        mutate. `?notice=` lists one data-notice choice: a library
+ *        entry's id (datasets assigned it), `none` (marked *No
+ *        notice*) or `undecided` (nobody has decided; the worklist the
+ *        bulk assignment serves). An id is matched as given, so an
+ *        unknown one lists nothing; anything that cannot be an id is
+ *        400 `invalid_notice`. 503 `migration_missing` for `?notice=`
+ *        on a database without 0062.
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
@@ -32,7 +38,7 @@
 
 import type { CatalogEnv } from '../_lib/env'
 import type { PublisherData } from './_middleware'
-import { getNodeIdentity, IDENTITY_MISSING_MESSAGE } from '../_lib/catalog-store'
+import { getNodeIdentity, IDENTITY_MISSING_MESSAGE, isMissingDataNoticeSchema } from '../_lib/catalog-store'
 import {
   canMutateDataset,
   createDataset,
@@ -74,17 +80,31 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
     return jsonError(400, 'invalid_limit', '?limit= must be a positive integer.')
   }
 
+  // A notice id is a ULID; `none` and `undecided` are the two choices
+  // that name no entry. The pattern only keeps a malformed value from
+  // reading as "no datasets": the id is bound, never spliced.
+  const noticeParam = url.searchParams.get('notice')
+  if (noticeParam !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(noticeParam)) {
+    return jsonError(400, 'invalid_notice', '?notice= must be a notice id, none or undecided.')
+  }
+
   const options: ListOptions = {
     status: (statusParam as ListOptions['status']) ?? undefined,
+    notice: noticeParam ?? undefined,
     cursor: url.searchParams.get('cursor') ?? undefined,
     limit,
   }
 
-  const { datasets, next_cursor } = await listDatasetsForPublisher(
-    context.env.CATALOG_DB!,
-    publisher,
-    options,
-  )
+  let listed: Awaited<ReturnType<typeof listDatasetsForPublisher>>
+  try {
+    listed = await listDatasetsForPublisher(context.env.CATALOG_DB!, publisher, options)
+  } catch (err) {
+    if (options.notice && isMissingDataNoticeSchema(err)) {
+      return jsonError(503, 'migration_missing', 'Apply catalog migration 0062 before using data notices.')
+    }
+    throw err
+  }
+  const { datasets, next_cursor } = listed
   // Resolve each row's `thumbnail_ref` to a public URL so the list
   // table can render a thumbnail cell (null when none / unresolvable),
   // and stamp `can_edit` so the portal only shows the Edit / Retract /

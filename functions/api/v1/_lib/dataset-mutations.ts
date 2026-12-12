@@ -261,6 +261,14 @@ function normalizeOptionalString(value: string | null | undefined): string | nul
 
 export interface ListOptions {
   status?: 'draft' | 'published' | 'retracted'
+  /** The data-notice choice to list (0062): a library entry's id
+   *  (datasets **assigned** that entry, not undecided rows showing it
+   *  as the default), `none` for datasets marked *No notice*, or
+   *  `undecided` for datasets nobody has decided for. The portal's
+   *  triage worklist (`docs/DATA_DISCLAIMER_PLAN.md`, the follow-ups 1a
+   *  leaves for 1c). On a database without 0062 the query throws, which
+   *  the route answers with 503 `migration_missing`. */
+  notice?: string
   limit?: number
   cursor?: string
 }
@@ -284,6 +292,15 @@ export async function listDatasetsForPublisher(
     where.push('published_at IS NOT NULL AND retracted_at IS NULL')
   } else if (options.status === 'retracted') {
     where.push('retracted_at IS NOT NULL')
+  }
+
+  if (options.notice === 'undecided') {
+    where.push('data_notice_id IS NULL AND data_notice_decided_at IS NULL')
+  } else if (options.notice === 'none') {
+    where.push('data_notice_id IS NULL AND data_notice_decided_at IS NOT NULL')
+  } else if (options.notice) {
+    where.push('data_notice_id = ?')
+    binds.push(options.notice)
   }
 
   if (options.cursor) {

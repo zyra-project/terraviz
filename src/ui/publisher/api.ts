@@ -305,6 +305,32 @@ export async function publisherSend<T>(
   if (res.status === 401) return { ok: false, kind: 'session' }
   if (res.status === 404) return { ok: false, kind: 'not_found' }
 
+  if (res.status === 403) {
+    // A 403 is field-shaped when the refusal is about one field the
+    // caller may not set: `legacy_id`, or taking a data notice off a
+    // dataset (`data_notice_id`, `forbidden`), which the form shows
+    // beside its select. Any other 403 (`{ error, message }`, a role
+    // the route refuses outright) keeps the generic server path, with
+    // its status and body, as before.
+    let text = ''
+    try {
+      text = await res.text()
+    } catch {
+      /* swallow — fall back to empty body */
+    }
+    let parsed: { errors?: PublisherValidationError[] } | null = null
+    try {
+      parsed = JSON.parse(text) as { errors?: PublisherValidationError[] }
+    } catch {
+      parsed = null
+    }
+    if (parsed && Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+      return { ok: false, kind: 'validation', errors: parsed.errors }
+    }
+    logger.warn(`[publisher-api] ${method} ${path} returned`, res.status)
+    return { ok: false, kind: 'server', status: 403, body: text }
+  }
+
   if (res.status === 400 || res.status === 409) {
     // The publisher API uses `{ errors: [{ field, code, message }] }`
     // for both 400 (validation) and a subset of 409 conflicts that

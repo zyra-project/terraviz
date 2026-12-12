@@ -204,6 +204,109 @@ describe('GET /api/v1/publish/datasets', () => {
   })
 })
 
+describe('GET /api/v1/publish/datasets?notice=', () => {
+  // Four rows, one per choice: assigned A, assigned B, marked No
+  // notice, and undecided. A is the default and the node shows it on
+  // undecided rows, so the filter must still list only what was
+  // *assigned* A, never the undecided row that shows it.
+  function setupNotices() {
+    const { env, sqlite } = setupEnv()
+    sqlite
+      .prepare(
+        `INSERT INTO node_settings (id, features_json, updated_by, updated_at, data_notice_undecided)
+         VALUES (1, '{}', ?, ?, 'default')`,
+      )
+      .run(ADMIN.id, '2026-01-01T00:00:00.000Z')
+    const notice = sqlite.prepare(
+      `INSERT INTO data_notices (id, label, text, lang, icon, is_default, created_by, created_at, updated_by, updated_at)
+       VALUES (?, ?, 'Some text.', 'en', 'research', ?, ?, ?, ?, ?)`,
+    )
+    const at = '2026-01-01T00:00:00.000Z'
+    notice.run('NOTICEA', 'Notice A', 1, ADMIN.id, at, ADMIN.id, at)
+    notice.run('NOTICEB', 'Notice B', 0, ADMIN.id, at, ADMIN.id, at)
+    return { env, sqlite }
+  }
+
+  async function createWith(env: ReturnType<typeof setupEnv>['env'], title: string, choice?: string) {
+    const body: Record<string, unknown> = { title, format: 'video/mp4' }
+    if (choice) body.data_notice_id = choice
+    const res = await onRequestPost(ctxWithPublisher({ env, method: 'POST', body }))
+    expect(res.status).toBe(201)
+  }
+
+  async function listTitles(env: ReturnType<typeof setupEnv>['env'], query: string) {
+    const res = await onRequestGet(
+      ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?${query}`, publisher: PUBLISHER }),
+    )
+    expect(res.status).toBe(200)
+    const body = await readJson<{ datasets: Array<{ title: string }> }>(res)
+    return body.datasets.map(d => d.title).sort()
+  }
+
+  async function seedFour(env: ReturnType<typeof setupEnv>['env']) {
+    await createWith(env, 'Assigned A', 'NOTICEA')
+    await createWith(env, 'Assigned B', 'NOTICEB')
+    await createWith(env, 'Marked none', 'none')
+    await createWith(env, 'Left undecided')
+  }
+
+  it('lists the datasets assigned an entry, not the undecided ones showing it', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'notice=NOTICEA')).toEqual(['Assigned A'])
+    expect(await listTitles(env, 'notice=NOTICEB')).toEqual(['Assigned B'])
+  })
+
+  it('lists No notice and undecided apart', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'notice=none')).toEqual(['Marked none'])
+    expect(await listTitles(env, 'notice=undecided')).toEqual(['Left undecided'])
+  })
+
+  it('combines with ?status=', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'status=draft&notice=undecided')).toEqual(['Left undecided'])
+    expect(await listTitles(env, 'status=published&notice=undecided')).toEqual([])
+  })
+
+  it('lists nothing for an id the library does not hold', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'notice=NOSUCHNOTICE')).toEqual([])
+  })
+
+  it('rejects a value that cannot be an id', async () => {
+    const { env } = setupNotices()
+    for (const bad of ['', 'a%20b', 'x%27%20OR%201%3D1', 'a'.repeat(65)]) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?notice=${bad}` }),
+      )
+      expect(res.status, bad).toBe(400)
+      expect((await readJson<{ error: string }>(res)).error).toBe('invalid_notice')
+    }
+  })
+
+  it('answers 503 migration_missing without 0062, and lists as before without ?notice=', async () => {
+    const { env, sqlite } = setupEnv()
+    await createWith(env, 'Before notices')
+    sqlite.exec(`
+      DROP INDEX idx_datasets_data_notice;
+      ALTER TABLE datasets DROP COLUMN data_notice_id;
+      ALTER TABLE datasets DROP COLUMN data_notice_decided_at;
+      ALTER TABLE datasets DROP COLUMN data_notice_decided_by;
+      DROP TABLE data_notices;
+    `)
+    const res = await onRequestGet(
+      ctxWithPublisher({ env, url: 'https://localhost/api/v1/publish/datasets?notice=undecided' }),
+    )
+    expect(res.status).toBe(503)
+    expect((await readJson<{ error: string }>(res)).error).toBe('migration_missing')
+    expect(await listTitles(env, 'status=draft')).toEqual(['Before notices'])
+  })
+})
+
 describe('GET / PUT /api/v1/publish/datasets/{id}', () => {
   async function seedOne() {
     const { env, sqlite } = setupEnv()
