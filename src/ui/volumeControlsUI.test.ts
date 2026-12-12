@@ -168,6 +168,9 @@ describe('a picture legend under a volume', () => {
     expect(press('Enter', true)).toBe(true)
     expect(press(' ', true)).toBe(true)
     expect(press('Enter', false)).toBe(false)
+    // A fresh Space keydown is what makes a button active for the click
+    // on keyup, so cancelling it would lose the press.
+    expect(press(' ', false)).toBe(false)
     expect(press('Tab', true)).toBe(false)
   })
 })
