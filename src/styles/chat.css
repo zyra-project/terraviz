@@ -268,10 +268,14 @@
 }
 .chat-event-source {
     font-size: calc(0.64rem * var(--ui-scale));
+}
+/* Link styling for a real link only: a source with no usable URL is a
+   plain span and should not look clickable. */
+.chat-event-source:any-link {
     color: var(--color-accent);
     text-decoration: none;
 }
-.chat-event-source:hover {
+.chat-event-source:any-link:hover {
     text-decoration: underline;
 }
 .chat-action-loaded {

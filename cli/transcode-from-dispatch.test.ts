@@ -18,6 +18,7 @@ import {
   loadServerEnv,
   parseArgs,
   postTranscodeComplete,
+  shown,
 } from './transcode-from-dispatch'
 
 const GOOD_DS = '01HXAAAAAAAAAAAAAAAAAAAAAA'
@@ -62,6 +63,44 @@ describe('parseArgs', () => {
     if ('error' in r) {
       expect(r.error).toMatch(/dataset-id/)
     }
+  })
+
+  it('quotes a rejected value, so a newline cannot start a workflow command', () => {
+    const forged = 'x\n::error::forged\r::warning::also'
+    const cases: string[][] = [
+      [`--dataset-id=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        `--source-kind=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        `--source-key=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        '--source-kind=frames', `--frame-count=${forged}`],
+      [`--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-digest=${GOOD_DIGEST}`,
+        '--source-kind=frames', '--frame-count=3', `--frame-extension=${forged}`],
+    ]
+    for (const argv of cases) {
+      const r = parseArgs(argv)
+      expect('error' in r).toBe(true)
+      if (!('error' in r)) continue
+      expect(r.error).not.toMatch(/[\r\n]/)
+      expect(r.error).toContain(JSON.stringify(forged))
+    }
+  })
+
+  it('breaks a legacy ##[ command opener in a rejected value', () => {
+    const forged = 'x##[error]forged'
+    const r = parseArgs([`--dataset-id=${forged}`])
+    expect('error' in r).toBe(true)
+    if (!('error' in r)) return
+    expect(r.error).not.toContain('##[')
+    expect(r.error).toContain('##\\[error]forged')
+  })
+
+  it('shows a missing value as (missing) and breaks every ##[ opener', () => {
+    expect(shown(null)).toBe('(missing)')
+    expect(shown('##[a]##[b]')).toBe('"##\\[a]##\\[b]"')
   })
 
   it('rejects a malformed upload id', () => {

@@ -3504,7 +3504,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.publisher-feeds-preview-title:hover {
+/* An item with no usable link is a plain span: no hover underline. */
+.publisher-feeds-preview-title:any-link:hover {
     text-decoration: underline;
 }
 
