@@ -113,6 +113,12 @@ const OTHER = noticeEntry({
 const button = (root: HTMLElement, scope: string, text: string): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>(`${scope} button`)].find(b => b.textContent === text)!
 
+/** The card's own status line (the drawer has one for its results). */
+const status = (card: HTMLElement): HTMLElement => card.querySelector<HTMLElement>(':scope > [role="status"]')!
+
+const json = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
 describe('buildDataNoticeCard', () => {
   it('lists each entry with its wording, the Default badge, and usage linked to the filtered list', () => {
     const server = fakeServer({
@@ -222,6 +228,9 @@ describe('buildDataNoticeCard', () => {
     label.value = 'X'.repeat(41)
     label.dispatchEvent(new Event('input'))
     expect(counter.classList.contains('publisher-nodeprofile-notice-counter-over')).toBe(true)
+    // Said in words, not only by colour.
+    expect(counter.textContent).toBe('41 of 40 characters: 1 too many')
+    expect(label.getAttribute('aria-required')).toBe('true')
   })
 
   it('refuses an over-long label before sending, and says so under the field', () => {
@@ -238,8 +247,15 @@ describe('buildDataNoticeCard', () => {
     expect(server.sent).toHaveLength(0)
     const labelAfter = card.querySelector<HTMLInputElement>('input[id$="-label"]')!
     expect(labelAfter.getAttribute('aria-invalid')).toBe('true')
-    expect(card.querySelector(`#${labelAfter.id}-err`)!.textContent).toBe('This is too long.')
+    expect(card.querySelector(`#${labelAfter.id}-err`)!.textContent).toBe('Keep this to 40 characters or fewer.')
     expect(document.activeElement).toBe(labelAfter)
+    expect(card.querySelector('[role="status"]')!.textContent).toBe("The notice wasn't saved. Check the fields marked above.")
+    // Typing in the field takes its error away.
+    labelAfter.value = 'X'.repeat(40)
+    labelAfter.dispatchEvent(new Event('input'))
+    expect(labelAfter.hasAttribute('aria-invalid')).toBe(false)
+    expect(card.querySelector(`#${labelAfter.id}-err`)).toBeNull()
+    expect(labelAfter.getAttribute('aria-describedby')).not.toContain('-err')
   })
 
   it('creates the first entry as the default, with the circled exclamation and the text cleaned', async () => {
@@ -349,7 +365,7 @@ describe('buildDataNoticeCard', () => {
     expect(why.some(w => w?.includes('first mark a notice as the default'))).toBe(true)
   })
 
-  it('assigns a notice to the datasets picked in the drawer, undecided ones listed first', async () => {
+  it('assigns a notice to the datasets picked in the drawer, listing only undecided ones at first', async () => {
     const server = fakeServer({
       notices: [noticeEntry()],
       undecidedDatasets: 2,
@@ -359,16 +375,23 @@ describe('buildDataNoticeCard', () => {
       ],
     })
     const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
-    const open = button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…')
-    open.click()
+    const closed = button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…')
+    // Controls nothing until there is a drawer to control.
+    expect(closed.hasAttribute('aria-controls')).toBe(false)
+    closed.click()
     const drawer = card.querySelector<HTMLElement>('[role="region"]')!
+    const open = button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…')
     expect(drawer.id).toBe(open.getAttribute('aria-controls'))
-    expect(button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').getAttribute('aria-expanded')).toBe('true')
-    expect(document.activeElement?.id).toMatch(/-drawer-search$/)
+    expect(open.getAttribute('aria-expanded')).toBe('true')
+    // Under its own entry, with its heading the first thing heard.
+    expect(drawer.closest('[data-notice-id]')!.getAttribute('data-notice-id')).toBe('NOTICE-GSL')
+    expect(document.activeElement?.id).toMatch(/-drawer-heading$/)
     await until(() => drawer.querySelectorAll('input[type="checkbox"][id*="-pick-"]').length === 2, 'the dataset list')
-    expect(server.sent.find(s => s.url.startsWith('/api/v1/publish/datasets'))!.url).toBe('/api/v1/publish/datasets?notice=undecided')
+    expect(server.sent.find(s => s.url.startsWith('/api/v1/publish/datasets'))!.url).toBe(
+      '/api/v1/publish/datasets?notice=undecided&limit=200',
+    )
     const assign = drawer.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-assign')!
-    expect(assign.disabled).toBe(true)
+    expect(assign.getAttribute('aria-disabled')).toBe('true')
     // The search narrows the list by title.
     const search = drawer.querySelector<HTMLInputElement>('input[type="search"]')!
     search.value = 'hurr'
@@ -377,12 +400,12 @@ describe('buildDataNoticeCard', () => {
     expect(picks).toHaveLength(1)
     picks[0].click()
     expect(assign.textContent).toBe('Assign to 1 dataset')
+    expect(assign.hasAttribute('aria-disabled')).toBe(false)
     assign.click()
     await until(() => card.querySelector('[role="region"]') === null, 'the drawer to close')
     expect(server.sent.find(s => s.url.endsWith('/assign'))!.body).toEqual({ datasetIds: ['DS-B'], noticeId: 'NOTICE-GSL' })
-    expect(card.querySelector('[role="status"]')!.textContent).toBe(
-      'Assigned to 1 dataset. Visitors see the change within about five minutes.',
-    )
+    expect(status(card).textContent).toBe('Assigned to 1 dataset. Visitors see the change within about five minutes.')
+    expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…'))
   })
 
   it('assigns No notice as a null noticeId, and lists every dataset when the box is cleared', async () => {
@@ -394,8 +417,10 @@ describe('buildDataNoticeCard', () => {
     // covers every choice.
     expect(drawer.querySelector<HTMLInputElement>('input[id$="-drawer-undecided"]')!.checked).toBe(false)
     await until(() => drawer.querySelector('input[id*="-pick-"]') !== null, 'the dataset list')
-    expect(server.sent.find(s => s.url.startsWith('/api/v1/publish/datasets'))!.url).toBe('/api/v1/publish/datasets')
-    drawer.querySelector<HTMLSelectElement>('select')!.value = 'none'
+    expect(server.sent.find(s => s.url.startsWith('/api/v1/publish/datasets'))!.url).toBe('/api/v1/publish/datasets?limit=200')
+    const choice = drawer.querySelector<HTMLSelectElement>('select')!
+    choice.value = 'none'
+    choice.dispatchEvent(new Event('change'))
     drawer.querySelector<HTMLInputElement>('input[id*="-pick-"]')!.click()
     drawer.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-assign')!.click()
     await until(() => server.sent.some(s => s.url.endsWith('/assign')), 'the assign')
@@ -411,5 +436,232 @@ describe('buildDataNoticeCard', () => {
     expect(wrap.hidden).toBe(false)
     expect(card.querySelector<HTMLElement>('.publisher-notice-preview')!.hidden).toBe(true)
     expect(wrap.textContent).toContain("Type the notice's text to see it here.")
+  })
+})
+
+describe('buildDataNoticeCard: state, focus and late answers', () => {
+  it('keeps one status line near the top, outside what a repaint replaces', async () => {
+    const server = fakeServer({ notices: [noticeEntry(), OTHER] })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    const line = status(card)
+    expect(line.previousElementSibling?.previousElementSibling?.id).toMatch(/-heading$/)
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit').click()
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => line.textContent !== '', 'the save')
+    expect(status(card)).toBe(line)
+    expect(line.textContent).toBe('Saved. Visitors see the change within about five minutes.')
+    // Focus goes back to the button that opened the editor.
+    expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit'))
+  })
+
+  it('puts focus back on the Edit button a cancelled editor came from', () => {
+    const server = fakeServer({ notices: [noticeEntry(), OTHER] })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit').click()
+    button(card, '.publisher-nodeprofile-notice-editor', 'Cancel').click()
+    expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit'))
+  })
+
+  it('closes the drawer back onto its Assign button', () => {
+    const server = fakeServer({ notices: [noticeEntry()] })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    button(card, '[role="region"]', 'Close').click()
+    expect(card.querySelector('[role="region"]')).toBeNull()
+    expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…'))
+  })
+
+  it('keeps the drawer as it was through a repaint for another save', async () => {
+    const server = fakeServer({
+      notices: [noticeEntry()],
+      undecidedDatasets: 2,
+      datasets: [
+        { id: 'DS-A', title: 'Sea surface temperature' },
+        { id: 'DS-B', title: 'Hurricane tracks' },
+      ],
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => card.querySelectorAll('input[id*="-pick-"]').length === 2, 'the dataset list')
+    card.querySelector<HTMLInputElement>('input[id$="-pick-DS-A"]')!.click()
+    const search = card.querySelector<HTMLInputElement>('input[type="search"]')!
+    search.value = 'sea'
+    search.dispatchEvent(new Event('input'))
+    // A save elsewhere on the card repaints it.
+    card.querySelector<HTMLInputElement>('input[id$="-undecided-default"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-undecided-save')!.click()
+    await until(() => status(card).textContent !== '', 'the undecided save')
+    expect(card.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe('sea')
+    expect(card.querySelector<HTMLInputElement>('input[id$="-pick-DS-A"]')!.checked).toBe(true)
+    expect(card.querySelector('.publisher-nodeprofile-notice-assign')!.textContent).toBe('Assign to 1 dataset')
+    // Read once: the repaint drew the list it already had.
+    expect(server.sent.filter(s => s.url.startsWith('/api/v1/publish/datasets'))).toHaveLength(1)
+  })
+
+  it('leaves another editor open, and focus in it, when a save answers late', async () => {
+    let answer!: (r: Response) => void
+    const server = fakeServer({
+      notices: [noticeEntry(), OTHER],
+      answer: s => (s.method === 'PUT' ? undefined : undefined),
+    })
+    const held = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'PUT') return new Promise<Response>(r => { answer = r })
+      return (server.fetchFn as unknown as typeof fetch)(input, init)
+    }) as unknown as typeof fetch
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: held }))
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit').click()
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => answer !== undefined, 'the held save')
+    // Meanwhile the admin opens the other entry and starts typing.
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Edit').click()
+    const label = card.querySelector<HTMLInputElement>('input[id$="-label"]')!
+    label.value = 'RESEARCH ONLY'
+    label.dispatchEvent(new Event('input'))
+    answer(json(200, { notice: OTHER }))
+    await until(() => status(card).textContent !== '', 'the late answer')
+    const editor = card.querySelector('.publisher-nodeprofile-notice-editor')!
+    expect(editor).not.toBeNull()
+    expect(card.querySelector<HTMLInputElement>('input[id$="-label"]')!.value).toBe('RESEARCH ONLY')
+    expect(editor.contains(document.activeElement)).toBe(true)
+  })
+
+  it('says a refused delete of the default, and lands on the entry', async () => {
+    const server = fakeServer({
+      notices: [noticeEntry({ usage: 0 }), OTHER],
+      answer: s =>
+        s.method === 'DELETE' ? json(409, { error: 'default_in_use', message: 'Undecided datasets show it.' }) : undefined,
+    })
+    const card = mount(
+      buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn, confirm: () => true }),
+    )
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Delete').click()
+    await until(() => status(card).textContent !== '', 'the refusal')
+    expect(status(card).textContent).toContain("so it wasn't deleted")
+    expect(status(card).textContent).toContain('Show no notice')
+    expect(document.activeElement?.id).toMatch(/-entry-NOTICE-GSL$/)
+  })
+
+  it('takes a deleted entry off even when the read after it fails', async () => {
+    const server = fakeServer({
+      notices: [noticeEntry(), OTHER],
+      answer: s => (s.method === 'GET' && s.url.startsWith('/api/v1/publish/data-notices') ? json(500, {}) : undefined),
+    })
+    const card = mount(
+      buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn, confirm: () => true }),
+    )
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
+    await until(() => status(card).textContent !== '', 'the delete')
+    expect(card.querySelector('[data-notice-id="NOTICE-EXP"]')).toBeNull()
+  })
+
+  it('sends a delete once, however often it is clicked while out', async () => {
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn(() => new Promise<Response>(r => { answer = r })) as unknown as typeof fetch
+    const card = mount(
+      buildDataNoticeCard({
+        library: { notices: [noticeEntry(), OTHER], undecidedDatasets: 0, options: { undecided: 'none', output: 'allow' } },
+        canEdit: true,
+        fetchFn,
+        confirm: () => true,
+      }),
+    )
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    answer(json(200, { deleted: true }))
+  })
+
+  it('will not save the undecided option over a setting it could not read', () => {
+    const server = fakeServer({ notices: [noticeEntry()] })
+    const card = mount(
+      buildDataNoticeCard({ library: { ...libraryOf(server), optionsRead: false }, canEdit: true, fetchFn: server.fetchFn }),
+    )
+    card.querySelector<HTMLInputElement>('input[id$="-undecided-default"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-undecided-save')!.click()
+    expect(server.sent).toHaveLength(0)
+    expect(status(card).textContent).toContain("couldn't be read")
+  })
+
+  it('offers no list with a hole in it, and says when the list is not all of them', async () => {
+    const broken = fakeServer({
+      notices: [noticeEntry()],
+      answer: s => (s.url.startsWith('/api/v1/publish/datasets') ? json(500, {}) : undefined),
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(broken), canEdit: true, fetchFn: broken.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => card.querySelector('[id$="-drawer-results-status"]')!.textContent!.includes("Couldn't load"), 'the failure')
+    expect(card.querySelectorAll('input[id*="-pick-"]')).toHaveLength(0)
+
+    // Six full pages with a cursor still left: the walk's cap.
+    let page = 0
+    const many = fakeServer({
+      notices: [noticeEntry()],
+      answer: s =>
+        s.url.startsWith('/api/v1/publish/datasets')
+          ? json(200, { datasets: [{ id: `DS-${++page}`, title: `Dataset ${page}`, slug: `ds-${page}` }], next_cursor: `C${page}` })
+          : undefined,
+    })
+    const card2 = mount(buildDataNoticeCard({ library: libraryOf(many), canEdit: true, fetchFn: many.fetchFn }))
+    button(card2, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => card2.querySelectorAll('input[id*="-pick-"]').length === 6, 'the capped list')
+    expect(card2.querySelector<HTMLElement>('[id$="-drawer-truncated"]')!.hidden).toBe(false)
+  })
+
+  it('drops a slow read that answers after a newer one', async () => {
+    const answers: Array<(r: Response) => void> = []
+    const server = fakeServer({ notices: [noticeEntry()], undecidedDatasets: 1 })
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/v1/publish/datasets')) return new Promise<Response>(r => answers.push(r))
+      return (server.fetchFn as unknown as typeof fetch)(input, init)
+    }) as unknown as typeof fetch
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => answers.length === 1, 'the first read')
+    card.querySelector<HTMLInputElement>('input[id$="-drawer-undecided"]')!.click()
+    await until(() => answers.length === 2, 'the second read')
+    answers[1](json(200, { datasets: [{ id: 'DS-ALL', title: 'Every dataset', slug: 'all' }], next_cursor: null }))
+    await until(() => card.querySelector('input[id$="-pick-DS-ALL"]') !== null, 'the newer list')
+    answers[0](json(200, { datasets: [{ id: 'DS-OLD', title: 'Stale', slug: 'old' }], next_cursor: null }))
+    await new Promise(r => setTimeout(r, 0))
+    expect(card.querySelector('input[id$="-pick-DS-OLD"]')).toBeNull()
+    expect(card.querySelector('input[id$="-pick-DS-ALL"]')).not.toBeNull()
+  })
+
+  it('starts the drawer over after a refused assignment', async () => {
+    const server = fakeServer({
+      notices: [noticeEntry()],
+      undecidedDatasets: 1,
+      datasets: [{ id: 'DS-A', title: 'Sea ice' }],
+      answer: s =>
+        s.url.endsWith('/assign') ? json(400, { errors: [{ field: 'datasetIds', code: 'unknown', message: 'x' }] }) : undefined,
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => card.querySelector('input[id*="-pick-"]') !== null, 'the dataset list')
+    card.querySelector<HTMLInputElement>('input[id*="-pick-"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-assign')!.click()
+    await until(() => status(card).textContent !== '', 'the refusal')
+    expect(status(card).textContent).toContain('Nothing was assigned')
+    await until(
+      () => server.sent.filter(s => s.url.startsWith('/api/v1/publish/datasets')).length === 2,
+      'the list read again',
+    )
+    await until(() => card.querySelector('input[id*="-pick-"]') !== null, 'the fresh list')
+    expect(card.querySelector<HTMLInputElement>('input[id*="-pick-"]')!.checked).toBe(false)
+    expect(card.querySelector('.publisher-nodeprofile-notice-assign')!.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('keeps an unreadable entry\'s Assign button focusable, described by why', () => {
+    const broken = noticeEntry({ id: 'NOTICE-BROKEN', label: 'Broken', isDefault: false, problem: 'unreadable' })
+    const server = fakeServer({ notices: [noticeEntry(), broken] })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    const assign = button(card, '[data-notice-id="NOTICE-BROKEN"]', 'Assign to datasets…')
+    expect(assign.disabled).toBe(false)
+    expect(assign.getAttribute('aria-disabled')).toBe('true')
+    const why = assign.getAttribute('aria-describedby')!.split(' ').map(d => document.getElementById(d)?.textContent)
+    expect(why.some(w => w?.includes("can't be shown"))).toBe(true)
+    assign.click()
+    expect(card.querySelector('[role="region"]')).toBeNull()
   })
 })

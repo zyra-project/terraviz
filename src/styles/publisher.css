@@ -5351,12 +5351,14 @@
   margin-block-start: calc(1rem * var(--ui-scale));
 }
 .publisher-nodeprofile-notice-preview[hidden],
-.publisher-nodeprofile-notice-editor [hidden] {
+.publisher-nodeprofile-notice-editor [hidden],
+.publisher-nodeprofile-notice-drawer [hidden] {
   display: none;
 }
-/* A save whose request is running stays focusable (aria-disabled),
-   so it says so by look instead, as the Embedding card's do. */
+/* A button that can't act just now (a request running, nothing ticked,
+   an entry visitors can't be shown) stays focusable (aria-disabled), so
+   it says so by look instead, as the Embedding card's do. */
 .publisher-nodeprofile-notices .publisher-button[aria-disabled='true'] {
   opacity: 0.6;
-  cursor: progress;
+  cursor: not-allowed;
 }

@@ -46,6 +46,11 @@ export interface DataNoticeLibrary {
   /** Datasets nobody has decided a notice for. */
   undecidedDatasets: number
   options: DataNoticeOptions
+  /** False when the node's settings could not be read, so `options`
+   *  are the defaults rather than what is stored. A save of the
+   *  options sends `output` back as read, so it must not run on a
+   *  guess: it would overwrite a stored setting with the default. */
+  optionsRead?: boolean
   /** The caller's role, when asked for (`withRole`), so a surface can
    *  explain a choice the server would refuse. Null when unknown. */
   role?: string | null
@@ -82,6 +87,7 @@ export async function fetchDataNoticeLibrary(
     ...(options.withRole ? { role: me?.ok && typeof me.data.role === 'string' ? me.data.role : null } : {}),
     notices: library.data.notices,
     undecidedDatasets: Number(library.data.undecidedDatasets) || 0,
+    optionsRead: stored !== undefined,
     options: {
       undecided: stored?.undecided === 'default' ? 'default' : 'none',
       output: stored?.output === 'refuse' ? 'refuse' : 'allow',
