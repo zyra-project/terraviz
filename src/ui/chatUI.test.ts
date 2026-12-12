@@ -13,9 +13,13 @@ import {
   submitFeedback,
   openChatSettings,
   showChatTrigger,
+  hideChatTrigger,
   isOrbitAvailable,
   setOrbitAvailable,
   setRatingsEnabled,
+  chatWouldCoverNotice,
+  offerChat,
+  yieldToNotice,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
 import { until } from '../test-utils'
@@ -350,6 +354,192 @@ describe('openChat / closeChat / toggleChat', () => {
     expect(cb.announce).toHaveBeenCalledWith('Chat opened')
     closeChat()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+
+  it('says "Chat closed" when the close button is pressed', () => {
+    // closeChat is the button's click listener, so it must not take
+    // an announcement: it would be handed the click event.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    openChat()
+    cb.announce.mockClear()
+    document.getElementById('chat-close')!.click()
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+})
+
+describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
+  // At the test DOM's 16 px root and a UI scale of 1, Orbit needs its
+  // 8 px gap, the 64 px kept for the top row and 160 px to be usable:
+  // a noticed panel whose top is under 232 px leaves too little.
+  function infoPanel(top: number, classes = 'info-panel--noticed'): HTMLElement {
+    const el = document.createElement('div')
+    el.id = 'info-panel'
+    el.className = classes
+    el.getBoundingClientRect = () =>
+      ({ top, bottom: top + 150, height: 150, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect
+    document.body.appendChild(el)
+    return el
+  }
+  const trigger = () => document.getElementById('chat-trigger')!
+  const input = () => document.getElementById('chat-input') as HTMLTextAreaElement
+
+  afterEach(() => {
+    closeChat()
+    document.body.classList.remove('embed-show-chat')
+    setOrbitAvailable(true)
+  })
+
+  it('asks the same question placing Orbit does, at the edge of the room', () => {
+    // 232 px is the last top that leaves 160 px usable (232 - 8 - 64);
+    // a pixel less and Orbit no longer fits above the notice. The panel
+    // is placed through the page's own resize path, so the two answers
+    // cannot drift apart unnoticed.
+    initChatUI(makeCallbacks())
+    const panel = infoPanel(232)
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(false)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(true)
+    panel.getBoundingClientRect = () =>
+      ({ top: 231, bottom: 381, height: 150, left: 0, right: 300, width: 300, x: 0, y: 231 }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(true)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(false)
+  })
+
+  it('closes Orbit when a notice opened under it leaves it no room, keeping what was typed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(200)
+    openChat()
+    input().value = 'half a question'
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    // Says why: the visitor did not ask Orbit to close.
+    expect(cb.announce).toHaveBeenCalledWith(
+      "Orbit closed so it would not cover the data notice. Your conversation is still there. Orbit's button, Open digital docent chat, comes after the notice.",
+    )
+    expect(cb.announce).not.toHaveBeenCalledWith('Chat closed')
+    expect(input().value).toBe('half a question')
+    // Closed to its button, in an embed without `chat=1` too, where
+    // the button is otherwise hidden and Orbit would be gone.
+    expect(trigger().classList.contains('visible')).toBe(true)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+  })
+
+  it('leaves Orbit open where it still fits above the notice, or is already closed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(500)
+    openChat()
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    closeChat()
+    cb.announce.mockClear()
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200)
+    yieldToNotice()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // A visitor who never had Orbit open is offered nothing.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(trigger().classList.contains('visible')).toBe(false)
+  })
+
+  it('reports a noticed panel with too little room above it', () => {
+    infoPanel(200)
+    expect(chatWouldCoverNotice()).toBe(true)
+  })
+
+  it('leaves Orbit to open where there is room above the notice', () => {
+    infoPanel(500)
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('has nothing to cover without a notice, or with the panel hidden', () => {
+    infoPanel(200, '')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200, 'info-panel--noticed hidden')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('offers Orbit: its button shows, in an embed too, with the question waiting', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(trigger().classList.contains('visible')).toBe(true)
+    // What lets `body.embed-mode` show the button without `chat=1`.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+    expect(input().value).toBe('What am I looking at?')
+  })
+
+  it('sizes the waiting question once the visitor opens Orbit', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    Object.defineProperty(input(), 'scrollHeight', { configurable: true, value: 40 })
+    openChat()
+    expect(input().style.height).toBe('40px')
+  })
+
+  it('says the offer when told to, naming the button as a screen reader hears it', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    // Not yet: the page waits for the notice to be said first.
+    expect(cb.announce).not.toHaveBeenCalled()
+    say!()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready, with a question in its message box for you to send or change. Its button, Open digital docent chat, comes after the data notice.',
+    )
+    cb.announce.mockClear()
+    offerChat()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready. Its button, Open digital docent chat, comes after the data notice.',
+    )
+  })
+
+  it('says nothing of an offer that stopped being true before it was said', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    openChat()
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    closeChat()
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    setOrbitAvailable(false)
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    setOrbitAvailable(true)
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    hideChatTrigger()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+  })
+
+  it('makes one offer: the dataset prompt beside the button goes', () => {
+    initChatUI(makeCallbacks())
+    const prompt = document.getElementById('chat-dataset-prompt')!
+    prompt.classList.remove('hidden')
+    offerChat('What am I looking at?')
+    expect(prompt.classList.contains('hidden')).toBe(true)
+  })
+
+  it('offers nothing on a node with Orbit off', () => {
+    setOrbitAvailable(false)
+    const defer = vi.fn()
+    offerChat('What am I looking at?', defer)
+    expect(defer).not.toHaveBeenCalled()
+    expect(trigger().classList.contains('visible')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(input().value).toBe('')
   })
 })
 

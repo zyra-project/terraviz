@@ -283,6 +283,27 @@ describe('showBrowseUI', () => {
     expect(card.getAttribute('aria-label')).toBe('Ocean Temp')
   })
 
+  it("shows a data notice's label on the card and its full text in the details", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    showBrowseUI([
+      makeDataset({ id: 'smoke', title: 'HRRR Smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst', title: 'Ocean Temp' }),
+    ], makeCallbacks())
+
+    const smoke = document.querySelector<HTMLElement>('.browse-card[data-id="smoke"]')!
+    expect(smoke.getAttribute('aria-label')).toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
+    const marker = smoke.querySelector('.browse-card-notice')!
+    // On the card itself, not inside the details a collapsed card hides.
+    expect(marker.closest('.browse-card-details')).toBeNull()
+    expect(marker.textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(smoke.querySelector('.browse-card-details .browse-card-notice-text')?.textContent)
+      .toBe('For research purposes only.')
+
+    const sst = document.querySelector<HTMLElement>('.browse-card[data-id="sst"]')!
+    expect(sst.getAttribute('aria-label')).toBe('Ocean Temp')
+    expect(sst.querySelector('.data-notice-marker, .data-notice-card-text')).toBeNull()
+  })
+
   it('renders multi-select category chips from the tags field (no "All" sentinel)', () => {
     // Phase 4 §6.5 — the chip rail moved from single-select with
     // an "All" sentinel (where empty selection meant "show

@@ -171,6 +171,58 @@ describe('DataService — node-mode', () => {
     expect(sst.colorScale?.sourceUnits).toBeUndefined()
   })
 
+  it('reads a data notice leniently, and gives a dataset without one no key', async () => {
+    // A notice past this build's producer bounds is still shown: a
+    // later build or a peer may send one, and its producer is required
+    // to show it (docs/DATA_DISCLAIMER_PLAN.md).
+    const longText = 'Research purposes only. '.repeat(40).trim()
+    vi.stubGlobal(
+      'fetch',
+      mockNodeCatalog([
+        {
+          id: 'SMOKE',
+          title: 'HRRR Smoke',
+          format: 'video/mp4',
+          dataLink: '/api/v1/datasets/SMOKE/manifest',
+          dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: longText, lang: 'en', icon: 'research' },
+        },
+        {
+          id: 'ODD',
+          title: 'A notice with an unusable label',
+          format: 'video/mp4',
+          dataLink: '/api/v1/datasets/ODD/manifest',
+          dataNotice: { label: 7, text: 'Provisional\ndata.', icon: 'skull' },
+        },
+        {
+          id: 'EMPTY',
+          title: 'A notice with no text',
+          format: 'video/mp4',
+          dataLink: '/api/v1/datasets/EMPTY/manifest',
+          dataNotice: { label: 'Label', text: '​' },
+        },
+        {
+          id: 'PLAIN',
+          title: 'No notice',
+          format: 'video/mp4',
+          dataLink: '/api/v1/datasets/PLAIN/manifest',
+        },
+      ]),
+    )
+    const datasets = await new DataService().fetchDatasets()
+    const byId = (id: string) => datasets.find(d => d.id === id)!
+
+    expect(longText.length).toBeGreaterThan(600)
+    expect(byId('SMOKE').dataNotice).toEqual({
+      label: 'RESEARCH PURPOSES ONLY',
+      text: longText,
+      lang: 'en',
+      icon: 'research',
+    })
+    expect(byId('ODD').dataNotice).toEqual({ label: null, text: 'Provisional data.', lang: null, icon: 'notice' })
+    expect('dataNotice' in byId('EMPTY')).toBe(false)
+    expect('dataNotice' in byId('PLAIN')).toBe(false)
+  })
+
   it('injects the built-in sample tours so they show up in browse', async () => {
     vi.stubGlobal('fetch', mockNodeCatalog([]))
     const svc = new DataService()
