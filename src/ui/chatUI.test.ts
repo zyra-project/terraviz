@@ -552,6 +552,10 @@ describe('clearChat', () => {
 })
 
 describe('notifyDatasetChanged', () => {
+  // Orbit's open state is module state, and a test that opens it leaves
+  // it open for whichever test runs next.
+  beforeEach(() => closeChat())
+
   it('does not throw with null', () => {
     initChatUI(makeCallbacks())
     expect(() => notifyDatasetChanged(null)).not.toThrow()
@@ -587,8 +591,6 @@ describe('notifyDatasetChanged', () => {
   describe('in an embed', () => {
     const dataset = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
     const prompt = () => document.getElementById('chat-dataset-prompt')!
-    // Orbit's open state is module state, and the test above leaves it open.
-    beforeEach(() => closeChat())
     afterEach(() => document.body.classList.remove('embed-mode', 'embed-show-chat'))
 
     it('shows no prompt where the embed hides Orbit\'s button (no chat=1)', () => {
@@ -599,6 +601,8 @@ describe('notifyDatasetChanged', () => {
       expect(prompt().textContent).toBe('')
     })
 
+    // Passes with or without the gate: it catches the opposite mistake,
+    // a gate on embed mode alone, which would hide the prompt here too.
     it('shows the prompt with chat=1', () => {
       initChatUI(makeCallbacks())
       document.body.classList.add('embed-mode', 'embed-show-chat')
