@@ -304,6 +304,14 @@ button.panel-colorbar:focus-visible {
      scroll inside the panel rather than grow above it, where the panel's
      overflow would clip the chip out of reach. */
   max-block-size: calc(100% - 1rem * var(--ui-scale));
+  /* Held inside the panel across too. Anchored by its end alone, the
+     stack takes its widest unbreakable part as its width, so a chip
+     part wider than a narrow panel (or enlarged text) grew the stack
+     past the panel's start, where .map-viewport clips it, and `safe`
+     and the chip's 100% only applied inside the oversized stack. Capped,
+     what is still too wide scrolls inside it (overflow-y: auto makes
+     the inline axis auto too) with its start in view. */
+  max-inline-size: calc(100% - 1rem * var(--ui-scale));
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: none;
