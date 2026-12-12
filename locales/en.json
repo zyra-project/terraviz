@@ -1357,6 +1357,7 @@
   "publisher.datasets.loadingMore": "Loading…",
   "publisher.datasets.newDraft": "+ New draft",
   "publisher.datasets.noticeFilter.all": "All",
+  "publisher.datasets.noticeFilter.apply": "Apply",
   "publisher.datasets.noticeFilter.label": "Data notice",
   "publisher.datasets.retract.confirm": "Retract “{title}”? It will no longer appear on the globe until you publish it again.",
   "publisher.datasets.retract.failed": "Retract failed",

@@ -40,6 +40,7 @@ import type {
 } from '../types'
 import { dataNoticeChoiceOf, lifecycleOf } from '../types'
 import { fetchDataNoticeLibrary, noticeChoiceText, type DataNoticeLibrary } from '../data-notice-library'
+import { operatorText } from '../../dataNoticeUI'
 
 const ME_ENDPOINT = '/api/v1/publish/me'
 
@@ -94,14 +95,23 @@ function currentNotice(): string | null {
   return raw && NOTICE_PARAM.test(raw) ? raw : null
 }
 
+/** The `?status=` query param, if it names a lifecycle. */
+function explicitStatus(): DatasetLifecycle | null {
+  const raw = new URLSearchParams(window.location.search).get('status')
+  return raw === 'draft' || raw === 'published' || raw === 'retracted' ? raw : null
+}
+
 /** Read the `?status=` query param from the current URL and
  *  default to 'draft' on missing / invalid values, or to every
  *  lifecycle (null, the All tab) when a notice filter is set. */
 function currentStatus(notice: string | null): DatasetLifecycle | null {
-  const raw = new URLSearchParams(window.location.search).get('status')
-  if (raw === 'draft' || raw === 'published' || raw === 'retracted') return raw
-  return notice ? null : 'draft'
+  return explicitStatus() ?? (notice ? null : 'draft')
 }
+
+/** The control to focus once the page has drawn again after a
+ *  navigation this page started (the notice filter's Apply), so focus
+ *  comes back to where the admin was rather than to the page. */
+let focusAfterNavigation: string | null = null
 
 /** The page's own address for a tab and a notice filter. */
 export function datasetsListPath(status: DatasetLifecycle | null, notice: string | null): string {
@@ -224,6 +234,7 @@ function renderTable(
   fetchFn?: typeof fetch,
   confirmFn: (message: string) => boolean = message => window.confirm(message),
   noticeLibrary: DataNoticeLibrary | null = null,
+  keepRowsOnRetract = false,
 ): HTMLElement {
   const showNotice = noticeLibrary !== null && noticeLibrary.notices.length > 0
   const tableWrap = document.createElement('div')
@@ -255,7 +266,11 @@ function renderTable(
   table.appendChild(thead)
 
   const tbody = document.createElement('tbody')
-  for (const d of datasets) {
+  // The All tab (a notice filter over every lifecycle) keeps a row that
+  // changes lifecycle and draws it again, since it still belongs there;
+  // a lifecycle tab drops it.
+  const keepRows = keepRowsOnRetract
+  const buildRow = (d: PublisherDataset): HTMLTableRowElement => {
     const tr = document.createElement('tr')
     // Haystack for the client-side search box (title + slug, lowered).
     tr.dataset.search = `${d.title} ${d.slug}`.toLowerCase()
@@ -338,7 +353,11 @@ function renderTable(
       noticeCell.className = 'publisher-cell-notice'
       const choice = dataNoticeChoiceOf(d)
       if (choice) {
-        noticeCell.textContent = noticeChoiceText(choice, noticeLibrary!)
+        // An entry's label is the operator's words, in the notice's
+        // own language; the other choices are portal copy.
+        const entry = noticeLibrary!.notices.find(n => n.id === choice)
+        if (entry) noticeCell.append(operatorText(document, 'span', 'publisher-cell-notice-label', entry.label, entry.lang || null))
+        else noticeCell.textContent = noticeChoiceText(choice, noticeLibrary!)
         noticeCell.dataset.notice = choice
       }
       tr.appendChild(noticeCell)
@@ -380,8 +399,7 @@ function renderTable(
       }
       actionsCell.appendChild(viewLink)
       tr.appendChild(actionsCell)
-      tbody.appendChild(tr)
-      continue
+      return tr
     }
 
     const editHref = `/publish/datasets/${encodeURIComponent(d.id)}/edit`
@@ -428,8 +446,19 @@ function renderTable(
               statusSpan.classList.add('publisher-row-action-status-error')
               return
             }
-            // No longer published — drop it from the Published tab.
-            tr.remove()
+            if (!keepRows) {
+              // No longer published — drop it from the Published tab.
+              tr.remove()
+              return
+            }
+            // Still on the All tab, now as a retracted row: its badge
+            // and its actions (Delete, now) are drawn again, and focus
+            // moves to the action that took Retract's place.
+            const returned = (result.data as { dataset?: { retracted_at?: unknown } } | null)?.dataset
+            const retractedAt = typeof returned?.retracted_at === 'string' ? returned.retracted_at : new Date().toISOString()
+            const again = buildRow({ ...d, retracted_at: retractedAt })
+            tr.replaceWith(again)
+            ;(again.querySelector<HTMLElement>('.publisher-row-delete') ?? again.querySelector<HTMLElement>('.publisher-row-edit'))?.focus()
           })
         })
         actionsCell.appendChild(retractBtn)
@@ -465,9 +494,9 @@ function renderTable(
     }
     actionsCell.appendChild(statusSpan)
     tr.appendChild(actionsCell)
-
-    tbody.appendChild(tr)
+    return tr
   }
+  for (const d of datasets) tbody.appendChild(buildRow(d))
   table.appendChild(tbody)
   tableWrap.appendChild(table)
   return tableWrap
@@ -503,6 +532,7 @@ function renderLoadMoreButton(
 ): HTMLElement {
   const btn = document.createElement('button')
   btn.type = 'button'
+  btn.id = 'publisher-datasets-load-more'
   btn.className = 'publisher-button publisher-load-more'
   btn.textContent = isLoading
     ? t('publisher.datasets.loadingMore')
@@ -519,6 +549,9 @@ function renderLoadMoreButton(
 interface PageState {
   /** The lifecycle tab, or null for *All* (only under a notice filter). */
   status: DatasetLifecycle | null
+  /** Whether the address named the tab, rather than it defaulting to
+   *  Drafts. A notice filter chosen on a defaulted tab opens *All*. */
+  statusExplicit: boolean
   /** The `?notice=` filter, or null. */
   notice: string | null
   /** The node's notice library; null or empty hides the column and
@@ -545,14 +578,16 @@ interface PageState {
  * decided* (which says *showing the default* while the node's option
  * is on). Null on a node with no entries, unless a filter is already
  * set, so a bookmarked or linked filter can still be cleared.
- * Choosing one navigates, so the filter is in the address and the
- * server does the filtering.
+ * *Apply* navigates, so the filter is in the address and the server
+ * does the filtering. It is a button rather than the select's own
+ * change, which fires on every arrow key in some browsers and would
+ * reload the list under a keyboard user moving through the options.
  */
 function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => void): HTMLElement | null {
   const library = state.noticeLibrary
   const hasEntries = library !== null && library.notices.length > 0
   if (!hasEntries && !state.notice) return null
-  const wrap = document.createElement('div')
+  const wrap = document.createElement('form')
   wrap.className = 'publisher-datasets-notice-filter'
   const select = document.createElement('select')
   select.id = 'publisher-datasets-notice-filter'
@@ -569,7 +604,11 @@ function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => 
   }
   select.append(option('', t('publisher.datasets.noticeFilter.all')))
   if (library) {
-    for (const entry of library.notices) select.append(option(entry.id, entry.label))
+    for (const entry of library.notices) {
+      const o = option(entry.id, entry.label)
+      if (entry.lang) o.lang = entry.lang
+      select.append(o)
+    }
     select.append(option('none', noticeChoiceText('none', library)), option('undecided', noticeChoiceText('undecided', library)))
   } else {
     select.append(
@@ -583,12 +622,23 @@ function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => 
     select.append(option(state.notice, state.notice))
   }
   select.value = state.notice ?? ''
-  select.addEventListener('change', () => {
-    // The tab is kept. Clearing the filter from All lands on the
-    // default tab (Drafts), since All exists only under a filter.
-    routerNavigate(datasetsListPath(state.status, select.value || null))
+  const apply = document.createElement('button')
+  apply.type = 'submit'
+  apply.id = 'publisher-datasets-notice-apply'
+  apply.className = 'publisher-button publisher-button-secondary publisher-datasets-notice-apply'
+  apply.textContent = t('publisher.datasets.noticeFilter.apply')
+  wrap.addEventListener('submit', event => {
+    event.preventDefault()
+    const notice = select.value || null
+    if (notice === state.notice) return
+    // A tab the admin chose is kept. One that only defaulted to Drafts
+    // is not: a filter opens *All*, every lifecycle. Clearing the
+    // filter from All lands on the default tab, since All exists only
+    // under a filter.
+    focusAfterNavigation = select.id
+    routerNavigate(datasetsListPath(state.statusExplicit ? state.status : null, notice))
   })
-  wrap.append(label, select)
+  wrap.append(label, select, apply)
   return wrap
 }
 
@@ -633,6 +683,13 @@ function renderListShell(
     routerNavigate: (path: string) => void
   },
 ): void {
+  // A repaint (the tab counts or the role arriving, Load more) builds
+  // every control again: note which one had focus, and its caret, to
+  // put back after.
+  const active = document.activeElement
+  const keepFocus = active instanceof HTMLElement && content.contains(active) && active.id ? active.id : null
+  const caret = active instanceof HTMLInputElement && active.type === 'search' ? [active.selectionStart, active.selectionEnd] : null
+
   const shell = document.createElement('main')
   shell.className = 'publisher-shell'
 
@@ -655,6 +712,7 @@ function renderListShell(
     if (noticeFilter) shell.appendChild(noticeFilter)
     shell.appendChild(renderEmpty(state.status, state.notice))
     content.replaceChildren(shell)
+    restoreFocus(content, keepFocus, caret)
     return
   }
 
@@ -664,6 +722,7 @@ function renderListShell(
   searchWrap.className = 'publisher-datasets-search-wrap'
   const search = document.createElement('input')
   search.type = 'search'
+  search.id = 'publisher-datasets-search'
   search.className = 'publisher-datasets-search'
   search.placeholder = t('publisher.datasets.search.placeholder')
   search.setAttribute('aria-label', t('publisher.datasets.search.aria'))
@@ -675,7 +734,14 @@ function renderListShell(
   const count = renderCount(state.datasets.length)
   shell.appendChild(count)
 
-  const table = renderTable(state.datasets, options.routerNavigate, options.fetchFn, options.confirm, state.noticeLibrary)
+  const table = renderTable(
+    state.datasets,
+    options.routerNavigate,
+    options.fetchFn,
+    options.confirm,
+    state.noticeLibrary,
+    state.status === null,
+  )
   shell.appendChild(table)
 
   const noMatch = document.createElement('p')
@@ -748,6 +814,19 @@ function renderListShell(
   }
 
   content.replaceChildren(shell)
+  restoreFocus(content, keepFocus, caret)
+}
+
+/** Focus the control `id` names in the new tree, with its caret, or,
+ *  after a navigation this page started, the control it asked for. */
+function restoreFocus(content: HTMLElement, id: string | null, caret: (number | null)[] | null): void {
+  const target = focusAfterNavigation ?? id
+  focusAfterNavigation = null
+  if (!target) return
+  const node = content.querySelector<HTMLElement>(`#${CSS.escape(target)}`)
+  if (!node) return
+  node.focus()
+  if (caret && node instanceof HTMLInputElement && node.id === id) node.setSelectionRange(caret[0], caret[1])
 }
 
 /**
@@ -778,6 +857,7 @@ export async function renderDatasetsPage(
     fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
   ])
   if (!result.ok) {
+    focusAfterNavigation = null
     if (result.kind === 'session') {
       if (handleSessionError({ navigate: options.navigate }) === 'show-error') {
         renderError(content, 'session')
@@ -797,6 +877,7 @@ export async function renderDatasetsPage(
 
   const state: PageState = {
     status,
+    statusExplicit: explicitStatus() !== null,
     notice,
     noticeLibrary,
     datasets: result.data.datasets,

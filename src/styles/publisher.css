@@ -351,16 +351,19 @@
 .publisher-datasets-search-wrap .publisher-datasets-search {
   flex: 1 1 16rem;
 }
+/* Label above; the select and its Apply button side by side. */
 .publisher-datasets-notice-filter {
-  display: flex;
-  flex-direction: column;
-  gap: calc(0.2rem * var(--ui-scale));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: calc(0.2rem * var(--ui-scale)) calc(0.4rem * var(--ui-scale));
   margin-block-end: calc(0.75rem * var(--ui-scale));
 }
 .publisher-datasets-search-wrap .publisher-datasets-notice-filter {
   margin-block-end: 0;
 }
 .publisher-datasets-notice-filter-label {
+  grid-column: 1 / -1;
   font-size: calc(0.78rem * var(--ui-scale));
   color: var(--color-text-muted, #aab2c0);
 }
