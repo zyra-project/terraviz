@@ -615,7 +615,6 @@ describe('notifyDatasetChanged', () => {
       notifyDatasetChanged(dataset)
       expect(prompt().classList.contains('hidden')).toBe(false)
     })
-
   })
 })
 
