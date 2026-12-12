@@ -54,6 +54,7 @@
  */
 
 import type { Dataset } from '../types'
+import type { DataNotice } from '../types/data-notice'
 import {
   BASELINE_RESOLVERS,
   PERIOD_RESOLVER,
@@ -105,6 +106,8 @@ export interface MapBboxOverlay {
    *  past 180° when building the polygon coordinates so MapLibre
    *  renders the rectangle continuously across the dateline. */
   crossesAntimeridian: boolean
+  /** The dataset's data notice, for the hover tooltip. */
+  dataNotice?: DataNotice
 }
 
 export interface CatalogMap {
@@ -277,6 +280,7 @@ export function buildMap(
       isRealtime: isRealtimeBbox(dataset, now),
       group: 'category-content',
       crossesAntimeridian: crossesAntimeridian(bounds),
+      ...(dataset.dataNotice ? { dataNotice: dataset.dataNotice } : {}),
     })
   }
 

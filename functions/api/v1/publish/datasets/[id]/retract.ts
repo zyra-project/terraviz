@@ -8,12 +8,14 @@
  * snapshot. The row stays put as a tombstone for the audit trail
  * and federation tombstone fan-out (Phase 4). The public read
  * endpoint already filters retracted rows out (see Commit B's
- * `listPublicDatasets`).
+ * `listPublicDatasets`). The `dataset.retract` audit row is written in
+ * the retract's own batch. A row deleted while the request ran answers
+ * 404: unretracted and unaudited if it went before the batch, retracted
+ * and audited if it went after the batch committed.
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import { canOwnOrAny } from '../../../_lib/capabilities'
 import {
   getDatasetForPublisher,
@@ -52,7 +54,9 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as RetractContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
-  const result = await retractDataset(context.env, id, { jobQueue })
+  // With the actor, retractDataset writes the `dataset.retract` audit
+  // row in the retract's own batch.
+  const result = await retractDataset(context.env, id, { jobQueue, actor: publisher })
   if (!result.ok) {
     // retractDataset only returns 404 today, but mirror reindex.ts
     // (1d/O) so the structural-vs-validation envelope split is
@@ -67,13 +71,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
       headers: { 'Content-Type': CONTENT_TYPE },
     })
   }
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.retract',
-    id,
-    { slug: result.dataset.slug },
-  )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },

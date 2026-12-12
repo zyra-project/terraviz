@@ -1079,11 +1079,18 @@ export function displayDatasetInfo(
       commitInfoPanelDwell()
     }
   }
+  // Assigned as properties, not added with addEventListener:
+  // `#info-header` is persistent and this function runs on every
+  // info-panel render, so a listener added here would stack one per
+  // render — two of them toggled the panel open and shut on a single
+  // Enter — and each would hold the dataset it was created for,
+  // committing dwell for a stale one. A property assignment replaces
+  // the previous render's handler instead.
   infoHeader.onclick = toggleInfoPanel
-  infoHeader.addEventListener('keydown', (e) => {
+  infoHeader.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
+      e.preventDefault() // Space would otherwise scroll the page
       toggleInfoPanel()
     }
-  })
+  }
 }

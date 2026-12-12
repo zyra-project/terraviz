@@ -5,8 +5,8 @@
  * Static check: every source module under the configured coverage
  * roots is named in its documentation home.
  *
- * Motivation: the module maps in CLAUDE.md are the first thing a new
- * contributor (or AI agent) reads to orient in the codebase, but
+ * Motivation: the module maps are the first thing a new contributor
+ * (or AI agent) reads to orient in the codebase, but
  * they drift silently — a module lands, ships, and is never added.
  * A one-off audit (via the graphify code-graph tool) found dozens of
  * modules undocumented. This check locks the regression out the same
@@ -18,11 +18,15 @@
  * documentation home and a "must be in CLAUDE.md" rule is only
  * correct for some of it:
  *
- *   - `src/`           → CLAUDE.md SPA module map
+ *   - `src/`           → `docs/SPA_MODULES.md` (the SPA map — moved
+ *     out of CLAUDE.md for its size: every Claude Code session loads
+ *     CLAUDE.md whole, and Copilot code review reads it as custom
+ *     instructions and stops reviewing once they pass its limit)
  *   - `src-tauri/src/` → CLAUDE.md Rust module map
  *   - `functions/`, `cli/` → `docs/BACKEND_MODULES.md` (the backend
  *     map — kept out of CLAUDE.md because it's helper-dense and
  *     route-shaped, and sits with the `docs/CATALOG_*` plan docs).
+ *   - `scripts/lib/`   → `docs/SCRIPTS_MODULES.md`
  *
  * "Documented" means the module's full repo-relative path (e.g.
  * `functions/api/v1/publish/datasets/[id].ts`) appears anywhere in
@@ -64,12 +68,15 @@ interface CoverageRoot {
 }
 
 const COVERAGE_ROOTS: readonly CoverageRoot[] = [
-  { dir: 'src', doc: 'CLAUDE.md', ext: /\.ts$/ },
+  // The SPA map left CLAUDE.md for its size (about 300 KB, four
+  // fifths of the file): see the header. Pointing this root back at
+  // CLAUDE.md would invite the rows back in.
+  { dir: 'src', doc: 'docs/SPA_MODULES.md', ext: /\.ts$/ },
   { dir: 'src-tauri/src', doc: 'CLAUDE.md', ext: /\.rs$/ },
   // The backend (Cloudflare Pages Functions + publisher CLI) has its
   // own module map — it's helper-dense and route-shaped, and lives
-  // alongside the `docs/CATALOG_*` plan docs rather than bloating the
-  // SPA map in CLAUDE.md.
+  // alongside the `docs/CATALOG_*` plan docs rather than in the SPA
+  // map.
   { dir: 'functions', doc: 'docs/BACKEND_MODULES.md', ext: /\.ts$/ },
   { dir: 'cli', doc: 'docs/BACKEND_MODULES.md', ext: /\.ts$/ },
   // `scripts/lib/` only — the shared library behind the build,
@@ -185,10 +192,8 @@ export function formatReport(missing: readonly Undocumented[]): string {
   for (const m of missing) lines.push(`  ${m.file}  → add to ${m.doc}`)
   lines.push(
     '',
-    'Add a one-line row to the module map named beside each file',
-    'above (CLAUDE.md for `src/` + `src-tauri/src/`, ',
-    'docs/BACKEND_MODULES.md for `functions/` + `cli/`). If a module',
-    'genuinely needs no row (throwaway shim, obvious from a',
+    'Add a row for each file above to the module map named beside it.',
+    'If a module genuinely needs no row (throwaway shim, obvious from a',
     'documented sibling), add `// doc-exempt: <reason>` to its source.',
   )
   return lines.join('\n')

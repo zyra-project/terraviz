@@ -16,6 +16,246 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1b, public app)
+
+Visitors now see a dataset's data notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+server change, no migration, and no change to the public wire: the app
+reads the `dataNotice` 1a put there. Nothing shows on a node that has
+not assigned notices.
+
+- **The strip:** a dataset with a notice shows it in a strip at the top
+  of the info panel: its icon and label, and a button, *Read full
+  notice*, that opens the full text. It opens by itself the first time
+  a browser sees a given wording, and stays closed after that until
+  the wording changes. Screen readers hear the full text the first
+  time in a page, and the label after that, in the notice's own
+  language, and a notice in a right-to-left language reads right to
+  left whatever letter it opens with.
+  With several globes, panels sharing a wording are grouped and named
+  ("panels 1 and 3").
+- **It stays on screen (behaviour change):** turning off *Dataset
+  info* in Tools now leaves the strip on screen while a notice is
+  showing, with the rest of the panel hidden. So do a tour on a small
+  screen and an empty panel in a multi-globe layout. Embed mode keeps
+  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`,
+  which now asks a host that crops its frame to leave the panel's
+  corner in view). A noticed panel is held to the height of the
+  screen: the dataset's description scrolls first, then the notice's
+  text, and the notice's button never leaves the screen.
+- **Around it:** during a tour a noticed panel sits above the tour's
+  captions and images, and on a narrow screen above the tour's
+  controls; on a phone held upright the caption sheet moves up above
+  the panel instead. Orbit's chat panel opens above it rather than
+  over it, below Help and, on a wide screen, above its own button.
+  Where there is no usable room above (a page zoomed to 400 %, a
+  phone turned sideways with the notice open, or a 640 × 360 embed
+  with the notice open), Orbit still opens when a visitor asks for it,
+  where it always did, over the panel, until it is closed.
+  **`orbit=open` no longer does (behaviour change):** where its panel
+  would cover the notice when the link's dataset or tour has loaded,
+  it shows Orbit's button instead, in an embed without `chat=1` too,
+  with the link's question waiting in the input, and tells screen
+  readers so after the notice. And when a visitor opens a notice that
+  leaves an open Orbit no room, Orbit closes to its button, keeping
+  the conversation, and says why. `docs/EMBED_URL_GRAMMAR.md` records
+  both, kept in v1 by the maintainer, with what a host should do. The
+  Tools bar and the playback bar move up rather than cover the
+  notice, and stay off each other.
+- **Elsewhere:** each globe's panel indicator carries the notice's
+  icon, and the globe's name for screen readers carries its label.
+  Catalog cards, the "Right now" card and the Map and Timeline
+  tooltips mark a noticed dataset with its label, and an expanded
+  card shows the full text.
+- **Reading a notice:** the app reads `dataNotice` leniently. It shows
+  a notice longer than this node's own limits, drops characters the
+  node would refuse rather than the notice, and shows an unknown icon
+  as the default. Only a notice whose text is empty is not shown.
+- **Orbit:** the chat button and its dataset prompt now follow the
+  info panel's top edge rather than its height, so a lifted panel no
+  longer covers them.
+
+## Unreleased - Data notices (Phase 1b, server)
+
+The two server changes 1b needs before visitors are shown a notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+migration, and no change to the public wire.
+
+- **Audit:** every `dataset.*` audit row (create, update, publish,
+  retract, delete, a data upload's `/complete`, and both transcode
+  callbacks) is now written in its write's own D1 batch, under the
+  write's own condition. The row exists exactly when the change lands:
+  a change that cannot write its audit row does not land, and a change
+  held back writes none. Before, all but the delete's were written
+  after the change, best effort. Values the row records from the
+  dataset, such as `changed.data_ref.from` and a transcode's
+  `source_digest`, are read in that batch, so `/transcode-complete`
+  records what the swap actually replaced. `/transcode-failed` now
+  writes a row when it abandons a binding that was already dangling,
+  where it wrote none. Still not audited, as before: a thumbnail,
+  legend, caption or sphere thumbnail applied by `/complete`, the stamp
+  that marks a row transcoding and its revert, and the background
+  embedding and sphere-thumbnail jobs. None of them touches a notice.
+- **Decorations in the same batch:** a dataset's categories, keywords
+  and tags are written with the row and its audit row, or not at all,
+  as a `DELETE` and an `INSERT` a kind. A `PUT` naming 6 categories,
+  20 keywords and 20 tags made 55 to 58 D1 calls, past the 50 the
+  Workers Free plan allows a request, and could save the row and stop
+  partway through its tags with no audit row. It now makes the same
+  few calls whatever it names.
+- **Publishing (behaviour change):** the data-notice rule now asks what
+  a visitor would be shown. An undecided dataset is refused (400
+  `required` on `data_notice`) when the node's default notice is one
+  the library marks `unreadable`, where it was allowed; the message
+  names that default. A dataset assigned an entry marked `unreadable`
+  is refused with a new code, 400 `unreadable` on `data_notice`, whose
+  message names the entry; it was published. Fix the entry in the
+  library (an admin saving it again with every field), or choose
+  another. An entry marked `unknown-icon` is shown, and does not hold a
+  publish back.
+- **Publishing (new refusal):** a publish whose dataset notice, node
+  default, undecided option or library emptiness changed between the
+  server's read and its write answers 409 `concurrent_update` on
+  `data_notice` and writes nothing; sending it again is safe. It was
+  published on the decision read before the change.
+- **Behaviour change (publish API):** `POST /publish/datasets/{id}/publish`
+  and `/retract` answer 404 `not_found` for a dataset deleted while the
+  request ran. A retract failed with a 500; a publish whose row went
+  after its write answered 200 with `dataset: null`. A row deleted
+  after the write committed keeps the write and its audit row.
+- **Importer:** `import-snapshot` refuses a run (exit 2) whose rows
+  would fall back to a node default the library marks `unreadable`,
+  since they could not be published, and names the default. Fix the
+  entry, or pass `--data-notice` with an entry it can read.
+- **Code:** `publishDataset`'s `deps.actor` is required (`null` for a
+  call no publisher made), so no caller can leave the audit's actor out
+  by accident.
+
+## Unreleased - Data notices (Phase 1a)
+
+Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),
+the data and API half. A node keeps a small library of named notices,
+such as "for research purposes only, not for operational decision
+making", and each dataset is assigned one, *No notice*, or nothing yet
+(undecided). Nothing shows a notice to visitors yet (Phases 1b and 1c),
+and no node has one until an admin creates it, so this lands dark.
+
+- **Migration 0062** adds the `data_notices` table and nullable columns
+  on `datasets` and `node_settings`. CI applies it to the remote D1 on
+  the push to `main`. A NULL reads as today's behaviour, and every read
+  and write path runs on a database without it.
+- **Wire:** the dataset record, catalog and feed gain an optional
+  `dataNotice`, appended last, so positional readers are unaffected.
+  One behaviour change: a dataset's `updatedAt` moves when the notice it
+  resolves to changes, though none of its own fields did. See
+  [docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md).
+- **New publish routes:** `/api/v1/publish/data-notices` (list,
+  create), `/data-notices/{id}` (update, delete) and
+  `/data-notices/assign`, writes admin-only. Datasets take
+  `data_notice_id` on create and update (`"none"` for *No notice*;
+  `null` takes an assigned notice off), and node settings take
+  `dataNotices`. Taking a notice off needs an editor or admin signed in
+  as themselves.
+- **Publishing:** once a node's library holds a notice, an undecided
+  dataset is refused publication (400 `required` on `data_notice`)
+  unless the node shows its default on undecided datasets.
+  `import-snapshot` checks this before creating anything and takes
+  `--data-notice=<id|none>` for the rows it creates.
+- **Audit:** every `dataset.*` audit row records the notice the row
+  resolves to. A delete writes its row in its own batch, with what
+  identified the row it removed; an update records the slug, title,
+  `data_ref`, `legacy_id`, visibility and hidden flag it changed, before
+  and after; a data upload now writes a row (it wrote none), and
+  `/transcode-complete`'s records the data it replaced and the
+  digest. Any string an audit row records is cut
+  at 1,024 characters. The queries are in
+  [`docs/CATALOG_PUBLISHING_TOOLS.md`](docs/CATALOG_PUBLISHING_TOOLS.md).
+- **Behaviour change (publish API):**
+  - A dataset `title` over 1,024 characters counting the spaces around
+    it is a 400 `too_long`, and one with a vertical tab or form feed at
+    either end a 400 `invalid_characters`. The 200-character rule, which
+    counts the title trimmed, is unchanged. Create, update and publish
+    all check it.
+  - A `categories` facet name must be 1-80 characters with no control
+    character (400 `invalid_facet` on `categories`, given once), and a
+    body may name at most 32 facets (400 `too_many_facets`).
+  - `PUT /publish/datasets/{id}` answers a row deleted during the
+    request with 404 `not_found` in the `{ error, message }` envelope.
+    It answered a 404 in the `{ errors }` envelope, a 500 or a 200 with
+    `dataset: null`, depending on when the delete landed. When the
+    delete lands after the save, the save and its audit row stand. A
+    notice that moved during the request is a 409 `concurrent_update`
+    on `data_notice_id`.
+  - `DELETE /publish/datasets/{id}` answers 404 for a row another
+    delete removed first; it answered 409.
+  - `POST /publish/datasets/{id}/publish` refuses a dataset whose
+    transcode (video or image sequence) started after its checks and
+    before its write: 409 `transcoding_in_progress` on `transcoding`,
+    as for one already transcoding, or 404 if the dataset was deleted
+    in that time. The first was published, and a draft went public with
+    the data the transcode had blanked; the second was a 500.
+  - `/asset/{upload_id}/complete` writes the dataset only while the
+    upload is pending. A call that loses the race to settle it writes
+    nothing and answers as a later call would: a 200 whose body has
+    `idempotent: true` (with `dataset`, `upload` and `transcoding`, and
+    no `verified_digest`), 409 `upload_failed`, or 404 if the dataset
+    went with it. It answered 200 "completed" before, even for an
+    upload the other call had failed. A dataset deleted before a
+    video or image-sequence upload's transcode is stamped is a 404
+    `not_found`; it was a 409 `transcoding_in_progress`.
+  - Two answers guard states that should not occur: `PUT` 409
+    `concurrent_update` on `id`, for a write that changed no row with
+    no guard to explain it, and `/complete` 409 `concurrent_update`
+    (in `{ error }`), for an upload still pending after a completion
+    that changed nothing. Send
+    the request again, once or a few times; a repeat means the row is
+    changing under every attempt, which is worth reporting.
+  - A failed transcode dispatch puts back only what its stamp changed
+    and the row still holds, so data another request wrote in the
+    meantime stays, with its digests; it used to write back what the
+    route read first. A second `/complete` for an upload that has
+    already stamped the row leaves the revert to the call that stamped
+    first. If that call is gone (it died, or its own revert failed),
+    the row now stays transcoding when the second call's dispatch fails
+    too, where it was released, and every other upload to it is refused
+    409 `transcoding_in_progress`. It clears when a retry of that same
+    upload dispatches and its transcode finishes, or with
+    `POST /publish/datasets/{id}/transcode-failed` naming that upload
+    (an admin or service token; `cli/report-transcode-failure.ts`), or
+    with the SQL that 409 prints. A draft cleared the last two ways has
+    no data, since only the call that died held it.
+- **Operators, before upgrading:** a stored title outside the new
+  title rules blocks every save that sends it, and publishing. A stored facet
+  name outside the facet rules blocks only a save that sends
+  `categories`. Find them with the queries below. Fix a title in
+  **/publish**. The portal has no category editor and publishing does
+  not check categories, so fix those with `terraviz update <id>
+  <metadata.json>` or a `PUT`, naming the dataset's whole set, since a
+  `PUT` of `categories` replaces it.
+
+  ```sql
+  SELECT id, length(CAST(title AS BLOB)) AS bytes FROM datasets
+   WHERE length(CAST(title AS BLOB)) > 1024
+      OR instr(CAST(title AS BLOB), x'00') > 0
+      OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  SELECT DISTINCT dataset_id, facet FROM dataset_categories
+   WHERE facet = '' OR length(CAST(facet AS BLOB)) > 80
+      OR instr(CAST(facet AS BLOB), x'00') > 0
+      OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  ```
+
+  They are read-only. Paste each into the database's **Console** tab in
+  the Cloudflare dashboard, or pass each to `npx wrangler d1 execute
+  <catalog database> --remote --command "…"`. Not `--file`: Wrangler
+  runs a file against a remote database as an import, which prints no
+  rows and takes the database offline while it runs. The `instr` and
+  `GLOB` clauses match the control characters the rules refuse (every
+  C0 control but tab, LF and CR, and DEL; `GLOB` cannot hold NUL). The
+  lengths are counted in bytes, which is never less than the rules'
+  count of UTF-16 units, so nothing the rules refuse is missed, but a
+  title or name with non-ASCII text in it may be listed though it
+  passes. SQLite's own `length` stops at a NUL and could miss one.
+
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
 Fixes for six vulnerabilities: four reported privately, and two found

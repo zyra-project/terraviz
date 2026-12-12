@@ -34,7 +34,7 @@ import type { FixtureRule } from './core/fixtures'
 import type { ExpectedBadResponse } from './core/signals'
 import type { Box } from './core/types'
 import { analyticsFixtures, feedbackFixtures } from './fixtures/admin'
-import { catalogReportFixtures } from './fixtures/catalog'
+import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogReportFixtures, dataNoticeFixtures } from './fixtures/catalog'
 import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 export interface Scene {
@@ -208,6 +208,16 @@ async function openDataEncodedDataset(page: Page): Promise<void> {
   // browse overlay up and no globe behind it.
   await card.locator('.browse-card-load').click()
   await page.locator('.panel-colorbar').first().waitFor({ state: 'visible' })
+}
+
+/**
+ * Open a dataset carrying a data notice by its address, as a direct
+ * link does, and wait for the strip. Each scene's context is new, so
+ * this is first contact: the strip opens by itself.
+ */
+async function openNoticedDataset(page: Page, path = `/dataset/${NOTICE_DATASET_ID}`): Promise<void> {
+  await gotoApp(page, path)
+  await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
 }
 
 /**
@@ -501,6 +511,51 @@ export const scenes: Scene[] = [
     },
   },
 
+  {
+    name: 'data-notice-strip',
+    description:
+      "A dataset carrying a data notice, met for the first time: the strip atop the info panel, opened to the operator's full text",
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    crop: '#info-panel',
+    async setup(page) {
+      await openNoticedDataset(page)
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+    },
+  },
+  {
+    name: 'data-notice-catalog-card',
+    description:
+      "A catalog card for a dataset carrying a data notice: the label by the categories, and the full text leading the card's details",
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    masks: ['#hero-panel'],
+    crop: `.browse-card[data-id="${NOTICE_DATASET_ID}"]`,
+    async setup(page) {
+      await openCatalog(page)
+      await page.locator('#browse-search').fill('experimental smoke forecast')
+      const card = page.locator(`.browse-card[data-id="${NOTICE_DATASET_ID}"]`)
+      await card.locator('.browse-card-notice').waitFor({ state: 'visible' })
+      // The card body, not Load: the body opens the details.
+      await card.locator('.browse-card-title').click()
+      await card.locator('.browse-card-notice-text').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'data-notice-tour',
+    description:
+      'A tour that loads a dataset carrying a data notice, with the strip closed to its label: it stays on screen, and at phone width it docks above the tour controls',
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    skipWeblate: true,
+    async setup(page) {
+      await gotoApp(page, `/dataset/${NOTICE_TOUR_ID}`)
+      await page.locator('body.tour-active').waitFor()
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      // Closed, the state a visitor sees after first contact, so the
+      // report shows the strip both ways across this scene and
+      // `data-notice-strip`.
+      await page.locator('.data-notice-toggle').click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+    },
+  },
   {
     name: 'volume-controls',
     description:
