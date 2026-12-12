@@ -1860,8 +1860,8 @@ driven by its owner in chat, with none of the visitor controls.
     would have cost every copy afterwards.
   - **`GET /api/exhibit/v1/datasets/{id}`, a dataset's card:**
     `{ id, page, kind, showable, title, startTime, endTime, period,
-    exactDuration, retry, credit, license, licenseText, abstract,
-    truncated }`.
+    exactDuration, retry, credit, license, licenseText, noticeLabel,
+    noticeText, abstract, truncated }`.
     - `page` is the dataset's page in the main app, `/dataset/<slug>`
       or `/dataset/<id>`, which the script appends to its own node
       address. The app's link grammar can then change on the node
@@ -1912,6 +1912,25 @@ driven by its owner in chat, with none of the visitor controls.
       licence's address, printable ASCII, which is dropped whole rather
       than cut; a statement the address leaves no room for is dropped,
       and counts as cut.
+    - `noticeLabel` and `noticeText` are the dataset's data notice
+      (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d), such as "RESEARCH
+      PURPOSES ONLY" and its paragraph, or `""` for a dataset with
+      none. Added in December 2026, before any script read them. The
+      notice is resolved as the catalog resolves it, the node's default
+      for an undecided dataset included, and sent as the operator wrote
+      it: plain text, never read as markup, with only what a script
+      can't hold dropped. It is **never cut**. The text goes whole,
+      ahead of the abstract, which takes what it leaves; when it can't
+      fit beside the other fields (600 characters of a script three
+      bytes a character is 1,800 bytes), the label goes alone,
+      `noticeText` is `""` and `truncated` is true, so "About" points to
+      the dataset's page for the text. A label is at most 120 bytes as
+      sent. On a node whose output page refuses noticed datasets
+      (`data_notice_output`), such a dataset's card says `showable:
+      false`, and the menu and the tags leave it out. Scripts rezzed
+      before these keys ignore them and show no notice, so on a node
+      whose exhibit shows noticed datasets, updating the info script is
+      part of turning notices on.
     - `abstract` is cut at a word. A value cut on the node ends `...`,
       and `truncated` is true when any was, so "About" can say the
       dataset's page has the rest. A script compares it with

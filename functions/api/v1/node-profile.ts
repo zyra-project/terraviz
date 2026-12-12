@@ -6,7 +6,7 @@
  * (Phase 3d follow-up; org logo on the public blog surface).
  *
  * Deliberately lean: `{ profile: { orgName, logoUrl, tagline,
- * browseSubtitle } | null, features }` — what a public page needs to
+ * browseSubtitle } | null, features, dataNotices? }` — what a public page needs to
  * attribute the node (blog header, and the app's loading-screen tagline
  * and dataset-browser subtitle today; an about page or footer later)
  * plus the per-node feature toggles the portal chrome, the public blog
@@ -16,7 +16,16 @@
  * links, updated-by) stays behind the authed `/publish/node-profile`
  * read.
  *
- * Caching mirrors the public blog list: KV at `node-profile:v4` with
+ * `dataNotices: { output }` is whether the node's output page shows
+ * datasets that carry a data notice (`allow`) or leaves them off
+ * (`refuse`), which the output page reads only for a dataset that has
+ * one (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d). Unlike `features` it
+ * fails closed: a failed read leaves the key out and the answer
+ * uncached, and the page shows no noticed dataset until it can read
+ * the setting. A database without 0062 has no notices and reads
+ * `allow`.
+ *
+ * Caching mirrors the public blog list: KV at `node-profile:v5` with
  * a 300 s TTL (the profile changes rarely), busted by the profile
  * PUT, the logo upload/remove routes, and the node-settings PUT.
  * A failed profile read answers `{ profile: null, features }` with the
@@ -33,7 +42,7 @@ import {
   storedBrowseSubtitle,
   storedTagline,
 } from './_lib/node-profile-store'
-import { featuresFromRow, getNodeSettings } from './_lib/node-settings-store'
+import { featuresFromRow, getDataNoticeOutput, getNodeSettings } from './_lib/node-settings-store'
 import { resolveHttpAssetUrl } from './_lib/r2-public-url'
 
 const CONTENT_TYPE = 'application/json; charset=utf-8'
@@ -104,6 +113,20 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
       }
     : null
 
+  // Fail-closed, the opposite of the toggles below: left out when it
+  // can't be read, and the answer then not cached.
+  let dataNotices: { output: 'allow' | 'refuse' } | undefined
+  try {
+    dataNotices = { output: await getDataNoticeOutput(context.env.CATALOG_DB) }
+  } catch (err) {
+    console.warn(
+      '[node-profile] data-notice setting read failed — leaving it out:',
+      err instanceof Error ? err.message : String(err),
+    )
+  }
+  const bodyOf = (features: ReturnType<typeof defaultFeatures>): string =>
+    JSON.stringify(dataNotices ? { profile, features, dataNotices } : { profile, features })
+
   // Fail-open: a node_settings read problem must not fail the
   // identity read or disable anything — default to all-enabled. But
   // never cache that default: the SPA decides from this payload
@@ -115,11 +138,11 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
     features = featuresFromRow(await getNodeSettings(context.env.CATALOG_DB))
   } catch {
     // Table missing (un-migrated deploy) or read error — all enabled.
-    return uncached(JSON.stringify({ profile, features }))
+    return uncached(bodyOf(features))
   }
 
-  const body = JSON.stringify({ profile, features })
-  if (profileFailed) return uncached(body)
+  const body = bodyOf(features)
+  if (profileFailed || !dataNotices) return uncached(body)
   if (context.env.CATALOG_KV) {
     try {
       await context.env.CATALOG_KV.put(NODE_PROFILE_CACHE_KEY, body, { expirationTtl: CACHE_TTL_SECONDS })

@@ -46,6 +46,18 @@
  * while reads fail up to `LIST_STALE_MS` apart, and a retracted dataset
  * can stay in pages that long. A card reads its own row (`findPublicRow`),
  * so it is as current as the dataset's record.
+ *
+ * **The data notice** (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d). A card
+ * carries the dataset's notice as `noticeLabel` and `noticeText`, "" when
+ * it has none, resolved as the catalog resolves it (`serializeDataNotice`,
+ * the undecided default included). The text is never cut: it goes whole,
+ * ahead of the abstract, which takes what it leaves, or, when it can't fit
+ * beside the other fields, it is left out, the label goes alone and
+ * `truncated` is set, and the info script points to the dataset's page for
+ * the rest. A node whose output page refuses noticed datasets
+ * (`node_settings.data_notice_output`) marks them not `showable`, so pages
+ * and tags leave them out and no script offers one; that setting is read
+ * with every card and every list.
  */
 
 import {
@@ -58,9 +70,11 @@ import { parseDataRef } from './data-ref'
 import { readHlsDuration, readVimeoDuration, type HlsDurationReading } from './hls-duration'
 import { DEFAULT_VIDEO_PROXY_BASE } from './video-proxy'
 import { isSafeLicenseUrl } from './metadata-readiness'
-import { canonicalTag, cutProse, exhibitPlainText, exhibitProse, jsonBytes, machineValue } from './exhibit-text'
+import { canonicalTag, cutProse, exhibitPlainText, exhibitProse, exhibitVerbatim, jsonBytes, machineValue } from './exhibit-text'
 import { SLUG_RE } from './validators'
 import type { CatalogEnv } from './env'
+import { serializeDataNotice } from './dataset-serializer'
+import { getDataNoticeOutput } from './node-settings-store'
 
 export const CARD_BUDGET = 2048
 export const PAGE_BUDGET = 1024
@@ -87,6 +101,11 @@ export const CARD_CAPS = {
   credit: 200,
   license: 64,
   licenseText: 400,
+  // A notice's label is at most 40 UTF-16 units (`DATA_NOTICE_LABEL_MAX_LEN`),
+  // and none takes more than 3 bytes as sent: a surrogate pair is 4 for 2,
+  // a quote or a backslash escaped is 2, and a control character is
+  // refused. The text has no cap of its own: it takes the abstract's share.
+  noticeLabel: 120,
   truncated: 5,
 } as const
 
@@ -132,8 +151,14 @@ export const RETRY_SECONDS = 15
 /** A card with nothing in its prose: the fixed part every card spends. */
 export const CARD_SKELETON = JSON.stringify({
   id: '', page: '', kind: '', showable: false, title: '', startTime: '', endTime: '', period: '',
-  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', abstract: '', truncated: false,
+  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', noticeLabel: '', noticeText: '',
+  abstract: '', truncated: false,
 })
+
+/** What a notice's label reads as when the notice has none, which this
+ *  node's own library never allows (it is required there): a card never
+ *  drops a notice for want of a label. */
+const NOTICE_LABEL_FALLBACK = 'Data notice'
 
 export interface ExhibitCard {
   id: string
@@ -149,6 +174,8 @@ export interface ExhibitCard {
   credit: string
   license: string
   licenseText: string
+  noticeLabel: string
+  noticeText: string
   abstract: string
   truncated: boolean
 }
@@ -238,14 +265,23 @@ async function tagsFor(db: D1Database, ids: string[]): Promise<Map<string, strin
   return out
 }
 
-function entryFor(row: DatasetRow, tags: string[]): ListEntry {
-  return { row, kind: kindOf(row.format), showable: canShow(row), tags }
+/** Whether the row resolves to a notice a visitor would be shown: the
+ *  serializer's own test, so it agrees with the record's `dataNotice`. */
+function hasNotice(row: DatasetRow): boolean {
+  return serializeDataNotice(row) !== undefined
+}
+
+/** `refuseNoticed`: the node's output page leaves noticed datasets off. */
+function entryFor(row: DatasetRow, tags: string[], refuseNoticed: boolean): ListEntry {
+  const showable = canShow(row) && !(refuseNoticed && hasNotice(row))
+  return { row, kind: kindOf(row.format), showable, tags }
 }
 
 async function buildList(db: D1Database): Promise<ListEntry[]> {
   const rows = await listPublicDatasets(db)
   const tags = await tagsFor(db, rows.map(r => r.id))
-  return rows.map(row => entryFor(row, tags.get(row.id) ?? [])).sort(browseOrder)
+  const refuse = (await getDataNoticeOutput(db)) === 'refuse'
+  return rows.map(row => entryFor(row, tags.get(row.id) ?? [], refuse)).sort(browseOrder)
 }
 
 /**
@@ -296,7 +332,10 @@ export async function exhibitList(db: D1Database, nowMs: number = Date.now()): P
 /** A public row by id, read on its own, or null. */
 export async function findPublicRow(db: D1Database, id: string): Promise<ListEntry | null> {
   const row = await getPublicDataset(db, id)
-  return row ? entryFor(row, []) : null
+  if (!row) return null
+  // Only a noticed row needs the setting.
+  const refuse = hasNotice(row) && (await getDataNoticeOutput(db)) === 'refuse'
+  return entryFor(row, [], refuse)
 }
 
 /**
@@ -399,8 +438,23 @@ export function buildCard(entry: ListEntry, length: HlsDurationReading): Exhibit
     credit,
     license: machineValue(row.license_spdx?.trim(), SPDX, CARD_CAPS.license),
     licenseText,
+    noticeLabel: '',
+    noticeText: '',
     abstract: '',
     truncated: false,
+  }
+  // The notice, ahead of the abstract and never cut. Its label always
+  // fits (`CARD_CAPS.noticeLabel`). Its text fits whole in what the other
+  // fields leave, or is left out and the card marked as cut.
+  const notice = serializeDataNotice(row)
+  if (notice) {
+    card.noticeLabel = exhibitVerbatim(notice.label ?? '') || NOTICE_LABEL_FALLBACK
+    const text = exhibitVerbatim(notice.text)
+    if (jsonBytes(text) <= CARD_BUDGET - byteLength({ ...card, truncated: false })) {
+      card.noticeText = text
+    } else {
+      truncated = true
+    }
   }
   // The abstract takes whatever the rest leaves, counted with `false`,
   // the longer of the two values `truncated` can end as, and no more than

@@ -7,8 +7,10 @@
  * A dataset's card for the Second Life exhibit's info script, at most
  * `CARD_BUDGET` bytes: `{ id, page, kind, showable, title, startTime,
  * endTime, period, exactDuration, retry, credit, license, licenseText,
- * abstract, truncated }`. `_lib/exhibit-reads.ts` has the contract and the
- * caps.
+ * noticeLabel, noticeText, abstract, truncated }`. `_lib/exhibit-reads.ts`
+ * has the contract and the caps, and the data notice's rule: whole or
+ * label alone, and not `showable` on a node whose output page refuses
+ * noticed datasets.
  *
  * A tour is a 200 with `kind: "tour"` and `showable: false`, since the
  * dataset exists: the script says why it isn't shown. `showable` is
