@@ -123,7 +123,7 @@ function failOnUnstubbed(current: RunningTest | undefined): void {
   for (const { what, origin, during } of found) {
     const where =
       during === undefined
-        ? ' — sent between tests, or in a beforeAll / afterAll'
+        ? ' — sent outside any test: at import, between tests, or in a beforeAll / afterAll'
         : current?.concurrent || during.concurrent
           ? ' — sent while concurrent tests were running'
           : during.id === current?.id
