@@ -457,7 +457,7 @@ describe('focus when the chat closes', () => {
     // (llmProvider.fetchModels) a few turns later; answer it with none,
     // and wait for the ask so it is not left to reach the network guard
     // once the stub is gone.
-    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] })))
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ data: [] })))
     vi.stubGlobal('fetch', fetchFn)
     try {
       initChatUI(makeCallbacks())
@@ -466,8 +466,8 @@ describe('focus when the chat closes', () => {
       openChatSettings()
       closeButton().focus()
       closeButton().click()
-      expect(document.activeElement).toBe(tools)
       await until(() => fetchFn.mock.calls.length > 0, 'the settings model list request')
+      expect(document.activeElement).toBe(tools)
     } finally {
       vi.unstubAllGlobals()
     }
