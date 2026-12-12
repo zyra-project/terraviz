@@ -438,21 +438,87 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
   })
 
-  it('returns focus to the Tools button where a Tools menu item opened Orbit', () => {
+  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', () => {
+    // Focus left on the page, as a tap on the menu item leaves it.
     initChatUI(makeCallbacks())
     showChatTrigger()
     const tools = outsideButton('tools-menu-toggle')
-    const popover = document.createElement('div')
-    popover.id = 'tools-menu-popover'
-    popover.innerHTML = '<button id="tools-menu-orbit-settings"></button>'
-    document.body.prepend(popover)
-    document.getElementById('tools-menu-orbit-settings')!.focus()
-    // As the menu item does: the menu closes, then Orbit opens.
-    popover.classList.add('hidden')
     openChatSettings()
     closeButton().focus()
     closeButton().click()
     expect(document.activeElement).toBe(tools)
+  })
+
+  it('returns focus to the button pressed, not to a field a tap left focus in', () => {
+    // A tap, or a click in Safari, does not focus the button it
+    // presses: focus stays in the search the visitor was typing in.
+    browseOverlay('open') // before init, so its Orbit button is wired
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const browseChat = document.getElementById('browse-chat-btn')!
+    document.getElementById('browse-search')!.focus()
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(browseChat)
+  })
+
+  it('takes no text field for the opener where the page opens Orbit', () => {
+    // The browse panel's no-results hint opens Orbit through the page;
+    // a tap on it leaves focus in the search.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    document.getElementById('browse-search')!.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+  })
+
+  it('hands focus to a fallback, not to whatever had it, where the dataset prompt opened Orbit', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    notifyDatasetChanged({ id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0])
+    document.getElementById('chat-dataset-prompt')!.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("closes back to Orbit's button when pressing it left focus on the page", () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().click()
+    focusOnPage()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("skips Orbit's button where the browse sheet covers it, though it opened Orbit", () => {
+    // Opened on a desktop, then the window turned to a portrait phone,
+    // where the browse sheet is drawn over Orbit's button.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const overlay = browseOverlay('open')
+    trigger().focus()
+    trigger().click()
+    trigger().getBoundingClientRect = () =>
+      ({ top: 700, bottom: 740, height: 40, left: 12, right: 52, width: 40, x: 12, y: 700 }) as DOMRect
+    const atPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(overlay)
+    try {
+      closeButton().focus()
+      closeButton().click()
+      expect(atPoint).toHaveBeenCalledWith(32, 720)
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    } finally {
+      atPoint.mockRestore()
+    }
   })
 
   it("falls back to Orbit's button where the control that opened it has gone", () => {
