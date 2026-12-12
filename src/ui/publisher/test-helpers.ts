@@ -5,6 +5,8 @@
 // companion to src/test-utils.ts, imported only by tests.
 
 import { fetchFeatures, resetFeaturesCache } from './features'
+import { overrideDataNoticeLibraryFetch } from './data-notice-library'
+import type { DataNoticeEntry, DataNoticeOptions } from './types'
 import type { FeatureMap } from '../../types/node-features'
 
 /**
@@ -25,8 +27,14 @@ import type { FeatureMap } from '../../types/node-features'
  * afterwards (`resetFeaturesCache()` then `fetchFeatures({ fetchFn })`)
  * still wins, and its `resetFeaturesCache()` in a `finally` is undone
  * by the next test's prime.
+ *
+ * It also answers the pages' data-notice library read with an empty
+ * library (`data-notice-library.ts`), the state of every node before an
+ * admin creates a notice, so a page test sends no request for that
+ * either. Call {@link primeDataNotices} afterwards to give one.
  */
 export async function primeFeatures(features: Partial<FeatureMap> = {}): Promise<FeatureMap> {
+  primeDataNotices({ notices: [] })
   resetFeaturesCache()
   return fetchFeatures({
     fetchFn: async () =>
@@ -76,4 +84,64 @@ export function meFetch(role: string): {
     } as unknown as Response
   }) as typeof fetch
   return { fetchFn, gateDone: () => roleReads > 0, calls: () => calls }
+}
+
+/** A library entry for tests: GSL's seed wording (the plan's Phase 1
+ *  *Seed data*), the default, with the fields overridable. */
+export function noticeEntry(overrides: Partial<DataNoticeEntry> = {}): DataNoticeEntry {
+  return {
+    id: 'NOTICE-GSL',
+    label: 'RESEARCH PURPOSES ONLY',
+    text:
+      'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+      'related to the safety of life and property. There is NO GUARANTEE that the data will be updated ' +
+      'or that this product will continue to be available.',
+    lang: 'en',
+    icon: 'research',
+    isDefault: true,
+    usage: 0,
+    createdBy: 'PUB-ADMIN',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedBy: 'PUB-ADMIN',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+/**
+ * Answer the data-notice library read (`fetchDataNoticeLibrary` with no
+ * injected fetch) from a stub: the entries, the undecided count and the
+ * node's options. `null` answers 503 `migration_missing`, a node
+ * without 0062. Returns a counter of the requests it answered.
+ */
+export function primeDataNotices(
+  library: {
+    notices: DataNoticeEntry[]
+    undecidedDatasets?: number
+    options?: Partial<DataNoticeOptions>
+    /** What `GET /me` answers, for a surface that explains a choice by
+     *  role. Defaults to `admin`. */
+    role?: string
+  } | null,
+): { calls: () => number } {
+  let calls = 0
+  const json = (status: number, body: unknown): Response =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  overrideDataNoticeLibraryFetch((async (input: RequestInfo | URL) => {
+    calls++
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('/publish/me')) return json(200, { role: library?.role ?? 'admin' })
+    if (url.includes('/node-settings')) {
+      if (!library) return json(200, { features: {}, updatedBy: null, updatedAt: null })
+      return json(200, {
+        features: {},
+        dataNotices: { undecided: 'none', output: 'allow', ...library.options },
+        updatedBy: null,
+        updatedAt: null,
+      })
+    }
+    if (!library) return json(503, { error: 'migration_missing', message: 'Apply catalog migration 0062.' })
+    return json(200, { notices: library.notices, undecidedDatasets: library.undecidedDatasets ?? 0 })
+  }) as typeof fetch)
+  return { calls: () => calls }
 }

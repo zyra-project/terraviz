@@ -586,6 +586,11 @@ export interface DataNoticeStripDeps {
    *  itself on first contact: the page uses it to clear what would
    *  cover the text the visitor asked for. */
   onToggle?: (expanded: boolean) => void
+  /** A preview outside the info panel (the portal's notice previews,
+   *  `src/ui/publisher/components/data-notice-card.ts`): the strip
+   *  publishes no layout variable, since no panel's height cap reads
+   *  it there and the page holds several over its life. */
+  preview?: boolean
   doc?: Document
 }
 
@@ -692,7 +697,7 @@ export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNotic
   // The strip's floor in a height-capped panel (`data-notice.css`): its
   // button's height, which follows the label's wrapping and the font
   // size. The strip lives as long as the page, so this is never stopped.
-  if (doc === document) publishLayoutPx(button, '--data-notice-button-height', box => box.height)
+  if (doc === document && !deps.preview) publishLayoutPx(button, '--data-notice-button-height', box => box.height)
 
   let expanded = false
   /** The wordings on screen when the strip last decided whether to open. */

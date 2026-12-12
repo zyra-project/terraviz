@@ -39,6 +39,16 @@ import {
 } from './asset-uploader'
 import { renderMarkdown } from '../../../services/markdownRenderer'
 import type { PublisherDatasetDetail } from '../types'
+import { dataNoticeChoiceOf } from '../types'
+import {
+  entryAsNotice,
+  fetchDataNoticeLibrary,
+  noticeShownFor,
+  roleMayRemoveNotice,
+  undecidedShows,
+  type DataNoticeLibrary,
+} from '../data-notice-library'
+import { createNoticePreview, type NoticePreview } from './data-notice-card'
 import type { DatasetOverlayOptions } from '../../../types'
 import { parseColorScale, RENDER_ENCODING_DATA_LUMA } from '../../../types/color-scale'
 import { toDisplayUnits } from '../../../types/unit-scale'
@@ -79,6 +89,11 @@ export interface DatasetFormOptions {
   /** History-API SPA navigation for the post-save redirect.
    *  Tests stub it to assert on the destination URL. */
   routerNavigate?: (path: string) => void
+  /** Fetch seam for the data-notice library read (the library, the
+   *  node's options and `/me`), kept apart from `fetchFn` so the save
+   *  path's call-count assertions never see it. Defaults to the
+   *  library module's own (`data-notice-library.ts`). */
+  noticeFetchFn?: typeof fetch
 }
 
 const CREATE_ENDPOINT = '/api/v1/publish/datasets'
@@ -231,6 +246,20 @@ interface FormState {
   /** Status + body captured for `server`-kind errors so the error
    *  card can disclose them. Operator-debugging affordance. */
   topLevelErrorDetails: ErrorCardDetails
+  /** The data-notice choice the select holds: a library entry's id,
+   *  `none` (*No notice*) or `undecided` (nobody has chosen;
+   *  `docs/DATA_DISCLAIMER_PLAN.md`, Phase 1c). */
+  noticeChoice: string
+  /** The choice as the row last had it (`undecided` for a new
+   *  dataset). The form sends `data_notice_id` only when the select
+   *  differs from this: a read gives an undecided dataset `null`, and
+   *  `null` sent back takes off a notice another admin assigned since
+   *  the form loaded (the follow-ups 1a leaves for 1c). */
+  noticeChoiceSaved: string
+  /** The node's library, options and the caller's role, once read.
+   *  Null until then, and for good on a node without notices: the
+   *  field appears only once the library holds an entry. */
+  noticeLibrary: DataNoticeLibrary | null
 }
 
 const FORMATS: ReadonlyArray<{ value: string; labelKey: FormatLabelKey }> = [
@@ -326,9 +355,12 @@ const FORM_SECTIONS: ReadonlyArray<{
 
 /** Map a server validation-error field to the section that holds it,
  *  so a failed save can jump the stepper to the offending field
- *  (otherwise an error in a hidden section is invisible). */
+ *  (otherwise an error in a hidden section is invisible). `metadata`
+ *  (a `concurrent_update` from the metadata validation) names no one
+ *  field, so it stays in the summary above the sections. */
 function sectionForField(field: string): string | null {
   if (field === 'abstract') return 'ds-section-abstract'
+  if (field === 'data_notice_id') return 'ds-section-licensing'
   if (field === 'thumbnail_ref' || field === 'legend_ref'
       || field === 'render_encoding' || field === 'color_scale') {
     return 'ds-section-media'
@@ -366,10 +398,25 @@ function buildSectionNav(activeSection: string, onSelect: (id: string) => void):
   return nav
 }
 
-/** The five publish-readiness requirements and whether the current
- *  form state satisfies each — the same fields `validateForPublish`
- *  enforces server-side, surfaced as a live checklist. */
+/** The publish-readiness requirements and whether the current form
+ *  state satisfies each — the same rules `validateForPublish` enforces
+ *  server-side, surfaced as a live checklist. The data-notice item
+ *  appears only on a node whose library holds an entry, where a
+ *  dataset may not publish undecided unless the node shows its default
+ *  on undecided datasets (the server enforces it either way). */
 function readinessItems(state: FormState): Array<{ labelKey: string; ready: boolean }> {
+  const library = state.noticeLibrary
+  const noticeItem =
+    library && library.notices.length > 0
+      ? [
+          {
+            labelKey: 'publisher.datasetForm.readiness.dataNotice',
+            ready:
+              state.noticeChoice !== 'undecided' ||
+              (undecidedShows(library) !== null && undecidedShows(library)?.problem !== 'unreadable'),
+          },
+        ]
+      : []
   return [
     { labelKey: 'publisher.datasetForm.readiness.title', ready: state.title.trim() !== '' },
     { labelKey: 'publisher.datasetForm.readiness.format', ready: state.format.trim() !== '' },
@@ -379,6 +426,7 @@ function readinessItems(state: FormState): Array<{ labelKey: string; ready: bool
       labelKey: 'publisher.datasetForm.readiness.license',
       ready: state.licenseSpdx.trim() !== '' || state.licenseStatement.trim() !== '',
     },
+    ...noticeItem,
   ]
 }
 
@@ -1456,6 +1504,151 @@ function licensingCard(state: FormState, update: () => void): HTMLElement {
   return card
 }
 
+/**
+ * The *Data notice* select in *Licensing & attribution*
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §Publisher portal): *No notice* plus
+ * each library entry, with what visitors will see previewed beneath in
+ * the public app's own strip. Null on a node whose library is empty.
+ *
+ * - **Undecided** is offered only while the dataset is undecided: no
+ *   write can make a dataset undecided again.
+ * - **An author** cannot take a notice off a dataset that shows one
+ *   (its assigned notice, or the default an undecided dataset shows),
+ *   so *No notice* is disabled there and the help says why. The server
+ *   decides; an unknown role disables nothing.
+ * - **An entry the library cannot read** shows visitors nothing, so it
+ *   cannot be chosen, unless the dataset already holds it.
+ * - **The refusals** arrive on `data_notice_id`: `forbidden` (taking a
+ *   notice off) and `concurrent_update`, where the form offers to save
+ *   again rather than reload, since the race was in the server's own
+ *   read and a reload would discard the edit.
+ */
+function dataNoticeField(
+  state: FormState,
+  preview: NoticePreview,
+  update: () => void,
+  saveAgain: () => void,
+): HTMLElement | null {
+  const library = state.noticeLibrary
+  if (!library || library.notices.length === 0) return null
+  const id = 'dataset-data-notice'
+  const wrap = document.createElement('div')
+  wrap.className = 'publisher-form-field publisher-form-notice'
+
+  const label = document.createElement('label')
+  label.className = 'publisher-form-label'
+  label.htmlFor = id
+  label.textContent = t('publisher.datasetForm.field.dataNotice')
+  wrap.appendChild(label)
+
+  // What visitors saw before this save: the removal gate's question.
+  const shownBefore = noticeShownFor(state.noticeChoiceSaved, library)
+  const authorBlocked =
+    library.role != null && !roleMayRemoveNotice(library.role) && shownBefore !== null
+
+  const select = document.createElement('select')
+  select.id = id
+  select.className = 'publisher-form-input'
+  const addOption = (value: string, text: string, disabled = false): void => {
+    const option = document.createElement('option')
+    option.value = value
+    option.textContent = text
+    option.disabled = disabled && value !== state.noticeChoice
+    select.appendChild(option)
+  }
+  if (state.noticeChoiceSaved === 'undecided' || state.noticeChoice === 'undecided') {
+    addOption(
+      'undecided',
+      undecidedShows(library)
+        ? t('publisher.datasetForm.dataNotice.undecidedDefault')
+        : t('publisher.datasetForm.dataNotice.undecided'),
+    )
+  }
+  addOption('none', t('publisher.datasetForm.dataNotice.none'), authorBlocked)
+  for (const entry of library.notices) {
+    const unreadable = entry.problem === 'unreadable'
+    addOption(
+      entry.id,
+      unreadable
+        ? t('publisher.datasetForm.dataNotice.unreadableEntry', { label: entry.label })
+        : entry.isDefault
+          ? t('publisher.datasetForm.dataNotice.defaultEntry', { label: entry.label })
+          : entry.label,
+      unreadable && entry.id !== state.noticeChoiceSaved,
+    )
+  }
+  select.value = state.noticeChoice
+  select.addEventListener('change', () => {
+    state.noticeChoice = select.value
+    update()
+  })
+
+  const describedBy: string[] = [`${id}-help`]
+  const help = document.createElement('p')
+  help.id = `${id}-help`
+  help.className = 'publisher-form-help'
+  help.textContent = t('publisher.datasetForm.help.dataNotice')
+  if (authorBlocked) {
+    const why = document.createElement('p')
+    why.id = `${id}-why`
+    why.className = 'publisher-form-help'
+    why.textContent = t('publisher.datasetForm.dataNotice.authorCannotRemove')
+    describedBy.push(why.id)
+    wrap.append(select, help, why)
+  } else {
+    wrap.append(select, help)
+  }
+
+  const error = findError(state.errors, 'data_notice_id')
+  if (error) {
+    select.setAttribute('aria-invalid', 'true')
+    describedBy.push(`${id}-err`)
+    const err = document.createElement('div')
+    err.id = `${id}-err`
+    err.className = 'publisher-form-error'
+    err.setAttribute('role', 'alert')
+    const message = document.createElement('p')
+    message.textContent =
+      error.code === 'concurrent_update'
+        ? t('publisher.datasetForm.dataNotice.concurrentUpdate')
+        : error.code === 'forbidden'
+          ? t('publisher.datasetForm.dataNotice.forbidden')
+          : error.message
+    err.appendChild(message)
+    if (error.code === 'concurrent_update') {
+      const again = document.createElement('button')
+      again.type = 'button'
+      again.className = 'publisher-button publisher-button-secondary publisher-form-notice-save-again'
+      again.textContent = t('publisher.datasetForm.dataNotice.saveAgain')
+      again.disabled = state.isSaving
+      again.addEventListener('click', saveAgain)
+      err.appendChild(again)
+    }
+    wrap.appendChild(err)
+  }
+  select.setAttribute('aria-describedby', describedBy.join(' '))
+
+  // What visitors will see: the strip itself, or a sentence saying
+  // there is nothing to see.
+  const shown = noticeShownFor(state.noticeChoice, library)
+  const previewHeading = document.createElement('p')
+  previewHeading.className = 'publisher-form-notice-preview-heading'
+  previewHeading.textContent = t('publisher.datasetForm.dataNotice.previewHeading')
+  wrap.appendChild(previewHeading)
+  if (shown && shown.problem !== 'unreadable') {
+    preview.show(entryAsNotice(shown), state.title.trim() || t('publisher.datasetForm.dataNotice.untitled'))
+    wrap.appendChild(preview.element)
+  } else {
+    const nothing = document.createElement('p')
+    nothing.className = 'publisher-form-help publisher-form-notice-preview-none'
+    nothing.textContent = shown
+      ? t('publisher.datasetForm.dataNotice.previewUnreadable')
+      : t('publisher.datasetForm.dataNotice.previewNone')
+    wrap.appendChild(nothing)
+  }
+  return wrap
+}
+
 interface RenderContext {
   mode: DatasetFormMode
   /** Existing dataset id (edit mode). Used to build the PUT URL
@@ -1527,6 +1720,9 @@ interface RenderContext {
      *  so there's no `*Format` companion the way `data` has. */
     thumbnailUploader?: HTMLElement
     legendUploader?: HTMLElement
+    /** The data-notice preview strip, built once per form mount so a
+     *  re-render keeps whether it is open (`dataNoticeField`). */
+    noticePreview?: NoticePreview
     /** Single-flight latch for the create-form draft mint. Holds the
      *  in-flight (or resolved) `ensureDraftId` promise so concurrent
      *  first-file picks across the data / thumbnail / legend slots
@@ -2359,6 +2555,9 @@ function renderForm(
   mediaEl.insertBefore(encodingEl, mediaEl.children[1] ?? null)
   mediaEl.insertBefore(dataUploadEl, encodingEl.nextSibling)
   const licensingEl = licensingCard(state, update)
+  ctx.lifecycle.noticePreview ??= createNoticePreview()
+  const noticeEl = dataNoticeField(state, ctx.lifecycle.noticePreview, update, () => void onSubmit())
+  if (noticeEl) licensingEl.appendChild(noticeEl)
   licensingEl.id = 'ds-section-licensing'
   licensingEl.dataset.section = 'ds-section-licensing'
   const timeEl = timeRangeCard(state)
@@ -2529,6 +2728,11 @@ function renderForm(
     // instead of carrying placeholder rows.
     if (state.keywords.length > 0) body.keywords = [...state.keywords]
     if (state.tags.length > 0) body.tags = [...state.tags]
+    // The notice only when the select changed (see `noticeChoiceSaved`),
+    // and never `undecided`, which no write can set.
+    if (state.noticeLibrary && state.noticeChoice !== state.noticeChoiceSaved && state.noticeChoice !== 'undecided') {
+      body.data_notice_id = state.noticeChoice
+    }
     return body
   }
 
@@ -2577,6 +2781,7 @@ function renderForm(
       // is no longer racing an unsaved encoding choice.
       state.dataEncodedWasSet = state.dataEncoded
       state.savedColorScale = state.dataEncoded ? state.colorScale : ''
+      if (state.noticeLibrary && state.noticeChoice !== 'undecided') state.noticeChoiceSaved = state.noticeChoice
       if (opts.navigateOnSuccess) {
         // On create, send the publisher straight to the edit page
         // (which mounts the asset uploader) rather than the read-only
@@ -2759,6 +2964,9 @@ function initialState(
       errors: [],
       topLevelError: null,
       topLevelErrorDetails: {},
+      noticeChoice: 'undecided',
+      noticeChoiceSaved: 'undecided',
+      noticeLibrary: null,
     }
   }
   const [startDate, startTime] = isoToDateTime(row.start_time)
@@ -2819,6 +3027,9 @@ function initialState(
     errors: [],
     topLevelError: null,
     topLevelErrorDetails: {},
+    noticeChoice: dataNoticeChoiceOf(row) ?? 'undecided',
+    noticeChoiceSaved: dataNoticeChoiceOf(row) ?? 'undecided',
+    noticeLibrary: null,
   }
 }
 
@@ -2856,7 +3067,7 @@ export function renderDatasetForm(
   }
   window.addEventListener(ROUTE_CHANGE_START_EVENT, onRouteStart)
 
-  renderForm(content, state, {
+  const ctx: RenderContext = {
     mode: options.mode,
     datasetId: options.initial?.id ?? null,
     isTranscoding: !!options.initial?.transcoding,
@@ -2878,5 +3089,22 @@ export function renderDatasetForm(
     // the initial literal type-complete before that first bind.
     ensureDraftId: async () => null,
     lifecycle,
+  }
+  renderForm(content, state, ctx)
+
+  // The data-notice field arrives with the library, after the first
+  // paint, so a slow or failed read never holds up the form; a failed
+  // read leaves the form as it was before notices (the server enforces
+  // the rules either way). A new dataset starts on the default entry,
+  // if there is one and the select is still untouched.
+  void fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn, withRole: true }).then(library => {
+    if (!library || library.notices.length === 0 || lifecycle.disposed) return
+    state.noticeLibrary = library
+    if (options.mode === 'create' && state.noticeChoice === 'undecided') {
+      const fallback = library.notices.find(n => n.isDefault && n.problem !== 'unreadable')
+      if (fallback) state.noticeChoice = fallback.id
+    }
+    if (state.isSaving) return
+    renderForm(content, state, ctx)
   })
 }

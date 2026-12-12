@@ -5203,3 +5203,24 @@
   margin-block-end: calc(1rem * var(--ui-scale));
   border-block-end: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
 }
+
+/* Data notices (docs/DATA_DISCLAIMER_PLAN.md, Phase 1c). The preview is
+   the public app's own strip (src/ui/dataNoticeUI.ts, data-notice.css),
+   set on a panel-like ground so it reads as it does on the globe. */
+.publisher-notice-preview {
+  max-inline-size: 26rem;
+  background: var(--glass-bg);
+  border: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
+  border-radius: calc(8px * var(--ui-scale));
+  overflow: hidden;
+}
+
+.publisher-form-notice-preview-heading {
+  margin-block: calc(0.5rem * var(--ui-scale)) calc(0.25rem * var(--ui-scale));
+  font-size: calc(0.75rem * var(--ui-scale));
+  font-weight: 600;
+}
+
+.publisher-form-notice-save-again {
+  margin-block-start: calc(0.4rem * var(--ui-scale));
+}
