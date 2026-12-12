@@ -577,6 +577,118 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     expect(editor.contains(document.activeElement)).toBe(true)
   })
 
+  it('keeps the editor open, editing the new entry, when the admin typed on while it saved', async () => {
+    const server = fakeServer({ notices: [] })
+    let answer: (() => void) | undefined
+    const held = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return new Promise<Response>(r => {
+          answer = () => r((server.fetchFn as unknown as typeof fetch)(input, init) as unknown as Response)
+        })
+      }
+      return (server.fetchFn as unknown as typeof fetch)(input, init)
+    }) as unknown as typeof fetch
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: held }))
+    button(card, '', 'Add a notice').click()
+    const type = (selector: string, value: string): void => {
+      const field = card.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!
+      field.value = value
+      field.dispatchEvent(new Event('input'))
+    }
+    type('input[id$="-label"]', 'PROVISIONAL')
+    type('textarea[id$="-text"]', 'Provisional data.')
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => answer !== undefined, 'the held save')
+    const label = card.querySelector<HTMLInputElement>('input[id$="-label"]')!
+    label.focus()
+    type('input[id$="-label"]', 'PROVISIONAL DATA')
+    answer!()
+    await until(() => status(card).textContent !== '', 'the save to land')
+    expect(status(card).textContent).toBe('Saved what the notice said when you pressed Save. Your changes since then are not saved yet.')
+    expect(card.querySelector<HTMLInputElement>('input[id$="-label"]')!.value).toBe('PROVISIONAL DATA')
+    expect(document.activeElement).toBe(card.querySelector('input[id$="-label"]'))
+    // Its next save updates the entry it made, rather than adding one.
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => server.sent.some(s => s.method === 'PUT'), 'the second save')
+    const put = server.sent.find(s => s.method === 'PUT')!
+    expect(put.url).toBe('/api/v1/publish/data-notices/NOTICE-NEW')
+    expect((put.body as { label: string }).label).toBe('PROVISIONAL DATA')
+  })
+
+  it('takes the library read after a save as the server\'s word over the save\'s answer', async () => {
+    // Another admin deletes the entry between this save and its read.
+    const server = fakeServer({
+      notices: [noticeEntry(), OTHER],
+      answer: s => {
+        if (s.method !== 'PUT') return undefined
+        server.state.notices = server.state.notices.filter(n => n.id !== OTHER.id)
+        return json(200, { notice: OTHER })
+      },
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit').click()
+    button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
+    await until(() => status(card).textContent !== '', 'the save to land')
+    expect(card.querySelector('[data-notice-id="NOTICE-EXP"]')).toBeNull()
+    expect(card.querySelector('[data-notice-id="NOTICE-GSL"]')).not.toBeNull()
+  })
+
+  it('keeps the picks when the server says the assignment names too many', async () => {
+    const server = fakeServer({
+      notices: [noticeEntry()],
+      undecidedDatasets: 1,
+      datasets: [{ id: 'DS-A', title: 'Sea ice' }],
+      answer: s =>
+        s.url.endsWith('/assign')
+          ? json(400, { errors: [{ field: 'datasetIds', code: 'too_many', message: 'Assign at most 500 datasets at a time.' }] })
+          : undefined,
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+    await until(() => card.querySelector('input[id*="-pick-"]') !== null, 'the dataset list')
+    card.querySelector<HTMLInputElement>('input[id*="-pick-"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-assign')!.click()
+    await until(() => status(card).textContent !== '', 'the refusal')
+    expect(status(card).textContent).toBe('You can assign up to 500 datasets at a time. Assign these, then pick the rest.')
+    expect(card.querySelector<HTMLInputElement>('input[id$="-pick-DS-A"]')!.checked).toBe(true)
+    expect(card.querySelector('.publisher-nodeprofile-notice-assign')!.textContent).toBe('Assign to 1 dataset')
+    // Not read again: nothing went away.
+    expect(server.sent.filter(s => s.url.startsWith('/api/v1/publish/datasets'))).toHaveLength(1)
+  })
+
+  it('refuses a tick past the assignment cap in the picker, and says so', async () => {
+    vi.resetModules()
+    vi.doMock('../../../types/data-notice', async importOriginal => ({
+      ...(await importOriginal<typeof import('../../../types/data-notice')>()),
+      DATA_NOTICE_ASSIGN_MAX: 1,
+    }))
+    try {
+      const { buildDataNoticeCard: build } = await import('./data-notice-card')
+      const server = fakeServer({
+        notices: [noticeEntry()],
+        undecidedDatasets: 2,
+        datasets: [
+          { id: 'DS-A', title: 'Sea ice' },
+          { id: 'DS-B', title: 'Sea level' },
+        ],
+      })
+      const card = mount(build({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+      button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…').click()
+      await until(() => card.querySelectorAll('input[id*="-pick-"]').length === 2, 'the dataset list')
+      card.querySelector<HTMLInputElement>('input[id$="-pick-DS-A"]')!.click()
+      const second = card.querySelector<HTMLInputElement>('input[id$="-pick-DS-B"]')!
+      second.click()
+      expect(second.checked).toBe(false)
+      expect(card.querySelector('.publisher-nodeprofile-notice-assign')!.textContent).toBe('Assign to 1 dataset')
+      expect(card.querySelector('[id$="-drawer-results-status"]')!.textContent).toBe(
+        'You can assign up to 1 datasets at a time. Assign these, then pick the rest.',
+      )
+    } finally {
+      vi.doUnmock('../../../types/data-notice')
+      vi.resetModules()
+    }
+  })
+
   it('leaves focus where it is when the admin has moved out of the card', async () => {
     let answer!: (r: Response) => void
     const server = fakeServer({ notices: [noticeEntry(), OTHER] })

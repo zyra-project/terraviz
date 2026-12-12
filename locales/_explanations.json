@@ -479,6 +479,7 @@
   "publisher.dataNotices.drawer.assign.one": "Button that gives the chosen data notice (or No notice) to every dataset ticked in the list. {count} is how many are ticked.",
   "publisher.dataNotices.drawer.assign.other": "Button that gives the chosen data notice (or No notice) to every dataset ticked in the list. {count} is how many are ticked.",
   "publisher.dataNotices.drawer.assignNeedsPick": "Hint beside the Assign button while no dataset in the list is ticked, saying why the button does nothing yet. Screen readers read it with the button.",
+  "publisher.dataNotices.drawer.tooMany": "Said when an admin ticks more datasets than one assignment may name. {max} is that limit (500). Keep it a number.",
   "publisher.datasets.tab.all": "Tab on the publisher's datasets list showing every lifecycle (drafts, published and retracted together). It appears only while the list is filtered by data notice.",
   "publisher.datasets.noticeFilter.all": "First option of the datasets list's Data notice filter: no filter, every dataset whatever its notice. Same word as the All tab if your language allows.",
   "publisher.dataNotices.editor.counterOver": "Live counter under the data notice editor's Label and Text fields once the text is longer than allowed. {count} is how many characters are typed, {max} the most allowed, {over} how many too many. Read aloud by screen readers as the admin types, so the words, not only the red colour, must say it is over.",
@@ -491,5 +492,6 @@
   "publisher.dataNotices.editor.everywhere": "Hint at the top of the editor for an existing data notice: the notice is shared, so a saved change shows on every dataset that uses it at once.",
   "publisher.datasets.noticeFilter.apply": "Button beside the datasets list's Data notice filter that reloads the list with the chosen filter. A short verb.",
   "publisher.datasetForm.readiness.dataNotice": "An item in the dataset form's Publish readiness checklist: the dataset's data notice is decided, or visitors are shown the node's default meanwhile. A short noun phrase, like the checklist's other items.",
-  "publisher.dataNotices.error.optionsUnread": "Status when an admin saves what undecided datasets show, but the node's stored settings could not be read when the page opened. Nothing was saved, so an unread setting is not overwritten."
+  "publisher.dataNotices.error.optionsUnread": "Status when an admin saves what undecided datasets show, but the node's stored settings could not be read when the page opened. Nothing was saved, so an unread setting is not overwritten.",
+  "publisher.dataNotices.savedStillEditing": "Said when a data notice was saved while the admin kept typing in it: what they had when they pressed Save is saved, and their later changes are still in the open editor, not saved yet."
 }

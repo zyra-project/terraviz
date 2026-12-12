@@ -830,6 +830,62 @@ describe('renderDatasetsPage: data notices', () => {
     expect(document.activeElement).toBe(content.querySelector('#publisher-datasets-row-P-delete'))
   })
 
+  it('draws nothing over the next page when a retract answers after the admin left', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?status=published')
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    mount.appendChild(announcer)
+    const live = dataset({ id: 'P', title: 'Live', published_at: '2026-04-30T12:00:00Z' })
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn((url: RequestInfo | URL) =>
+      String(url).includes('/retract')
+        ? new Promise<Response>(r => { answer = r })
+        : Promise.resolve(jsonResponse({ datasets: [live], next_cursor: null })),
+    )
+    const content = document.createElement('div')
+    mount.appendChild(content)
+    await render(content, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true, fetchCounts: false })
+    content.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => answer !== undefined, 'the held retract')
+    // The router draws another page into the same mount.
+    const elsewhere = document.createElement('p')
+    elsewhere.textContent = 'Another page'
+    content.replaceChildren(elsewhere)
+    answer(jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } }))
+    // The anchor: the retract's own announcement, made just before the
+    // page's list is told.
+    await until(() => announcer.textContent !== '', 'the retract to land')
+    expect(content.firstElementChild).toBe(elsewhere)
+    expect(content.querySelector('table')).toBeNull()
+  })
+
+  it('leaves focus where the admin went when a retract on All answers late', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GSL')
+    const live = dataset({
+      id: 'P',
+      title: 'Live',
+      published_at: '2026-04-30T12:00:00Z',
+      data_notice_id: 'NOTICE-GSL',
+      data_notice_decided_at: '2026-12-01T00:00:00Z',
+    })
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn((url: RequestInfo | URL) =>
+      String(url).includes('/retract')
+        ? new Promise<Response>(r => { answer = r })
+        : Promise.resolve(jsonResponse({ datasets: [live], next_cursor: null })),
+    )
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true, fetchCounts: false })
+    mount.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => answer !== undefined, 'the held retract')
+    const search = mount.querySelector<HTMLInputElement>('#publisher-datasets-search')!
+    search.focus()
+    answer(jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } }))
+    await until(() => mount.querySelector('.publisher-row-delete') !== null, 'the row drawn again')
+    expect(document.activeElement).toBe(search)
+  })
+
   it('keeps a filter choice not yet applied through a repaint', async () => {
     primeDataNotices({ notices: [noticeEntry()] })
     window.history.replaceState(null, '', '/publish/datasets?notice=undecided')

@@ -16,6 +16,7 @@
 
 import { createDataNoticeStrip, noticeIcon, operatorText, type DataNoticeStrip } from '../../dataNoticeUI'
 import {
+  DATA_NOTICE_ASSIGN_MAX,
   DATA_NOTICE_ICONS,
   DATA_NOTICE_LABEL_MAX_LEN,
   DATA_NOTICE_LANG_MAX_LEN,
@@ -139,6 +140,19 @@ function draftFrom(entry: DataNoticeEntry | null, library: DataNoticeLibrary): D
     icon: dataNoticeIconOrDefault(entry.icon),
     isDefault: entry.isDefault,
   }
+}
+
+/** Whether the draft still holds what a save sent, read the way the
+ *  save cleaned it, so a save that answers knows whether the admin typed
+ *  on while it was out. */
+function sameAsSent(draft: Draft, sent: DataNoticeInput): boolean {
+  return (
+    cleanDisplayLineInput(draft.label) === sent.label &&
+    cleanDisplayLineInput(draft.text) === sent.text &&
+    (draft.lang.trim() || DEFAULT_DATA_NOTICE_LANG) === sent.lang &&
+    draft.icon === sent.icon &&
+    draft.isDefault === sent.isDefault
+  )
 }
 
 /** The fields the editor draws an error under. */
@@ -299,13 +313,14 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
   /** Read the library again after a write, so usage and the default
    *  are the server's. A failed read keeps what the card had; a read
    *  whose settings failed keeps the options it had read before. */
-  const reload = async (): Promise<void> => {
+  const reload = async (): Promise<boolean> => {
     const fresh = await fetchDataNoticeLibrary({ fetchFn })
-    if (!fresh) return
+    if (!fresh) return false
     library =
       fresh.optionsRead === false && library.optionsRead !== false
         ? { ...fresh, options: library.options, optionsRead: library.optionsRead }
         : fresh
+    return true
   }
 
   const sessionOr = (res: { ok: false; kind: string }, fallback: string): void => {
@@ -894,7 +909,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           // The read first, with the save still flagged (see the
           // undecided save): a saved entry, one that went away, or a
           // default another admin moved.
-          if (res.ok || res.kind === 'not_found' || code === 'default_conflict') await reload()
+          const readOk = res.ok || res.kind === 'not_found' || code === 'default_conflict' ? await reload() : false
           inFlight.editor = false
           // Read after the last wait and before the state changes: this
           // editor still counts as the save's own while `editing` is its
@@ -903,13 +918,28 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           const stillMine = editing === mine
           if (res.ok) {
             const saved = res.data.notice
-            // The answer is the entry as stored, whatever the read said.
-            const others = saved.isDefault
-              ? library.notices.filter(n => n.id !== saved.id).map(n => (n.isDefault ? { ...n, isDefault: false } : n))
-              : library.notices.filter(n => n.id !== saved.id)
-            const at = library.notices.findIndex(n => n.id === saved.id)
-            const notices = at >= 0 ? library.notices.map(n => (n.id === saved.id ? saved : others.find(o => o.id === n.id)!)) : [...others, saved]
-            library = { ...library, notices }
+            // A read that landed is the server's word, and newer than this
+            // answer: another admin may have deleted the entry or moved the
+            // default since. The answer, the entry as stored, stands in
+            // only when the read failed.
+            if (!readOk) {
+              const others = saved.isDefault
+                ? library.notices.filter(n => n.id !== saved.id).map(n => (n.isDefault ? { ...n, isDefault: false } : n))
+                : library.notices.filter(n => n.id !== saved.id)
+              const at = library.notices.findIndex(n => n.id === saved.id)
+              const notices = at >= 0 ? library.notices.map(n => (n.id === saved.id ? saved : others.find(o => o.id === n.id)!)) : [...others, saved]
+              library = { ...library, notices }
+            }
+            if (stillMine && !sameAsSent(mine, body)) {
+              // Typed into while the save was out: the editor stays, with
+              // what is not saved yet, now editing the saved entry, so its
+              // next save updates it rather than adding another.
+              mine.id = saved.id
+              editorErrors = []
+              render()
+              say(t('publisher.dataNotices.savedStillEditing'))
+              return
+            }
             if (stillMine) {
               editing = null
               editorErrors = []
@@ -1056,6 +1086,13 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       ...matches.map(d => {
         const box = el('input', { type: 'checkbox', id: `${id}-pick-${d.id}`, checked: st.picks.has(d.id) })
         box.addEventListener('change', () => {
+          // One assignment names at most the server's cap: the tick past
+          // it is refused here, and said, rather than by the server.
+          if (box.checked && !st.picks.has(d.id) && st.picks.size >= DATA_NOTICE_ASSIGN_MAX) {
+            box.checked = false
+            sayResults(t('publisher.dataNotices.drawer.tooMany', { max: String(DATA_NOTICE_ASSIGN_MAX) }), true)
+            return
+          }
           if (box.checked) st.picks.set(d.id, d)
           else st.picks.delete(d.id)
           updateAssign()
@@ -1192,9 +1229,17 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       ).then(async res => {
         // The read first, with the assign still flagged (see the
         // undecided save).
-        if (res.ok || res.kind === 'validation') await reload()
+        // Over the cap is the one refusal that says nothing went away:
+        // the picks stay, and nothing is read again.
+        const tooMany = !res.ok && res.kind === 'validation' && res.errors.some(e => e.code === 'too_many')
+        if (res.ok || (res.kind === 'validation' && !tooMany)) await reload()
         inFlight.assign = false
         const elsewhere = focusIsElsewhere(st)
+        if (tooMany) {
+          updateAssign()
+          say(t('publisher.dataNotices.drawer.tooMany', { max: String(DATA_NOTICE_ASSIGN_MAX) }), true)
+          return
+        }
         if (res.ok) {
           const assigned = res.data.assigned
           if (drawerState === st) drawerState = null

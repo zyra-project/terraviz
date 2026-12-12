@@ -46,6 +46,7 @@
  */
 
 import {
+  DATA_NOTICE_ASSIGN_MAX,
   isDataNoticeIcon,
   parseDataNotice,
   validateDataNoticeFields,
@@ -57,8 +58,9 @@ import { isMissingDataNoticeSchema, RESOLVED_DATA_NOTICE_ID_SQL, UNDECIDED_DATA_
 import { newUlid } from './ulid'
 import type { PublishNoticeContext } from './validators'
 
-/** The most datasets one assignment may name (the plan's cap). */
-export const DATA_NOTICE_ASSIGN_MAX = 500
+/** The most datasets one assignment may name; it lives with the
+ *  shared notice types, so the portal's picker stops at the same cap. */
+export { DATA_NOTICE_ASSIGN_MAX }
 
 export type DataNoticeUndecided = 'none' | 'default'
 

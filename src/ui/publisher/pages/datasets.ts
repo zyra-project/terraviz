@@ -475,11 +475,17 @@ function renderTable(
             }
             if (tr.isConnected) {
               // Still on the All tab, now as a retracted row: its badge
-              // and its actions (Delete, now) are drawn again, and focus
-              // moves to the action that took Retract's place.
+              // and its actions (Delete, now) are drawn again. Focus moves
+              // to the action that took Retract's place only if it was
+              // still in this row, or was lost; an admin who has moved to
+              // the search box or the filter stays there.
+              const active = document.activeElement
+              const focusWasHere = !active || active === document.body || tr.contains(active)
               const again = buildRow(d)
               tr.replaceWith(again)
-              ;(again.querySelector<HTMLElement>('.publisher-row-delete') ?? again.querySelector<HTMLElement>('.publisher-row-edit'))?.focus()
+              if (focusWasHere) {
+                ;(again.querySelector<HTMLElement>('.publisher-row-delete') ?? again.querySelector<HTMLElement>('.publisher-row-edit'))?.focus()
+              }
             }
             onChanged(d, false)
           })
@@ -600,6 +606,16 @@ interface PageState {
    *  the New-draft button's presence. Defaults true (fail-open); flipped
    *  off when the `/me` probe resolves as a non-authoring role. */
   canCreate: boolean
+  /** The shell this page last drew, or null before the first. Once the
+   *  mount no longer holds it, the admin has left the page, and a late
+   *  answer (a retract, the counts, the role) must not draw over
+   *  whatever page is there now. */
+  shell: HTMLElement | null
+}
+
+/** Whether this page is still the one on screen. */
+function stillShown(content: HTMLElement, state: PageState): boolean {
+  return state.shell === null || content.contains(state.shell)
 }
 
 /**
@@ -723,6 +739,8 @@ function renderListShell(
    *  filter's Apply). */
   focusOverride: string | null = null,
 ): void {
+  // A late repaint for a page the admin has left draws nothing.
+  if (!stillShown(content, state)) return
   // A repaint (the tab counts or the role arriving, Load more) builds
   // every control again: note which one had focus, and its caret, to
   // put back after.
@@ -752,6 +770,7 @@ function renderListShell(
     if (noticeFilter) shell.appendChild(noticeFilter)
     shell.appendChild(renderEmpty(state.status, state.notice))
     content.replaceChildren(shell)
+    state.shell = shell
     restoreFocus(content, focusOverride ?? keepFocus, caret)
     return
   }
@@ -787,8 +806,9 @@ function renderListShell(
       if (removed) state.datasets = state.datasets.filter(d => d !== changed)
       // This table still on the page: the row is already drawn as it
       // is, and the count says what is left. One a repaint replaced
-      // while the write was out: draw the page again from the list.
-      if (table.isConnected) applyFilter()
+      // while the write was out: draw the page again from the list,
+      // unless the admin has left the page (`renderListShell` checks).
+      if (content.contains(table)) applyFilter()
       else renderListShell(content, state, options)
     },
   )
@@ -839,6 +859,8 @@ function renderListShell(
           { fetchFn: options.fetchFn, sleep: options.sleep },
         )
         state.isLoadingMore = false
+        // Left the page while the read was out: draw nothing.
+        if (!stillShown(content, state)) return
         if (result.ok) {
           state.datasets = state.datasets.concat(result.data.datasets)
           state.nextCursor = result.data.next_cursor
@@ -864,6 +886,7 @@ function renderListShell(
   }
 
   content.replaceChildren(shell)
+  state.shell = shell
   restoreFocus(content, focusOverride ?? keepFocus, caret)
 }
 
@@ -947,6 +970,7 @@ export async function renderDatasetsPage(
     counts: null,
     search: '',
     canCreate: true,
+    shell: null,
   }
   const shellOptions = {
     confirm: options.confirm,
