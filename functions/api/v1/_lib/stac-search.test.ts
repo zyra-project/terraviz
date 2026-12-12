@@ -127,16 +127,16 @@ describe('STAC Item Search', () => {
     try {
       sqlite.exec("UPDATE datasets SET slug='frame-sequence',frame_count=2,frame_extension='png',frame_source_filenames_ref='r2:manifest.json',period='P1D',format='video/mp4'")
       sqlite.prepare('UPDATE datasets SET source_digest=?').run(`sha256:${'c'.repeat(64)}`)
-      expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
+      expect(await publishDataset(env, ids[0], { actor: null })).toMatchObject({ ok: true })
       const page = async () => await (await serveStac(new Request(`${root}/search?datetime=2026-01-02T00:00:00Z`), env)).json() as Page
       expect((await page()).features.map(item => item.properties.datetime)).toEqual(['2026-01-02T00:00:00.000Z'])
       const browse = async () => await (await serveStac(new Request(`${root}/collections/NODE000-${ids[0]}/items`), env)).json() as Page
       const search = async () => await (await serveStac(new Request(`${root}/search?collections=NODE000-${ids[0]}`), env)).json() as Page
       expect((await browse()).features).toHaveLength(2)
       const source = sqlite.prepare('SELECT source_digest FROM datasets WHERE id=?').get(ids[0]) as { source_digest: string | null }
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
         id: 'retranscode', claimed_digest: source.source_digest,
-      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).toBe(1)
+      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).changes).toBe(1)
       expect((await search()).features).toEqual((await browse()).features)
       expect((await search()).features).toHaveLength(2)
       const saved = (await browse()).features
@@ -201,12 +201,12 @@ describe('STAC Item Search', () => {
         SELECT 'WF','PUB','Recurring','{}','{}','P1D',id,'2026-01-01','2026-01-01' FROM datasets`)
       sqlite.prepare("UPDATE datasets SET slug='workflow-output',format='video/mp4',data_ref=?,source_digest=? WHERE id=?")
         .run(`r2:videos/${ids[0]}/01ARZ3NDEKTSV4RRFFQ69G5FAV/master.m3u8`, digest, ids[0])
-      expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
+      expect(await publishDataset(env, ids[0], { actor: null })).toMatchObject({ ok: true })
       const before = await readStacPublication(env)
       expect(before.products).toHaveLength(1)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB!, ids[0], {
         id: 'retranscode', claimed_digest: digest,
-      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).toBe(1)
+      } as Parameters<typeof stampTranscodingForVideoSource>[2], '2026-10-05T00:00:00Z')).changes).toBe(1)
       const browse = await (await serveStac(new Request(`${root}/collections/NODE000-${ids[0]}/items`), env)).json() as Page
       const search = await (await serveStac(new Request(`${root}/search?collections=NODE000-${ids[0]}`), env)).json() as Page
       expect(browse.features).toHaveLength(1)
@@ -240,7 +240,7 @@ describe('STAC Item Search', () => {
       CATALOG_R2: { get: async () => ({ text: async () => JSON.stringify(manifest) }) } as unknown as R2Bucket }
     try {
       sqlite.prepare("UPDATE datasets SET slug='long-frame-sequence',frame_count=?,frame_extension='png',frame_source_filenames_ref='r2:manifest.json',period='P1D',format='video/mp4',end_time='2036-01-01T00:00:00Z'").run(count)
-      expect(await publishDataset(env, ids[0])).toMatchObject({ ok: true })
+      expect(await publishDataset(env, ids[0], { actor: null })).toMatchObject({ ok: true })
       const ring = Array.from({ length: MAX_INTERSECTS_POSITIONS - 1 }, (_, index) => {
         const angle = index * 2 * Math.PI / (MAX_INTERSECTS_POSITIONS - 1)
         return [Math.cos(angle), Math.sin(angle)]

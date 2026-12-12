@@ -30,6 +30,7 @@
 
 import { fetchFeatures, renderFeatureDisabledCard } from '../features'
 import { t } from '../../../i18n'
+import { httpUrlOrNull } from '../../domUtils'
 import { publisherGet, publisherSend, handleSessionError } from '../api'
 import { buildErrorCard, type ErrorKind } from '../components/error-card'
 import { FEED_PRESET_CATEGORIES, presetsForCategory, type FeedPresetCategory } from '../feed-presets'
@@ -357,13 +358,18 @@ function renderConsole(
         }
         const list = el('ul', { className: 'publisher-feeds-preview-list' })
         for (const item of items) {
-          const link = el('a', {
-            className: 'publisher-feeds-preview-title',
-            textContent: item.title,
-            href: item.url,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          })
+          // A third-party feed's link: held to http(s) here as well as on
+          // the server, and an item without one is a title with no link.
+          const href = httpUrlOrNull(item.url)
+          const link = href
+            ? el('a', {
+              className: 'publisher-feeds-preview-title',
+              textContent: item.title,
+              href,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            })
+            : el('span', { className: 'publisher-feeds-preview-title', textContent: item.title })
           const li = el('li', { className: 'publisher-feeds-preview-item' }, [link])
           if (item.publishedAt) {
             li.append(el('span', { className: 'publisher-feeds-preview-date', textContent: item.publishedAt.slice(0, 10) }))

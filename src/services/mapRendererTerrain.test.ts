@@ -5,8 +5,9 @@
  * `MapRenderer.toggleTerrain` against a fake map: it reports whether
  * terrain is drawn after the call, applies whenever MapLibre's own
  * precondition holds, and keeps MapLibre's terrain mesh and the earth
- * layer's effects sphere in step, including for a layer built after
- * terrain was turned on.
+ * layer's effects sphere (and with it a volume's floor) in step,
+ * including for a layer built after terrain was turned on, and tells
+ * the panel's listener only when what is drawn changed.
  *
  * The Tools menu's button reads that report, so a wrong one here is a
  * button saying "on" over a flat globe.
@@ -64,6 +65,7 @@ type FakeMap = ReturnType<typeof fakeMap>
 type Internals = {
   map: unknown
   earthLayer: unknown
+  onTerrainChange: (() => void) | null
   projection: string
   buildGlobeLayers(container: HTMLElement, trigger: 'load' | 'deadline'): void
 }
@@ -212,5 +214,47 @@ describe('buildGlobeLayers and terrain', () => {
     r.toggleTerrain(false)
     build(r, 'load')
     expect(earthLayer.setTerrainExaggeration).not.toHaveBeenCalled()
+  })
+})
+
+describe('the terrain change listener', () => {
+  const listen = (r: MapRenderer, fn: () => void) => {
+    (r as unknown as Internals).onTerrainChange = fn
+  }
+
+  it('hears each change after it is drawn, and the factor already changed', () => {
+    // What the listener reads is what a volume's chip shows, so it must
+    // be the new value, not the one before the change.
+    const r = rendererWith(fakeMap())
+    const seen: number[] = []
+    listen(r, () => seen.push(r.terrainExaggeration()))
+    expect(r.terrainExaggeration()).toBe(0)
+
+    r.toggleTerrain(true)
+    r.toggleTerrain(true)
+    r.toggleTerrain(false)
+
+    expect(seen).toEqual([5, 0])
+  })
+
+  it('hears nothing when the change is refused', () => {
+    const map = fakeMap({ parsed: false })
+    const r = rendererWith(map)
+    const heard = vi.fn()
+    listen(r, heard)
+
+    expect(r.toggleTerrain(true)).toBe(false)
+    expect(heard).not.toHaveBeenCalled()
+    expect(r.terrainExaggeration()).toBe(0)
+  })
+
+  it('turns terrain on whatever its listener does', () => {
+    const map = fakeMap()
+    const r = rendererWith(map)
+    listen(r, () => { throw new Error('the legend failed') })
+
+    expect(r.toggleTerrain(true)).toBe(true)
+    expect(map.setTerrain).toHaveBeenCalledOnce()
+    expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
   })
 })

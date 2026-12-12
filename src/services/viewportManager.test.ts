@@ -99,9 +99,11 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     /** The canvas name the manager last set. */
     description = ''
     setCanvasDescription(text: string) { this.description = text }
-    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void }) {
+    onTerrainChange: (() => void) | null = null
+    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void; onTerrainChange?: () => void }) {
       this.onContextLost = options?.onContextLost ?? null
       this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
+      this.onTerrainChange = options?.onTerrainChange ?? null
     }
     getMap(): FakeMap { return this._map }
     dispose() {}
@@ -137,7 +139,7 @@ vi.mock('./mapRenderer', () => ({
 // Imports after mocks
 // ---------------------------------------------------------------------------
 
-import { ViewportManager, activePanelAnnouncement, clampLayoutToPanelBudget, globeLabel } from './viewportManager'
+import { ViewportManager, activePanelAnnouncement, clampLayoutToPanelBudget, globeLabel, markIndicatorNotice } from './viewportManager'
 import { setActiveMapRenderer } from './mapRenderer'
 
 // ---------------------------------------------------------------------------
@@ -456,6 +458,16 @@ describe('ViewportManager callbacks', () => {
     vm.init(grid, '2h', { onAutoRotateStopped })
     ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onAutoRotateStopped?.()
     expect(onAutoRotateStopped).toHaveBeenCalledOnce()
+    vm.dispose()
+  })
+
+  it('passes on a terrain change with the panel it came from', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    const onTerrainChange = vi.fn()
+    vm.init(grid, '2h', { onTerrainChange })
+    ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onTerrainChange?.()
+    expect(onTerrainChange).toHaveBeenCalledWith(1)
     vm.dispose()
   })
 
@@ -921,6 +933,33 @@ describe('ViewportManager.setPanelLegend', () => {
     const legend = grid.querySelector('.panel-legend') as HTMLButtonElement
     legend.click()
     expect(onClick).toHaveBeenCalledTimes(1)
+    // The button is handed over so the legend modal can return focus to
+    // it: a mouse click does not focus a button in Safari.
+    expect(onClick).toHaveBeenCalledWith(legend)
+    vm.dispose()
+  })
+
+  it('cancels a held key\'s repeats, so closing the modal onto it cannot reopen it', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    vm.setPanelLegend(0, 'https://example.com/legend.png', { onClick: vi.fn() })
+
+    const legend = grid.querySelector('.panel-legend') as HTMLButtonElement
+    const press = (key: string, repeat: boolean) => {
+      const ev = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      legend.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    // A native button clicks on each repeated Enter; cancelling the
+    // keydown is what stops it. The first press is left alone.
+    expect(press('Enter', true)).toBe(true)
+    expect(press(' ', true)).toBe(true)
+    expect(press('Enter', false)).toBe(false)
+    // A fresh Space keydown is what makes a button active for the click
+    // on keyup, so cancelling it would lose the press.
+    expect(press(' ', false)).toBe(false)
+    expect(press('Tab', true)).toBe(false)
     vm.dispose()
   })
 
@@ -1257,6 +1296,38 @@ describe('globeLabel', () => {
   it('numbers a globe when there are several', () => {
     expect(globeLabel({ surface: 'Clouds', volume: 'Smoke' }, 1, 4))
       .toBe('Panel 2 of 4: Clouds, with Smoke in 3D')
+  })
+
+  it("names the data notice the panel's dataset carries, beside that dataset", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', icon: 'research' as const }
+    expect(globeLabel({ surface: 'HRRR Smoke', volume: null, notice }, 1, 4))
+      .toBe('Panel 2 of 4: HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
+    expect(globeLabel({ surface: 'HRRR Smoke', volume: 'Smoke', notice }, 0, 1))
+      .toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY, with Smoke in 3D')
+  })
+})
+
+describe('markIndicatorNotice', () => {
+  it("puts the notice's icon on the indicator, swaps it, and takes it off", () => {
+    const indicator = document.createElement('button')
+    indicator.textContent = '2'
+    markIndicatorNotice(indicator, { icon: 'research' })
+    const first = indicator.querySelector('svg')!
+    expect(first.classList.contains('data-notice-icon--research')).toBe(true)
+    expect(first.getAttribute('aria-hidden')).toBe('true')
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(true)
+    expect(indicator.textContent).toBe('2')
+
+    markIndicatorNotice(indicator, { icon: 'research' })
+    expect(indicator.querySelector('svg')).toBe(first)
+
+    markIndicatorNotice(indicator, { icon: 'info' })
+    expect(indicator.querySelectorAll('svg')).toHaveLength(1)
+    expect(indicator.querySelector('svg')!.classList.contains('data-notice-icon--info')).toBe(true)
+
+    markIndicatorNotice(indicator, null)
+    expect(indicator.querySelector('svg')).toBeNull()
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(false)
   })
 })
 

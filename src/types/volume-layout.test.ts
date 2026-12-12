@@ -32,7 +32,9 @@ import {
   rasterRect,
   readVolumeHeaderBits,
   slotOrigin,
+  surfaceLayer,
   VOLUME_HEADER_BITS,
+  volumeLayerCount,
   VOLUME_LAYOUT_MAX_CHARS,
   type VolumeLayout,
 } from './volume-layout'
@@ -324,6 +326,15 @@ describe('addressing', () => {
     const l = parsed(native8k())
     expect(levelsInFrame(l, 0)).toEqual([0, 2, 4, 6, 8, 10, 12, 14])
     expect(levelsInFrame(l, 1)).toEqual([1, 3, 5, 7, 9, 11, 13])
+  })
+
+  it('puts the surface tile in the array layer after the levels', () => {
+    const l = parsed(native8k())
+    expect(surfaceLayer({ ...l, surfaceTile: undefined })).toBeNull()
+    expect(volumeLayerCount({ ...l, surfaceTile: undefined })).toBe(l.levels.length)
+    const ground = { ...l, surfaceTile: { at: { frame: 1, slot: 7 }, vmin: -100, vmax: 4400 } }
+    expect(surfaceLayer(ground)).toBe(l.levels.length)
+    expect(volumeLayerCount(ground)).toBe(l.levels.length + 1)
   })
 
   it('stores a transposed tile on its side', () => {

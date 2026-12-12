@@ -138,6 +138,10 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+/** How much the 3D terrain is exaggerated: MapLibre draws it at this,
+ *  and the earth layer lifts its effects sphere and a volume's floor by
+ *  the same, so the two must never be handed different numbers. */
+const TERRAIN_EXAGGERATION = 5
 
 /**
  * Marks a camera move made to keep a panel in step with another
@@ -414,6 +418,7 @@ export class MapRenderer implements GlobeRenderer {
    *  that changed nothing is not reported as a settle. */
   private lastRest: string | null = null
   private onAutoRotateStopped: (() => void) | null = null
+  private onTerrainChange: (() => void) | null = null
   private rotationRate = 1.0 // 1.0 = default (30° per 10s)
   private earthLayer: EarthTileLayerControl | null = null
   /** The volume on this globe and how it is drawn, kept here as well as
@@ -503,6 +508,9 @@ export class MapRenderer implements GlobeRenderer {
        *  showing it on can say it is off: the Tools menu's button stayed
        *  pressed, and its next press turned rotation back on. */
       onAutoRotateStopped?: () => void
+      /** Called when this globe's 3D terrain turns on or off, so a
+       *  volume's chip, which gives the terrain's factor, is redrawn. */
+      onTerrainChange?: () => void
       /** MapLibre projection. Defaults to `'globe'` for the main
        *  3D globe; the §6.9 catalog Map view passes `'mercator'`
        *  for a flat world map. */
@@ -514,6 +522,7 @@ export class MapRenderer implements GlobeRenderer {
     this.slotIndex = options?.slotIndex ?? 0
     this.getLayerId = options?.getLayerId ?? null
     this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
+    this.onTerrainChange = options?.onTerrainChange ?? null
     this.projection = options?.projection ?? 'globe'
 
     // Inject dark popup styles (idempotent — skips if already present)
@@ -767,6 +776,11 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    // Terrain turned on before this layer existed (the style parses a
+    // frame after construction, the layer waits for `load` or its
+    // deadline), so its effects sphere and a volume's floor are lifted
+    // to the mesh MapLibre is drawing.
+    if (this.isTerrainEnabled()) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
 
     // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
@@ -788,13 +802,6 @@ export class MapRenderer implements GlobeRenderer {
     // it that rises past the limb, and after the labels, since whatever on
     // the ground a column covers on screen lies behind it.
     this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
-
-    // Terrain turned on before the layer existed (the style parses a
-    // frame after construction, the layer waits for `load`), so its
-    // effects sphere is inflated to cover the mesh MapLibre is drawing.
-    if (this.isTerrainEnabled()) {
-      this.earthLayer.setTerrainExaggeration(MapRenderer.TERRAIN_EXAGGERATION)
-    }
 
     // A volume set before the layer existed.
     if (this.volume) {
@@ -1096,10 +1103,6 @@ export class MapRenderer implements GlobeRenderer {
     return this.graphicsLost
   }
 
-  /** How far terrain is stretched when it is on. MapLibre's mesh and the
-   *  earth layer's effects sphere must use the same number. */
-  private static readonly TERRAIN_EXAGGERATION = 5
-
   /** Whether 3D terrain is drawn, as MapLibre has it rather than as it
    *  was last asked for: a `setTerrain` that does not apply need not
    *  throw (a spec that fails validation is reported as an event). */
@@ -1129,7 +1132,9 @@ export class MapRenderer implements GlobeRenderer {
    *
    * MapLibre's terrain mesh and the earth layer's effects sphere change
    * together, here and nowhere else; `buildGlobeLayers` seeds a layer
-   * built after terrain was turned on.
+   * built after terrain was turned on. `onTerrainChange` hears of a
+   * change only when what is drawn changed, so a refused request does
+   * not redraw a volume's chip for a factor that did not move.
    */
   toggleTerrain(enabled?: boolean): boolean {
     if (!this.map) return false
@@ -1137,13 +1142,28 @@ export class MapRenderer implements GlobeRenderer {
     const target = enabled ?? !drawn
     if (target === drawn) return drawn
     try {
-      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration: MapRenderer.TERRAIN_EXAGGERATION } : null)
+      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration: TERRAIN_EXAGGERATION } : null)
     } catch (err) {
       logger.warn('[MapRenderer] 3D terrain not changed:', err)
     }
     const now = this.isTerrainEnabled()
-    this.earthLayer?.setTerrainExaggeration(now ? MapRenderer.TERRAIN_EXAGGERATION : 0)
+    this.earthLayer?.setTerrainExaggeration(now ? TERRAIN_EXAGGERATION : 0)
+    if (now !== drawn) {
+      // Isolated, so a listener that throws cannot stop the caller's loop
+      // over panels partway, leaving the rest untoggled.
+      try {
+        this.onTerrainChange?.()
+      } catch (err) {
+        logger.warn('[MapRenderer] terrain change listener failed:', err)
+      }
+    }
     return now
+  }
+
+  /** The factor this globe draws its 3D terrain at, 0 with terrain off:
+   *  the number the volume's floor is lifted by, and the chip gives. */
+  terrainExaggeration(): number {
+    return this.isTerrainEnabled() ? TERRAIN_EXAGGERATION : 0
   }
 
   /** Toggle auto-rotation and return the new state. */

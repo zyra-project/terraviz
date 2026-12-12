@@ -15,7 +15,8 @@
  * Sixteen would be the wrong trade in this repository specifically. 526 of its
  * 540 non-test source files open with a doc comment explaining what the file is
  * for, and those comments are the thing that makes a 305,000-line codebase
- * navigable — the module map in CLAUDE.md is an index *into* them. Pushing
+ * navigable — the module maps (docs/SPA_MODULES.md and its siblings) are an
+ * index *into* them. Pushing
  * every one sixteen lines down to make room for identical legal text works
  * against the project's own documentation discipline, and across ~900 covered
  * files it would add ~14,000 lines nobody reads twice. Two lines buy the same

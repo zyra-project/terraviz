@@ -11,7 +11,7 @@
 
 import type { ChatMessage, ChatAction, ChatSession, DocentConfig, MapViewContext, ReadingLevel, FeedbackRating, FeedbackPayload } from '../types'
 import type { Dataset } from '../types'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { onOrbitWithdrawn } from '../services/orbitAvailability'
 import { createMessageId } from '../services/docentEngine'
 import { processMessage, loadConfig, loadConfigWithKey, saveConfig, testConnection, getDefaultConfig, isLocalDev, IS_TAURI, captureViewContext } from '../services/docentService'
@@ -25,6 +25,7 @@ import { ensureLoaded as ensureQALoaded } from '../services/qaService'
 import { fetchModels } from '../services/llmProvider'
 import { isAvailable as isAppleIntelligenceAvailable } from '../services/appleIntelligenceProvider'
 import { setLogLevel, logger } from '../utils/logger'
+import { isMobile } from '../utils/deviceCapability'
 import { emit, startDwell, type DwellHandle } from '../analytics'
 import { enMessages, t, getLocale, type MessageKey } from '../i18n'
 import { resolveSttEngine, resolveTtsEngine, resolveStreamingSttEngine, voiceSupportForLocale, splitIntoSpokenChunks, baseLanguage, listVoiceLanguageOptions, type SttSession, type TtsEngine } from '../services/voiceService'
@@ -87,11 +88,18 @@ export interface ChatCallbacks {
 let callbacks: ChatCallbacks | null = null
 let messages: ChatMessage[] = []
 let isOpen = false
+/** What opened Orbit, for a close to hand focus back to
+ *  (`focusLeavingChat`): the control pressed, where Orbit's own
+ *  listeners know it; the Tools button for Orbit settings; else, for an
+ *  open the page asks for, the control with focus (`openerFromFocus`).
+ *  Null for the dataset prompt, which goes as Orbit opens, where no
+ *  control had focus, and while the panel is closed. */
+let chatOpener: HTMLElement | null = null
 let isStreaming = false
 let settingsOpen = false
 let datasetPromptTimer: ReturnType<typeof setTimeout> | null = null
 /** Tier B dwell handle for the chat panel — non-null while the
- * panel is open. Started in openChat(), stopped in closeChat().
+ * panel is open. Started in openChat(), stopped in hideChat().
  * Tier-gated at emit time by the dwell helper, so wiring is
  * unconditional here. */
 let chatDwellHandle: DwellHandle | null = null
@@ -352,6 +360,16 @@ function degradedBadgeText(reason: DegradedReason): string {
  * Open the chat panel.
  */
 export function openChat(): void {
+  openChatFrom(openerFromFocus())
+}
+
+/**
+ * `openChat`, naming the control that opened it, for `focusLeavingChat`
+ * to hand focus back to: the control pressed, where Orbit's own
+ * listeners know it, since a press need not move focus there; else
+ * `openerFromFocus`.
+ */
+function openChatFrom(opener: HTMLElement | null): void {
   if (!orbitAvailable) return
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
@@ -360,6 +378,7 @@ export function openChat(): void {
   if (!isOpen && !chatDwellHandle) {
     chatDwellHandle = startDwell('chat')
   }
+  if (!isOpen) chatOpener = opener
   isOpen = true
   panel.classList.remove('hidden')
   // Pre-load Q&A knowledge base (fire-and-forget)
@@ -380,6 +399,12 @@ export function openChat(): void {
   }
   scrollToBottom()
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  // A question left in the input while the panel was hidden
+  // (`offerChat`) was sized as nothing; size it now it shows.
+  if (input?.value) {
+    input.style.height = 'auto'
+    input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+  }
   input?.focus()
   callbacks?.announce(t('chat.announce.opened'))
 }
@@ -393,7 +418,10 @@ export function openChat(): void {
  */
 export function openChatSettings(): void {
   if (!orbitAvailable) return
-  openChat()
+  // The menu item closes its menu as it opens Orbit, taking itself
+  // away, so the menu's own button stands in for it, as it does when
+  // Credits closes.
+  openChatFrom(document.getElementById('tools-menu-toggle'))
   if (!settingsOpen) {
     toggleSettings()
   } else {
@@ -405,13 +433,171 @@ export function openChatSettings(): void {
 }
 
 /**
- * Close the chat panel.
+ * Close the chat panel, moving focus out of it if it was there.
  */
 export function closeChat(): void {
+  closeChatReturningFocus(false)
+}
+
+/** `closeChat`, for a press on one of Orbit's controls, which need not
+ *  have put focus on it (`focusLeavingChat`), with `prefer` tried
+ *  first. */
+function closeChatReturningFocus(pressed: boolean, prefer?: readonly (HTMLElement | null)[]): void {
+  const returnFocus = focusLeavingChat(pressed)
+  hideChat(t('chat.announce.closed'))
+  returnFocus?.(prefer)
+}
+
+/** Orbit's button, or the browse panel's, pressed: opened from it, or
+ *  closed back to it. */
+function toggleChatFrom(control: HTMLElement): void {
+  if (isOpen) closeChatReturningFocus(true, [control])
+  else openChatFrom(control)
+}
+
+/**
+ * For an open the page asks for, with no control to name: the element
+ * with focus, if that is a control outside the panel. Not a text
+ * field: focus left in one is where the visitor was typing, not what
+ * opened Orbit (a tap on the browse panel's no-results hint leaves it
+ * in the search), and handing focus back to one raises a touch
+ * keyboard.
+ */
+function openerFromFocus(): HTMLElement | null {
+  const active = document.activeElement
+  const panel = document.getElementById('chat-panel')
+  if (!(active instanceof HTMLElement) || !panel) return null
+  // Inside the panel, or around it: the page, or the globe's main
+  // region, which a click focuses (`isOnPage`).
+  if (panel.contains(active) || active.contains(panel)) return null
+  return isTextEntry(active) ? null : active
+}
+
+/** Input types that take no typing, so raise no keyboard. */
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'])
+
+function isTextEntry(el: HTMLElement): boolean {
+  if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
+  return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type)
+}
+
+/**
+ * Called just before the panel hides. Hiding it with focus inside, on
+ * its close button above all, takes the focused control away and drops
+ * focus to the page, leaving a keyboard or screen-reader visitor
+ * nowhere (WCAG 2.4.3). So this returns what puts focus back, to call
+ * once the panel is hidden: on the first of `prefer` that can take it,
+ * else the control that opened Orbit, else the browse panel's Orbit
+ * button (where that panel is open), Orbit's own button, where
+ * `rescueFocusFromOrbit` falls back to, and last the globe's main
+ * region: in an embed every other candidate can be hidden.
+ *
+ * `pressed` is for a press on one of Orbit's controls: its close
+ * button, Compare in Browse, or its two buttons. That press need not
+ * have put focus on the control (`isOnPage`), so for a press, focus on
+ * the page counts as in the panel. Not for the page's own closes,
+ * which also find focus there, and leave it.
+ *
+ * Null where focus is elsewhere: the page also closes Orbit to clear
+ * the way for something the visitor did (the dataset details, a tour,
+ * Help), and focus belongs where that left it.
+ */
+function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | null)[]) => void) | null {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return null
+  const active = document.activeElement
+  if (!panel.contains(active) && !(pressed && isOnPage(active, panel))) return null
+  const opener = chatOpener
+  return (prefer = []) => {
+    const candidates = [
+      ...prefer,
+      opener,
+      document.getElementById('browse-chat-btn'),
+      document.getElementById('chat-trigger'),
+      document.getElementById('tools-menu-toggle'),
+      document.getElementById('browse-search'),
+    ]
+    for (const el of candidates) {
+      if (!canReturnFocusTo(el)) continue
+      el.focus()
+      if (document.activeElement === el) return
+    }
+    // Covered or not: something over the globe beats focus left on
+    // the hidden panel, which falls to the page.
+    document.getElementById('container')?.focus()
+  }
+}
+
+/**
+ * Whether focus is on the page around the panel rather than on any
+ * control: on the page itself, or on an element the panel sits inside.
+ * Where a press leaves it. Safari and Firefox on macOS do not focus a
+ * button that is clicked, nor iOS one that is tapped; they focus the
+ * nearest ancestor that takes focus, and where there is none, the
+ * page. For the panel's controls and Orbit's own button that ancestor
+ * is the globe's main region (`#container`, `tabindex="-1"`); the
+ * browse panel's Orbit button sits outside it and has none, so a press
+ * there leaves the page. A click on a reply's text lands on the main
+ * region in every browser. And after a reply sent with Enter, focus is
+ * on the page, since sending disables the input it was in; sent with a
+ * click on Send in Safari, on the main region.
+ */
+function isOnPage(active: Element | null, panel: HTMLElement): boolean {
+  return !active || active.contains(panel)
+}
+
+/**
+ * Whether `el` is shown, so focus put on it is somewhere a visitor can
+ * see. A hidden control refuses focus by itself, and `focusLeavingChat`
+ * checks where focus landed; but one in the collapsed browse panel is
+ * slid off-screen rather than hidden, and one under something else is
+ * covered, and both take focus there, so they are ruled out here, with
+ * the class-hidden cases alongside.
+ */
+function canReturnFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if (el.closest('.hidden, #browse-overlay.collapsed, [inert]')) return false
+  // Hidden until shown by class (`chat.css`).
+  if (el.id === 'chat-trigger' && !el.classList.contains('visible')) return false
+  return !isCovered(el)
+}
+
+/**
+ * Whether something drawn over `el` hides it, judged at its centre:
+ * on a portrait phone the browse panel's sheet covers Orbit's button,
+ * which stays `.visible` and takes focus behind the sheet (WCAG
+ * 2.4.11), as it can after the window is resized with Orbit open. An
+ * element with no box, off-screen, or in a page with no layout, is not
+ * covered: what that means for focus is for the checks beside this.
+ */
+function isCovered(el: HTMLElement): boolean {
+  const box = el.getBoundingClientRect()
+  if (!box.width || !box.height) return false
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  return top !== null && !el.contains(top)
+}
+
+/**
+ * Close the panel, saying `announcement`: "Chat closed" from
+ * `closeChat` and the close button, or why Orbit gave way from
+ * `yieldToNotice`, which keeps focus where it is and so skips
+ * `focusLeavingChat`.
+ *
+ * Says it only if the panel was open. `closeChat` also runs to make
+ * sure Orbit is out of the way — on every dataset-details expand,
+ * browse load, tour start, return to the globe's home view, and the
+ * help panel on a portrait phone — and there Orbit is nearly always
+ * closed already, so a screen reader would hear "Chat closed" of a
+ * chat the visitor never opened. The rest still runs: each step is a
+ * no-op on a closed panel, and setting `aria-expanded` again is safe.
+ */
+function hideChat(announcement: string): void {
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
   if (!panel) return
+  const wasOpen = isOpen
+  chatOpener = null
   if (chatDwellHandle) {
     chatDwellHandle.stop()
     chatDwellHandle = null
@@ -422,15 +608,7 @@ export function closeChat(): void {
   trigger?.setAttribute('aria-expanded', 'false')
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
-  callbacks?.announce(t('chat.announce.closed'))
-}
-
-/**
- * Toggle the chat panel open/closed.
- */
-export function toggleChat(): void {
-  if (isOpen) closeChat()
-  else openChat()
+  if (wasOpen) callbacks?.announce(announcement)
 }
 
 /**
@@ -442,11 +620,26 @@ export function notifyDatasetChanged(dataset: Dataset | null): void {
   // visitor's stored conversation with an empty one.
   if (!orbitAvailable) return
   saveSession()
-  if (dataset && !isOpen) {
+  if (dataset && !isOpen && !embedHidesChat()) {
     showDatasetPrompt(dataset)
   } else {
     dismissDatasetPrompt()
   }
+}
+
+/**
+ * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
+ * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
+ * rest of the page load. The dataset prompt follows the button, so a
+ * dataset or tour embed offers no way into Orbit its host did not ask
+ * for (a catalog embed keeps the browse panel's Ask Orbit button), and
+ * the prompt, which is not reachable by keyboard, is never the only one.
+ * Read from the body classes rather than the address so it changes when
+ * they do.
+ */
+function embedHidesChat(): boolean {
+  const body = document.body.classList
+  return body.contains('embed-mode') && !body.contains('embed-show-chat')
 }
 
 /**
@@ -612,14 +805,26 @@ export function hideChatTrigger(): void {
 
 /** Wire DOM event listeners for the chat panel: trigger, input, send, settings, vision toggle. */
 function wireEvents(): void {
-  document.getElementById('chat-trigger')?.addEventListener('click', toggleChat)
-  document.getElementById('browse-chat-btn')?.addEventListener('click', toggleChat)
+  for (const id of ['chat-trigger', 'browse-chat-btn']) {
+    const button = document.getElementById(id)
+    button?.addEventListener('click', () => toggleChatFrom(button))
+  }
   // Slide trigger continuously with the info panel as it opens/closes
   const infoPanel = document.getElementById('info-panel')
   if (infoPanel && typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => updateTriggerForInfoPanel()).observe(infoPanel)
   }
-  document.getElementById('chat-close')?.addEventListener('click', closeChat)
+  // The panel can also move without resizing: during a tour on a narrow
+  // screen a noticed panel sits above the tour's controls, at offsets
+  // published on <html>'s style as they are measured (`watchTourDock`).
+  // Style only: <html>'s classes change on every pointer move in
+  // fullscreen (the idle cursor), and none of them moves the panel.
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => updateTriggerForInfoPanel())
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+  }
+  window.addEventListener('resize', () => updateTriggerForInfoPanel())
+  document.getElementById('chat-close')?.addEventListener('click', () => closeChatReturningFocus(true))
   document.getElementById('chat-send')?.addEventListener('click', handleSend)
   const micBtn = document.getElementById('chat-mic')
   micBtn?.addEventListener('click', toggleListening)
@@ -2193,12 +2398,17 @@ function renderActions(actions: ChatAction[]): string {
     if (a.type === 'event-citation') {
       // Cited current-event card. Display-only: the sibling load-dataset /
       // fly-to / set-time actions (expanded from the same <<EVENT:ID>>
-      // marker) do the loading and globe move. `sourceUrl` is guaranteed
-      // http(s) by the events client's sanitizer.
+      // marker) do the loading and globe move. The events client's
+      // sanitizer already holds `sourceUrl` to http(s); it is parsed and
+      // escaped here too (`escapeAttr` would leave `&` alone).
+      const sourceHref = httpUrlOrNull(a.sourceUrl)
+      const source = sourceHref
+        ? `<a class="chat-event-source" href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>`
+        : `<span class="chat-event-source">${escapeHtml(a.sourceName)}</span>`
       return `<div class="chat-event-citation">
         <span class="chat-event-eyebrow">${escapeHtml(t('chat.event.eyebrow'))}</span>
         <p class="chat-event-title">${escapeHtml(a.title)}</p>
-        <a class="chat-event-source" href="${escapeAttr(a.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>
+        ${source}
       </div>`
     }
     return ''
@@ -2302,8 +2512,17 @@ function wireActionButtons(container: Element): void {
   })
   container.querySelectorAll<HTMLElement>('.chat-browse-link').forEach(btn => {
     btn.addEventListener('click', () => {
-      closeChat()
+      const returnFocus = focusLeavingChat(true)
+      hideChat(t('chat.announce.closed'))
       callbacks?.onOpenBrowse?.()
+      // The visitor asked for the browser, so focus lands in it: on its
+      // search, as the panel's own first open does, except where that
+      // would raise a touch keyboard (`browseUI` holds back there too);
+      // there, on its Orbit button beside the search.
+      returnFocus?.([
+        isMobile() ? null : document.getElementById('browse-search'),
+        document.getElementById('browse-chat-btn'),
+      ])
     })
   })
 }
@@ -2400,22 +2619,205 @@ function renderMarkdownLite(html: string): string {
 
 // --- Trigger / info-panel coordination ---
 
-/** Adjust the chat trigger button position to sit above the info panel when expanded. */
+/**
+ * The dataset prompt's height above the trigger, the distance
+ * between their two `bottom`s in `chat.css` (8.25rem and 4rem).
+ */
+const PROMPT_ABOVE_TRIGGER = '4.25rem'
+
+/**
+ * Sit the chat trigger above the info panel when it is shown, and the
+ * dataset prompt above the trigger. The prompt once stayed at its
+ * fixed height, so an info panel taller than the collapsed one (one
+ * expanded, or a data notice opened on first contact, which happens
+ * as the prompt appears) put it over the panel's first lines.
+ */
 function updateTriggerForInfoPanel(): void {
   const trigger = document.getElementById('chat-trigger')
+  const prompt = document.getElementById('chat-dataset-prompt')
   const infoPanel = document.getElementById('info-panel')
   if (!trigger || !infoPanel) return
   // Sit the chat trigger above the info panel whenever it's visible —
   // not just when expanded. The collapsed state (header + picker row)
   // still has measurable height that the trigger needs to clear.
   if (!infoPanel.classList.contains('hidden')) {
-    const h = infoPanel.getBoundingClientRect().height
-    if (h > 0) {
-      trigger.style.bottom = `${h + 12}px`
+    const rect = infoPanel.getBoundingClientRect()
+    if (rect.height > 0) {
+      // From where the panel's top is, not from its height: a tour
+      // lifts a noticed panel above its controls, and a trigger placed
+      // by height alone sat under it. For a panel at its usual place,
+      // 0.75rem up, the two agree.
+      const floor = trigger.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight
+      const above = Math.max(0, floor - rect.top)
+      trigger.style.bottom = `${above}px`
+      if (prompt) {
+        prompt.style.bottom = `calc(${above}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
+      }
+      placeChatPanel(infoPanel.classList.contains('info-panel--noticed') ? rect : null)
       return
     }
   }
   trigger.style.bottom = ''
+  if (prompt) prompt.style.bottom = ''
+  placeChatPanel(null)
+}
+
+/** Gap between a data notice's panel and Orbit's panel above it, px. */
+const CHAT_ABOVE_NOTICE_GAP = 8
+
+/**
+ * The least height, in rem at the UI scale, in which Orbit is still
+ * usable: its header, its input and a few lines of reply.
+ */
+const CHAT_MIN_USABLE_REM = 10
+
+/**
+ * Orbit's panel shares the info panel's corner and normally covers it:
+ * opening one collapses the other's details. A data notice must stay
+ * on screen (`docs/DATA_DISCLAIMER_PLAN.md`), so while the info panel
+ * shows one, Orbit's panel sits above the panel's top edge instead.
+ * It stops short of the top row of controls, the privacy badge and
+ * Help, as the noticed panel does (`--notice-panel-top-room` in
+ * `data-notice.css`): run up to the top, its Close button sat under
+ * Help on a phone turned sideways.
+ *
+ * At a desktop width the stylesheet stacks Orbit's panel above its own
+ * button, which sits on the info panel's top edge, so where there is
+ * room it clears the button too. The button's height is read from its
+ * style rather than its box, since it is still hidden when a dataset's
+ * first load places this. Where clearing the button would leave too
+ * little room, it covers the button, as a phone's stylesheet always
+ * does. Where even that leaves too little room to use Orbit in (a
+ * phone turned sideways with the notice open, or a page zoomed to
+ * 400 %), it opens where the stylesheet places it, over the info
+ * panel, as it does with no notice: an Orbit too short to read helps
+ * nobody, and the notice is back when it closes. Null puts it back
+ * where the stylesheet places it.
+ */
+function placeChatPanel(noticePanel: DOMRect | null): void {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return
+  const room = noticePanel ? roomAboveNotice(noticePanel.top) : null
+  if (room === null) {
+    panel.classList.remove('chat-panel--above-notice')
+    panel.style.bottom = ''
+    panel.style.maxHeight = ''
+    return
+  }
+  panel.classList.add('chat-panel--above-notice')
+  panel.style.bottom = `${Math.max(0, window.innerHeight - room)}px`
+  panel.style.maxHeight =
+    `min(var(--component-chat-panel-max-height), calc(${room}px - var(--notice-panel-top-room)))`
+}
+
+/**
+ * How far from the top of the screen Orbit's panel can reach down to,
+ * above a noticed info panel whose top is at `noticeTop`, or null where
+ * that leaves too little room to use Orbit in (`placeChatPanel`).
+ */
+function roomAboveNotice(noticeTop: number): number | null {
+  const rootStyle = getComputedStyle(document.documentElement)
+  const rootPx = parseFloat(rootStyle.fontSize) || 16
+  const scale = parseFloat(rootStyle.getPropertyValue('--ui-scale')) || 1
+  // The same room `--notice-panel-top-room` keeps, less the notched
+  // inset, which only lowers the answer's precision near the floor.
+  const topRoom = Math.max(4 * rootPx * scale, 60)
+  const usable = CHAT_MIN_USABLE_REM * rootPx * scale
+  let room = noticeTop - CHAT_ABOVE_NOTICE_GAP
+  if (room - topRoom < usable) return null
+  const trigger = document.getElementById('chat-trigger')
+  if (trigger && window.matchMedia('(min-width: 769px)').matches) {
+    const triggerHeight = parseFloat(getComputedStyle(trigger).height) || 0
+    if (room - triggerHeight - topRoom >= usable) room -= triggerHeight
+  }
+  return room
+}
+
+/**
+ * Whether Orbit's panel, opened now, would cover a data notice: the
+ * info panel shows one, and too little height is left above it, so
+ * the panel would open over it (`placeChatPanel`). `orbit=open` asks
+ * before opening, since no parameter may cover a notice
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 20); a visitor who opens
+ * Orbit there still gets the panel, over the notice until they close
+ * it. The panel is measured as it stands: one a tour has expanded,
+ * which opening Orbit would collapse, reads as leaving less room than
+ * it would, which errs toward the button.
+ */
+export function chatWouldCoverNotice(): boolean {
+  const infoPanel = document.getElementById('info-panel')
+  if (!infoPanel || infoPanel.classList.contains('hidden')) return false
+  if (!infoPanel.classList.contains('info-panel--noticed')) return false
+  const rect = infoPanel.getBoundingClientRect()
+  return rect.height > 0 && roomAboveNotice(rect.top) === null
+}
+
+/**
+ * Close Orbit where it now covers a data notice the visitor has just
+ * opened. Above a short notice there can be room for Orbit, and none
+ * once the notice opens, so the text the visitor asked to read would
+ * open under it (`placeChatPanel`). Orbit gives way as it does when
+ * the visitor opens the dataset's details: closed to its button, with
+ * the conversation and any text in its input kept (an unsaved
+ * settings form is not: closing Orbit closes it), and focus left on the
+ * notice's button (`docs/DATA_DISCLAIMER_PLAN.md`, question 26).
+ * Opening Orbit again over the notice is still the visitor's choice.
+ * It says why it closed, since the visitor did not ask it to.
+ *
+ * The button is shown in an embed too, as `offerChat` shows it: an
+ * embed without `chat=1` hides it, yet Orbit can be open there, from
+ * `orbit=open` or a catalog embed's chat button, and closing it would
+ * otherwise take it away with the conversation in it. (The dataset
+ * prompt is not a way in there: it follows the button, `embedHidesChat`.)
+ */
+export function yieldToNotice(): void {
+  if (!isOpen || !chatWouldCoverNotice()) return
+  document.body.classList.add('embed-show-chat')
+  showChatTrigger()
+  hideChat(t('chat.announce.yielded', { button: t('chat.trigger.aria') }))
+}
+
+/**
+ * Offer Orbit rather than open it: show its button, in an embed too
+ * (where `chat=1` would otherwise be needed for it), and leave `query`
+ * in its input for when the visitor opens it. What `orbit=open` does
+ * where opening would cover a data notice (`chatWouldCoverNotice`).
+ * The input is sized when the panel opens: measured while it is
+ * hidden, it reads as nothing.
+ *
+ * The button is the one offer: the dataset prompt beside it ("Ask the
+ * Docent about …") goes, as opening the panel would have sent it, so
+ * a link makes one offer, and the prompt cannot replace the link's
+ * question with its own. A screen reader hears of the offer, since
+ * nothing else tells it Orbit was asked for and left closed, and
+ * focus stays where it is: moving it to the button, which follows the
+ * info panel, would start the visitor past the notice. `defer` says
+ * when to speak; the page passes one that waits for the notice to be
+ * said, so the offer is heard after it.
+ *
+ * `body.embed-show-chat` is added outside an embed too, where nothing
+ * reads it (`embed.css`); the Orbit smoke check waits on it as the
+ * sign that the link's request was offered. `yieldToNotice` adds it
+ * too, but only from the notice's `onToggle`, which only a visitor's
+ * press fires, so no page load does.
+ */
+export function offerChat(query?: string, defer: (say: () => void) => void = (say) => say()): void {
+  if (!orbitAvailable) return
+  document.body.classList.add('embed-show-chat')
+  dismissDatasetPrompt()
+  showChatTrigger()
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  if (input && query) input.value = query
+  const button = t('chat.trigger.aria')
+  const message = query
+    ? t('chat.announce.offeredWithQuestion', { button })
+    : t('chat.announce.offered', { button })
+  // Checked again when said: by then Orbit may be open, or gone, or
+  // its button hidden by a return to the globe's home view.
+  defer(() => {
+    const shown = document.getElementById('chat-trigger')?.classList.contains('visible')
+    if (orbitAvailable && !isOpen && shown) callbacks?.announce(message)
+  })
 }
 
 // --- Contextual dataset prompt ---
@@ -2429,7 +2831,9 @@ function showDatasetPrompt(dataset: Dataset): void {
   el.classList.remove('hidden')
   el.onclick = () => {
     dismissDatasetPrompt()
-    openChat()
+    // The prompt goes as Orbit opens, so there is nothing to hand focus
+    // back to, and whatever focus was left on did not open it.
+    openChatFrom(null)
     const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
     if (input) {
       input.value = t('chat.datasetPrompt.tellMe', { title: dataset.title })

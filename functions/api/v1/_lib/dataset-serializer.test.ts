@@ -747,6 +747,84 @@ describe('serializeDataset — what the Second Life globe scripts read', () => {
   })
 })
 
+describe('serializeDataset — the data notice', () => {
+  const notice = {
+    notice_label: 'RESEARCH PURPOSES ONLY',
+    notice_text: 'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY.',
+    notice_lang: 'en',
+    notice_icon: 'research',
+  }
+
+  it('serves the resolved notice', () => {
+    expect(serializeDataset(fakeRow(notice), emptyDecoration, fakeIdentity).dataNotice).toEqual({
+      text: notice.notice_text,
+      label: notice.notice_label,
+      lang: 'en',
+      icon: 'research',
+    })
+  })
+
+  it('omits the field, not nulls it, when the row resolves to no notice', () => {
+    for (const over of [
+      {},
+      { notice_label: null, notice_text: null, notice_lang: null, notice_icon: null },
+    ]) {
+      const wire = JSON.parse(JSON.stringify(serializeDataset(fakeRow(over), emptyDecoration, fakeIdentity)))
+      expect(Object.keys(wire)).not.toContain('dataNotice')
+    }
+  })
+
+  it('is the last key of the record, after every object the record can carry', () => {
+    // Rezzed Second Life scripts read a record by byte position; a
+    // 600-character notice earlier in it would push the fields they read
+    // out of their budgets (docs/DATA_DISCLAIMER_PLAN.md, "Last in the
+    // record"). scripts/second-life-exhibit/exhibit.test.ts pins it too.
+    const wire = serializeDataset(
+      fakeRow({ ...notice, abstract: 'An abstract.', bbox_n: 10, bbox_s: 0, bbox_w: 0, bbox_e: 10 }),
+      { ...emptyDecoration, keywords: ['k'], tags: ['t'] },
+      fakeIdentity,
+    )
+    const keys = Object.keys(JSON.parse(JSON.stringify(wire)))
+    expect(keys[keys.length - 1]).toBe('dataNotice')
+    expect(keys.indexOf('enriched')).toBeGreaterThan(-1)
+  })
+
+  it('never puts the assignment or the decision on the wire', () => {
+    const wire = serializeDataset(
+      fakeRow({
+        ...notice,
+        data_notice_id: 'NOTICE-ID-SENTINEL',
+        data_notice_decided_at: '2026-02-01T00:00:00.000Z',
+        data_notice_decided_by: 'PUBLISHER-SENTINEL',
+      }),
+      emptyDecoration,
+      fakeIdentity,
+    )
+    const text = JSON.stringify(wire)
+    for (const leak of ['NOTICE-ID-SENTINEL', 'PUBLISHER-SENTINEL', '2026-02-01', 'decided', 'data_notice', 'notice_']) {
+      expect(text, leak).not.toContain(leak)
+    }
+  })
+
+  it('serves no notice, never a partial one, when the stored value no longer passes', () => {
+    for (const over of [
+      { notice_text: '   ' },
+      { notice_text: 'x'.repeat(601) },
+      { notice_text: 'two\nlines' },
+      { notice_label: 'x'.repeat(41) },
+      { notice_lang: 'not a tag' },
+    ]) {
+      expect(serializeDataset(fakeRow({ ...notice, ...over }), emptyDecoration, fakeIdentity).dataNotice).toBeUndefined()
+    }
+  })
+
+  it('serves an icon it does not know as the default, and keeps the notice', () => {
+    expect(
+      serializeDataset(fakeRow({ ...notice, notice_icon: 'triangle' }), emptyDecoration, fakeIdentity).dataNotice?.icon,
+    ).toBe('notice')
+  })
+})
+
 describe('groupCategories', () => {
   // A facet name is publisher text. On an object literal, each of these
   // reads an inherited member rather than `undefined`, and grouping by
