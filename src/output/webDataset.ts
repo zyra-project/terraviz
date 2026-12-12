@@ -267,17 +267,25 @@ export async function fetchNoticeState(
  * Fetch dataset `id` from the node and build what `datasetMirror` plays,
  * or say the node's output page refuses it.
  *
+ * `fresh` reads the record and the setting past the browser's cache, as
+ * the recheck does. The caller asks for it on a retry and on a recheck's
+ * reload: a profile cached before a deploy, or answered `no-store` while
+ * an older copy stays cached, would otherwise repeat the answer that
+ * failed or refused for up to its five minutes. The manifest names only
+ * media, so it is read as usual.
+ *
  * Rejects with a `WebDatasetError` saying why, rather than resolving to
  * `null`, so the caller's log names the cause.
  */
 export async function fetchWebDataset(
   id: string,
-  opts: { frameWidth: number; fetchFn?: FetchFn; apiBase?: string },
+  opts: { frameWidth: number; fetchFn?: FetchFn; apiBase?: string; fresh?: boolean },
 ): Promise<WebDataset | RefusedWebDataset> {
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
   const base = `${opts.apiBase ?? ''}/api/v1/datasets/${encodeURIComponent(id)}`
+  const fresh = opts.fresh === true
 
-  const record = await getJson(fetchFn, base, `dataset ${id}`)
+  const record = await getJson(fetchFn, base, `dataset ${id}`, fresh)
   // The id is the node's, never the address's: what this page reports
   // as shown (`webTelemetry`) must be a dataset the node said exists.
   // The serializer always writes one, so a record without it is broken.
@@ -289,7 +297,7 @@ export async function fetchWebDataset(
 
   // Before the manifest: a refused dataset's media is never asked for.
   const notice = noticeOf(record)
-  if (notice && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase })) === 'refuse') {
+  if (notice && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase, fresh })) === 'refuse') {
     return { refused: true, id: recordId, notice }
   }
 

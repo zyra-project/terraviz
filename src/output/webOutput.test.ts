@@ -73,7 +73,7 @@ function deferredLoader() {
 
 function harness(
   opts: {
-    fetchDataset?: (id: string) => Promise<WebDataset | RefusedWebDataset>
+    fetchDataset?: (id: string, opts?: { frameWidth: number; fresh?: boolean }) => Promise<WebDataset | RefusedWebDataset>
     fetchNoticeState?: (id: string) => Promise<NoticeState>
     motion?: { reduced: boolean }
   } = {},
@@ -1058,6 +1058,77 @@ describe('the data notice (Phase 1d)', () => {
     // The failed recheck is not reported.
     expect(h.report.shown).toHaveBeenCalledTimes(1)
     expect(h.report.failed).not.toHaveBeenCalled()
+  })
+
+  it('ignores a recheck that answers after the address moved on', async () => {
+    // Every other recheck test answers at once; this one is still out
+    // when the address changes, and answers "refused" for the old one.
+    let answer: (s: NoticeState) => void = () => {}
+    const h = harness({
+      fetchDataset: noticed,
+      fetchNoticeState: () => new Promise<NoticeState>(r => (answer = r)),
+    })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.live().length === 1, 'the recheck')
+    h.fire(h.live()[0])
+    await until(() => h.fetchNoticeState.mock.calls.length === 1, 'the recheck to ask')
+
+    h.show('#dataset=B')
+    await until(() => h.media.pending.length === 2, 'B to start loading')
+    h.media.resolve(url('B'))
+    await until(() => h.onScreen() === url('B'), 'B on screen')
+    const bRecheck = h.live()
+    expect(bRecheck).toHaveLength(1)
+
+    answer({ notice: NOTICE, refused: true })
+    // Anchor: the answer has been read (one turn settles it), and B's
+    // own recheck is the only timer, unreplaced.
+    await new Promise(r => setTimeout(r, 0))
+    expect(h.onScreen()).toBe(url('B'))
+    expect(h.live()).toEqual(bRecheck)
+  })
+
+  it('shows the live Earth, and stops asking, once a dataset on the glass is withdrawn', async () => {
+    const h = harness({
+      fetchDataset: noticed,
+      fetchNoticeState: async id => {
+        throw new WebDatasetError('not_found', `dataset ${id} not found`)
+      },
+    })
+    h.show('#dataset=N')
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.onScreen() === url('N'), 'N on screen')
+    h.fire(h.live()[0])
+    await until(() => h.onScreen() === null, 'the live Earth')
+    expect(h.caption()).toBeNull()
+    expect(h.live()).toEqual([])
+  })
+
+  it('reads past the cache on a retry and on a recheck reload, not on the first load', async () => {
+    let refused = true
+    let failOnce = true
+    const h = harness({
+      fetchDataset: async id => {
+        if (failOnce) {
+          failOnce = false
+          throw new WebDatasetError('http', 'node profile: HTTP 503')
+        }
+        return refused ? { refused: true, id, notice: NOTICE } : noticed(id)
+      },
+      fetchNoticeState: async () => ({ notice: NOTICE, refused }),
+    })
+    h.show('#dataset=N')
+    await until(() => h.live().length === 1, 'the retry')
+    h.fire(h.live()[0])
+    await until(() => h.fetchDataset.mock.calls.length === 2, 'the retry to ask')
+    await until(() => h.live().length === 1, 'the recheck')
+    refused = false
+    h.fire(h.live()[0])
+    await until(() => h.fetchDataset.mock.calls.length === 3, 'the reload to ask')
+    expect(h.fetchDataset.mock.calls.map(c => (c[1] as { fresh?: boolean }).fresh)).toEqual([false, true, true])
   })
 
   it('forgets a recheck once the address moves on', async () => {

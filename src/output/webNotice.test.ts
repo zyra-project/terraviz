@@ -55,6 +55,31 @@ describe('inSecondLifeViewer', () => {
 })
 
 describe('the caption', () => {
+  it('takes a tab stop only while it scrolls, so a keyboard can scroll a long notice', () => {
+    const caption = createNoticeCaption(document)
+    const el = caption.element
+    let scrollHeight = 400
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 300 })
+
+    caption.show(NOTICE)
+    expect(el.tabIndex).toBe(0)
+
+    // The page grows until the notice fits: the stop goes.
+    scrollHeight = 300
+    window.dispatchEvent(new Event('resize'))
+    expect(el.hasAttribute('tabindex')).toBe(false)
+
+    scrollHeight = 400
+    window.dispatchEvent(new Event('resize'))
+    expect(el.tabIndex).toBe(0)
+
+    // Hidden, it is never a tab stop, whatever its size says.
+    caption.show(null)
+    expect(el.hidden).toBe(true)
+    expect(el.hasAttribute('tabindex')).toBe(false)
+  })
+
   it('is hidden until a notice shows, then carries it whole as a note', () => {
     const caption = createNoticeCaption(document)
     const el = document.getElementById(NOTICE_CAPTION_ID) as HTMLElement
@@ -70,7 +95,12 @@ describe('the caption', () => {
     // The full text, always: no control to open it, since the page has
     // no translated strings.
     expect(el.querySelector('.output-notice-text')?.textContent).toBe(NOTICE.text)
-    expect(el.textContent).toBe(`${NOTICE.label} ${NOTICE.text}`)
+    // Two paragraphs, so a screen reader pauses after the label and can
+    // reach it alone, and nothing else in the band.
+    expect([...el.querySelectorAll('p')].map(p => p.className)).toEqual(['output-notice-label', 'output-notice-text'])
+    expect(el.textContent).toBe(`${NOTICE.label}${NOTICE.text}`)
+    // Not scrolling (jsdom lays nothing out), so no tab stop.
+    expect(el.hasAttribute('tabindex')).toBe(false)
     expect(el.querySelector('button, a, [tabindex]')).toBeNull()
     const icon = el.querySelector('svg')
     expect(icon?.getAttribute('aria-hidden')).toBe('true')

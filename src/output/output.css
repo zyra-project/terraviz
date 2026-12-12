@@ -106,10 +106,21 @@ body.output-has-notice #output-canvas {
   gap: 0.6em;
   padding: 0.6em 1em;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  /* Scaled to the page, as the HUD is: the page is shown anywhere from
-     a small embed to a full screen. */
-  font-size: clamp(13px, 1.8vh, 22px);
+  /* Grows with a large page, as the HUD does, but never below the
+     reader's own text size: a rem floor follows browser zoom and the
+     default font size, where a `vh` term alone shrinks as the page is
+     zoomed (WCAG 1.4.4). */
+  font-size: max(1rem, min(1.8vh, 1.375rem));
   line-height: 1.45;
+  /* Never more than part of the page, scrolling inside past that, so a
+     long notice on a small or zoomed page keeps its label in view: the
+     body hides overflow, and a band grown upward lost its top lines
+     (WCAG 1.4.4, 1.4.10). `webNotice.ts` gives it a tab stop while it
+     scrolls. */
+  max-block-size: 60vh;
+  max-block-size: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: #f2f6ff;
   background: rgb(0 0 0 / 80%);
   border-block-start: 1px solid rgb(255 255 255 / 35%);
@@ -132,6 +143,11 @@ body.output-has-notice #output-canvas {
 
 #output-data-notice p {
   margin: 0;
+}
+
+#output-data-notice:focus-visible {
+  outline: 2px solid #f2f6ff;
+  outline-offset: -4px;
 }
 
 .output-notice-label {

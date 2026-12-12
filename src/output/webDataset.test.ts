@@ -369,4 +369,19 @@ describe('the data notice (Phase 1d)', () => {
     expect(first.mock.calls.length).toBeGreaterThanOrEqual(3)
     for (const [url, init] of first.mock.calls) expect(init?.cache, url).toBeUndefined()
   })
+
+  it('reads the record and the setting past the cache when asked fresh, but not the manifest', async () => {
+    // A retry and a recheck's reload: a profile cached before a deploy
+    // would otherwise fail or refuse again for its five minutes.
+    const fetchFn = nodeWithProfile(NOTICED_RECORD, profileSaying('allow'))
+    await fetchShown(ID, { frameWidth: 2048, fetchFn, fresh: true })
+    const cacheOf = new Map(fetchFn.mock.calls.map(([url, init]) => [url, init?.cache]))
+    expect(cacheOf).toEqual(
+      new Map([
+        [`/api/v1/datasets/${ID}`, 'no-cache'],
+        ['/api/v1/node-profile', 'no-cache'],
+        [`/api/v1/datasets/${ID}/manifest`, undefined],
+      ]),
+    )
+  })
 })

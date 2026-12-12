@@ -16,7 +16,16 @@
  * "Read notice" control: the page's bundle stays clear of the i18n
  * runtime, so everything the band shows is the operator's own text. The
  * label is left out for a notice without one rather than replaced by
- * the app's translated default. It sits above the debug HUD.
+ * the app's translated default. The label and the text are separate
+ * paragraphs, so a screen reader pauses between them and can reach the
+ * label alone. It sits above the debug HUD.
+ *
+ * **It never hides the label.** The band is capped at part of the page's
+ * height and scrolls inside itself past that, which is what a long notice
+ * on a small embed or a zoomed page needs: grown upward unbounded, its
+ * top lines (the label first) went off the page, which hides its own
+ * overflow. While it scrolls it takes a tab stop, so a keyboard can
+ * scroll it too.
  *
  * **Not in a Second Life viewer.** Whatever the page draws is painted
  * onto the sphere, where the exhibit card carries the notice instead.
@@ -38,7 +47,8 @@ import { noticeDirection, noticeIcon } from '../ui/dataNoticeMarkup'
  * `SecondLife/<version> (<channel>; <skin> skin)`, after Chromium's own
  * (`LLViewerMedia::getCurrentUserAgent`, the same in Linden Lab's viewer
  * and in Firestorm, read from their source in December 2026). **Not yet
- * checked in-world**, which the plan asks for before 1d ships.
+ * checked in-world**, which the plan asks for before 1d ships (smoke step
+ * 12 in `scripts/second-life-exhibit/README.md`).
  */
 const SECOND_LIFE_VIEWER = /\bSecondLife\/\d/
 
@@ -72,6 +82,14 @@ export function createNoticeCaption(doc: Document = document, host: HTMLElement 
   host.appendChild(element)
   let current: DataNotice | null = null
 
+  // A tab stop only while the band scrolls: Safari, unlike Chrome and
+  // Firefox, doesn't make a scrolling box focusable on its own.
+  const fitScroll = (): void => {
+    if (!element.hidden && element.scrollHeight > element.clientHeight) element.tabIndex = 0
+    else element.removeAttribute('tabindex')
+  }
+  doc.defaultView?.addEventListener('resize', fitScroll)
+
   return {
     element,
     show(notice) {
@@ -83,25 +101,27 @@ export function createNoticeCaption(doc: Document = document, host: HTMLElement 
         element.replaceChildren()
         element.removeAttribute('lang')
         element.removeAttribute('dir')
+        fitScroll()
         return
       }
       // The operator's words in their own language and direction, which
       // sets the side the icon sits on too.
       element.setAttribute('lang', notice.lang ?? '')
       element.setAttribute('dir', noticeDirection(notice.lang))
-      const body = doc.createElement('p')
+      const body = doc.createElement('div')
       if (notice.label !== null) {
-        const label = doc.createElement('span')
+        const label = doc.createElement('p')
         label.className = 'output-notice-label'
         label.textContent = notice.label
-        body.append(label, ' ')
+        body.append(label)
       }
-      const text = doc.createElement('span')
+      const text = doc.createElement('p')
       text.className = 'output-notice-text'
       text.textContent = notice.text
       body.append(text)
       element.replaceChildren(noticeIcon(notice.icon, doc), body)
       element.hidden = false
+      fitScroll()
     },
   }
 }

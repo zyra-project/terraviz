@@ -184,7 +184,7 @@ export interface WebOutputDeps {
   /** Show the data notice of what is on the glass, or none
    *  (`webNotice.ts`). Absent, as in a Second Life viewer, nothing shows. */
   showNotice?: (notice: DataNotice | null) => void
-  fetchDataset?: (id: string, opts: { frameWidth: number }) => Promise<WebDataset | RefusedWebDataset>
+  fetchDataset?: (id: string, opts: { frameWidth: number; fresh?: boolean }) => Promise<WebDataset | RefusedWebDataset>
   fetchNoticeState?: (id: string) => Promise<NoticeState>
   /** Start the page's own telemetry (`webTelemetry.ts`), the first time
    *  an address turns it on. Absent, the page reports nothing. */
@@ -330,9 +330,17 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
     try {
       state = await readNoticeState(id)
     } catch (err) {
-      // The last answer stands until a read succeeds.
+      if (mine !== generation || disposed) return
+      // Withdrawn or retracted since it loaded: the live Earth, and no
+      // more reads, as for an address naming a dataset the node never had.
+      if (err instanceof WebDatasetError && err.failure === 'not_found') {
+        logger.info(`[Output] dataset ${id} is no longer on this node`)
+        await apply(null)
+        return
+      }
+      // Anything else: the last answer stands until a read succeeds.
       logger.warn(`[Output] could not read the notice of ${id} again:`, err)
-      if (mine === generation && !disposed) scheduleRecheck(id, mine)
+      scheduleRecheck(id, mine)
       return
     }
     if (mine !== generation || disposed) return
@@ -389,7 +397,9 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
     void (async () => {
       let failure: unknown
       try {
-        const found = await fetchDataset(id, { frameWidth: scene.size.width })
+        // Past the HTTP cache on a retry or a recheck's reload, which
+        // exist to see an answer change (`fetchWebDataset`).
+        const found = await fetchDataset(id, { frameWidth: scene.size.width, fresh: attempt > 0 || quiet })
         if (mine !== generation || disposed) return
         if (found.refused) {
           // The operator's setting, not a failure: nothing reported.
