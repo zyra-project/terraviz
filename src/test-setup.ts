@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, vi } from 'vitest'
 
 // happy-dom does not implement the Canvas 2D API. Stub it globally so any
 // test that constructs a canvas (SphereRenderer glow textures, etc.) doesn't
@@ -64,12 +64,87 @@ if (typeof HTMLCanvasElement !== 'undefined') {
 // (`vi.stubGlobal`, `vi.spyOn`, or an injected `fetchFn`), which takes
 // precedence over this. `data:` and `blob:` URLs never leave the process,
 // so they still go to the environment's own `fetch`.
+//
+// Refusing is not enough on its own, because most callers degrade
+// quietly from a failed fetch: before every request was stubbed, a full
+// run sent ~630 of them with every test green. So each refusal is also
+// recorded, and the test that was running when it was sent fails once it
+// ends (`afterEach` below) — the guard's version of MSW's
+// `onUnhandledRequest: 'error'`. The request is still refused rather than
+// thrown at the caller, so the code takes the path it would have taken.
 const LOCAL_SCHEME = /^(data|blob):/i
-const networkDisabled = (what: string): TypeError =>
-  new TypeError(
+
+/** Refusals not yet reported, with the test that was running at the time. */
+const unstubbed: Array<{ what: string; during: string | undefined }> = []
+/** The test whose hooks or body are running; set and cleared below.
+ *  Not `expect.getState().currentTestName`, which still names the last
+ *  test while a file's `afterAll` runs. */
+let runningTest: string | undefined
+
+const networkDisabled = (what: string): TypeError => {
+  unstubbed.push({ what, during: runningTest })
+  return new TypeError(
     `[test-setup] network disabled in tests: ${what} was not stubbed. ` +
       'Stub it in the test (vi.stubGlobal, vi.spyOn, or an injected fetchFn).',
   )
+}
+
+/**
+ * Throw if any request was refused since the last report, naming each.
+ * `current` is the test being failed (undefined after a file's last
+ * test).
+ *
+ * A request is charged to whichever test is running when it is *sent*,
+ * which is not always the test that caused it: a chain an earlier test
+ * floated can send it during the next one. The message says so, and a
+ * request sent outside the failing test — from a `beforeAll`, or between
+ * tests — is marked with where it was sent.
+ */
+function failOnUnstubbed(current: string | undefined, where: string): void {
+  if (unstubbed.length === 0) return
+  const found = unstubbed.splice(0)
+  const counts = new Map<string, number>()
+  for (const { what, during } of found) {
+    const elsewhere =
+      during === current
+        ? ''
+        : during === undefined
+          ? ' — sent outside any test (a beforeAll / afterAll, or module load)'
+          : ` — sent while "${during}" was running`
+    const line = what + elsewhere
+    counts.set(line, (counts.get(line) ?? 0) + 1)
+  }
+  const lines = [...counts].map(([line, n]) => `  ${line}${n > 1 ? ` (×${n})` : ''}`)
+  throw new Error(
+    `[test-setup] ${where} sent ${found.length} network request(s) that no stub answered. ` +
+      'Each was refused, and the code under test may have degraded quietly ' +
+      'from it. Stub it in the test that sends it (vi.stubGlobal, vi.spyOn, ' +
+      'or an injected fetchFn), and wait for any request a test floats to ' +
+      'finish before the test ends. A request that has nothing to do with ' +
+      'this test was probably floated by the one before it:\n' +
+      lines.join('\n'),
+  )
+}
+
+// Registered by the setup file, so for every test in every file. Before
+// hooks run outermost first and after hooks innermost first, so these
+// bracket the test file's own `beforeEach` / `afterEach` hooks and charge
+// a request one of them sends to the test as well.
+beforeEach(() => {
+  runningTest = expect.getState().currentTestName
+})
+afterEach(() => {
+  try {
+    failOnUnstubbed(runningTest, 'This test')
+  } finally {
+    runningTest = undefined
+  }
+})
+// A file's own `afterAll` runs before this one, so a request it sends is
+// caught here. What no hook can catch is a request sent after every hook
+// has run — a timer a file's last test left behind. It is still refused,
+// but nothing is left to fail; that is the case `until()` is for.
+afterAll(() => failOnUnstubbed(undefined, 'This file, outside its tests,'))
 
 const environmentFetch = globalThis.fetch
 if (typeof environmentFetch === 'function') {
@@ -99,6 +174,7 @@ if (typeof environmentFetch === 'function') {
 // has no caller to hand the failure to — happy-dom does not catch it — so
 // a leaked one surfaces as an unhandled rejection that fails the run,
 // naming the URL — as a beacon refused by the empty :3000 did before.
+// Either way the refusal is recorded like a `fetch`, and fails its test.
 // (Page loads from `window.open` / `target="_blank"` are off altogether:
 // see `navigation` in vitest.config.ts.)
 type HappyDomRequest = { request: { url: string } }
