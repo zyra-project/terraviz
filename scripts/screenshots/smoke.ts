@@ -30,7 +30,7 @@ import { gotoApp, launchBrowser, withScenePage } from './core/browser'
 import { installFixtures, type FixtureRule } from './core/fixtures'
 import { attachSignalCollectors } from './core/signals'
 import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogFixtures, dataNoticeFixtures } from './fixtures/catalog'
-import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
+import { DATA_NOTICE_ID, blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
 const VIEWPORT = { width: 1440, height: 900 }
@@ -1041,6 +1041,81 @@ const checks: Check[] = [
       // Choosing "No other site" hides the list.
       await card.locator('input[type="radio"][value="self"]').check()
       await card.locator('.publisher-nodeprofile-embed-origins').waitFor({ state: 'hidden', timeout: 5_000 })
+    },
+  },
+  {
+    name: 'publisher dataset form: choosing a data notice shows it in the preview',
+    fixtures: publisherFixtures({ admin: true }),
+    async run(page) {
+      await gotoApp(page, '/publish/datasets/new')
+      await page.locator('#publisher-root .publisher-sidebar').waitFor({ state: 'visible' })
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-licensing"]').click()
+      const select = page.locator('#dataset-data-notice')
+      await select.waitFor({ state: 'visible', timeout: 15_000 })
+      const section = page.locator('#ds-section-licensing')
+      const strip = section.locator('.publisher-notice-preview')
+      // A new dataset starts on the node's default notice, previewed as
+      // the public app's own strip draws it.
+      assert((await select.inputValue()) === DATA_NOTICE_ID, 'a new dataset should start on the default notice')
+      await strip.getByText('RESEARCH PURPOSES ONLY').first().waitFor({ timeout: 5_000 })
+      // No notice: the strip gives way to the words saying so.
+      await select.selectOption('none')
+      await section.getByText('Visitors see no notice on this dataset.').waitFor({ timeout: 5_000 })
+      assert((await strip.count()) === 0 || !(await strip.isVisible()), 'No notice should preview no strip')
+      // Choosing the notice again previews it again.
+      await select.selectOption(DATA_NOTICE_ID)
+      await section.locator('.publisher-notice-preview').getByText('RESEARCH PURPOSES ONLY').first().waitFor({ timeout: 5_000 })
+    },
+  },
+  {
+    name: 'publisher Data notices card: assign from the drawer, then open the filtered list from the usage link',
+    fixtures: publisherFixtures({ admin: true }),
+    async run(page) {
+      await gotoApp(page, '/publish/node-profile')
+      const card = page.locator('.publisher-nodeprofile-notices')
+      const entry = card.locator(`[data-notice-id="${DATA_NOTICE_ID}"]`)
+      await entry.waitFor({ timeout: 15_000 })
+      // The drawer opens inside the entry, focused on its heading, and
+      // lists only the undecided datasets until told otherwise.
+      const open = entry.getByRole('button', { name: 'Assign to datasets…' })
+      await open.click()
+      assert((await open.getAttribute('aria-expanded')) === 'true', 'the drawer button should say it is open')
+      const drawer = entry.locator('[id$="-drawer"]')
+      await drawer.locator('input[type="search"]').waitFor()
+      const focusedHeading = await page.evaluate(() => document.activeElement?.id ?? '')
+      assert(focusedHeading.endsWith('-drawer-heading'), `focus should land on the drawer's heading, not ${focusedHeading}`)
+      const picks = drawer.locator('input[type="checkbox"][id*="-pick-"]')
+      await picks.first().waitFor({ timeout: 10_000 })
+      const assign = drawer.locator('.publisher-nodeprofile-notice-assign')
+      assert((await assign.getAttribute('aria-disabled')) === 'true', 'Assign should wait for a pick')
+      await picks.first().check()
+      await assign.click()
+      await card.getByRole('status').filter({ hasText: 'Assigned to 1 dataset.' }).waitFor({ timeout: 5_000 })
+      await drawer.waitFor({ state: 'detached', timeout: 5_000 })
+      // The usage count opens the datasets list filtered to the notice,
+      // every lifecycle under All, with the column naming it. The
+      // fixture answers every list alike, so the request is what proves
+      // the filter reached the server.
+      const filtered = page.waitForRequest(req => {
+        const url = new URL(req.url())
+        return url.pathname === '/api/v1/publish/datasets' && url.searchParams.get('notice') === DATA_NOTICE_ID
+      })
+      await entry.getByRole('link', { name: 'Assigned to 2 datasets' }).click()
+      await page.waitForURL(url => url.pathname === '/publish/datasets' && url.searchParams.get('notice') === DATA_NOTICE_ID)
+      const listed = new URL((await filtered).url())
+      assert(!listed.searchParams.has('status'), 'a notice filter alone should ask for every lifecycle')
+      const filter = page.locator('#publisher-datasets-notice-filter')
+      await filter.waitFor({ timeout: 15_000 })
+      assert((await filter.inputValue()) === DATA_NOTICE_ID, 'the filter should show the notice the link named')
+      const active = page.locator('.publisher-tab-active')
+      assert((await active.textContent()) === 'All', 'a notice filter alone should list every lifecycle')
+      await page.locator('.publisher-cell-notice', { hasText: 'RESEARCH PURPOSES ONLY' }).first().waitFor()
+      // Another filter applies on its button, and focus comes back to it.
+      await filter.selectOption('undecided')
+      assert(new URL(page.url()).searchParams.get('notice') === DATA_NOTICE_ID, 'choosing an option alone should not reload the list')
+      await page.locator('#publisher-datasets-notice-apply').click()
+      await page.waitForURL(url => url.searchParams.get('notice') === 'undecided')
+      await page.waitForFunction(() => document.activeElement?.id === 'publisher-datasets-notice-filter', null, { timeout: 5_000 })
     },
   },
   {

@@ -59,6 +59,9 @@ const ROUTES: Record<string, unknown> = {
   },
   '/api/v1/node-profile': { profile: null },
   '/api/v1/publish/node-settings': { features: {} },
+  // The data-notice library, read by the datasets list, the detail page
+  // and the dataset form: empty, so they render as before notices.
+  '/api/v1/publish/data-notices': { notices: [], undecidedDatasets: 0 },
   '/api/v1/publish/tours': { tours: [], next_cursor: null },
   '/api/v1/publish/datasets/abc-123': NOT_FOUND,
 }

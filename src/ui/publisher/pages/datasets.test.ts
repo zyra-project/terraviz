@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetsPage, type DatasetsPageOptions } from './datasets'
-import { meFetch, primeFeatures } from '../test-helpers'
+import { meFetch, noticeEntry, primeDataNotices, primeFeatures } from '../test-helpers'
 import { until } from '../../../test-utils'
 
 // The portal reads the node's feature toggles through a module-level
@@ -26,6 +26,8 @@ interface RawDataset {
   legacy_id: string | null
   thumbnail_url?: string | null
   can_edit?: boolean
+  data_notice_id?: string | null
+  data_notice_decided_at?: string | null
 }
 
 function dataset(overrides: Partial<RawDataset> = {}): RawDataset {
@@ -601,5 +603,409 @@ describe('renderDatasetsPage — delete action', () => {
       ).toBeTruthy()
     })
     expect(mount.querySelector('tbody tr')).not.toBeNull()
+  })
+})
+
+describe('renderDatasetsPage: data notices', () => {
+  const originalPath = window.location.pathname + window.location.search
+  let mount: HTMLDivElement
+
+  beforeEach(() => {
+    mount = document.createElement('div')
+    document.body.appendChild(mount)
+  })
+
+  afterEach(() => {
+    mount.remove()
+    window.history.replaceState(null, '', originalPath)
+  })
+
+  const OTHER = noticeEntry({ id: 'NOTICE-EXP', label: 'EXPERIMENTAL', isDefault: false })
+  const rows = [
+    dataset({ id: 'D1', title: 'Assigned', data_notice_id: 'NOTICE-GSL', data_notice_decided_at: '2026-12-01T00:00:00Z' }),
+    dataset({ id: 'D2', title: 'Decided none', data_notice_id: null, data_notice_decided_at: '2026-12-01T00:00:00Z' }),
+    dataset({ id: 'D3', title: 'Undecided', data_notice_id: null, data_notice_decided_at: null }),
+    // A server from before 0062 sends no notice fields at all.
+    dataset({ id: 'D4', title: 'Unknown' }),
+  ]
+  const listFetch = () =>
+    vi.fn((_input: RequestInfo | URL) =>
+      Promise.resolve(jsonResponse({ datasets: rows, next_cursor: null })),
+    )
+
+  const noticeCells = () =>
+    Object.fromEntries(
+      Array.from(mount.querySelectorAll('tbody tr')).map(tr => [
+        tr.querySelector('.publisher-row-link')!.textContent,
+        tr.querySelector('.publisher-cell-notice')!.textContent,
+      ]),
+    )
+
+  it('adds no column and no filter on a node with no notices', async () => {
+    window.history.replaceState(null, '', '/publish/datasets')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false })
+    expect(mount.querySelector('.publisher-cell-notice')).toBeNull()
+    expect(mount.querySelector('#publisher-datasets-notice-filter')).toBeNull()
+    expect(Array.from(mount.querySelectorAll('th')).map(th => th.textContent)).not.toContain('Data notice')
+  })
+
+  it('names each row\'s notice choice in a Data notice column', async () => {
+    primeDataNotices({ notices: [noticeEntry(), OTHER] })
+    window.history.replaceState(null, '', '/publish/datasets')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false })
+    expect(Array.from(mount.querySelectorAll('th')).map(th => th.textContent)).toContain('Data notice')
+    expect(noticeCells()).toEqual({
+      Assigned: 'RESEARCH PURPOSES ONLY',
+      'Decided none': 'No notice',
+      Undecided: 'Not decided',
+      Unknown: '',
+    })
+  })
+
+  it('says an undecided row shows the default while the node\'s option is on', async () => {
+    primeDataNotices({ notices: [noticeEntry()], options: { undecided: 'default' } })
+    window.history.replaceState(null, '', '/publish/datasets')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false })
+    expect(noticeCells().Undecided).toBe('Not decided (showing the default)')
+    const options = Array.from(mount.querySelectorAll<HTMLOptionElement>('#publisher-datasets-notice-filter option'))
+    expect(options.map(o => [o.value, o.textContent])).toEqual([
+      ['', 'All'],
+      ['NOTICE-GSL', 'RESEARCH PURPOSES ONLY'],
+      ['none', 'No notice'],
+      ['undecided', 'Not decided (showing the default)'],
+    ])
+  })
+
+  it('lists every lifecycle under an All tab for ?notice= alone, and sends the filter', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=undecided')
+    const fetchFn = listFetch()
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    const url = String(fetchFn.mock.calls[0][0])
+    expect(url).toContain('notice=undecided')
+    expect(url).not.toContain('status=')
+    const tabs = Array.from(mount.querySelectorAll<HTMLAnchorElement>('[role="tab"]'))
+    expect(tabs.map(a => [a.textContent, a.getAttribute('aria-selected'), a.getAttribute('href')])).toEqual([
+      ['All', 'true', '/publish/datasets?notice=undecided'],
+      ['Drafts', 'false', '/publish/datasets?status=draft&notice=undecided'],
+      ['Published', 'false', '/publish/datasets?status=published&notice=undecided'],
+      ['Retracted', 'false', '/publish/datasets?status=retracted&notice=undecided'],
+    ])
+    expect(mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!.value).toBe('undecided')
+  })
+
+  const applyFilter = (value: string): void => {
+    const select = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    mount.querySelector<HTMLButtonElement>('#publisher-datasets-notice-apply')!.click()
+  }
+
+  it('keeps a chosen tab when the filter is applied, and drops All when it is cleared', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    const routerNavigate = vi.fn()
+    window.history.replaceState(null, '', '/publish/datasets?status=published')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+    const select = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
+    expect(select.labels?.[0]?.textContent).toBe('Data notice')
+    // Moving through the options reloads nothing; Apply does.
+    select.value = 'NOTICE-GSL'
+    select.dispatchEvent(new Event('change'))
+    expect(routerNavigate).not.toHaveBeenCalled()
+    applyFilter('NOTICE-GSL')
+    expect(routerNavigate).toHaveBeenLastCalledWith('/publish/datasets?status=published&notice=NOTICE-GSL')
+
+    mount.replaceChildren()
+    window.history.replaceState(null, '', '/publish/datasets?notice=none')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+    applyFilter('')
+    expect(routerNavigate).toHaveBeenLastCalledWith('/publish/datasets')
+  })
+
+  it('opens All when a filter is applied on a tab that only defaulted to Drafts', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    const routerNavigate = vi.fn()
+    window.history.replaceState(null, '', '/publish/datasets')
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+    applyFilter('undecided')
+    expect(routerNavigate).toHaveBeenLastCalledWith('/publish/datasets?notice=undecided')
+  })
+
+  it('puts focus back on the filter once the filtered list has drawn', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets')
+    const routerNavigate = vi.fn((path: string) => window.history.replaceState(null, '', path))
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+    applyFilter('NOTICE-GSL')
+    // The router draws the page again for the new address.
+    mount.replaceChildren()
+    await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+    expect(document.activeElement).toBe(mount.querySelector('#publisher-datasets-notice-filter'))
+  })
+
+  it('keeps focus and the caret in the search box when the tab counts repaint the page', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=undecided')
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      // The counts wait; the list does not.
+      if (String(input).includes('status=')) await gate
+      return jsonResponse({ datasets: rows, next_cursor: null })
+    })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    const search = mount.querySelector<HTMLInputElement>('#publisher-datasets-search')!
+    search.focus()
+    search.value = 'assig'
+    search.dispatchEvent(new Event('input'))
+    search.setSelectionRange(2, 2)
+    release()
+    await until(() => mount.querySelector('.publisher-tab-count') !== null, 'the tab counts')
+    const after = mount.querySelector<HTMLInputElement>('#publisher-datasets-search')!
+    expect(after).not.toBe(search)
+    expect(document.activeElement).toBe(after)
+    expect(after.value).toBe('assig')
+    expect(after.selectionStart).toBe(2)
+  })
+
+  it('keeps a retracted row on the All tab, drawn again as retracted', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GSL')
+    const live = dataset({
+      id: 'P',
+      title: 'Live',
+      published_at: '2026-04-30T12:00:00Z',
+      data_notice_id: 'NOTICE-GSL',
+      data_notice_decided_at: '2026-12-01T00:00:00Z',
+    })
+    const fetchFn = vi.fn((url: RequestInfo | URL) =>
+      Promise.resolve(
+        String(url).includes('/retract')
+          ? jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } })
+          : jsonResponse({ datasets: [live], next_cursor: null }),
+      ),
+    )
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true, fetchCounts: false })
+    mount.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => mount.querySelector('.publisher-row-delete') !== null, 'the row drawn again')
+    expect(mount.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(mount.querySelector('.publisher-badge-status')!.textContent).toBe('Retracted')
+    expect(mount.querySelector('.publisher-row-retract')).toBeNull()
+    expect(document.activeElement).toBe(mount.querySelector('.publisher-row-delete'))
+  })
+
+  it('keeps a retraction through a later repaint, and says it', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GSL')
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    mount.appendChild(announcer)
+    const live = dataset({
+      id: 'P',
+      title: 'Live',
+      published_at: '2026-04-30T12:00:00Z',
+      data_notice_id: 'NOTICE-GSL',
+      data_notice_decided_at: '2026-12-01T00:00:00Z',
+    })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchFn = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes('/retract')) return jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } })
+      // The tab counts wait, then repaint the page.
+      if (String(url).includes('status=')) await gate
+      return jsonResponse({ datasets: [live], next_cursor: null })
+    })
+    const content = document.createElement('div')
+    mount.appendChild(content)
+    await render(content, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true })
+    content.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => content.querySelector('.publisher-row-delete') !== null, 'the row drawn again')
+    await until(() => announcer.textContent !== '', 'the announcement')
+    expect(announcer.textContent).toBe('Retracted “Live”.')
+    release()
+    await until(() => content.querySelector('.publisher-tab-count') !== null, 'the tab counts')
+    expect(content.querySelector('.publisher-badge-status')!.textContent).toBe('Retracted')
+    expect(content.querySelector('.publisher-row-retract')).toBeNull()
+    // Focus, on Delete, came back to it through the repaint.
+    expect(document.activeElement).toBe(content.querySelector('#publisher-datasets-row-P-delete'))
+  })
+
+  it('draws nothing over the next page when a retract answers after the admin left', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?status=published')
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    mount.appendChild(announcer)
+    const live = dataset({ id: 'P', title: 'Live', published_at: '2026-04-30T12:00:00Z' })
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn((url: RequestInfo | URL) =>
+      String(url).includes('/retract')
+        ? new Promise<Response>(r => { answer = r })
+        : Promise.resolve(jsonResponse({ datasets: [live], next_cursor: null })),
+    )
+    const content = document.createElement('div')
+    mount.appendChild(content)
+    await render(content, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true, fetchCounts: false })
+    content.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => answer !== undefined, 'the held retract')
+    // The router draws another page into the same mount.
+    const elsewhere = document.createElement('p')
+    elsewhere.textContent = 'Another page'
+    content.replaceChildren(elsewhere)
+    answer(jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } }))
+    // The anchor: the retract's own announcement, made just before the
+    // page's list is told.
+    await until(() => announcer.textContent !== '', 'the retract to land')
+    expect(content.firstElementChild).toBe(elsewhere)
+    expect(content.querySelector('table')).toBeNull()
+  })
+
+  it('leaves focus where the admin went when a retract on All answers late', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GSL')
+    const live = dataset({
+      id: 'P',
+      title: 'Live',
+      published_at: '2026-04-30T12:00:00Z',
+      data_notice_id: 'NOTICE-GSL',
+      data_notice_decided_at: '2026-12-01T00:00:00Z',
+    })
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn((url: RequestInfo | URL) =>
+      String(url).includes('/retract')
+        ? new Promise<Response>(r => { answer = r })
+        : Promise.resolve(jsonResponse({ datasets: [live], next_cursor: null })),
+    )
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, confirm: () => true, fetchCounts: false })
+    mount.querySelector<HTMLButtonElement>('.publisher-row-retract')!.click()
+    await until(() => answer !== undefined, 'the held retract')
+    const search = mount.querySelector<HTMLInputElement>('#publisher-datasets-search')!
+    search.focus()
+    answer(jsonResponse({ dataset: { retracted_at: '2026-12-12T00:00:00Z' } }))
+    await until(() => mount.querySelector('.publisher-row-delete') !== null, 'the row drawn again')
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('keeps a filter choice not yet applied through a repaint', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=undecided')
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('status=')) await gate
+      return jsonResponse({ datasets: rows, next_cursor: null })
+    })
+    const routerNavigate = vi.fn()
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, routerNavigate })
+    const select = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
+    select.focus()
+    select.value = 'none'
+    select.dispatchEvent(new Event('change'))
+    release()
+    await until(() => mount.querySelector('.publisher-tab-count') !== null, 'the tab counts')
+    const after = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
+    expect(after).not.toBe(select)
+    expect(after.value).toBe('none')
+    expect(document.activeElement).toBe(after)
+    expect(routerNavigate).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus on a tab when the tab counts repaint the page', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=undecided')
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('status=')) await gate
+      return jsonResponse({ datasets: rows, next_cursor: null })
+    })
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    mount.querySelector<HTMLElement>('#publisher-datasets-tab-published')!.focus()
+    release()
+    await until(() => mount.querySelector('.publisher-tab-count') !== null, 'the tab counts')
+    expect(document.activeElement).toBe(mount.querySelector('#publisher-datasets-tab-published'))
+  })
+
+  it('says what the list holds after Apply, and after an Apply that changes nothing', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    document.body.appendChild(announcer)
+    try {
+      window.history.replaceState(null, '', '/publish/datasets')
+      const routerNavigate = vi.fn((path: string) => window.history.replaceState(null, '', path))
+      await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+      applyFilter('NOTICE-GSL')
+      mount.replaceChildren()
+      await render(mount, { fetchFn: listFetch() as unknown as typeof fetch, fetchCounts: false, routerNavigate })
+      await until(() => announcer.textContent !== '', 'the announcement')
+      expect(announcer.textContent).toBe('4 datasets')
+      announcer.textContent = ''
+      mount.querySelector<HTMLButtonElement>('#publisher-datasets-notice-apply')!.click()
+      await until(() => announcer.textContent !== '', 'the second announcement')
+      expect(announcer.textContent).toBe('4 datasets')
+      expect(routerNavigate).toHaveBeenCalledTimes(1)
+    } finally {
+      announcer.remove()
+    }
+  })
+
+  it('marks an entry\'s label in a cell and in the filter with its language', async () => {
+    const french = noticeEntry({ id: 'NOTICE-FR', label: 'Provisoire', lang: 'fr', isDefault: false })
+    primeDataNotices({ notices: [noticeEntry(), french] })
+    window.history.replaceState(null, '', '/publish/datasets')
+    const fetchFn = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({
+          datasets: [dataset({ id: 'F', title: 'French', data_notice_id: 'NOTICE-FR', data_notice_decided_at: '2026-12-01T00:00:00Z' })],
+          next_cursor: null,
+        }),
+      ),
+    )
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    expect(mount.querySelector('.publisher-cell-notice [lang]')!.getAttribute('lang')).toBe('fr')
+    const option = [...mount.querySelectorAll<HTMLOptionElement>('#publisher-datasets-notice-filter option')].find(
+      o => o.value === 'NOTICE-FR',
+    )!
+    expect(option.lang).toBe('fr')
+  })
+
+  it('keeps the filter on an empty result, so it can be widened in place', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GONE')
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    expect(mount.querySelector('.publisher-empty-message')!.textContent).toContain('have that data notice')
+    const select = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
+    // An entry the library no longer holds still reads as chosen.
+    expect(select.value).toBe('NOTICE-GONE')
+  })
+
+  it('sends an unrecognised ?notice= on, and shows the server\'s refusal', async () => {
+    window.history.replaceState(null, '', '/publish/datasets?notice=None')
+    const fetchFn = vi.fn((_input: RequestInfo | URL) =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: 'invalid_notice', message: '?notice= must be a notice id, none or undecided.' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
+    expect(String(fetchFn.mock.calls[0][0])).toContain('notice=None')
+    // Said, not swapped for a list the address did not ask for.
+    expect(mount.querySelector('.publisher-error')).not.toBeNull()
+    expect(mount.querySelector('tbody')).toBeNull()
+  })
+
+  it('counts each tab within the notice filter', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    window.history.replaceState(null, '', '/publish/datasets?notice=undecided')
+    const fetchFn = listFetch()
+    await render(mount, { fetchFn: fetchFn as unknown as typeof fetch })
+    await until(() => mount.querySelector('.publisher-tab-count') !== null, 'the tab counts')
+    const countUrls = fetchFn.mock.calls.map(c => String(c[0])).filter(u => u.includes('status='))
+    expect(countUrls).toHaveLength(3)
+    for (const u of countUrls) expect(u).toContain('notice=undecided')
   })
 })

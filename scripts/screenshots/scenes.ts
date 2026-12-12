@@ -791,6 +791,21 @@ export const scenes: Scene[] = [
     },
   },
   {
+    name: 'publish-dataset-notice',
+    description:
+      'Publisher portal — new-dataset form, Licensing step: the Data notice select, preselected on the default notice, with the strip visitors will see previewed beneath it',
+    fixtures: publisherFixtures(),
+    crop: '#ds-section-licensing',
+    async setup(page) {
+      await openPublish(page, '/publish/datasets/new')
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-licensing"]').click()
+      // The field appears once the library read lands, preselected on
+      // the default entry, so wait for the preview it draws.
+      await page.locator('#dataset-data-notice').waitFor({ state: 'visible' })
+      await page.locator('#ds-section-licensing .publisher-notice-preview').waitFor({ state: 'visible' })
+    },
+  },
+  {
     name: 'publish-dataset-edit-thumbnail',
     description:
       'Publisher portal — dataset edit, globe-thumbnail generator: a rendered preview with longitude/latitude rotation sliders',
@@ -914,6 +929,32 @@ export const scenes: Scene[] = [
       // The readout is filled after a HEAD of `/`; wait for it so the
       // capture does not race a half-drawn card.
       await page.locator('.publisher-nodeprofile-embed-finding').first().waitFor()
+    },
+  },
+  {
+    name: 'publish-node-profile-notices',
+    description:
+      'Publisher portal — Node profile, the Data notices card: what undecided datasets show, the library entry with its usage, and the editor open with its counters, icons and live preview',
+    fixtures: publisherFixtures({ admin: true }),
+    crop: '.publisher-nodeprofile-notices',
+    async setup(page) {
+      // As in publish-node-profile: answer the Embedding card's HEAD of
+      // `/`, so the page settles the same way every run.
+      await page.route(
+        url => url.pathname === '/',
+        async route => {
+          if (route.request().method() !== 'HEAD') return route.fallback()
+          await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/html' } })
+        },
+      )
+      await openPublish(page, '/publish/node-profile')
+      const card = page.locator('.publisher-nodeprofile-notices')
+      await card.locator('[data-notice-id="NOTICE-GSL"]').waitFor()
+      // Open the editor on the seed entry: the strings a translator most
+      // needs in place (counters, icon names, the default's help).
+      await card.locator('[data-notice-id="NOTICE-GSL"]').getByRole('button', { name: 'Edit' }).click()
+      await card.locator('.publisher-nodeprofile-notice-editor').waitFor({ state: 'visible' })
+      await card.locator('.publisher-notice-preview').waitFor({ state: 'visible' })
     },
   },
   {
