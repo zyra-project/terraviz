@@ -8,8 +8,9 @@
  * No dataset param = just the default Earth globe
  */
 
+import { announcePolite, httpUrlOrNull } from './ui/domUtils'
 import { MapRenderer } from './services/mapRenderer'
-import { ViewportManager, type ViewLayout } from './services/viewportManager'
+import { ViewportManager, activePanelAnnouncement, type ViewLayout } from './services/viewportManager'
 
 // CSS entry point — all component styles imported in dependency order.
 // Vite bundles these into a single <link> in the production build.
@@ -34,16 +35,19 @@ import {
   onPlaybackChange as onPlaylistPlaybackChange,
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
-import { updateMapControlsPosition } from './ui/mapControlsUI'
 import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
-import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable } from './ui/chatUI'
+import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat, yieldToNotice } from './ui/chatUI'
 import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
 import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
 import { bindBrowseSubtitle } from './ui/browseSubtitle'
+import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights } from './ui/volumeControlsUI'
+import type { VolumeSpec } from './services/volumePass'
+import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
   initAnalyzeUI,
   openAnalyzeUI,
@@ -56,8 +60,8 @@ import { registerAnalysisSource } from './services/docentAnalysisTools'
 import { buildHistogram } from './services/datasetStats'
 import { DEFAULT_DISPLAY, type ColorScaleDisplay } from './services/colorScaleDisplay'
 import { RENDER_ENCODING_DATA_LUMA } from './types/color-scale'
-import { initHelpUI, setActiveDataset as setHelpActiveDataset } from './ui/helpUI'
-import { showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
+import { initHelpUI, setActiveDataset as setHelpActiveDataset, setFeedbackEnabled as setHelpFeedbackEnabled } from './ui/helpUI'
+import { announceDisclosureBanner, showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
 import {
   createFetchTransport,
   emit,
@@ -75,13 +79,13 @@ import {
 import {
   createPlaybackState, startPlaybackLoop, stopPlaybackLoop,
   togglePlayPause, rewind, fastForward, stepFrame, onScrub, handlePlaybackKey,
-  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning,
+  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning, updatePlaybackPosition,
   seekToDate,
   checkSeekToDate,
   type PlaybackState,
 } from './ui/playbackController'
 import {
-  loadImageDataset, loadVideoDataset, displayDatasetInfo,
+  loadImageDataset, loadVideoDataset, displayDatasetInfo, openLegendModal,
   type EventNavResult,
 } from './services/datasetLoader'
 import { resolveRegion } from './data/regions'
@@ -143,6 +147,7 @@ import {
 import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
+import { t } from './i18n'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
 import { initShaderSettings } from './services/shaderSettingsService'
@@ -223,6 +228,15 @@ const SIBLING_REPAIR_CONFIRM_MS = 120
  * Slot 0 is always the first panel; the primary index (which slot
  * drives the playback transport UI) lives inside ViewportManager.
  */
+/** A 3D volume shown on a panel, and how it is drawn. */
+interface PanelVolume {
+  spec: VolumeSpec
+  title: string
+  /** The view it opened at, which Reset returns to and opacity is measured from. */
+  initialView: VolumeView
+  view: VolumeView
+}
+
 interface PanelState {
   dataset: Dataset | null
   hlsService: HLSService | null
@@ -339,6 +353,21 @@ class InteractiveSphere {
   /** Per-panel dataset state (one entry per active viewport). */
   private panelStates: PanelState[] = []
 
+  /** The data notice strip, the info panel's first child, and the mode
+   *  last asked of the panel (`setInfoPanelMode`), which a change of
+   *  what the panels show applies again. Its announcements are held
+   *  while the loading screen is up, which it is from the first paint,
+   *  and released as the screen fades (`setLoading`). */
+  private readonly noticeStrip = createDataNoticeStrip({
+    held: true,
+    // The visitor opening the notice's text under Orbit closes Orbit,
+    // where Orbit no longer fits above it.
+    onToggle: (expanded) => { if (expanded) yieldToNotice() },
+  })
+  private infoPanelRequested: InfoPanelMode = 'hidden'
+  /** Stops measuring the tour's controls for the strip's dock. */
+  private stopTourDockWatch: (() => void) | null = null
+
   /** Listener attached to the primary video for sibling sync. */
   private primaryVideoSyncListeners: Array<{ event: string; handler: EventListener }> = []
   private primaryVideoSyncTarget: HTMLVideoElement | null = null
@@ -436,6 +465,17 @@ class InteractiveSphere {
    * a session, which is the span over which a viewer is comparing.
    */
   private colorScaleDisplay: ColorScaleDisplay = DEFAULT_DISPLAY
+  /** The 3D volume on each panel that shows one, by slot
+   *  (`docs/VOLUMETRIC_DATA_PLAN.md` Part 4). Only the dev fixture sets
+   *  one until a volume dataset can be published (Phase 3). */
+  private panelVolumes = new Map<number, PanelVolume>()
+  /** Each volume panel's chip, the element focus returns to when the
+   *  3D view controls close; rebuilt with the legends. */
+  private volumeChips = new Map<number, HTMLElement>()
+  /** The panel the open 3D view controls belong to: they act on its
+   *  renderer, so they close when it goes. */
+  private volumeControlsSlot: number | null = null
+
 
   /**
    * Which slot's dataset the info panel currently displays.
@@ -500,6 +540,7 @@ class InteractiveSphere {
         onLayoutChange: (newCount, oldCount) => this.onViewportLayoutChange(newCount, oldCount),
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
+        onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
@@ -689,29 +730,9 @@ class InteractiveSphere {
       }
       logger.info('[App] Using MapLibre renderer (layout: %s)', initialLayout)
 
-      // Wire up lat/lng display (bind to primary; secondary panels don't
-      // update the display — it follows the primary's mousemove)
-      const latlngEl = document.getElementById('latlng-display')
-      if (latlngEl) {
-        primary.setLatLngCallbacks(
-          (lat: number, lng: number) => {
-            const ns = lat >= 0 ? 'N' : 'S'
-            const ew = lng >= 0 ? 'E' : 'W'
-            const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-            // A data-encoded dataset can also say what the value
-            // *is* here. Everything else reports coordinates only,
-            // exactly as before.
-            const reading = primary.probeValueAt(lat, lng)
-            latlngEl.textContent = reading
-              ? `${coords} · ${formatProbeReading(reading)}`
-              : coords
-            latlngEl.classList.remove('hidden')
-          },
-          () => {
-            latlngEl.classList.add('hidden')
-          }
-        )
-      }
+      // The lat/lng display follows the primary panel's pointer, and
+      // moves with promotion (`onViewportPrimaryChange`).
+      this.bindLatLngReadout()
 
       // Fetch datasets, then load from URL if specified
       this.setLoadingStatus('Loading datasets\u2026', 30)
@@ -722,9 +743,16 @@ class InteractiveSphere {
       // anything below can show the trigger or open the panel. The
       // "Right now" hero's switch is applied at the same point, for
       // the same reason: every path below may show the browse panel,
-      // which renders the hero.
+      // which renders the hero. So is `feedback`, which takes the
+      // Help panel's Feedback tab and Orbit's reply ratings away:
+      // the server discards both while it is off, and a form that
+      // thanks a visitor for a report nobody will read is worse than
+      // no form. Ratings are switched before the chat is built, so no
+      // reply is ever drawn with them.
       const features = await nodeFeatures.settle()
       setHeroEnabled(features.hero)
+      setHelpFeedbackEnabled(features.feedback)
+      setRatingsEnabled(features.feedback)
       this.initChat(features.orbit)
 
       // Tour-authoring dock — mounts only when the URL carries
@@ -915,13 +943,20 @@ class InteractiveSphere {
       this.setError(error instanceof Error ? error.message : 'Unknown error')
     }
 
-    // A boot that failed before `initChat` still owes the Orbit and
-    // hero decisions: the deep links below can open the panel, show
-    // the trigger or reveal the browse panel. Idempotent when the
-    // try block already applied them.
+    // A boot that failed before `initChat` still owes the Orbit, hero
+    // and feedback decisions: the deep links below can open the panel,
+    // show the trigger or reveal the browse panel, and the Help panel
+    // is wired before the catalog load that failed — the moment a
+    // visitor most wants to report a bug is the one a node with
+    // feedback off must not offer a form for. Idempotent when the try
+    // block already applied them.
     const settledFeatures = await nodeFeatures.settle()
     setHeroEnabled(settledFeatures.hero)
     if (!settledFeatures.orbit) setOrbitAvailable(false)
+    if (!settledFeatures.feedback) {
+      setHelpFeedbackEnabled(false)
+      setRatingsEnabled(false)
+    }
 
     // Phase 5: listen for deep links unconditionally so the app can
     // load a dataset when opened from an external URL at any time,
@@ -959,6 +994,92 @@ class InteractiveSphere {
         this.runUrlLoadUiSync()
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
+      chatWouldCoverNotice,
+      // Said after the notice, which the loading screen may still be
+      // holding: the offer is news about Orbit, the notice comes first.
+      offerChatWithQuery: (query) => offerChat(query, (say) => this.noticeStrip.afterRelease(say)),
+    })
+
+    // Dev server only: `?volumeFixture` puts a synthetic smoke volume on
+    // the primary globe through the path a volume dataset will take
+    // (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md), and `?volumeFixture=limb`
+    // instead parks the camera so its columns rise past the northern
+    // limb, against the stars. Last in boot, so no boot-time camera move
+    // undoes the framing; dead in a production build, which therefore
+    // carries no fixture.
+    if (import.meta.env.DEV) {
+      const fixtureView = new URLSearchParams(window.location.search).get('volumeFixture')
+      if (fixtureView !== null) {
+        void import('./services/volumeFixture').then(({ buildVolumeFixture }) => {
+          const fixture = buildVolumeFixture()
+          const limb = fixtureView === 'limb'
+          const renderer = this.showVolume(
+            this.viewports.getPrimaryIndex(),
+            { layout: fixture.layout, scale: fixture.scale },
+            'Synthetic smoke (dev fixture)', // i18n-exempt: dev-server-only fixture
+            { frame: !limb },
+          )
+          renderer?.addVolumeFrame(fixture.plane)
+          // As a dataset load does, so the volume's corner is in view.
+          collapseBrowseUI()
+          if (limb) renderer?.getMap()?.jumpTo({ center: [-100, -45], zoom: 0.8, pitch: 0 })
+        }, (e) => logger.warn('[main] volume fixture did not load:', e))
+      }
+    }
+  }
+
+  /**
+   * Show a 3D volume on a panel, framed at about 50° pitch unless the
+   * viewer has already tilted (`MapRenderer.frameVolume`). It opens at
+   * its layout's view, or joins at the view on screen when another
+   * panel already shows a volume, since the controls change every
+   * volume at once (`openVolumeControlsFor`).
+   */
+  private showVolume(
+    slot: number,
+    spec: VolumeSpec,
+    title: string,
+    options: { frame?: boolean } = {},
+  ): MapRenderer | null {
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!renderer) return null
+    const initialView = volumeViewFor(spec.layout)
+    const showing = [...this.panelVolumes.entries()].find(([s]) => s !== slot)?.[1]
+    const view = showing ? { ...showing.view } : { ...initialView }
+    this.panelVolumes.set(slot, { spec, title, initialView, view })
+    renderer.setVolume(spec, view)
+    // Disclosure first, so the chip never depends on the camera.
+    this.refreshPanelLegends()
+    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
+    return renderer
+  }
+
+  /**
+   * The 3D view controls for a panel's volume. A change goes to every
+   * panel showing a volume, as the colour controls' does to every
+   * globe: two volumes at different exaggerations side by side mislead.
+   * The tilt moves this panel's camera, which the others follow.
+   */
+  private openVolumeControlsFor(slot: number): void {
+    const volume = this.panelVolumes.get(slot)
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!volume || !renderer) return
+    this.volumeControlsSlot = slot
+    openVolumeControls({
+      view: volume.view,
+      baseDensityPerKm: volume.initialView.densityPerKm,
+      initialView: volume.initialView,
+      tilted: () => renderer.isTilted(),
+      onTiltChange: (listener) => renderer.onTiltChange(listener),
+      onChange: (view) => {
+        for (const [s, v] of this.panelVolumes) {
+          v.view = { ...view }
+          this.viewports.getRendererAt(s)?.setVolumeView(view)
+        }
+        this.refreshPanelLegends({ volumeViewOnly: true })
+      },
+      onTilt: (tilted) => renderer.setTilted(tilted),
+      returnFocus: () => this.volumeChips.get(slot) ?? null,
     })
   }
 
@@ -984,7 +1105,6 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -1241,7 +1361,7 @@ class InteractiveSphere {
     // the whole async body in try/finally so the overlay always
     // clears on the slot we pinned — even if the load throws and
     // even if the user promotes a different panel mid-flight.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     try {
       if (dataset.format === 'tour/json') {
@@ -1261,11 +1381,17 @@ class InteractiveSphere {
         return
       } else if (dataService.isImageDataset(dataset)) {
         const img = await loadImageDataset(dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks)
-        if (gen !== this.loadGeneration) return
-        if (this.panelStates[targetSlot]) {
-          this.panelStates[targetSlot].image = img
-          this.panelStates[targetSlot].mediaDatasetId = dataset.id
+        // Recorded before the generation check: the loader paints before
+        // it returns, so this picture is on the panel even when a newer
+        // load has started since, until that one replaces it. Not on a
+        // panel an unload has cleared, though: the unload clears its
+        // dataset at once and wipes the picture after.
+        const panelNow = this.panelStates[targetSlot]
+        if (panelNow?.dataset && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
+          panelNow.image = img
+          this.setPanelMedia(targetSlot, dataset.id)
         }
+        if (gen !== this.loadGeneration) return
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'image', Date.now() - loadStartWall)
       } else if (dataService.isVideoDataset(dataset)) {
         // Clear any previously-cached image element for this slot —
@@ -1464,9 +1590,10 @@ class InteractiveSphere {
     this.renderInfoPanel()
     this.refreshPanelLegends()
 
-    // On small screens, hide the info panel during tours to reduce clutter
+    // On small screens, hide the info panel during tours to reduce
+    // clutter. A data notice stays, as the strip alone.
     if (window.innerWidth <= 768) {
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     // Show playback controls so users can scrub through time-series data
@@ -1477,7 +1604,7 @@ class InteractiveSphere {
 
     // Per-panel loading indicator so the user sees "Loading…" on the
     // target globe instead of a confusing Blue Marble intermediate.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     // The previous dataset in this slot (if any) is about to be
     // superseded by the tour's next step — emit its unload first.
@@ -1490,7 +1617,7 @@ class InteractiveSphere {
       )
       if (this.panelStates[targetSlot]) {
         this.panelStates[targetSlot].image = img
-        this.panelStates[targetSlot].mediaDatasetId = dataset.id
+        this.setPanelMedia(targetSlot, dataset.id)
       }
       this.emitLayerLoaded(dataset, targetSlot, 'tour', 'image', Date.now() - tourLoadStartWall)
     } else if (dataService.isVideoDataset(dataset)) {
@@ -1523,11 +1650,8 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    const infoPanel = document.getElementById('info-panel')
-    if (infoPanel) {
-      infoPanel.classList.add('hidden')
-      infoPanel.classList.remove('expanded')
-    }
+    this.setInfoPanelMode('hidden')
+    document.getElementById('info-panel')?.classList.remove('expanded')
 
     if (this.renderer) {
       await this.renderer.loadDefaultEarthMaterials()
@@ -1601,8 +1725,13 @@ class InteractiveSphere {
       getRenderer: () => this.renderer!,
       getAllRenderers: () => this.viewports.getAll(),
       getPrimarySlot: () => this.viewports.getPrimaryIndex(),
+      // Silent: a `datasetAnimation` task starts or stops the video,
+      // not the visitor. Announced, it said "Playback started" on most
+      // sections, in the same breath as their captions and pause line,
+      // with the dataset transport hidden for the whole tour. The
+      // engine announces what a tour does (`tourEngine`).
       togglePlayPause: () => {
-        togglePlayPause(this.hlsService, this.appState, (m) => this.announce(m))
+        togglePlayPause(this.hlsService, this.appState, () => {})
       },
       isPlaying: () => this.appState.isPlaying,
       setPlaybackRate: (rate) => {
@@ -1644,11 +1773,13 @@ class InteractiveSphere {
     hideBrowseUI()
     closeChat()
     document.body.classList.add('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = watchTourDock()
 
     // On small screens, hide non-essential UI and shift globe up
     if (window.innerWidth <= 768) {
       document.getElementById('map-controls')?.classList.add('hidden')
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     void this.tourEngine.play()
@@ -1660,10 +1791,14 @@ class InteractiveSphere {
     this.cleanupTourOverlays()
     this.tourEngine = null
     this.tourIsStandalone = false
-    this.announce('Tour ended')
+    this.announce(t('tour.announce.ended'))
 
     if (wasStandalone) {
-      // Standalone tour (tour/json dataset) — return home so user isn't stuck
+      // Standalone tour (tour/json dataset) — return home so user isn't stuck.
+      // The engine is already gone, so goHome's stopTour does nothing:
+      // put the chrome back here, or `tour-active` outlives the tour and
+      // the next noticed dataset is laid out as if one were running.
+      this.clearTourChrome()
       void this.goHome()
     } else {
       // runTourOnLoad tour — stay on the current dataset, restore playback UI
@@ -1695,9 +1830,17 @@ class InteractiveSphere {
         updatePlayButton(this.hlsService.paused)
       }
     }
-    // Restore UI hidden during tour
+    this.clearTourChrome()
+  }
+
+  /** Undo what a tour did to the page's chrome: the hidden map
+   *  controls, `body.tour-active`, and the watch publishing the tour
+   *  controls' edges for the notice strip. */
+  private clearTourChrome(): void {
     document.getElementById('map-controls')?.classList.remove('hidden')
     document.body.classList.remove('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = null
   }
 
   /** Remove all tour UI elements. */
@@ -1764,7 +1907,8 @@ class InteractiveSphere {
     if (controls) {
       controls.classList.toggle('hidden', !show)
     }
-    updateMapControlsPosition()
+    // Places the Tools bar too, once the transport has moved.
+    updatePlaybackPosition()
   }
 
   /**
@@ -1793,18 +1937,67 @@ class InteractiveSphere {
     }
   }
 
-  /** Apply the current infoPanelVisible preference to the DOM. */
+  /** Apply the current infoPanelVisible preference to the DOM. With
+   *  the preference off, a data notice on screen keeps the strip. */
   private applyDatasetInfoVisibility(): void {
-    const panel = document.getElementById('info-panel')
-    if (!panel) return
     const hasDataset = !!this.appState.currentDataset
+    // A tour on a small screen hides the panel while it runs (the
+    // strip stays if a notice is on screen); a re-render during the
+    // tour, a layout change or a dataset swap, must not bring the
+    // whole panel back over the tour.
+    const tourHides = document.body.classList.contains('tour-active') && window.innerWidth <= 768
     // When no dataset is loaded, the info panel is hidden regardless —
     // the preference only matters when there's content to show.
-    if (!hasDataset) {
-      panel.classList.add('hidden')
-      return
-    }
-    panel.classList.toggle('hidden', !this.viewPrefs.infoPanelVisible)
+    this.setInfoPanelMode(hasDataset && this.viewPrefs.infoPanelVisible && !tourHides ? 'full' : 'hidden')
+  }
+
+  /**
+   * The one way to show or hide the info panel
+   * (`docs/DATA_DISCLAIMER_PLAN.md`, "Everything else that hides the
+   * info panel"). A request to hide it shows the data notice strip
+   * alone while any visible panel's dataset carries a notice, so no
+   * tour, preference or layout can take a notice off screen.
+   * `dataNoticeUI.test.ts` fails on any other code that hides it.
+   */
+  private setInfoPanelMode(requested: InfoPanelMode): void {
+    this.infoPanelRequested = requested
+    const panel = document.getElementById('info-panel')
+    if (!panel) return
+    mountDataNoticeStrip(panel, this.noticeStrip)
+    const notices = this.visibleNotices()
+    const mode = effectiveInfoPanelMode(requested, notices)
+    applyInfoPanelMode(panel, mode, notices.length > 0)
+    this.noticeStrip.update({ notices, panelCount: this.panelStates.length, mode })
+  }
+
+  /** Apply the last request again, for a change of what the panels show. */
+  private refreshInfoPanelMode(): void {
+    this.setInfoPanelMode(this.infoPanelRequested)
+  }
+
+  /**
+   * Record whose picture is on a panel (`PanelState.mediaDatasetId`),
+   * and redraw the notices to match: the picture it replaced is gone,
+   * and with it that one's notice. Every load that puts new pixels on a
+   * panel comes through here, so the strip cannot miss one.
+   */
+  private setPanelMedia(slot: number, datasetId: string): void {
+    const panel = this.panelStates[slot]
+    if (!panel) return
+    panel.mediaDatasetId = datasetId
+    this.refreshInfoPanelMode()
+  }
+
+  /** Every notice the visible panels answer for: each panel's requested
+   *  dataset's, and the one whose picture is still on it while a load is
+   *  in flight or after one failed (`noticesOnScreen`). */
+  private visibleNotices(): PanelNotice[] {
+    return noticesOnScreen(this.panelStates.map(state => state ? {
+      requested: state.dataset,
+      shown: state.mediaDatasetId && state.mediaDatasetId !== state.dataset?.id
+        ? dataService.getDatasetById(state.mediaDatasetId)
+        : null,
+    } : null))
   }
 
   /**
@@ -1896,8 +2089,9 @@ class InteractiveSphere {
     const dataset = idx >= 0 ? this.panelStates[idx]?.dataset ?? null : null
 
     if (!dataset) {
-      // Nothing to show — hide the whole panel.
-      document.getElementById('info-panel')?.classList.add('hidden')
+      // Nothing to describe: hide the panel, which keeps the notice
+      // strip while another panel's dataset carries a notice.
+      this.setInfoPanelMode('hidden')
       return
     }
 
@@ -1965,6 +2159,24 @@ class InteractiveSphere {
   }
 
   /**
+   * Name every globe for a screen reader by what its panel shows: the
+   * dataset, the 3D layer over it, and which panel it is. Every panel,
+   * not only the primary, since a tour fills the others too.
+   */
+  private refreshGlobeLabels(): void {
+    for (let slot = 0; slot < this.panelStates.length; slot++) {
+      const dataset = this.panelStates[slot]?.dataset
+      this.viewports.setPanelSubject(slot, {
+        surface: dataset?.title ?? null,
+        volume: this.panelVolumes.get(slot)?.title ?? null,
+        notice: dataset?.dataNotice
+          ? { label: noticeLabel(dataset.dataNotice), icon: dataset.dataNotice.icon }
+          : null,
+      })
+    }
+  }
+
+  /**
    * Rebuild the floating per-panel legends from the current
    * panelStates array + view prefs. Called after any change that
    * affects whether legends should be visible or which dataset each
@@ -1976,7 +2188,13 @@ class InteractiveSphere {
    * - Layout changed (panels added/removed)
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
-  private refreshPanelLegends(): void {
+  private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
+    if (!options.volumeViewOnly) {
+      this.refreshGlobeLabels()
+      // A panel's dataset changed, or the layout did: the notices on
+      // screen may have too.
+      this.refreshInfoPanelMode()
+    }
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
@@ -1986,7 +2204,9 @@ class InteractiveSphere {
     for (let slot = 0; slot < this.panelStates.length; slot++) {
       const panel = this.panelStates[slot]
       const dataset = panel?.dataset ?? null
-      const legendLink = dataset?.legendLink ?? null
+      // Held to http(s) as the info panel's legend is (`httpUrlOrNull`),
+      // so a link one surface drops is not shown by the other.
+      const legendLink = httpUrlOrNull(dataset?.legendLink)
 
       // Decide whether this panel gets a floating legend:
       // - Off entirely if the Legend toggle is off
@@ -2007,6 +2227,66 @@ class InteractiveSphere {
         showFloating = false
       }
 
+      // A volume's chip is disclosure, so it stays whatever the Legend
+      // toggle says; its colorbar, and a surface dataset's under it,
+      // follow the toggle. The volume's bar is never interactive: the
+      // colour controls reach the surface's palette, not the volume's.
+      const volume = this.panelVolumes.get(slot)
+      if (volume) {
+        const bars = document.createElement('div')
+        bars.className = 'panel-volume-bars'
+        if (legendOn) {
+          const extinction = volume.spec.layout.extinction ?? 'value'
+          bars.appendChild(renderVolumeBar(
+            'volume',
+            volume.title,
+            renderColorbar({
+              scale: volume.spec.scale,
+              display: DEFAULT_DISPLAY,
+              title: volume.title,
+              // The palette's alpha is only a gate when opacity follows
+              // the value, so the bar shows its colours solid.
+              opaque: extinction !== 'palette',
+            }),
+            extinction,
+          ))
+          if (scale && dataset) {
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderColorbar({
+                scale,
+                display: this.colorScaleDisplay,
+                title: dataset.title,
+                onOpen: () => this.openColorbarControls(scale),
+              }),
+            ))
+            anyColorbar = true
+          } else if (showFloating && legendLink && dataset) {
+            // A picture dataset's legend joins the stack too: in the
+            // panel's legend corner it would share the stack's anchor.
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn)),
+            ))
+          }
+        }
+        const legend = renderVolumeLegend({
+          view: volume.view,
+          baseDensityPerKm: volume.initialView.densityPerKm,
+          heights: volumeHeights(volume.spec.layout),
+          onOpen: () => this.openVolumeControlsFor(slot),
+          colorbar: bars.childElementCount ? bars : null,
+        })
+        const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
+        if (chip) this.volumeChips.set(slot, chip)
+        this.viewports.setPanelColorbar(slot, legend)
+        this.viewports.setPanelLegend(slot, null)
+        continue
+      }
+      this.volumeChips.delete(slot)
+
       if (showFloating && scale && dataset) {
         this.viewports.setPanelLegend(slot, null)
         this.viewports.setPanelColorbar(slot, renderColorbar({
@@ -2023,7 +2303,7 @@ class InteractiveSphere {
       if (showFloating && legendLink && dataset) {
         this.viewports.setPanelLegend(slot, legendLink, {
           title: dataset.title,
-          onClick: () => this.openLegendModal(legendLink, dataset.title),
+          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn),
         })
       } else {
         this.viewports.setPanelLegend(slot, null)
@@ -2034,6 +2314,14 @@ class InteractiveSphere {
     // unloaded or swapped for a picture — so an open controls popover
     // is adjusting the colours of nothing, and an open Analyze panel is
     // showing statistics for a frame that is no longer displayed.
+    if (this.volumeControlsSlot !== null && !this.panelVolumes.has(this.volumeControlsSlot)) {
+      this.volumeControlsSlot = null
+      closeVolumeControls()
+    }
+    // A 3D setting changes the chips and nothing under them, and an
+    // Analyze panel opened with the legend off would otherwise close on
+    // every tick of a slider.
+    if (options.volumeViewOnly) return
     if (!anyColorbar) {
       closeDisplayControls()
       closeAnalyzeUI()
@@ -2054,6 +2342,8 @@ class InteractiveSphere {
    * than not comparing them.
    */
   private openColorbarControls(scale: NonNullable<Dataset['colorScale']>): void {
+    // Both open in the same corner.
+    closeVolumeControls()
     openDisplayControls({
       scale,
       display: this.colorScaleDisplay,
@@ -2082,36 +2372,6 @@ class InteractiveSphere {
         this.refreshPanelLegends()
       },
     })
-  }
-
-  /** Open the full-size legend modal for a dataset. Mirrors the
-   *  legend click handler inside datasetLoader's info panel so the
-   *  floating legends and the info-panel thumbnail use the same UI. */
-  private openLegendModal(src: string, title: string): void {
-    let overlay = document.getElementById('legend-modal-overlay')
-    if (!overlay) {
-      overlay = document.createElement('div')
-      overlay.id = 'legend-modal-overlay'
-      overlay.className = 'legend-modal-overlay'
-      overlay.setAttribute('role', 'dialog')
-      overlay.setAttribute('aria-modal', 'true')
-      overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-      const closeModal = () => overlay!.classList.add('hidden')
-      overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-        e.stopPropagation()
-        closeModal()
-      })
-      overlay.addEventListener('click', closeModal)
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-      })
-      document.body.appendChild(overlay)
-    }
-    const img = overlay.querySelector('img') as HTMLImageElement
-    img.src = src
-    img.alt = `${title} legend`
-    overlay.setAttribute('aria-label', `${title} legend`)
-    overlay.classList.remove('hidden')
   }
 
   private dismissBrowseAfterLoad(): void {
@@ -2263,8 +2523,11 @@ class InteractiveSphere {
 
     const screen = document.getElementById('loading-screen')
     if (screen) {
+      // `role="alert"`: the screen is not a live region, and this
+      // replaces its status line, so without it a screen reader hears
+      // nothing and nothing takes focus. An alert is read as it is added.
       screen.innerHTML = `
-        <div style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
+        <div role="alert" style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
           <div style="font-size:2.5rem;margin-bottom:0.75rem;" aria-hidden="true">&#x1F30D;</div>
           <h1 style="font-size:1.1rem;margin:0 0 0.75rem;color:#fff;">WebGL 2 is not available</h1>
           <p style="font-size:0.8rem;line-height:1.5;color:#aaa;margin:0 0 1.25rem;">
@@ -2304,12 +2567,27 @@ class InteractiveSphere {
     if (!isLoading) {
       const screen = document.getElementById('loading-screen')
       if (screen) {
-        screen.setAttribute('aria-busy', 'false')
+        // Said through the status line alone (`#loading-status`). The
+        // screen itself is not a live region and is never marked busy:
+        // it was both, and NVDA in Chrome was heard to skip and start
+        // over here, most likely because clearing the flag had the
+        // screen read again just as the catalog's search box took focus.
         this.setLoadingStatus('Ready', 100)
         this.loadingHideTimer = setTimeout(() => {
           this.loadingHideTimer = null
           screen.style.opacity = ''
           screen.classList.add('fade-out')
+          // The first-launch privacy notice is said now rather than
+          // while it is built during boot, where the catalog search
+          // box taking focus would cut it off. That focus normally
+          // lands first (200 ms after the browse panel is drawn,
+          // against this timer's 300 ms). Once only; a no-op on every
+          // later hide.
+          announceDisclosureBanner()
+          // A data notice on a dataset loaded under the screen is
+          // said now too, in the same frame, so the two are read in
+          // turn rather than one replacing the other.
+          this.noticeStrip.releaseAnnouncements()
           // The screen's own fade only: `transitionend` bubbles, and the
           // progress fill and the tagline transition inside it too, so
           // one of theirs would otherwise end the fade early.
@@ -2322,6 +2600,8 @@ class InteractiveSphere {
           }
           screen.addEventListener('transitionend', onFaded)
         }, LOADING_HIDE_DELAY_MS)
+      } else {
+        this.noticeStrip.releaseAnnouncements()
       }
     }
   }
@@ -2329,7 +2609,11 @@ class InteractiveSphere {
   /** Update the loading screen status message and progress bar. */
   private setLoadingStatus(message: string, progress?: number): void {
     const statusEl = document.getElementById('loading-status')
-    if (statusEl) statusEl.textContent = message
+    // The status line is the screen's only live region. A progress
+    // tick repeats the same line many times, and a write replaces the
+    // text node even when the words match, which a screen reader may
+    // read again, so only a new line is written.
+    if (statusEl && statusEl.textContent !== message) statusEl.textContent = message
     if (progress !== undefined) {
       const track = document.querySelector('.loading-progress-track')
       if (track) track.setAttribute('aria-valuenow', String(Math.round(progress)))
@@ -2357,13 +2641,11 @@ class InteractiveSphere {
     logger.error('[App] Error:', error)
   }
 
-  /** Push a message to the ARIA live region for screen reader announcements. */
+  /** Say something through the page's live region, by the shared
+   *  helper, so an announcement made here and one made by a panel in
+   *  the same frame are both read. */
   private announce(message: string): void {
-    const el = document.getElementById('a11y-announcer')
-    if (el) {
-      el.textContent = ''
-      requestAnimationFrame(() => { el.textContent = message })
-    }
+    announcePolite(message)
   }
 
   /**
@@ -2908,15 +3190,12 @@ class InteractiveSphere {
   /** Open the chat panel and optionally pre-fill the input with a query string. */
   private openChatWithQuery(query?: string): void {
     if (!isOrbitAvailable()) return
-    openChat()
     if (query) {
       const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
-      if (input) {
-        input.value = query
-        input.style.height = 'auto'
-        input.style.height = Math.min(input.scrollHeight, 96) + 'px'
-      }
+      if (input) input.value = query
     }
+    // Sizes the input to the query once the panel shows.
+    openChat()
   }
 
 
@@ -3064,7 +3343,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -3083,6 +3361,12 @@ class InteractiveSphere {
     if (newCount < oldCount) {
       // Tear down slots that are being removed
       for (let i = newCount; i < oldCount; i++) {
+        this.panelVolumes.delete(i)
+        this.volumeChips.delete(i)
+        if (this.volumeControlsSlot === i) {
+          this.volumeControlsSlot = null
+          closeVolumeControls()
+        }
         const panel = this.panelStates[i]
         if (!panel) continue
         this.cancelSiblingSeekUpload(i)
@@ -3163,6 +3447,8 @@ class InteractiveSphere {
     // map would keep driving them from a globe the operator is no
     // longer using.
     this.bindOperatorCamera()
+    // The pointer readout, for the same reason.
+    this.bindLatLngReadout()
 
     // Update the shared appState + info panel. Promoting a different
     // panel clears any picker override so the info panel follows the
@@ -3174,14 +3460,11 @@ class InteractiveSphere {
       this.writeDatasetUrl(newDataset.id, 'replace')
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
-      this.renderer?.setCanvasDescription(`3D globe showing ${newDataset.title}`)
     } else {
-      const infoPanel = document.getElementById('info-panel')
-      if (infoPanel) infoPanel.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
-      this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     }
     // Legend placement depends on primary (single-view uses the
     // info panel's thumbnail for the primary; multi-view always
@@ -3218,7 +3501,7 @@ class InteractiveSphere {
         this.showTimeLabel(false)
       }
     }
-    this.announce(newDataset ? `Active panel: ${newDataset.title}` : `Panel ${newIndex + 1} active`)
+    this.announce(activePanelAnnouncement(newIndex, newDataset?.title ?? null))
 
     // Promotion changes which dataset the primary is showing without
     // any load or unload, so an output driven only by those two would
@@ -3239,9 +3522,13 @@ class InteractiveSphere {
     if (!panel) return
     panel.hlsService = result.hlsService
     panel.videoTexture = result.videoTexture
+    // The video is the picture now. An image load this one superseded
+    // can record its picture after the video load began (it paints
+    // before it can tell), so the image is let go here as well.
+    panel.image = null
     // Recorded with the stream, not with the catalog row: this is the
     // claim "the pixels on this panel are this dataset's".
-    panel.mediaDatasetId = datasetId
+    this.setPanelMedia(slot, datasetId)
 
     // A stream that dies after load used to say nothing at all, which
     // left this panel holding a frame for good while the shared time
@@ -3448,6 +3735,55 @@ class InteractiveSphere {
    * panel the operator demoted.
    */
   private unbindOperatorCamera: (() => void) | null = null
+
+  /** The panel whose pointer the lat/lng display follows. */
+  private latLngRenderer: MapRenderer | null = null
+
+  /**
+   * Bind the lat/lng display to the primary panel's pointer: its
+   * coordinates, and what the data says there. Over a volume, the voxel
+   * the pointer is on (its place, height and value), or that the 3D
+   * value could not be read; otherwise a data-encoded dataset can say
+   * what the value is, and everything else reports coordinates only.
+   *
+   * Called again on promotion, since a volume shown on the new primary
+   * would otherwise get no readout, and the demoted panel's pointer
+   * would keep writing the strip. The strip is hidden until the new
+   * primary's pointer says something, or it would keep the demoted
+   * panel's last reading.
+   */
+  private bindLatLngReadout(): void {
+    this.latLngRenderer?.clearLatLngCallbacks()
+    this.latLngRenderer = null
+    const latlngEl = document.getElementById('latlng-display')
+    latlngEl?.classList.add('hidden')
+    const renderer = this.viewports.getPrimary()
+    if (!latlngEl || !renderer) return
+    this.latLngRenderer = renderer
+    renderer.setLatLngCallbacks(
+      (lat, lng, volume) => {
+        latlngEl.classList.remove('hidden')
+        // No coordinates for a volume that could not be read: the
+        // surface point under the pointer is not where the smoke is.
+        if (volume === 'unread') {
+          latlngEl.textContent = formatVolumeUnread()
+          return
+        }
+        const ns = lat >= 0 ? 'N' : 'S'
+        const ew = lng >= 0 ? 'E' : 'W'
+        const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
+        if (volume) {
+          latlngEl.textContent = formatVolumeReading(volume, coords)
+          return
+        }
+        const reading = renderer.probeValueAt(lat, lng)
+        latlngEl.textContent = reading ? `${coords} · ${formatProbeReading(reading)}` : coords
+      },
+      () => {
+        latlngEl.classList.add('hidden')
+      }
+    )
+  }
 
   /**
    * Publish the primary's camera to any outputs (§3, rung 7).
@@ -3772,11 +4108,19 @@ class InteractiveSphere {
         snapIntervalMs: snapMs,
       })
 
-      // `uncovered` is left alone deliberately — the out-of-range
-      // treatment already explains that panel, and saying it twice in
-      // two different vocabularies is worse than saying it once.
+      // `uncovered` gets no time notice — the out-of-range treatment
+      // already explains that panel, and saying it twice in two
+      // different vocabularies is worse than saying it once. Its notice
+      // is read here instead: it comes and goes too often to read while
+      // an animation plays, and this pause is when someone is checking.
+      const showTime = ds.period
+        ? isSubDailyPeriod(ds.period)
+        : (this.playback.displayInterval?.showTime ?? false)
       if (verdict.alignment !== 'off') {
         this.setSiblingTimeNotice(i, null)
+        if (verdict.alignment === 'uncovered') {
+          this.viewports.sayOutOfRange(i, formatDate(verdict.shownDate, showTime))
+        }
         continue
       }
 
@@ -3794,9 +4138,6 @@ class InteractiveSphere {
         continue
       }
 
-      const showTime = ds.period
-        ? isSubDailyPeriod(ds.period)
-        : (this.playback.displayInterval?.showTime ?? false)
       this.setSiblingTimeNotice(i, formatDate(verdict.shownDate, showTime))
       logger.debug(
         `[App] Panel ${i} is ${Math.round(verdict.driftMs / 1000)}s of real time off the label`
@@ -4150,7 +4491,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -4171,6 +4511,7 @@ class InteractiveSphere {
     }
     const screen = document.getElementById('loading-screen')
     if (!screen) return
+    this.noticeStrip.holdAnnouncements()
     screen.classList.remove('fade-out')
 
     const wasHidden = screen.style.display === 'none'
@@ -4218,7 +4559,7 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    document.getElementById('info-panel')?.classList.add('hidden')
+    this.setInfoPanelMode('hidden')
     this.hideHomeButton()
     // Reset overlays that tours may have turned on. In multi-view
     // mode we fan out across every panel so siblings don't keep
@@ -4230,6 +4571,10 @@ class InteractiveSphere {
     syncToolsMenuState({ labels: false, borders: false, terrain: false, autoRotate: false })
     this.clearDatasetUrl('push')
 
+    // Said here, as the dataset loads say theirs: the screen comes
+    // back with its status line already written, and a live region
+    // shown with its text in it is not read out.
+    this.announce('Loading Earth\u2026')
     this.showLoadingScreen('Loading Earth\u2026', 20)
     if (this.renderer) {
       const cloudUrl = CLOUD_TEXTURE_URL
@@ -4255,7 +4600,6 @@ class InteractiveSphere {
       isMobile: this.isMobile,
       onOpenChat: this.browseOpenChat(),
     })
-    this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     notifyDatasetChanged(null)
     setHelpActiveDataset(null)
   }

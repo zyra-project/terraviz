@@ -35,6 +35,12 @@ decision 1 (priority cohort → NOAA OAR labs as node operators) and opened a
 new, unresolved question on canonical-node identity (recorded under decision
 1). All other §8 decisions retain the 2026-05-04 basis.)
 
+**Decision amended:** 2026-12-01 (the canonical-node identity question opened
+on 2026-11-02 is resolved: `zyra-project/terraviz` stays canonical, with
+`NOAA-GSL/terraviz` downstream as GSL's node fork. See
+[`../../CANONICAL_TRANSITION.md`](../../CANONICAL_TRANSITION.md). This
+amendment reviewed only that question.)
+
 **Revisit when any of the following becomes true:**
 
 - Phase 4 federation ships in production. At that point this doc
@@ -996,13 +1002,17 @@ are summarised at the end of the section.
 > - **Directive 5's pilot has a concrete first customer:** a NOAA OAR lab
 >   publishing to the umbrella node.
 >
-> **Open — not resolved (2026-11-02): canonical-node identity.** Whether
-> `zyra-project/terraviz` stays canonical with NOAA-GSL downstream, NOAA-GSL
-> becomes canonical with `zyra-project` downstream, or some split — in
-> discussion with GSL ITS. This blocks finalizing decision 2 (the fork
-> story), decision 3 (which implementation is *the reference*), decision 8
-> (who owns the "TerraViz" trademark), and the shape of the community
-> edition. The decisions below are unchanged pending that resolution.
+> **Resolved (2026-12-01): canonical-node identity.** Opened 2026-11-02 as
+> a choice between `zyra-project/terraviz` staying canonical with NOAA-GSL
+> downstream, NOAA-GSL becoming canonical with `zyra-project` downstream, or
+> some split. The answer is the first: `zyra-project/terraviz` stays
+> canonical, and GSL runs its node from a fork with a staging branch and a
+> review gate ([`../../CANONICAL_TRANSITION.md`](../../CANONICAL_TRANSITION.md)
+> Model A). This unblocks decision 2 (the fork story: GSL's is an ordinary
+> operator fork) and decision 3 (the reference implementation is upstream's).
+> Decision 8 (who owns the "TerraViz" name) is still open, now independent of
+> where the repository lives. There is no community edition to shape, because
+> nothing moved. The decisions below are unchanged.
 
 **A + B, focus on B.** Federation serves both partner agencies
 (NOAA, NASA, university research orgs) publishing their own data

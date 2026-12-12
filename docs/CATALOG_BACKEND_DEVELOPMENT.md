@@ -1715,9 +1715,10 @@ describe('federation contract — protocol v1, schema v1', () => {
     )
 
     // Handshake.
+    // Only the protocol version is negotiated; a record's schema
+    // version travels on the record.
     await peerNodes(publisher, subscriber, {
       protocol_version: 1,
-      schema_versions:  [1],
     })
 
     // Trigger a sync.
@@ -1773,10 +1774,10 @@ PR-shaped flow:
    [`CATALOG_DATA_MODEL.md`](CATALOG_DATA_MODEL.md) in the same
    commit.
 2. **Feed serializer change.** Update the federation feed
-   handler to emit the field on outbound payloads. Bump
-   `schema_version` if the field is required; leave it at the
-   current version if absence means "not verified" (the legacy
-   path described in
+   handler to emit the field on outbound payloads. Bump the
+   version of the rows that carry it if a subscriber ignoring the
+   field would misread the row; leave it at the current version if
+   absence means "not verified" (the legacy path described in
    [`CATALOG_ASSETS_PIPELINE.md`](CATALOG_ASSETS_PIPELINE.md)).
 3. **Update the support matrix.** The contract test
    parameterises over `(protocol_version, schema_version)`
@@ -1793,12 +1794,20 @@ PR-shaped flow:
 4. **Positive test.** Show that with both nodes on
    `(protocol: 1, schema: 2)` the digest field round-trips and
    the subscriber stores it.
-5. **Negative test.** Show that with the publisher on
+5. **Negative test.** With the publisher on
    `(protocol: 1, schema: 2)` and the subscriber on
-   `(protocol: 1, schema: 1)`, the subscriber gracefully ignores
-   the unknown field — it should not error, should still ingest
-   the rest of the row, and should log a `schema_version_skew`
-   event so an operator can notice the drift.
+   `(protocol: 1, schema: 1)`, over a fixture holding rows at both
+   versions: the rows the change touched carry `schemaVersion: 2`,
+   and the subscriber skips them, keeps its copies of any it held,
+   ingests the rest of the page, and logs a `schema_version_skew`
+   event so an operator can notice the drift. It never reads a version-2 row
+   as a version-1 one. If the field needed no bump (absence means
+   "not verified"), the test is instead that a schema-1 subscriber
+   ingests the row and preserves the unknown field
+   ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
+   The reference subscriber refuses a whole page at an unknown
+   version today; moving it to the skip rule is owed before the
+   first bump.
 
 A change that violates one of these invariants — a required
 field a v1 subscriber cannot tolerate, a serialization shape

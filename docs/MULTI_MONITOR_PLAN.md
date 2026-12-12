@@ -467,7 +467,8 @@ Two consequences of the existing config:
   `src/index.html:291` references `src/main.ts`.
 - Because the bundle now lives under `src/`, it falls inside
   **`check:doc-coverage`** scope — every module needs a
-  CLAUDE.md row in the same commit that adds it. See
+  row in `docs/SPA_MODULES.md` (in CLAUDE.md until December 2026)
+  in the same commit that adds it. See
   "Acceptance for each commit".
 
 `src/orbit.html` is the working precedent to copy. Note it
@@ -3237,7 +3238,7 @@ automatically. The basic state-mirroring path is unaffected.
   | Gate | What it means here |
   |---|---|
   | `check:i18n-strings` | Gates `src/ui/` for hard-coded user-facing text. Every string in the Outputs panel — the health badges, "Rotation offset (°)", the crash / monitor-disconnect toasts, the close prompt — must route through `t()` with locale entries added in the same commit. This plan was written with no i18n awareness; treat every quoted UI string in it as pseudocode. |
-  | `check:doc-coverage` | Every module under `src/` must appear in CLAUDE.md by full repo-relative path. Because the output bundle now lives at `src/output/…` (§7), each commit that adds a module must add its CLAUDE.md row in the *same* commit or CI goes red. |
+  | `check:doc-coverage` | Every module under `src/` must appear in `docs/SPA_MODULES.md` (in CLAUDE.md until December 2026) by full repo-relative path. Because the output bundle now lives at `src/output/…` (§7), each commit that adds a module must add its row in the *same* commit or CI goes red. |
   | `check:license` | SPDX + copyright header required on every `.ts`, `.rs`, `.css`, `.html`, `.js`, matched positionally. So `src/output/output.html`, `output.css`, and every new `.ts` need one. `capabilities/output.json` does not — `.json` is exempt. |
   | `check:css-logical` | Bans physical inline-axis properties. `output.css` must use logical properties (`inline-start`, `block-end`, …). |
 

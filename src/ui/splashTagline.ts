@@ -34,9 +34,8 @@
  * Turkish, `text-transform: uppercase` would dot the capital I of an
  * English name — and `dir="auto"`, so a left-to-right name ending in
  * punctuation lays out correctly on a right-to-left page. The line is
- * `aria-live="off"` in the markup: it is branding, not news, and its
- * change must not be announced from inside the splash's assertive
- * region.
+ * branding, not news, so it sits outside the splash's one live region
+ * (its status line) and its change is never announced.
  *
  * {@link splashTagline} answers the same question for the VR loading
  * scene (`vrLoading.ts`), which draws this line onto a canvas.

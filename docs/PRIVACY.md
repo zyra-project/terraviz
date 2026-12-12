@@ -506,10 +506,10 @@ We use these to identify answers that are wrong or unhelpful and
 improve the AI docent. Specifically, a rating submits:
 
 - The rating itself (thumbs-up or thumbs-down)
-- The assistant reply you rated (truncated to ~50,000 characters)
-- Your most recent message (truncated to ~10,000 characters)
-- Recent conversation context (up to the last 100 messages or
-  ~500 KB, whichever is smaller), trimmed to role + text +
+- The assistant reply you rated (truncated to ~16 KB)
+- Your most recent message (truncated to ~8 KB)
+- Recent conversation context (the newest of the last 100 messages
+  that fit in ~48 KB), trimmed to each message's ID, role, text and
   timestamp — no personal metadata beyond that
 - The system prompt that was in effect for that reply (this
   describes how we configured the model — not anything about you)

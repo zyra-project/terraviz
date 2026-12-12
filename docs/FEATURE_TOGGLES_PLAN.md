@@ -16,6 +16,15 @@
 > which the "Never gated" list below predates. See the `orbit` entry in
 > `src/types/node-features.ts` and `functions/api/_lib/orbit-gate.ts`.
 >
+> **Since then, too:** `feedback` off now also **hides** the public
+> app's feedback surfaces — the Help panel's Feedback tab and Orbit's
+> reply ratings — read from the node profile at boot as `hero` is
+> (`helpUI.setFeedbackEnabled`, `chatUI.setRatingsEnabled`). The
+> soft-accept-and-drop below stays, as the backstop for a page that
+> missed the switch, but it is no longer what visitors see: a form
+> that answered "Thanks! Your feedback was received." for a report
+> the node discarded was the failure, not the safe default.
+>
 > **Since then, too:** `node-settings` carries the node's embedding
 > policy (migration 0057). GET adds `embedding: { mode, origins }`;
 > a PUT may send `features`, `embedding` or both. Each section sent is

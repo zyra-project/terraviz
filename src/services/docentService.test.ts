@@ -39,8 +39,41 @@ const disabledConfig: DocentConfig = {
   visionEnabled: false,
 }
 
+/** The test-setup network guard, captured before any test spies on it. */
+const networkGuard = globalThis.fetch
+
+/**
+ * Answers for the reads the LLM path makes on its own, before and
+ * beside the model round: the catalog pre-search (`search_datasets`),
+ * the approved-events list, and the Q&A index. Each is empty, which is
+ * what the code already fell back to when the guard refused the read —
+ * but without the refusal, and without `search_datasets` logging it.
+ * Anything else still goes to the guard, so a new unstubbed read is not
+ * hidden here.
+ */
+const DEFAULT_READS: Record<string, unknown> = {
+  '/api/v1/search': { datasets: [] },
+  '/api/v1/events': { events: [] },
+  '/assets/sos_qa_pairs.json': {},
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
+  // A test that needs a particular answer spies on `fetch` itself; that
+  // reuses this spy and replaces its implementation. Do it before the
+  // first `processMessage`: the empty search answer here is a success,
+  // which the pre-search cache keeps (a refusal was not cached), so a
+  // later re-spy for the same query would not be asked — and the reused
+  // spy's `mock.calls` would include the calls made before it.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const body = DEFAULT_READS[new URL(url, 'http://localhost').pathname]
+    if (body === undefined) return networkGuard(input, init)
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
   // Clear localStorage
   try { localStorage.clear() } catch { /* ok */ }
   // Drop the per-session pre-search LRU so cache hits from one
@@ -3269,5 +3302,16 @@ describe('processMessage — §A6 find_extremum moves the globe itself', () => {
       'what is the average here',
     )
     expect(actions(chunks, 'fly-to')).toHaveLength(0)
+  })
+})
+
+describe('isImageDataUrl', () => {
+  it('accepts a raster base64 data URL and refuses what the chat route would', async () => {
+    const { isImageDataUrl } = await import('./docentService')
+    expect(isImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true)
+    expect(isImageDataUrl('data:image/png;base64,iVBORw0K')).toBe(true)
+    for (const url of ['data:,', 'data:image/png;base64,', 'data:image/PNG;base64,iVBORw0K', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.org/a.png', '', null, undefined]) {
+      expect(isImageDataUrl(url), String(url)).toBe(false)
+    }
   })
 })

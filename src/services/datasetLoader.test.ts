@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { displayDatasetInfo, pickDirectFile } from './datasetLoader'
+import { displayDatasetInfo, openLegendModal, pickDirectFile } from './datasetLoader'
 import type { Dataset } from '../types'
 import { until } from '../test-utils'
 
@@ -48,6 +48,11 @@ describe('displayDatasetInfo', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    // The legend overlay's Escape listener lives on `document` and
+    // outlives the body reset in `setupInfoDOM`. It ignores a hidden
+    // overlay, so hiding it here stops one test's modal answering the
+    // next test's Escape.
+    document.getElementById('legend-modal-overlay')?.classList.add('hidden')
   })
 
   it('shows the info panel and sets the title', () => {
@@ -103,6 +108,45 @@ describe('displayDatasetInfo', () => {
     expect(thumb.src).toContain('legend.png')
     expect(thumb.getAttribute('role')).toBe('button')
     expect(thumb.getAttribute('aria-label')).toBe('Enlarge Sea Surface Temperature legend')
+  })
+
+  it('keeps a legend link that carries markup inside its src attribute', () => {
+    const payload = 'https://example.com/x.png" onerror="window.__pwned=1" data-x="<b>'
+    displayDatasetInfo(makeDataset({ legendLink: payload }), [], vi.fn())
+
+    const imgs = document.querySelectorAll('#info-body img')
+    expect(imgs).toHaveLength(1)
+    const thumb = imgs[0] as HTMLImageElement
+    expect(thumb.hasAttribute('onerror')).toBe(false)
+    expect(thumb.hasAttribute('data-x')).toBe(false)
+    expect(thumb.getAttribute('src')).toMatch(/^https:\/\/example\.com\/x\.png/)
+    expect(document.querySelector('#info-body b')).toBeNull()
+  })
+
+  it('does not let an entity-spelled scheme through as a relative link', () => {
+    for (const payload of ['&#x6a;avascript:alert(1)', 'javascript&colon;alert(1)', 'javascript&#58;alert(1)']) {
+      displayDatasetInfo(makeDataset({ legendLink: payload, thumbnailLink: payload }), [], vi.fn())
+      for (const el of document.querySelectorAll<HTMLElement>('#info-body [href], #info-body [src]')) {
+        const url = el.getAttribute('href') ?? el.getAttribute('src')!
+        expect(url, payload).toMatch(/^https?:\/\//)
+      }
+    }
+  })
+
+  it('drops a legend or thumbnail link that is not http(s)', () => {
+    displayDatasetInfo(makeDataset({
+      legendLink: 'javascript:alert(1)',
+      thumbnailLink: 'JavaScript:alert(2)',
+    }), [], vi.fn())
+
+    expect(document.querySelector('.info-legend-thumb')).toBeNull()
+    expect(document.querySelector('.info-thumbnail-download')).toBeNull()
+    expect(document.querySelector('#info-body [href^="javascript" i]')).toBeNull()
+  })
+
+  it('still renders a relative legend link', () => {
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    expect(document.querySelector('.info-legend-thumb')).not.toBeNull()
   })
 
   it('renders categories from enriched metadata', () => {
@@ -544,6 +588,155 @@ describe('displayDatasetInfo', () => {
     header.click()
     expect(panel.classList.contains('expanded')).toBe(false)
     expect(header.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('toggles once per Enter / Space keypress after the panel has rendered more than once', () => {
+    // `#info-header` is a persistent element and `displayDatasetInfo`
+    // runs on every info-panel render. A keydown handler added per
+    // render stacks: after two renders one Enter opened and shut the
+    // panel in the same keystroke.
+    displayDatasetInfo(makeDataset({ id: 'first' }), [], vi.fn())
+    displayDatasetInfo(makeDataset({ id: 'second' }), [], vi.fn())
+
+    const header = document.getElementById('info-header')!
+    // Count the aria-expanded writes as well as reading the final value.
+    // With two renders the final value alone catches the bug, but with an
+    // odd number of stacked handlers it lands where one handler would, so
+    // the count is what pins "exactly one". Records are taken
+    // synchronously, because the keydown dispatch is synchronous and
+    // there is nothing to wait for.
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+      header.dispatchEvent(space)
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+      // Space would otherwise scroll the page (the real header in
+      // index.html is a role="button" div, not a native button).
+      expect(space.defaultPrevented).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('toggles once per press when a held key auto-repeats, and still stops a held Space from scrolling', () => {
+    // Holding Enter toggled the panel on every auto-repeat, and every
+    // collapse committed a Tier B dwell.
+    displayDatasetInfo(makeDataset(), [], vi.fn())
+    const header = document.getElementById('info-header')!
+    const key = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      header.dispatchEvent(ev)
+      return ev
+    }
+
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      key({ key: 'Enter', repeat: true })
+      const heldSpace = key({ key: ' ', repeat: true })
+      expect(observer.takeRecords()).toHaveLength(0)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+      expect(heldSpace.defaultPrevented).toBe(true)
+
+      // The handler is still live: the next real press toggles again,
+      // which is what gives the zero above its meaning.
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('returns focus to the legend thumbnail a re-render rebuilt, not the one it replaced', () => {
+    // `#legend-modal-overlay` is created once and kept on <body>, but the
+    // thumbnail is rebuilt on every render. The overlay's close handlers
+    // used to focus the thumbnail of the render that created them, which
+    // is detached by the next render, so focus fell to <body>.
+    displayDatasetInfo(makeDataset({ id: 'first', legendLink: '/assets/first.png' }), [], vi.fn())
+    const firstThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    firstThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    closeBtn.click()
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(firstThumb)
+
+    displayDatasetInfo(makeDataset({ id: 'second', legendLink: '/assets/second.png' }), [], vi.fn())
+    const secondThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    expect(secondThumb).not.toBe(firstThumb)
+    secondThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(document.activeElement).toBe(closeBtn)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(secondThumb)
+  })
+
+  it('shares one legend modal with the floating legends, each returning focus to its own opener', () => {
+    // The floating panel legends (main.ts) open the same overlay. When
+    // each module carried its own copy, whichever created the overlay
+    // first owned its close handlers for the rest of the session.
+    const floatingLegend = document.createElement('button')
+    document.body.appendChild(floatingLegend)
+    openLegendModal('/assets/floating.png', 'Floating', floatingLegend)
+    const overlay = document.getElementById('legend-modal-overlay')!
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(overlay.getAttribute('aria-label')).toBe('Floating legend')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(floatingLegend)
+
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/panel.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    ;(overlay.querySelector('.legend-modal-close') as HTMLElement).click()
+    expect(document.activeElement).toBe(thumb)
+  })
+
+  it('keeps the legend modal open while Enter or Space is held', () => {
+    // Opening moves focus to the close button, so a held key's repeats
+    // land on it. A native button clicks on each repeated Enter, which
+    // closed the modal, returned focus to the opener, and let the next
+    // repeat open it again: a full-screen overlay flashing ~15 times a
+    // second. happy-dom does not turn Enter into a click, so this checks
+    // the repeat is cancelled, which is what stops the browser doing so.
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    const heldOnThumb = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    thumb.dispatchEvent(heldOnThumb)
+    expect(heldOnThumb.defaultPrevented).toBe(true)
+    expect(document.getElementById('legend-modal-overlay')).toBeNull()
+
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    for (const key of ['Enter', ' ']) {
+      const held = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true })
+      closeBtn.dispatchEvent(held)
+      expect(held.defaultPrevented).toBe(true)
+    }
+    // A fresh press is left alone, so the close button still works.
+    const press = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    closeBtn.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(false)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    closeBtn.click()
   })
 
   it('does nothing when DOM elements are missing', () => {

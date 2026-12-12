@@ -16,7 +16,7 @@ import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
 import { waitForDecodableFrame, playableStart } from '../utils/mediaReadiness'
-import { escapeHtml, escapeAttr } from '../ui/domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
 import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
 import type { PlaybackState } from '../ui/playbackController'
@@ -442,8 +442,9 @@ function truncateDescription(text: string): string {
  * catalog itself does the same.
  */
 function renderCreditRow(label: string, value: string, affiliationUrl?: string): string {
-  const valueHtml = affiliationUrl
-    ? `<a href="${escapeAttr(affiliationUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
+  const href = httpUrlOrNull(affiliationUrl)
+  const valueHtml = href
+    ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
     : escapeHtml(value)
   return `<div class="info-credit-row">`
     + `<dt class="info-credit-label">${escapeHtml(label)}</dt>`
@@ -774,6 +775,76 @@ async function enhanceRelatedDatasets(
   wireRelatedLinks(fresh, onLoadDataset)
 }
 
+/** Where focus goes when the legend modal closes: the control that last
+ * opened it. Module state, not a closure over that control, because the
+ * overlay is created once and kept on `<body>` while the controls that
+ * open it (the info panel's thumbnail, the floating panel legends) are
+ * rebuilt on render — a closure kept the control of whichever render
+ * created the overlay, detached by the next one. */
+let legendModalOpener: HTMLElement | null = null
+
+/**
+ * Open the full-size legend modal. The one implementation for every
+ * legend control: the info panel's thumbnail and the floating panel
+ * legends in `main.ts`. They used to carry a copy each, and since the
+ * overlay is shared, whichever copy created it owned its close handlers
+ * for the rest of the session.
+ *
+ * `opener` is where focus returns on close: the control itself, passed
+ * in rather than read from `document.activeElement`, because a mouse
+ * click does not focus a button in Safari or in Firefox on macOS.
+ */
+export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
+  let overlay = document.getElementById('legend-modal-overlay')
+  if (!overlay) {
+    overlay = document.createElement('div')
+    overlay.id = 'legend-modal-overlay'
+    overlay.className = 'legend-modal-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+    overlay.setAttribute('aria-label', 'Legend')
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    const closeModal = () => {
+      overlay!.classList.add('hidden')
+      const target = legendModalOpener
+      legendModalOpener = null
+      // If a render replaced or hid the opener while the modal was open,
+      // focus() does nothing and focus falls to <body>. Not handled here.
+      target?.focus()
+    }
+    overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
+      e.stopPropagation()
+      closeModal()
+    })
+    overlay.addEventListener('click', closeModal)
+    // Opening moves focus to the close button, so a key held on the
+    // opener repeats onto it. A native button clicks on each repeated
+    // Enter, and each click closes the modal and returns focus to the
+    // opener; an opener that is itself a native button would open it
+    // again on its next repeat, a full-screen overlay flashing ~15 times
+    // a second. A held Space (the info thumbnail opens on keydown) never
+    // clicks on a repeat, but its repeats make the close button active,
+    // so letting go of the key would close the modal it had just opened.
+    // Cancelling the repeats keeps it open until a key is pressed afresh.
+    overlay.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
+    })
+    document.body.appendChild(overlay)
+  }
+  legendModalOpener = opener
+  const img = overlay.querySelector('img')!
+  img.src = src
+  img.alt = `${title} legend`
+  overlay.setAttribute('aria-label', `${title} legend`)
+  overlay.classList.remove('hidden')
+  // Move focus into the modal
+  const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement | null
+  closeBtn?.focus()
+}
+
 /** Populate and display the dataset info panel with metadata, legend, related datasets, and event wiring. */
 export function displayDatasetInfo(
   dataset: Dataset,
@@ -855,8 +926,13 @@ export function displayDatasetInfo(
     }
   }
 
-  if (dataset.legendLink) {
-    html += `<img src="${dataset.legendLink}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
+  // `legendLink` and `thumbnailLink` come from catalog data a publisher
+  // wrote. Each is parsed into an absolute http(s) URL (`httpUrlOrNull`)
+  // and written with `escapeHtml`, which also escapes `&`, so neither
+  // an attribute breakout nor an entity-spelled `javascript:` survives.
+  const legendLink = httpUrlOrNull(dataset.legendLink)
+  if (legendLink) {
+    html += `<img src="${escapeHtml(legendLink)}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
   }
 
   if (e?.categories) {
@@ -926,13 +1002,14 @@ export function displayDatasetInfo(
   // Only when a separate thumbnail asset exists. The download link
   // is a plain `<a download>` — works on web today; the Tauri
   // download service path layers on in Phase 6 (§4.5 risk).
-  if (dataset.thumbnailLink) {
-    html += `<a href="${escapeAttr(dataset.thumbnailLink)}"`
+  const thumbnailLink = httpUrlOrNull(dataset.thumbnailLink)
+  if (thumbnailLink) {
+    html += `<a href="${escapeHtml(thumbnailLink)}"`
       + ` download`
       + ` target="_blank" rel="noopener noreferrer"`
       + ` class="info-thumbnail-download"`
       + ` aria-label="${tAttr('infoPanel.thumbnail.download')}">`
-    html += `<img src="${escapeAttr(dataset.thumbnailLink)}"`
+    html += `<img src="${escapeHtml(thumbnailLink)}"`
       + ` alt="${escapeAttr(t('infoPanel.thumbnail.alt', { title: dataset.title }))}"`
       + ` class="info-thumbnail">`
     html += `<span class="info-thumbnail-download-label">${escapeHtml(t('infoPanel.thumbnail.download'))}</span>`
@@ -940,9 +1017,10 @@ export function displayDatasetInfo(
   }
 
   // --- External catalog link --------------------------------------
-  if (e?.catalogUrl) {
+  const catalogUrl = httpUrlOrNull(e?.catalogUrl)
+  if (catalogUrl) {
     html += `<p class="info-section-label">${escapeHtml(t('infoPanel.section.links'))}</p>`
-    html += `<a href="${escapeAttr(e.catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
+    html += `<a href="${escapeHtml(catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
   }
 
   infoBody.innerHTML = html
@@ -974,43 +1052,15 @@ export function displayDatasetInfo(
 
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
-  if (legendThumb && dataset.legendLink) {
-    const openLegendModal = () => {
-      let overlay = document.getElementById('legend-modal-overlay')
-      if (!overlay) {
-        overlay = document.createElement('div')
-        overlay.id = 'legend-modal-overlay'
-        overlay.className = 'legend-modal-overlay'
-        overlay.setAttribute('role', 'dialog')
-        overlay.setAttribute('aria-modal', 'true')
-        overlay.setAttribute('aria-label', 'Legend')
-        overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-        const closeModal = () => {
-          overlay!.classList.add('hidden')
-          legendThumb.focus()
-        }
-        overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-          e.stopPropagation()
-          closeModal()
-        })
-        overlay.addEventListener('click', closeModal)
-        document.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-        })
-        document.body.appendChild(overlay)
-      }
-      const img = overlay.querySelector('img')!
-      img.src = dataset.legendLink!
-      img.alt = `${dataset.title} legend`
-      overlay.setAttribute('aria-label', `${dataset.title} legend`)
-      overlay.classList.remove('hidden')
-      // Move focus into the modal
-      const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
-      if (closeBtn) closeBtn.focus()
-    }
-    legendThumb.addEventListener('click', openLegendModal)
+  if (legendThumb && legendLink) {
+    const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
+    legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLegendModal() }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        if (e.repeat) return // one open per press, as on #info-header
+        open()
+      }
     })
   }
 
@@ -1071,11 +1121,21 @@ export function displayDatasetInfo(
       commitInfoPanelDwell()
     }
   }
+  // Assigned as properties, not added with addEventListener:
+  // `#info-header` is persistent and this function runs on every
+  // info-panel render, so a listener added here would stack one per
+  // render — two of them toggled the panel open and shut on a single
+  // Enter — and each would hold the dataset it was created for,
+  // committing dwell for a stale one. A property assignment replaces
+  // the previous render's handler instead.
   infoHeader.onclick = toggleInfoPanel
-  infoHeader.addEventListener('keydown', (e) => {
+  infoHeader.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
+      e.preventDefault() // Space would otherwise scroll the page, held or not
+      // A held key auto-repeats. Toggle once per press: toggling per
+      // repeat flickers the panel and commits a dwell on every collapse.
+      if (e.repeat) return
       toggleInfoPanel()
     }
-  })
+  }
 }

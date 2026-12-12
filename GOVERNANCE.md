@@ -1,10 +1,10 @@
 # Governance
 
-> **Status: draft for review.** Not yet adopted. This describes how TerraViz is
-> intended to be governed once the canonical repository transition completes.
-> See [`CANONICAL_TRANSITION.md`](CANONICAL_TRANSITION.md).
+> **Status: draft for review.** Not yet adopted. `zyra-project/terraviz` stays
+> the canonical repository. [`CANONICAL_TRANSITION.md`](CANONICAL_TRANSITION.md)
+> records that decision and how GSL's node follows upstream.
 >
-> **Last reviewed:** 2026-08-31
+> **Last reviewed:** 2026-12-01
 > **Revisit when:** a second maintainer joins, the first non-GSL node goes
 > live, or 12 months pass.
 
@@ -25,8 +25,9 @@ That is a real risk and it is named here rather than papered over.
 
 ## Scope
 
-This document governs `NOAA-GSL/terraviz`, the canonical repository. It does
-not govern node operators' forks, which are independently owned and operated.
+This document governs `zyra-project/terraviz`, the canonical repository. It
+does not govern node operators' forks, `NOAA-GSL/terraviz` among them, which
+are independently owned and operated.
 It does not govern Zyra, Zyra Editor, Depot Explorer, or the WordPress plugin,
 which have their own repositories and their own arrangements.
 
@@ -97,8 +98,8 @@ before adoption.*
 
 ## Repository lifecycle
 
-The hosting organization commits to the following. These are the terms under
-which the canonical repository moved.
+The hosting organization commits to the following. The terms bind whichever
+organization hosts the canonical repository, which today is `zyra-project`.
 
 - **No archiving, deletion, or change to private visibility** without ______
   days' written notice to the maintainers.
@@ -130,6 +131,7 @@ the git history orphans the rest. The full inventory:
 | Published contracts: `/schema/v1`, the embed URL grammar, the federation feed | Served by the canonical node |
 | The default node origin compiled into the WordPress plugin and CLI | Plugin settings default, `VITE_*` build config |
 | Package names the CLI publishes under | npm |
+| Private vulnerability reporting, security advisories, and the links in `SECURITY.md` | The canonical repository's Security tab and settings |
 | Documentation domain and redirects | DNS |
 
 Each row needs an owner on the receiving side before the transfer is complete.
@@ -165,8 +167,10 @@ Node operators fork and run TerraViz freely under Apache-2.0. No notification,
 registration, or permission is required, and no phone-home mechanism exists or
 will be added.
 
-`zyra-project/terraviz` is one such fork with no special status. It is not a
-mirror, not a staging area, and not a second issue tracker. Issues and pull
+`NOAA-GSL/terraviz`, GSL's node, is one such fork with no special status. It
+is not a mirror and not a second issue tracker. Its `staging` branch stages
+GSL's own deploys, not upstream development
+([`CANONICAL_TRANSITION.md`](CANONICAL_TRANSITION.md) Model A). Issues and pull
 requests belong upstream. Downstream forks that want to send changes back use
 GitHub's ordinary cross-fork pull request flow, which preserves attribution,
 review threads, and DCO sign-off.
@@ -177,16 +181,17 @@ partial sync loses comments and drops issues silently. One venue.*
 
 ## Divergence between the canonical repository and downstream forks
 
-**Current state: none.** `NOAA-GSL/terraviz` and `zyra-project/terraviz` run the
-same software. There are no government-only features and no capability a node
-operator outside NOAA lacks. This section exists to keep it that way by
-default, and to say what happens if that changes.
+**Current state: none.** `NOAA-GSL/terraviz` carries upstream `main` plus its
+own configuration and workflow files, and no code of its own. There are no
+government-only features and no capability a node operator outside NOAA lacks.
+This section exists to keep it that way by default, and to say what happens if
+that changes.
 
 **Configuration, not code.** Government-specific requirements are met by
 deployment posture, configuration, and documentation: Access policies, edge
 CSP, branding and disclaimers, records handling, conformance artifacts. None of
-those require code the community fork does not have. A requirement that appears
-to need a fork-only patch should first be tried as configuration.
+those require code upstream does not have. A requirement that appears to need a
+fork-only patch should first be tried as configuration.
 
 **Security fixes flow upstream and reach every node.** Hardening lands in the
 canonical repository and ships to all forks. No node runs a version with a
@@ -236,7 +241,7 @@ the analytics ingest path and the eight privacy invariants, authentication and
 Access configuration, D1 migrations, and the federation identity and signing
 code. Token changes, translations, and documentation do not need the same bar.
 CODEOWNERS is the mechanism and it is currently closer to placeholder than to
-policy, which should be fixed before cutover.
+policy, which should be fixed.
 
 **AI-assisted review is a partial measure and should be described as one.** A
 second model reviewing a diff catches some things and is cheap, but errors

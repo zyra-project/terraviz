@@ -20,6 +20,7 @@ import {
   colorbarTicks,
   dataQuantileOfLuma,
   displayGradientStops,
+  displayRampStops,
   fractionKept,
   lumaAtDataQuantile,
   isDefaultDisplay,
@@ -417,6 +418,98 @@ describe('displayGradientStops', () => {
     const lut = buildDisplayLut(SCALE, d)
     expect(stops[0].rgba.slice(0, 3)).toEqual([...rgbAt(lut, 128)])
     expect(stops[3].rgba.slice(0, 3)).toEqual([...rgbAt(lut, 255)])
+  })
+})
+
+describe('displayRampStops', () => {
+  type Stop = ReturnType<typeof displayRampStops>[number]
+  /** The LUT entry a bar position shows, the definition the bar follows. */
+  const entryAt = (d: ColorScaleDisplay, position: number) => {
+    const lo = Math.min(d.stretch.lo, d.stretch.hi)
+    const hi = Math.max(d.stretch.lo, d.stretch.hi)
+    return Math.round((lo + position * (hi - lo)) * 255)
+  }
+  const shown = (s: Stop) => s.rgba[3] > 0
+  /** A palette solid from its foot, whose data start at code 16. */
+  const FROM_16: ColorScale = {
+    stops: [{ t: 0, rgba: [255, 255, 229, 255] }, { t: 1, rgba: [102, 37, 6, 255] }],
+    vmin: 0,
+    vmax: 0.0005,
+    units: 'kg m-2',
+    dataMinLuma: 16,
+  }
+  // The edges each case has: the hidden foot (the volume's own bar,
+  // which always shows the identity display), then a threshold's.
+  const cases: [string, ColorScale, ColorScaleDisplay, number][] = [
+    ['the transparent band alone', SCALE, DEFAULT_DISPLAY, 1],
+    ['a threshold hiding the top', SCALE, display({ threshold: { min: null, max: 0.00025 } }), 2],
+    ['a band kept in the middle', SCALE, display({ threshold: { min: 0.0001, max: 0.0003 } }), 2],
+    ['a stretch with a threshold', SCALE, display({ stretch: { lo: 0.2, hi: 0.8 }, threshold: { min: 0.00012, max: null } }), 1],
+    ['data from code 16', FROM_16, DEFAULT_DISPLAY, 1],
+    ['data from code 16, a band kept', FROM_16, display({ threshold: { min: 0.0001, max: 0.0003 } }), 2],
+  ]
+
+  for (const [what, scale, d, expected] of cases) {
+    it(`turns hidden or shown only across two stops at one place, where the LUT turns: ${what}`, () => {
+      const lut = buildDisplayLut(scale, d)
+      for (const opaque of [false, true]) {
+        const stops = displayRampStops(scale, d, 32, { opaque })
+        let edges = 0
+        for (let i = 1; i < stops.length; i++) {
+          const [a, b] = [stops[i - 1], stops[i]]
+          expect(b.position).toBeGreaterThanOrEqual(a.position)
+          if (shown(a) === shown(b)) continue
+          // Stops at two places would ramp the alpha between them: a
+          // translucent band, at a sample rather than at the edge.
+          expect(b.position).toBe(a.position)
+          // And the place is the LUT's own edge.
+          expect(alphaAt(lut, entryAt(d, a.position - 1e-9)) > 0).toBe(shown(a))
+          expect(alphaAt(lut, entryAt(d, b.position + 1e-9)) > 0).toBe(shown(b))
+          edges++
+        }
+        expect(edges).toBe(expected)
+      }
+    })
+  }
+
+  it('puts the foot of a scale whose data start at code 16 between codes 15 and 16', () => {
+    const stops = displayRampStops(FROM_16, DEFAULT_DISPLAY, 32, { opaque: true })
+    const at = stops.findIndex((s, i) => i > 0 && shown(s) && !shown(stops[i - 1]))
+    expect(stops[at].position).toBeCloseTo(15.5 / 255, 12)
+    expect(stops.slice(0, at).every((s) => !shown(s))).toBe(true)
+    expect(stops.slice(at).every((s) => s.rgba[3] === 255)).toBe(true)
+  })
+
+  it('keeps every even sample, colour for colour', () => {
+    const d = display({ palette: 'viridis', threshold: { min: 0.0001, max: 0.0003 } })
+    const samples = displayGradientStops(SCALE, d, 32)
+    const ramp = displayRampStops(SCALE, d, 32)
+    let at = 0
+    for (const s of ramp) if (at < samples.length && s.position === samples[at].position) {
+      expect(s).toEqual(samples[at])
+      at++
+    }
+    expect(at).toBe(samples.length)
+  })
+
+  it('shows a band narrower than the space between samples', () => {
+    // Kept: 0.000245 to 0.000255, between the samples at 7/15 and 8/15.
+    const d = display({ threshold: { min: 0.000245, max: 0.000255 } })
+    expect(displayGradientStops(SCALE, d, 16).some((s) => s.rgba[3] > 0)).toBe(false)
+    const ramp = displayRampStops(SCALE, d, 16)
+    const kept = ramp.filter(shown)
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept[0].position).toBeGreaterThan(7 / 15)
+    expect(kept.at(-1)!.position).toBeLessThan(8 / 15)
+  })
+
+  it('draws an opaque ramp solid wherever it shows a colour, and clear elsewhere', () => {
+    const d = display({ threshold: { min: null, max: 0.00025 } })
+    const solid = displayRampStops(SCALE, d, 32, { opaque: true })
+    const plain = displayRampStops(SCALE, d, 32)
+    expect(solid.every((s) => s.rgba[3] === 0 || s.rgba[3] === 255)).toBe(true)
+    expect(solid.map(shown)).toEqual(plain.map(shown))
+    expect(solid.map((s) => s.rgba.slice(0, 3))).toEqual(plain.map((s) => s.rgba.slice(0, 3)))
   })
 })
 

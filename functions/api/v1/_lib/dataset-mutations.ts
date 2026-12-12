@@ -35,11 +35,26 @@
 
 import { type PublisherRow, isPrivileged } from './publisher-store'
 import { can, canOwnOrAny } from './capabilities'
-import type { DatasetRow } from './catalog-store'
+import { normalizeRole } from '../../../../src/types/publisher-roles'
+import {
+  RESOLVED_DATA_NOTICE_ID_SQL,
+  UNDECIDED_DATA_NOTICE_ID_SQL,
+  dataNoticeChoice,
+  withDataNotices,
+  type DatasetRow,
+} from './catalog-store'
 import { invalidateSnapshot } from './snapshot'
+import {
+  auditRowText,
+  auditRowWritten,
+  changedValue,
+  datasetAuditNoticeStatement,
+  datasetAuditStatement,
+} from './audit-store'
 import type { CatalogEnv } from './env'
 import { newUlid } from './ulid'
 import {
+  auditedDraftFields,
   deriveSlug,
   validateDraftCreate,
   validateDraftUpdate,
@@ -55,6 +70,12 @@ import {
   type EmbedDatasetJobPayload,
 } from './embed-dataset-job'
 import { deleteEmbedding } from './vectorize-store'
+import {
+  DataNoticeMigrationMissingError,
+  readNoticeChoiceState,
+  readPublishNoticeState,
+  unreadableNotice,
+} from './data-notice-store'
 
 /**
  * Optional dependencies the mutation functions accept so the route
@@ -70,6 +91,18 @@ import { deleteEmbedding } from './vectorize-store'
  */
 export interface MutationDeps {
   jobQueue?: JobQueue
+}
+
+/** A publish or retract's dependencies, and who is acting, for the
+ *  audit row written in the write's own batch. Required, so a new
+ *  caller has to choose: the routes pass the signed-in publisher, and
+ *  `null`, which writes no audit row, is for tests (found in review). */
+export interface PublishDeps extends MutationDeps {
+  actor: { id: string } | null
+}
+
+function datasetNotFound(id: string): DraftCreateOutcome {
+  return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }] }
 }
 
 /** Job-queue task name for embed work. Stable across phases. */
@@ -133,6 +166,29 @@ async function enqueueDeleteEmbedding(
 export interface DraftCreateResult {
   ok: true
   dataset: DatasetRow
+  /** Set when the write changed the dataset's data-notice choice, as
+   *  its audit row records it. */
+  dataNotice?: DataNoticeChange
+}
+
+/** The columns that decide which dataset a visitor reaches and whether
+ *  they reach it, and the title they know it by. The row keeps only
+ *  the new value, so an update's audit row records each one it
+ *  changed, before and after: with the notice each row resolves to,
+ *  that is how a dataset moved onto a row without a notice is followed
+ *  (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). Each is bounded by
+ *  its validator, so the audit row stays small. */
+export const IDENTITY_COLUMNS = ['slug', 'title', 'data_ref', 'legacy_id', 'visibility', 'is_hidden'] as const
+type IdentityColumn = (typeof IDENTITY_COLUMNS)[number]
+
+/** A change to a dataset's data-notice choice: `from` and `to` are each
+ *  a notice id, `none` ("No notice") or `undecided`, and `shownBefore`
+ *  is the notice the row resolved to before the write (the assigned
+ *  one, or the default an undecided dataset resolves to), or null. */
+export interface DataNoticeChange {
+  from: string
+  to: string
+  shownBefore: string | null
 }
 export interface DraftCreateFailure {
   ok: false
@@ -140,6 +196,13 @@ export interface DraftCreateFailure {
   errors: ValidationError[]
 }
 export type DraftCreateOutcome = DraftCreateResult | DraftCreateFailure
+
+/** An update's outcome. Its `dataset` is null when a delete landed after
+ *  the write's batch committed: the write and its audit row stand, the
+ *  route answers 404, and the type makes every reader say so. */
+export type UpdateOutcome =
+  | DraftCreateFailure
+  | (Omit<DraftCreateResult, 'dataset'> & { dataset: DatasetRow | null })
 
 /**
  * Apply the role-aware *mutation* predicate to an existing query.
@@ -307,46 +370,58 @@ async function ensureUniqueSlug(
   return candidate
 }
 
-async function replaceDecorations(
+/**
+ * The statements that replace a dataset's categories, keywords and
+ * tags, for its write's batch. Replace-all semantics: a missing field
+ * leaves the decoration alone, a present one replaces it. The CLI sends
+ * the full set on each PUT so a partial patch on the wire never
+ * silently drops rows it didn't include.
+ *
+ * Each runs only where `written` holds (the write's audit row exists),
+ * so the decorations land exactly when the write does. In the batch,
+ * not after it: written one statement a value after the row committed,
+ * a PUT naming 6 categories, 20 keywords and 20 tags made 55 to 58 D1
+ * calls, past the 50 the Free plan allows an invocation, and could
+ * commit the row and fail partway through its tags with no audit row
+ * (found in security review). Each kind is one statement over a JSON
+ * list, so a batch is the same size whatever the body names. Each list
+ * is deduplicated first, since the tables' primary keys refuse a
+ * repeat and the refusal would fail the whole write.
+ */
+function decorationStatements(
   db: D1Database,
   id: string,
   body: DatasetDraftBody,
-): Promise<void> {
-  // Replace-all semantics: a missing field clears the decoration,
-  // a present field overwrites. The CLI sends the full set on each
-  // PUT so a partial patch on the wire never silently drops rows it
-  // didn't include.
+  written: { sql: string; binds: unknown[] },
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = []
+  const replace = (table: string, columns: string, values: string, rows: unknown[]) => {
+    statements.push(
+      db.prepare(`DELETE FROM ${table} WHERE dataset_id = ? AND ${written.sql}`).bind(id, ...written.binds),
+    )
+    if (!rows.length) return
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO ${table} (dataset_id, ${columns})
+           SELECT ?, ${values} FROM json_each(?) WHERE ${written.sql}`,
+        )
+        .bind(id, JSON.stringify(rows), ...written.binds),
+    )
+  }
   if (body.categories !== undefined) {
-    await db.prepare('DELETE FROM dataset_categories WHERE dataset_id = ?').bind(id).run()
-    for (const [facet, values] of Object.entries(body.categories ?? {})) {
-      for (const v of values) {
-        await db
-          .prepare(
-            'INSERT INTO dataset_categories (dataset_id, facet, value) VALUES (?, ?, ?)',
-          )
-          .bind(id, facet, v)
-          .run()
-      }
-    }
+    const pairs = Object.entries(body.categories ?? {}).flatMap(([facet, values]) =>
+      [...new Set(values)].map(value => [facet, value]),
+    )
+    replace('dataset_categories', 'facet, value', "json_extract(value, '$[0]'), json_extract(value, '$[1]')", pairs)
   }
   if (body.keywords !== undefined) {
-    await db.prepare('DELETE FROM dataset_keywords WHERE dataset_id = ?').bind(id).run()
-    for (const k of body.keywords ?? []) {
-      await db
-        .prepare('INSERT INTO dataset_keywords (dataset_id, keyword) VALUES (?, ?)')
-        .bind(id, k)
-        .run()
-    }
+    replace('dataset_keywords', 'keyword', 'value', [...new Set(body.keywords ?? [])])
   }
   if (body.tags !== undefined) {
-    await db.prepare('DELETE FROM dataset_tags WHERE dataset_id = ?').bind(id).run()
-    for (const t of body.tags ?? []) {
-      await db
-        .prepare('INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, ?)')
-        .bind(id, t)
-        .run()
-    }
+    replace('dataset_tags', 'tag', 'value', [...new Set(body.tags ?? [])])
   }
+  return statements
 }
 
 /**
@@ -379,6 +454,161 @@ function checkLegacyIdAllowed(
 }
 
 /**
+ * Whether `publisher` may take a data notice off a dataset: an editor
+ * or admin (`content.publish.any`), as the plan has it. A service token
+ * holds that capability too but is a machine credential, so it never
+ * may, on create as well as on update: a create exemption let a leaked
+ * token delete a dataset and create it again as "No notice" while the
+ * node showed its default (found in review; the maintainer dropped the
+ * exemption, 2026-12-09). A token may still mark a dataset "No notice"
+ * when nothing showed before, which is every new dataset while the
+ * node shows no default. The gate reads only the row being written, so
+ * a dataset moved onto a row without a notice (deleted and created
+ * again with the option off, or its data given to another row) is not
+ * refused. The maintainer accepted that and asked that the audit show
+ * it: every dataset audit row records the notice of the row it touches
+ * (`audit-store.ts`), a delete the slug and legacy_id of the row it
+ * removed, and an update the identity columns it changed
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+ */
+function mayTakeNoticeOff(publisher: PublisherRow): boolean {
+  return can(publisher, 'content.publish.any') && normalizeRole(publisher.role) !== 'service'
+}
+
+/** What a create or update writes to the notice columns: the id to
+ *  record (null is "No notice"), stamped as a decision, and what the
+ *  write must hold to land. */
+interface NoticeWrite {
+  id: string | null
+  /** The choice and the shown notice as read, which the write holds (an
+   *  update in its WHERE, a create as the default an undecided dataset
+   *  shows). `change`, the audit row and the removal gate are judged
+   *  from them, so a write landing after another writer changed either
+   *  would record the wrong change, or none, or take a notice off that
+   *  the gate would refuse. Required, so no write can go unguarded. */
+  expect: { id: string | null; decided: boolean; shown: string | null }
+  /** The write records "No notice" for a caller who may not take a
+   *  notice off, allowed only because the dataset showed none when
+   *  read; a refused write is answered 403 rather than 409. */
+  guardRemoval: boolean
+}
+
+type NoticeChoiceOutcome =
+  | DraftCreateFailure
+  | {
+      ok: true
+      /** Absent: the notice columns are left as they are. */
+      write?: NoticeWrite
+      change?: DataNoticeChange
+    }
+
+/**
+ * Judge the `data_notice_id` a create or update was sent
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §API). An id assigns that notice and
+ * `'none'` records "No notice". `null` is the value a read returns for
+ * a dataset with no assigned notice, so it takes an assigned notice off
+ * (recorded as "No notice") and otherwise changes nothing: a row sent
+ * back as it was read keeps an undecided dataset undecided.
+ *
+ * The library must exist to record anything (503 `migration_missing`
+ * without 0062), an id must name an entry (400 `unknown`) that shows
+ * visitors something (400 `unreadable`, unless the dataset already
+ * holds it), and taking a notice off needs {@link mayTakeNoticeOff}
+ * (403 `forbidden`). "Off" means the dataset
+ * showed one before the write: its assigned notice, or, while
+ * undecided (a create included), the default the node shows on
+ * undecided datasets. `current` is the row before the write, null on
+ * create.
+ */
+async function checkDataNoticeChoice(
+  db: D1Database,
+  publisher: PublisherRow,
+  body: DatasetDraftBody,
+  current: DatasetRow | null,
+): Promise<NoticeChoiceOutcome> {
+  const sent = body.data_notice_id
+  if (sent === undefined) return { ok: true }
+  // A null against no assigned notice changes nothing, and asks nothing
+  // of the database (a round trip on a node without 0062 keeps working).
+  if (sent === null && !current?.data_notice_id) return { ok: true }
+  const chosen: string | null = sent === null || sent === 'none' ? null : sent
+  let state: Awaited<ReturnType<typeof readNoticeChoiceState>>
+  try {
+    state = await readNoticeChoiceState(db, chosen)
+  } catch (err) {
+    if (!(err instanceof DataNoticeMigrationMissingError)) throw err
+    return {
+      ok: false,
+      status: 503,
+      errors: [{ field: 'data_notice_id', code: 'migration_missing', message: err.message }],
+    }
+  }
+  if (state.entry === 'missing') {
+    return {
+      ok: false,
+      status: 400,
+      errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${chosen}.` }],
+    }
+  }
+  // Only a change of assignment is refused: a row sent back with the
+  // entry it already holds changes nothing visitors see, and refusing
+  // it would block every other edit to that dataset until an admin
+  // repairs the library.
+  if (chosen !== null && state.entry === 'unreadable' && chosen !== current?.data_notice_id) {
+    return { ok: false, status: 400, errors: [unreadableNotice('data_notice_id', chosen)] }
+  }
+  const before = dataNoticeChoice(current)
+  const shownBefore =
+    current?.data_notice_id ?? (before === 'undecided' ? state.undecidedShows : null)
+  const mayRemove = mayTakeNoticeOff(publisher)
+  if (chosen === null && shownBefore !== null && !mayRemove) return noticeRemovalForbidden()
+  const after = chosen ?? 'none'
+  return {
+    ok: true,
+    write: {
+      id: chosen,
+      expect: {
+        id: current?.data_notice_id ?? null,
+        decided: current?.data_notice_decided_at != null,
+        shown: shownBefore,
+      },
+      guardRemoval: chosen === null && !mayRemove,
+    },
+    change: after === before ? undefined : { from: before, to: after, shownBefore },
+  }
+}
+
+/** A write that failed on the notice's foreign key: the notice was
+ *  deleted between the check and the write. */
+function isNoticeForeignKeyFailure(err: unknown): boolean {
+  return /FOREIGN KEY constraint failed/i.test(err instanceof Error ? err.message : String(err))
+}
+
+function noticeRemovalForbidden(): DraftCreateFailure {
+  return {
+    ok: false,
+    status: 403,
+    errors: [
+      {
+        field: 'data_notice_id',
+        code: 'forbidden',
+        message:
+          'Only an editor or admin signed in as themselves can take the data notice off a dataset; a service ' +
+          'token never may. Leave it undecided and have an admin assign No notice.',
+      },
+    ],
+  }
+}
+
+function noticeGone(id: string): DraftCreateFailure {
+  return {
+    ok: false,
+    status: 400,
+    errors: [{ field: 'data_notice_id', code: 'unknown', message: `No data notice with id ${id}.` }],
+  }
+}
+
+/**
  * Insert a new draft dataset. Returns either the inserted row
  * (`ok: true`) or a 4xx outcome with validation errors.
  */
@@ -394,6 +624,8 @@ export async function createDataset(
   if (legacyIdGate) return legacyIdGate
 
   const db = env.CATALOG_DB!
+  const noticeChoice = await checkDataNoticeChoice(db, publisher, body, null)
+  if (!noticeChoice.ok) return noticeChoice
   const desiredSlug = body.slug ?? deriveSlug(body.title!)
   const slug = await ensureUniqueSlug(db, desiredSlug)
 
@@ -427,7 +659,23 @@ export async function createDataset(
     }
   }
 
-  await db
+  // The notice columns (0062) are named only when the body makes a
+  // choice, so a create that makes none still works on a database
+  // without the migration. A choice is stamped with when and by whom.
+  const noticeWrite = noticeChoice.write
+  const noticeChosen = noticeWrite !== undefined
+  const noticeColumns = noticeChosen ? ', data_notice_id, data_notice_decided_at, data_notice_decided_by' : ''
+  const noticeMarks = noticeChosen ? ',?,?,?' : ''
+  // A new dataset is undecided until this lands, so the notice it showed
+  // before the choice is the node's undecided default, and the removal
+  // gate and the audit row were judged against that default as read.
+  // The insert holds it, as an update holds its row: a default turned
+  // on, off or moved since the read leaves nothing written, and the
+  // caller is refused below (403 when the gate no longer passes, else
+  // 409).
+  const noticeExpect = noticeWrite?.expect
+  const noticeGuard = noticeExpect ? `\n       WHERE ${UNDECIDED_DATA_NOTICE_ID_SQL} IS ?` : ''
+  const insert = db
     .prepare(
       `INSERT INTO datasets (
          id, slug, origin_node, title, abstract, organization, format, data_ref,
@@ -440,8 +688,8 @@ export async function createDataset(
          celestial_body, radius_mi, lon_origin, is_flipped_in_y,
          render_encoding, color_scale, playback_fps,
          bbox_provenance, bbox_evidence, temporal_semantics, temporal_evidence, resource_kind,
-         schema_version, created_at, updated_at, published_at, publisher_id
-       ) VALUES (?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         schema_version, created_at, updated_at, published_at, publisher_id${noticeColumns}
+       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${noticeMarks}${noticeGuard}`,
     )
     .bind(
       id,
@@ -521,16 +769,68 @@ export async function createDataset(
       now,
       null,
       publisher.id,
+      ...(noticeWrite ? [noticeWrite.id, now, publisher.id] : []),
+      ...(noticeExpect ? [noticeExpect.shown] : []),
     )
-    .run()
-
-  await replaceDecorations(db, id, body)
+  // What identifies the new row, which a row created in place of a
+  // deleted one can share with it: its slug, title, legacy_id or data
+  // (question 19).
+  const auditMetadata = {
+    slug,
+    title: body.title,
+    ...(body.legacy_id ? { legacy_id: body.legacy_id } : {}),
+    ...(body.data_ref ? { data_ref: body.data_ref } : {}),
+    format: body.format,
+    visibility: body.visibility ?? 'public',
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+  }
+  let inserted: D1Result
+  try {
+    inserted = await withDataNotices(async withNotices => {
+      // Selected from the new row, after the insert in its batch: written
+      // exactly when the row is, with the notice the row starts with.
+      const audit = datasetAuditStatement(db, {
+        actorId: publisher.id,
+        action: 'dataset.create',
+        datasetId: id,
+        now,
+        metadata: auditMetadata,
+        notice: withNotices,
+      })
+      const [result] = await db.batch([
+        insert,
+        audit.statement,
+        ...decorationStatements(db, id, body, auditRowWritten(audit.id)),
+      ])
+      return result
+    })
+  } catch (err) {
+    if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
+    throw err
+  }
+  if (noticeExpect && (inserted.meta?.changes ?? 0) === 0) {
+    const held = await db
+      .prepare(`SELECT ${UNDECIDED_DATA_NOTICE_ID_SQL} AS shown`)
+      .first<{ shown: string | null }>()
+    if (noticeWrite?.guardRemoval && held?.shown) return noticeRemovalForbidden()
+    return {
+      ok: false,
+      status: 409,
+      errors: [
+        {
+          field: 'data_notice_id',
+          code: 'concurrent_update',
+          message: "The node's default data notice changed while saving. Nothing was saved; send the request again.",
+        },
+      ],
+    }
+  }
 
   const row = await db
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: row! }
+  return { ok: true, dataset: row!, ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}) }
 }
 
 function resolveMetadataEvidence(
@@ -554,7 +854,7 @@ export async function updateDataset(
   id: string,
   body: DatasetDraftBody,
   deps: MutationDeps = {},
-): Promise<DraftCreateOutcome> {
+): Promise<UpdateOutcome> {
   const errors = validateDraftUpdate(body)
   if (errors.length) return { ok: false, status: 400, errors }
 
@@ -643,6 +943,9 @@ export async function updateDataset(
   }
   const metadataErrors = validateMetadataAnnotations(mergedMetadata)
   if (metadataErrors.length) return { ok: false, status: 400, errors: metadataErrors }
+
+  const noticeChoice = await checkDataNoticeChoice(db, publisher, body, currentMetadata)
+  if (!noticeChoice.ok) return noticeChoice
 
   // Asset-coupled field guard: refuse `format` or `data_ref`
   // mutations while the row is mid-transcode. Without these an
@@ -785,6 +1088,19 @@ export async function updateDataset(
   if (body.rights_holder !== undefined) set('rights_holder', body.rights_holder)
   if (body.doi !== undefined) set('doi', body.doi)
   if (body.citation_text !== undefined) set('citation_text', body.citation_text)
+  const now = new Date().toISOString()
+  const noticeWrite = noticeChoice.write
+  if (noticeWrite) {
+    // The decision is stamped (when and by whom) only when it changes,
+    // so the form's every-field save leaves the original decider. Each
+    // SET expression reads the row as it was before the UPDATE.
+    const changed = 'data_notice_decided_at IS NULL OR data_notice_id IS NOT ?'
+    sets.push(`data_notice_decided_at = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_at END`)
+    binds.push(noticeWrite.id, now)
+    sets.push(`data_notice_decided_by = CASE WHEN ${changed} THEN ? ELSE data_notice_decided_by END`)
+    binds.push(noticeWrite.id, publisher.id)
+    set('data_notice_id', noticeWrite.id)
+  }
 
   // Pre-check the legacy_id partial unique index, mirroring the
   // createDataset path. Without this pre-check a duplicate value
@@ -858,7 +1174,7 @@ export async function updateDataset(
     set('slug', unique)
   }
 
-  set('updated_at', new Date().toISOString())
+  set('updated_at', now)
 
   // SQL-level atomic guard for the format/data_ref check above.
   // The JS pre-check fails fast with a clear error message in
@@ -880,9 +1196,27 @@ export async function updateDataset(
   // save that doesn't touch format/data_ref still has them in
   // the body.
   const needsTranscodingGuard = formatChanges || dataRefChanges
-  let whereSql = 'WHERE id = ?'
+  // The conditions beside the row's id, over `datasets`. The audit row
+  // is selected under the same ones, so it is written exactly when the
+  // UPDATE matches.
+  const guards: string[] = []
   if (needsTranscodingGuard) {
-    whereSql += ' AND (transcoding IS NULL OR transcoding = 0)'
+    guards.push('(transcoding IS NULL OR transcoding = 0)')
+  }
+  // The notice as read must still be the notice when the row is
+  // written: the change the audit row records, and the removal gate,
+  // were both judged against it. A notice assigned or taken off, or a
+  // default set or moved, since the read leaves the row untouched, and
+  // the caller is refused below (403 when the gate no longer passes,
+  // else 409), rather than overwriting it unaudited.
+  const noticeBinds: unknown[] = []
+  const expected = noticeWrite?.expect
+  if (expected) {
+    guards.push(
+      'data_notice_id IS ? AND (data_notice_decided_at IS NOT NULL) = ?' +
+        ` AND (${RESOLVED_DATA_NOTICE_ID_SQL}) IS ?`,
+    )
+    noticeBinds.push(expected.id, expected.decided ? 1 : 0, expected.shown)
   }
   // A workflow/publisher can change metadata between the SELECT and UPDATE.
   // Compare the inputs to merged validation atomically (IS is null-safe),
@@ -896,16 +1230,108 @@ export async function updateDataset(
       'bbox_n', 'bbox_s', 'bbox_w', 'bbox_e', 'bbox_provenance', 'bbox_evidence',
       'start_time', 'end_time', 'period', 'temporal_semantics', 'temporal_evidence', 'resource_kind',
     ] as const) {
-      whereSql += ` AND ${field} IS ?`
+      guards.push(`${field} IS ?`)
       metadataBinds.push(currentMetadata[field])
     }
   }
+  const guard = guards.length ? { sql: guards.join(' AND '), binds: [...noticeBinds, ...metadataBinds] } : undefined
+  const whereSql = `WHERE id = ?${guard ? ` AND ${guard.sql}` : ''}`
+
+  // Each identity column the write sets, and what it sets it to: the
+  // audit row records the ones that move, before and after (question
+  // 19). `from` is read from the row in the batch, as the write finds
+  // it, so another writer's change is never put down to this one.
+  const identityTo: Partial<Record<IdentityColumn, unknown>> = {}
+  if (body.slug !== undefined) identityTo.slug = body.slug
+  if (body.title !== undefined) identityTo.title = body.title
+  if (body.data_ref !== undefined) identityTo.data_ref = body.data_ref
+  if (body.legacy_id !== undefined) identityTo.legacy_id = body.legacy_id
+  if (body.visibility !== undefined) identityTo.visibility = body.visibility
+  if (body.is_hidden !== undefined) identityTo.is_hidden = body.is_hidden ? 1 : 0
+  // What the audit row records of the body: the draft fields it named,
+  // with any other key only counted, so the row stays small enough to
+  // write; and the old and new notice when the choice changes.
+  const auditMetadata = {
+    ...auditedDraftFields(body as Record<string, unknown>),
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+  }
 
   if (sets.length) {
-    const result = await db
-      .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
-      .bind(...binds, id, ...metadataBinds)
-      .run()
+    let result: D1Result
+    try {
+      result = await withDataNotices(async withNotices => {
+        // The audit row is selected before the UPDATE, under its guard,
+        // so it reads the row as the write found it and exists exactly
+        // when the write lands; the notice the write left is set after
+        // it. The decorations then land only with both.
+        const audit = datasetAuditStatement(db, {
+          actorId: publisher.id,
+          action: 'dataset.update',
+          datasetId: id,
+          now,
+          metadata: auditMetadata,
+          fromRow: IDENTITY_COLUMNS.filter(column => column in identityTo).map(column =>
+            changedValue(column, identityTo[column]),
+          ),
+          notice: false,
+          guard,
+        })
+        const [, updated] = await db.batch([
+          audit.statement,
+          db
+            .prepare(`UPDATE datasets SET ${sets.join(', ')} ${whereSql}`)
+            .bind(...binds, id, ...(guard?.binds ?? [])),
+          ...(withNotices ? [datasetAuditNoticeStatement(db, audit.id, id)] : []),
+          ...decorationStatements(db, id, body, auditRowWritten(audit.id)),
+        ])
+        return updated
+      })
+    } catch (err) {
+      if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
+      throw err
+    }
+    if (expected && (result.meta?.changes ?? 0) === 0) {
+      // The notice guard alone can hold a row the other guards pass, so
+      // ask what the dataset holds now before blaming them.
+      const held = await db
+        .prepare(
+          `SELECT data_notice_id AS id, data_notice_decided_at IS NOT NULL AS decided,
+                  (${RESOLVED_DATA_NOTICE_ID_SQL}) AS shown
+           FROM datasets WHERE id = ?`,
+        )
+        .bind(id)
+        .first<{ id: string | null; decided: number; shown: string | null }>()
+      // Gone since the read: nothing was written, its audit row
+      // included, so a 200 may not claim otherwise.
+      if (!held) {
+        return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
+      }
+      if (noticeWrite?.guardRemoval && held.shown) return noticeRemovalForbidden()
+      if (held.id !== expected.id || Boolean(held.decided) !== expected.decided || held.shown !== expected.shown) {
+        return {
+          ok: false,
+          status: 409,
+          errors: [
+            {
+              field: 'data_notice_id',
+              code: 'concurrent_update',
+              message: "The dataset's data notice changed while saving. Nothing was saved; send the request again.",
+            },
+          ],
+        }
+      }
+    }
+    if (!expected && (result.meta?.changes ?? 0) === 0) {
+      // Whichever guard held the write back, a row deleted since the
+      // read is a 404: nothing was written, its audit row included, so
+      // neither a 200 nor a 409 asking for a retry may claim otherwise
+      // (found in review). The notice path above asks this itself. A
+      // row that is still there is one a guard held back.
+      const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+      if (!present) {
+        return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
+      }
+    }
     if (metadataTouched && (result.meta?.changes ?? 0) === 0) {
       // Preserve the existing transcode conflict envelope when that guard
       // failed; a stale source/metadata snapshot is a separate retry reason.
@@ -944,9 +1370,38 @@ export async function updateDataset(
         ],
       }
     }
+    if (expected && (result.meta?.changes ?? 0) === 0) {
+      // Nothing was written, and no other guard accounts for it: the
+      // notice had moved when the write ran and moved back before the
+      // re-read above (a default turned on, then off), so the dataset
+      // reads as it did. Not a success: the edit was not applied. Sending
+      // the same request again is safe, since the row is as judged.
+      return {
+        ok: false,
+        status: 409,
+        errors: [
+          {
+            field: 'data_notice_id',
+            code: 'concurrent_update',
+            message: "The dataset's data notice changed while saving. Nothing was saved; send the request again.",
+          },
+        ],
+      }
+    }
+    if ((result.meta?.changes ?? 0) === 0) {
+      // Every guard above answers for a write it held back. One added to
+      // the WHERE clause without its own answer lands here, refused,
+      // rather than in a 200 for a write that never happened (found in
+      // review). Logged, since reaching it means a guard lost its
+      // answer, which only the code can fix.
+      console.error(`[dataset-mutations] update of ${id} changed no row and no guard explains it`)
+      return {
+        ok: false,
+        status: 409,
+        errors: [{ field: 'id', code: 'concurrent_update', message: 'The dataset changed while saving. Nothing was saved; reload and retry.' }],
+      }
+    }
   }
-  await replaceDecorations(db, id, body)
-
   // If the row is currently published, mutating it changes what
   // public consumers see — invalidate the snapshot so the next
   // `/api/v1/catalog` read sees the change, and re-embed so the
@@ -961,7 +1416,13 @@ export async function updateDataset(
     await invalidateSnapshot(env)
     await enqueueEmbed(deps, env, id)
   }
-  return { ok: true, dataset: after! }
+  return {
+    ok: true,
+    // Null only when a delete landed after the write's batch committed:
+    // the write and its audit row stand, and the route answers 404.
+    dataset: after,
+    ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
+  }
 }
 
 /**
@@ -973,7 +1434,7 @@ export async function updateDataset(
 export async function publishDataset(
   env: CatalogEnv,
   id: string,
-  deps: MutationDeps = {},
+  deps: PublishDeps,
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1015,6 +1476,9 @@ export async function publishDataset(
     }
   }
 
+  // The data-notice rule's inputs (no library before 0062, so no rule):
+  // what a reader would draw for the row, and a guard holding it.
+  const notice = await readPublishNoticeState(db, id)
   const errors = validateForPublish({
     title: row.title,
     slug: row.slug,
@@ -1024,18 +1488,91 @@ export async function publishDataset(
     license_spdx: row.license_spdx ?? undefined,
     license_statement: row.license_statement ?? undefined,
     abstract: row.abstract ?? undefined,
-  })
+    thumbnail_ref: row.thumbnail_ref ?? undefined,
+    legend_ref: row.legend_ref ?? undefined,
+    caption_ref: row.caption_ref ?? undefined,
+    color_table_ref: row.color_table_ref ?? undefined,
+  }, notice.context)
   if (errors.length) return { ok: false, status: 400, errors }
 
   const now = new Date().toISOString()
   const { prepareHistory, historyInsertStatements, writeWithHistory } = await import('./stac-history')
   const history = await prepareHistory(env, row, now)
-  const publish = db
-    .prepare(
-      `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ? WHERE id = ?`,
+  // The transcoding check above is repeated in the UPDATE: a transcode
+  // stamped after the read would otherwise be published mid-flight, and
+  // a failed dispatch's revert would then find a published row whose
+  // data the stamp had blanked (found in security review). So is the
+  // notice the rule judged: the row's choice, what it resolves to and
+  // whether the library is empty, or a change landing in between could
+  // publish a row the rule would now refuse (found in review).
+  const published = await withDataNotices(async withNotices => {
+    const noticeGuard = withNotices ? notice.guard : null
+    const publishGuard = {
+      sql: ['COALESCE(transcoding, 0) = 0', ...(noticeGuard ? [noticeGuard.sql] : [])].join(' AND '),
+      binds: noticeGuard?.binds ?? [],
+    }
+    // In the publish's batch, under its guard: written exactly when the
+    // row goes public, with the slug and the notice it goes public with.
+    const audit = deps.actor
+      ? datasetAuditStatement(db, {
+          actorId: deps.actor.id,
+          action: 'dataset.publish',
+          datasetId: id,
+          now,
+          fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
+          notice: withNotices,
+          guard: publishGuard,
+        })
+      : undefined
+    const publish = db
+      .prepare(
+        `UPDATE datasets SET published_at = ?, retracted_at = NULL, updated_at = ?
+          WHERE id = ? AND ${publishGuard.sql}`,
+      )
+      .bind(now, now, id, ...publishGuard.binds)
+    return writeWithHistory(
+      db,
+      publish,
+      history ? historyInsertStatements(db, history) : [],
+      audit ? [audit.statement] : [],
     )
-    .bind(now, now, id)
-  await writeWithHistory(db, publish, history ? historyInsertStatements(db, history) : [])
+  })
+  if (published === 0) {
+    const held = await db
+      .prepare('SELECT COALESCE(transcoding, 0) AS transcoding FROM datasets WHERE id = ?')
+      .bind(id)
+      .first<{ transcoding: number }>()
+    if (!held) return datasetNotFound(id)
+    if (held.transcoding) {
+      return {
+        ok: false,
+        status: 409,
+        errors: [
+          {
+            field: 'transcoding',
+            code: 'transcoding_in_progress',
+            message:
+              'A transcode started while publishing. Wait for the workflow to finish ' +
+              'and the "Transcoding…" badge to clear, then publish.',
+          },
+        ],
+      }
+    }
+    // Only the notice guard is left to have held it back.
+    return {
+      ok: false,
+      status: 409,
+      errors: [
+        {
+          field: 'data_notice',
+          code: 'concurrent_update',
+          message:
+            "This dataset's data notice, or the node's, changed while publishing. " +
+            'Check what it shows now, then publish again.',
+        },
+      ],
+    }
+  }
   await invalidateSnapshot(env)
   // Publication makes the row searchable — embed it so the docent's
   // vector index covers it on the next search.
@@ -1045,7 +1582,10 @@ export async function publishDataset(
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: after! }
+  // Deleted after the publish committed: it and its audit row stand,
+  // and the caller is told the row is gone, as an update's is.
+  if (!after) return datasetNotFound(id)
+  return { ok: true, dataset: after }
 }
 
 /**
@@ -1116,7 +1656,7 @@ export async function reindexDataset(
 export async function retractDataset(
   env: CatalogEnv,
   id: string,
-  deps: MutationDeps = {},
+  deps: PublishDeps,
 ): Promise<DraftCreateOutcome> {
   const db = env.CATALOG_DB!
   const row = await db
@@ -1131,10 +1671,31 @@ export async function retractDataset(
     }
   }
   const now = new Date().toISOString()
-  await db
-    .prepare('UPDATE datasets SET retracted_at = ?, updated_at = ? WHERE id = ?')
-    .bind(now, now, id)
-    .run()
+  const retracted = await withDataNotices(async withNotices => {
+    const retract = db
+      .prepare('UPDATE datasets SET retracted_at = ?, updated_at = ? WHERE id = ?')
+      .bind(now, now, id)
+    if (!deps.actor) return (await retract.run()).meta?.changes ?? 0
+    // In the retract's batch: written exactly when the row is retracted.
+    const audit = datasetAuditStatement(db, {
+      actorId: deps.actor.id,
+      action: 'dataset.retract',
+      datasetId: id,
+      now,
+      fromRow: [{ key: 'slug', sql: auditRowText('datasets.slug') }],
+      notice: withNotices,
+    })
+    const [, result] = await db.batch([audit.statement, retract])
+    return result.meta?.changes ?? 0
+  })
+  if (retracted === 0) {
+    // Deleted since the read: nothing was retracted and nothing audited.
+    return {
+      ok: false,
+      status: 404,
+      errors: [{ field: 'id', code: 'not_found', message: `Dataset ${id} not found.` }],
+    }
+  }
   await invalidateSnapshot(env)
   // Drop the row from the docent's vector index so retracted
   // datasets don't surface in search results. Idempotent at the
@@ -1145,7 +1706,9 @@ export async function retractDataset(
     .prepare('SELECT * FROM datasets WHERE id = ?')
     .bind(id)
     .first<DatasetRow>()
-  return { ok: true, dataset: after! }
+  // Deleted after the retract committed: it and its audit row stand.
+  if (!after) return datasetNotFound(id)
+  return { ok: true, dataset: after }
 }
 
 /**
@@ -1159,6 +1722,8 @@ export async function retractDataset(
  * leak with the row. Visibility gating goes through
  * `getDatasetForPublisher`, so a community publisher can only
  * delete their own rows; staff / admin / service can delete any.
+ * Writes its own `dataset.delete` audit row in the delete's batch, so
+ * the route writes none.
  */
 export async function deleteDataset(
   env: CatalogEnv,
@@ -1199,16 +1764,45 @@ export async function deleteDataset(
   // that became published or started transcoding between the
   // pre-read and this statement survives, and meta.changes tells
   // us to re-diagnose (PR #177 Copilot review, TOCTOU).
-  const deleted = await db
-    .prepare(
-      `DELETE FROM datasets
-        WHERE id = ?
-          AND (published_at IS NULL OR retracted_at IS NOT NULL)
-          AND (transcoding IS NULL OR transcoding = 0)`,
-    )
-    .bind(id)
-    .run()
-  if ((deleted.meta?.changes ?? 0) === 0) {
+  const guard = '(published_at IS NULL OR retracted_at IS NOT NULL) AND (transcoding IS NULL OR transcoding = 0)'
+  const now = new Date().toISOString()
+  // The audit row is written from the row itself, in the delete's own
+  // batch and under the same guard, so it exists exactly when the row
+  // is deleted, as every audited dataset write's does
+  // (`datasetAuditStatement`).
+  // Once the row is gone its slug, legacy_id, title, data_ref and
+  // digests are what tie this delete to a row created in its place (a
+  // video's data_ref names its row, so a re-upload is matched by its
+  // digest), and its notice is what the step took away
+  // (`docs/DATA_DISCLAIMER_PLAN.md`, question 19). Without 0062 the
+  // batch is run again with no notice to record. Each value is cut, since
+  // a row too large to write would hold the delete back.
+  const changes = await withDataNotices(async withNotices => {
+    const audit = datasetAuditStatement(db, {
+      actorId: publisher.id,
+      action: 'dataset.delete',
+      datasetId: id,
+      now,
+      fromRow: ['slug', 'legacy_id', 'title', 'data_ref', 'content_digest', 'source_digest'].map(column => ({
+        key: column,
+        sql: auditRowText(`datasets.${column}`),
+      })),
+      notice: withNotices,
+      guard: { sql: guard, binds: [] },
+    })
+    const [, deleted] = await db.batch([
+      audit.statement,
+      db.prepare(`DELETE FROM datasets WHERE id = ? AND ${guard}`).bind(id),
+    ])
+    return deleted.meta?.changes ?? 0
+  })
+  if (changes === 0) {
+    // A row another call deleted first is gone, not in conflict: 404,
+    // as an update whose row vanished answers (found in review).
+    const present = await db.prepare('SELECT 1 AS present FROM datasets WHERE id = ?').bind(id).first()
+    if (!present) {
+      return { ok: false, status: 404, error: 'not_found', message: `Dataset ${id} not found.` }
+    }
     return {
       ok: false,
       status: 409,

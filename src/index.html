@@ -22,7 +22,13 @@
 <body>
     <a href="#container" class="skip-link" data-i18n="app.skipLink">Skip to globe visualization</a>
 
-    <div id="loading-screen" aria-live="assertive" aria-busy="true">
+    <!-- Not a live region, and never aria-busy: #loading-status below
+         is its only live region. The screen was an assertive live region
+         marked busy, and at the end of loading NVDA in Chrome was heard
+         to skip and start over, most likely because clearing the flag
+         had the screen read again just as the catalog's search box took
+         focus (src/main.ts, setLoading). -->
+    <div id="loading-screen">
         <div class="loading-globe" aria-hidden="true">
             <div class="loading-globe-inner"></div>
             <div class="loading-ring"></div>
@@ -31,8 +37,8 @@
         <h1 class="loading-title" data-i18n="app.title">Terraviz</h1>
         <!-- data-tagline="pending": held back until the node profile says
              whether this node has its own tagline (src/ui/splashTagline.ts).
-             aria-live="off": branding, never announced as a change. -->
-        <div class="loading-subtitle" data-i18n="loading.subtitle" data-tagline="pending" aria-live="off">Science On a Sphere</div>
+             Outside any live region, so it is never announced as a change. -->
+        <div class="loading-subtitle" data-i18n="loading.subtitle" data-tagline="pending">Science On a Sphere</div>
         <div class="loading-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Loading progress" data-i18n-aria-label="loading.progress.aria">
             <div id="loading-progress-fill" class="loading-progress-fill"></div>
         </div>
@@ -74,7 +80,7 @@
 
     <div id="app">
         <div id="container" role="main" aria-label="Globe visualization" data-i18n-aria-label="app.globe.aria" tabindex="-1">
-            <div id="map-grid" aria-hidden="true"></div>
+            <div id="map-grid"></div>
             <div id="status" class="hidden"></div>
             <div id="ui">
                 <div id="time-label" class="hidden">
@@ -123,7 +129,7 @@
                     <button id="tour-prev-btn" class="transport-btn hidden" title="Previous section" aria-label="Previous section" data-i18n-title="tour.previous.aria" data-i18n-aria-label="tour.previous.aria">&#x23EA;&#xFE0E;</button>
                     <button id="tour-play-btn" class="transport-btn" title="Play tour" aria-label="Play tour" data-i18n-title="tour.play.aria" data-i18n-aria-label="tour.play.aria">&#x25B6;&#xFE0E;</button>
                     <button id="tour-next-btn" class="transport-btn hidden" title="Next section" aria-label="Next section" data-i18n-title="tour.next.aria" data-i18n-aria-label="tour.next.aria">&#x23E9;&#xFE0E;</button>
-                    <span id="tour-step-counter">1 / 1</span>
+                    <span id="tour-step-counter"></span>
                     <button id="tour-stop-btn" class="transport-btn" title="Stop tour" aria-label="Stop tour" data-i18n-title="tour.stop.aria" data-i18n-aria-label="tour.stop.aria">&#x23F9;&#xFE0E;</button>
                 </div>
 

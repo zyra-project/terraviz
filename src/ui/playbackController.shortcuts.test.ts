@@ -122,9 +122,26 @@ describe('playbackShortcutFor', () => {
     ['a modal <dialog>', '<dialog open><p tabindex="0">Notice</p></dialog>'],
     ['an alert dialog', '<div role="alertdialog"><p tabindex="0">Sure?</p></div>'],
     ['the open browse panel', '<div id="browse-overlay"><p tabindex="0">Catalog</p></div>'],
+    ['the first-launch privacy banner', '<section id="disclosure-banner"><p tabindex="0">Notice</p></section>'],
+    ["a data notice's scrolling text", '<div id="data-notice"><p tabindex="0" role="region">Research purposes only.</p></div>'],
   ])('leaves every key to %s', (_, html) => {
     const inside = el(html, 'p')
     for (const k of [' ', ...NAV_KEYS]) expect(playbackShortcutFor(key(k, inside))).toBeNull()
+  })
+
+  // The banner scrolls from its buttons once its height cap is reached,
+  // and a button alone owns no arrows: outside the banner the same
+  // button steps the dataset.
+  it('leaves the arrows, Home and End on a privacy banner button to the banner', () => {
+    const inBanner = el('<section id="disclosure-banner"><button>Got it</button></section>', 'button')
+    const alone = el('<button>Got it</button>')
+    for (const k of NAV_KEYS) expect(playbackShortcutFor(key(k, inBanner))).toBeNull()
+    expect(playbackShortcutFor(key('ArrowRight', alone))).toBe('step-forward')
+  })
+
+  it("leaves the arrows, Home and End on a data notice's button to the notice", () => {
+    const inNotice = el('<div id="data-notice"><button>Read full notice</button></div>', 'button')
+    for (const k of NAV_KEYS) expect(playbackShortcutFor(key(k, inNotice))).toBeNull()
   })
 
   it('takes keys again once the browse panel is hidden', () => {
@@ -138,6 +155,16 @@ describe('playbackShortcutFor', () => {
     const canvas = el('<canvas class="maplibregl-canvas" tabindex="0"></canvas>')
     expect(playbackShortcutFor(key('ArrowLeft', canvas, { defaultPrevented: true }))).toBeNull()
     expect(playbackShortcutFor(key(' ', canvas))).toBe('toggle')
+  })
+
+  // The ends of the Analyze line are applications so a screen reader
+  // hands them the arrows; MapLibre takes those, and the rest of their
+  // keys must not start the video under the profile being read.
+  it('leaves every key to a movable point on the globe, though the globe is an application too', () => {
+    const globe = el('<canvas class="maplibregl-canvas" role="application" tabindex="0"></canvas>')
+    const point = el('<div class="maplibregl-marker" role="application" tabindex="0"></div>')
+    for (const k of [' ', ...NAV_KEYS]) expect(playbackShortcutFor(key(k, point))).toBeNull()
+    expect(playbackShortcutFor(key(' ', globe))).toBe('toggle')
   })
 
   // Alt+Left is the browser's Back; Ctrl, Meta and Shift combinations belong

@@ -66,16 +66,24 @@ jobs:
   run:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
+    # The dispatch payload's ids, for every step, as environment
+    # variables. A run script reads them as "$WORKFLOW_ID" and never as
+    # an inline ${{ }} expression: Actions pastes an expression into the
+    # script before bash parses it, so a payload value would run as
+    # code, and the failure step below runs exactly when validation has
+    # rejected the payload.
+    env:
+      WORKFLOW_ID: ${{ github.event.client_payload.workflow_id }}
+      RUN_ID: ${{ github.event.client_payload.run_id }}
     steps:
       - name: Validate payload
-        env:
-          WORKFLOW_ID: ${{ github.event.client_payload.workflow_id }}
-          RUN_ID: ${{ github.event.client_payload.run_id }}
+        id: validate
         run: |
           set -euo pipefail
           for VAR in WORKFLOW_ID RUN_ID; do
             if ! [[ "${!VAR}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
-              echo "::error::client_payload.${VAR,,} must be a 26-char ULID; got '${!VAR}'"
+              # %q, so a newline in the value cannot start a workflow command.
+              echo "::error::client_payload.${VAR,,} must be a 26-char ULID; got $(printf '%q' "${!VAR}")"
               exit 1
             fi
           done
@@ -100,8 +108,8 @@ jobs:
         run: |
           npx tsx cli/zyra-publish-from-dispatch.ts \
             --phase=fetch \
-            --workflow-id="${{ github.event.client_payload.workflow_id }}" \
-            --run-id="${{ github.event.client_payload.run_id }}" \
+            --workflow-id="$WORKFLOW_ID" \
+            --run-id="$RUN_ID" \
             --workdir=_work \
             --gha-run-id="${{ github.run_id }}"
 
@@ -119,8 +127,8 @@ jobs:
         run: |
           npx tsx cli/zyra-publish-from-dispatch.ts \
             --phase=restore-frames \
-            --workflow-id="${{ github.event.client_payload.workflow_id }}" \
-            --run-id="${{ github.event.client_payload.run_id }}" \
+            --workflow-id="$WORKFLOW_ID" \
+            --run-id="$RUN_ID" \
             --workdir=_work
 
       - name: Run Zyra pipeline
@@ -149,8 +157,6 @@ jobs:
           TERRAVIZ_SERVER: ${{ secrets.TERRAVIZ_SERVER }}
           TERRAVIZ_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           TERRAVIZ_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          WORKFLOW_ID: ${{ github.event.client_payload.workflow_id }}
-          RUN_ID: ${{ github.event.client_payload.run_id }}
           GHA_RUN_ID: ${{ github.run_id }}
         run: |
           # We capture the container's exit code and branch on it
@@ -308,8 +314,8 @@ jobs:
         run: |
           npx tsx cli/zyra-publish-from-dispatch.ts \
             --phase=save-frames \
-            --workflow-id="${{ github.event.client_payload.workflow_id }}" \
-            --run-id="${{ github.event.client_payload.run_id }}" \
+            --workflow-id="$WORKFLOW_ID" \
+            --run-id="$RUN_ID" \
             --workdir=_work
 
       # ffprobe for the publish phase's SOS-spec preflight (Ubuntu
@@ -356,8 +362,8 @@ jobs:
         run: |
           npx tsx cli/zyra-publish-from-dispatch.ts \
             --phase=publish \
-            --workflow-id="${{ github.event.client_payload.workflow_id }}" \
-            --run-id="${{ github.event.client_payload.run_id }}" \
+            --workflow-id="$WORKFLOW_ID" \
+            --run-id="$RUN_ID" \
             --workdir=_work \
             --gha-run-id="${{ github.run_id }}"
 
@@ -366,8 +372,12 @@ jobs:
       # cancelled run left its workflow_runs row stuck at `running`
       # forever -- and both /due and insertRun skip a workflow that has
       # an active run, wedging the schedule permanently.
+      # Not when validation rejected the payload: the node never minted
+      # those ids, so there is no run row to report against. `!=
+      # 'failure'` rather than `== 'success'`, so a run cancelled before
+      # validation still reports.
       - name: Report failure
-        if: failure() || cancelled()
+        if: (failure() || cancelled()) && steps.validate.outcome != 'failure'
         env:
           TERRAVIZ_SERVER: ${{ secrets.TERRAVIZ_SERVER }}
           TERRAVIZ_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -376,8 +386,8 @@ jobs:
         run: |
           npx tsx cli/zyra-publish-from-dispatch.ts \
             --phase=report-failure \
-            --workflow-id="${{ github.event.client_payload.workflow_id }}" \
-            --run-id="${{ github.event.client_payload.run_id }}" \
+            --workflow-id="$WORKFLOW_ID" \
+            --run-id="$RUN_ID" \
             --gha-run-id="${{ github.run_id }}" \
             --status="$TERMINAL_STATUS" \
             --error-summary="Run $TERMINAL_STATUS in GitHub Actions run ${{ github.run_id }} — see the Actions log."
