@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import {
   __installMessagesForTests,
   __resetI18nForTests,
+  enMessages,
   getLocale,
   initI18n,
   interpolate,
@@ -12,6 +13,7 @@ import {
   setLocale,
   t,
   SOURCE_LOCALE,
+  SUPPORTED_LOCALES,
 } from './index'
 
 describe('i18n runtime', () => {
@@ -59,6 +61,28 @@ describe('i18n runtime', () => {
       expect(t('app.title' as never)).toBe('Terraviz')
     })
 
+    it('renders English, not a blank, for every key a shipped locale leaves untranslated', async () => {
+      // Runs over the real generated bundles. Weblate stores an
+      // untranslated string as "" (locales/kab.json holds hundreds);
+      // the codegen has to leave those out, because `??` treats ""
+      // as a value. Counts by locale so a failure names the culprit.
+      const blanks: Record<string, number> = {}
+      for (const locale of SUPPORTED_LOCALES) {
+        if (locale === SOURCE_LOCALE) continue
+        await setLocale(locale)
+        for (const key of Object.keys(enMessages)) {
+          if (enMessages[key] !== '' && t(key as never) === '') {
+            blanks[locale] = (blanks[locale] ?? 0) + 1
+          }
+        }
+        __resetI18nForTests()
+      }
+      expect(
+        blanks,
+        'blank labels; if src/i18n/messages.*.ts predate this check, run `npm run locales`',
+      ).toEqual({})
+    })
+
     it('interpolates params when supplied', () => {
       __installMessagesForTests('en', { 'browse.count': '{count} datasets' })
       expect(t('browse.count' as never, { count: 7 })).toBe('7 datasets')
@@ -95,6 +119,32 @@ describe('i18n runtime', () => {
     it('falls back to "other" if the chosen form is not provided', () => {
       __installMessagesForTests('en', { 'count.other': '{count} items' })
       expect(plural(1, { other: 'count.other' as never })).toBe('1 items')
+    })
+
+    describe('when the active locale lacks the chosen form', () => {
+      // Kabyle's CLDR rules put 0 in `one`; English's put it in
+      // `other`. English `browse.count.one` is the literal "1 dataset".
+      const forms = {
+        one: 'browse.count.one' as never,
+        other: 'browse.count.other' as never,
+      }
+
+      it('picks the English form by English rules, so zero never reads "1 dataset"', () => {
+        expect(new Intl.PluralRules('kab').select(0)).toBe('one')
+        __installMessagesForTests('kab', {})
+        expect(plural(0, forms)).toBe('0 datasets')
+        expect(plural(1, forms)).toBe('1 dataset')
+      })
+
+      it('uses a translated form the English category lands on', () => {
+        __installMessagesForTests('kab', { 'browse.count.other': '{count} (kab other)' })
+        expect(plural(0, forms)).toBe('0 (kab other)')
+      })
+
+      it('keeps the active locale\'s rules when that form is translated', () => {
+        __installMessagesForTests('kab', { 'browse.count.one': '{count} (kab one)' })
+        expect(plural(0, forms)).toBe('0 (kab one)')
+      })
     })
   })
 
