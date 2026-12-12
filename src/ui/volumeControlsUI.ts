@@ -180,9 +180,11 @@ function chipParts(view: VolumeView, baseDensityPerKm: number, heights: VolumeHe
   const span = { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) }
   const gain = opacityGain(view, baseDensityPerKm)
   return {
-    heights: unliftedOverTerrain(terrain)
-      ? (spoken ? t('volume.chip.heightsFromSeaSpoken', span) : t('volume.chip.heightsFromSea', span))
-      : (spoken ? t('volume.chip.heightsSpoken', span) : t('volume.chip.heights', span)),
+    heights: spoken ? t('volume.chip.heightsSpoken', span) : t('volume.chip.heights', span),
+    // A part of its own, so the chip can wrap before it in a narrow
+    // panel, and worded as how the picture is drawn: the data's heights
+    // are still above ground.
+    seaLevel: unliftedOverTerrain(terrain) ? t('volume.chip.drawnFromSeaLevel') : null,
     terrain: terrainShown(terrain) ? t('volume.chip.terrain', { factor: factor(terrain.factor) }) : null,
     opacity: gain === 1 ? null : t('volume.chip.opacity', { factor: factor(gain) }),
   }
@@ -193,10 +195,13 @@ function chipParts(view: VolumeView, baseDensityPerKm: number, heights: VolumeHe
 function joinChip<T>(
   parts: ReturnType<typeof chipParts>,
   spoken: boolean,
-  join: (key: 'volume.chip.withTerrain' | 'volume.chip.withTerrainSpoken' | 'volume.chip.both' | 'volume.chip.bothSpoken', slots: Record<string, T>) => T,
+  join: (key: 'volume.chip.withSeaLevel' | 'volume.chip.withSeaLevelSpoken' | 'volume.chip.withTerrain' | 'volume.chip.withTerrainSpoken' | 'volume.chip.both' | 'volume.chip.bothSpoken', slots: Record<string, T>) => T,
   part: (text: string) => T,
 ): T {
   let main = part(parts.heights)
+  if (parts.seaLevel !== null) {
+    main = join(spoken ? 'volume.chip.withSeaLevelSpoken' : 'volume.chip.withSeaLevel', { heights: main, seaLevel: part(parts.seaLevel) })
+  }
   if (parts.terrain !== null) {
     main = join(spoken ? 'volume.chip.withTerrainSpoken' : 'volume.chip.withTerrain', { heights: main, terrain: part(parts.terrain) })
   }

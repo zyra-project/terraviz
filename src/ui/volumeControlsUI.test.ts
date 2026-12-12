@@ -125,13 +125,23 @@ describe('the chip', () => {
     // Open question 15, decided 12 December 2026: draw it, and say so
     // on the chip, so a screenshot carries it.
     const unlifted = { factor: 5, lifted: false }
-    expect(volumeChipLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50 · 0–12 km from sea level · Terrain ×5')
-    expect(volumeChipSpokenLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50, 0 to 12 km from sea level, Terrain ×5')
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50 · 0–12 km · drawn from sea level · Terrain ×5')
+    expect(volumeChipSpokenLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50, 0 to 12 km, drawn from sea level, Terrain ×5')
     expect(volumeTerrainComparison(view(), unlifted)).toBeNull()
     expect(volumeChipDescription(view(), HEIGHTS, unlifted)).toBe(
       'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. The 3D terrain is drawn 5 times its true scale. '
-        + 'This dataset has no ground height, so with 3D terrain on, its heights start at sea level, not at the ground, and near mountains its lowest levels are drawn over them.',
+        + "Its heights are measured from the ground, but this dataset does not carry the ground's elevation, so with 3D terrain on they are drawn from sea level. "
+        + 'Near mountains that puts the 3D layer too low: its levels are drawn into the mountainsides, more of them the lower the Heights factor.',
     )
+    // The qualifier is a part of its own, so the chip wraps before it,
+    // and the button's name carries it in the same order.
+    const chip = renderVolumeChip({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, terrain: unlifted, onOpen: () => {} })
+    expect([...chip.querySelectorAll('.panel-volume-chip-part')].map((p) => p.textContent)).toEqual([
+      'Heights ×50 · 0–12 km',
+      'drawn from sea level',
+      'Terrain ×5',
+    ])
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×50, 0 to 12 km, drawn from sea level, Terrain ×5')).toBe(true)
     // With terrain off it is any other volume's chip.
     const off = { factor: 0, lifted: false }
     expect(volumeChipLabel(view(), BASE, HEIGHTS, off)).toBe('Heights ×50 · 0–12 km')
@@ -150,7 +160,7 @@ describe('the chip', () => {
     })
     const note = root.querySelector<HTMLElement>('.volume-controls-terrain')!
     expect(note.hidden).toBe(false)
-    expect(note.textContent).toContain('its heights start at sea level')
+    expect(note.textContent).toContain('drawn from sea level')
     expect(root.getAttribute('aria-describedby')).toBe(note.id)
     closeVolumeControls()
   })
