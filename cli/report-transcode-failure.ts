@@ -25,7 +25,7 @@
  * Exit codes: 0 success / no-op; 1 arg or env error; 2 callback failed.
  */
 
-import { loadServerEnv, postTranscodeFailed } from './transcode-from-dispatch'
+import { loadServerEnv, postTranscodeFailed, shown } from './transcode-from-dispatch'
 
 function getFlag(argv: readonly string[], name: string): string | null {
   const prefix = `--${name}=`
@@ -39,14 +39,15 @@ async function main(): Promise<number> {
   const uploadId = getFlag(argv, 'upload-id')
   const errorSummary = getFlag(argv, 'error-summary') ?? 'Transcode failed.'
 
-  // A rejected value is printed through JSON.stringify, so a newline in
-  // a dispatch payload cannot start a workflow command in the log.
+  // A rejected value is printed through `shown`, so neither a newline nor
+  // a legacy `##[` opener in a dispatch payload can start a workflow
+  // command in the log.
   if (!datasetId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(datasetId)) {
-    console.error(`error: --dataset-id must be a 26-char ULID; got ${datasetId === null ? '(missing)' : JSON.stringify(datasetId)}`)
+    console.error(`error: --dataset-id must be a 26-char ULID; got ${shown(datasetId)}`)
     return 1
   }
   if (!uploadId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(uploadId)) {
-    console.error(`error: --upload-id must be a 26-char ULID; got ${uploadId === null ? '(missing)' : JSON.stringify(uploadId)}`)
+    console.error(`error: --upload-id must be a 26-char ULID; got ${shown(uploadId)}`)
     return 1
   }
 

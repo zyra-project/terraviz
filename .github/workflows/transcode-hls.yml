@@ -202,6 +202,20 @@ jobs:
               --cleanup-on-failure
           fi
 
+      # The failure report runs tsx, which a run that stopped before or
+      # during `npm ci` does not have; without it the report fails and
+      # the dataset's `transcoding` lock stays set,
+      # refusing every later upload. So install it here, from the lockfile (pinned and
+      # integrity-checked, never the registry's latest) with install scripts
+      # off, and in a step that holds no secrets. A no-op when `npm ci`
+      # already finished.
+      - name: Ensure pinned dependencies for the failure report
+        if: ${{ (failure() || cancelled()) && steps.validate.outcome != 'failure' }}
+        run: |
+          if [ ! -x node_modules/.bin/tsx ]; then
+            npm ci --ignore-scripts --no-audit --no-fund
+          fi
+
       # Release the dataset's `transcoding` lock when the encode failed
       # or — the common case — the job hit `timeout-minutes` and was
       # cancelled, which SIGKILLs the runner above before it can post
@@ -209,9 +223,9 @@ jobs:
       # never fires on success. The server leaves `data_ref` on the
       # prior good bundle and is idempotent, so this is safe to run.
       # Not when validation rejected the payload, as zyra-run.yml does:
-      # the node never sent those ids. `--no-install`, so a run that
-      # stopped before `npm ci` fails here rather than fetching the
-      # latest tsx from the registry into a step holding the Access token.
+      # the node never sent those ids. `--no-install`, so this step never
+      # fetches the registry's latest tsx into a step holding the Access
+      # token; the step above installs the pinned one when it is missing.
       - name: Report transcode failure
         if: ${{ (failure() || cancelled()) && steps.validate.outcome != 'failure' }}
         env:

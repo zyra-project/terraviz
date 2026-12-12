@@ -18,6 +18,7 @@ import {
   loadServerEnv,
   parseArgs,
   postTranscodeComplete,
+  shown,
 } from './transcode-from-dispatch'
 
 const GOOD_DS = '01HXAAAAAAAAAAAAAAAAAAAAAA'
@@ -86,6 +87,20 @@ describe('parseArgs', () => {
       expect(r.error).not.toMatch(/[\r\n]/)
       expect(r.error).toContain(JSON.stringify(forged))
     }
+  })
+
+  it('breaks a legacy ##[ command opener in a rejected value', () => {
+    const forged = 'x##[error]forged'
+    const r = parseArgs([`--dataset-id=${forged}`])
+    expect('error' in r).toBe(true)
+    if (!('error' in r)) return
+    expect(r.error).not.toContain('##[')
+    expect(r.error).toContain('##\\[error]forged')
+  })
+
+  it('shows a missing value as (missing) and breaks every ##[ opener', () => {
+    expect(shown(null)).toBe('(missing)')
+    expect(shown('##[a]##[b]')).toBe('"##\\[a]##\\[b]"')
   })
 
   it('rejects a malformed upload id', () => {

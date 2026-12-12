@@ -367,6 +367,20 @@ jobs:
             --workdir=_work \
             --gha-run-id="${{ github.run_id }}"
 
+      # The failure report runs tsx, which a run that stopped before or
+      # during `npm ci` does not have; without it the report fails and
+      # the run's row stays `running`, which
+      # blocks every later scheduled and manual run of the workflow. So install it here, from the lockfile (pinned and
+      # integrity-checked, never the registry's latest) with install scripts
+      # off, and in a step that holds no secrets. A no-op when `npm ci`
+      # already finished.
+      - name: Ensure pinned dependencies for the failure report
+        if: (failure() || cancelled()) && steps.validate.outcome != 'failure'
+        run: |
+          if [ ! -x node_modules/.bin/tsx ]; then
+            npm ci --ignore-scripts --no-audit --no-fund
+          fi
+
       # cancelled() as well as failure(): GitHub does NOT run failure()
       # steps when a job is cancelled or hits timeout-minutes, so a
       # cancelled run left its workflow_runs row stuck at `running`
@@ -375,9 +389,9 @@ jobs:
       # Not when validation rejected the payload: the node never minted
       # those ids, so there is no run row to report against. `!=
       # 'failure'` rather than `== 'success'`, so a run cancelled before
-      # validation still reports. `--no-install`, so a run that stopped
-      # before `npm ci` fails here rather than fetching the latest tsx
-      # from the registry into a step holding the Access token.
+      # validation still reports. `--no-install`, so this step never
+      # fetches the registry's latest tsx into a step holding the Access
+      # token; the step above installs the pinned one when it is missing.
       - name: Report failure
         if: (failure() || cancelled()) && steps.validate.outcome != 'failure'
         env:

@@ -106,7 +106,8 @@ jobs:
               exit 1
             fi
             if [[ "$STATUS" != "200" ]]; then
-              echo "::error::day $DAY returned $STATUS: $(cat /tmp/export-response.json)"
+              # %q, so a newline or `##[` in the body cannot start a workflow command.
+              echo "::error::day $DAY returned $STATUS: $(printf '%q' "$(head -c 500 /tmp/export-response.json)")"
               echo "| $DAY | **failed ($STATUS)** | — | — | — |" >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
@@ -114,16 +115,21 @@ jobs:
             UNKNOWN=$(jq -r '.exported[0].unknownRows' /tmp/export-response.json)
             TRUNCATED=$(jq -r '.exported[0].truncatedChunks' /tmp/export-response.json)
             BYTES=$(jq -r '.exported[0].archiveBytes' /tmp/export-response.json)
+            # All four are counts, checked before any of them is logged,
+            # summarised or put into $(( )): a newline in a `jq -r` string
+            # could otherwise start a workflow command, and $(( )) would
+            # evaluate an expression the response put there.
+            for COUNT in "$ROWS" "$UNKNOWN" "$TRUNCATED" "$BYTES"; do
+              if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+                echo "::error::day $DAY returned a count that is not a number"
+                echo "| $DAY | **failed (bad response)** | — | — | — |" >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+            done
             echo "exported $DAY: $ROWS rows ($BYTES bytes, $UNKNOWN unknown, $TRUNCATED truncated chunks)"
             echo "| $DAY | $ROWS | $UNKNOWN | $TRUNCATED | $BYTES |" >> "$GITHUB_STEP_SUMMARY"
             if [[ "$TRUNCATED" != "0" ]]; then
               echo "::warning::day $DAY had $TRUNCATED hourly chunk(s) at the AE row cap — possible archive gap"
-            fi
-            # A count, checked before it goes into $(( )), which would
-            # evaluate an expression the response put there.
-            if ! [[ "$ROWS" =~ ^[0-9]+$ ]]; then
-              echo "::error::day $DAY returned a row count that is not a number"
-              exit 1
             fi
             TOTAL_ROWS=$((TOTAL_ROWS + ROWS))
             DAY=$(date -u -d "$DAY + 1 day" +%F)

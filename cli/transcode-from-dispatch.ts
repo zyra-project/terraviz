@@ -159,9 +159,11 @@ const FRAME_EXTENSION_ALLOWLIST = new Set(['png', 'jpg', 'webp'])
 
 /** A rejected argument as an error message shows it: quoted and
  *  escaped, so a newline in a dispatch payload value cannot start a
- *  workflow command in the runner's log. */
-function shown(value: string | null): string {
-  return value === null ? '(missing)' : JSON.stringify(value)
+ *  `::name::` workflow command in the runner's log. The runner also reads
+ *  the legacy `##[name]` syntax *anywhere* in a line, quotes included, so
+ *  every `##[` is broken as `cli/import-events.ts`'s `forLog` does. */
+export function shown(value: string | null): string {
+  return value === null ? '(missing)' : JSON.stringify(value).replace(/##\[/g, '##\\[')
 }
 
 export function parseArgs(argv: readonly string[]): Args | { error: string } {
@@ -351,7 +353,7 @@ async function verifySourceFilenamesBlob(
       typeof (entry as Record<string, unknown>).digest !== 'string' ||
       !/^sha256:[0-9a-f]{64}$/.test((entry as Record<string, unknown>).digest as string)
     ) {
-      throw new Error(`source-filenames[${i}] is malformed: ${JSON.stringify(entry)}`)
+      throw new Error(`source-filenames[${i}] is malformed: ${String(JSON.stringify(entry)).replace(/##\[/g, '##\\[')}`)
     }
     // The blob is canonical encode order — each entry's `index`
     // field must be a non-negative integer that matches its
