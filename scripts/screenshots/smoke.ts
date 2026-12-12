@@ -29,11 +29,15 @@ import type { Browser, Page } from 'playwright'
 import { gotoApp, launchBrowser, withScenePage } from './core/browser'
 import { installFixtures, type FixtureRule } from './core/fixtures'
 import { attachSignalCollectors } from './core/signals'
-import { catalogFixtures } from './fixtures/catalog'
+import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogFixtures, dataNoticeFixtures } from './fixtures/catalog'
 import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
 const VIEWPORT = { width: 1440, height: 900 }
+
+/** A catalog picture the failed-load check serves a 404 for. */
+const FAILING_IMAGE_ID = 'INTERNAL_OCEAN_SST'
+const FAILING_IMAGE_URL = '/assets/smoke-missing.png'
 
 /** Thrown by `assert` so a failed check is distinguishable from a crash. */
 export class AssertionError extends Error {
@@ -111,6 +115,36 @@ async function waitForBannerLayout(page: Page, width: number, where: string): Pr
     }
     throw err
   }
+}
+
+/**
+ * Where the data notice keeps the wordings a browser has seen
+ * (`DATA_NOTICE_SEEN_STORAGE_KEY` in `src/ui/dataNoticeUI.ts`, held
+ * equal by `smoke.test.ts`). Copied rather than imported so this
+ * script does not load the app's i18n runtime.
+ */
+export const DATA_NOTICE_SEEN_KEY = 'sos-data-notice-seen'
+
+/**
+ * What is drawn at the start, middle and end of the notice's button:
+ * `notice` where the notice is on top, else what covers it. Three
+ * points, because Orbit's sheet and a tour's caption each covered one
+ * end of it while the middle still read as clear.
+ */
+async function noticeHits(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const toggle = document.querySelector('.data-notice-toggle')
+    if (!toggle) return ['no notice button']
+    const r = toggle.getBoundingClientRect()
+    const y = r.top + r.height / 2
+    return [r.left + 8, r.left + r.width / 2, r.right - 8].map(x => {
+      const hit = document.elementFromPoint(x, y)
+      if (hit?.closest('#data-notice')) return 'notice'
+      if (!hit) return 'off screen'
+      const covering = hit.closest('[id]')
+      return covering ? `#${covering.id}` : hit.tagName.toLowerCase()
+    })
+  })
 }
 
 /** The privacy banner starts below the catalog tabs and overlaps no
@@ -429,6 +463,377 @@ const checks: Check[] = [
       })
       assert(rule.hiddenInEmbed, 'embed mode should hide a shown #chat-trigger')
       assert(rule.shownWithChatFlag, '?chat=1 (embed-show-chat) should un-hide #chat-trigger')
+    },
+  },
+  {
+    // `docs/DATA_DISCLAIMER_PLAN.md` 1b. A strip that never appeared, a
+    // disclosure that took focus away, or a Dataset info switch that
+    // hid the notice with the panel would each pass every unit test of
+    // the parts.
+    name: 'a data notice opens and closes by keyboard, and outlasts the Dataset info switch',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      const toggle = page.locator('.data-notice-toggle')
+      await toggle.waitFor({ state: 'visible' })
+      // First contact opens it by itself.
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      assert(await page.locator('#data-notice-text').isHidden(), 'Enter should close the notice text')
+      await page.keyboard.press(' ')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      assert(await page.locator('#data-notice-text').isVisible(), 'Space should open the notice text')
+      const focused = await page.evaluate(() => document.activeElement?.classList.contains('data-notice-toggle'))
+      assert(focused, 'focus should stay on the notice button through both presses')
+
+      // Switching Dataset info off hides the header and details, never
+      // the notice.
+      await page.locator('#tools-menu-toggle').click()
+      await page.locator('#tools-menu-info').click()
+      await page.locator('#info-panel.info-panel--strip').waitFor()
+      assert(await toggle.isVisible(), 'the notice should stay when Dataset info is off')
+      assert(await page.locator('#info-header').isHidden(), 'Dataset info off should hide the header')
+    },
+  },
+  {
+    name: 'embed mode and a second globe keep the data notice',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      // The shape `docs/EMBED_URL_GRAMMAR.md` documents, not the path
+      // form the app rewrites to.
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1`)
+      await page.locator('body.embed-mode').waitFor()
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const embedHits = await noticeHits(page)
+      assert(embedHits.every(h => h === 'notice'), `nothing should cover the notice in an embed: ${embedHits.join(', ')}`)
+
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?layout=2h`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      await page.locator('.viewport-indicator--noticed').waitFor({ state: 'visible' })
+      const noticed = await page.locator('.viewport-indicator--noticed').count()
+      assert(noticed === 1, `one panel's indicator should carry the notice, not ${noticed}`)
+      const names = await page.locator('.data-notice-panels').allTextContents()
+      // The span also holds the separator a screen reader hears and the
+      // dot a reader sees: ", · panel 1".
+      assert(names.length === 1 && /(?:^|\s)panel 1$/.test(names[0]), `the strip should name panel 1, not ${JSON.stringify(names)}`)
+    },
+  },
+  {
+    // A tour hides the info panel at 768 px and below, and its own
+    // captions and controls sit over the globe at any width; the plan
+    // asks for both a phone and a phone turned sideways, since a bug
+    // that shows only in one passes a check in the other. Each size is
+    // a first contact, so the notice opens in full beside the tour's
+    // caption and legend, the most crowded the screen gets, and is
+    // then checked closed.
+    name: 'a tour leaves the data notice on screen and uncovered, upright and sideways',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await page.addInitScript(key => localStorage.removeItem(key), DATA_NOTICE_SEEN_KEY)
+      for (const size of [{ width: 390, height: 844 }, { width: 812, height: 375 }]) {
+        await page.setViewportSize(size)
+        await gotoApp(page, `/dataset/${NOTICE_TOUR_ID}`)
+        await page.locator('body.tour-active').waitFor()
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+        if (size.width <= 600) await page.locator('.tour-textbox').first().waitFor({ state: 'visible' })
+        for (const state of ['open', 'closed']) {
+          if (state === 'closed') {
+            await page.locator('.data-notice-toggle').click()
+            await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+          }
+          const where = `${size.width}x${size.height}, ${state}`
+          const layout = await page.evaluate(() => {
+            const toggle = document.querySelector('.data-notice-toggle')!.getBoundingClientRect()
+            const controls = document.getElementById('tour-controls')?.getBoundingClientRect()
+            const notice = document.getElementById('data-notice')!.getBoundingClientRect()
+            return {
+              inView: toggle.top >= 0 && toggle.bottom <= window.innerHeight,
+              clearOfControls: !controls || controls.height === 0 || notice.bottom <= controls.top + 1
+                || notice.right <= controls.left || notice.left >= controls.right,
+            }
+          })
+          const hits = await noticeHits(page)
+          if (size.width <= 600) {
+            // A phone held upright shows the caption as a sheet, which
+            // the notice opened on first contact covered whole.
+            const caption = await page.evaluate(() => {
+              const cap = document.querySelector('.tour-textbox')
+              if (!cap) return ['no caption']
+              const b = cap.getBoundingClientRect()
+              return [0.1, 0.5, 0.9].flatMap(fx => [0.2, 0.8].map(fy => {
+                const hit = document.elementFromPoint(b.left + b.width * fx, b.top + b.height * fy)
+                return hit && cap.contains(hit) ? 'caption' : `#${hit?.closest('[id]')?.id ?? '?'}`
+              }))
+            })
+            assert(caption.every(h => h === 'caption'), `${where}: the notice should not cover the tour's caption: ${caption.join(', ')}`)
+          }
+          assert(layout.inView, `${where}: the notice should be on screen during a tour`)
+          assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice during a tour: ${hits.join(', ')}`)
+          assert(layout.clearOfControls, `${where}: the notice should sit clear of the tour controls`)
+        }
+      }
+    },
+  },
+  {
+    // Orbit's chat panel shares the bottom-start corner with the info
+    // panel, and its own sheet covered the notice at every size until
+    // it learned to open above a noticed panel. Above it, it must still
+    // be usable: its Close button once sat under Help on a phone turned
+    // sideways, and on a desktop it covered its own button. Where there
+    // is no room above (a page zoomed to 400 %, 320 x 256), `orbit=open`
+    // shows Orbit's button instead of opening over the notice, in an
+    // embed too, with the link's question waiting in the input; the
+    // visitor who presses it gets the panel where it always opened, and
+    // must be able to use it there.
+    name: 'Orbit opens above a data notice, not over it, and stays usable',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      // Each load a first contact, so the notice opens: the tallest the
+      // panel gets, which leaves Orbit the least room. Closed, Orbit was
+      // short enough to miss the top row even where its cap was wrong.
+      await page.addInitScript(key => localStorage.removeItem(key), DATA_NOTICE_SEEN_KEY)
+      // Everything the live region says, in order, so the offer can be
+      // checked to come after the notice it gave way to.
+      await page.addInitScript(() => {
+        const said: string[] = []
+        ;(window as unknown as { __said: string[] }).__said = said
+        document.addEventListener('DOMContentLoaded', () => {
+          const live = document.getElementById('a11y-announcer')
+          if (!live) return
+          new MutationObserver(() => { if (live.textContent) said.push(live.textContent) })
+            .observe(live, { childList: true, subtree: true, characterData: true })
+        })
+      })
+      const sizes = [
+        { width: 390, height: 844, above: true },
+        { width: 667, height: 375, above: true },
+        { width: 1280, height: 800, above: true },
+        { width: 320, height: 256, above: false },
+      ]
+      for (const size of sizes) {
+        await page.setViewportSize({ width: size.width, height: size.height })
+        await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&orbit=open`)
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        const where = `${size.width}x${size.height}`
+        if (!size.above) {
+          // Offered, not opened: the class only the offer adds outside
+          // an embed is the sign the link's request has been decided.
+          await page.locator('body.embed-show-chat').waitFor({ state: 'attached' })
+          assert(await page.locator('#chat-panel').isHidden(), `${where}: orbit=open should not open Orbit over the notice`)
+          const hits = await noticeHits(page)
+          assert(hits.every(h => h === 'notice'), `${where}: nothing should cover the notice: ${hits.join(', ')}`)
+          // One offer: the button, not the dataset prompt beside it.
+          assert(await page.locator('#chat-dataset-prompt').isHidden(), `${where}: the dataset prompt should give way to the offer`)
+          // Said, since nothing else tells a screen reader, and after
+          // the notice rather than ahead of it.
+          const said = await page.waitForFunction(() => {
+            const log = (window as unknown as { __said: string[] }).__said
+            return log.some(s => s.includes('Orbit is ready')) ? log : null
+          }).then(h => h.jsonValue() as Promise<string[]>)
+          const orbitAt = said.findIndex(s => s.includes('Orbit is ready'))
+          const noticeAt = said.findIndex(s => s.includes('has a notice'))
+          assert(
+            noticeAt !== -1 && (noticeAt < orbitAt || (noticeAt === orbitAt && said[orbitAt].indexOf('has a notice') < said[orbitAt].indexOf('Orbit is ready'))),
+            `${where}: the offer should be said after the notice: ${JSON.stringify(said)}`,
+          )
+          // By keyboard, as a visitor who heard that would.
+          await page.locator('#chat-trigger').focus()
+          await page.keyboard.press('Enter')
+        }
+        await page.locator('#chat-panel').waitFor({ state: 'visible' })
+        if (size.above) {
+          await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+          const hits = await noticeHits(page)
+          assert(hits.every(h => h === 'notice'), `${where}: Orbit should not cover the notice: ${hits.join(', ')}`)
+        }
+        const layout = await page.evaluate(() => {
+          const chat = document.getElementById('chat-panel')!.getBoundingClientRect()
+          const panel = document.getElementById('info-panel')!.getBoundingClientRect()
+          const trigger = document.getElementById('chat-trigger')!.getBoundingClientRect()
+          const help = document.getElementById('help-trigger')?.getBoundingClientRect()
+          const reachable = ['chat-close', 'chat-input'].map(id => {
+            const el = document.getElementById(id)!
+            const r = el.getBoundingClientRect()
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+            return hit && el.contains(hit) ? 'ok' : `#${id} under ${hit?.closest('[id]')?.id ?? '?'}`
+          })
+          return {
+            aboveNotice: chat.bottom <= panel.top + 1,
+            belowTopRow: !help || chat.top >= help.bottom || chat.right <= help.left || chat.left >= help.right,
+            onScreen: chat.top >= 0,
+            clearOfTrigger: trigger.height === 0 || chat.bottom <= trigger.top + 1,
+            reachable,
+          }
+        })
+        assert(layout.reachable.every(r => r === 'ok'), `${where}: Orbit's controls should be reachable: ${layout.reachable.join(', ')}`)
+        assert(layout.onScreen && layout.belowTopRow, `${where}: Orbit's panel should be on screen and clear of Help`)
+        if (size.above) assert(layout.aboveNotice, `${where}: Orbit's panel should sit above the info panel`)
+        if (size.width > 768) assert(layout.clearOfTrigger, `${where}: Orbit's panel should not cover its own button`)
+      }
+      // An embed hides Orbit's button unless `chat=1` asks for it, so
+      // the button `orbit=open` falls back to has to show regardless,
+      // or the link's request would leave no Orbit at all.
+      await page.setViewportSize({ width: 320, height: 256 })
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1&orbit=open&prompt=tour`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      await page.locator('body.embed-show-chat').waitFor({ state: 'attached' })
+      assert(await page.locator('#chat-panel').isHidden(), 'embed at 320x256: orbit=open should not open Orbit over the notice')
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      const seeded = await page.locator('#chat-input').inputValue()
+      // `prompt=tour`'s text (ORBIT_PROMPT_TEMPLATES in posterDeepLinks.ts).
+      assert(seeded === "I'm new here. What tour should I start with?", `embed at 320x256: the link's question should be waiting in Orbit's input, not "${seeded}"`)
+
+      // Above a closed notice there is room for Orbit, and none once
+      // the visitor opens it: Orbit gives way rather than cover the
+      // text they asked to read, and focus stays on the notice.
+      await page.setViewportSize({ width: 812, height: 375 })
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const toggle = page.locator('.data-notice-toggle')
+      if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      assert(await page.locator('#chat-panel').isHidden(), '812x375: Orbit should close when the notice opened under it leaves it no room')
+      const opened = await noticeHits(page)
+      assert(opened.every(h => h === 'notice'), `812x375: nothing should cover the notice the visitor opened: ${opened.join(', ')}`)
+      assert(await toggle.evaluate(el => el === document.activeElement), '812x375: focus should stay on the notice\'s button')
+    },
+  },
+  {
+    // The same give-way in an embed without `chat=1`, which hides
+    // Orbit's button: Orbit closes to a button it has to show, or the
+    // visitor would lose Orbit and their conversation with it. The
+    // memory of a met notice is kept for this check, so the second
+    // load starts with the notice closed and room for Orbit above it.
+    name: 'Orbit gives way to a data notice the visitor opens, in an embed too',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      await page.setViewportSize({ width: 812, height: 375 })
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1`)
+      const toggle = page.locator('.data-notice-toggle')
+      // First contact opens the notice; met, it starts closed next time.
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await toggle.click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+
+      await gotoApp(page, `/?dataset=${NOTICE_DATASET_ID}&embed=1&orbit=open`)
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+      await page.locator('#chat-panel.chat-panel--above-notice').waitFor({ state: 'visible' })
+      assert(await page.locator('#chat-trigger').isHidden(), 'embed at 812x375: Orbit\'s button should be hidden without chat=1 while Orbit is open')
+      await page.locator('#chat-input').fill('half a question')
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+      await page.locator('#chat-trigger').waitFor({ state: 'visible' })
+      assert(await page.locator('#chat-panel').isHidden(), 'embed at 812x375: Orbit should close when the notice opened under it leaves it no room')
+      const hits = await noticeHits(page)
+      assert(hits.every(h => h === 'notice'), `embed at 812x375: nothing should cover the notice the visitor opened: ${hits.join(', ')}`)
+      assert(await toggle.evaluate(el => el === document.activeElement), 'embed at 812x375: focus should stay on the notice\'s button')
+      // Said why, since the visitor did not ask Orbit to close.
+      await page.waitForFunction(() => document.getElementById('a11y-announcer')?.textContent?.includes('Orbit closed so it would not cover the data notice'))
+      await page.locator('#chat-trigger').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      const kept = await page.locator('#chat-input').inputValue()
+      assert(kept === 'half a question', `embed at 812x375: what the visitor typed should be kept, not "${kept}"`)
+    },
+  },
+  {
+    // The transport and the Tools bar both move to clear a data notice,
+    // and the Tools bar stands on the transport, so each move can land
+    // one on the other: on a phone the Tools bar landed on the lifted
+    // transport, and on a phone turned sideways (667 px) the transport
+    // covered the end of the notice. The fixture is a picture, which
+    // shows no transport, so the check shows it the way
+    // `showPlaybackControls` does and asks the layout code to place it.
+    name: 'the playback and Tools bars clear a data notice and each other',
+    fixtures: dataNoticeFixtures(catalogFixtures()),
+    async run(page) {
+      for (const size of [{ width: 390, height: 844 }, { width: 667, height: 375 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(size)
+        await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+        await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+        await page.locator('#map-controls:not(.hidden)').waitFor({ state: 'visible' })
+        for (const state of ['open', 'closed']) {
+          const toggle = page.locator('.data-notice-toggle')
+          if ((await toggle.getAttribute('aria-expanded')) !== (state === 'open' ? 'true' : 'false')) {
+            await toggle.click()
+            await page.locator(`.data-notice-toggle[aria-expanded="${state === 'open'}"]`).waitFor()
+          }
+          await page.evaluate(() => {
+            document.getElementById('playback-controls')!.classList.remove('hidden')
+            window.dispatchEvent(new Event('resize'))
+          })
+          const where = `${size.width}x${size.height}, ${state}`
+          const overlaps = await page.evaluate(() => {
+            const ids = ['data-notice', 'playback-controls', 'map-controls']
+            const boxes = ids.map(id => document.getElementById(id)!.getBoundingClientRect())
+            const out: string[] = []
+            for (let i = 0; i < ids.length; i++) {
+              for (let j = i + 1; j < ids.length; j++) {
+                const a = boxes[i], b = boxes[j]
+                if (a.height && b.height && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) {
+                  out.push(`#${ids[i]} and #${ids[j]}`)
+                }
+              }
+            }
+            return out
+          })
+          assert(overlaps.length === 0, `${where}: these overlap: ${overlaps.join('; ')}`)
+        }
+      }
+    },
+  },
+  {
+    // A panel's dataset changes when a load starts, but its picture only
+    // when the load succeeds: a failed image load leaves the old texture
+    // on the globe. The notice follows the picture, so a noticed picture
+    // left up by a failed load keeps its notice, and a good load that
+    // replaces it takes the notice away. Unit tests cover
+    // `noticesOnScreen`; this covers `main.ts` handing it the picture.
+    name: 'a data notice stays while its picture does, through a failed load',
+    fixtures: dataNoticeFixtures(catalogFixtures()).map(rule => {
+      if (rule.url !== '/api/v1/catalog') return rule
+      const { datasets } = rule.json as { datasets: { id: string }[] }
+      return { ...rule, json: { datasets: datasets.map(d => (d.id === FAILING_IMAGE_ID ? { ...d, dataLink: FAILING_IMAGE_URL } : d)) } }
+    }),
+    async run(page) {
+      await page.route(`**${FAILING_IMAGE_URL}*`, route => route.fulfill({ status: 404, body: '' }))
+      await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}`)
+      const strip = page.locator('#data-notice')
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      const loadFromCatalog = async (id: string, title: string) => {
+        await page.locator('#tools-menu-browse').click()
+        await page.locator('#browse-search').fill(title)
+        await page.locator(`.browse-card[data-id="${id}"] .browse-card-load`).click()
+      }
+
+      await loadFromCatalog(FAILING_IMAGE_ID, 'Ocean Surface Temperature')
+      await page.locator('#error-message:not(.hidden)').waitFor({ state: 'visible' })
+      assert(await strip.isVisible(), 'the notice should stay while its picture is still on the globe')
+      // The header names the dataset that failed, so the notice names
+      // its own, to the eye as well as to a screen reader.
+      const name = await page.locator('.data-notice-toggle').getAttribute('aria-label')
+      assert(name?.includes('for Experimental Smoke Forecast') === true, `the notice should name its dataset, not leave it to the header: "${name}"`)
+      const shown = page.locator('.data-notice-toggle .data-notice-dataset')
+      assert(await shown.isVisible(), 'the notice should show its dataset on screen while the header names another')
+      const shownText = await shown.innerText()
+      assert(shownText.includes('for Experimental Smoke Forecast'), `the notice should show its dataset's name: "${shownText}"`)
+
+      await loadFromCatalog('INTERNAL_OCEAN_CURRENTS', 'Ocean Surface Currents')
+      // The title changes as the load starts, in the same task that puts
+      // up the panel's loading cover; the cover comes down once the
+      // picture is up, after the notice has been redrawn.
+      await page.locator('#info-title', { hasText: 'Ocean Surface Currents' }).waitFor()
+      await page.waitForFunction(() => !document.querySelector('.panel-loading:not(.hidden)'))
+      assert(await strip.isHidden(), 'the notice should go once a picture without one replaces it')
     },
   },
   {
