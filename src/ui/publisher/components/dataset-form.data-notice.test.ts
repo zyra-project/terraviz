@@ -51,18 +51,42 @@ function okResponse(): Response {
   })
 }
 
-function mount(opts: { mode: 'create' | 'edit'; initial?: PublisherDatasetDetail; fetchFn?: ReturnType<typeof vi.fn> }) {
+function mount(opts: {
+  mode: 'create' | 'edit'
+  initial?: PublisherDatasetDetail
+  fetchFn?: ReturnType<typeof vi.fn>
+  noticeFetchFn?: typeof fetch
+}) {
   const root = document.createElement('div')
   document.body.appendChild(root)
   const fetchFn = opts.fetchFn ?? vi.fn(async () => okResponse())
+  const routerNavigate = vi.fn()
   renderDatasetForm(root, {
     mode: opts.mode,
     initial: opts.initial,
     navigate: vi.fn(),
-    routerNavigate: vi.fn(),
+    routerNavigate,
     fetchFn: fetchFn as unknown as typeof fetch,
+    noticeFetchFn: opts.noticeFetchFn,
   })
-  return { root, fetchFn }
+  return { root, fetchFn, routerNavigate }
+}
+
+/** A library read held until `release()`, for what happens while the
+ *  form waits for it. */
+function heldLibrary(notices: ReturnType<typeof noticeEntry>[]) {
+  let release!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const json = (body: unknown): Response =>
+    new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  const fetchFn = (async (input: RequestInfo | URL) => {
+    await gate
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('/publish/me')) return json({ role: 'admin' })
+    if (url.includes('/node-settings')) return json({ features: {}, dataNotices: { undecided: 'none', output: 'allow' } })
+    return json({ notices, undecidedDatasets: 0 })
+  }) as typeof fetch
+  return { fetchFn, release }
 }
 
 const select = (root: HTMLElement) => root.querySelector<HTMLSelectElement>('#dataset-data-notice')
@@ -94,6 +118,12 @@ function sentBody(fetchFn: ReturnType<typeof vi.fn>): Record<string, unknown> {
 
 function readinessLabels(root: HTMLElement): string[] {
   return Array.from(root.querySelectorAll('.publisher-form-readiness-item')).map(li => li.textContent ?? '')
+}
+
+function noticeReadiness(root: HTMLElement): Element | undefined {
+  return Array.from(root.querySelectorAll('.publisher-form-readiness-item')).find(li =>
+    li.textContent?.includes('Data notice'),
+  )
 }
 
 describe('on a node with no library', () => {
@@ -290,6 +320,10 @@ describe('the notice refusals', () => {
     await until(() => root.querySelector('#dataset-data-notice-err') !== null, 'the field error')
     expect(root.querySelector('#dataset-data-notice-err')?.textContent).toContain('Only an editor or admin')
     expect(select(root)!.getAttribute('aria-invalid')).toBe('true')
+    // Described by the sentence, not by the box holding a button too.
+    const describedBy = select(root)!.getAttribute('aria-describedby')!.split(' ')
+    expect(describedBy).toContain('dataset-data-notice-err-message')
+    expect(root.querySelector('#dataset-data-notice-err-message')?.textContent).toContain('Only an editor or admin')
     const licensing = root.querySelector<HTMLElement>('#ds-section-licensing')!
     expect(licensing.style.display).not.toBe('none')
     expect(root.querySelector('.publisher-form-notice-save-again')).toBeNull()
@@ -309,5 +343,77 @@ describe('the notice refusals', () => {
     root.querySelector<HTMLButtonElement>('.publisher-form-notice-save-again')!.click()
     await until(() => fetchFn.mock.calls.length === 2, 'the second save')
     expect(sentBody(fetchFn).data_notice_id).toBe(PROVISIONAL.id)
+  })
+})
+
+describe('focus, timing and readiness', () => {
+  it('paints the field in place when the library lands, leaving a field being typed in alone', async () => {
+    const held = heldLibrary([GSL])
+    const { root } = mount({ mode: 'create', noticeFetchFn: held.fetchFn })
+    const abstract = root.querySelector<HTMLTextAreaElement>('#dataset-abstract')!
+    abstract.focus()
+    // Typed, not yet changed: the value is only in the element.
+    abstract.value = 'Half a sentence'
+    held.release()
+    await until(() => select(root) !== null, 'the data notice select')
+    expect(root.querySelector('#dataset-abstract')).toBe(abstract)
+    expect(abstract.value).toBe('Half a sentence')
+    expect(document.activeElement).toBe(abstract)
+    expect(noticeReadiness(root)).toBeDefined()
+    expect(select(root)!.value).toBe(GSL.id)
+  })
+
+  it('keeps focus on the select when a choice repaints the form', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL] })
+    const { root } = await mountReady({ mode: 'edit', initial: row() })
+    const before = select(root)!
+    before.focus()
+    choose(root, PROVISIONAL.id)
+    expect(select(root)).not.toBe(before)
+    expect(document.activeElement).toBe(select(root))
+  })
+
+  it('records the choice it sent, not one picked while the save was out', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL] })
+    let answer!: (r: Response) => void
+    const fetchFn = vi.fn(() => new Promise<Response>(r => { answer = r }))
+    const { root, routerNavigate } = await mountReady({ mode: 'edit', initial: row(), fetchFn })
+    choose(root, PROVISIONAL.id)
+    save(root)
+    await until(() => fetchFn.mock.calls.length === 1, 'the first save')
+    expect(sentBody(fetchFn).data_notice_id).toBe(PROVISIONAL.id)
+    choose(root, GSL.id)
+    answer(okResponse())
+    await until(() => routerNavigate.mock.calls.length === 1, 'the save to settle')
+    // Repaint out of the saving state (the router is a stub), then save.
+    choose(root, GSL.id)
+    fetchFn.mockImplementation(async () => okResponse())
+    save(root)
+    await until(() => fetchFn.mock.calls.length === 2, 'the second save')
+    expect(sentBody(fetchFn).data_notice_id).toBe(GSL.id)
+  })
+
+  it('marks the readiness item pending on an entry visitors cannot be shown', async () => {
+    const broken = noticeEntry({ id: 'NOTICE-BROKEN', label: 'Broken', isDefault: false, problem: 'unreadable' })
+    primeDataNotices({ notices: [GSL, broken] })
+    const { root } = await mountReady({
+      mode: 'edit',
+      initial: row({ data_notice_id: broken.id, data_notice_decided_at: '2026-12-01T00:00:00Z' }),
+    })
+    expect(noticeReadiness(root)?.classList.contains('is-pending')).toBe(true)
+    choose(root, 'none')
+    expect(noticeReadiness(root)?.classList.contains('is-ready')).toBe(true)
+    choose(root, GSL.id)
+    expect(noticeReadiness(root)?.classList.contains('is-ready')).toBe(true)
+  })
+
+  it('names the preview by its heading, and marks a bare label with its language', async () => {
+    const french = noticeEntry({ id: 'NOTICE-FR', label: 'Provisoire', lang: 'fr', isDefault: false })
+    primeDataNotices({ notices: [GSL, french] })
+    const { root } = await mountReady({ mode: 'create' })
+    const group = root.querySelector('.publisher-form-notice-preview[role="group"]')!
+    const heading = root.querySelector(`#${group.getAttribute('aria-labelledby')}`)
+    expect(heading?.textContent).toBe('What visitors see')
+    expect(Array.from(select(root)!.options).find(o => o.value === french.id)?.lang).toBe('fr')
   })
 })

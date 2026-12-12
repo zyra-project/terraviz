@@ -38,7 +38,7 @@ import {
   type AuxAssetKind,
 } from './asset-uploader'
 import { renderMarkdown } from '../../../services/markdownRenderer'
-import type { PublisherDatasetDetail } from '../types'
+import type { DataNoticeEntry, PublisherDatasetDetail } from '../types'
 import { dataNoticeChoiceOf } from '../types'
 import {
   entryAsNotice,
@@ -411,9 +411,11 @@ function readinessItems(state: FormState): Array<{ labelKey: string; ready: bool
       ? [
           {
             labelKey: 'publisher.datasetForm.readiness.dataNotice',
-            ready:
-              state.noticeChoice !== 'undecided' ||
-              (undecidedShows(library) !== null && undecidedShows(library)?.problem !== 'unreadable'),
+            // The server's rule: No notice, or a choice that shows
+            // visitors an entry they can read. An undecided dataset
+            // counts by the default it shows; an entry the library
+            // cannot read counts as showing nothing.
+            ready: state.noticeChoice === 'none' || isReadable(noticeShownFor(state.noticeChoice, library)),
           },
         ]
       : []
@@ -428,6 +430,10 @@ function readinessItems(state: FormState): Array<{ labelKey: string; ready: bool
     },
     ...noticeItem,
   ]
+}
+
+function isReadable(entry: DataNoticeEntry | null): boolean {
+  return entry !== null && entry.problem !== 'unreadable'
 }
 
 /** Left-rail "Publish readiness" checklist. */
@@ -1525,7 +1531,7 @@ function licensingCard(state: FormState, update: () => void): HTMLElement {
  */
 function dataNoticeField(
   state: FormState,
-  preview: NoticePreview,
+  previewStrip: () => NoticePreview,
   update: () => void,
   saveAgain: () => void,
 ): HTMLElement | null {
@@ -1549,11 +1555,15 @@ function dataNoticeField(
   const select = document.createElement('select')
   select.id = id
   select.className = 'publisher-form-input'
-  const addOption = (value: string, text: string, disabled = false): void => {
+  const addOption = (value: string, text: string, disabled = false, lang = ''): void => {
     const option = document.createElement('option')
     option.value = value
     option.textContent = text
     option.disabled = disabled && value !== state.noticeChoice
+    // An entry's label is the operator's own words, in the notice's
+    // language; only a bare label carries it, since a wrapped one is
+    // part portal copy.
+    if (lang) option.lang = lang
     select.appendChild(option)
   }
   if (state.noticeChoiceSaved === 'undecided' || state.noticeChoice === 'undecided') {
@@ -1567,6 +1577,7 @@ function dataNoticeField(
   addOption('none', t('publisher.datasetForm.dataNotice.none'), authorBlocked)
   for (const entry of library.notices) {
     const unreadable = entry.problem === 'unreadable'
+    const bare = !unreadable && !entry.isDefault
     addOption(
       entry.id,
       unreadable
@@ -1575,6 +1586,7 @@ function dataNoticeField(
           ? t('publisher.datasetForm.dataNotice.defaultEntry', { label: entry.label })
           : entry.label,
       unreadable && entry.id !== state.noticeChoiceSaved,
+      bare ? entry.lang : '',
     )
   }
   select.value = state.noticeChoice
@@ -1602,12 +1614,15 @@ function dataNoticeField(
   const error = findError(state.errors, 'data_notice_id')
   if (error) {
     select.setAttribute('aria-invalid', 'true')
-    describedBy.push(`${id}-err`)
+    // The message alone, not its Save again button, so the select's
+    // description is a sentence rather than a sentence plus a label.
+    describedBy.push(`${id}-err-message`)
     const err = document.createElement('div')
     err.id = `${id}-err`
     err.className = 'publisher-form-error'
     err.setAttribute('role', 'alert')
     const message = document.createElement('p')
+    message.id = `${id}-err-message`
     message.textContent =
       error.code === 'concurrent_update'
         ? t('publisher.datasetForm.dataNotice.concurrentUpdate')
@@ -1630,22 +1645,31 @@ function dataNoticeField(
 
   // What visitors will see: the strip itself, or a sentence saying
   // there is nothing to see.
+  // The heading names the group, so a screen reader entering the
+  // strip hears whose preview it is.
   const shown = noticeShownFor(state.noticeChoice, library)
+  const group = document.createElement('div')
+  group.className = 'publisher-form-notice-preview'
+  group.setAttribute('role', 'group')
+  group.setAttribute('aria-labelledby', `${id}-preview-heading`)
   const previewHeading = document.createElement('p')
+  previewHeading.id = `${id}-preview-heading`
   previewHeading.className = 'publisher-form-notice-preview-heading'
   previewHeading.textContent = t('publisher.datasetForm.dataNotice.previewHeading')
-  wrap.appendChild(previewHeading)
-  if (shown && shown.problem !== 'unreadable') {
-    preview.show(entryAsNotice(shown), state.title.trim() || t('publisher.datasetForm.dataNotice.untitled'))
-    wrap.appendChild(preview.element)
+  group.appendChild(previewHeading)
+  if (isReadable(shown)) {
+    const preview = previewStrip()
+    preview.show(entryAsNotice(shown!), state.title.trim() || t('publisher.datasetForm.dataNotice.untitled'))
+    group.appendChild(preview.element)
   } else {
     const nothing = document.createElement('p')
     nothing.className = 'publisher-form-help publisher-form-notice-preview-none'
     nothing.textContent = shown
       ? t('publisher.datasetForm.dataNotice.previewUnreadable')
       : t('publisher.datasetForm.dataNotice.previewNone')
-    wrap.appendChild(nothing)
+    group.appendChild(nothing)
   }
+  wrap.appendChild(group)
   return wrap
 }
 
@@ -1720,9 +1744,16 @@ interface RenderContext {
      *  so there's no `*Format` companion the way `data` has. */
     thumbnailUploader?: HTMLElement
     legendUploader?: HTMLElement
-    /** The data-notice preview strip, built once per form mount so a
-     *  re-render keeps whether it is open (`dataNoticeField`). */
+    /** The data-notice preview strip, built the first time the field
+     *  shows one and kept for the mount, so a re-render keeps whether
+     *  it is open (`dataNoticeField`). */
     noticePreview?: NoticePreview
+    /** Paints the data-notice field and the readiness checklist into
+     *  the current render in place, leaving every other control alone.
+     *  Set by each `renderForm`, so it holds that render's closures;
+     *  the library read calls it when it lands, so a field the user is
+     *  typing in is never rebuilt under them. */
+    paintNotice?: () => void
     /** Single-flight latch for the create-form draft mint. Holds the
      *  in-flight (or resolved) `ensureDraftId` promise so concurrent
      *  first-file picks across the data / thumbnail / legend slots
@@ -2555,9 +2586,18 @@ function renderForm(
   mediaEl.insertBefore(encodingEl, mediaEl.children[1] ?? null)
   mediaEl.insertBefore(dataUploadEl, encodingEl.nextSibling)
   const licensingEl = licensingCard(state, update)
-  ctx.lifecycle.noticePreview ??= createNoticePreview()
-  const noticeEl = dataNoticeField(state, ctx.lifecycle.noticePreview, update, () => void onSubmit())
+  const noticeField = (): HTMLElement | null =>
+    dataNoticeField(state, () => (ctx.lifecycle.noticePreview ??= createNoticePreview()), update, () => void onSubmit())
+  const noticeEl = noticeField()
   if (noticeEl) licensingEl.appendChild(noticeEl)
+  ctx.lifecycle.paintNotice = () => {
+    const fresh = noticeField()
+    const current = licensingEl.querySelector(':scope > .publisher-form-notice')
+    if (current && fresh) current.replaceWith(fresh)
+    else if (current) current.remove()
+    else if (fresh) licensingEl.appendChild(fresh)
+    rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+  }
   licensingEl.id = 'ds-section-licensing'
   licensingEl.dataset.section = 'ds-section-licensing'
   const timeEl = timeRangeCard(state)
@@ -2633,7 +2673,9 @@ function renderForm(
   // dataset-form.ts:disposed race.
   function update(): void {
     if (ctx.lifecycle.disposed) return
+    const keep = focusToKeep(content)
     renderForm(content, state, ctx)
+    if (keep) content.querySelector<HTMLElement>(`#${CSS.escape(keep)}`)?.focus()
   }
 
   /** Build the create/edit request body from the current form
@@ -2758,6 +2800,10 @@ function renderForm(
     if (!opts.keepMounted) update()
 
     const body = buildRequestBody()
+    // What this save tells the server about the notice. The select can
+    // change while the request is out, so the saved choice is taken
+    // from the body, never re-read from the form afterwards.
+    const sentNotice = typeof body.data_notice_id === 'string' ? body.data_notice_id : null
     const endpoint =
       ctx.mode === 'edit' && ctx.datasetId
         ? editEndpoint(ctx.datasetId)
@@ -2781,7 +2827,7 @@ function renderForm(
       // is no longer racing an unsaved encoding choice.
       state.dataEncodedWasSet = state.dataEncoded
       state.savedColorScale = state.dataEncoded ? state.colorScale : ''
-      if (state.noticeLibrary && state.noticeChoice !== 'undecided') state.noticeChoiceSaved = state.noticeChoice
+      if (sentNotice !== null) state.noticeChoiceSaved = sentNotice
       if (opts.navigateOnSuccess) {
         // On create, send the publisher straight to the edit page
         // (which mounts the asset uploader) rather than the read-only
@@ -3060,7 +3106,7 @@ export function renderDatasetForm(
   // before mutating the DOM. The listener self-detaches on fire
   // so we don't leak one per form visit. PR #112 followup —
   // dataset-form.ts:disposed race.
-  const lifecycle: { disposed: boolean } = { disposed: false }
+  const lifecycle: RenderContext['lifecycle'] = { disposed: false }
   const onRouteStart = (): void => {
     lifecycle.disposed = true
     window.removeEventListener(ROUTE_CHANGE_START_EVENT, onRouteStart)
@@ -3104,7 +3150,26 @@ export function renderDatasetForm(
       const fallback = library.notices.find(n => n.isDefault && n.problem !== 'unreadable')
       if (fallback) state.noticeChoice = fallback.id
     }
+    // In place, not a re-render: the user may be typing in a field
+    // whose value reaches the state only when it changes. A save in
+    // flight repaints the whole form when it answers, field included.
     if (state.isSaving) return
-    renderForm(content, state, ctx)
+    lifecycle.paintNotice?.()
   })
+}
+
+/**
+ * The id of the control to focus again after a re-render: one whose
+ * change fires as it is chosen (a select, a checkbox, a radio button,
+ * a button), so focus would otherwise fall to the page when the
+ * control it sits on is rebuilt. A text field's change fires as focus
+ * leaves it, on the way to another control, so focusing it again
+ * would pull the user back; those are left alone.
+ */
+function focusToKeep(content: HTMLElement): string | null {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || !active.id || !content.contains(active)) return null
+  if (active instanceof HTMLSelectElement || active instanceof HTMLButtonElement) return active.id
+  if (active instanceof HTMLInputElement && (active.type === 'checkbox' || active.type === 'radio')) return active.id
+  return null
 }
