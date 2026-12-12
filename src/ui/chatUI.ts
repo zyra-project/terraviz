@@ -533,11 +533,14 @@ function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | n
  * control: on the page itself, or on an element the panel sits inside.
  * Where a press leaves it. Safari and Firefox on macOS do not focus a
  * button that is clicked, nor iOS one that is tapped; they focus the
- * nearest ancestor that takes focus, which for every one of Orbit's
- * controls is the globe's main region (`#container`, `tabindex="-1"`),
- * and only where there is none, the page. A click on a reply's text
- * does the same in every browser. And after any reply focus is on the
- * page, since sending disables the input it was in.
+ * nearest ancestor that takes focus, and where there is none, the
+ * page. For the panel's controls and Orbit's own button that ancestor
+ * is the globe's main region (`#container`, `tabindex="-1"`); the
+ * browse panel's Orbit button sits outside it and has none, so a press
+ * there leaves the page. A click on a reply's text lands on the main
+ * region in every browser. And after a reply sent with Enter, focus is
+ * on the page, since sending disables the input it was in; sent with a
+ * click on Send in Safari, on the main region.
  */
 function isOnPage(active: Element | null, panel: HTMLElement): boolean {
   return !active || active.contains(panel)

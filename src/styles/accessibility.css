@@ -88,13 +88,25 @@
 
 /* The globe's main region takes focus from the skip link, and is the
    last place Orbit hands focus to when its panel closes (chatUI's
-   `focusLeavingChat`). It fills the viewport and clips its overflow,
-   so the ring drawn outside it fell entirely off-screen and a
-   keyboard user saw no focus at all (WCAG 2.4.7). Drawn inside on a
-   layer of its own, as the map's is above and for the same reasons,
-   with the same dark band. At 800: over every panel inside the region
-   (700 at most), under the modal layers (900 and up), which hold focus
-   while they are open. */
+   `focusLeavingChat`). Its box is the viewport's, so the ring drawn
+   outside it fell entirely off-screen and a keyboard user saw no focus
+   at all (WCAG 2.4.7). Drawn inside, on a layer of its own as the
+   map's is above, with the same dark band showing inside the accent.
+
+   Dashed, where the map's is solid: in a single-globe layout the map
+   fills the region, so the two rings would sit on the same edges, and
+   Tab from the region to the map would change nothing on screen while
+   the arrow keys changed from stepping playback (the region) to panning
+   (the map).
+
+   Neither the region nor its ancestors make a stacking context, so the
+   layer competes with the whole page. At 800 it is over every panel
+   inside the region and over the edges of the browse panel (500),
+   which lies outside it flush with the viewport's; under the layers at
+   900 and up (privacy, downloads, playlists). Help (650) is under it
+   too, and sits inside the region: its text takes no focus, so a click
+   there moves focus out of that dialog to the region, and a key
+   pressed after the click draws the ring over the dialog. */
 #container:focus-visible {
     outline: none;
     box-shadow: none;
@@ -106,7 +118,7 @@
     inset: 0;
     z-index: 800;
     border: 5px solid rgb(0 0 0 / 0.6);
-    outline: 3px solid var(--color-accent);
+    outline: 3px dashed var(--color-accent);
     outline-offset: -3px;
     pointer-events: none;
 }

@@ -410,8 +410,8 @@ describe('focus when the chat closes', () => {
   }
 
   /** The globe's main region around Orbit, as the page has it: it
-   *  takes focus, so a click Safari or an iOS tap does not give the
-   *  button lands there. */
+   *  takes focus, so a click that Safari or an iOS tap does not give
+   *  the button lands there. */
   function wrapInMain(): HTMLElement {
     const main = document.createElement('div')
     main.id = 'container'
@@ -478,7 +478,7 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(trigger())
   })
 
-  it('takes neither the page nor the main region around Orbit for the opener', () => {
+  it('takes no opener from the main region around Orbit', () => {
     initChatUI(makeCallbacks())
     showChatTrigger()
     const main = wrapInMain()
@@ -636,6 +636,28 @@ describe('focus when the chat closes', () => {
     main.focus()
     closeButton().click()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  it("opens from the browse panel's Orbit button, and closes back to it ahead of what opened Orbit", () => {
+    browseOverlay('open') // before init, so its Orbit button is wired
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    outsideButton('tools-menu-toggle')
+    const browseChat = document.getElementById('browse-chat-btn')!
+    // A press with focus on the page, as one there leaves it: the
+    // button sits outside the main region and nothing around it takes
+    // focus.
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().click()
+    // Opened from the Tools button this time, so closing back to the
+    // browse panel's button says the press was preferred, not that it
+    // is the first fallback.
+    openChatSettings()
+    focusOnPage()
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(browseChat)
   })
 
   it('returns focus to the button pressed to close Orbit, ahead of what opened it', () => {
