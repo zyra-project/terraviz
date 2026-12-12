@@ -88,9 +88,12 @@ export interface ChatCallbacks {
 let callbacks: ChatCallbacks | null = null
 let messages: ChatMessage[] = []
 let isOpen = false
-/** The control focus was on when Orbit opened, for a close to hand
- *  focus back to (`focusLeavingChat`). Null when focus was on the page
- *  itself (Orbit opened by a link) or while the panel is closed. */
+/** What opened Orbit, for a close to hand focus back to
+ *  (`focusLeavingChat`): the control pressed, where Orbit's own
+ *  listeners know it; the Tools button for Orbit settings; else, for an
+ *  open the page asks for, the control with focus (`openerFromFocus`).
+ *  Null for the dataset prompt, which goes as Orbit opens, where no
+ *  control had focus, and while the panel is closed. */
 let chatOpener: HTMLElement | null = null
 let isStreaming = false
 let settingsOpen = false
@@ -462,8 +465,11 @@ function toggleChatFrom(control: HTMLElement): void {
  */
 function openerFromFocus(): HTMLElement | null {
   const active = document.activeElement
-  if (!(active instanceof HTMLElement) || active === document.body) return null
-  if (document.getElementById('chat-panel')?.contains(active)) return null
+  const panel = document.getElementById('chat-panel')
+  if (!(active instanceof HTMLElement) || !panel) return null
+  // Inside the panel, or around it: the page, or the globe's main
+  // region, which a click focuses (`isOnPage`).
+  if (panel.contains(active) || active.contains(panel)) return null
   return isTextEntry(active) ? null : active
 }
 
@@ -488,12 +494,9 @@ function isTextEntry(el: HTMLElement): boolean {
  *
  * `pressed` is for a press on one of Orbit's controls: its close
  * button, Compare in Browse, or its two buttons. That press need not
- * have put focus on the control: an iOS tap, VoiceOver's double-tap
- * included, does not focus a button, nor does a click in Safari or
- * Firefox; and after any reply focus is on the page, since sending
- * disables the input it was in. So focus on the page counts as in the
- * panel for a press. Not for the page's own closes, which also find
- * focus on the page, and leave it.
+ * have put focus on the control (`isOnPage`), so for a press, focus on
+ * the page counts as in the panel. Not for the page's own closes,
+ * which also find focus there, and leave it.
  *
  * Null where focus is elsewhere: the page also closes Orbit to clear
  * the way for something the visitor did (the dataset details, a tour,
@@ -503,8 +506,7 @@ function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | n
   const panel = document.getElementById('chat-panel')
   if (!panel) return null
   const active = document.activeElement
-  const onPage = !active || active === document.body
-  if (!panel.contains(active) && !(pressed && onPage)) return null
+  if (!panel.contains(active) && !(pressed && isOnPage(active, panel))) return null
   const opener = chatOpener
   return (prefer = []) => {
     const candidates = [
@@ -524,6 +526,24 @@ function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | n
     // the hidden panel, which falls to the page.
     document.getElementById('container')?.focus()
   }
+}
+
+/**
+ * Whether focus is on the page around the panel rather than on any
+ * control: on the page itself, or on an element the panel sits inside.
+ * Where a press leaves it. Safari and Firefox on macOS do not focus a
+ * button that is clicked, nor iOS one that is tapped; they focus the
+ * nearest ancestor that takes focus, and where there is none, the
+ * page. For the panel's controls and Orbit's own button that ancestor
+ * is the globe's main region (`#container`, `tabindex="-1"`); the
+ * browse panel's Orbit button sits outside it and has none, so a press
+ * there leaves the page. A click on a reply's text lands on the main
+ * region in every browser. And after a reply sent with Enter, focus is
+ * on the page, since sending disables the input it was in; sent with a
+ * click on Send in Safari, on the main region.
+ */
+function isOnPage(active: Element | null, panel: HTMLElement): boolean {
+  return !active || active.contains(panel)
 }
 
 /**
@@ -589,14 +609,6 @@ function hideChat(announcement: string): void {
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
   if (wasOpen) callbacks?.announce(announcement)
-}
-
-/**
- * Toggle the chat panel open/closed.
- */
-export function toggleChat(): void {
-  if (isOpen) closeChat()
-  else openChat()
 }
 
 /**
