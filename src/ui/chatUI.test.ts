@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import {
   initChatUI,
   openChat,
@@ -28,6 +28,19 @@ import {
   markDegraded,
   resetForTests as resetDegradedForTests,
 } from '../services/docentDegradedState'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 vi.mock('../services/docentService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/docentService')>()
@@ -972,6 +985,10 @@ describe('clearChat', () => {
 })
 
 describe('notifyDatasetChanged', () => {
+  // Orbit's open state is module state, and a test that opens it leaves
+  // it open for whichever test runs next.
+  beforeEach(() => closeChat())
+
   it('does not throw with null', () => {
     initChatUI(makeCallbacks())
     expect(() => notifyDatasetChanged(null)).not.toThrow()
@@ -1002,6 +1019,39 @@ describe('notifyDatasetChanged', () => {
     notifyDatasetChanged(dataset)
     const prompt = document.getElementById('chat-dataset-prompt')
     expect(prompt?.classList.contains('hidden')).toBe(true)
+  })
+
+  describe('in an embed', () => {
+    const dataset = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
+    const prompt = () => document.getElementById('chat-dataset-prompt')!
+    afterEach(() => document.body.classList.remove('embed-mode', 'embed-show-chat'))
+
+    it('shows no prompt where the embed hides Orbit\'s button (no chat=1)', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      expect(prompt().textContent).toBe('')
+    })
+
+    // Passes with or without the gate: it catches the opposite mistake,
+    // a gate on embed mode alone, which would hide the prompt here too.
+    it('shows the prompt with chat=1', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode', 'embed-show-chat')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+
+    it('shows the prompt once an offer has shown the button', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      offerChat()
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
   })
 })
 
