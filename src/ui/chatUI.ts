@@ -2586,9 +2586,9 @@ export function chatWouldCoverNotice(): boolean {
  *
  * The button is shown in an embed too, as `offerChat` shows it: an
  * embed without `chat=1` hides it, yet Orbit can be open there, from
- * `orbit=open`, the dataset prompt or a catalog embed's chat button,
- * and closing it would otherwise take it away with the conversation
- * in it.
+ * `orbit=open` or a catalog embed's chat button, and closing it would
+ * otherwise take it away with the conversation in it. (The dataset
+ * prompt is not a way in there: it follows the button, `embedHidesChat`.)
  */
 export function yieldToNotice(): void {
   if (!isOpen || !chatWouldCoverNotice()) return
