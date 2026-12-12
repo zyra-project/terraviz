@@ -85,7 +85,7 @@ import {
   type PlaybackState,
 } from './ui/playbackController'
 import {
-  loadImageDataset, loadVideoDataset, displayDatasetInfo,
+  loadImageDataset, loadVideoDataset, displayDatasetInfo, openLegendModal,
   type EventNavResult,
 } from './services/datasetLoader'
 import { resolveRegion } from './data/regions'
@@ -2262,7 +2262,7 @@ class InteractiveSphere {
             bars.appendChild(renderVolumeBar(
               'surface',
               dataset.title,
-              renderLegendImageButton(legendLink, dataset.title, () => this.openLegendModal(legendLink, dataset.title)),
+              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn)),
             ))
           }
         }
@@ -2297,7 +2297,7 @@ class InteractiveSphere {
       if (showFloating && legendLink && dataset) {
         this.viewports.setPanelLegend(slot, legendLink, {
           title: dataset.title,
-          onClick: () => this.openLegendModal(legendLink, dataset.title),
+          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn),
         })
       } else {
         this.viewports.setPanelLegend(slot, null)
@@ -2366,36 +2366,6 @@ class InteractiveSphere {
         this.refreshPanelLegends()
       },
     })
-  }
-
-  /** Open the full-size legend modal for a dataset. Mirrors the
-   *  legend click handler inside datasetLoader's info panel so the
-   *  floating legends and the info-panel thumbnail use the same UI. */
-  private openLegendModal(src: string, title: string): void {
-    let overlay = document.getElementById('legend-modal-overlay')
-    if (!overlay) {
-      overlay = document.createElement('div')
-      overlay.id = 'legend-modal-overlay'
-      overlay.className = 'legend-modal-overlay'
-      overlay.setAttribute('role', 'dialog')
-      overlay.setAttribute('aria-modal', 'true')
-      overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-      const closeModal = () => overlay!.classList.add('hidden')
-      overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-        e.stopPropagation()
-        closeModal()
-      })
-      overlay.addEventListener('click', closeModal)
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-      })
-      document.body.appendChild(overlay)
-    }
-    const img = overlay.querySelector('img') as HTMLImageElement
-    img.src = src
-    img.alt = `${title} legend`
-    overlay.setAttribute('aria-label', `${title} legend`)
-    overlay.classList.remove('hidden')
   }
 
   private dismissBrowseAfterLoad(): void {
