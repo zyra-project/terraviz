@@ -25,6 +25,8 @@ import { buildErrorCard } from '../components/error-card'
 import { attachToolbar, renderMarkdownToolbar } from '../components/markdown-toolbar'
 import { FEATURES_CHANGE_EVENT, featureLabel, resetFeaturesCache } from '../features'
 import { buildEmbeddingCard, embedPolicyFromSettings, embedProblemFromSettings } from '../components/embedding-card'
+import { buildDataNoticeCard } from '../components/data-notice-card'
+import { fetchDataNoticeLibrary, type DataNoticeLibrary } from '../data-notice-library'
 import type { EmbedPolicyProblem, NodeSettingsResponse } from '../types'
 import type { EmbedPolicy } from '../../../types/node-embedding'
 import { renderMarkdown } from '../../../services/markdownRenderer'
@@ -80,6 +82,16 @@ const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 export interface NodeProfilePageOptions {
   fetchFn?: typeof fetch
   navigate?: (url: string) => void
+  /** Fetch for the data notice library card's reads and writes.
+   *  Defaults to `fetchFn`; tests inject one to stub the library
+   *  without touching the profile's own requests. */
+  noticeFetchFn?: typeof fetch
+  /** In-portal navigation for the card's count links (SPA routing,
+   *  not a full page load). */
+  routerNavigate?: (path: string) => void
+  /** Confirmation before deleting a notice. Defaults to
+   *  `window.confirm`; tests inject an answer. */
+  confirm?: (message: string) => boolean
 }
 
 function clientIsPrivileged(me: MeResponse): boolean {
@@ -104,13 +116,17 @@ export async function renderNodeProfilePage(
   const fetchFn = options.fetchFn
   mount.replaceChildren(shell(el('p', { className: 'publisher-loading', textContent: t('publisher.nodeProfile.loading') })))
 
-  const [meRes, profileRes, settingsRes] = await Promise.all([
+  const [meRes, profileRes, settingsRes, noticeLibrary] = await Promise.all([
     publisherGet<MeResponse>(ME_ENDPOINT, { fetchFn }),
     publisherGet<ProfileResponse>(PROFILE_ENDPOINT, { fetchFn }),
     // Best-effort — an older deploy without the route (404) just
     // hides the Features and Embedding cards rather than failing the
     // page.
     publisherGet<NodeSettingsResponse>(SETTINGS_ENDPOINT, { fetchFn }),
+    // Best-effort too: null (no 0062, an older deploy) hides the
+    // Data notices card. On its own seam, so the page's call-count
+    // assertions never see it.
+    fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
   ])
 
   for (const res of [meRes, profileRes]) {
@@ -151,8 +167,12 @@ export async function renderNodeProfilePage(
     embedding: settingsRes.ok ? embedPolicyFromSettings(settingsRes.data) : null,
     embeddingProblem: settingsRes.ok ? embedProblemFromSettings(settingsRes.data) : undefined,
     canEditEmbedding: isAdmin,
+    noticeLibrary,
     fetchFn,
+    noticeFetchFn: options.noticeFetchFn,
     navigate: options.navigate,
+    routerNavigate: options.routerNavigate,
+    confirm: options.confirm,
   })
 }
 
@@ -172,8 +192,14 @@ interface FormState {
   embedding: EmbedPolicy | null
   embeddingProblem?: EmbedPolicyProblem
   canEditEmbedding: boolean
+  /** The data-notice library, or null to hide its card. Admins edit,
+   *  every other caller of this page sees it read-only. */
+  noticeLibrary: DataNoticeLibrary | null
   fetchFn?: typeof fetch
+  noticeFetchFn?: typeof fetch
   navigate?: (url: string) => void
+  routerNavigate?: (path: string) => void
+  confirm?: (message: string) => boolean
 }
 
 function renderForm(mount: HTMLElement, state: FormState): void {
@@ -431,6 +457,20 @@ function renderForm(mount: HTMLElement, state: FormState): void {
         canEdit: state.canEditEmbedding,
         fetchFn: state.fetchFn,
         navigate: state.navigate,
+      }),
+    )
+  }
+  if (state.noticeLibrary) {
+    sections.push(
+      buildDataNoticeCard({
+        library: state.noticeLibrary,
+        canEdit: state.canEditEmbedding,
+        // The library's own seam, as its first read was: the profile's
+        // fetchFn answers the profile routes only.
+        fetchFn: state.noticeFetchFn,
+        navigate: state.navigate,
+        routerNavigate: state.routerNavigate,
+        confirm: state.confirm,
       }),
     )
   }

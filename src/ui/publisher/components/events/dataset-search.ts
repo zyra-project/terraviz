@@ -27,10 +27,30 @@ export async function loadPublishedDatasets(
   fetchFn: typeof fetch | undefined,
   navigate: ((url: string) => void) | undefined,
 ): Promise<PublisherDataset[] | null> {
+  return loadDatasetsForSearch(fetchFn, navigate, { status: 'published' })
+}
+
+/**
+ * The same paginated, capped read, over any lifecycle (no `status`
+ * lists drafts, published and retracted together) and, with `notice`,
+ * one data-notice choice (`?notice=`: an entry id, `none` or
+ * `undecided`). The data-notice card's assign drawer reads every
+ * lifecycle, since a draft cannot publish undecided either.
+ */
+export async function loadDatasetsForSearch(
+  fetchFn: typeof fetch | undefined,
+  navigate: ((url: string) => void) | undefined,
+  query: { status?: 'draft' | 'published' | 'retracted'; notice?: string } = {},
+): Promise<PublisherDataset[] | null> {
   const all: PublisherDataset[] = []
   let cursor: string | null = null
   for (let page = 0; page < MAX_DATASET_PAGES; page++) {
-    const listUrl: string = `${DATASETS_ENDPOINT}?status=published${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+    const params = new URLSearchParams()
+    if (query.status) params.set('status', query.status)
+    if (query.notice) params.set('notice', query.notice)
+    if (cursor) params.set('cursor', cursor)
+    const qs = params.toString()
+    const listUrl: string = `${DATASETS_ENDPOINT}${qs ? `?${qs}` : ''}`
     const res: PublisherApiResult<ListDatasetsResponse> = await publisherGet<ListDatasetsResponse>(listUrl, { fetchFn })
     if (!res.ok) {
       if (res.kind === 'session') {
