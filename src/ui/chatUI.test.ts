@@ -415,6 +415,24 @@ describe('focus when the chat closes', () => {
     return el
   }
 
+  /** Open Orbit's settings, as the Tools menu does, with the models list
+   *  they fetch answered by a stub, and wait for the list to land, so
+   *  the request neither leaves the test nor outlives it. */
+  async function openSettings(): Promise<void> {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [{ id: 'stub-model' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    openChatSettings()
+    await until(
+      () => document.querySelector('#chat-settings-model option[value="stub-model"]') !== null,
+      'the models list',
+    )
+    fetchSpy.mockRestore()
+  }
+
   /** Focus on the page itself, where a reply leaves it (sending
    *  disables the input it was in). */
   function focusOnPage(): void {
@@ -463,12 +481,12 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
   })
 
-  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', () => {
+  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', async () => {
     // Focus left on the page, as a tap on the menu item leaves it.
     initChatUI(makeCallbacks())
     showChatTrigger()
     const tools = outsideButton('tools-menu-toggle')
-    openChatSettings()
+    await openSettings()
     closeButton().focus()
     closeButton().click()
     expect(document.activeElement).toBe(tools)
@@ -651,7 +669,7 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(trigger())
   })
 
-  it("opens from the browse panel's Orbit button, and closes back to it ahead of what opened Orbit", () => {
+  it("opens from the browse panel's Orbit button, and closes back to it ahead of what opened Orbit", async () => {
     browseOverlay('open') // before init, so its Orbit button is wired
     initChatUI(makeCallbacks())
     showChatTrigger()
@@ -666,18 +684,18 @@ describe('focus when the chat closes', () => {
     // Opened from the Tools button this time, so closing back to the
     // browse panel's button says the press was preferred, not that it
     // is the first fallback.
-    openChatSettings()
+    await openSettings()
     focusOnPage()
     browseChat.click()
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
     expect(document.activeElement).toBe(browseChat)
   })
 
-  it('returns focus to the button pressed to close Orbit, ahead of what opened it', () => {
+  it('returns focus to the button pressed to close Orbit, ahead of what opened it', async () => {
     initChatUI(makeCallbacks())
     showChatTrigger()
     outsideButton('tools-menu-toggle')
-    openChatSettings() // opened from the Tools button
+    await openSettings() // opened from the Tools button
     focusOnPage()
     trigger().click()
     expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
