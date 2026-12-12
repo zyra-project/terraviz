@@ -27,6 +27,7 @@
  * either.
  */
 
+import { t } from '../../i18n'
 import { publisherGet } from './api'
 import type { DataNoticeEntry, DataNoticeOptions, DataNoticesResponse, NodeSettingsResponse } from './types'
 import type { DataNotice } from '../../types/data-notice'
@@ -103,6 +104,24 @@ export function noticeShownFor(choice: string | null, library: DataNoticeLibrary
   if (choice === null || choice === 'none') return null
   if (choice === 'undecided') return undecidedShows(library)
   return library.notices.find(n => n.id === choice) ?? null
+}
+
+/**
+ * A dataset's choice in words, as the datasets list, its filter and
+ * the detail page say it: the entry's label, *No notice*, or *Not
+ * decided*, which reads *Not decided (showing the default)* while the
+ * node shows its default on undecided datasets (the plan's §Publisher
+ * portal). An id the library no longer holds is shown as the id, so a
+ * row is never mislabelled.
+ */
+export function noticeChoiceText(choice: string, library: DataNoticeLibrary): string {
+  if (choice === 'none') return t('publisher.datasetForm.dataNotice.none')
+  if (choice === 'undecided') {
+    return undecidedShows(library)
+      ? t('publisher.datasetForm.dataNotice.undecidedDefault')
+      : t('publisher.datasetForm.dataNotice.undecided')
+  }
+  return library.notices.find(n => n.id === choice)?.label ?? choice
 }
 
 /** An entry as the public app's strip draws it: the label and text

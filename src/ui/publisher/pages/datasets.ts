@@ -11,6 +11,15 @@
  * returns `next_cursor: string | null`; clicking the button
  * appends the next page in place).
  *
+ * A `?notice=` filter (an entry id, `none` or `undecided`) narrows the
+ * list to one data-notice choice (`docs/DATA_DISCLAIMER_PLAN.md`
+ * §Publisher portal). With it and no `?status=`, the list covers every
+ * lifecycle under an *All* tab, which is what the notice library's
+ * usage links open: *Not decided* is the triage worklist, and a draft
+ * needs a decision before it can publish as much as a live row does.
+ * The Data notice column and filter appear only on a node whose
+ * library holds an entry.
+ *
  * Empty states are tab-specific. Server errors / session errors
  * route through the shared `publisherGet` helper so the page
  * inherits the portal-wide auth handling without reimplementing
@@ -29,7 +38,8 @@ import type {
   ListDatasetsResponse,
   PublisherDataset,
 } from '../types'
-import { lifecycleOf } from '../types'
+import { dataNoticeChoiceOf, lifecycleOf } from '../types'
+import { fetchDataNoticeLibrary, noticeChoiceText, type DataNoticeLibrary } from '../data-notice-library'
 
 const ME_ENDPOINT = '/api/v1/publish/me'
 
@@ -54,6 +64,10 @@ export interface DatasetsPageOptions {
    *  chain `mockResolvedValueOnce` on `fetchFn`) are never perturbed by
    *  the role lookup. Defaults to the standard authed fetch. */
   meFetchFn?: typeof fetch
+  /** Fetch for the data-notice library read. Defaults to the library
+   *  module's own seam, which `primeFeatures` answers in tests, so the
+   *  list-call-count assertions never see it. */
+  noticeFetchFn?: typeof fetch
 }
 
 const DATASETS_ENDPOINT = '/api/v1/publish/datasets'
@@ -64,20 +78,44 @@ const STATUSES: ReadonlyArray<{ value: DatasetLifecycle; labelKey: TabLabelKey }
 ]
 
 type TabLabelKey =
+  | 'publisher.datasets.tab.all'
   | 'publisher.datasets.tab.drafts'
   | 'publisher.datasets.tab.published'
   | 'publisher.datasets.tab.retracted'
 
-/** Read the `?status=` query param from the current URL and
- *  default to 'draft' on missing / invalid values. */
-function currentStatus(): DatasetLifecycle {
-  const raw = new URLSearchParams(window.location.search).get('status')
-  if (raw === 'draft' || raw === 'published' || raw === 'retracted') return raw
-  return 'draft'
+/** The server's own bound on `?notice=` (`publish/datasets.ts`): a
+ *  value outside it is ignored here rather than sent to a 400. */
+const NOTICE_PARAM = /^[A-Za-z0-9_-]{1,64}$/
+
+/** Read the `?notice=` query param: an entry id, `none`, `undecided`,
+ *  or null for no notice filter. */
+function currentNotice(): string | null {
+  const raw = new URLSearchParams(window.location.search).get('notice')
+  return raw && NOTICE_PARAM.test(raw) ? raw : null
 }
 
-function buildListUrl(status: DatasetLifecycle, cursor: string | null): string {
-  const params = new URLSearchParams({ status })
+/** Read the `?status=` query param from the current URL and
+ *  default to 'draft' on missing / invalid values, or to every
+ *  lifecycle (null, the All tab) when a notice filter is set. */
+function currentStatus(notice: string | null): DatasetLifecycle | null {
+  const raw = new URLSearchParams(window.location.search).get('status')
+  if (raw === 'draft' || raw === 'published' || raw === 'retracted') return raw
+  return notice ? null : 'draft'
+}
+
+/** The page's own address for a tab and a notice filter. */
+export function datasetsListPath(status: DatasetLifecycle | null, notice: string | null): string {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  if (notice) params.set('notice', notice)
+  const qs = params.toString()
+  return `/publish/datasets${qs ? `?${qs}` : ''}`
+}
+
+function buildListUrl(status: DatasetLifecycle | null, notice: string | null, cursor: string | null): string {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  if (notice) params.set('notice', notice)
   // Request the server's max page size (200) so a publisher's whole tab
   // loads in one request in the common case — the client-side search
   // box then filters the full set instantly. Catalogs beyond 200 still
@@ -111,18 +149,25 @@ function renderError(
 }
 
 function renderTabs(
-  active: DatasetLifecycle,
-  onSelect: (status: DatasetLifecycle) => void,
+  active: DatasetLifecycle | null,
+  onSelect: (status: DatasetLifecycle | null) => void,
   counts?: Partial<Record<DatasetLifecycle, number>> | null,
+  notice: string | null = null,
 ): HTMLElement {
   const tablist = document.createElement('div')
   tablist.className = 'publisher-tabs'
   tablist.setAttribute('role', 'tablist')
   tablist.setAttribute('aria-label', t('publisher.datasets.tabs.aria'))
 
-  for (const status of STATUSES) {
+  // *All* exists only under a notice filter, where every lifecycle is
+  // the useful default; without one, the list keeps its three tabs.
+  const tabs: ReadonlyArray<{ value: DatasetLifecycle | null; labelKey: TabLabelKey }> = notice
+    ? [{ value: null, labelKey: 'publisher.datasets.tab.all' }, ...STATUSES]
+    : STATUSES
+  for (const status of tabs) {
     const a = document.createElement('a')
-    a.href = `/publish/datasets?status=${status.value}`
+    // A tab keeps the notice filter; the filter keeps the tab.
+    a.href = datasetsListPath(status.value ?? null, notice)
     a.className = 'publisher-tab'
     a.setAttribute('role', 'tab')
     a.setAttribute('aria-selected', status.value === active ? 'true' : 'false')
@@ -130,7 +175,7 @@ function renderTabs(
     a.appendChild(document.createTextNode(t(status.labelKey)))
     // Fold the deck's lifecycle counts into the tab labels once the
     // best-effort count probe resolves.
-    const n = counts?.[status.value]
+    const n = status.value ? counts?.[status.value] : undefined
     if (typeof n === 'number') {
       const badge = document.createElement('span')
       badge.className = 'publisher-tab-count'
@@ -147,13 +192,14 @@ function renderTabs(
   return tablist
 }
 
-function renderEmpty(status: DatasetLifecycle): HTMLElement {
+function renderEmpty(status: DatasetLifecycle | null, notice: string | null): HTMLElement {
   const card = document.createElement('section')
   card.className = 'publisher-card publisher-glass publisher-empty'
   const msg = document.createElement('p')
   msg.className = 'publisher-empty-message'
-  msg.textContent =
-    status === 'draft'
+  msg.textContent = notice
+    ? t('publisher.datasets.empty.notice')
+    : status === 'draft'
       ? t('publisher.datasets.empty.drafts')
       : status === 'published'
         ? t('publisher.datasets.empty.published')
@@ -177,7 +223,9 @@ function renderTable(
   routerNavigate: ((path: string) => void) | undefined,
   fetchFn?: typeof fetch,
   confirmFn: (message: string) => boolean = message => window.confirm(message),
+  noticeLibrary: DataNoticeLibrary | null = null,
 ): HTMLElement {
+  const showNotice = noticeLibrary !== null && noticeLibrary.notices.length > 0
   const tableWrap = document.createElement('div')
   tableWrap.className = 'publisher-table-wrap publisher-glass'
 
@@ -193,6 +241,7 @@ function renderTable(
     'publisher.datasets.col.title',
     'publisher.datasets.col.slug',
     'publisher.datasets.col.format',
+    ...(showNotice ? (['publisher.datasets.col.notice'] as const) : []),
     'publisher.datasets.col.updated',
     'publisher.datasets.col.actions',
   ]
@@ -280,6 +329,20 @@ function renderTable(
     formatCell.className = 'publisher-cell-format'
     formatCell.textContent = d.format
     tr.appendChild(formatCell)
+
+    if (showNotice) {
+      // The row's choice in words. A row from a server that sends no
+      // notice fields (null choice) leaves the cell empty rather than
+      // claiming it is undecided.
+      const noticeCell = document.createElement('td')
+      noticeCell.className = 'publisher-cell-notice'
+      const choice = dataNoticeChoiceOf(d)
+      if (choice) {
+        noticeCell.textContent = noticeChoiceText(choice, noticeLibrary!)
+        noticeCell.dataset.notice = choice
+      }
+      tr.appendChild(noticeCell)
+    }
 
     const updatedCell = document.createElement('td')
     updatedCell.className = 'publisher-cell-updated'
@@ -415,6 +478,7 @@ type TableHeaderKey =
   | 'publisher.datasets.col.title'
   | 'publisher.datasets.col.slug'
   | 'publisher.datasets.col.format'
+  | 'publisher.datasets.col.notice'
   | 'publisher.datasets.col.updated'
   | 'publisher.datasets.col.actions'
 
@@ -453,7 +517,13 @@ function renderLoadMoreButton(
 /** Shared page state — tracks the currently-displayed datasets,
  *  the next cursor, and whether a Load-more fetch is in flight. */
 interface PageState {
-  status: DatasetLifecycle
+  /** The lifecycle tab, or null for *All* (only under a notice filter). */
+  status: DatasetLifecycle | null
+  /** The `?notice=` filter, or null. */
+  notice: string | null
+  /** The node's notice library; null or empty hides the column and
+   *  the filter (unless a filter is already set, so it can be cleared). */
+  noticeLibrary: DataNoticeLibrary | null
   datasets: PublisherDataset[]
   nextCursor: string | null
   isLoadingMore: boolean
@@ -468,6 +538,58 @@ interface PageState {
    *  the New-draft button's presence. Defaults true (fail-open); flipped
    *  off when the `/me` probe resolves as a non-authoring role. */
   canCreate: boolean
+}
+
+/**
+ * The Data notice filter: *All*, each entry, *No notice* and *Not
+ * decided* (which says *showing the default* while the node's option
+ * is on). Null on a node with no entries, unless a filter is already
+ * set, so a bookmarked or linked filter can still be cleared.
+ * Choosing one navigates, so the filter is in the address and the
+ * server does the filtering.
+ */
+function renderNoticeFilter(state: PageState, routerNavigate: (path: string) => void): HTMLElement | null {
+  const library = state.noticeLibrary
+  const hasEntries = library !== null && library.notices.length > 0
+  if (!hasEntries && !state.notice) return null
+  const wrap = document.createElement('div')
+  wrap.className = 'publisher-datasets-notice-filter'
+  const select = document.createElement('select')
+  select.id = 'publisher-datasets-notice-filter'
+  select.className = 'publisher-form-input'
+  const label = document.createElement('label')
+  label.htmlFor = select.id
+  label.className = 'publisher-datasets-notice-filter-label'
+  label.textContent = t('publisher.datasets.noticeFilter.label')
+  const option = (value: string, text: string): HTMLOptionElement => {
+    const o = document.createElement('option')
+    o.value = value
+    o.textContent = text
+    return o
+  }
+  select.append(option('', t('publisher.datasets.noticeFilter.all')))
+  if (library) {
+    for (const entry of library.notices) select.append(option(entry.id, entry.label))
+    select.append(option('none', noticeChoiceText('none', library)), option('undecided', noticeChoiceText('undecided', library)))
+  } else {
+    select.append(
+      option('none', t('publisher.datasetForm.dataNotice.none')),
+      option('undecided', t('publisher.datasetForm.dataNotice.undecided')),
+    )
+  }
+  // A filter for an entry the library no longer holds still shows as
+  // chosen, by its id, rather than silently reading as All.
+  if (state.notice && ![...select.options].some(o => o.value === state.notice)) {
+    select.append(option(state.notice, state.notice))
+  }
+  select.value = state.notice ?? ''
+  select.addEventListener('change', () => {
+    // The tab is kept. Clearing the filter from All lands on the
+    // default tab (Drafts), since All exists only under a filter.
+    routerNavigate(datasetsListPath(state.status, select.value || null))
+  })
+  wrap.append(label, select)
+  return wrap
 }
 
 function renderHeader(routerNavigate: (path: string) => void, canCreate: boolean): HTMLElement {
@@ -519,14 +641,19 @@ function renderListShell(
     renderTabs(
       state.status,
       status => {
-        options.routerNavigate(`/publish/datasets?status=${status}`)
+        options.routerNavigate(datasetsListPath(status, state.notice))
       },
       state.counts,
+      state.notice,
     ),
   )
 
+  const noticeFilter = renderNoticeFilter(state, options.routerNavigate)
+
   if (state.datasets.length === 0) {
-    shell.appendChild(renderEmpty(state.status))
+    // The filter stays, so an empty result can be widened in place.
+    if (noticeFilter) shell.appendChild(noticeFilter)
+    shell.appendChild(renderEmpty(state.status, state.notice))
     content.replaceChildren(shell)
     return
   }
@@ -542,12 +669,13 @@ function renderListShell(
   search.setAttribute('aria-label', t('publisher.datasets.search.aria'))
   search.value = state.search
   searchWrap.appendChild(search)
+  if (noticeFilter) searchWrap.appendChild(noticeFilter)
   shell.appendChild(searchWrap)
 
   const count = renderCount(state.datasets.length)
   shell.appendChild(count)
 
-  const table = renderTable(state.datasets, options.routerNavigate, options.fetchFn, options.confirm)
+  const table = renderTable(state.datasets, options.routerNavigate, options.fetchFn, options.confirm, state.noticeLibrary)
   shell.appendChild(table)
 
   const noMatch = document.createElement('p')
@@ -591,7 +719,7 @@ function renderListShell(
         state.isLoadingMore = true
         renderListShell(content, state, options)
         const result = await publisherGet<ListDatasetsResponse>(
-          buildListUrl(state.status, state.nextCursor),
+          buildListUrl(state.status, state.notice, state.nextCursor),
           { fetchFn: options.fetchFn, sleep: options.sleep },
         )
         state.isLoadingMore = false
@@ -636,13 +764,19 @@ export async function renderDatasetsPage(
     renderFeatureDisabledCard(content, 'datasets')
     return
   }
-  const status = currentStatus()
+  const notice = currentNotice()
+  const status = currentStatus(notice)
   renderLoading(content)
 
-  const result = await publisherGet<ListDatasetsResponse>(buildListUrl(status, null), {
-    fetchFn: options.fetchFn,
-    sleep: options.sleep,
-  })
+  // The library read runs beside the list, so the first paint already
+  // has its column or doesn't; null (no 0062, a failed read) hides it.
+  const [result, noticeLibrary] = await Promise.all([
+    publisherGet<ListDatasetsResponse>(buildListUrl(status, notice, null), {
+      fetchFn: options.fetchFn,
+      sleep: options.sleep,
+    }),
+    fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
+  ])
   if (!result.ok) {
     if (result.kind === 'session') {
       if (handleSessionError({ navigate: options.navigate }) === 'show-error') {
@@ -663,6 +797,8 @@ export async function renderDatasetsPage(
 
   const state: PageState = {
     status,
+    notice,
+    noticeLibrary,
     datasets: result.data.datasets,
     nextCursor: result.data.next_cursor,
     isLoadingMore: false,
@@ -702,7 +838,7 @@ export async function renderDatasetsPage(
   // the first paint so the list never blocks on them; re-renders the
   // shell in place when they resolve.
   if (options.fetchCounts !== false) {
-    void fetchLifecycleCounts(shellOptions.fetchFn).then(counts => {
+    void fetchLifecycleCounts(shellOptions.fetchFn, notice).then(counts => {
       if (!counts) return
       state.counts = counts
       renderListShell(content, state, shellOptions)
@@ -720,13 +856,17 @@ export async function renderDatasetsPage(
  */
 async function fetchLifecycleCounts(
   fetchFn: typeof fetch,
+  notice: string | null = null,
 ): Promise<Partial<Record<DatasetLifecycle, number>> | null> {
   const statuses: DatasetLifecycle[] = ['draft', 'published', 'retracted']
+  // Under a notice filter the tabs count that filter's rows, so a tab
+  // never promises rows it won't list.
+  const filter = notice ? `&notice=${encodeURIComponent(notice)}` : ''
   const results = await Promise.all(
     // 200 = the server's max page size (see buildListUrl); asking for
     // more just gets clamped.
     statuses.map(s =>
-      publisherGet<ListDatasetsResponse>(`${DATASETS_ENDPOINT}?status=${s}&limit=200`, { fetchFn }),
+      publisherGet<ListDatasetsResponse>(`${DATASETS_ENDPOINT}?status=${s}&limit=200${filter}`, { fetchFn }),
     ),
   )
   if (results.some(r => !r.ok)) return null

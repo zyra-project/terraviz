@@ -475,5 +475,7 @@
   "publisher.dataNotices.entry.shownUndecided.one": "Second usage line under the node's default data notice: besides the datasets it is assigned to, visitors also see it on this many datasets whose publisher has not decided yet. A link to that list. No full stop: it is link text.",
   "publisher.dataNotices.entry.shownUndecided.other": "Second usage line under the node's default data notice: besides the datasets it is assigned to, visitors also see it on this many datasets whose publisher has not decided yet. A link to that list. No full stop: it is link text.",
   "publisher.dataNotices.drawer.assign.one": "Button that gives the chosen data notice (or No notice) to every dataset ticked in the list. {count} is how many are ticked.",
-  "publisher.dataNotices.drawer.assign.other": "Button that gives the chosen data notice (or No notice) to every dataset ticked in the list. {count} is how many are ticked."
+  "publisher.dataNotices.drawer.assign.other": "Button that gives the chosen data notice (or No notice) to every dataset ticked in the list. {count} is how many are ticked.",
+  "publisher.datasets.tab.all": "Tab on the publisher's datasets list showing every lifecycle (drafts, published and retracted together). It appears only while the list is filtered by data notice.",
+  "publisher.datasets.noticeFilter.all": "First option of the datasets list's Data notice filter: no filter, every dataset whatever its notice. Same word as the All tab if your language allows."
 }
