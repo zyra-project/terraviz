@@ -76,8 +76,9 @@ not assigned notices.
   longer covers them.
 - **Embeds (behaviour change):** an embed without `chat=1` no longer
   shows the "Ask the Docent about …" prompt after a dataset loads. The
-  prompt now shows only where Orbit's button does, so a minimal embed
-  no longer offers a way into Orbit its host did not ask for. A host
+  prompt now shows only where Orbit's button does, so a dataset or tour
+  embed no longer offers a way into Orbit its host did not ask for (a
+  catalog embed keeps its browse panel's Ask Orbit button). A host
   that wants visitors to be able to open Orbit should add `chat=1`.
   `docs/EMBED_URL_GRAMMAR.md` records it, kept in v1 by the
   maintainer.

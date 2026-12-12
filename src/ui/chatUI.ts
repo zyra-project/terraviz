@@ -468,7 +468,8 @@ export function notifyDatasetChanged(dataset: Dataset | null): void {
  * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
  * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
  * rest of the page load. The dataset prompt follows the button, so a
- * minimal embed offers no way into Orbit its host did not ask for, and
+ * dataset or tour embed offers no way into Orbit its host did not ask
+ * for (a catalog embed keeps the browse panel's Ask Orbit button), and
  * the prompt, which is not reachable by keyboard, is never the only one.
  * Read from the body classes rather than the address so it changes when
  * they do.
