@@ -311,7 +311,9 @@ export async function listDatasetsForPublisher(
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200)
   // With no status/cursor filter the predicate list is empty, so omit
   // the WHERE clause entirely rather than emit a dangling `WHERE`.
-  const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  // Each predicate is parenthesised so one that ever gains an `OR`
+  // cannot bind across its neighbours.
+  const whereClause = where.length ? `WHERE ${where.map(w => `(${w})`).join(' AND ')}` : ''
   const sql = `
     SELECT * FROM datasets
     ${whereClause}

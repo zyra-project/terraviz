@@ -202,6 +202,17 @@ describe('GET /api/v1/publish/datasets', () => {
     expect(res.status).toBe(400)
     expect((await readJson<{ error: string }>(res)).error).toBe('invalid_status')
   })
+
+  it('rejects a ?limit that is not a positive integer', async () => {
+    const { env } = setupEnv()
+    for (const bad of ['0', '-1', '1.5', 'abc', 'Infinity']) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?limit=${bad}` }),
+      )
+      expect(res.status, bad).toBe(400)
+      expect((await readJson<{ error: string }>(res)).error).toBe('invalid_limit')
+    }
+  })
 })
 
 describe('GET /api/v1/publish/datasets?notice=', () => {
@@ -275,6 +286,35 @@ describe('GET /api/v1/publish/datasets?notice=', () => {
     const { env } = setupNotices()
     await seedFour(env)
     expect(await listTitles(env, 'notice=NOSUCHNOTICE')).toEqual([])
+  })
+
+  // Pages one row at a time, following next_cursor, so the cursor
+  // predicate is exercised beside the notice and status ones.
+  async function walkTitles(env: ReturnType<typeof setupEnv>['env'], query: string) {
+    const titles: string[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < 20; page++) {
+      const q = cursor ? `${query}&cursor=${encodeURIComponent(cursor)}` : query
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?${q}&limit=1`, publisher: PUBLISHER }),
+      )
+      expect(res.status).toBe(200)
+      const body = await readJson<{ datasets: Array<{ title: string }>; next_cursor: string | null }>(res)
+      expect(body.datasets.length).toBeLessThanOrEqual(1)
+      titles.push(...body.datasets.map(d => d.title))
+      cursor = body.next_cursor
+      if (!cursor) return titles.sort()
+    }
+    throw new Error('the cursor never ran out')
+  }
+
+  it('pages a notice filter through next_cursor without dropping or leaking rows', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    await createWith(env, 'Also undecided')
+    await createWith(env, 'Another A', 'NOTICEA')
+    expect(await walkTitles(env, 'notice=undecided')).toEqual(['Also undecided', 'Left undecided'])
+    expect(await walkTitles(env, 'notice=NOTICEA&status=draft')).toEqual(['Another A', 'Assigned A'])
   })
 
   it('rejects a value that cannot be an id', async () => {

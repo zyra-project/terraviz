@@ -11,9 +11,14 @@
  *        entry's id (datasets assigned it), `none` (marked *No
  *        notice*) or `undecided` (nobody has decided; the worklist the
  *        bulk assignment serves). An id is matched as given, so an
- *        unknown one lists nothing; anything that cannot be an id is
- *        400 `invalid_notice`. 503 `migration_missing` for `?notice=`
- *        on a database without 0062.
+ *        unknown one lists nothing (200, empty); anything that cannot
+ *        be an id is 400 `invalid_notice`, and so is an empty
+ *        `?notice=`, deliberately: a filter left blank by a client bug
+ *        should fail loudly rather than quietly list everything.
+ *        `?limit=` is an integer from 1 (values above 200 are capped
+ *        at 200); anything else is 400 `invalid_limit`. 503
+ *        `migration_missing` for `?notice=` on a database without
+ *        0062.
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
@@ -76,7 +81,7 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
 
   const limitRaw = url.searchParams.get('limit')
   const limit = limitRaw ? Number(limitRaw) : undefined
-  if (limitRaw && (!Number.isFinite(limit) || limit! < 1)) {
+  if (limitRaw && (!Number.isInteger(limit) || limit! < 1)) {
     return jsonError(400, 'invalid_limit', '?limit= must be a positive integer.')
   }
 

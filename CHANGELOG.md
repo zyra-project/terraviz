@@ -29,9 +29,10 @@ migration 0062, the portal looks as it did before.
   public app's own strip. Each notice shows how many datasets use it,
   linked to that list. Delete is unavailable while a notice is in use,
   and says why. *Assign to datasets…* gives one notice, or *No notice*,
-  to many datasets at once, undecided ones listed first. The card also
-  holds the node's choice for undecided datasets: show nothing, or
-  show the default. Other roles see the card read-only.
+  to many datasets at once; the list starts on the undecided ones, and
+  a tick shows the rest. The card also holds the node's choice for
+  undecided datasets: show no notice, or show the default. Other roles
+  see the card read-only.
 - **The dataset form:** a *Data notice* select in *Licensing &
   attribution*, with what visitors will see previewed beneath it. A
   new dataset starts on the default notice. The readiness checklist
@@ -45,9 +46,15 @@ migration 0062, the portal looks as it did before.
   lifecycle under an *All* tab: *Not decided* is the worklist for a
   node's existing datasets.
 - **API (additive):** `GET /api/v1/publish/datasets` takes
-  `?notice=<id>|none|undecided`. An invalid value is a 400
-  `invalid_notice`. On a node without 0062, a filtered request is a
-  503 `migration_missing`, and the unfiltered list is unchanged.
+  `?notice=<id>|none|undecided`. An id lists the datasets *assigned*
+  that notice, not the undecided ones that show it as the default. An
+  id the library doesn't hold is a 200 with no rows. A value that
+  can't be an id, an empty one included, is a 400 `invalid_notice`.
+  On a node without 0062, a filtered request is a 503
+  `migration_missing`, and the unfiltered list is unchanged.
+- **API (tightened):** `?limit=` on the same list must now be a whole
+  number. `limit=1.5` was a 500; it is a 400 `invalid_limit`, as `0`
+  and `abc` already were.
 - **Not yet:** the switch that keeps noticed datasets off the output
   page comes with 1d, which is when the output page reads it.
 
