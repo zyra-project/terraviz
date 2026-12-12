@@ -817,12 +817,15 @@ export function openLegendModal(src: string, title: string, opener: HTMLElement)
       closeModal()
     })
     overlay.addEventListener('click', closeModal)
-    // Opening moves focus to the close button, so a held Enter or Space
-    // repeats onto it. A native button clicks on each repeat, and each
-    // click closes the modal and returns focus to the opener, whose next
-    // repeat opens it again: a full-screen overlay flashing ~15 times a
-    // second. Cancelling the repeats keeps it open until the key is
-    // pressed afresh.
+    // Opening moves focus to the close button, so a key held on the
+    // opener repeats onto it. A native button clicks on each repeated
+    // Enter, and each click closes the modal and returns focus to the
+    // opener; an opener that is itself a native button would open it
+    // again on its next repeat, a full-screen overlay flashing ~15 times
+    // a second. A held Space (the info thumbnail opens on keydown) never
+    // clicks on a repeat, but its repeats make the close button active,
+    // so letting go of the key would close the modal it had just opened.
+    // Cancelling the repeats keeps it open until a key is pressed afresh.
     overlay.addEventListener('keydown', (e) => {
       if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
     })
