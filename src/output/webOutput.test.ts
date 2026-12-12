@@ -974,6 +974,37 @@ describe('the data notice (Phase 1d)', () => {
     expect(h.caption()).toEqual(NOTICE)
   })
 
+  it("reports nothing for a recheck's load, shown or failed, with telemetry on", async () => {
+    // A recheck runs minutes into the page, and a report from it would
+    // say a visitor was still at the globe (webTelemetry's first-minute
+    // rule); the window drops it today, but nothing else would.
+    let refused = true
+    const h = harness({
+      fetchDataset: async id => (refused ? { refused: true, id, notice: NOTICE } : noticed(id)),
+      fetchNoticeState: async () => ({ notice: NOTICE, refused }),
+    })
+    h.show('#dataset=N&telemetry=1')
+    await until(() => h.live().length === 1, 'the recheck to be scheduled')
+    await until(() => h.loadTelemetry.mock.calls.length === 1, 'telemetry to load')
+    refused = false
+    h.fire(h.live()[0])
+    await until(() => h.media.pending.length === 1, 'N to start loading')
+    h.media.resolve(url('N'))
+    await until(() => h.onScreen() === url('N'), 'N on screen')
+    // Refused again, then allowed with media that will not load.
+    refused = true
+    h.fire(h.live()[0])
+    await until(() => h.onScreen() === null, 'the live Earth')
+    refused = false
+    h.fire(h.live()[0])
+    await until(() => h.media.pending.length === 2, 'N to load again')
+    h.media.pending[1].reject(new Error('404'))
+    // Anchor: the failed load schedules its retry, so the chain finished.
+    await until(() => h.live().some(t => t.ms !== NOTICE_RECHECK_MS), 'the retry')
+    expect(h.report.shown).not.toHaveBeenCalled()
+    expect(h.report.failed).not.toHaveBeenCalled()
+  })
+
   it('follows a rewording, and takes the dataset off when the node starts refusing it', async () => {
     let state: NoticeState = { notice: REWORDED, refused: false }
     const h = harness({ fetchDataset: noticed, fetchNoticeState: async () => state })
@@ -1014,15 +1045,19 @@ describe('the data notice (Phase 1d)', () => {
         throw new WebDatasetError('network', 'no answer')
       },
     })
-    h.show('#dataset=N')
+    h.show('#dataset=N&telemetry=1')
     await until(() => h.media.pending.length === 1, 'N to start loading')
     h.media.resolve(url('N'))
     await until(() => h.caption() !== null, 'the caption')
+    await until(() => h.report.shown.mock.calls.length === 1, 'the first load reported')
     const first = h.live()[0]
     h.fire(first)
     await until(() => h.live().length === 1 && h.live()[0] !== first, 'the next recheck')
     expect(h.onScreen()).toBe(url('N'))
     expect(h.caption()).toEqual(NOTICE)
+    // The failed recheck is not reported.
+    expect(h.report.shown).toHaveBeenCalledTimes(1)
+    expect(h.report.failed).not.toHaveBeenCalled()
   })
 
   it('forgets a recheck once the address moves on', async () => {

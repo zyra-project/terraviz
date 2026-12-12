@@ -347,9 +347,12 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
       if (mine === generation && !disposed) scheduleRecheck(id, mine)
       return
     }
-    // Refused before, shown now: loaded as the address asked.
+    // Refused before, shown now: loaded as the address asked, but
+    // reported by nobody. It is a recheck's doing, minutes into the page,
+    // and a report from it would say the visitor was still at the globe;
+    // only the first minute's window keeps that off the wire otherwise.
     if (!shown) {
-      showDataset(id)
+      showDataset(id, 0, monotonicMs(), true)
       return
     }
     noticeFor.set(shown, state.notice)
@@ -373,8 +376,10 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
   }
 
   /** `startedMs` is when the address asked for the dataset, kept across
-   *  retries so a load time counts from there, not from the last retry. */
-  const showDataset = (id: string | null, attempt = 0, startedMs = monotonicMs()): void => {
+   *  retries so a load time counts from there, not from the last retry.
+   *  `quiet` reports nothing, for this load or its retries: a recheck's
+   *  load of a dataset the node stopped refusing. */
+  const showDataset = (id: string | null, attempt = 0, startedMs = monotonicMs(), quiet = false): void => {
     const mine = ++generation
     cancelRetry()
     if (id === null) {
@@ -397,7 +402,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
         if (outcome === 'superseded') return
         if (outcome === 'shown') {
           const loadMs = monotonicMs() - startedMs
-          report(t => t.datasetShown(found.dataset, loadMs))
+          if (!quiet) report(t => t.datasetShown(found.dataset, loadMs))
           scheduleRecheck(id, mine)
           return
         }
@@ -408,7 +413,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
       if (mine !== generation || disposed) return
       logger.error(`[Output] could not show dataset ${id}:`, failure)
       // The first failure of each address, not its retries.
-      if (attempt === 0) report(t => t.datasetFailed(failure))
+      if (attempt === 0 && !quiet) report(t => t.datasetFailed(failure))
       // The live Earth, so every copy at one globe agrees on what it
       // could not show.
       await apply(null)
@@ -416,7 +421,7 @@ export function createWebOutput(deps: WebOutputDeps): WebOutput {
       const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]
       retryTimer = setTimer(() => {
         retryTimer = null
-        if (mine === generation && !disposed) showDataset(id, attempt + 1, startedMs)
+        if (mine === generation && !disposed) showDataset(id, attempt + 1, startedMs, quiet)
       }, delay)
     })()
   }
