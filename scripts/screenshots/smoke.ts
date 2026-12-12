@@ -508,8 +508,17 @@ const checks: Check[] = [
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
       const embedHits = await noticeHits(page)
       assert(embedHits.every(h => h === 'notice'), `nothing should cover the notice in an embed: ${embedHits.join(', ')}`)
+      // Without chat=1 the embed hides Orbit's button, and the "Ask the
+      // Docent about …" prompt with it. The app marks the button shown
+      // (which embed.css overrides) just before it decides on the
+      // prompt, so once it is marked the decision has been made.
+      await page.locator('#chat-trigger.visible').waitFor({ state: 'attached' })
+      assert(await page.locator('#chat-dataset-prompt').isHidden(), 'a minimal embed should show no dataset prompt')
 
       await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?layout=2h`)
+      // Outside an embed the same load shows it, so the check above is
+      // not passing for some other reason.
+      await page.locator('#chat-dataset-prompt').waitFor({ state: 'visible' })
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
       await page.locator('.viewport-indicator--noticed').waitFor({ state: 'visible' })
       const noticed = await page.locator('.viewport-indicator--noticed').count()

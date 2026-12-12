@@ -457,11 +457,25 @@ export function notifyDatasetChanged(dataset: Dataset | null): void {
   // visitor's stored conversation with an empty one.
   if (!orbitAvailable) return
   saveSession()
-  if (dataset && !isOpen) {
+  if (dataset && !isOpen && !embedHidesChat()) {
     showDatasetPrompt(dataset)
   } else {
     dismissDatasetPrompt()
   }
+}
+
+/**
+ * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
+ * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
+ * rest of the page load. The dataset prompt follows the button, so a
+ * minimal embed offers no way into Orbit its host did not ask for, and
+ * the prompt, which is not reachable by keyboard, is never the only one.
+ * Read from the body classes rather than the address so it changes when
+ * they do.
+ */
+function embedHidesChat(): boolean {
+  const body = document.body.classList
+  return body.contains('embed-mode') && !body.contains('embed-show-chat')
 }
 
 /**

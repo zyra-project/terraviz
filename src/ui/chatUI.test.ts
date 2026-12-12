@@ -583,6 +583,40 @@ describe('notifyDatasetChanged', () => {
     const prompt = document.getElementById('chat-dataset-prompt')
     expect(prompt?.classList.contains('hidden')).toBe(true)
   })
+
+  describe('in an embed', () => {
+    const dataset = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
+    const prompt = () => document.getElementById('chat-dataset-prompt')!
+    // Orbit's open state is module state, and the test above leaves it open.
+    beforeEach(() => closeChat())
+    afterEach(() => document.body.classList.remove('embed-mode', 'embed-show-chat'))
+
+    it('shows no prompt where the embed hides Orbit\'s button (no chat=1)', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      expect(prompt().textContent).toBe('')
+    })
+
+    it('shows the prompt with chat=1', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode', 'embed-show-chat')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+
+    it('shows the prompt once an offer has shown the button', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      offerChat()
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+
+  })
 })
 
 describe('a node with Orbit turned off (setOrbitAvailable)', () => {
