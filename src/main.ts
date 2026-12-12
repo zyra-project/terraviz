@@ -1089,7 +1089,8 @@ class InteractiveSphere {
   /** The 3D terrain under a panel's volume, for its chip and controls:
    *  the factor the panel's globe draws terrain at (the other half of
    *  the vertical scale), and whether the volume's floor stands on it,
-   *  which only a volume with a surface tile's does (open question 15). */
+   *  which only a volume with a surface tile's does; the chip says
+   *  when one does not (open question 15). */
   private volumeTerrain(slot: number): VolumeTerrain {
     return {
       factor: this.viewports.getRendererAt(slot)?.terrainExaggeration() ?? 0,

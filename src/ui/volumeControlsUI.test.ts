@@ -24,8 +24,10 @@ import {
   renderVolumeLegend,
   volumeChipDescription,
   volumeChipLabel,
+  volumeChipSpokenLabel,
   volumeHeights,
   volumeTerrainComparison,
+  volumeTerrainNote,
   VOLUME_OPACITY_RANGE,
 } from './volumeControlsUI'
 
@@ -119,13 +121,48 @@ describe('the chip', () => {
     expect(says(Number.NaN)).toBeNull()
   })
 
-  it('gives an unlifted volume the terrain’s factor and no comparison', () => {
+  it('says an unlifted volume over terrain starts at sea level, with no comparison', () => {
+    // Open question 15, decided 12 December 2026: draw it, and say so
+    // on the chip, so a screenshot carries it.
     const unlifted = { factor: 5, lifted: false }
-    expect(volumeChipLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50 · 0–12 km · Terrain ×5')
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50 · 0–12 km · drawn from sea level · Terrain ×5')
+    expect(volumeChipSpokenLabel(view(), BASE, HEIGHTS, unlifted)).toBe('Heights ×50, 0 to 12 km, drawn from sea level, Terrain ×5')
     expect(volumeTerrainComparison(view(), unlifted)).toBeNull()
     expect(volumeChipDescription(view(), HEIGHTS, unlifted)).toBe(
-      'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. The 3D terrain is drawn 5 times its true scale.',
+      'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. The 3D terrain is drawn 5 times its true scale. '
+        + "Its heights are measured from the ground, but this dataset does not carry the ground's elevation, so with 3D terrain on they are drawn from sea level. "
+        + 'Near mountains that puts the 3D layer too low: its levels are drawn into the mountainsides, more of them the lower the Heights factor.',
     )
+    // The qualifier is a part of its own, so the chip wraps before it,
+    // and the button's name carries it in the same order.
+    const chip = renderVolumeChip({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, terrain: unlifted, onOpen: () => {} })
+    expect([...chip.querySelectorAll('.panel-volume-chip-part')].map((p) => p.textContent)).toEqual([
+      'Heights ×50 · 0–12 km',
+      'drawn from sea level',
+      'Terrain ×5',
+    ])
+    expect(chip.getAttribute('aria-label')?.startsWith('Heights ×50, 0 to 12 km, drawn from sea level, Terrain ×5')).toBe(true)
+    // With terrain off it is any other volume's chip.
+    const off = { factor: 0, lifted: false }
+    expect(volumeChipLabel(view(), BASE, HEIGHTS, off)).toBe('Heights ×50 · 0–12 km')
+    expect(volumeTerrainNote(view(), off)).toBeNull()
+  })
+
+  it('writes the sea-level note in the controls for an unlifted volume', () => {
+    const root = openVolumeControls({
+      view: view(),
+      baseDensityPerKm: BASE,
+      initialView: view(),
+      tilted: () => false,
+      onChange: () => {},
+      onTilt: () => {},
+      terrain: () => ({ factor: 5, lifted: false }),
+    })
+    const note = root.querySelector<HTMLElement>('.volume-controls-terrain')!
+    expect(note.hidden).toBe(false)
+    expect(note.textContent).toContain('drawn from sea level')
+    expect(root.getAttribute('aria-describedby')).toBe(note.id)
+    closeVolumeControls()
   })
 
   it('names a chip over terrain with the terrain’s factor, after the visible words, and wraps only between parts', () => {
