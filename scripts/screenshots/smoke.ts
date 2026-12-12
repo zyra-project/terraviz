@@ -1075,32 +1075,47 @@ const checks: Check[] = [
       const card = page.locator('.publisher-nodeprofile-notices')
       const entry = card.locator(`[data-notice-id="${DATA_NOTICE_ID}"]`)
       await entry.waitFor({ timeout: 15_000 })
-      // The drawer opens beside the entry, focused on its search, and
-      // lists the undecided datasets first.
+      // The drawer opens inside the entry, focused on its heading, and
+      // lists only the undecided datasets until told otherwise.
       const open = entry.getByRole('button', { name: 'Assign to datasets…' })
       await open.click()
       assert((await open.getAttribute('aria-expanded')) === 'true', 'the drawer button should say it is open')
-      const drawer = card.getByRole('region')
+      const drawer = entry.locator('[id$="-drawer"]')
       await drawer.locator('input[type="search"]').waitFor()
+      const focusedHeading = await page.evaluate(() => document.activeElement?.id ?? '')
+      assert(focusedHeading.endsWith('-drawer-heading'), `focus should land on the drawer's heading, not ${focusedHeading}`)
       const picks = drawer.locator('input[type="checkbox"][id*="-pick-"]')
       await picks.first().waitFor({ timeout: 10_000 })
       const assign = drawer.locator('.publisher-nodeprofile-notice-assign')
-      assert(await assign.isDisabled(), 'Assign should wait for a pick')
+      assert((await assign.getAttribute('aria-disabled')) === 'true', 'Assign should wait for a pick')
       await picks.first().check()
       await assign.click()
       await card.getByRole('status').filter({ hasText: 'Assigned to 1 dataset.' }).waitFor({ timeout: 5_000 })
       await drawer.waitFor({ state: 'detached', timeout: 5_000 })
       // The usage count opens the datasets list filtered to the notice,
-      // every lifecycle under All, with the column naming it.
+      // every lifecycle under All, with the column naming it. The
+      // fixture answers every list alike, so the request is what proves
+      // the filter reached the server.
+      const filtered = page.waitForRequest(req => {
+        const url = new URL(req.url())
+        return url.pathname === '/api/v1/publish/datasets' && url.searchParams.get('notice') === DATA_NOTICE_ID
+      })
       await entry.getByRole('link', { name: 'Assigned to 2 datasets' }).click()
       await page.waitForURL(url => url.pathname === '/publish/datasets' && url.searchParams.get('notice') === DATA_NOTICE_ID)
+      const listed = new URL((await filtered).url())
+      assert(!listed.searchParams.has('status'), 'a notice filter alone should ask for every lifecycle')
       const filter = page.locator('#publisher-datasets-notice-filter')
       await filter.waitFor({ timeout: 15_000 })
       assert((await filter.inputValue()) === DATA_NOTICE_ID, 'the filter should show the notice the link named')
       const active = page.locator('.publisher-tab-active')
       assert((await active.textContent()) === 'All', 'a notice filter alone should list every lifecycle')
       await page.locator('.publisher-cell-notice', { hasText: 'RESEARCH PURPOSES ONLY' }).first().waitFor()
-      await page.locator('.publisher-cell-notice', { hasText: 'Not decided' }).first().waitFor()
+      // Another filter applies on its button, and focus comes back to it.
+      await filter.selectOption('undecided')
+      assert(new URL(page.url()).searchParams.get('notice') === DATA_NOTICE_ID, 'choosing an option alone should not reload the list')
+      await page.locator('#publisher-datasets-notice-apply').click()
+      await page.waitForURL(url => url.searchParams.get('notice') === 'undecided')
+      await page.waitForFunction(() => document.activeElement?.id === 'publisher-datasets-notice-filter', null, { timeout: 5_000 })
     },
   },
   {

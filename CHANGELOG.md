@@ -41,8 +41,8 @@ migration 0062, the portal looks as it did before.
   choice only when it changed, so a form loaded before another admin
   assigned a notice can't take that notice off.
 - **The datasets list and detail:** a *Data notice* column and filter
-  (each notice, *No notice*, *Not decided*), and a row on the detail
-  page. `?notice=` in the address filters the list across every
+  (each notice, *No notice*, *Not decided*, applied with its *Apply*
+  button), and a row on the detail page. `?notice=` in the address filters the list across every
   lifecycle under an *All* tab: *Not decided* is the worklist for a
   node's existing datasets.
 - **API (additive):** `GET /api/v1/publish/datasets` takes

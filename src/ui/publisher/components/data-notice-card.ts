@@ -1155,7 +1155,9 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           finish(elsewhere, [entryButtonId('assign', entry.id)], {
             text: plural(
               assigned,
-              { one: 'publisher.dataNotices.drawer.done.one', other: 'publisher.dataNotices.drawer.done.other' },
+              noticeId === null
+                ? { one: 'publisher.dataNotices.drawer.doneNone.one', other: 'publisher.dataNotices.drawer.doneNone.other' }
+                : { one: 'publisher.dataNotices.drawer.done.one', other: 'publisher.dataNotices.drawer.done.other' },
               { count: assigned },
             ),
           })

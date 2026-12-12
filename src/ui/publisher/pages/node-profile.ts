@@ -82,9 +82,11 @@ const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 export interface NodeProfilePageOptions {
   fetchFn?: typeof fetch
   navigate?: (url: string) => void
-  /** Fetch for the data notice library card's reads and writes.
-   *  Defaults to `fetchFn`; tests inject one to stub the library
-   *  without touching the profile's own requests. */
+  /** Fetch for the data notice library card's reads and writes. Not
+   *  `fetchFn`: left out, the card uses the library module's own
+   *  (`fetchDataNoticeLibrary`'s test override, else the global fetch),
+   *  so tests stub the library without touching the profile's own
+   *  requests. */
   noticeFetchFn?: typeof fetch
   /** In-portal navigation for the card's count links (SPA routing,
    *  not a full page load). */

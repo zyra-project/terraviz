@@ -819,7 +819,7 @@ describe('renderDatasetsPage: data notices', () => {
     window.history.replaceState(null, '', '/publish/datasets?notice=NOTICE-GONE')
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ datasets: [], next_cursor: null }))
     await render(mount, { fetchFn: fetchFn as unknown as typeof fetch, fetchCounts: false })
-    expect(mount.querySelector('.publisher-empty-message')!.textContent).toContain('data notice choice')
+    expect(mount.querySelector('.publisher-empty-message')!.textContent).toContain('have that data notice')
     const select = mount.querySelector<HTMLSelectElement>('#publisher-datasets-notice-filter')!
     // An entry the library no longer holds still reads as chosen.
     expect(select.value).toBe('NOTICE-GONE')

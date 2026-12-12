@@ -175,11 +175,7 @@ describe('a new dataset', () => {
     const { root, fetchFn } = await mountReady({ mode: 'create' })
     expect(select(root)!.value).toBe('undecided')
     expect(root.querySelector('.publisher-form-notice-preview-none')?.textContent).toContain('no notice')
-    expect(readinessLabels(root).find(l => l.includes('Data notice decided'))).toBeDefined()
-    const item = Array.from(root.querySelectorAll('.publisher-form-readiness-item')).find(li =>
-      li.textContent?.includes('Data notice decided'),
-    )
-    expect(item?.classList.contains('is-pending')).toBe(true)
+    expect(noticeReadiness(root)?.classList.contains('is-pending')).toBe(true)
     root.querySelector<HTMLInputElement>('#dataset-title')!.value = 'A title'
     root.querySelector<HTMLInputElement>('#dataset-title')!.dispatchEvent(new Event('change'))
     save(root)
@@ -192,10 +188,7 @@ describe('a new dataset', () => {
     const { root } = await mountReady({ mode: 'create' })
     choose(root, 'undecided')
     expect(select(root)!.options[0].textContent).toBe('Not decided (showing the default)')
-    const item = Array.from(root.querySelectorAll('.publisher-form-readiness-item')).find(li =>
-      li.textContent?.includes('Data notice decided'),
-    )
-    expect(item?.classList.contains('is-ready')).toBe(true)
+    expect(noticeReadiness(root)?.classList.contains('is-ready')).toBe(true)
   })
 })
 

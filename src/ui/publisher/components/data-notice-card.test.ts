@@ -110,6 +110,9 @@ const OTHER = noticeEntry({
   usage: 0,
 })
 
+const TIMING =
+  'Pages opened after a change show it within about five minutes; a page already open, such as a kiosk, may keep the old wording until it reloads.'
+
 const button = (root: HTMLElement, scope: string, text: string): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>(`${scope} button`)].find(b => b.textContent === text)!
 
@@ -160,7 +163,7 @@ describe('buildDataNoticeCard', () => {
       n => !n.closest('.publisher-notice-preview'),
     )
     expect(controls).toHaveLength(0)
-    expect(card.textContent).toContain('Only an admin can change data notices.')
+    expect(card.textContent).toContain('Only an admin can change this library.')
     expect(card.textContent).toContain('show the default notice. 4 datasets are undecided.')
     // The preview still shows what visitors get.
     expect(card.querySelector('.publisher-nodeprofile-notice-preview')!.hasAttribute('hidden')).toBe(false)
@@ -190,11 +193,11 @@ describe('buildDataNoticeCard', () => {
     const confirm = vi.fn(() => true)
     const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn, confirm }))
     button(card, '[data-notice-id="NOTICE-EXP"]', 'Delete').click()
-    expect(confirm).toHaveBeenCalledWith('Delete the notice "EXPERIMENTAL"? No dataset uses it.')
+    expect(confirm).toHaveBeenCalledWith('Delete the notice “EXPERIMENTAL”? No dataset uses it.')
     await until(() => card.querySelector('[role="status"]')!.textContent !== '', 'the delete to finish')
     expect(server.sent.find(s => s.method === 'DELETE')!.url).toBe('/api/v1/publish/data-notices/NOTICE-EXP')
     expect(card.querySelector('[data-notice-id="NOTICE-EXP"]')).toBeNull()
-    expect(card.querySelector('[role="status"]')!.textContent).toBe('Deleted "EXPERIMENTAL".')
+    expect(card.querySelector('[role="status"]')!.textContent).toBe('Deleted “EXPERIMENTAL”.')
     expect(document.activeElement?.id).toMatch(/-heading$/)
   })
 
@@ -404,7 +407,7 @@ describe('buildDataNoticeCard', () => {
     assign.click()
     await until(() => card.querySelector('[role="region"]') === null, 'the drawer to close')
     expect(server.sent.find(s => s.url.endsWith('/assign'))!.body).toEqual({ datasetIds: ['DS-B'], noticeId: 'NOTICE-GSL' })
-    expect(status(card).textContent).toBe('Assigned to 1 dataset. Visitors see the change within about five minutes.')
+    expect(status(card).textContent).toBe(`Assigned to 1 dataset. ${TIMING}`)
     expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-GSL"]', 'Assign to datasets…'))
   })
 
@@ -449,7 +452,7 @@ describe('buildDataNoticeCard: state, focus and late answers', () => {
     button(card, '.publisher-nodeprofile-notice-editor', 'Save notice').click()
     await until(() => line.textContent !== '', 'the save')
     expect(status(card)).toBe(line)
-    expect(line.textContent).toBe('Saved. Visitors see the change within about five minutes.')
+    expect(line.textContent).toBe(`Saved. ${TIMING}`)
     // Focus goes back to the button that opened the editor.
     expect(document.activeElement).toBe(button(card, '[data-notice-id="NOTICE-EXP"]', 'Edit'))
   })

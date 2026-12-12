@@ -294,7 +294,7 @@ describe('renderNodeProfilePage', () => {
       }),
     })
     const card = mount.querySelector('.publisher-nodeprofile-notices')!
-    expect(card.textContent).toContain('Only an admin can change data notices.')
+    expect(card.textContent).toContain('Only an admin can change this library.')
     expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).not.toContain('Add a notice')
   })
 

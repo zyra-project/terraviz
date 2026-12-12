@@ -204,17 +204,34 @@ code settled something, or differs from this plan's wording:
   glyph in the strip's colour, and the one live preview under the
   editor draws the chosen icon in a real strip, rather than three
   sample strips side by side.
-- **The drawer is a region under the entries, not a modal.** It reads
-  every lifecycle (a draft needs a decision before it can publish as
-  much as a live row does), the undecided ones by default, lists up
-  to 50 at a time with a title search, and offers the entry or *No
-  notice*. Delete is disabled up front with its reason beside it (in
-  use, or the default undecided datasets show), and asks before it
-  deletes.
+- **The drawer is a region inside its entry, not a modal.** It opens
+  under the entry it assigns, focused on its heading. It reads every
+  lifecycle (a draft needs a decision before it can publish as much as
+  a live row does), only the undecided ones by default, 200 rows a
+  page and strictly (a failed page is a failed read, and a read the
+  page cap stopped says so), lists up to 50 at a time with a title
+  search, and offers the entry or *No notice*. Delete is disabled up
+  front with its reason beside it (in use, or the default undecided
+  datasets show), and asks before it deletes.
+- **The card keeps its own state and focus.** The draft, the drawer
+  and the undecided pick are the card's, so a repaint for one save
+  redraws the rest as the admin left it, and a write that answers late
+  does not pull focus out of an editor or drawer the admin has since
+  opened. Its one status line sits near the top, outside the repainted
+  part. The undecided option will not save when the node's settings
+  could not be read, since it sends `output` back as read.
+- **Wording.** The undecided choice reads *Show no notice* (this plan
+  says *Show nothing* above), to match *No notice* in the dataset
+  form, and its legend is *Undecided datasets*. Every "within about
+  five minutes" says that a page already open, such as a kiosk, may
+  keep the old wording until it reloads.
 - **`?notice=` alone lists every lifecycle**, under an *All* tab that
   exists only while a notice filter is set. That is what the card's
-  usage links open. A tab keeps the filter, the tab counts are counted
-  within it, and a malformed value is ignored rather than sent. On
+  usage links open. A tab the address named keeps the filter; on a tab
+  that only defaulted to Drafts, a filter opens *All*. The filter
+  applies on an *Apply* button rather than on the select's change. The
+  tab counts are counted within it, and a malformed value is ignored
+  rather than sent. On
   the server, an invalid value is a 400 `invalid_notice`, and a
   filter on a node without 0062 is a 503 `migration_missing` while
   the unfiltered list keeps working.
@@ -1418,8 +1435,8 @@ placeholder globe is not the data the notice describes.
   how many datasets use it. *Assign to datasets…* opens a drawer with
   catalog search (reusing the Events tab's `dataset-search.ts`) to
   give many datasets that notice, or *No notice*, at once. Above the
-  entries, the node's choice for undecided datasets: *Show nothing* or
-  *Show the default notice*, with the count of undecided datasets it
+  entries, the node's choice for undecided datasets: *Show nothing*
+  (*Show no notice* as built) or *Show the default notice*, with the count of undecided datasets it
   affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)),
   and *Show datasets with a notice on the output page*
   ([The output page](#the-output-page-and-second-life)).
