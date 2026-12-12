@@ -154,14 +154,22 @@ export interface VolumeTerrain {
   /** The factor the globe draws its 3D terrain at; 0 with terrain off. */
   factor: number
   /** Whether the volume's floor stands on that terrain (its layout has a
-   *  surface tile). Only then do the two factors compare: a floor left
-   *  at sea level is open question 15 in docs/VOLUMETRIC_DATA_PLAN.md. */
+   *  surface tile). Only then do the two factors compare. A floor left
+   *  at sea level is disclosed instead: the chip's span says "from sea
+   *  level" and its description says what that does near mountains
+   *  (open question 15 in docs/VOLUMETRIC_DATA_PLAN.md, decided). */
   lifted: boolean
 }
 
 /** Whether there is 3D terrain to disclose. */
 const terrainShown = (terrain?: VolumeTerrain): terrain is VolumeTerrain =>
   !!terrain && Number.isFinite(terrain.factor) && terrain.factor > 0
+
+/** Whether 3D terrain is on under a volume that cannot stand on it: its
+ *  heights are drawn from sea level, so the mountains rise through its
+ *  lowest levels. */
+const unliftedOverTerrain = (terrain?: VolumeTerrain): boolean =>
+  terrainShown(terrain) && !terrain.lifted
 
 /** The chip's parts, each said whole: the exaggeration and the span it
  *  applies to, the terrain's factor while 3D terrain is on (the other
@@ -172,7 +180,9 @@ function chipParts(view: VolumeView, baseDensityPerKm: number, heights: VolumeHe
   const span = { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) }
   const gain = opacityGain(view, baseDensityPerKm)
   return {
-    heights: spoken ? t('volume.chip.heightsSpoken', span) : t('volume.chip.heights', span),
+    heights: unliftedOverTerrain(terrain)
+      ? (spoken ? t('volume.chip.heightsFromSeaSpoken', span) : t('volume.chip.heightsFromSea', span))
+      : (spoken ? t('volume.chip.heightsSpoken', span) : t('volume.chip.heights', span)),
     terrain: terrainShown(terrain) ? t('volume.chip.terrain', { factor: factor(terrain.factor) }) : null,
     opacity: gain === 1 ? null : t('volume.chip.opacity', { factor: factor(gain) }),
   }
@@ -272,7 +282,10 @@ export function volumeTerrainComparison(view: VolumeView, terrain?: VolumeTerrai
 }
 
 /** The terrain's own sentence and the comparison, for the chip's
- *  description and the controls' note; `null` with terrain off. */
+ *  description and the controls' note; `null` with terrain off. A
+ *  volume with no ground height gets, in the comparison's place, what
+ *  terrain does to it: there is nothing to compare, since its floor is
+ *  not the terrain's. */
 export function volumeTerrainNote(view: VolumeView, terrain?: VolumeTerrain): string | null {
   if (!terrainShown(terrain)) return null
   const ground = plural(
@@ -280,7 +293,9 @@ export function volumeTerrainNote(view: VolumeView, terrain?: VolumeTerrain): st
     { one: 'volume.chip.description.terrain.one', other: 'volume.chip.description.terrain.other' },
     { factor: factor(terrain.factor) },
   )
-  const comparison = volumeTerrainComparison(view, terrain)
+  const comparison = terrain.lifted
+    ? volumeTerrainComparison(view, terrain)
+    : t('volume.chip.description.seaLevel')
   return comparison === null ? ground : t('volume.chip.description.terrainAndComparison', { terrain: ground, comparison })
 }
 
