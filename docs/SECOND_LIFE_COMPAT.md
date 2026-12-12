@@ -1915,7 +1915,10 @@ driven by its owner in chat, with none of the visitor controls.
     - `noticeLabel` and `noticeText` are the dataset's data notice
       (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d), such as "RESEARCH
       PURPOSES ONLY" and its paragraph, or `""` for a dataset with
-      none. Added in December 2026, before any script read them. The
+      none. Added in December 2026, and read by the info script from
+      the same change: the label on its floating text under the title,
+      the notice first in "About" (the exhibit README's "Data
+      notices"). The
       notice is resolved as the catalog resolves it, the node's default
       for an undecided dataset included, and sent as the operator wrote
       it: plain text, never read as markup, with only what a script
