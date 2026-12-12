@@ -457,11 +457,26 @@ export function notifyDatasetChanged(dataset: Dataset | null): void {
   // visitor's stored conversation with an empty one.
   if (!orbitAvailable) return
   saveSession()
-  if (dataset && !isOpen) {
+  if (dataset && !isOpen && !embedHidesChat()) {
     showDatasetPrompt(dataset)
   } else {
     dismissDatasetPrompt()
   }
+}
+
+/**
+ * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
+ * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
+ * rest of the page load. The dataset prompt follows the button, so a
+ * dataset or tour embed offers no way into Orbit its host did not ask
+ * for (a catalog embed keeps the browse panel's Ask Orbit button), and
+ * the prompt, which is not reachable by keyboard, is never the only one.
+ * Read from the body classes rather than the address so it changes when
+ * they do.
+ */
+function embedHidesChat(): boolean {
+  const body = document.body.classList
+  return body.contains('embed-mode') && !body.contains('embed-show-chat')
 }
 
 /**
@@ -2572,9 +2587,9 @@ export function chatWouldCoverNotice(): boolean {
  *
  * The button is shown in an embed too, as `offerChat` shows it: an
  * embed without `chat=1` hides it, yet Orbit can be open there, from
- * `orbit=open`, the dataset prompt or a catalog embed's chat button,
- * and closing it would otherwise take it away with the conversation
- * in it.
+ * `orbit=open` or a catalog embed's chat button, and closing it would
+ * otherwise take it away with the conversation in it. (The dataset
+ * prompt is not a way in there: it follows the button, `embedHidesChat`.)
  */
 export function yieldToNotice(): void {
   if (!isOpen || !chatWouldCoverNotice()) return

@@ -508,9 +508,25 @@ const checks: Check[] = [
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
       const embedHits = await noticeHits(page)
       assert(embedHits.every(h => h === 'notice'), `nothing should cover the notice in an embed: ${embedHits.join(', ')}`)
+      // Without chat=1 the embed hides Orbit's button, and the "Ask the
+      // Docent about …" prompt with it. The notice above proves the
+      // dataset loaded, and a URL load marks the button shown (which
+      // embed.css overrides) in the same synchronous block that decides
+      // on the prompt, so once it is marked the decision has been made.
+      // The prompt's text, not its visibility, is asserted: dismissing
+      // it never clears the text, so an empty prompt on a fresh page
+      // means it was never shown, not that it was shown and taken down.
+      await page.locator('#chat-trigger.visible').waitFor({ state: 'attached' })
+      const promptText = () => page.locator('#chat-dataset-prompt').evaluate(el => el.textContent ?? '')
+      assert(await promptText() === '', 'a minimal embed should show no dataset prompt')
 
       await gotoApp(page, `/dataset/${NOTICE_DATASET_ID}?layout=2h`)
       await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      // Outside an embed the same dataset fills it, so the check above
+      // is not passing for some other reason. Text again, so the
+      // prompt's 8 s auto-hide cannot race the check.
+      await page.locator('#chat-trigger.visible').waitFor({ state: 'attached' })
+      assert(await promptText() !== '', 'outside an embed the dataset prompt should be shown')
       await page.locator('.viewport-indicator--noticed').waitFor({ state: 'visible' })
       const noticed = await page.locator('.viewport-indicator--noticed').count()
       assert(noticed === 1, `one panel's indicator should carry the notice, not ${noticed}`)

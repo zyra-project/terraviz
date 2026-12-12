@@ -17,7 +17,10 @@
  * This is a purely presentational mode: it applies body classes and
  * lets `src/styles/embed.css` hide the chrome. Nothing is torn out
  * of the boot path, so an embed and a full app load are the same
- * code with a different CSS surface.
+ * code with a different CSS surface. One piece of chrome reads the
+ * classes in code instead: Orbit's dataset prompt (`chatUI.ts`,
+ * `embedHidesChat`), which a stylesheet could hide but not keep from
+ * filling its status region.
  *
  * Grammar and the full flag list: `docs/EMBED_URL_GRAMMAR.md`.
  * Consumer context: `docs/WORDPRESS_INTEGRATION_PLAN.md` §3.
