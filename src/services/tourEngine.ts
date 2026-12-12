@@ -26,8 +26,10 @@ import type {
   ShowPopupHtmlTaskParams, AddPlacemarkTaskParams,
 } from '../types'
 import { syncToolsMenuState } from '../ui/toolsMenuUI'
+import { t } from '../i18n'
 import {
   showTourTextBox, hideTourTextBox, hideAllTourTextBoxes, updateTourProgress,
+  tourCaptionText, tourStepCounterText,
   showTourImage, hideTourImage, hideAllTourImages,
   showTourVideo, hideTourVideo, hideAllTourVideos,
   showTourPopup, hideTourPopup, hideAllTourPopups,
@@ -164,6 +166,18 @@ export class TourEngine {
   // loop to skip its normal index++ at the bottom of the iteration.
   private indexOverridden = false
 
+  // The position Previous or Next owes the visitor, waiting to be said
+  // unless the section it resumed says something first.
+  private owedPosition: ReturnType<typeof setTimeout> | null = null
+
+  // Whether a run loop is alive, so play() never starts a second.
+  private loopRunning = false
+
+  // Releases an in-flight `question` task. A question resolves only
+  // through its overlay's Continue button, so when prev() or cleanup()
+  // takes the overlay away, this is what lets the run loop move on.
+  private abandonQuestion: (() => void) | null = null
+
 
   // Active audio element for playAudio/stopAudio
   private activeAudio: HTMLAudioElement | null = null
@@ -263,7 +277,21 @@ export class TourEngine {
       this.taskStartedAt = this.tourStartedAt
       this.emitStarted()
     }
-    await this.runLoop()
+    // Paused with no waiter means pause() landed while a task was still
+    // running, and the loop that started it is awaiting it. That loop
+    // reads the state when the task lands, and honours any index
+    // next() or prev() set meanwhile, so it is the one to resume.
+    // Starting another here ran every later task twice: each caption
+    // shown and said twice, and, once resume waits were released
+    // together (`waitForResume`), two loops to the end of the tour and
+    // two `onTourEnd` calls.
+    if (this.loopRunning) return
+    this.loopRunning = true
+    try {
+      await this.runLoop()
+    } finally {
+      this.loopRunning = false
+    }
   }
 
   /** Pause the tour. If currently executing a flyTo or timed pause, it will
@@ -274,6 +302,23 @@ export class TourEngine {
     this.pauseStartedAt = Date.now()
     this.emitPaused('user')
     updateTourPlayState(false)
+  }
+
+  /**
+   * Wait for play / next / prev / stop to release the tour.
+   *
+   * Two waits can stand at once. An `asynchronous` playAudio is not
+   * awaited, so when the browser blocks it, its `pauseAndWait` and the
+   * run loop's own paused wait both sit on the one resolver. Each used
+   * to overwrite the other: Continue then released only the last, so
+   * the blocked audio was never retried, or the run loop never woke
+   * and the tour hung. Releasing them together keeps both.
+   */
+  private waitForResume(): Promise<void> {
+    return new Promise<void>(resolve => {
+      const earlier = this.resumeResolver
+      this.resumeResolver = earlier ? () => { earlier(); resolve() } : resolve
+    })
   }
 
   /** Cancel any active pauseSeconds timer and resolve its promise. */
@@ -302,6 +347,7 @@ export class TourEngine {
     this.index++
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
+    this.owePosition()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -355,6 +401,12 @@ export class TourEngine {
     this.index = segmentStart
     this.indexOverridden = true
     updateTourProgress(this.index, this.tasks.length)
+    this.owePosition()
+    // The overlays just went, a question's with them. Without this the
+    // run loop kept awaiting an answer nobody could give: before the
+    // loop guard in play(), a second loop papered over it when the
+    // tour was paused; with it, or while playing, the tour stalled.
+    this.abandonQuestion?.()
 
     if (this.resumeResolver) {
       this._state = 'playing'
@@ -380,6 +432,8 @@ export class TourEngine {
 
   /** Clean up all tour-created overlays and media. */
   private cleanup(): void {
+    this.cancelOwedPosition()
+    this.abandonQuestion?.()
     hideAllTourTextBoxes()
     hideAllTourImages()
     hideAllTourVideos()
@@ -408,7 +462,7 @@ export class TourEngine {
       if (this.isStopped()) return
       if (this._state === 'paused') {
         // Wait for resume (next/prev/play will resolve this)
-        await new Promise<void>(resolve => { this.resumeResolver = resolve })
+        await this.waitForResume()
         if (this.isStopped()) return
         // next()/prev() already set the index — restart iteration
         if (this.indexOverridden) {
@@ -448,6 +502,72 @@ export class TourEngine {
     this.emitEnded('completed')
     this.cleanup()
     this.callbacks.onTourEnd()
+  }
+
+  // ── Screen-reader announcements ────────────────────────────────────
+  //
+  // What a screen-reader user hears while a tour plays, through the
+  // host's polite live region (`callbacks.announce`):
+  //
+  // - each caption as it appears, since the overlay container is not
+  //   a live region and nothing moves focus to it;
+  // - the position and the pause together at each pause that waits
+  //   for the Continue button (`pauseForInput`, and audio the browser
+  //   would not start without a press). A `question` task also waits
+  //   for the visitor and says nothing yet;
+  // - the new position after Previous or Next, unless the section it
+  //   resumed says something first (`owePosition`).
+  //
+  // Never the position from the run loop's per-task updates. The
+  // counter counts tasks, including camera moves and loads nobody
+  // sees, so announcing those would read "Step 4 of 42, Step 5 of
+  // 42…" over the captions. Any position said is read when it is
+  // said, so it is the one the visible counter shows at that moment.
+
+  /** The step counter's spoken form ("Step 5 of 42") for now. */
+  private spokenStep(): string {
+    return tourStepCounterText(this.index, this.tasks.length).spoken
+  }
+
+  /** Say a caption the tour just put on screen, as plain words. It
+   *  answers a press of Previous or Next, so it settles the position
+   *  that press owes. */
+  private announceCaption(caption: string): void {
+    const text = tourCaptionText(caption)
+    if (!text) return
+    this.cancelOwedPosition()
+    this.callbacks.announce(text)
+  }
+
+  /**
+   * After Previous or Next, owe the visitor their new position: the
+   * status message WCAG 2.1 SC 4.1.3 asks for after their own action.
+   * Only `next()` and `prev()` call this, and only the tour controls
+   * call those (the 2D bar's Previous / Next, the VR strip's).
+   *
+   * Owed rather than said at the press, because the section a press
+   * resumes often opens with a caption and a pause that run in the
+   * same turn. Said at once, a press there read "Step 18 of 93", the
+   * caption, then "… Step 20 of 93": two numbers for one press, the
+   * first never painted. So the position waits until the resumed
+   * section has run everything it can without waiting (a timer, which
+   * runs after those promise turns), and is dropped if a caption or a
+   * pause line has spoken by then. A section that opens with a camera
+   * move or a load still gets it.
+   */
+  private owePosition(): void {
+    this.cancelOwedPosition()
+    this.owedPosition = setTimeout(() => {
+      this.owedPosition = null
+      const step = this.spokenStep()
+      if (step) this.callbacks.announce(step)
+    }, 0)
+  }
+
+  private cancelOwedPosition(): void {
+    if (this.owedPosition === null) return
+    clearTimeout(this.owedPosition)
+    this.owedPosition = null
   }
 
   // ── Telemetry helpers ──────────────────────────────────────────────
@@ -639,9 +759,12 @@ export class TourEngine {
         return
 
       // Resources
-      case 'showRect':
-        showTourTextBox(value as ShowRectTaskParams)
+      case 'showRect': {
+        const params = value as ShowRectTaskParams
+        showTourTextBox(params)
+        this.announceCaption(params.caption)
         return
+      }
       case 'hideRect':
         hideTourTextBox(value as string)
         return
@@ -732,21 +855,31 @@ export class TourEngine {
   // ── Flow executors ─────────────────────────────────────────────────
 
   private async execPauseForInput(): Promise<void> {
-    await this.pauseAndWait('Tour paused — press play to continue')
+    await this.pauseAndWait('tour.announce.paused')
   }
 
   /**
    * Pause the tour and wait for the user to resume via play(). Used by
    * pauseForInput and by media executors that need a user gesture to
-   * unblock browser autoplay policies.
+   * unblock browser autoplay policies. `announcement` says why, and
+   * carries the position as its `{step}`.
    */
-  private async pauseAndWait(message: string): Promise<void> {
+  private async pauseAndWait(
+    announcement: 'tour.announce.paused' | 'tour.announce.audioBlocked',
+  ): Promise<void> {
     this._state = 'paused'
     this.pauseStartedAt = Date.now()
     this.emitPaused('pauseForInput')
     updateTourPlayState(false)
-    this.callbacks.announce(message)
-    await new Promise<void>(resolve => { this.resumeResolver = resolve })
+    // One line with the position inside it, not two. A pause usually
+    // follows its captions in the same frame, and the host's live
+    // region keeps only the last few lines one frame says
+    // (`announcePolite`), so a separate position line would cost a
+    // caption on a pause that shows several. It also settles any
+    // position Previous or Next still owes.
+    this.cancelOwedPosition()
+    this.callbacks.announce(t(announcement, { step: this.spokenStep() }))
+    await this.waitForResume()
   }
 
   private async execPauseSeconds(seconds: number): Promise<void> {
@@ -801,11 +934,16 @@ export class TourEngine {
     }
 
     return new Promise<void>(resolve => {
+      const finish = (): void => {
+        if (this.abandonQuestion === finish) this.abandonQuestion = null
+        resolve()
+      }
+      this.abandonQuestion = finish
       showTourQuestion({
         ...params,
         imgQuestionFilename: questionUrl,
         imgAnswerFilename: answerUrl,
-        onComplete: resolve,
+        onComplete: finish,
         onAnswered,
       })
     })
@@ -1041,8 +1179,12 @@ export class TourEngine {
         await audio.play()
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          // An asynchronous playAudio's refusal can land after the tour
+          // was stopped or moved on; it must not pause a stopped engine
+          // or say the line after "Tour ended".
+          if (this.isStopped() || audio !== this.activeAudio) return
           logger.warn('[Tour] Audio autoplay blocked — pausing for user gesture')
-          await this.pauseAndWait('Audio blocked by browser — press play to continue')
+          await this.pauseAndWait('tour.announce.audioBlocked')
           if (this.isStopped() || audio !== this.activeAudio) return
           await audio.play()
         } else {

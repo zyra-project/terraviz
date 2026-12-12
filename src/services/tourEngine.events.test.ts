@@ -18,30 +18,36 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // question-answer tests) and so the other tour-UI helpers used
 // by the engine are no-ops in the unit-test environment.
 let capturedQuestion: Parameters<typeof import('../ui/tourUI').showTourQuestion>[0] | null = null
-vi.mock('../ui/tourUI', () => ({
-  showTourTextBox: vi.fn(),
-  hideTourTextBox: vi.fn(),
-  hideAllTourTextBoxes: vi.fn(),
-  showTourImage: vi.fn(),
-  hideTourImage: vi.fn(),
-  hideAllTourImages: vi.fn(),
-  showTourVideo: vi.fn(),
-  hideTourVideo: vi.fn(),
-  hideAllTourVideos: vi.fn(),
-  showTourPopup: vi.fn(),
-  hideTourPopup: vi.fn(),
-  hideAllTourPopups: vi.fn(),
-  showTourQuestion: vi.fn((params) => {
-    capturedQuestion = params
-  }),
-  hideAllTourQuestions: vi.fn(),
-  showTourControls: vi.fn(),
-  hideTourControls: vi.fn(),
-  updateTourPlayState: vi.fn(),
-  showTourLegend: vi.fn(),
-  hideTourLegend: vi.fn(),
-  updateTourProgress: vi.fn(),
-}))
+vi.mock('../ui/tourUI', async (importOriginal) => {
+  // The engine's announcement text comes from these two pure helpers.
+  const actual = await importOriginal<typeof import('../ui/tourUI')>()
+  return {
+    tourCaptionText: actual.tourCaptionText,
+    tourStepCounterText: actual.tourStepCounterText,
+    showTourTextBox: vi.fn(),
+    hideTourTextBox: vi.fn(),
+    hideAllTourTextBoxes: vi.fn(),
+    showTourImage: vi.fn(),
+    hideTourImage: vi.fn(),
+    hideAllTourImages: vi.fn(),
+    showTourVideo: vi.fn(),
+    hideTourVideo: vi.fn(),
+    hideAllTourVideos: vi.fn(),
+    showTourPopup: vi.fn(),
+    hideTourPopup: vi.fn(),
+    hideAllTourPopups: vi.fn(),
+    showTourQuestion: vi.fn((params) => {
+      capturedQuestion = params
+    }),
+    hideAllTourQuestions: vi.fn(),
+    showTourControls: vi.fn(),
+    hideTourControls: vi.fn(),
+    updateTourPlayState: vi.fn(),
+    showTourLegend: vi.fn(),
+    hideTourLegend: vi.fn(),
+    updateTourProgress: vi.fn(),
+  }
+})
 
 import { TourEngine } from './tourEngine'
 import { resetForTests, __peek } from '../analytics/emitter'
