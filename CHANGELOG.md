@@ -45,8 +45,8 @@ exhibit ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)
   `truncated: true`. The public `GET /api/v1/node-profile` gains
   `dataNotices: { output: 'allow' | 'refuse' }`, left out (and not
   cached) when the node can't read it. On a node set to refuse, the
-  exhibit's card says `showable: false` for a noticed dataset, and its
-  menu and tags leave it out.
+  exhibit's card says `showable: false` and `noticeRefused: true` for a
+  noticed dataset, and its menu and tags leave it out.
 
 ## Unreleased - Data notices (Phase 1c, publisher portal)
 

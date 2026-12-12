@@ -1860,8 +1860,8 @@ driven by its owner in chat, with none of the visitor controls.
     would have cost every copy afterwards.
   - **`GET /api/exhibit/v1/datasets/{id}`, a dataset's card:**
     `{ id, page, kind, showable, title, startTime, endTime, period,
-    exactDuration, retry, credit, license, licenseText, noticeLabel,
-    noticeText, abstract, truncated }`.
+    exactDuration, retry, credit, license, licenseText, noticeRefused,
+    noticeLabel, noticeText, abstract, truncated }`.
     - `page` is the dataset's page in the main app, `/dataset/<slug>`
       or `/dataset/<id>`, which the script appends to its own node
       address. The app's link grammar can then change on the node
@@ -1928,9 +1928,16 @@ driven by its owner in chat, with none of the visitor controls.
       bytes a character is 1,800 bytes), the label goes alone,
       `noticeText` is `""` and `truncated` is true, so "About" points to
       the dataset's page for the text. A label is at most 120 bytes as
-      sent. On a node whose output page refuses noticed datasets
-      (`data_notice_output`), such a dataset's card says `showable:
-      false`, and the menu and the tags leave it out. Scripts rezzed
+      sent. Two rules a script can lean on: `noticeLabel` is never `""`
+      when the dataset has a notice (a stand-in replaces a missing
+      label), and `noticeText` is `""` beside a label only when it
+      didn't fit, and then `truncated` is true. On a node whose output
+      page refuses noticed datasets (`data_notice_output`), such a
+      dataset's card says `showable: false` and `noticeRefused: true`,
+      the reason, so a script can tell its owner without guessing;
+      `noticeRefused` is `false` on every other card, including one
+      the page couldn't show anyway. The menu and the tags leave such a
+      dataset out. Scripts rezzed
       before these keys ignore them and show no notice, so on a node
       whose exhibit shows noticed datasets, updating the info script is
       part of turning notices on.
@@ -1984,8 +1991,10 @@ driven by its owner in chat, with none of the visitor controls.
       menu script, so a page from a node deployed between 26 and 27
       October has none; when present it is never empty.
     - The datasets the output page can show: an image or video format
-      whose data reference the manifest can resolve. So no tours, no
-      `peer:` rows, and no row whose reference and format disagree.
+      whose data reference the manifest can resolve, and, on a node
+      that keeps noticed datasets off its output page, none with a data
+      notice. So no tours, no `peer:` rows, and no row whose reference
+      and format disagree.
     - Ordered as the app's browse orders the catalog: by weight, then
       by title as `localeCompare` sorts it, then by id.
     - `tag` matches a tag exactly in its canonical form (below), as the

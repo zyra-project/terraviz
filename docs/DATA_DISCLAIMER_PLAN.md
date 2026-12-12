@@ -293,25 +293,31 @@ something, or differs from this plan's wording:
   Linden viewer (`develop`) and Firestorm (`master`) both build their
   media browser's user agent in `LLViewerMedia::getCurrentUserAgent`
   as Chromium's plus `SecondLife/<version> (<channel>; <skin> skin)`.
-  The page tests `\bSecondLife\/\d`. **Still owed in-world** before a
-  node turns notices on for its exhibit: step 12 of the exhibit
-  README's smoke test checks it, and the info script's memory with a
-  full card.
+  The page tests `\bSecondLife\/\d`. **Still owed in-world**, which
+  this plan asks for before 1d ships (Rollout, and the design under
+  "The output page and Second Life"): step 12 of the exhibit README's
+  smoke test checks it, and the info script's memory with a full card.
 - **The card's label cap is 120 bytes**, and a card with a notice the
   text can't fit sends the label with `truncated: true`. Under
   `refuse` the menu and the tags leave the dataset out as well as the
   card saying `showable: false`, and a refused card still carries the
-  notice, so the info script can tell its owner why.
+  notice and says `noticeRefused: true`, so the info script can tell
+  its owner why without guessing (a dataset can be unshowable for other
+  reasons).
 - **The info script** puts the label under the title, cut only so the
   title keeps its 32 bytes, and says the notice first in *About*,
   ahead of the abstract and of an owner's notecard, which may not carry
   it. The abstract gets what the notice's text leaves of the 500
-  characters *About* gives (none under 100), so the script, with about
-  5 KB to spare at its busiest, holds no more than before. It reads the
+  characters *About* gives (none under 100), so *About* gives at most
+  640 characters of the three, against 500 before, and the script holds
+  a notice of up to 600 beside a card while reading it. It had about
+  5 KB to spare at its busiest, so step 12's memory reading, with the
+  longest notice, is a gate rather than a number. It reads the
   card once per choice, so a notice changed later reaches the floating
   text when the dataset is next chosen.
 - **The switch saves on its own**, like the undecided option, and each
-  sends the other's stored value. Its saved message says output pages
+  sends the other's stored value, so only one of the two saves is out
+  at a time. Its saved message says output pages
   follow within about five minutes, including ones already open, which
   the recheck makes true.
 - **Screenshot budget 47 to 48** (the maintainer, 2026-12-12) for
@@ -735,7 +741,9 @@ per dataset, a node-wide value says nothing about any particular
 dataset. The `legacy` catalog source it was meant as a fallback for
 serves SOS content, which GSL's notice doesn't cover. The per-dataset
 wire field meets #547's nice-to-have (API and federation consumers see
-the text), so this response is unchanged.
+the text), so this response carries no notice. Since 1d it carries the
+node's output-page setting (`dataNotices: { output }`, the 1d note
+under Status), which is a setting, not a notice.
 
 ### Publish API
 
