@@ -66,8 +66,8 @@ describe('frameCopies', () => {
   it('carries every level of a one-frame layout from its slot, inside the gutter', () => {
     const l = near8k()
     const c = frameCopies(l, 0)
-    expect(c.map(x => x.level)).toEqual(HEIGHTS.map((_, i) => i))
-    expect(c[0]).toEqual({ level: 0, x: 8, y: 8, width: 2032, height: 1008, transposed: false })
+    expect(c.map(x => x.layer)).toEqual(HEIGHTS.map((_, i) => i))
+    expect(c[0]).toEqual({ layer: 0, x: 8, y: 8, width: 2032, height: 1008, transposed: false })
     // Slot 5 is column 1, row 1.
     expect(c[5]).toMatchObject({ x: 2048 + 8, y: 1024 + 8 })
   })
@@ -76,16 +76,27 @@ describe('frameCopies', () => {
     const l = native8k()
     const f0 = frameCopies(l, 0)
     const f1 = frameCopies(l, 1)
-    expect(f0.map(x => x.level)).toEqual([0, 2, 4, 6, 8, 10, 12, 14])
-    expect(f1.map(x => x.level)).toEqual([1, 3, 5, 7, 9, 11, 13])
+    expect(f0.map(x => x.layer)).toEqual([0, 2, 4, 6, 8, 10, 12, 14])
+    expect(f1.map(x => x.layer)).toEqual([1, 3, 5, 7, 9, 11, 13])
     // Level 3 sits in frame 1, slot 1.
-    expect(f1[1]).toMatchObject({ level: 3, x: 2624 + 8, y: 8, width: 2563, height: 1186 })
+    expect(f1[1]).toMatchObject({ layer: 3, x: 2624 + 8, y: 8, width: 2563, height: 1186 })
+  })
+
+  it('carries the surface tile into the layer after the levels, with the frame that holds it', () => {
+    const one = layout({ ...JSON.parse(JSON.stringify(near8k())), surfaceTile: { at: { frame: 0, slot: 15 }, vmin: -100, vmax: 4400 } })
+    const c = frameCopies(one, 0)
+    expect(c.map(x => x.layer)).toEqual([...HEIGHTS.map((_, i) => i), HEIGHTS.length])
+    // Slot 15 is column 3, row 3.
+    expect(c[HEIGHTS.length]).toEqual({ layer: HEIGHTS.length, x: 3 * 2048 + 8, y: 3 * 1024 + 8, width: 2032, height: 1008, transposed: false })
+    const two = layout({ ...JSON.parse(JSON.stringify(native8k())), surfaceTile: { at: { frame: 1, slot: 7 }, vmin: -100, vmax: 4400 } })
+    expect(frameCopies(two, 0).map(x => x.layer)).toEqual([0, 2, 4, 6, 8, 10, 12, 14])
+    expect(frameCopies(two, 1).map(x => x.layer)).toEqual([1, 3, 5, 7, 9, 11, 13, HEIGHTS.length])
   })
 
   it('reports a transposed tile at its stored size, whose corner is the field origin', () => {
     const l = transposed()
     const c = frameCopies(l, 0)
-    expect(c[1]).toEqual({ level: 1, x: 64 + 8, y: 8, width: 48, height: 112, transposed: true })
+    expect(c[1]).toEqual({ layer: 1, x: 64 + 8, y: 8, width: 48, height: 112, transposed: true })
     // The field's (col, row) lands at the stored (x + row, y + col).
     expect(fieldTexelInFrame(l, c[1], 5, 2)).toEqual({ x: c[1].x + 2, y: c[1].y + 5 })
   })

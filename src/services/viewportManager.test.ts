@@ -99,9 +99,11 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     /** The canvas name the manager last set. */
     description = ''
     setCanvasDescription(text: string) { this.description = text }
-    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void }) {
+    onTerrainChange: (() => void) | null = null
+    init(_container: HTMLElement, options?: { canvasId?: string; onContextLost?: () => void; onAutoRotateStopped?: () => void; onTerrainChange?: () => void }) {
       this.onContextLost = options?.onContextLost ?? null
       this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
+      this.onTerrainChange = options?.onTerrainChange ?? null
     }
     getMap(): FakeMap { return this._map }
     dispose() {}
@@ -456,6 +458,16 @@ describe('ViewportManager callbacks', () => {
     vm.init(grid, '2h', { onAutoRotateStopped })
     ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onAutoRotateStopped?.()
     expect(onAutoRotateStopped).toHaveBeenCalledOnce()
+    vm.dispose()
+  })
+
+  it('passes on a terrain change with the panel it came from', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    const onTerrainChange = vi.fn()
+    vm.init(grid, '2h', { onTerrainChange })
+    ;(vm.getRendererAt(1) as unknown as FakeMapRendererInstance).onTerrainChange?.()
+    expect(onTerrainChange).toHaveBeenCalledWith(1)
     vm.dispose()
   })
 

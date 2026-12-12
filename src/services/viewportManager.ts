@@ -130,6 +130,9 @@ export interface ViewportManagerCallbacks {
    * control showing it on should say it is off.
    */
   onAutoRotateStopped?(): void
+  /** A panel's globe turned its 3D terrain on or off, so a disclosure
+   *  giving the terrain's factor should be redrawn. */
+  onTerrainChange?(slot: number): void
 }
 
 /** What one panel shows, for its accessible name. Titles, not ids:
@@ -798,6 +801,7 @@ export class ViewportManager {
       // canvas — which is the whole reason it can report this at all.
       onContextLost: () => this.markPanelDisplayLost(index),
       onAutoRotateStopped: () => this.callbacks.onAutoRotateStopped?.(),
+      onTerrainChange: () => this.callbacks.onTerrainChange?.(index),
     })
 
     // Primary-indicator pill: shown on every panel, numbered 1-based.

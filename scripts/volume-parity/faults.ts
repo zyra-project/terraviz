@@ -80,6 +80,29 @@ export const GLSL_FAULTS: GlslFault[] = [
   },
   { name: 'inside the Earth not seen out of', find: 't0 = max(t0, ground.y);', replace: '' },
   {
+    name: 'the floor not lifted',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv));',
+    replace: 'lift = 0.0;',
+  },
+  {
+    name: 'the floor not clamped at sea level',
+    find: 'lift = max(0.0, uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv));',
+    replace: 'lift = uVolumeFloor.x + uVolumeFloor.y * volumeGround(uv);',
+  },
+  { name: 'the ground seen through', find: 'if (lift > 0.0) break;', replace: 'if (lift > 0.0) continue;' },
+  { name: 'a ray ended under unlifted ground', find: 'if (lift > 0.0) break;', replace: 'break;' },
+  {
+    name: 'the ground read from the top level',
+    find: 'ivec3(col, row, uVolumeLevels), 0)',
+    replace: 'ivec3(col, row, uVolumeLevels - 1), 0)',
+  },
+  {
+    name: 'the floor sampled half a texel off',
+    find: 'float gx = clamp(uv.x * float(size.x) - 0.5,',
+    replace: 'float gx = clamp(uv.x * float(size.x),',
+  },
+  { name: 'the shell top not raised by the floor', find: ' / VOLUME_EARTH_RADIUS_M + uVolumeFloor.z;', replace: ' / VOLUME_EARTH_RADIUS_M;' },
+  {
     name: 'ray-sphere by cancellation',
     find: 'vec3 f = o - b * d;\n  float h = r * r - dot(f, f);',
     replace: 'float h = b * b - (dot(o, o) - r * r);',
@@ -96,13 +119,28 @@ export interface AtlasFault {
 export const ATLAS_FAULTS: AtlasFault[] = [
   {
     name: 'gutter not skipped',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
+    find: 'return { layer, x: r.x, y: r.y,',
+    replace: 'return { layer, x: r.x - layout.tile.gutter, y: r.y - layout.tile.gutter,',
   },
   {
     name: 'slot used as the layer',
-    find: 'return { level, x: r.x, y: r.y,',
-    replace: 'return { level: layout.levels[level].at.slot, x: r.x, y: r.y,',
+    find: 'levelsInFrame(layout, frame).map(level => copy(level, layout.levels[level].at))',
+    replace: 'levelsInFrame(layout, frame).map(level => copy(layout.levels[level].at.slot, layout.levels[level].at))',
+  },
+  {
+    name: 'the surface tile not copied',
+    find: 'copies.push(copy(surface, tile.at))',
+    replace: 'void copy',
+  },
+  {
+    name: 'the surface tile copied over the top level',
+    find: 'copies.push(copy(surface, tile.at))',
+    replace: 'copies.push(copy(surface - 1, tile.at))',
+  },
+  {
+    name: 'no layer for the surface tile',
+    find: 'layout.tile.height, volumeLayerCount(layout))',
+    replace: 'layout.tile.height, layout.levels.length)',
   },
   { name: 'transposed tile copied as stored', find: 'if (!c.transposed) {', replace: 'if (true) {' },
   { name: 'transposed axes not swapped', find: 'uOrigin + p.yx', replace: 'uOrigin + p.xy' },
@@ -170,6 +208,11 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     name: 'ImageData taken for a plane',
     find: "return 'data' in source && (source as { data: unknown }).data instanceof Uint8Array",
     replace: "return 'data' in source",
+  },
+  {
+    name: 'readback trimming what it is asked for',
+    find: 'cached[k] = cached[k].filter((b) => rects[k].some((r) => contains(b.rect, r)) || ++others <= READ_BACKS_PER_LEVEL)',
+    replace: 'cached[k] = cached[k].slice(0, READ_BACKS_PER_LEVEL + 0 * others)',
   },
   {
     name: 'readback kept across timesteps',
@@ -265,6 +308,21 @@ export const PASS_FAULTS: PassFault[] = [
     name: 'the readout with the view set since the draw',
     find: 'drawn.view, (rects)',
     replace: 'this.view, (rects)',
+  },
+  {
+    name: 'the volume drawn without the terrain',
+    find: 'const view = { ...this.view, terrainExaggeration: this.terrain }',
+    replace: 'const view = { ...this.view, terrainExaggeration: 0 }',
+  },
+  {
+    name: 'the readout with the terrain set since the draw',
+    find: 'drawn.view, (rects)',
+    replace: '{ ...drawn.view, terrainExaggeration: this.terrain }, (rects)',
+  },
+  {
+    name: 'the readout\'s ground not read first',
+    find: '  if (lift) {\n    const got = readAll(floorFootprint(',
+    replace: '  if (false) {\n    const got = readAll(floorFootprint(',
   },
 ]
 

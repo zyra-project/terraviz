@@ -27,6 +27,9 @@ export interface PassJob {
   background: [number, number, number]
   /** Normalised device coordinates to ask the readout at after the draw. */
   picks: Array<[number, number]>
+  /** The terrain's exaggeration for the draw, which is set back to 0
+   *  after it, before the readout is asked. */
+  terrain?: number
 }
 
 /** What `VolumePass.pick` answered at one point with a voxel. */
@@ -61,8 +64,18 @@ export function passFieldCode(level: number, levels: number, u: number, v: numbe
   return Math.max(0, Math.min(255, Math.round(24 + 200 * g * (1 - 0.4 * h) + 25 * ripple)))
 }
 
+/** The surface tile's elevation code: a ridge running roughly north to
+ *  south across the plume over plains, with sea (code 0) along the west
+ *  and south edges. */
+export function passGroundCode(u: number, v: number): number {
+  if (u < 0.12 || v > 0.85) return 0
+  const ridge = Math.exp(-((u - 0.45 - 0.08 * (v - 0.5)) ** 2) / 0.06 ** 2)
+  return Math.max(0, Math.min(255, Math.round(55 + 170 * ridge + 12 * Math.sin(11 * u + 7 * v))))
+}
+
 /** The frame a producer would send for the field: each level's raster
- *  at its slot, gutters and margins left at zero. */
+ *  at its slot, and the surface tile's where the layout has one, gutters
+ *  and margins left at zero. */
 export function passFrame(layout: VolumeLayout): Uint8Array {
   const { width, height } = layout.frame
   const plane = new Uint8Array(width * height)
@@ -77,6 +90,15 @@ export function passFrame(layout: VolumeLayout): Uint8Array {
       }
     }
   })
+  if (layout.surfaceTile) {
+    const rect = rasterRect(layout, layout.surfaceTile.at)
+    for (let row = 0; row < th; row++) {
+      for (let col = 0; col < tw; col++) {
+        const p = fieldTexelInFrame(layout, rect, col, row)
+        plane[p.y * width + p.x] = passGroundCode((col + 0.5) / tw, (row + 0.5) / th)
+      }
+    }
+  }
   return plane
 }
 
@@ -101,6 +123,7 @@ export function runPassCase(job: PassJob): PassResult {
     gl.clear(gl.COLOR_BUFFER_BIT)
     pass = new VolumePass(gl)
     pass.setView(job.view ?? DEFAULT_VOLUME_VIEW)
+    if (job.terrain) pass.setTerrainExaggeration(job.terrain)
     pass.setVolume({ layout, scale: job.scale })
     if (pass.failure) return { error: pass.failure, drawn: false, pixels: null, picks: [] }
     const decision = pass.addFrame({ data: passFrame(layout), width: layout.frame.width, height: layout.frame.height })
@@ -127,10 +150,12 @@ export function runPassCase(job: PassJob): PassResult {
     // The readout reads back from the GPU: the canvas is read first, so a
     // readback that spoiled it would show above rather than hide here.
     // The view changes after the draw, as a slider moved between frames
-    // does: the readout must answer for the frame on screen, so it uses
-    // the view that frame was drawn with and this one changes nothing.
+    // does, and the terrain goes, as the terrain toggle does: the readout
+    // must answer for the frame on screen, so it uses the view and
+    // terrain that frame was drawn with and these change nothing.
     const view = job.view ?? DEFAULT_VOLUME_VIEW
     pass.setView({ ...view, exaggeration: view.exaggeration * 2, densityPerKm: view.densityPerKm * 3 })
+    pass.setTerrainExaggeration(0)
     const picks = job.picks.map(([x, y]) => {
       const p = pass!.pick(x, y)
       if (p === 'unread') return 'unread'

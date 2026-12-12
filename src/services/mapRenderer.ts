@@ -138,6 +138,10 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+/** How much the 3D terrain is exaggerated: MapLibre draws it at this,
+ *  and the earth layer lifts its effects sphere and a volume's floor by
+ *  the same, so the two must never be handed different numbers. */
+const TERRAIN_EXAGGERATION = 5
 
 /**
  * Marks a camera move made to keep a panel in step with another
@@ -414,6 +418,7 @@ export class MapRenderer implements GlobeRenderer {
    *  that changed nothing is not reported as a settle. */
   private lastRest: string | null = null
   private onAutoRotateStopped: (() => void) | null = null
+  private onTerrainChange: (() => void) | null = null
   private rotationRate = 1.0 // 1.0 = default (30° per 10s)
   private earthLayer: EarthTileLayerControl | null = null
   /** The volume on this globe and how it is drawn, kept here as well as
@@ -503,6 +508,9 @@ export class MapRenderer implements GlobeRenderer {
        *  showing it on can say it is off: the Tools menu's button stayed
        *  pressed, and its next press turned rotation back on. */
       onAutoRotateStopped?: () => void
+      /** Called when this globe's 3D terrain turns on or off, so a
+       *  volume's chip, which gives the terrain's factor, is redrawn. */
+      onTerrainChange?: () => void
       /** MapLibre projection. Defaults to `'globe'` for the main
        *  3D globe; the §6.9 catalog Map view passes `'mercator'`
        *  for a flat world map. */
@@ -514,6 +522,7 @@ export class MapRenderer implements GlobeRenderer {
     this.slotIndex = options?.slotIndex ?? 0
     this.getLayerId = options?.getLayerId ?? null
     this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
+    this.onTerrainChange = options?.onTerrainChange ?? null
     this.projection = options?.projection ?? 'globe'
 
     // Inject dark popup styles (idempotent — skips if already present)
@@ -766,6 +775,10 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    // Terrain turned on before this layer existed: `isStyleLoaded()` can
+    // be true for a frame before `load`, and `toggleTerrain` then sets
+    // MapLibre's terrain with no earth layer to tell (found in review).
+    if (this.terrainEnabled) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
 
     // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
@@ -1079,8 +1092,9 @@ export class MapRenderer implements GlobeRenderer {
   /** Toggle 3D terrain elevation. Useful for topography/geology datasets. */
   toggleTerrain(enabled?: boolean): boolean {
     if (!this.map || !this.map.isStyleLoaded()) return false
+    const was = this.terrainEnabled
     this.terrainEnabled = enabled ?? !this.terrainEnabled
-    const exaggeration = 5
+    const exaggeration = TERRAIN_EXAGGERATION
     if (this.terrainEnabled) {
       this.map.setTerrain({ source: 'terrain-dem', exaggeration })
       this.earthLayer?.setTerrainExaggeration(exaggeration)
@@ -1088,7 +1102,22 @@ export class MapRenderer implements GlobeRenderer {
       this.map.setTerrain(null as any)
       this.earthLayer?.setTerrainExaggeration(0)
     }
+    if (this.terrainEnabled !== was) {
+      // Isolated, so a listener that throws cannot stop the caller's loop
+      // over panels partway, leaving the rest untoggled.
+      try {
+        this.onTerrainChange?.()
+      } catch (err) {
+        logger.warn('[MapRenderer] terrain change listener failed:', err)
+      }
+    }
     return this.terrainEnabled
+  }
+
+  /** The factor this globe draws its 3D terrain at, 0 with terrain off:
+   *  the number the volume's floor is lifted by, and the chip gives. */
+  terrainExaggeration(): number {
+    return this.terrainEnabled ? TERRAIN_EXAGGERATION : 0
   }
 
   /** Toggle auto-rotation and return the new state. */
