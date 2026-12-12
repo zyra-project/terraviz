@@ -270,6 +270,7 @@ Focus indicators use the accent blue in a glow style that matches the frosted-gl
 ```
 
 - Browse cards use border highlight instead of outline (since they already have visible borders)
+- An element that fills a box clipping its overflow (the globe's canvas, the main region `#container`) draws its ring **inside**, on an `::after` layer, with a dark band under the accent so it shows over cloud and ice: an outward ring there is cut off and shows nothing (`accessibility.css`)
 - Never add `outline: none` to interactive elements without providing an alternative focus style
 
 ### ARIA Patterns

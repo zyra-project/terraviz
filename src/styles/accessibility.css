@@ -86,6 +86,38 @@
     }
 }
 
+/* The globe's main region takes focus from the skip link, and is the
+   last place Orbit hands focus to when its panel closes (chatUI's
+   `focusLeavingChat`). It fills the viewport and clips its overflow,
+   so the ring drawn outside it fell entirely off-screen and a
+   keyboard user saw no focus at all (WCAG 2.4.7). Drawn inside on a
+   layer of its own, as the map's is above and for the same reasons,
+   with the same dark band. At 800: over every panel inside the region
+   (700 at most), under the modal layers (900 and up), which hold focus
+   while they are open. */
+#container:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+#container:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 800;
+    border: 5px solid rgb(0 0 0 / 0.6);
+    outline: 3px solid var(--color-accent);
+    outline-offset: -3px;
+    pointer-events: none;
+}
+
+@media (forced-colors: active) {
+    #container:focus-visible::after {
+        border-color: Canvas;
+        outline-color: CanvasText;
+    }
+}
+
 .transport-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
