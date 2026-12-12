@@ -24,6 +24,10 @@
  *     locale without running the codegen.
  *   - Emits deterministic TypeScript so `--check` mode (CI) can byte-
  *     compare on-disk generated files against a fresh render.
+ *   - Leaves empty values out of each `messages.<locale>.ts`, so an
+ *     untranslated string falls back to English instead of
+ *     rendering blank (`isTranslated`, `renderLocaleModule`). The
+ *     JSON keeps them, because Weblate writes them that way.
  *
  * Runs in `postinstall`, `predev`, `prebuild`, and `type-check`. The
  * generated TS files are gitignored next to `src/styles/tokens.css`;
@@ -149,8 +153,10 @@ export function validateLocale(
 }
 
 /**
- * Diff a non-source locale against the source. Missing in target =
- * warning (translation pending). Extra in target = error (orphan
+ * Diff a non-source locale against the source. Missing or empty in
+ * target = warning (translation pending; `isTranslated` is the same
+ * test coverage and the runtime bundle use, so the warning count
+ * matches them). Extra in target = error (orphan
  * key). Missing in source via this locale = error (handled separately
  * by re-checking each locale against the union of all keys).
  */
@@ -164,7 +170,7 @@ export function diffAgainstSource(
   const sourceKeys = new Set(Object.keys(source))
   const targetKeys = new Set(Object.keys(target))
   for (const key of sourceKeys) {
-    if (!targetKeys.has(key)) {
+    if (!isTranslated(target[key])) {
       warnings.push(`[locales] ${locale}.json: missing translation for "${key}"`)
     }
   }
@@ -203,12 +209,43 @@ export function renderLocaleJson(
   return JSON.stringify(sorted, null, 2) + '\n'
 }
 
-/** Render the per-locale `messages.<locale>.ts` file. */
+/**
+ * Whether a locale value counts as a translation. Weblate stores an
+ * untranslated string as `""` rather than leaving the key out (a new
+ * language arrives with every key filled in as `""`), so an empty
+ * value means "not translated yet", not "translate this as nothing".
+ * The same test sets the coverage figure that gates the picker and
+ * decides which entries go into the runtime bundle, so the two always
+ * agree.
+ *
+ * Only the exact empty string counts. A whitespace-only value is
+ * something a translator typed, and Weblate's own checks flag it.
+ *
+ * Returns `boolean`, not `value is string`: `''` is a string that
+ * fails the test, so a type guard would narrow a `string` argument to
+ * `never` in the false branch.
+ */
+export function isTranslated(value: unknown): boolean {
+  return typeof value === 'string' && value !== ''
+}
+
+/**
+ * Render the per-locale `messages.<locale>.ts` file.
+ *
+ * Untranslated (empty) values are left out rather than written as
+ * `""`. The runtime resolves `active[key] ?? en[key] ?? key`, and `??`
+ * skips only a missing key, so a `""` would win and render a blank
+ * label where the English fallback belongs. Leaving them out here
+ * keeps `t()` a plain lookup and keeps the locale chunk smaller. The
+ * canonical `locales/*.json` (`renderLocaleJson`) keeps its empty
+ * values, because that file round-trips through Weblate in that form.
+ */
 export function renderLocaleModule(
   locale: string,
   messages: Readonly<Record<string, string>>,
 ): string {
   const sortedEntries = Object.keys(messages)
+    .filter((k) => isTranslated(messages[k]))
     .sort()
     .map((k) => [k, messages[k]] as const)
   const lines = [
@@ -504,8 +541,7 @@ export function build(localesDir: string = LOCALES_DIR): BuildOutput {
     }
     let translated = 0
     for (const k of sourceKeyList) {
-      const v = loc.messages[k]
-      if (typeof v === 'string' && v !== '') translated++
+      if (isTranslated(loc.messages[k])) translated++
     }
     coverage[loc.locale] = translated / sourceKeyList.length
   }

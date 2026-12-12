@@ -147,6 +147,23 @@ messages.en[key] → raw key string` (with a one-time dev console
 warning, gated behind `__BUNDLED_DEV__` so it dead-code-eliminates
 in production).
 
+An empty value counts as missing. Weblate writes an untranslated
+string as `""`, so `scripts/generate-locales.ts` leaves empty values
+out of each generated `messages.<locale>.ts` (the checked-in JSON
+keeps them). Without that, `??` would take the `""` and render a
+blank label instead of the English one. The coverage figure that
+gates the picker, and the codegen's "missing translation" count, use
+the same `isTranslated` test. When the form a locale's plural rules
+pick is untranslated, `plural()` picks again by English rules,
+because a locale like Kabyle puts 0 in `one` and English `one` forms
+say "1". The second pick can be a translated form (kab `other` for
+0), a deliberate trade of exact grammar for a correct number.
+
+The rule lives in the codegen alone. The L2 partner overlay below
+merges bundles at runtime without going through the codegen, so it
+has to drop `""` values the same way, unless it is decided on purpose
+that a partner's blank means "hide this label".
+
 ### Key naming
 
 Flat dotted keys, namespaced by surface:
