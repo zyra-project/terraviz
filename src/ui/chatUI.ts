@@ -11,7 +11,7 @@
 
 import type { ChatMessage, ChatAction, ChatSession, DocentConfig, MapViewContext, ReadingLevel, FeedbackRating, FeedbackPayload } from '../types'
 import type { Dataset } from '../types'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { onOrbitWithdrawn } from '../services/orbitAvailability'
 import { createMessageId } from '../services/docentEngine'
 import { processMessage, loadConfig, loadConfigWithKey, saveConfig, testConnection, getDefaultConfig, isLocalDev, IS_TAURI, captureViewContext } from '../services/docentService'
@@ -25,6 +25,7 @@ import { ensureLoaded as ensureQALoaded } from '../services/qaService'
 import { fetchModels } from '../services/llmProvider'
 import { isAvailable as isAppleIntelligenceAvailable } from '../services/appleIntelligenceProvider'
 import { setLogLevel, logger } from '../utils/logger'
+import { isMobile } from '../utils/deviceCapability'
 import { emit, startDwell, type DwellHandle } from '../analytics'
 import { enMessages, t, getLocale, type MessageKey } from '../i18n'
 import { resolveSttEngine, resolveTtsEngine, resolveStreamingSttEngine, voiceSupportForLocale, splitIntoSpokenChunks, baseLanguage, listVoiceLanguageOptions, type SttSession, type TtsEngine } from '../services/voiceService'
@@ -87,6 +88,13 @@ export interface ChatCallbacks {
 let callbacks: ChatCallbacks | null = null
 let messages: ChatMessage[] = []
 let isOpen = false
+/** What opened Orbit, for a close to hand focus back to
+ *  (`focusLeavingChat`): the control pressed, where Orbit's own
+ *  listeners know it; the Tools button for Orbit settings; else, for an
+ *  open the page asks for, the control with focus (`openerFromFocus`).
+ *  Null for the dataset prompt, which goes as Orbit opens, where no
+ *  control had focus, and while the panel is closed. */
+let chatOpener: HTMLElement | null = null
 let isStreaming = false
 let settingsOpen = false
 let datasetPromptTimer: ReturnType<typeof setTimeout> | null = null
@@ -352,6 +360,16 @@ function degradedBadgeText(reason: DegradedReason): string {
  * Open the chat panel.
  */
 export function openChat(): void {
+  openChatFrom(openerFromFocus())
+}
+
+/**
+ * `openChat`, naming the control that opened it, for `focusLeavingChat`
+ * to hand focus back to: the control pressed, where Orbit's own
+ * listeners know it, since a press need not move focus there; else
+ * `openerFromFocus`.
+ */
+function openChatFrom(opener: HTMLElement | null): void {
   if (!orbitAvailable) return
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
@@ -360,6 +378,7 @@ export function openChat(): void {
   if (!isOpen && !chatDwellHandle) {
     chatDwellHandle = startDwell('chat')
   }
+  if (!isOpen) chatOpener = opener
   isOpen = true
   panel.classList.remove('hidden')
   // Pre-load Q&A knowledge base (fire-and-forget)
@@ -399,7 +418,10 @@ export function openChat(): void {
  */
 export function openChatSettings(): void {
   if (!orbitAvailable) return
-  openChat()
+  // The menu item closes its menu as it opens Orbit, taking itself
+  // away, so the menu's own button stands in for it, as it does when
+  // Credits closes.
+  openChatFrom(document.getElementById('tools-menu-toggle'))
   if (!settingsOpen) {
     toggleSettings()
   } else {
@@ -411,22 +433,171 @@ export function openChatSettings(): void {
 }
 
 /**
- * Close the chat panel.
+ * Close the chat panel, moving focus out of it if it was there.
  */
 export function closeChat(): void {
+  closeChatReturningFocus(false)
+}
+
+/** `closeChat`, for a press on one of Orbit's controls, which need not
+ *  have put focus on it (`focusLeavingChat`), with `prefer` tried
+ *  first. */
+function closeChatReturningFocus(pressed: boolean, prefer?: readonly (HTMLElement | null)[]): void {
+  const returnFocus = focusLeavingChat(pressed)
   hideChat(t('chat.announce.closed'))
+  returnFocus?.(prefer)
+}
+
+/** Orbit's button, or the browse panel's, pressed: opened from it, or
+ *  closed back to it. */
+function toggleChatFrom(control: HTMLElement): void {
+  if (isOpen) closeChatReturningFocus(true, [control])
+  else openChatFrom(control)
 }
 
 /**
- * Close the panel, saying `announcement`. `closeChat` is wired as a
- * click listener, so a reason cannot be a parameter of its own: the
- * click's event would arrive in its place.
+ * For an open the page asks for, with no control to name: the element
+ * with focus, if that is a control outside the panel. Not a text
+ * field: focus left in one is where the visitor was typing, not what
+ * opened Orbit (a tap on the browse panel's no-results hint leaves it
+ * in the search), and handing focus back to one raises a touch
+ * keyboard.
+ */
+function openerFromFocus(): HTMLElement | null {
+  const active = document.activeElement
+  const panel = document.getElementById('chat-panel')
+  if (!(active instanceof HTMLElement) || !panel) return null
+  // Inside the panel, or around it: the page, or the globe's main
+  // region, which a click focuses (`isOnPage`).
+  if (panel.contains(active) || active.contains(panel)) return null
+  return isTextEntry(active) ? null : active
+}
+
+/** Input types that take no typing, so raise no keyboard. */
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'])
+
+function isTextEntry(el: HTMLElement): boolean {
+  if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
+  return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type)
+}
+
+/**
+ * Called just before the panel hides. Hiding it with focus inside, on
+ * its close button above all, takes the focused control away and drops
+ * focus to the page, leaving a keyboard or screen-reader visitor
+ * nowhere (WCAG 2.4.3). So this returns what puts focus back, to call
+ * once the panel is hidden: on the first of `prefer` that can take it,
+ * else the control that opened Orbit, else the browse panel's Orbit
+ * button (where that panel is open), Orbit's own button, where
+ * `rescueFocusFromOrbit` falls back to, and last the globe's main
+ * region: in an embed every other candidate can be hidden.
+ *
+ * `pressed` is for a press on one of Orbit's controls: its close
+ * button, Compare in Browse, or its two buttons. That press need not
+ * have put focus on the control (`isOnPage`), so for a press, focus on
+ * the page counts as in the panel. Not for the page's own closes,
+ * which also find focus there, and leave it.
+ *
+ * Null where focus is elsewhere: the page also closes Orbit to clear
+ * the way for something the visitor did (the dataset details, a tour,
+ * Help), and focus belongs where that left it.
+ */
+function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | null)[]) => void) | null {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return null
+  const active = document.activeElement
+  if (!panel.contains(active) && !(pressed && isOnPage(active, panel))) return null
+  const opener = chatOpener
+  return (prefer = []) => {
+    const candidates = [
+      ...prefer,
+      opener,
+      document.getElementById('browse-chat-btn'),
+      document.getElementById('chat-trigger'),
+      document.getElementById('tools-menu-toggle'),
+      document.getElementById('browse-search'),
+    ]
+    for (const el of candidates) {
+      if (!canReturnFocusTo(el)) continue
+      el.focus()
+      if (document.activeElement === el) return
+    }
+    // Covered or not: something over the globe beats focus left on
+    // the hidden panel, which falls to the page.
+    document.getElementById('container')?.focus()
+  }
+}
+
+/**
+ * Whether focus is on the page around the panel rather than on any
+ * control: on the page itself, or on an element the panel sits inside.
+ * Where a press leaves it. Safari and Firefox on macOS do not focus a
+ * button that is clicked, nor iOS one that is tapped; they focus the
+ * nearest ancestor that takes focus, and where there is none, the
+ * page. For the panel's controls and Orbit's own button that ancestor
+ * is the globe's main region (`#container`, `tabindex="-1"`); the
+ * browse panel's Orbit button sits outside it and has none, so a press
+ * there leaves the page. A click on a reply's text lands on the main
+ * region in every browser. And after a reply sent with Enter, focus is
+ * on the page, since sending disables the input it was in; sent with a
+ * click on Send in Safari, on the main region.
+ */
+function isOnPage(active: Element | null, panel: HTMLElement): boolean {
+  return !active || active.contains(panel)
+}
+
+/**
+ * Whether `el` is shown, so focus put on it is somewhere a visitor can
+ * see. A hidden control refuses focus by itself, and `focusLeavingChat`
+ * checks where focus landed; but one in the collapsed browse panel is
+ * slid off-screen rather than hidden, and one under something else is
+ * covered, and both take focus there, so they are ruled out here, with
+ * the class-hidden cases alongside.
+ */
+function canReturnFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if (el.closest('.hidden, #browse-overlay.collapsed, [inert]')) return false
+  // Hidden until shown by class (`chat.css`).
+  if (el.id === 'chat-trigger' && !el.classList.contains('visible')) return false
+  return !isCovered(el)
+}
+
+/**
+ * Whether something drawn over `el` hides it, judged at its centre:
+ * on a portrait phone the browse panel's sheet covers Orbit's button,
+ * which stays `.visible` and takes focus behind the sheet (WCAG
+ * 2.4.11), as it can after the window is resized with Orbit open. An
+ * element with no box, off-screen, or in a page with no layout, is not
+ * covered: what that means for focus is for the checks beside this.
+ */
+function isCovered(el: HTMLElement): boolean {
+  const box = el.getBoundingClientRect()
+  if (!box.width || !box.height) return false
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  return top !== null && !el.contains(top)
+}
+
+/**
+ * Close the panel, saying `announcement`: "Chat closed" from
+ * `closeChat` and the close button, or why Orbit gave way from
+ * `yieldToNotice`, which keeps focus where it is and so skips
+ * `focusLeavingChat`.
+ *
+ * Says it only if the panel was open. `closeChat` also runs to make
+ * sure Orbit is out of the way — on every dataset-details expand,
+ * browse load, tour start, return to the globe's home view, and the
+ * help panel on a portrait phone — and there Orbit is nearly always
+ * closed already, so a screen reader would hear "Chat closed" of a
+ * chat the visitor never opened. The rest still runs: each step is a
+ * no-op on a closed panel, and setting `aria-expanded` again is safe.
  */
 function hideChat(announcement: string): void {
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
   if (!panel) return
+  const wasOpen = isOpen
+  chatOpener = null
   if (chatDwellHandle) {
     chatDwellHandle.stop()
     chatDwellHandle = null
@@ -437,15 +608,7 @@ function hideChat(announcement: string): void {
   trigger?.setAttribute('aria-expanded', 'false')
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
-  callbacks?.announce(announcement)
-}
-
-/**
- * Toggle the chat panel open/closed.
- */
-export function toggleChat(): void {
-  if (isOpen) closeChat()
-  else openChat()
+  if (wasOpen) callbacks?.announce(announcement)
 }
 
 /**
@@ -457,11 +620,26 @@ export function notifyDatasetChanged(dataset: Dataset | null): void {
   // visitor's stored conversation with an empty one.
   if (!orbitAvailable) return
   saveSession()
-  if (dataset && !isOpen) {
+  if (dataset && !isOpen && !embedHidesChat()) {
     showDatasetPrompt(dataset)
   } else {
     dismissDatasetPrompt()
   }
+}
+
+/**
+ * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
+ * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
+ * rest of the page load. The dataset prompt follows the button, so a
+ * dataset or tour embed offers no way into Orbit its host did not ask
+ * for (a catalog embed keeps the browse panel's Ask Orbit button), and
+ * the prompt, which is not reachable by keyboard, is never the only one.
+ * Read from the body classes rather than the address so it changes when
+ * they do.
+ */
+function embedHidesChat(): boolean {
+  const body = document.body.classList
+  return body.contains('embed-mode') && !body.contains('embed-show-chat')
 }
 
 /**
@@ -627,8 +805,10 @@ export function hideChatTrigger(): void {
 
 /** Wire DOM event listeners for the chat panel: trigger, input, send, settings, vision toggle. */
 function wireEvents(): void {
-  document.getElementById('chat-trigger')?.addEventListener('click', toggleChat)
-  document.getElementById('browse-chat-btn')?.addEventListener('click', toggleChat)
+  for (const id of ['chat-trigger', 'browse-chat-btn']) {
+    const button = document.getElementById(id)
+    button?.addEventListener('click', () => toggleChatFrom(button))
+  }
   // Slide trigger continuously with the info panel as it opens/closes
   const infoPanel = document.getElementById('info-panel')
   if (infoPanel && typeof ResizeObserver !== 'undefined') {
@@ -644,7 +824,7 @@ function wireEvents(): void {
       .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
   }
   window.addEventListener('resize', () => updateTriggerForInfoPanel())
-  document.getElementById('chat-close')?.addEventListener('click', closeChat)
+  document.getElementById('chat-close')?.addEventListener('click', () => closeChatReturningFocus(true))
   document.getElementById('chat-send')?.addEventListener('click', handleSend)
   const micBtn = document.getElementById('chat-mic')
   micBtn?.addEventListener('click', toggleListening)
@@ -2218,12 +2398,17 @@ function renderActions(actions: ChatAction[]): string {
     if (a.type === 'event-citation') {
       // Cited current-event card. Display-only: the sibling load-dataset /
       // fly-to / set-time actions (expanded from the same <<EVENT:ID>>
-      // marker) do the loading and globe move. `sourceUrl` is guaranteed
-      // http(s) by the events client's sanitizer.
+      // marker) do the loading and globe move. The events client's
+      // sanitizer already holds `sourceUrl` to http(s); it is parsed and
+      // escaped here too (`escapeAttr` would leave `&` alone).
+      const sourceHref = httpUrlOrNull(a.sourceUrl)
+      const source = sourceHref
+        ? `<a class="chat-event-source" href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>`
+        : `<span class="chat-event-source">${escapeHtml(a.sourceName)}</span>`
       return `<div class="chat-event-citation">
         <span class="chat-event-eyebrow">${escapeHtml(t('chat.event.eyebrow'))}</span>
         <p class="chat-event-title">${escapeHtml(a.title)}</p>
-        <a class="chat-event-source" href="${escapeAttr(a.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>
+        ${source}
       </div>`
     }
     return ''
@@ -2327,8 +2512,17 @@ function wireActionButtons(container: Element): void {
   })
   container.querySelectorAll<HTMLElement>('.chat-browse-link').forEach(btn => {
     btn.addEventListener('click', () => {
-      closeChat()
+      const returnFocus = focusLeavingChat(true)
+      hideChat(t('chat.announce.closed'))
       callbacks?.onOpenBrowse?.()
+      // The visitor asked for the browser, so focus lands in it: on its
+      // search, as the panel's own first open does, except where that
+      // would raise a touch keyboard (`browseUI` holds back there too);
+      // there, on its Orbit button beside the search.
+      returnFocus?.([
+        isMobile() ? null : document.getElementById('browse-search'),
+        document.getElementById('browse-chat-btn'),
+      ])
     })
   })
 }
@@ -2572,9 +2766,9 @@ export function chatWouldCoverNotice(): boolean {
  *
  * The button is shown in an embed too, as `offerChat` shows it: an
  * embed without `chat=1` hides it, yet Orbit can be open there, from
- * `orbit=open`, the dataset prompt or a catalog embed's chat button,
- * and closing it would otherwise take it away with the conversation
- * in it.
+ * `orbit=open` or a catalog embed's chat button, and closing it would
+ * otherwise take it away with the conversation in it. (The dataset
+ * prompt is not a way in there: it follows the button, `embedHidesChat`.)
  */
 export function yieldToNotice(): void {
   if (!isOpen || !chatWouldCoverNotice()) return
@@ -2637,7 +2831,9 @@ function showDatasetPrompt(dataset: Dataset): void {
   el.classList.remove('hidden')
   el.onclick = () => {
     dismissDatasetPrompt()
-    openChat()
+    // The prompt goes as Orbit opens, so there is nothing to hand focus
+    // back to, and whatever focus was left on did not open it.
+    openChatFrom(null)
     const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
     if (input) {
       input.value = t('chat.datasetPrompt.tellMe', { title: dataset.title })

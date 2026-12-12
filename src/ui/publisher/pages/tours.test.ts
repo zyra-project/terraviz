@@ -6,6 +6,7 @@ import { renderToursPage, type ToursPageOptions } from './tours'
 import { fetchFeatures, resetFeaturesCache } from '../features'
 import type { TourListItem } from '../../tourAuthoring/api'
 import { until } from '../../../test-utils'
+import { meFetch } from '../test-helpers'
 
 /** A 200 JSON response — as much of `Response` as `publisherGet` reads. */
 function jsonResponse(body: unknown): Response {
@@ -16,26 +17,6 @@ function jsonResponse(body: unknown): Response {
     json: async () => body,
     text: async () => JSON.stringify(body),
   } as unknown as Response
-}
-
-/**
- * Stub for the page's `GET /me` role gate, answering with `role`.
- *
- * The gate is fire-and-forget: `renderToursPage` resolves before it
- * does. Its last step reads `role` off the parsed body and acts on it in
- * the same synchronous callback, so once `role` has been read the gate
- * has finished — `gateDone` is the signal `render` waits for.
- */
-function meFetch(role: string) {
-  let roleReads = 0
-  const body = {
-    get role() {
-      roleReads++
-      return role
-    },
-  }
-  const fetchFn = vi.fn(async () => jsonResponse(body))
-  return { fetchFn, gateDone: () => roleReads > 0 }
 }
 
 /**
@@ -57,7 +38,7 @@ async function render(
   await renderToursPage(content, { ...options, fetchFn: me.fetchFn })
   // `publisherGet` issues its fetch synchronously, so by now the gate
   // has either started or been skipped — a list error never runs it.
-  if (me.fetchFn.mock.calls.length > 0) {
+  if (me.calls() > 0) {
     await until(me.gateDone, 'the /me role gate to read the role')
   }
   return me
@@ -113,7 +94,7 @@ describe('renderToursPage (tour/A → /G)', () => {
       },
       'reviewer',
     )
-    expect(me.fetchFn).toHaveBeenCalledOnce()
+    expect(me.calls()).toBe(1)
     expect(content.querySelector('.publisher-tour-new-btn')).toBeNull()
   })
 
@@ -130,7 +111,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     )
     // The gate ran and finished (render waited on it), so the button
     // surviving means the gate kept it, not that it hadn't decided yet.
-    expect(me.fetchFn).toHaveBeenCalledOnce()
+    expect(me.calls()).toBe(1)
     expect(content.querySelector('.publisher-tour-new-btn')).not.toBeNull()
   })
 

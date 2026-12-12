@@ -35,6 +35,11 @@ export default defineConfig({
     ],
     globals: true,
     setupFiles: ['./src/test-setup.ts'],
+    // vitest's default, pinned because the network guard in the setup
+    // file relies on it: its `beforeEach` must run before a file's own
+    // hooks and its `afterAll` after them, so that a request one of those
+    // sends is still caught and charged to the right place.
+    sequence: { hooks: 'stack' },
     reporters: ['default', 'junit'],
     outputFile: {
       junit: './coverage/junit.xml',

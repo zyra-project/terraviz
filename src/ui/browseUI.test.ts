@@ -8,6 +8,26 @@ import type { Dataset } from '../types'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { hashQuery } from '../analytics/hash'
+import { fetchApprovedEvents, resetEventsCacheForTests } from '../services/eventsService'
+
+// showBrowseUI fetches the approved current events, fire-and-forget, and
+// the client caches the answer for 60 s. Fill that cache before every
+// test, from a stub, so the read never leaves the test or outlives one.
+// Per test, not per file: 60 s is wall-clock time (or a fake clock a
+// test advances), and a cache that expired mid-file would send the read
+// again from whichever test was running.
+beforeEach(async () => {
+  resetEventsCacheForTests()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ events: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  )
+  await fetchApprovedEvents()
+  expect(fetchSpy).toHaveBeenCalledOnce()
+  fetchSpy.mockRestore()
+})
 
 // Mock dataService — used only for isVideoDataset check in card rendering
 vi.mock('../services/dataService', () => ({
@@ -261,6 +281,23 @@ describe('showBrowseUI', () => {
     expect(card).not.toBeNull()
     expect(card.dataset.id).toBe('ds-123')
     expect(card.getAttribute('aria-label')).toBe('Ocean Temp')
+  })
+
+  it('writes a card thumbnail with `&` escaped, and drops one that is not http(s)', () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const thumb = 'https://example.com/t.png?a=1&amp;b=2'
+    showBrowseUI([
+      makeDataset({ id: 'ds-a', title: 'A', thumbnailLink: thumb }),
+      // eslint-disable-next-line no-script-url
+      makeDataset({ id: 'ds-b', title: 'B', thumbnailLink: 'javascript:alert(1)' }),
+    ], makeCallbacks())
+
+    const cardA = document.querySelector('.browse-card[data-id="ds-a"]')!
+    const cardB = document.querySelector('.browse-card[data-id="ds-b"]')!
+    expect(cardA.querySelector('.browse-card-thumb')?.getAttribute('src')).toBe(thumb)
+    expect(cardB).not.toBeNull()
+    expect(cardB.querySelector('.browse-card-thumb')).toBeNull()
   })
 
   it("shows a data notice's label on the card and its full text in the details", () => {

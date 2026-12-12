@@ -29,7 +29,10 @@ body.embed-mode #home-btn {
 }
 
 /* Orbit chat trigger — hidden by default in embed mode; opt back in
-   with `?embed=1&chat=1` (adds `body.embed-show-chat`). */
+   with `?embed=1&chat=1` (adds `body.embed-show-chat`). The "Ask the
+   Docent about …" prompt beside it follows this rule, but in
+   `chatUI.ts` (`embedHidesChat`), not here: hidden only by CSS, the
+   prompt would still be filled and its auto-hide timer armed. */
 body.embed-mode:not(.embed-show-chat) #chat-trigger {
   display: none !important;
 }

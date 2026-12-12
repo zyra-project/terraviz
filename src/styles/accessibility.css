@@ -86,6 +86,50 @@
     }
 }
 
+/* The globe's main region takes focus from the skip link, and is the
+   last place Orbit hands focus to when its panel closes (chatUI's
+   `focusLeavingChat`). Its box is the viewport's, so the ring drawn
+   outside it fell entirely off-screen and a keyboard user saw no focus
+   at all (WCAG 2.4.7). Drawn inside, on a layer of its own as the
+   map's is above, with the same dark band showing inside the accent.
+
+   Dashed, where the map's is solid: in a single-globe layout the map
+   fills the region, so the two rings would sit on the same edges, and
+   Tab from the region to the map would change nothing on screen while
+   the arrow keys changed from stepping playback (the region) to panning
+   (the map).
+
+   Neither the region nor its ancestors make a stacking context, so the
+   layer competes with the whole page. At 800 it is over every panel
+   inside the region and over the edges of the browse panel (500),
+   which lies outside it flush with the viewport's; under the layers at
+   900 and up (privacy, downloads, playlists). Help (650) is under it
+   too, and sits inside the region: its text takes no focus, so a click
+   there moves focus out of that dialog to the region, and a key
+   pressed after the click draws the ring over the dialog. */
+#container:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+#container:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 800;
+    border: 5px solid rgb(0 0 0 / 0.6);
+    outline: 3px dashed var(--color-accent);
+    outline-offset: -3px;
+    pointer-events: none;
+}
+
+@media (forced-colors: active) {
+    #container:focus-visible::after {
+        border-color: Canvas;
+        outline-color: CanvasText;
+    }
+}
+
 .transport-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

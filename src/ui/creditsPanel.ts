@@ -42,7 +42,7 @@
 
 import type { Dataset } from '../types'
 import type { ViewportManager } from '../services/viewportManager'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { t } from '../i18n'
 
 /** Source id used for the phantom dataset-credits source on each
@@ -214,8 +214,11 @@ const SAFE_URL_SCHEME = /^https?:\/\//i
  *     the non-URL branch and get escaped as plain text.
  *   - SAFE_URL_SCHEME re-checks the matched URL before wrapping
  *     it — defense in depth in case the regex widens later.
- *   - escapeAttr on the href value prevents quote-break attribute
- *     injection from URLs containing `"` or `>`.
+ *   - The href is the URL as `httpUrlOrNull` parsed it, written with
+ *     escapeHtml, as every link from data is written. escapeHtml
+ *     escapes `&` as well as `"`, so neither a quote nor an entity
+ *     can change what the attribute holds; a match that does not
+ *     parse stays plain text.
  *   - escapeHtml on the visible URL text and the surrounding
  *     non-URL segments prevents HTML/script injection from the
  *     publisher-supplied attribution.
@@ -231,13 +234,14 @@ export function linkifyAttribution(text: string): string {
     if (start > last) {
       out += escapeHtml(text.slice(last, start))
     }
-    if (SAFE_URL_SCHEME.test(url)) {
-      out += `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
+    const href = SAFE_URL_SCHEME.test(url) ? httpUrlOrNull(url) : null
+    if (href) {
+      out += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
     } else {
-      // Unreachable today (URL_RE only matches http(s)), but kept
-      // as defense-in-depth: if a future regex change ever widens
-      // the match, an untrusted scheme still falls back to plain
-      // text instead of becoming a hostile href.
+      // A match the URL parser refuses (`https://x.example>`, where
+      // `>` cannot be in a host), or a scheme other than http(s) if
+      // URL_RE is ever widened, is written as plain text, never as an
+      // href.
       out += escapeHtml(url)
     }
     last = start + url.length
