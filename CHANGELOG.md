@@ -16,6 +16,41 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1c, publisher portal)
+
+Admins and publishers can now manage data notices in the portal
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1c). No
+migration and no change to the public wire. On a node without
+migration 0062, the portal looks as it did before.
+
+- **Node profile → Data notices:** the node's notice library. Admins
+  add, edit and delete notices, with character counters, an optional
+  language, three icons, a default, and a live preview drawn by the
+  public app's own strip. Each notice shows how many datasets use it,
+  linked to that list. Delete is unavailable while a notice is in use,
+  and says why. *Assign to datasets…* gives one notice, or *No notice*,
+  to many datasets at once, undecided ones listed first. The card also
+  holds the node's choice for undecided datasets: show nothing, or
+  show the default. Other roles see the card read-only.
+- **The dataset form:** a *Data notice* select in *Licensing &
+  attribution*, with what visitors will see previewed beneath it. A
+  new dataset starts on the default notice. The readiness checklist
+  shows the publish rule. An author sees why *No notice* isn't
+  available over a notice visitors already see. A save sends the
+  choice only when it changed, so a form loaded before another admin
+  assigned a notice can't take that notice off.
+- **The datasets list and detail:** a *Data notice* column and filter
+  (each notice, *No notice*, *Not decided*), and a row on the detail
+  page. `?notice=` in the address filters the list across every
+  lifecycle under an *All* tab: *Not decided* is the worklist for a
+  node's existing datasets.
+- **API (additive):** `GET /api/v1/publish/datasets` takes
+  `?notice=<id>|none|undecided`. An invalid value is a 400
+  `invalid_notice`. On a node without 0062, a filtered request is a
+  503 `migration_missing`, and the unfiltered list is unchanged.
+- **Not yet:** the switch that keeps noticed datasets off the output
+  page comes with 1d, which is when the output page reads it.
+
 ## Unreleased - Data notices (Phase 1b, public app)
 
 Visitors now see a dataset's data notice
