@@ -927,6 +927,27 @@ describe('ViewportManager.setPanelLegend', () => {
     vm.dispose()
   })
 
+  it('cancels a held key\'s repeats, so closing the modal onto it cannot reopen it', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    vm.setPanelLegend(0, 'https://example.com/legend.png', { onClick: vi.fn() })
+
+    const legend = grid.querySelector('.panel-legend') as HTMLButtonElement
+    const press = (key: string, repeat: boolean) => {
+      const ev = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      legend.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    // A native button clicks on each repeated Enter; cancelling the
+    // keydown is what stops it. The first press is left alone.
+    expect(press('Enter', true)).toBe(true)
+    expect(press(' ', true)).toBe(true)
+    expect(press('Enter', false)).toBe(false)
+    expect(press('Tab', true)).toBe(false)
+    vm.dispose()
+  })
+
   it('uses the latest onClick handler after a second setPanelLegend call', () => {
     const grid = makeGrid()
     const vm = new ViewportManager()

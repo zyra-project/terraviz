@@ -623,6 +623,13 @@ export class ViewportManager {
         const handler = (btn as HTMLButtonElement & { _onClick?: (button: HTMLButtonElement) => void })._onClick
         handler?.(btn)
       })
+      // The legend modal returns focus here when it closes, so a held
+      // Enter that closed it repeats onto this button, and a native
+      // button clicks on each repeated Enter: the modal would close and
+      // open again. One open per press, as on the info panel's thumbnail.
+      btn.addEventListener('keydown', (ev) => {
+        if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ')) ev.preventDefault()
+      })
       vp.container.appendChild(btn)
       vp.legend = btn
     }

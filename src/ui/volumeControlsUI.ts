@@ -281,6 +281,11 @@ export function renderLegendImageButton(
     ev.stopPropagation()
     onOpen(btn)
   })
+  // The legend modal returns focus here when it closes, so a held Enter
+  // that closed it repeats onto this button, which would open it again.
+  btn.addEventListener('keydown', (ev) => {
+    if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ')) ev.preventDefault()
+  })
   return btn
 }
 

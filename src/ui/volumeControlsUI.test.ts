@@ -155,6 +155,21 @@ describe('a picture legend under a volume', () => {
     // it: a mouse click does not focus a button in Safari.
     expect(onOpen).toHaveBeenCalledWith(btn)
   })
+
+  it('cancels a held key\'s repeats, so closing the modal onto it cannot reopen it', () => {
+    const btn = renderLegendImageButton('https://example.org/legend.png', 'Sea ice', vi.fn())
+    const press = (key: string, repeat: boolean) => {
+      const ev = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      btn.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    // A native button clicks on each repeated Enter; cancelling the
+    // keydown is what stops it. The first press is left alone.
+    expect(press('Enter', true)).toBe(true)
+    expect(press(' ', true)).toBe(true)
+    expect(press('Enter', false)).toBe(false)
+    expect(press('Tab', true)).toBe(false)
+  })
 })
 
 describe('the controls', () => {
