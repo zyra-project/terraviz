@@ -251,7 +251,19 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
   let outputPick: 'allow' | 'refuse' | null = null
   /** Writes in flight. Card-wide, since a repaint builds fresh buttons
    *  that a per-button flag would not stop. */
-  const inFlight = { editor: false, undecided: false, output: false, assign: false, deletes: new Set<string>() }
+  // `options` covers both option saves, the undecided choice and the
+  // output switch: each sends the other's stored value and the node
+  // replaces `dataNotices` whole, so a second save sent while the first
+  // was out would put back what the first changed.
+  const inFlight = { editor: false, options: false, assign: false, deletes: new Set<string>() }
+  const OPTION_SAVES = () => [`#${id}-undecided-save`, `#${id}-output-save`]
+  const markOptionSaves = (busy: boolean): void => {
+    for (const sel of OPTION_SAVES()) {
+      const b = card.querySelector(sel)
+      if (busy) b?.setAttribute('aria-disabled', 'true')
+      else b?.removeAttribute('aria-disabled')
+    }
+  }
   let resultsTimer: ReturnType<typeof setTimeout> | null = null
   /** The drawer's result count. One node for the card's life, moved
    *  into each repaint's drawer, so a repaint for anything else is not
@@ -459,17 +471,17 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       className: 'publisher-button publisher-button-secondary publisher-nodeprofile-notice-undecided-save',
       textContent: t('publisher.dataNotices.undecided.save'),
     })
-    if (inFlight.undecided) save.setAttribute('aria-disabled', 'true')
+    if (inFlight.options) save.setAttribute('aria-disabled', 'true')
     save.addEventListener('click', () => {
-      if (inFlight.undecided) return
+      if (inFlight.options) return
       // `output` goes back as stored, so it must have been read.
       if (library.optionsRead === false) {
         say(t('publisher.dataNotices.error.optionsUnread'), true)
         return
       }
       const chosen = radios.find(r => r.checked)?.value === 'default' ? 'default' : 'none'
-      inFlight.undecided = true
-      save.setAttribute('aria-disabled', 'true')
+      inFlight.options = true
+      markOptionSaves(true)
       say('')
       void publisherSend<NodeSettingsResponse>(
         SETTINGS_ENDPOINT,
@@ -482,7 +494,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           // The library read first, with the save still flagged: until
           // it lands the old buttons are still drawn and must not send.
           if (res.ok || conflict) await reload()
-          inFlight.undecided = false
+          inFlight.options = false
           // Read after the reload, which is the last wait before the
           // repaint, so a move the admin made during it counts.
           const elsewhere = focusIsElsewhere(null)
@@ -497,7 +509,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
             finish(elsewhere, [`${id}-undecided-save`], { text: t('publisher.dataNotices.error.noDefault'), error: true })
             return
           }
-          card.querySelector(`#${id}-undecided-save`)?.removeAttribute('aria-disabled')
+          markOptionSaves(false)
           sessionOr(res, t('publisher.nodeProfile.error.generic'))
         })
     })
@@ -512,10 +524,13 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       section.append(
         el('p', {
           className: 'publisher-nodeprofile-hint',
+          // Unread, the stored value is the default, which says nothing.
           textContent:
-            library.options.output === 'refuse'
-              ? t('publisher.dataNotices.output.readOnlyRefuse')
-              : t('publisher.dataNotices.output.readOnlyAllow'),
+            library.optionsRead === false
+              ? t('publisher.dataNotices.output.readOnlyUnread')
+              : library.options.output === 'refuse'
+                ? t('publisher.dataNotices.output.readOnlyRefuse')
+                : t('publisher.dataNotices.output.readOnlyAllow'),
         }),
       )
       return section
@@ -527,7 +542,9 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       className: 'publisher-nodeprofile-feature-toggle',
       checked: picked === 'allow',
     })
-    box.setAttribute('aria-describedby', `${id}-output-help`)
+    // Unread, the box shows the default, which may not be the node's.
+    const unread = library.optionsRead === false
+    box.setAttribute('aria-describedby', unread ? `${id}-output-help ${id}-output-unread` : `${id}-output-help`)
     box.addEventListener('change', () => {
       outputPick = box.checked ? 'allow' : 'refuse'
     })
@@ -537,17 +554,17 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       className: 'publisher-button publisher-button-secondary',
       textContent: t('publisher.dataNotices.output.save'),
     })
-    if (inFlight.output) save.setAttribute('aria-disabled', 'true')
+    if (inFlight.options) save.setAttribute('aria-disabled', 'true')
     save.addEventListener('click', () => {
-      if (inFlight.output) return
+      if (inFlight.options) return
       // `undecided` goes back as stored, so it must have been read.
       if (library.optionsRead === false) {
         say(t('publisher.dataNotices.error.optionsUnread'), true)
         return
       }
       const chosen = box.checked ? 'allow' : 'refuse'
-      inFlight.output = true
-      save.setAttribute('aria-disabled', 'true')
+      inFlight.options = true
+      markOptionSaves(true)
       say('')
       void publisherSend<NodeSettingsResponse>(
         SETTINGS_ENDPOINT,
@@ -560,18 +577,20 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
           // the node refuses whatever else is sent.
           const conflict = !res.ok && res.kind === 'server' && res.status === 409
           if (res.ok || conflict) await reload()
-          inFlight.output = false
+          inFlight.options = false
           const elsewhere = focusIsElsewhere(null)
           if (res.ok) {
             if (outputPick === chosen) outputPick = null
-            finish(elsewhere, [`${id}-output`], { text: t('publisher.dataNotices.output.saved') })
+            // The button, not the box: the box's long description would
+            // be read again ahead of the status (VoiceOver can cut it).
+            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.output.saved') })
             return
           }
           if (conflict) {
-            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.error.noDefault'), error: true })
+            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.output.error.noDefault'), error: true })
             return
           }
-          card.querySelector(`#${id}-output-save`)?.removeAttribute('aria-disabled')
+          markOptionSaves(false)
           sessionOr(res, t('publisher.nodeProfile.error.generic'))
         })
     })
@@ -585,6 +604,9 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         }),
       ]),
       el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-output-help`, textContent: t('publisher.dataNotices.output.help') }),
+      ...(unread
+        ? [el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-output-unread`, textContent: t('publisher.dataNotices.output.readOnlyUnread') })]
+        : []),
       save,
     )
     return section
