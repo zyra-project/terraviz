@@ -285,6 +285,30 @@ function parseCaptionMarkup(raw: string): string {
     .replace(/&lt;\/color&gt;/gi, '</span>')
 }
 
+/**
+ * A caption as a screen reader should hear it: the words
+ * {@link parseCaptionMarkup} puts on screen, without the markup.
+ *
+ * Built from the parser's output rather than from the raw caption, so
+ * the two cannot disagree about what counts as a tag. A `<b>` the
+ * parser escapes shows on screen as "<b>" and is said as "<b>"; a
+ * `<color=…>` it drops is in neither. Line breaks become spaces,
+ * because the caption is announced as one line.
+ *
+ * The words come out through the browser's own parser, into an inert
+ * `<template>`, not a regex tag-strip and hand-written entity decode.
+ * That chain is the pattern CodeQL flags (see `htmlToPlainText` in
+ * `vrTourOverlay.ts`), and the parser decodes each entity exactly
+ * once, as the rendered box does.
+ */
+export function tourCaptionText(raw: string): string {
+  const parsed = document.createElement('template')
+  // `<br>` is the only tag the parser writes as a bare literal, and
+  // the caption's own angle brackets are entities by now.
+  parsed.innerHTML = parseCaptionMarkup(raw).replace(/<br>/g, ' ')
+  return (parsed.content.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
 /** Get or create the tour overlay container (lives inside #ui). */
 function getOverlayContainer(): HTMLElement {
   let container = document.getElementById('tour-overlay-container')
@@ -1127,6 +1151,12 @@ export function tourStepCounterText(
  * differs. The engine updates the counter on every task, often with
  * the same step twice, and replacing the nodes each time could move
  * a screen reader's reading cursor off the counter.
+ *
+ * The counter is deliberately not a live region. It counts tasks,
+ * including camera moves and dataset loads nobody sees, so a live
+ * counter would read "Step 4 of 42, Step 5 of 42…" over the
+ * captions. The engine announces the position itself, only at
+ * pauses and after Previous or Next (see `TourEngine`).
  */
 export function updateTourProgress(index: number, total: number): void {
   const el = document.getElementById('tour-step-counter')

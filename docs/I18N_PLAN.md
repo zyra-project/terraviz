@@ -147,6 +147,23 @@ messages.en[key] → raw key string` (with a one-time dev console
 warning, gated behind `__BUNDLED_DEV__` so it dead-code-eliminates
 in production).
 
+An empty value counts as missing. Weblate writes an untranslated
+string as `""`, so `scripts/generate-locales.ts` leaves empty values
+out of each generated `messages.<locale>.ts` (the checked-in JSON
+keeps them). Without that, `??` would take the `""` and render a
+blank label instead of the English one. The coverage figure that
+gates the picker, and the codegen's "missing translation" count, use
+the same `isTranslated` test. When the form a locale's plural rules
+pick is untranslated, `plural()` picks again by English rules,
+because a locale like Kabyle puts 0 in `one` and English `one` forms
+say "1". The second pick can be a translated form (kab `other` for
+0), a deliberate trade of exact grammar for a correct number.
+
+The rule lives in the codegen alone. The L2 partner overlay below
+merges bundles at runtime without going through the codegen, so it
+has to drop `""` values the same way, unless it is decided on purpose
+that a partner's blank means "hide this label".
+
 ### Key naming
 
 Flat dotted keys, namespaced by surface:
@@ -211,7 +228,7 @@ joins `src/styles/tokens.css` in `.gitignore`.
 |---|---|
 | `postinstall` | `npm run tokens && npm run locales` |
 | `predev` / `prebuild` | `npm run locales` (regenerates if locale JSON changed) |
-| `type-check` | `npm run locales && tsc --noEmit` (so types stay current) |
+| `type-check` | `npm run locales && npm run check:locales && … && tsc --noEmit` (types stay current; the check fails on placeholder mismatches) |
 | CI | `npm run check:locales` — `--check` mode regenerates to a temp string and byte-compares; fails on drift |
 
 `generate-locales.ts` follows the exact shape of
@@ -331,8 +348,10 @@ wave is a stand-alone PR.
 ### CI gates
 
 - `npm run check:locales` — fails on locale drift, missing-in-
-  source keys, schema violations, or extra keys in non-source
-  locales.
+  source keys, schema violations, extra keys in non-source
+  locales, or a translation whose `{placeholders}` differ from
+  its English string's (rules in `scripts/generate-locales.ts`'s
+  header).
 - New-string lint (heuristic, in `npm test`): grep `src/ui/*.ts`
   and `src/services/docent*.ts` for string literals containing
   `≥3 consecutive ASCII letters and a space`. Flag unless

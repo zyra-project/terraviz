@@ -775,6 +775,76 @@ async function enhanceRelatedDatasets(
   wireRelatedLinks(fresh, onLoadDataset)
 }
 
+/** Where focus goes when the legend modal closes: the control that last
+ * opened it. Module state, not a closure over that control, because the
+ * overlay is created once and kept on `<body>` while the controls that
+ * open it (the info panel's thumbnail, the floating panel legends) are
+ * rebuilt on render — a closure kept the control of whichever render
+ * created the overlay, detached by the next one. */
+let legendModalOpener: HTMLElement | null = null
+
+/**
+ * Open the full-size legend modal. The one implementation for every
+ * legend control: the info panel's thumbnail and the floating panel
+ * legends in `main.ts`. They used to carry a copy each, and since the
+ * overlay is shared, whichever copy created it owned its close handlers
+ * for the rest of the session.
+ *
+ * `opener` is where focus returns on close: the control itself, passed
+ * in rather than read from `document.activeElement`, because a mouse
+ * click does not focus a button in Safari or in Firefox on macOS.
+ */
+export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
+  let overlay = document.getElementById('legend-modal-overlay')
+  if (!overlay) {
+    overlay = document.createElement('div')
+    overlay.id = 'legend-modal-overlay'
+    overlay.className = 'legend-modal-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+    overlay.setAttribute('aria-label', 'Legend')
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    const closeModal = () => {
+      overlay!.classList.add('hidden')
+      const target = legendModalOpener
+      legendModalOpener = null
+      // If a render replaced or hid the opener while the modal was open,
+      // focus() does nothing and focus falls to <body>. Not handled here.
+      target?.focus()
+    }
+    overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
+      e.stopPropagation()
+      closeModal()
+    })
+    overlay.addEventListener('click', closeModal)
+    // Opening moves focus to the close button, so a key held on the
+    // opener repeats onto it. A native button clicks on each repeated
+    // Enter, and each click closes the modal and returns focus to the
+    // opener; an opener that is itself a native button would open it
+    // again on its next repeat, a full-screen overlay flashing ~15 times
+    // a second. A held Space (the info thumbnail opens on keydown) never
+    // clicks on a repeat, but its repeats make the close button active,
+    // so letting go of the key would close the modal it had just opened.
+    // Cancelling the repeats keeps it open until a key is pressed afresh.
+    overlay.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
+    })
+    document.body.appendChild(overlay)
+  }
+  legendModalOpener = opener
+  const img = overlay.querySelector('img')!
+  img.src = src
+  img.alt = `${title} legend`
+  overlay.setAttribute('aria-label', `${title} legend`)
+  overlay.classList.remove('hidden')
+  // Move focus into the modal
+  const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement | null
+  closeBtn?.focus()
+}
+
 /** Populate and display the dataset info panel with metadata, legend, related datasets, and event wiring. */
 export function displayDatasetInfo(
   dataset: Dataset,
@@ -983,42 +1053,14 @@ export function displayDatasetInfo(
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
   if (legendThumb && legendLink) {
-    const openLegendModal = () => {
-      let overlay = document.getElementById('legend-modal-overlay')
-      if (!overlay) {
-        overlay = document.createElement('div')
-        overlay.id = 'legend-modal-overlay'
-        overlay.className = 'legend-modal-overlay'
-        overlay.setAttribute('role', 'dialog')
-        overlay.setAttribute('aria-modal', 'true')
-        overlay.setAttribute('aria-label', 'Legend')
-        overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-        const closeModal = () => {
-          overlay!.classList.add('hidden')
-          legendThumb.focus()
-        }
-        overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-          e.stopPropagation()
-          closeModal()
-        })
-        overlay.addEventListener('click', closeModal)
-        document.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-        })
-        document.body.appendChild(overlay)
-      }
-      const img = overlay.querySelector('img')!
-      img.src = legendLink
-      img.alt = `${dataset.title} legend`
-      overlay.setAttribute('aria-label', `${dataset.title} legend`)
-      overlay.classList.remove('hidden')
-      // Move focus into the modal
-      const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
-      if (closeBtn) closeBtn.focus()
-    }
-    legendThumb.addEventListener('click', openLegendModal)
+    const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
+    legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLegendModal() }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        if (e.repeat) return // one open per press, as on #info-header
+        open()
+      }
     })
   }
 
@@ -1089,7 +1131,10 @@ export function displayDatasetInfo(
   infoHeader.onclick = toggleInfoPanel
   infoHeader.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault() // Space would otherwise scroll the page
+      e.preventDefault() // Space would otherwise scroll the page, held or not
+      // A held key auto-repeats. Toggle once per press: toggling per
+      // repeat flickers the panel and commits a dwell on every collapse.
+      if (e.repeat) return
       toggleInfoPanel()
     }
   }

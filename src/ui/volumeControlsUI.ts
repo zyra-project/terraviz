@@ -262,7 +262,12 @@ export function renderVolumeBar(
  * than in the panel's legend corner, which the stack also anchors to,
  * so the two cannot cover each other.
  */
-export function renderLegendImageButton(src: string, title: string, onOpen: () => void): HTMLElement {
+export function renderLegendImageButton(
+  src: string,
+  title: string,
+  /** Receives the button, so the legend modal can return focus to it. */
+  onOpen: (button: HTMLButtonElement) => void,
+): HTMLElement {
   const btn = document.createElement('button')
   btn.type = 'button'
   btn.className = 'panel-volume-legend-image'
@@ -274,7 +279,12 @@ export function renderLegendImageButton(src: string, title: string, onOpen: () =
   btn.appendChild(img)
   btn.addEventListener('click', (ev) => {
     ev.stopPropagation()
-    onOpen()
+    onOpen(btn)
+  })
+  // The legend modal returns focus here when it closes, so a held Enter
+  // that closed it repeats onto this button, which would open it again.
+  btn.addEventListener('keydown', (ev) => {
+    if (ev.repeat && (ev.key === 'Enter' || ev.key === ' ')) ev.preventDefault()
   })
   return btn
 }
