@@ -220,11 +220,12 @@ const REGION_SELECTOR = '.publisher-nodeprofile-notice-editor, .publisher-nodepr
  * *Assign to datasets…* drawer. Each part saves on its own, as the
  * Embedding card does, so nothing here waits on the profile's Save.
  *
- * *Show datasets with a notice on the output page* is not here yet:
- * the output page reads it only from 1d, and a switch that does
- * nothing would mislead (the maintainer, 2026-12-12). A save of the
- * undecided option sends the stored `output` back unchanged, and is
- * refused when the stored options could not be read.
+ * *Show datasets with a notice on the output page* (1d) is the node's
+ * `output` option, which the output page and the exhibit reads enforce.
+ * It and the undecided option are one setting on the wire, replaced
+ * whole, so each saves with the other's **stored** value, never its pick
+ * on screen, and each is refused when the stored options could not be
+ * read.
  *
  * **State and focus.** Everything the admin has in hand (the draft, the
  * drawer, the undecided pick) is the card's, not the DOM's, and every
@@ -246,9 +247,11 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
   let drawerState: DrawerState | null = null
   /** The undecided option as picked but not yet saved. */
   let undecidedPick: 'none' | 'default' | null = null
+  /** The output-page switch as set but not yet saved. */
+  let outputPick: 'allow' | 'refuse' | null = null
   /** Writes in flight. Card-wide, since a repaint builds fresh buttons
    *  that a per-button flag would not stop. */
-  const inFlight = { editor: false, undecided: false, assign: false, deletes: new Set<string>() }
+  const inFlight = { editor: false, undecided: false, output: false, assign: false, deletes: new Set<string>() }
   let resultsTimer: ReturnType<typeof setTimeout> | null = null
   /** The drawer's result count. One node for the card's life, moved
    *  into each repaint's drawer, so a repaint for anything else is not
@@ -499,6 +502,91 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         })
     })
     section.append(fieldset, save)
+    return section
+  }
+
+  // ----- The output page -----
+  const outputSection = (): HTMLElement => {
+    const section = el('div', { className: 'publisher-nodeprofile-notice-output' })
+    if (!options.canEdit) {
+      section.append(
+        el('p', {
+          className: 'publisher-nodeprofile-hint',
+          textContent:
+            library.options.output === 'refuse'
+              ? t('publisher.dataNotices.output.readOnlyRefuse')
+              : t('publisher.dataNotices.output.readOnlyAllow'),
+        }),
+      )
+      return section
+    }
+    const picked = outputPick ?? library.options.output
+    const box = el('input', {
+      type: 'checkbox',
+      id: `${id}-output`,
+      className: 'publisher-nodeprofile-feature-toggle',
+      checked: picked === 'allow',
+    })
+    box.setAttribute('aria-describedby', `${id}-output-help`)
+    box.addEventListener('change', () => {
+      outputPick = box.checked ? 'allow' : 'refuse'
+    })
+    const save = el('button', {
+      type: 'button',
+      id: `${id}-output-save`,
+      className: 'publisher-button publisher-button-secondary',
+      textContent: t('publisher.dataNotices.output.save'),
+    })
+    if (inFlight.output) save.setAttribute('aria-disabled', 'true')
+    save.addEventListener('click', () => {
+      if (inFlight.output) return
+      // `undecided` goes back as stored, so it must have been read.
+      if (library.optionsRead === false) {
+        say(t('publisher.dataNotices.error.optionsUnread'), true)
+        return
+      }
+      const chosen = box.checked ? 'allow' : 'refuse'
+      inFlight.output = true
+      save.setAttribute('aria-disabled', 'true')
+      say('')
+      void publisherSend<NodeSettingsResponse>(
+        SETTINGS_ENDPOINT,
+        // Replaced whole: `undecided` goes back as stored.
+        { dataNotices: { undecided: library.options.undecided, output: chosen } },
+        { method: 'PUT', fetchFn },
+      )
+        .then(async res => {
+          // A stored "show the default" with no default to show, which
+          // the node refuses whatever else is sent.
+          const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          if (res.ok || conflict) await reload()
+          inFlight.output = false
+          const elsewhere = focusIsElsewhere(null)
+          if (res.ok) {
+            if (outputPick === chosen) outputPick = null
+            finish(elsewhere, [`${id}-output`], { text: t('publisher.dataNotices.output.saved') })
+            return
+          }
+          if (conflict) {
+            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.error.noDefault'), error: true })
+            return
+          }
+          card.querySelector(`#${id}-output-save`)?.removeAttribute('aria-disabled')
+          sessionOr(res, t('publisher.nodeProfile.error.generic'))
+        })
+    })
+    section.append(
+      el('div', { className: 'publisher-nodeprofile-feature-row' }, [
+        box,
+        el('label', {
+          className: 'publisher-nodeprofile-feature-name',
+          htmlFor: box.id,
+          textContent: t('publisher.dataNotices.output.label'),
+        }),
+      ]),
+      el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-output-help`, textContent: t('publisher.dataNotices.output.help') }),
+      save,
+    )
     return section
   }
 
@@ -1304,7 +1392,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     if (!options.canEdit) {
       out.push(el('p', { className: 'publisher-nodeprofile-hint', textContent: t('publisher.dataNotices.readOnly') }))
     }
-    if (library.notices.length > 0) out.push(undecidedSection())
+    if (library.notices.length > 0) out.push(undecidedSection(), outputSection())
     if (drawerState && !library.notices.some(n => n.id === drawerState!.entryId)) drawerState = null
 
     if (library.notices.length === 0) {

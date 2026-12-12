@@ -278,7 +278,7 @@ const NOTICED_RECORD = { ...VIDEO_RECORD, dataNotice: NOTICE }
 
 /** A node answering the record, its manifest and its profile. */
 function nodeWithProfile(record: unknown, profile: unknown, profileStatus = 200) {
-  return vi.fn(async (url: string) => {
+  return vi.fn(async (url: string, _init?: RequestInit) => {
     if (url.endsWith('/node-profile')) return json(profile, profileStatus)
     return url.endsWith('/manifest') ? json(VIDEO_MANIFEST) : json(record)
   })
@@ -354,5 +354,19 @@ describe('the data notice (Phase 1d)', () => {
     const state = await fetchNoticeState(ID, { fetchFn: allowed })
     expect(state).toEqual({ notice: { label: NOTICE.label, text: NOTICE.text, lang: 'en', icon: 'research' }, refused: false })
     expect(allowed.mock.calls.map(c => c[0])).not.toContain(`/api/v1/datasets/${ID}/manifest`)
+  })
+
+  it('reads past the browser cache on a recheck, and through it on the first load', async () => {
+    // The profile is max-age=300, so a recheck through the cache could see
+    // a change five minutes late.
+    const recheck = nodeWithProfile(NOTICED_RECORD, profileSaying('allow'))
+    await fetchNoticeState(ID, { fetchFn: recheck })
+    expect(recheck.mock.calls).toHaveLength(2)
+    for (const [url, init] of recheck.mock.calls) expect(init?.cache, url).toBe('no-cache')
+
+    const first = nodeWithProfile(NOTICED_RECORD, profileSaying('allow'))
+    await fetchShown(ID, { frameWidth: 2048, fetchFn: first })
+    expect(first.mock.calls.length).toBeGreaterThanOrEqual(3)
+    for (const [url, init] of first.mock.calls) expect(init?.cache, url).toBeUndefined()
   })
 })

@@ -189,10 +189,16 @@ function directFile(files: unknown): string | undefined {
   return pick ? (pick.link as string) : undefined
 }
 
-async function getJson(fetchFn: FetchFn, url: string, what: string): Promise<Record<string, unknown>> {
+/**
+ * GET `url` as JSON. `fresh` asks past the browser's HTTP cache
+ * (`cache: 'no-cache'`, a revalidation, which the record's ETag makes a
+ * 304): the node profile is `max-age=300`, so a recheck that read it
+ * from the cache could see a change only five minutes after it was due.
+ */
+async function getJson(fetchFn: FetchFn, url: string, what: string, fresh = false): Promise<Record<string, unknown>> {
   let res: Response
   try {
-    res = await fetchFn(url, { headers: { Accept: 'application/json' } })
+    res = await fetchFn(url, { headers: { Accept: 'application/json' }, ...(fresh ? { cache: 'no-cache' as const } : {}) })
   } catch {
     // Said here, where it is known, rather than guessed later from the
     // error's type: a `TypeError` is also what a bug throws.
@@ -217,12 +223,12 @@ async function getJson(fetchFn: FetchFn, url: string, what: string): Promise<Rec
  * the setting, which is how the node answers when it can't read it.
  */
 export async function fetchOutputNoticePolicy(
-  opts: { fetchFn?: FetchFn; apiBase?: string } = {},
+  opts: { fetchFn?: FetchFn; apiBase?: string; fresh?: boolean } = {},
 ): Promise<OutputNoticePolicy> {
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
   let profile: Record<string, unknown>
   try {
-    profile = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/node-profile`, 'node profile')
+    profile = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/node-profile`, 'node profile', opts.fresh)
   } catch (err) {
     if (err instanceof WebDatasetError && err.failure === 'not_found') {
       throw new WebDatasetError('http', 'node profile: HTTP 404')
@@ -242,15 +248,18 @@ function noticeOf(record: Record<string, unknown>): DataNotice | null {
 /**
  * The notice dataset `id` carries now, and whether this node's output
  * page refuses it: the record, and the setting only when it has a notice.
+ * Both read past the browser's cache, since this is the recheck, whose
+ * whole job is to see a change.
  */
 export async function fetchNoticeState(
   id: string,
   opts: { fetchFn?: FetchFn; apiBase?: string } = {},
 ): Promise<NoticeState> {
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
-  const record = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/datasets/${encodeURIComponent(id)}`, `dataset ${id}`)
+  const record = await getJson(fetchFn, `${opts.apiBase ?? ''}/api/v1/datasets/${encodeURIComponent(id)}`, `dataset ${id}`, true)
   const notice = noticeOf(record)
-  const refused = notice !== null && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase })) === 'refuse'
+  const refused =
+    notice !== null && (await fetchOutputNoticePolicy({ fetchFn, apiBase: opts.apiBase, fresh: true })) === 'refuse'
   return { notice, refused }
 }
 

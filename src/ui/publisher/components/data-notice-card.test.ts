@@ -361,6 +361,68 @@ describe('buildDataNoticeCard', () => {
     expect(card.querySelector('[data-notice-id="NOTICE-GSL"]')!.textContent).toContain('Also shown on 7 undecided datasets')
   })
 
+  it('saves the output-page switch with the stored undecided option sent back unchanged (1d)', async () => {
+    const server = fakeServer({ notices: [noticeEntry()], undecidedDatasets: 3, options: { undecided: 'default', output: 'allow' } })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    const box = card.querySelector<HTMLInputElement>('input[id$="-output"]')!
+    expect(box.type).toBe('checkbox')
+    expect(box.checked).toBe(true)
+    expect(card.querySelector(`label[for="${box.id}"]`)!.textContent).toBe('Show datasets with a notice on the output page')
+    // What it does is the box's description, not part of its name.
+    const help = document.getElementById(box.getAttribute('aria-describedby')!)!
+    expect(help.textContent).toContain('it shows the live Earth instead')
+    box.click()
+    button(card, '.publisher-nodeprofile-notice-output', 'Save output page setting').click()
+    await until(() => status(card).textContent !== '', 'the save')
+    expect(server.sent.filter(s => s.method === 'PUT').map(s => s.body)).toEqual([
+      { dataNotices: { undecided: 'default', output: 'refuse' } },
+    ])
+    expect(status(card).textContent).toBe('Saved. Output pages follow it within about five minutes, including ones already open.')
+    expect(status(card).classList.contains('publisher-nodeprofile-status-error')).toBe(false)
+    // Repainted from the node's answer, with focus back on the switch.
+    const again = card.querySelector<HTMLInputElement>('input[id$="-output"]')!
+    expect(again).not.toBe(box)
+    expect(again.checked).toBe(false)
+    expect(document.activeElement).toBe(again)
+  })
+
+  it('keeps an unsaved output-page pick through another save, which sends the stored one', async () => {
+    const server = fakeServer({ notices: [noticeEntry()], options: { undecided: 'none', output: 'allow' } })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    card.querySelector<HTMLInputElement>('input[id$="-output"]')!.click()
+    card.querySelector<HTMLInputElement>('input[id$="-undecided-default"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-undecided-save')!.click()
+    await until(() => status(card).textContent !== '', 'the undecided save')
+    expect(server.sent.find(s => s.method === 'PUT')!.body).toEqual({ dataNotices: { undecided: 'default', output: 'allow' } })
+    // Still the admin's pick on screen, waiting for its own Save.
+    expect(card.querySelector<HTMLInputElement>('input[id$="-output"]')!.checked).toBe(false)
+  })
+
+  it('saves no output-page choice when the stored options could not be read', async () => {
+    const server = fakeServer({ notices: [noticeEntry()] })
+    const library = { ...libraryOf(server), optionsRead: false }
+    const card = mount(buildDataNoticeCard({ library, canEdit: true, fetchFn: server.fetchFn }))
+    card.querySelector<HTMLInputElement>('input[id$="-output"]')!.click()
+    button(card, '.publisher-nodeprofile-notice-output', 'Save output page setting').click()
+    expect(status(card).textContent).toBe(
+      "This node's current setting couldn't be read, so nothing was saved. Reload the page and try again.",
+    )
+    expect(server.sent.filter(s => s.method === 'PUT')).toHaveLength(0)
+  })
+
+  it('says the output-page setting in words to a non-admin, and has no switch without a notice', () => {
+    const server = fakeServer({ notices: [noticeEntry()], options: { output: 'refuse' } })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: false, fetchFn: server.fetchFn }))
+    expect(card.querySelector('.publisher-nodeprofile-notice-output')!.textContent).toBe(
+      'Datasets with a notice are kept off the output page, which shows the live Earth instead.',
+    )
+    expect(card.querySelector('input[id$="-output"]')).toBeNull()
+    const empty = fakeServer({ notices: [] })
+    const bare = mount(buildDataNoticeCard({ library: libraryOf(empty), canEdit: true, fetchFn: empty.fetchFn }))
+    expect(bare.querySelector('.publisher-nodeprofile-notice-empty, .publisher-nodeprofile-hint')).not.toBeNull()
+    expect(bare.querySelector('.publisher-nodeprofile-notice-output')).toBeNull()
+  })
+
   it('cannot turn on the default for undecided datasets when there is no default entry', () => {
     const server = fakeServer({ notices: [OTHER] })
     const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
