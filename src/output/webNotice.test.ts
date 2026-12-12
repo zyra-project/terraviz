@@ -98,6 +98,8 @@ describe('the caption', () => {
     // Two paragraphs, so a screen reader pauses after the label and can
     // reach it alone, and nothing else in the band.
     expect([...el.querySelectorAll('p')].map(p => p.className)).toEqual(['output-notice-label', 'output-notice-text'])
+    // Inside the box that lets a long unbroken word wrap (output.css).
+    expect(el.querySelector('.output-notice-label')?.parentElement?.className).toBe('output-notice-words')
     expect(el.textContent).toBe(`${NOTICE.label}${NOTICE.text}`)
     // Not scrolling (jsdom lays nothing out), so no tab stop.
     expect(el.hasAttribute('tabindex')).toBe(false)

@@ -130,7 +130,7 @@ menu that opens is theirs alone:
 
 | Button | Who gets it | What it does |
 |---|---|---|
-| About | everyone | The abstract, credit and licence, in their own chat, or a notecard the owner wrote. A dataset's data notice comes first, ahead of either. |
+| About | everyone | The abstract, credit and licence, in their own chat, or a notecard the owner wrote. A dataset's data notice comes first, ahead of either. Until the info script has read the dataset's card, which is usually a second or two after it is chosen, a visitor who would get a notecard is asked to choose About again, rather than get the notecard without the notice. After 15 seconds with no card they get the notecard and the dataset's page, which carries any notice. |
 | Datasets | whoever may act | The node's categories, then a category's datasets, nine to a page, numbered, with the titles in the menu's text. With a `datasets` notecard, its own list instead. |
 | Pause / Play | whoever may act, a dataset showing | Every visitor stops on, or starts from, the same frame. The reply gives the date the globe shows, where the info script knows it: not for a dataset with no dates, nor for a video whose exact length the node can't read. |
 | Back 10 s, Forward 10 s, Start over | the same | Move through the animation. |

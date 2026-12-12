@@ -390,6 +390,67 @@ describe('buildDataNoticeCard', () => {
     expect(document.activeElement).toBe(card.querySelector('[id$="-output-save"]'))
   })
 
+  it.each([
+    ['the library', '/api/v1/publish/data-notices'],
+    ['the settings', '/api/v1/publish/node-settings'],
+  ])('keeps a saved output setting when %s read after it fails, so the next save sends it', async (_, failing) => {
+    let saved = false
+    const server = fakeServer({
+      notices: [noticeEntry({ isDefault: true })],
+      options: { undecided: 'none', output: 'allow' },
+      answer: sent => {
+        if (sent.method === 'PUT') saved = true
+        return saved && sent.method === 'GET' && sent.url.startsWith(failing)
+          ? new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })
+          : undefined
+      },
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    card.querySelector<HTMLInputElement>('input[id$="-output"]')!.click()
+    button(card, '.publisher-nodeprofile-notice-output', 'Save output page setting').click()
+    await until(() => status(card).textContent !== '', 'the save')
+    expect(status(card).textContent).toBe('Saved. Output pages follow it within about five minutes, including ones already open.')
+    // Redrawn as saved, not as the card read it before the save.
+    expect(card.querySelector<HTMLInputElement>('input[id$="-output"]')!.checked).toBe(false)
+    // And the other option's save sends the saved refusal back.
+    card.querySelector<HTMLInputElement>('input[id$="-undecided-default"]')!.click()
+    card.querySelector<HTMLButtonElement>('.publisher-nodeprofile-notice-undecided-save')!.click()
+    await until(() => server.sent.filter(s => s.method === 'PUT').length === 2, 'the second save')
+    expect(server.sent.filter(s => s.method === 'PUT').map(s => s.body)).toEqual([
+      { dataNotices: { undecided: 'none', output: 'refuse' } },
+      { dataNotices: { undecided: 'default', output: 'refuse' } },
+    ])
+  })
+
+  it.each([
+    ['what the node says it saved', { undecided: 'default', output: 'refuse' }, 'default'],
+    ['what was sent, when the node does not say', undefined, 'none'],
+  ] as const)('keeps %s through a failed read after the save', async (_, answered, undecidedShown) => {
+    let saved = false
+    const server = fakeServer({
+      notices: [noticeEntry({ isDefault: true })],
+      options: { undecided: 'none', output: 'allow' },
+      answer: sent => {
+        if (sent.method === 'PUT') {
+          saved = true
+          return new Response(JSON.stringify({ features: {}, ...(answered ? { dataNotices: answered } : {}), updatedBy: 'PUB-ADMIN', updatedAt: 'now' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return saved && sent.method === 'GET' && sent.url.startsWith('/api/v1/publish/data-notices')
+          ? new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })
+          : undefined
+      },
+    })
+    const card = mount(buildDataNoticeCard({ library: libraryOf(server), canEdit: true, fetchFn: server.fetchFn }))
+    card.querySelector<HTMLInputElement>('input[id$="-output"]')!.click()
+    button(card, '.publisher-nodeprofile-notice-output', 'Save output page setting').click()
+    await until(() => status(card).textContent !== '', 'the save')
+    expect(card.querySelector<HTMLInputElement>('input[id$="-output"]')!.checked).toBe(false)
+    expect(card.querySelector<HTMLInputElement>(`input[id$="-undecided-${undecidedShown}"]`)!.checked).toBe(true)
+  })
+
   it('sends one option save at a time, so the second cannot put back what the first changed', async () => {
     const server = fakeServer({ notices: [noticeEntry({ isDefault: true })], options: { undecided: 'none', output: 'allow' } })
     let release: () => void = () => {}

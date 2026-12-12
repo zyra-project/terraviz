@@ -108,7 +108,10 @@ export function createNoticeCaption(doc: Document = document, host: HTMLElement 
       // sets the side the icon sits on too.
       element.setAttribute('lang', notice.lang ?? '')
       element.setAttribute('dir', noticeDirection(notice.lang))
+      // Shrinks and wraps a long unbroken word (output.css), rather than
+      // making a narrow or zoomed caption scroll sideways too.
       const body = doc.createElement('div')
+      body.className = 'output-notice-words'
       if (notice.label !== null) {
         const label = doc.createElement('p')
         label.className = 'output-notice-label'

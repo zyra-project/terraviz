@@ -37,7 +37,7 @@ import {
   fetchDataNoticeLibrary,
   type DataNoticeLibrary,
 } from '../data-notice-library'
-import type { DataNoticeEntry, DataNoticeInput, NodeSettingsResponse, PublisherDataset } from '../types'
+import type { DataNoticeEntry, DataNoticeInput, DataNoticeOptions, NodeSettingsResponse, PublisherDataset } from '../types'
 import { filterDatasetsByTitle, loadDatasetsForNotices } from './events/dataset-search'
 
 /** A preview strip that can be handed a new notice without rebuilding,
@@ -338,6 +338,20 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     return true
   }
 
+  /** What a successful options save stored, kept before the reload that
+   *  follows it: a reload that fails, or reads no settings, keeps the
+   *  options the card has, and those must be the saved ones, or the
+   *  redrawn controls show the old setting and the next save of the
+   *  other option sends it back. The response's own copy when it has a
+   *  well-formed one, else what was sent. */
+  const keepSaved = (sent: DataNoticeOptions, stored: DataNoticeOptions | undefined): void => {
+    const saved =
+      stored && (stored.undecided === 'none' || stored.undecided === 'default') && (stored.output === 'allow' || stored.output === 'refuse')
+        ? { undecided: stored.undecided, output: stored.output }
+        : sent
+    library = { ...library, options: saved, optionsRead: true }
+  }
+
   const sessionOr = (res: { ok: false; kind: string }, fallback: string): void => {
     if (res.kind === 'session' && handleSessionError({ navigate: options.navigate }) === 'navigating') return
     say(res.kind === 'session' ? t('publisher.nodeProfile.error.session') : fallback, true)
@@ -483,14 +497,12 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       inFlight.options = true
       markOptionSaves(true)
       say('')
-      void publisherSend<NodeSettingsResponse>(
-        SETTINGS_ENDPOINT,
-        // Replaced whole: `output` goes back as stored (1d's setting).
-        { dataNotices: { undecided: chosen, output: library.options.output } },
-        { method: 'PUT', fetchFn },
-      )
+      // Replaced whole: `output` goes back as stored (1d's setting).
+      const sent: DataNoticeOptions = { undecided: chosen, output: library.options.output }
+      void publisherSend<NodeSettingsResponse>(SETTINGS_ENDPOINT, { dataNotices: sent }, { method: 'PUT', fetchFn })
         .then(async res => {
           const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          if (res.ok) keepSaved(sent, res.data?.dataNotices)
           // The library read first, with the save still flagged: until
           // it lands the old buttons are still drawn and must not send.
           if (res.ok || conflict) await reload()
@@ -566,16 +578,14 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       inFlight.options = true
       markOptionSaves(true)
       say('')
-      void publisherSend<NodeSettingsResponse>(
-        SETTINGS_ENDPOINT,
-        // Replaced whole: `undecided` goes back as stored.
-        { dataNotices: { undecided: library.options.undecided, output: chosen } },
-        { method: 'PUT', fetchFn },
-      )
+      // Replaced whole: `undecided` goes back as stored.
+      const sent: DataNoticeOptions = { undecided: library.options.undecided, output: chosen }
+      void publisherSend<NodeSettingsResponse>(SETTINGS_ENDPOINT, { dataNotices: sent }, { method: 'PUT', fetchFn })
         .then(async res => {
           // A stored "show the default" with no default to show, which
           // the node refuses whatever else is sent.
           const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          if (res.ok) keepSaved(sent, res.data?.dataNotices)
           if (res.ok || conflict) await reload()
           inFlight.options = false
           const elsewhere = focusIsElsewhere(null)

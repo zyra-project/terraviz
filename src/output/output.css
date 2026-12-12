@@ -145,6 +145,20 @@ body.output-has-notice #output-canvas {
   margin: 0;
 }
 
+/* The words beside the icon. A flex item won't shrink below its longest
+   word by default, so a long unbroken one (an address, an identifier)
+   made a narrow or zoomed caption scroll sideways as well as down; it
+   wraps instead, as the app's notice does (`src/styles/data-notice.css`,
+   WCAG 1.4.10). */
+.output-notice-words {
+  flex: 1;
+  min-inline-size: 0;
+  /* For a browser without `anywhere` (Safari before 15.4), which
+     `min-inline-size: 0` lets break a word as well. */
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
 #output-data-notice:focus-visible {
   outline: 2px solid #f2f6ff;
   outline-offset: -4px;

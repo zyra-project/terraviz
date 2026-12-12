@@ -96,6 +96,7 @@ integer MSG_ABOUT   = 271005;  // visitors to info: tell the key about what the 
 // is the largest thing this script holds.
 integer CARD_MAX = 2048;
 integer TRIES = 4;             // asks for one dataset's card, a failed one or one the node said to repeat
+integer WAIT_CARD = 15;        // seconds About holds a notecard back for the card, and its notice, after a choice
 integer ABSTRACT_MAX = 500;    // characters of an abstract and a data notice's text kept for "About"; the link has the rest
 integer ABSTRACT_MIN = 100;    // fewer characters than this left for the abstract, after a notice, gives none
 integer PIECE = 1000;          // bytes of a chat piece; a chat line holds 1024
@@ -152,6 +153,7 @@ integer gCut;          // the node cut a value short, or this script cut the abs
 
 key     gReq;
 integer gTries;
+integer gAskedAt;      // when the dataset shown was chosen, for WAIT_CARD
 integer gRetryAt;
 
 string  gShown;        // the hover text as last set
@@ -731,8 +733,22 @@ about(key av)
         integer perms = llGetInventoryPermMask(gDataset, MASK_OWNER);
         if ((perms & PERM_COPY) && ((perms & PERM_TRANSFER) || av == llGetOwner()))
         {
-            // The notecard is the owner's and may not carry the notice.
-            if (gFor == gDataset && gHaveRec && gLabel != "") say(av, notice(gNode + gPage));
+            // The notecard is the owner's and may not carry the notice, so
+            // it waits for the card: given first, a notice the card brought
+            // a moment later would never reach this visitor. Their next
+            // press is answered, inside the ten seconds as well. The wait
+            // is by the clock, not the tries, which a node that sends no
+            // card stretches to minutes and a lost reply to forever.
+            if (!gHaveRec && llGetUnixTime() - gAskedAt < WAIT_CARD)
+            {
+                gLastAbout = NULL_KEY;
+                say(av, "Still reading about " + title + ". Choose About again in a moment.");
+                return;
+            }
+            // Still no card: its page (gPage until a card says otherwise),
+            // which carries any notice.
+            if (!gHaveRec) say(av, title + ". More about it: " + gNode + gPage);
+            else if (gLabel != "") say(av, notice(gNode + gPage));
             llRegionSayTo(av, 0, "Here is a notecard about " + title + ".");
             llGiveInventory(av, gDataset);
             return;
@@ -796,6 +812,7 @@ forget()
     gTries = 0;
     gRetryAt = 0;
     gReq = NULL_KEY;
+    gAskedAt = llGetUnixTime();
 }
 
 default

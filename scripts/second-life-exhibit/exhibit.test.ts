@@ -625,7 +625,23 @@ describe('second-life exhibit scripts', () => {
     expect(said).toBeGreaterThan(about.indexOf('list lines = [title];'))
     expect(said).toBeLessThan(about.indexOf('if (gAbstract != "") lines += [gAbstract];'))
     expect(about.indexOf('say(av, notice(gNode + gPage));')).toBeLessThan(about.indexOf('llGiveInventory(av, gDataset);'))
-    expect(about).toContain('if (gFor == gDataset && gHaveRec && gLabel != "") say(av, notice(gNode + gPage));')
+    expect(about).toContain('else if (gLabel != "") say(av, notice(gNode + gPage));')
+    // And not before the card is read: given first, the notecard would
+    // reach a visitor without a notice the card brought a moment later.
+    // For a few seconds after a choice they are asked to press again, and
+    // that press is answered inside About's ten seconds. The wait is by
+    // the clock, so a node that sends no card, or a reply that never
+    // comes, holds no notecard back for long; after it, the notecard
+    // comes with the page, which has the notice.
+    const waits = about.indexOf('if (!gHaveRec && llGetUnixTime() - gAskedAt < WAIT_CARD)')
+    expect(waits).toBeGreaterThan(-1)
+    expect(waits).toBeLessThan(about.indexOf('llGiveInventory(av, gDataset);'))
+    const wait = about.slice(waits, about.indexOf('return;', waits))
+    expect(wait).toContain('gLastAbout = NULL_KEY;')
+    expect(wait).toContain('Choose About again in a moment.')
+    expect(info).toMatch(/^integer WAIT_CARD = 15;/m)
+    expect(body(info, 'forget()')).toContain('gAskedAt = llGetUnixTime();')
+    expect(about).toContain('if (!gHaveRec) say(av, title + ". More about it: " + gNode + gPage);')
     // The text whole, or, when the card had room for the label alone,
     // where to read the rest.
     const notice = body(info, 'string notice(string link)')
