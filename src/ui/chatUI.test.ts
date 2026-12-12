@@ -451,15 +451,26 @@ describe('focus when the chat closes', () => {
     expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
   })
 
-  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', () => {
+  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', async () => {
     // Focus left on the page, as a tap on the menu item leaves it.
-    initChatUI(makeCallbacks())
-    showChatTrigger()
-    const tools = outsideButton('tools-menu-toggle')
-    openChatSettings()
-    closeButton().focus()
-    closeButton().click()
-    expect(document.activeElement).toBe(tools)
+    // Opening the settings asks the configured endpoint for its models
+    // (llmProvider.fetchModels) a few turns later; answer it with none,
+    // and wait for the ask so it is not left to reach the network guard
+    // once the stub is gone.
+    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] })))
+    vi.stubGlobal('fetch', fetchFn)
+    try {
+      initChatUI(makeCallbacks())
+      showChatTrigger()
+      const tools = outsideButton('tools-menu-toggle')
+      openChatSettings()
+      closeButton().focus()
+      closeButton().click()
+      expect(document.activeElement).toBe(tools)
+      await until(() => fetchFn.mock.calls.length > 0, 'the settings model list request')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('returns focus to the button pressed, not to a field a tap left focus in', () => {
