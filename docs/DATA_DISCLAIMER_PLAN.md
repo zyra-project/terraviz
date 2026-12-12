@@ -254,6 +254,73 @@ code settled something, or differs from this plan's wording:
   ride on `publish-datasets`; the drawer and the filtered list are
   covered by smoke instead.
 
+**Phase 1d implemented 2026-12-12** (the output page, the exhibit card,
+the info script and the output-page switch). Where the code settled
+something, or differs from this plan's wording:
+- **The output page learns the setting from the public node profile.**
+  `GET /api/v1/node-profile` gains `dataNotices: { output }`, read only
+  for a dataset whose record carries a notice, and before its manifest,
+  so a refused dataset's media is never asked for. A setting the page
+  can't read is a failure and never `allow`, so a node that refuses
+  never has a noticed dataset on its page because one read failed; the
+  page retries as it does any failure. The profile leaves the key out,
+  uncached, when the node can't read its setting, and reads `allow` on
+  a node without 0062. Its cache key moves to `node-profile:v5`, so no
+  entry from before the key existed is read as "unknown". Choosing the
+  public profile over a new route was 1d's call, and the maintainer's
+  to reverse.
+- **The page rechecks every five minutes** while a dataset is up or
+  refused: the record and the setting, past the browser's HTTP cache,
+  never the media. So a notice assigned or edited, or the switch
+  turned, reaches a page left running at an exhibit within about five
+  minutes, and a refused dataset comes back when the switch allows it.
+  A recheck that fails keeps the last answer. Without this, a kiosk
+  page would hold the old answer until it reloaded.
+- **Refusing is not reported.** It is the node's setting working, so
+  the page's telemetry (`webTelemetry`) sees nothing; a setting read
+  that fails on the first load reports through the existing codes
+  (`http`, `bad_response`, `network`).
+- **The caption's direction is `noticeDirection(lang)`**, the 1b
+  strip's (`rtl` for a right-to-left language, else `auto`), rather
+  than `dir="auto"` alone, so an Arabic notice that opens with a
+  product name still reads right to left. The icon, direction and
+  operator-text helpers moved to `src/ui/dataNoticeMarkup.ts`, since
+  the output bundle stays clear of the i18n runtime `dataNoticeUI`
+  imports. The caption is built in script, so `output.html` is
+  unchanged. While it shows, a letterboxed picture moves to the top
+  (`object-position: 50% 0`) and the caption takes the black below.
+- **The Second Life token is `SecondLife/`**, read from source: the
+  Linden viewer (`develop`) and Firestorm (`master`) both build their
+  media browser's user agent in `LLViewerMedia::getCurrentUserAgent`
+  as Chromium's plus `SecondLife/<version> (<channel>; <skin> skin)`.
+  The page tests `\bSecondLife\/\d`. **Still owed in-world** before a
+  node turns notices on for its exhibit: step 12 of the exhibit
+  README's smoke test checks it, and the info script's memory with a
+  full card.
+- **The card's label cap is 120 bytes**, and a card with a notice the
+  text can't fit sends the label with `truncated: true`. Under
+  `refuse` the menu and the tags leave the dataset out as well as the
+  card saying `showable: false`, and a refused card still carries the
+  notice, so the info script can tell its owner why.
+- **The info script** puts the label under the title, cut only so the
+  title keeps its 32 bytes, and says the notice first in *About*,
+  ahead of the abstract and of an owner's notecard, which may not carry
+  it. The abstract gets what the notice's text leaves of the 500
+  characters *About* gives (none under 100), so the script, with about
+  5 KB to spare at its busiest, holds no more than before. It reads the
+  card once per choice, so a notice changed later reaches the floating
+  text when the dataset is next chosen.
+- **The switch saves on its own**, like the undecided option, and each
+  sends the other's stored value. Its saved message says output pages
+  follow within about five minutes, including ones already open, which
+  the recheck makes true.
+- **Screenshot budget 47 to 48** (the maintainer, 2026-12-12) for
+  `data-notice-output`, the caption on the output page. The switch
+  rides on `publish-node-profile-notices`. A smoke check holds the
+  page's wiring end to end: the caption in a browser, none with a
+  Second Life user agent, and on a refusing node no caption and no
+  manifest read.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -1958,7 +2025,7 @@ node whose exhibit shows research datasets turns notices on.
   on `showable`; a card with a 600-character notice in a three-byte
   script, which must keep the notice whole and drop to the label only
   if it can't; and a screenshot scene of the output page with a
-  notice.
+  notice. (Implemented 2026-12-12; see the status note at the top.)
 
 **Phase 1 acceptance** (#547's own list, as the answer above scopes
 it, and Shannon's review):
@@ -2311,7 +2378,9 @@ Follow-ups 1a leaves for 1c (all three done in 1c, 2026-12-12):
   the server's own read and a reload would discard the edit.
 
 And one check before 1d ships: the user-agent token each supported
-Second Life viewer sends, verified in-world.
+Second Life viewer sends, verified in-world. 1d shipped the token read
+from the viewers' source (`SecondLife/`); the in-world check is step 12
+of the exhibit README's smoke test, still owed.
 
 ---
 
