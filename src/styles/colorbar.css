@@ -278,3 +278,188 @@ button.panel-colorbar:focus-visible {
     transition: none;
   }
 }
+
+/* --- a volume's chip and bars (volumeControlsUI.ts) ---
+   The chip is disclosure ("Heights ×50 · 0–12 km") as well as the
+   button that opens the 3D view controls, so it sits on top of the
+   volume's colorbar in the colorbar's corner and stays when the bar is
+   toggled off. Each bar under it is a glass card with its name over it
+   and, for the volume's, a caption under it; the bar itself loses its
+   own placement and card. */
+
+.panel-volume {
+  position: absolute;
+  inset-inline-end: calc(0.5rem * var(--ui-scale));
+  bottom: calc(0.5rem * var(--ui-scale));
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.375rem;
+  /* At a large zoom the bars' labels and caption wrap to many lines:
+     scroll inside the panel rather than grow above it, where the panel's
+     overflow would clip the chip out of reach. */
+  max-block-size: calc(100% - 1rem * var(--ui-scale));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;
+}
+
+.map-viewport:last-child .panel-volume {
+  bottom: calc(6rem * var(--ui-scale));
+  max-block-size: calc(100% - 6.5rem * var(--ui-scale));
+}
+
+.panel-volume > * {
+  pointer-events: auto;
+}
+
+.panel-volume-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.panel-volume-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  inline-size: min(14rem, 40vw);
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-md, 0.5rem);
+  background: var(--color-surface-glass, rgba(20, 24, 32, 0.72));
+  backdrop-filter: blur(12px);
+  color: var(--color-text, #f2f5f9);
+  font-size: calc(0.6875rem * var(--ui-scale));
+}
+
+.panel-volume-bar-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.panel-volume-legend-image {
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm, 0.25rem);
+  background: none;
+  cursor: zoom-in;
+}
+
+.panel-volume-legend-image img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 8rem;
+}
+
+.panel-volume-legend-image:focus-visible {
+  outline: 2px solid var(--color-accent, #4da3ff);
+  outline-offset: 2px;
+}
+
+.panel-volume-bar-caption {
+  margin: 0;
+  line-height: 1.35;
+}
+
+.panel-volume .panel-colorbar {
+  position: static;
+  inline-size: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  backdrop-filter: none;
+}
+
+.panel-volume-chip {
+  padding: calc(0.25rem * var(--ui-scale)) calc(0.625rem * var(--ui-scale));
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: 999px;
+  background: var(--color-surface-glass, rgba(20, 24, 32, 0.72));
+  backdrop-filter: blur(12px);
+  color: var(--color-text, #f2f5f9);
+  font: inherit;
+  font-size: calc(0.75rem * var(--ui-scale));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+button.panel-volume-chip {
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+/* The glass stays on hover: the global button:hover would fill it. */
+button.panel-volume-chip:hover,
+button.panel-volume-chip:focus-visible,
+button.panel-volume-chip[aria-expanded='true'] {
+  border-color: var(--color-accent, #4da3ff);
+  background: var(--color-surface-glass, rgba(20, 24, 32, 0.72));
+}
+
+.volume-controls-hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  opacity: 0.75;
+}
+
+.volume-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* `button.` so the global button:hover does not fill the unpressed
+   toggle and make it look pressed. Pressed takes the app's pressed look
+   (tools-menu.css) plus a check, so the state is not carried by colour
+   alone, and survives forced colours. */
+button.volume-controls-toggle {
+  align-self: flex-start;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  border-radius: var(--radius-md, 0.5rem);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: calc(0.8125rem * var(--ui-scale));
+  cursor: pointer;
+}
+
+button.volume-controls-toggle:hover {
+  background: var(--white-o08, rgba(255, 255, 255, 0.08));
+  border-color: var(--color-accent, #4da3ff);
+}
+
+button.volume-controls-toggle[aria-pressed='true'] {
+  border-color: var(--color-accent, #4da3ff);
+  background: var(--accent-o18, rgba(77, 163, 255, 0.18));
+  color: var(--color-accent, #4da3ff);
+}
+
+button.volume-controls-toggle[aria-pressed='true']::before {
+  content: '\2713\00a0';
+  /* Empty alternative text, so the mark is not read as part of the name
+     (a browser without the syntax keeps the line above). */
+  content: '\2713\00a0' / '';
+}
+
+@media (forced-colors: active) {
+  button.volume-controls-toggle[aria-pressed='true'] {
+    border-width: 2px;
+  }
+}
+
+.volume-controls-toggle:focus-visible {
+  outline: 2px solid var(--color-accent, #4da3ff);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.panel-volume-chip {
+    transition: none;
+  }
+}

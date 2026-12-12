@@ -390,33 +390,97 @@ function niceStep(range: number, count: number): number {
   return snapped * magnitude
 }
 
+/** One CSS gradient stop: a bar position in [0, 1] and a straight-alpha colour. */
+export interface GradientStop { position: number; rgba: [number, number, number, number] }
+
 /**
- * CSS gradient stops for drawing the bar in the DOM.
- *
- * Sampled from the same LUT the shader receives, so the bar and the
- * globe cannot disagree about a colour — including about where the
- * threshold hides values, which shows up as a transparent band in the
- * bar and reads exactly right.
+ * CSS gradient stops sampled evenly from the same LUT the shader
+ * receives, so a ramp drawn from them cannot disagree with the globe
+ * about a colour. Between samples it can disagree about where values
+ * are hidden, so the colorbar itself draws `displayRampStops`; this is
+ * for swatches, which show the colours alone.
  */
 export function displayGradientStops(
   scale: ColorScale,
   display: ColorScaleDisplay,
   samples = 32,
-): { position: number; rgba: [number, number, number, number] }[] {
+): GradientStop[] {
   const lut = buildDisplayLut(scale, display)
-  const lo = clamp01(Math.min(display.stretch.lo, display.stretch.hi))
-  const hi = clamp01(Math.max(display.stretch.lo, display.stretch.hi))
-  const span = hi - lo > 1e-6 ? hi - lo : 1
-  const base = hi - lo > 1e-6 ? lo : 0
+  const { base, span } = barSpan(display)
 
-  const out: { position: number; rgba: [number, number, number, number] }[] = []
+  const out: GradientStop[] = []
   for (let i = 0; i < samples; i++) {
     const position = i / (samples - 1)
-    // Read the LUT at the data position this part of the bar shows,
-    // not at the bar position — under a stretch those differ, and
-    // sampling the wrong one draws a bar that does not match the globe.
-    const idx = Math.round(clamp01(base + position * span) * LAST) * 4
+    const idx = lutIndexAt(base, span, position) * 4
     out.push({ position, rgba: [lut[idx], lut[idx + 1], lut[idx + 2], lut[idx + 3]] })
+  }
+  return out
+}
+
+/** The part of the data range the bar shows: the stretch, or all of it. */
+function barSpan(display: ColorScaleDisplay): { base: number; span: number } {
+  const lo = clamp01(Math.min(display.stretch.lo, display.stretch.hi))
+  const hi = clamp01(Math.max(display.stretch.lo, display.stretch.hi))
+  return hi - lo > 1e-6 ? { base: lo, span: hi - lo } : { base: 0, span: 1 }
+}
+
+/**
+ * The LUT entry a bar position shows. Read at the data position this
+ * part of the bar shows, not at the bar position: under a stretch those
+ * differ, and sampling the wrong one draws a bar that does not match
+ * the globe.
+ */
+function lutIndexAt(base: number, span: number, position: number): number {
+  return Math.round(clamp01(base + position * span) * LAST)
+}
+
+/**
+ * The colorbar's stops: `displayGradientStops`' samples, plus a pair of
+ * stops at each place the ramp turns from hidden to shown or back, so
+ * every edge is drawn hard and where the LUT puts it.
+ *
+ * Sampled alone, the bar was wrong at every edge. CSS interpolates alpha
+ * between a hidden sample and a shown one, so each edge became a
+ * translucent ramp a sample interval wide (a thirty-first of the bar),
+ * starting at a sample rather than at the edge, and a shown or hidden
+ * band narrower than that interval could vanish from the bar. For an
+ * `opaque` bar the ramp also said values were half shown, where the
+ * volume's gate is all or nothing: a value is drawn or it is not. Two
+ * stops at one position are a hard edge in CSS; colour between stops
+ * still interpolates.
+ *
+ * `opaque` draws every shown colour at full alpha and the hidden band
+ * clear: for a volume whose opacity follows its value, where the
+ * palette's alpha only decides what is shown.
+ */
+export function displayRampStops(
+  scale: ColorScale,
+  display: ColorScaleDisplay,
+  samples = 32,
+  { opaque = false }: { opaque?: boolean } = {},
+): GradientStop[] {
+  const lut = buildDisplayLut(scale, display)
+  const { base, span } = barSpan(display)
+  const shown = (k: number): boolean => lut[k * 4 + 3] > 0
+  const colour = (k: number): GradientStop['rgba'] => {
+    const a = lut[k * 4 + 3]
+    return [lut[k * 4], lut[k * 4 + 1], lut[k * 4 + 2], opaque ? (a > 0 ? 255 : 0) : a]
+  }
+
+  const out: GradientStop[] = []
+  let previous = -1
+  for (let i = 0; i < samples; i++) {
+    const position = i / (samples - 1)
+    const k = lutIndexAt(base, span, position)
+    // Every edge between the last sample's entry and this one. Rounding
+    // moves from entry e to e + 1 at data position (e + 0.5) / LAST.
+    for (let e = previous; previous >= 0 && e < k; e++) {
+      if (shown(e) === shown(e + 1)) continue
+      const edge = ((e + 0.5) / LAST - base) / span
+      out.push({ position: edge, rgba: colour(e) }, { position: edge, rgba: colour(e + 1) })
+    }
+    out.push({ position, rgba: colour(k) })
+    previous = k
   }
   return out
 }

@@ -19,6 +19,10 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, VisibilitySpecification } from 'maplibre-gl'
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
+import type { VolumeFrameResult } from './earthTileLayer'
+import type { VolumeFrameSource } from './volumeAtlas'
+import type { VolumeReadout, VolumeSpec } from './volumePass'
+import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
   Dataset,
@@ -40,6 +44,7 @@ import {
 } from './datasetProbe'
 import { getSunPosition } from '../utils/time'
 import { logger } from '../utils/logger'
+import { t } from '../i18n'
 import { isMobile } from '../utils/deviceCapability'
 import { preloadLowZoomTiles } from './tilePreloader'
 import { emitCameraSettled, emit, reportError } from '../analytics'
@@ -105,6 +110,25 @@ const DEFAULT_ZOOM = 2.3
 // Zoom limits: ~0.5 shows the full globe, ~8 is the max detail for GIBS tiles
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 8
+
+/** The pitch a volume is seen at (docs/VOLUMETRIC_DATA_PLAN.md Part 4),
+ *  and the pitch from which the viewer counts as having tilted already.
+ *  MapLibre's own camera moves honour `prefers-reduced-motion`, so the
+ *  eases below jump for a viewer who asks. */
+const VOLUME_PITCH_DEG = 50
+const VOLUME_TILTED_FROM_DEG = 10
+/** How far to zoom out from MapLibre's fit, which its globe projection
+ *  computes as if the camera were not tilted: at 50° the near corners of
+ *  a CONUS box landed 69 px outside a 1280 px canvas, and this brought
+ *  them in. */
+const VOLUME_PITCH_ZOOM_MARGIN = 0.25
+/** A box at least this wide or tall is framed by tilting alone: MapLibre
+ *  fits a hemisphere-sized box by zooming *in* on its middle, since the
+ *  globe's own far side does not constrain the fit. */
+const VOLUME_WHOLE_GLOBE_DEG = { width: 180, height: 90 }
+
+/** MapLibre's atmosphere glow: full at low zoom, gone by zoom 7. */
+const SKY_GLOW = ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] as const
 // Approximate conversion: Three.js camera.z [1.15, 3.6] → MapLibre zoom [8, 0.5]
 // altitude (km) → zoom: Earth radius ≈ 6371 km, each zoom level halves the view
 const EARTH_RADIUS_KM = 6371
@@ -114,6 +138,19 @@ const GLYPHS_URL = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 
 // --- Terrain DEM tile source ---
 const TERRAIN_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+
+/**
+ * Marks a camera move made to keep a panel in step with another
+ * (`ViewportManager.syncCameras`), passed as MapLibre's `eventData`,
+ * which it copies onto the move's events. Such a move is not a settle.
+ */
+const CAMERA_SYNC_KEY = 'terravizCameraSync'
+export const CAMERA_SYNC_EVENT = Object.freeze({ [CAMERA_SYNC_KEY]: true } as const)
+
+/** Whether a MapLibre event came from a move marked `CAMERA_SYNC_EVENT`. */
+function isCameraSync(event: object | undefined): boolean {
+  return (event as Record<string, unknown> | undefined)?.[CAMERA_SYNC_KEY] === true
+}
 
 /**
  * MapLibre projection used by the renderer. The main globe stays on
@@ -304,14 +341,7 @@ function createGlobeStyle(projection: MapRendererProjection = 'globe'): StyleSpe
       },
     ],
     sky: {
-      'atmosphere-blend': [
-        'interpolate',
-        ['linear'],
-        ['zoom'],
-        0, 1,
-        5, 1,
-        7, 0,
-      ],
+      'atmosphere-blend': SKY_GLOW as unknown as number,
     },
     // Initialize light to current sun position so there's no flash of
     // incorrect lighting before the earth tile layer's onAdd fires.
@@ -367,6 +397,8 @@ export class MapRenderer implements GlobeRenderer {
    *  canvas per pointer event would allocate on every mouse move. */
   private container: HTMLElement | null = null
   private canvasId: string = 'globe-canvas'
+  /** The key hints the canvas and the transect's ends point at. */
+  private keyHints: HTMLElement[] = []
   /** Projection requested at init time. Stays `'globe'` for the
    *  main app; the catalog Map view (§6.9) opts into `'mercator'`.
    *  Reported via `getProjection()` so analytics / debug surfaces
@@ -375,8 +407,25 @@ export class MapRenderer implements GlobeRenderer {
   private projection: MapRendererProjection = 'globe'
   private autoRotateInterval: number | null = null
   private autoRotating = false
+  /** True while a person's press cancels auto-rotate's ease, whose
+   *  `moveend` is globe spin and not attention. */
+  private cancellingRotation = false
+  /** The camera at the last `moveend`, whatever caused it, so a move
+   *  that changed nothing is not reported as a settle. */
+  private lastRest: string | null = null
+  private onAutoRotateStopped: (() => void) | null = null
   private rotationRate = 1.0 // 1.0 = default (30° per 10s)
   private earthLayer: EarthTileLayerControl | null = null
+  /** The volume on this globe and how it is drawn, kept here as well as
+   *  in the layer so one set before the style loads is applied once the
+   *  layer exists. */
+  private volume: { spec: VolumeSpec; view: VolumeView } | null = null
+  private pendingVolumeFrame: VolumeFrameSource | null = null
+  /** A readout that threw is logged once, not on every pointer move. */
+  private volumePickFailed = false
+  /** Whether the Earth's own effects are showing (no surface dataset):
+   *  MapLibre's atmosphere glow follows them, and a volume. */
+  private earthEffectsShown = true
   private pendingTexture: HTMLCanvasElement | HTMLImageElement | null = null
   private pendingVideo: HTMLVideoElement | null = null
   /** Phase 3e: dataset overlay options buffered alongside the pending
@@ -450,6 +499,10 @@ export class MapRenderer implements GlobeRenderer {
        * that.
        */
       onContextLost?: () => void
+      /** Called when a person's move stops auto-rotate, so a control
+       *  showing it on can say it is off: the Tools menu's button stayed
+       *  pressed, and its next press turned rotation back on. */
+      onAutoRotateStopped?: () => void
       /** MapLibre projection. Defaults to `'globe'` for the main
        *  3D globe; the §6.9 catalog Map view passes `'mercator'`
        *  for a flat world map. */
@@ -460,6 +513,7 @@ export class MapRenderer implements GlobeRenderer {
     this.canvasId = options?.canvasId ?? 'globe-canvas'
     this.slotIndex = options?.slotIndex ?? 0
     this.getLayerId = options?.getLayerId ?? null
+    this.onAutoRotateStopped = options?.onAutoRotateStopped ?? null
     this.projection = options?.projection ?? 'globe'
 
     // Inject dark popup styles (idempotent — skips if already present)
@@ -510,7 +564,23 @@ export class MapRenderer implements GlobeRenderer {
       canvasContextAttributes: { preserveDrawingBuffer: true },
       maxPitch: 85,
       maxTileCacheSize: isMobile() ? 750 : 2000,
+      // MapLibre's own words for what it labels itself, in the page's
+      // language. A locale change reloads the page, so once is enough.
+      locale: {
+        'Marker.Title': t('viewport.marker.label'),
+        'Popup.Close': t('viewport.popup.close'),
+      },
     })
+
+    // The catalog's flat coverage map has no use for turning or
+    // tilting, and a region drawn on a turned or tilted map is not the
+    // rectangle the user saw. Off, its key hint is the whole story.
+    if (this.projection === 'mercator') {
+      this.map.dragRotate.disable()
+      this.map.keyboard.disableRotation()
+      this.map.touchZoomRotate.disableRotation()
+      this.map.touchPitch.disable()
+    }
 
     // Double-click/double-tap resets to default view instead of zoom in
     this.map.doubleClickZoom.disable()
@@ -547,28 +617,10 @@ export class MapRenderer implements GlobeRenderer {
     // and `flyTo` completion — good enough for "user parked the
     // camera here". The shared throttle in analytics/camera.ts
     // caps the emit rate to ≤ 30/min per session across 2D + VR.
-    this.map.on('moveend', () => {
-      if (!this.map) return
-      // Skip moves driven by auto-rotate: it sweeps the centre
-      // longitude on a timer (`easeTo` every 10s), and each ease
-      // completion is a `moveend`. Those are globe spin, not
-      // attention — emitting them paints a spurious latitude-wide
-      // band of bins across the spatial heatmap. User interaction
-      // clears `autoRotating` (mousedown/touchstart) before any
-      // real move, so genuine settles still emit.
-      if (this.autoRotating) return
-      const center = this.map.getCenter()
-      emitCameraSettled({
-        slot_index: String(this.slotIndex),
-        projection: this.projection,
-        center_lat: center.lat,
-        center_lon: center.lng,
-        zoom: this.map.getZoom(),
-        bearing: this.map.getBearing(),
-        pitch: this.map.getPitch(),
-        layer_id: this.getLayerId?.() ?? '',
-      })
-    })
+    this.map.on('moveend', this.onMoveEnd)
+    // The camera it opens at is a rest, so a first move that changes
+    // nothing (+ at a zoom already at the limit) is not reported.
+    this.lastRest = this.cameraKey()
 
     // Emit `map_click` on every single-click (not double-click,
     // which resets the view). Classification for now is simply
@@ -608,11 +660,7 @@ export class MapRenderer implements GlobeRenderer {
       }
     })
 
-    // Accessibility
-    const canvas = this.map.getCanvas()
-    canvas.setAttribute('role', 'img')
-    canvas.setAttribute('aria-label', 'Interactive 3D globe visualization')
-    canvas.id = this.canvasId
+    this.describeCanvas(container)
 
     // Add earth tile layer (2d — renders below labels), then skybox layer
     // (3d — renders after everything, uses depth test for stars behind globe).
@@ -719,7 +767,7 @@ export class MapRenderer implements GlobeRenderer {
 
     this.earthLayer = createEarthTileLayer()
 
-    // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox]
+    // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
     this.map!.addLayer(
       this.earthLayer.captureLayer as unknown as maplibregl.LayerSpecification,
@@ -735,6 +783,21 @@ export class MapRenderer implements GlobeRenderer {
 
     // Add skybox as a separate 3d layer (renders after all 2d layers)
     this.map!.addLayer(this.earthLayer.skyboxLayer as unknown as maplibregl.LayerSpecification)
+    // The volume after the stars, which would otherwise paint over any of
+    // it that rises past the limb, and after the labels, since whatever on
+    // the ground a column covers on screen lies behind it.
+    this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
+
+    // A volume set before the layer existed.
+    if (this.volume) {
+      this.earthLayer.setVolumeView(this.volume.view)
+      this.earthLayer.setVolume(this.volume.spec)
+      if (this.pendingVolumeFrame) this.earthLayer.addVolumeFrame(this.pendingVolumeFrame)
+      this.pendingVolumeFrame = null
+    }
+    // Unconditionally: a volume, or a dataset that hid the Earth's
+    // effects, set before the style parsed had its `setSky` swallowed.
+    this.applySkyGlow()
 
     // Re-apply the viewing transform before the buffered dataset, so
     // the LUT is already correct on the layer's first build rather
@@ -984,11 +1047,17 @@ export class MapRenderer implements GlobeRenderer {
     if (!this.map) return null
     const marker = new maplibregl.Marker({ color: '#4da6ff' })
       .setLngLat([lng, lat])
+    // Named by its label. An unlabelled marker gets the same word
+    // MapLibre would give it through the map's `locale`, set here so
+    // the name does not depend on that option reaching this map.
+    marker.getElement().setAttribute('aria-label', label || t('viewport.marker.label'))
     if (label) {
       const popupContent = document.createElement('div')
       popupContent.style.cssText = 'color:#fff;background:rgba(13,13,18,0.92);padding:6px 10px;border-radius:6px;font:13px/1.4 system-ui,sans-serif;white-space:nowrap;'
       popupContent.textContent = label
-      marker.setPopup(new maplibregl.Popup({ offset: 25, className: 'sos-popup' }).setDOMContent(popupContent))
+      // Opened by itself below, so it must not take focus: Orbit and
+      // tours place these while someone may be typing in the chat.
+      marker.setPopup(new maplibregl.Popup({ offset: 25, className: 'sos-popup', focusAfterOpen: false }).setDOMContent(popupContent))
     }
     marker.addTo(this.map)
     // Auto-open popup so label is immediately visible
@@ -1053,11 +1122,98 @@ export class MapRenderer implements GlobeRenderer {
     }
   }
 
-  private stopOnInteraction = () => {
-    if (this.autoRotating) {
-      this.autoRotating = false
+  /**
+   * A settled camera, reported when a person moved it, or a tour or
+   * Orbit did. Not reported: auto-rotate's motion, a panel kept in
+   * step with another (below), and a move that changed nothing.
+   */
+  private onMoveEnd = (e?: object): void => {
+    if (!this.map) return
+    // A move that changed nothing: a key the camera is at the limit
+    // of (+ at full zoom, Shift+arrows on the flat map, which cannot
+    // turn), which MapLibre still runs as an ease and ends with a
+    // `moveend`. Compared with the camera at the last `moveend` of any
+    // kind, so one after a synced or rotated move is judged from where
+    // the camera was, not from the last row sent.
+    const rest = this.cameraKey()
+    const unchanged = rest === this.lastRest
+    this.lastRest = rest
+    if (unchanged) return
+    // A panel kept in step with another moves by `jumpTo` on every
+    // frame of the other's motion, and each `jumpTo` ends with a
+    // `moveend`, so a drag on one of four globes sent three settles a
+    // frame until the budget ran out, and the drag's own settle was
+    // dropped. The panel that moved reports; its siblings do not.
+    if (isCameraSync(e)) return
+    if (this.cancellingRotation) return
+    // Skip moves driven by auto-rotate: it sweeps the centre
+    // longitude on a timer (`easeTo` every 10s), and each ease
+    // completion is a `moveend`. Those are globe spin, not
+    // attention — emitting them paints a spurious latitude-wide
+    // band of bins across the spatial heatmap. User interaction
+    // clears `autoRotating` (mousedown/touchstart, and a move that
+    // carries its event: the keyboard, the wheel) before any real
+    // move settles, so genuine settles still emit.
+    if (this.autoRotating) return
+    const center = this.map.getCenter()
+    emitCameraSettled({
+      slot_index: String(this.slotIndex),
+      projection: this.projection,
+      center_lat: center.lat,
+      center_lon: center.lng,
+      zoom: this.map.getZoom(),
+      bearing: this.map.getBearing(),
+      pitch: this.map.getPitch(),
+      layer_id: this.getLayerId?.() ?? '',
+    })
+  }
+
+  /** The camera as one string, to tell a move that changed nothing. */
+  private cameraKey(): string | null {
+    if (!this.map) return null
+    const c = this.map.getCenter()
+    return `${c.lng},${c.lat},${this.map.getZoom()},${this.map.getBearing()},${this.map.getPitch()}`
+  }
+
+  private stopOnInteraction = () => this.interruptAutoRotate()
+
+  /**
+   * Stop auto-rotate for a person's press on this globe, or for their
+   * press, key or wheel on another panel kept in step with it
+   * (`ViewportManager`), cancelling whatever ease this globe is in: the
+   * rotation's, or one a tour or the volume's tilt started, as a press
+   * on this globe always has. That ease's `moveend` is not reported:
+   * it is where the spin happened to be, not where anyone looked.
+   */
+  interruptAutoRotate(): void {
+    if (!this.autoRotating) return
+    this.autoRotating = false
+    this.cancellingRotation = true
+    try {
       this.stopAutoRotate()
+    } finally {
+      this.cancellingRotation = false
     }
+    this.onAutoRotateStopped?.()
+  }
+
+  /**
+   * A move a person started: the keyboard and the wheel, which fire no
+   * mousedown, carry the event that caused them. Auto-rotate's own
+   * eases carry none. Without this an arrow key moved the globe and
+   * the next tick spun it on, and the move was never reported.
+   *
+   * It leaves the ease alone. This runs inside MapLibre's own gesture,
+   * which has already ended the rotation's ease by now, and `stop()`
+   * from here cancels the gesture instead: measured on MapLibre 6.9.1,
+   * a wheel notch zoomed a tenth of its step and its settle was
+   * reported early and then again.
+   */
+  private stopOnUserMove = (e: { originalEvent?: unknown }) => {
+    if (!e.originalEvent || !this.autoRotating) return
+    this.autoRotating = false
+    this.stopAutoRotate({ cancelEase: false })
+    this.onAutoRotateStopped?.()
   }
 
   private startAutoRotate(): void {
@@ -1080,16 +1236,18 @@ export class MapRenderer implements GlobeRenderer {
     // Stop auto-rotate on user interaction
     this.map?.on('mousedown', this.stopOnInteraction)
     this.map?.on('touchstart', this.stopOnInteraction)
+    this.map?.on('movestart', this.stopOnUserMove)
   }
 
-  private stopAutoRotate(): void {
+  private stopAutoRotate(options: { cancelEase?: boolean } = {}): void {
     if (this.autoRotateInterval !== null) {
       clearInterval(this.autoRotateInterval)
       this.autoRotateInterval = null
     }
     this.map?.off('mousedown', this.stopOnInteraction)
     this.map?.off('touchstart', this.stopOnInteraction)
-    this.map?.stop() // cancel any in-flight easeTo
+    this.map?.off('movestart', this.stopOnUserMove)
+    if (options.cancelEase !== false) this.map?.stop() // cancel any in-flight easeTo
   }
 
   // --- Lat/lng tracking ---
@@ -1113,33 +1271,125 @@ export class MapRenderer implements GlobeRenderer {
    *     `mouseout` in play deliberately: a finger has no hover state,
    *     and clearing on lift would erase the reading at the moment it
    *     became readable.
-   *   - Off-globe returns nothing. MapLibre's `e.lngLat` unprojects
-   *     even where the sphere isn't, so the corners of the viewport
-   *     used to report a coordinate for empty space.
+   *   - Off-globe returns nothing, unless a volume shows there.
+   *     MapLibre's `e.lngLat` unprojects even where the sphere isn't,
+   *     so the corners of the viewport used to report a coordinate for
+   *     empty space.
+   *
+   * Over a volume the third argument is the voxel the pointer is on,
+   * and `lat` / `lng` are its centre; `'unread'` where a volume may
+   * show but the readout cannot say what, with `lat` / `lng` `NaN`
+   * (`VolumeReadout`); `null` for the surface, as before. A volume is
+   * read again where the pointer rests once the camera stops, since the
+   * picture moved under it, and not at all while a finger moves the
+   * camera: each reading can wait for the GPU, and mid-gesture the
+   * picture under the finger is changing anyway. Three details carry
+   * that. The read waits for the frame painted after `moveend`, which
+   * MapLibre fires before painting the camera's last frame, so it
+   * marches what is on screen. A mouse's resting place is taken from the
+   * button's release too, since MapLibre holds `mousemove` back during a
+   * drag. And a finger's is read once and forgotten: it has no resting
+   * place, and kept, every later move of this globe (a sibling panel's
+   * lockstep, each frame) would read at a point nobody is touching.
+   * That includes the mouse events a browser sends after a tap, which
+   * count as the finger's: a browser repeats no pointer event for them,
+   * so the last pointer event's `pointerType` says where they came from
+   * (`firesTouchEvents` before any has been seen). Only a finger moving
+   * the camera holds a read back; a tap during an ease reads at once.
    */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number) => void,
+    onUpdate: (lat: number, lng: number, volume?: VolumeReadout) => void,
     onClear: () => void
   ): void {
     const map = this.map
     if (!map) return
     this.clearLatLngCallbacks()
+    /** Where the pointer was last over the canvas, for reading again. */
+    let rest: { x: number; y: number; touch: boolean } | null = null
+    /** A camera move ended and its last frame is not painted yet. */
+    let due = false
+    /** The kind of pointer last pressed or moved over the canvas
+     *  (`mouse`, `pen`, `touch`). Pointer events come before a touch's
+     *  own and are not repeated for the mouse events after a tap. */
+    let pointer: string | null = null
+    const container = map.getCanvasContainer()
+    const sawPointer = (e: PointerEvent) => {
+      pointer = e.pointerType
+    }
 
-    const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+    /** Whether a pointer event came from a finger: a touch, or the
+     *  mouse events a browser sends after a tap. */
+    const byFinger = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent): boolean => {
+      if (e.type === 'touchmove') return true
+      if (pointer) return pointer === 'touch'
+      const caps = (e.originalEvent as { sourceCapabilities?: { firesTouchEvents?: boolean } } | undefined)
+        ?.sourceCapabilities
+      return caps?.firesTouchEvents === true
+    }
+
+    const read = (e: { point: { x: number; y: number }; lngLat: maplibregl.LngLat }) => {
+      // A volume first, and off the globe too: a column can rise past the
+      // limb, and over a volume the surface point under the pointer lies
+      // behind what the pointer is on (`probeVolumeAt`).
+      const volume = this.probeVolumeAt(e.point)
+      if (volume === 'unread') {
+        onUpdate(NaN, NaN, 'unread')
+        return
+      }
+      if (volume) {
+        onUpdate(volume.lat, volume.lon, volume)
+        return
+      }
       if (!this.isPointerOnGlobe(e)) {
         onClear()
         return
       }
-      onUpdate(e.lngLat.lat, e.lngLat.lng)
+      onUpdate(e.lngLat.lat, e.lngLat.lng, null)
     }
-    const out = () => onClear()
+    const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
+      rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
+      if (this.volume && e.type === 'touchmove' && map.isMoving()) return
+      read(e)
+    }
+    const released = (e: maplibregl.MapMouseEvent) => {
+      rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
+    }
+    const settled = () => {
+      // MapLibre asks for a frame on every `moveend` (its own listener,
+      // registered first), `stop()`'s included.
+      due = true
+    }
+    const painted = () => {
+      if (!due) return
+      due = false
+      const at = rest
+      // Forgotten whether or not a volume shows now, or the next one
+      // would be read once where a finger lifted before it appeared.
+      if (at?.touch) rest = null
+      if (!at || !this.volume) return
+      read({ point: at, lngLat: map.unproject([at.x, at.y]) })
+    }
+    const out = () => {
+      rest = null
+      onClear()
+    }
     map.on('mousemove', move)
     map.on('touchmove', move)
+    container.addEventListener('pointerdown', sawPointer, { capture: true, passive: true })
+    container.addEventListener('pointermove', sawPointer, { capture: true, passive: true })
+    map.on('mouseup', released)
     map.on('mouseout', out)
+    map.on('moveend', settled)
+    map.on('render', painted)
     this.latLngUnsubscribe = () => {
       map.off('mousemove', move)
       map.off('touchmove', move)
+      container.removeEventListener('pointerdown', sawPointer, { capture: true })
+      container.removeEventListener('pointermove', sawPointer, { capture: true })
+      map.off('mouseup', released)
       map.off('mouseout', out)
+      map.off('moveend', settled)
+      map.off('render', painted)
     }
   }
 
@@ -1277,6 +1527,7 @@ export class MapRenderer implements GlobeRenderer {
     const id = `contours-${++this.highlightCounter}`
     const sourceId = `${id}-source`
     this.map.addSource(sourceId, { type: 'geojson', data })
+    const before = this.groundOverlayBefore()
     this.map.addLayer({
       id: `${id}-halo`,
       type: 'line',
@@ -1285,7 +1536,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': 'rgba(0, 0, 0, 0.55)',
         'line-width': 3.5,
       },
-    })
+    }, before)
     this.map.addLayer({
       id: `${id}-line`,
       type: 'line',
@@ -1294,7 +1545,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': ['get', 'color'],
         'line-width': 1.5,
       },
-    })
+    }, before)
     this.contourId = id
   }
 
@@ -1342,6 +1593,11 @@ export class MapRenderer implements GlobeRenderer {
     this.transectOnChange = onChange
     const map = this.map
     const onClick = (e: maplibregl.MapMouseEvent): void => {
+      // A click on the first point is not a pick: MapLibre reports a
+      // click inside its canvas container as a map click, and a screen
+      // reader or voice control activating the point sends one.
+      const target = e.originalEvent?.target
+      if (target instanceof Element && target.closest('.maplibregl-marker')) return
       this.transectPoints.push({ lat: e.lngLat.lat, lon: e.lngLat.lng })
       if (this.transectPoints.length === 1) {
         this.addTransectMarker(0)
@@ -1387,7 +1643,16 @@ export class MapRenderer implements GlobeRenderer {
     const p = this.transectPoints[index]
     const marker = new maplibregl.Marker({ color: '#ffd166', draggable: true })
       .setLngLat([p.lon, p.lat])
-      .addTo(this.map)
+    const el = marker.getElement()
+    el.setAttribute('aria-label', t(index === 0 ? 'viewport.marker.transectStart' : 'viewport.marker.transectEnd'))
+    el.setAttribute('aria-describedby', `${this.canvasId}-pin-keys`)
+    // MapLibre makes a draggable marker a button, and a screen reader
+    // in browse mode keeps the arrow keys on a button, so the hint's
+    // arrows moved the reading cursor and not the point. An application
+    // is handed its keys. Set before `addTo`, so MapLibre keeps it.
+    el.setAttribute('role', 'application')
+    el.setAttribute('aria-roledescription', t('viewport.marker.roleDescription'))
+    marker.addTo(this.map)
     marker.on('drag', () => {
       const at = marker.getLngLat()
       this.transectPoints[index] = { lat: at.lat, lon: at.lng }
@@ -1458,6 +1723,36 @@ export class MapRenderer implements GlobeRenderer {
       lat, lon, this.probeSource, (s, uv) => sampler.sample(s, uv), this.probeOptions)
   }
 
+  /**
+   * What the volume shows at a point of the canvas, in CSS pixels from
+   * its top left (`VolumePass.pick`): a voxel, `null` where it shows
+   * none, or `'unread'`. Over a tilted, exaggerated volume the surface
+   * point under the pointer is behind the smoke being pointed at,
+   * hundreds of kilometres away at 50× and 50° of tilt, so the readout
+   * marches the pixel's ray instead (`docs/VOLUMETRIC_DATA_PLAN.md`
+   * Part 6). A failure is logged once a volume and reads as `'unread'`:
+   * the surface's reading there would be of somewhere else. A point off
+   * the canvas reads nothing: a finger dragged off the globe is still
+   * reported, at the touch's centroid, by the element it started on.
+   */
+  probeVolumeAt(point: { x: number; y: number }): VolumeReadout {
+    const map = this.map
+    const layer = this.earthLayer
+    if (!map || !layer || !this.volume) return null
+    const canvas = map.getCanvas()
+    const w = canvas.clientWidth
+    const h = canvas.clientHeight
+    if (!(w > 0 && h > 0)) return null
+    if (!(point.x >= 0 && point.x <= w && point.y >= 0 && point.y <= h)) return null
+    try {
+      return layer.pickVolume((2 * point.x) / w - 1, 1 - (2 * point.y) / h)
+    } catch (e) {
+      if (!this.volumePickFailed) logger.warn('[MapRenderer] volume readout failed:', e)
+      this.volumePickFailed = true
+      return 'unread'
+    }
+  }
+
   /** Detach the lat/lng handlers registered by `setLatLngCallbacks`. */
   clearLatLngCallbacks(): void {
     this.latLngUnsubscribe?.()
@@ -1473,7 +1768,7 @@ export class MapRenderer implements GlobeRenderer {
    * original screen point is: for a point off the sphere the round
    * trip does not come back where it started.
    */
-  private isPointerOnGlobe(e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent): boolean {
+  private isPointerOnGlobe(e: { point: { x: number; y: number }; lngLat: maplibregl.LngLatLike }): boolean {
     const map = this.map
     if (!map) return false
     try {
@@ -1488,16 +1783,77 @@ export class MapRenderer implements GlobeRenderer {
 
   // --- Custom layers (for Phase 1+) ---
 
-  /** Add a custom layer (e.g. day/night blend, clouds). */
+  /** Add a custom layer (e.g. day/night blend, clouds); with no
+   *  `beforeId`, below the volume, as every ground overlay goes. */
   addCustomLayer(layer: CustomLayerInterface, beforeId?: string): void {
-    this.map?.addLayer(layer as unknown as maplibregl.LayerSpecification, beforeId)
+    this.map?.addLayer(layer as unknown as maplibregl.LayerSpecification, beforeId ?? this.groundOverlayBefore())
+  }
+
+  /**
+   * Where a layer drawn on the ground goes: below the volume's layer,
+   * which is the last of the globe's. A volume writes no depth, so its
+   * layer is last for the stars' sake, and anything on the ground that a
+   * column covers on screen lies behind the column; added on top, a
+   * region outline or a contour would be drawn over smoke standing in
+   * front of it. `undefined` (the top) before the globe's layers exist.
+   */
+  private groundOverlayBefore(): string | undefined {
+    const id = this.earthLayer ? (this.earthLayer.volumeLayer as { id: string }).id : null
+    return id && this.map?.getLayer(id) ? id : undefined
   }
 
   // --- Canvas description ---
 
-  /** Update the canvas ARIA label. */
+  /**
+   * Make the canvas say what it is and how to drive it.
+   *
+   * MapLibre makes the canvas focusable and gives it the arrow keys
+   * (move), plus and minus (zoom) and Shift with the arrows (turn,
+   * tilt). It was marked `role="img"`, a picture, so a screen reader
+   * kept those keys for itself and said nothing about them:
+   * `application` hands them to the map, the role description says
+   * what it is, and the key hint is read after the name. The name is
+   * the panel's own, set through `setCanvasDescription` by whoever
+   * knows what the panel shows (`viewportManager`). The catalog's flat
+   * map gets the same, worded as a map.
+   *
+   * The role stays on the canvas, which has no children: on the
+   * container it would swallow the markers and popups beside it.
+   * The hints are `hidden`, which `aria-describedby` still reads,
+   * so browse mode does not read them again as stray paragraphs.
+   * The transect's ends get theirs here too: MapLibre moves a
+   * draggable marker with the arrow keys, and says nothing of it.
+   */
+  private describeCanvas(container: HTMLElement): void {
+    if (!this.map) return
+    const canvas = this.map.getCanvas()
+    const flat = this.projection === 'mercator'
+    canvas.id = this.canvasId
+    canvas.setAttribute('role', 'application')
+    canvas.setAttribute('aria-roledescription', t(flat ? 'viewport.map.roleDescription' : 'viewport.globe.roleDescription'))
+    canvas.setAttribute('aria-label', t(flat ? 'viewport.map.label' : 'viewport.globe.earth'))
+    const hint = (id: string, text: string): HTMLElement => {
+      const el = document.createElement('p')
+      el.id = id
+      el.hidden = true
+      el.textContent = text
+      container.appendChild(el)
+      this.keyHints.push(el)
+      return el
+    }
+    canvas.setAttribute(
+      'aria-describedby',
+      hint(`${this.canvasId}-keys`, t(flat ? 'viewport.map.keyHint' : 'viewport.globe.keyHint')).id,
+    )
+    if (!flat) hint(`${this.canvasId}-pin-keys`, t('viewport.marker.moveHint'))
+  }
+
+  /** The canvas's accessible name, read before its role description
+   *  and key hint. Unchanged text is not rewritten, so a caller can
+   *  set it on every refresh without a screen reader re-reading it. */
   setCanvasDescription(text: string): void {
-    this.map?.getCanvas().setAttribute('aria-label', text)
+    const canvas = this.map?.getCanvas()
+    if (canvas && canvas.getAttribute('aria-label') !== text) canvas.setAttribute('aria-label', text)
   }
 
   // --- Dataset overlays (Spike B) ---
@@ -1626,7 +1982,8 @@ export class MapRenderer implements GlobeRenderer {
   removeNightLights(): void {
     this.earthLayer?.setVisible(false)
     // Also hide the atmosphere glow since it conflicts with dataset overlays
-    try { this.map?.setSky({ 'atmosphere-blend': 0 }) } catch { /* noop */ }
+    this.earthEffectsShown = false
+    this.applySkyGlow()
   }
 
   /** Update sun direction and re-show the earth tile layer + atmosphere. */
@@ -1640,14 +1997,159 @@ export class MapRenderer implements GlobeRenderer {
     try { this.map?.setLayoutProperty('blue-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
     try { this.map?.setLayoutProperty('black-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
     // Restore atmosphere glow (may have been hidden for dataset overlay)
+    this.earthEffectsShown = true
+    this.applySkyGlow()
+  }
+
+  /**
+   * MapLibre's atmosphere glow, shown only over the Earth's own effects
+   * and never with a volume. The glow draws after every layer and
+   * integrates its own 100 km shell, so over a volume it would wash the
+   * foot of each column rising past the limb and not the rest: the seam
+   * drawing the volume after the earth layer's atmosphere avoids. That
+   * layer's own halo stays, under the volume.
+   */
+  private applySkyGlow(): void {
+    const on = this.earthEffectsShown && !this.volume
     try {
       this.map?.setSky({
-        'atmosphere-blend': [
-          'interpolate', ['linear'], ['zoom'],
-          0, 1, 5, 1, 7, 0,
-        ] as any,
+        'atmosphere-blend': on ? (SKY_GLOW as unknown as number) : 0,
       })
     } catch { /* noop */ }
+  }
+
+  // --- Volume (docs/VOLUMETRIC_DATA_PLAN.md Part 4) ---
+
+  /**
+   * Show a volume on this globe, or none, at `view` or the view its
+   * layout opens at (`volumeViewFor`). Held until the globe's layer
+   * exists, as a dataset is.
+   */
+  setVolume(spec: VolumeSpec | null, view?: VolumeView): void {
+    this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
+    this.pendingVolumeFrame = null
+    // A readout that failed on the last volume says nothing of this one.
+    this.volumePickFailed = false
+    if (this.earthLayer) {
+      if (this.volume) this.earthLayer.setVolumeView(this.volume.view)
+      this.earthLayer.setVolume(spec)
+    }
+    this.applySkyGlow()
+  }
+
+  /** Offer the volume one decoded frame (`EarthTileLayerControl.addVolumeFrame`). */
+  addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult {
+    if (!this.volume) return null
+    if (!this.earthLayer) {
+      this.pendingVolumeFrame = source
+      return { kind: 'held' }
+    }
+    return this.earthLayer.addVolumeFrame(source)
+  }
+
+  /** How the volume is drawn; ignored with no volume. */
+  setVolumeView(view: VolumeView): void {
+    if (!this.volume) return
+    this.volume.view = { ...view }
+    this.earthLayer?.setVolumeView(view)
+  }
+
+  /** Whether the camera is tilted enough to show heights. */
+  isTilted(): boolean {
+    return (this.map?.getPitch() ?? 0) >= VOLUME_TILTED_FROM_DEG
+  }
+
+  /** Call `listener` whenever the camera comes to rest, by gesture, ease
+   *  or a sibling panel's lockstep, so a control showing the tilt can
+   *  stay current; returns an unsubscribe. `moveend` rather than
+   *  `pitchend`, which a lockstep `jumpTo` does not fire. */
+  onTiltChange(listener: () => void): () => void {
+    const map = this.map
+    if (!map) return () => {}
+    map.on('moveend', listener)
+    return () => map.off('moveend', listener)
+  }
+
+  /** Ease between flat and the pitch a volume is seen at, keeping the
+   *  rest of the camera (MapLibre's tilt gestures are not discoverable). */
+  setTilted(tilted: boolean): void {
+    this.easeVolumeCamera({ pitch: tilted ? VOLUME_PITCH_DEG : 0, duration: 1200 })
+  }
+
+  /**
+   * Bring a volume into view. Flat, the camera eases to its box at about
+   * 50° pitch. A viewer who has already tilted keeps their pitch, and the
+   * camera moves only if the box's middle is not on screen, so a second
+   * volume elsewhere on the globe is still found. A box a hemisphere wide
+   * or tall is framed by tilting alone. `box` is the layout's (`w > e`
+   * crosses the antimeridian).
+   */
+  frameVolume(box: { n: number; s: number; w: number; e: number }): void {
+    const map = this.map
+    if (!map) return
+    const tilted = this.isTilted()
+    const width = box.e > box.w ? box.e - box.w : box.e + 360 - box.w
+    const wholeGlobe = width >= VOLUME_WHOLE_GLOBE_DEG.width || box.n - box.s >= VOLUME_WHOLE_GLOBE_DEG.height
+    const fit = wholeGlobe || (tilted && this.boxCentreOnScreen(box, width)) ? null : this.fitBox(box)
+    if (tilted && !fit) return
+    this.easeVolumeCamera({ ...fit, pitch: tilted ? map.getPitch() : VOLUME_PITCH_DEG, duration: 2500 })
+  }
+
+  /** The camera that fits `box` at the current bearing, zoomed out for
+   *  the tilt, or `null` where the panel is too small to fit anything:
+   *  MapLibre's globe fit throws rather than returning nothing there. */
+  private fitBox(box: { n: number; s: number; w: number; e: number }): { center: maplibregl.LngLatLike; zoom: number } | null {
+    const map = this.map!
+    const el = map.getContainer()
+    const padding = Math.min(40, el.clientWidth / 8, el.clientHeight / 8)
+    if (el.clientWidth - 2 * padding < 16 || el.clientHeight - 2 * padding < 16) return null
+    const east = box.w > box.e ? box.e + 360 : box.e
+    let camera: ReturnType<MaplibreMap['cameraForBounds']>
+    try {
+      camera = map.cameraForBounds([[box.w, box.s], [east, box.n]], { padding, bearing: map.getBearing() })
+    } catch {
+      return null
+    }
+    if (!camera?.center || camera.zoom === undefined) return null
+    return { center: camera.center, zoom: camera.zoom - VOLUME_PITCH_ZOOM_MARGIN }
+  }
+
+  /** Whether the middle of `box` is on this side of the globe and inside
+   *  the panel. */
+  private boxCentreOnScreen(box: { n: number; s: number; w: number }, width: number): boolean {
+    const map = this.map!
+    const lat = (box.n + box.s) / 2
+    const lon = box.w + width / 2
+    const c = map.getCenter()
+    const rad = Math.PI / 180
+    const cosAngle =
+      Math.sin(lat * rad) * Math.sin(c.lat * rad) + Math.cos(lat * rad) * Math.cos(c.lat * rad) * Math.cos((lon - c.lng) * rad)
+    if (cosAngle < Math.cos(70 * rad)) return false
+    const p = map.project([lon > 180 ? lon - 360 : lon, lat])
+    const el = map.getContainer()
+    return p.x >= 0 && p.x <= el.clientWidth && p.y >= 0 && p.y <= el.clientHeight
+  }
+
+  /**
+   * A volume's camera move, kept from auto-rotation: its 10 s tick eases
+   * the centre alone, which would stop this move partway and leave the
+   * pitch there (and the 10° rule would then read it as the viewer's).
+   * The tick is held until the move ends and rotation picks up from
+   * there; a drag during it stops rotation as any drag does.
+   */
+  private easeVolumeCamera(options: maplibregl.EaseToOptions): void {
+    const map = this.map
+    if (!map) return
+    if (this.autoRotating && this.autoRotateInterval !== null) {
+      clearInterval(this.autoRotateInterval)
+      this.autoRotateInterval = null
+      // Ends the rotation's ease now, so its `moveend` is not taken for ours.
+      map.stop()
+      map.once('moveend', () => {
+        if (this.autoRotating && this.map === map && this.autoRotateInterval === null) this.startAutoRotate()
+      })
+    }
+    map.easeTo(options)
   }
 
   /** Clear sun override — reverts to real-time sun position.
@@ -1735,6 +2237,7 @@ export class MapRenderer implements GlobeRenderer {
     const id = `highlight-${++this.highlightCounter}`
     const sourceId = `${id}-source`
     this.map.addSource(sourceId, { type: 'geojson', data: geojson })
+    const before = this.groundOverlayBefore()
     this.map.addLayer({
       id: `${id}-fill`,
       type: 'fill',
@@ -1743,7 +2246,7 @@ export class MapRenderer implements GlobeRenderer {
         'fill-color': options?.color ?? 'rgba(77, 166, 255, 0.3)',
         'fill-opacity': options?.opacity ?? 0.3,
       },
-    })
+    }, before)
     this.map.addLayer({
       id: `${id}-outline`,
       type: 'line',
@@ -1752,7 +2255,7 @@ export class MapRenderer implements GlobeRenderer {
         'line-color': options?.color ?? '#4da6ff',
         'line-width': 2,
       },
-    })
+    }, before)
     return id
   }
 
@@ -1786,6 +2289,8 @@ export class MapRenderer implements GlobeRenderer {
    */
   dispose(): void {
     this.stopAutoRotate()
+    for (const el of this.keyHints) el.remove()
+    this.keyHints = []
     // A panel can be torn down (a 4→1 layout change) before the style
     // ever settles, and a pending deadline would then build layers on a
     // removed map.
@@ -1805,6 +2310,10 @@ export class MapRenderer implements GlobeRenderer {
     // is enough: probeValueAt returns early without it.
     this.probeSource = null
     this.probeOptions = null
+    // A held frame (a `VideoFrame`, a plane) would otherwise stay
+    // reachable for as long as anything holds this renderer.
+    this.volume = null
+    this.pendingVolumeFrame = null
     if (this.map) {
       this.map.remove()
       this.map = null

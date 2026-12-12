@@ -7,13 +7,19 @@ import { tmpdir } from 'node:os'
 import { resolve, dirname } from 'node:path'
 import { findUndocumentedModules, formatReport, CheckError } from './check-doc-coverage'
 
+/** Where `src/` modules are mapped. */
+const SPA_MAP = 'docs/SPA_MODULES.md'
+
 /**
  * Build a throwaway repo root. `files` maps a repo-relative path to
- * its contents; CLAUDE.md is written from `doc`.
+ * its contents; the SPA map (`docs/SPA_MODULES.md`) is written from
+ * `doc`, and CLAUDE.md from `claude` when given.
  */
-function fixtureRepo(doc: string, files: Record<string, string>): string {
+function fixtureRepo(doc: string, files: Record<string, string>, claude?: string): string {
   const root = mkdtempSync(resolve(tmpdir(), 'terraviz-doc-cov-'))
-  writeFileSync(resolve(root, 'CLAUDE.md'), doc, 'utf-8')
+  mkdirSync(resolve(root, 'docs'), { recursive: true })
+  writeFileSync(resolve(root, SPA_MAP), doc, 'utf-8')
+  if (claude !== undefined) writeFileSync(resolve(root, 'CLAUDE.md'), claude, 'utf-8')
   for (const [rel, body] of Object.entries(files)) {
     const full = resolve(root, rel)
     mkdirSync(dirname(full), { recursive: true })
@@ -40,12 +46,31 @@ describe('check-doc-coverage · findUndocumentedModules', () => {
     expect(missing.map(m => m.basename)).toEqual(['gamma.ts'])
   })
 
-  it('checks src-tauri/src Rust modules too', () => {
-    const root = fixtureRepo('| `src-tauri/src/main.rs` | entry |\n', {
-      'src-tauri/src/main.rs': 'fn main() {}\n',
-      'src-tauri/src/lib.rs': 'pub fn x() {}\n',
-    })
-    expect(findUndocumentedModules(root).map(m => m.basename)).toEqual(['lib.rs'])
+  it('checks src/ against docs/SPA_MODULES.md, not CLAUDE.md', () => {
+    // The SPA map left CLAUDE.md for its size. A row written back
+    // there must not count, or the rows drift back in.
+    const root = fixtureRepo(
+      '(empty map)\n',
+      { 'src/services/alpha.ts': 'export const a = 1\n' },
+      '| `src/services/alpha.ts` | A |\n',
+    )
+    const missing = findUndocumentedModules(root)
+    expect(missing.map(m => m.file)).toEqual(['src/services/alpha.ts'])
+    expect(missing[0]?.doc).toBe(SPA_MAP)
+  })
+
+  it('checks src-tauri/src Rust modules against CLAUDE.md', () => {
+    const root = fixtureRepo(
+      '| `src-tauri/src/lib.rs` | named in the SPA map, which does not count |\n',
+      {
+        'src-tauri/src/main.rs': 'fn main() {}\n',
+        'src-tauri/src/lib.rs': 'pub fn x() {}\n',
+      },
+      '| `src-tauri/src/main.rs` | entry |\n',
+    )
+    const missing = findUndocumentedModules(root)
+    expect(missing.map(m => m.basename)).toEqual(['lib.rs'])
+    expect(missing[0]?.doc).toBe('CLAUDE.md')
   })
 
   it('ignores tests, .d.ts, generated messages, and test-setup', () => {
@@ -116,11 +141,15 @@ describe('check-doc-coverage · findUndocumentedModules', () => {
     expect(findUndocumentedModules(root)).toEqual([])
   })
 
-  it('throws CheckError when CLAUDE.md is missing', () => {
+  it('throws CheckError when the SPA map is missing', () => {
+    // CLAUDE.md is present and names the module, so the throw can only
+    // come from the SPA map being absent.
     const root = mkdtempSync(resolve(tmpdir(), 'terraviz-doc-cov-nodoc-'))
     mkdirSync(resolve(root, 'src/services'), { recursive: true })
     writeFileSync(resolve(root, 'src/services/alpha.ts'), 'export const a = 1\n', 'utf-8')
+    writeFileSync(resolve(root, 'CLAUDE.md'), '| `src/services/alpha.ts` | A |\n', 'utf-8')
     expect(() => findUndocumentedModules(root)).toThrow(CheckError)
+    expect(() => findUndocumentedModules(root)).toThrow(SPA_MAP)
   })
 })
 
@@ -131,10 +160,10 @@ describe('check-doc-coverage · formatReport', () => {
 
   it('lists each missing module path and its doc home', () => {
     const report = formatReport([
-      { file: 'src/ui/gamma.ts', basename: 'gamma.ts', doc: 'CLAUDE.md' },
+      { file: 'src/ui/gamma.ts', basename: 'gamma.ts', doc: SPA_MAP },
     ])
     expect(report).toContain('src/ui/gamma.ts')
-    expect(report).toContain('CLAUDE.md')
+    expect(report).toContain(`add to ${SPA_MAP}`)
     expect(report).toContain('1 module missing')
   })
 })

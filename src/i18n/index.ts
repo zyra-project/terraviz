@@ -92,6 +92,12 @@ export function getLocale(): Locale {
  *   2. English (universal fallback)
  *   3. The key itself (so missing translations surface visibly)
  *
+ * `??` is enough to reach English because an untranslated key is
+ * absent from a generated locale bundle, never `''`: Weblate stores
+ * untranslated strings as empty values, and the codegen leaves
+ * those out (`renderLocaleModule` in `scripts/generate-locales.ts`).
+ * A bundle that carried `''` would render a blank label here.
+ *
  * The generic constraint narrows to `MessageKey` once `en.json`
  * has entries; while `en.json` is empty, `MessageKey` widens to
  * `string` so callers and tests aren't blocked.
@@ -128,9 +134,25 @@ export function plural(
   forms: PluralForms,
   params?: Readonly<Record<string, string | number>>,
 ): string {
-  const cat = new Intl.PluralRules(activeLocale).select(count)
-  const key = forms[cat] ?? forms.other
+  let key = pluralKey(activeLocale, count, forms)
+  // No translation for that form means `t()` would render English, so
+  // English rules choose the form again. Categories differ between
+  // languages: Kabyle and French put 0 in `one`, and English `one`
+  // forms often say a literal "1" ("1 dataset"), so keeping the
+  // active locale's category would show "1 dataset" for zero results.
+  // The second choice can land on a form the locale *has* translated
+  // (kab `other` for 0). Its grammar may not be what CLDR files that
+  // count under, which is a deliberate trade: a slightly wrong form
+  // in the reader's language beats a false number in English.
+  if (activeLocale !== SOURCE_LOCALE && activeMessages[key] === undefined) {
+    key = pluralKey(SOURCE_LOCALE, count, forms)
+  }
   return t(key as MessageKey, { count, ...(params ?? {}) })
+}
+
+function pluralKey(locale: Locale, count: number, forms: PluralForms): MessageKey {
+  const cat = new Intl.PluralRules(locale).select(count)
+  return forms[cat] ?? forms.other
 }
 
 export interface PluralForms {

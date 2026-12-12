@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import {
   initChatUI,
   openChat,
@@ -13,8 +13,13 @@ import {
   submitFeedback,
   openChatSettings,
   showChatTrigger,
+  hideChatTrigger,
   isOrbitAvailable,
   setOrbitAvailable,
+  setRatingsEnabled,
+  chatWouldCoverNotice,
+  offerChat,
+  yieldToNotice,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
 import { until } from '../test-utils'
@@ -24,6 +29,19 @@ import {
   markDegraded,
   resetForTests as resetDegradedForTests,
 } from '../services/docentDegradedState'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 vi.mock('../services/docentService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/docentService')>()
@@ -337,6 +355,502 @@ describe('openChat / closeChat / toggleChat', () => {
     closeChat()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
   })
+
+  it('says "Chat closed" when the close button is pressed', () => {
+    // The button closes through its own listener rather than
+    // closeChat, so it is checked on its own.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    openChat()
+    cb.announce.mockClear()
+    document.getElementById('chat-close')!.click()
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+
+  it('says nothing when asked to close a chat that is not open', () => {
+    // The page calls closeChat to get Orbit out of the way (details
+    // expand, browse load, tour start, home view, help on a phone),
+    // nearly always with it closed already: "Chat closed" there names
+    // a chat the visitor never opened.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    // `isOpen` is module state and outlives each test's fresh DOM, so
+    // a test before this one may have left Orbit open.
+    closeChat()
+    cb.announce.mockClear()
+    closeChat()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // A real close after that still speaks, once.
+    openChat()
+    cb.announce.mockClear()
+    closeChat()
+    closeChat()
+    expect(cb.announce).toHaveBeenCalledTimes(1)
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+})
+
+describe('focus when the chat closes', () => {
+  const trigger = () => document.getElementById('chat-trigger')!
+  const closeButton = () => document.getElementById('chat-close')!
+
+  /** The browse panel's markup that focus can land on, `collapsed`
+   *  as it is with a dataset on the globe. */
+  function browseOverlay(state: 'open' | 'collapsed'): HTMLElement {
+    const el = document.createElement('aside')
+    el.id = 'browse-overlay'
+    if (state === 'collapsed') el.classList.add('collapsed')
+    el.innerHTML = `
+      <input type="search" id="browse-search" />
+      <button id="browse-chat-btn"></button>
+    `
+    document.body.prepend(el)
+    return el
+  }
+
+  function outsideButton(id: string): HTMLButtonElement {
+    const el = document.createElement('button')
+    el.id = id
+    document.body.prepend(el)
+    return el
+  }
+
+  /** Focus on the page itself, where a reply leaves it (sending
+   *  disables the input it was in). */
+  function focusOnPage(): void {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(document.activeElement).toBe(document.body)
+  }
+
+  beforeEach(() => {
+    // `isOpen` is module state and outlives each test's fresh DOM.
+    closeChat()
+  })
+
+  it('returns focus to the button that opened Orbit, ahead of every fallback', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open') // the first fallback, were the opener skipped
+    trigger().focus()
+    trigger().click()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    closeButton().focus()
+    closeButton().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("prefers the open browse panel's Orbit button to Orbit's own, which a phone's browse sheet covers", () => {
+    // Opened by a link, so no opener.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+  })
+
+  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', () => {
+    // Focus left on the page, as a tap on the menu item leaves it.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const tools = outsideButton('tools-menu-toggle')
+    openChatSettings()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('returns focus to the button pressed, not to a field a tap left focus in', () => {
+    // A tap, or a click in Safari, does not focus the button it
+    // presses: focus stays in the search the visitor was typing in.
+    browseOverlay('open') // before init, so its Orbit button is wired
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const browseChat = document.getElementById('browse-chat-btn')!
+    document.getElementById('browse-search')!.focus()
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(browseChat)
+  })
+
+  it('takes no text field for the opener where the page opens Orbit', () => {
+    // The browse panel's no-results hint opens Orbit through the page;
+    // a tap on it leaves focus in the search.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    document.getElementById('browse-search')!.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+  })
+
+  it('hands focus to a fallback, not to whatever had it, where the dataset prompt opened Orbit', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    notifyDatasetChanged({ id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0])
+    document.getElementById('chat-dataset-prompt')!.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("closes back to Orbit's button when pressing it left focus on the page", () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().click()
+    focusOnPage()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("skips Orbit's button where the browse sheet covers it, though it opened Orbit", () => {
+    // Opened on a desktop, then the window turned to a portrait phone,
+    // where the browse sheet is drawn over Orbit's button.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const overlay = browseOverlay('open')
+    trigger().focus()
+    trigger().click()
+    trigger().getBoundingClientRect = () =>
+      ({ top: 700, bottom: 740, height: 40, left: 12, right: 52, width: 40, x: 12, y: 700 }) as DOMRect
+    const atPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(overlay)
+    try {
+      closeButton().focus()
+      closeButton().click()
+      expect(atPoint).toHaveBeenCalledWith(32, 720)
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    } finally {
+      atPoint.mockRestore()
+    }
+  })
+
+  it("falls back to Orbit's button where the control that opened it has gone", () => {
+    // The browse panel's no-results hint, re-rendered away.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const hint = outsideButton('docent-hint')
+    hint.focus()
+    openChat()
+    hint.remove()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('skips a button slid off-screen with the collapsed browse panel', () => {
+    // No opener; Orbit's button not shown (the home view hides it).
+    initChatUI(makeCallbacks())
+    browseOverlay('collapsed')
+    const tools = outsideButton('tools-menu-toggle')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('skips a control that refuses focus, as one hidden by a stylesheet does', () => {
+    // jsdom applies no stylesheet, so a disabled button stands in for
+    // one an embed's or `orbit-disabled`'s CSS hides.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().setAttribute('disabled', '')
+    const tools = outsideButton('tools-menu-toggle')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it("lands on the globe's main region where nothing else can take focus, as in an embed", () => {
+    initChatUI(makeCallbacks())
+    const main = document.createElement('div')
+    main.id = 'container'
+    main.tabIndex = -1
+    document.body.prepend(main)
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(main)
+  })
+
+  it('returns focus for a press that did not focus the button: an iOS tap, or after a reply', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    openChat()
+    focusOnPage()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('leaves focus where it is when the page closes Orbit while the visitor is elsewhere', () => {
+    // The details expand, a tour start, Help: the visitor's own action
+    // put focus there, and closing Orbit must not take it away.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    openChat()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    closeChat()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(infoHeader)
+    // Or on the page: a tour started from a reply's Load button, which
+    // took itself away, is no press on the panel's controls.
+    trigger().focus()
+    openChat()
+    focusOnPage()
+    closeChat()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves focus where the withdrawal of Orbit put it', () => {
+    // `setOrbitAvailable(false)` moves focus off Orbit, then closes
+    // it; the close must not pull focus back to the opener it is about
+    // to hide.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const tools = outsideButton('tools-menu-toggle')
+    trigger().focus()
+    openChat()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    setOrbitAvailable(false)
+    try {
+      expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+      expect(document.activeElement).toBe(tools)
+    } finally {
+      setOrbitAvailable(true)
+    }
+  })
+
+  describe('Compare in Browse', () => {
+    async function pressCompareInBrowse(): Promise<HTMLElement> {
+      const { processMessage } = await import('../services/docentService')
+      vi.mocked(processMessage).mockImplementation(async function* () {
+        for (const n of [1, 2, 3]) {
+          yield { type: 'action' as const, action: { type: 'load-dataset' as const, datasetId: `DS_00${n}`, datasetTitle: `Dataset ${n}` } }
+        }
+        yield { type: 'done' as const, fallback: false }
+      })
+      const overlay = browseOverlay('collapsed')
+      // What the page's openBrowsePanel does to the overlay.
+      const onOpenBrowse = vi.fn(() => overlay.classList.remove('collapsed'))
+      const cb = { ...makeCallbacks(), onOpenBrowse }
+      initChatUI(cb)
+      showChatTrigger()
+      openChat()
+      const input = document.getElementById('chat-input') as HTMLTextAreaElement
+      input.value = 'show me ocean data'
+      document.getElementById('chat-send')!.click()
+      await until(() => cb.announce.mock.calls.some(([m]) => m === 'Docent responded'), 'the reply')
+      const link = document.querySelector<HTMLElement>('.chat-browse-link')!
+      link.focus()
+      link.click()
+      expect(onOpenBrowse).toHaveBeenCalled()
+      expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+      return link
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'maxTouchPoints')
+    })
+
+    it("lands in the browser it opened, on its search", async () => {
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-search'))
+    })
+
+    it("lands on the browser's Orbit button where focusing the search would raise a touch keyboard", async () => {
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    })
+  })
+})
+
+describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
+  // At the test DOM's 16 px root and a UI scale of 1, Orbit needs its
+  // 8 px gap, the 64 px kept for the top row and 160 px to be usable:
+  // a noticed panel whose top is under 232 px leaves too little.
+  function infoPanel(top: number, classes = 'info-panel--noticed'): HTMLElement {
+    const el = document.createElement('div')
+    el.id = 'info-panel'
+    el.className = classes
+    el.getBoundingClientRect = () =>
+      ({ top, bottom: top + 150, height: 150, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect
+    document.body.appendChild(el)
+    return el
+  }
+  const trigger = () => document.getElementById('chat-trigger')!
+  const input = () => document.getElementById('chat-input') as HTMLTextAreaElement
+
+  afterEach(() => {
+    closeChat()
+    document.body.classList.remove('embed-show-chat')
+    setOrbitAvailable(true)
+  })
+
+  it('asks the same question placing Orbit does, at the edge of the room', () => {
+    // 232 px is the last top that leaves 160 px usable (232 - 8 - 64);
+    // a pixel less and Orbit no longer fits above the notice. The panel
+    // is placed through the page's own resize path, so the two answers
+    // cannot drift apart unnoticed.
+    initChatUI(makeCallbacks())
+    const panel = infoPanel(232)
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(false)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(true)
+    panel.getBoundingClientRect = () =>
+      ({ top: 231, bottom: 381, height: 150, left: 0, right: 300, width: 300, x: 0, y: 231 }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(true)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(false)
+  })
+
+  it('closes Orbit when a notice opened under it leaves it no room, keeping what was typed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(200)
+    openChat()
+    input().value = 'half a question'
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    // Says why: the visitor did not ask Orbit to close.
+    expect(cb.announce).toHaveBeenCalledWith(
+      "Orbit closed so it would not cover the data notice. Your conversation is still there. Orbit's button, Open digital docent chat, comes after the notice.",
+    )
+    expect(cb.announce).not.toHaveBeenCalledWith('Chat closed')
+    expect(input().value).toBe('half a question')
+    // Closed to its button, in an embed without `chat=1` too, where
+    // the button is otherwise hidden and Orbit would be gone.
+    expect(trigger().classList.contains('visible')).toBe(true)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+  })
+
+  it('leaves Orbit open where it still fits above the notice, or is already closed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(500)
+    openChat()
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    closeChat()
+    cb.announce.mockClear()
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200)
+    yieldToNotice()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // A visitor who never had Orbit open is offered nothing.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(trigger().classList.contains('visible')).toBe(false)
+  })
+
+  it('reports a noticed panel with too little room above it', () => {
+    infoPanel(200)
+    expect(chatWouldCoverNotice()).toBe(true)
+  })
+
+  it('leaves Orbit to open where there is room above the notice', () => {
+    infoPanel(500)
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('has nothing to cover without a notice, or with the panel hidden', () => {
+    infoPanel(200, '')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200, 'info-panel--noticed hidden')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('offers Orbit: its button shows, in an embed too, with the question waiting', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(trigger().classList.contains('visible')).toBe(true)
+    // What lets `body.embed-mode` show the button without `chat=1`.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+    expect(input().value).toBe('What am I looking at?')
+  })
+
+  it('sizes the waiting question once the visitor opens Orbit', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    Object.defineProperty(input(), 'scrollHeight', { configurable: true, value: 40 })
+    openChat()
+    expect(input().style.height).toBe('40px')
+  })
+
+  it('says the offer when told to, naming the button as a screen reader hears it', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    // Not yet: the page waits for the notice to be said first.
+    expect(cb.announce).not.toHaveBeenCalled()
+    say!()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready, with a question in its message box for you to send or change. Its button, Open digital docent chat, comes after the data notice.',
+    )
+    cb.announce.mockClear()
+    offerChat()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready. Its button, Open digital docent chat, comes after the data notice.',
+    )
+  })
+
+  it('says nothing of an offer that stopped being true before it was said', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    openChat()
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    closeChat()
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    setOrbitAvailable(false)
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    setOrbitAvailable(true)
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    hideChatTrigger()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+  })
+
+  it('makes one offer: the dataset prompt beside the button goes', () => {
+    initChatUI(makeCallbacks())
+    const prompt = document.getElementById('chat-dataset-prompt')!
+    prompt.classList.remove('hidden')
+    offerChat('What am I looking at?')
+    expect(prompt.classList.contains('hidden')).toBe(true)
+  })
+
+  it('offers nothing on a node with Orbit off', () => {
+    setOrbitAvailable(false)
+    const defer = vi.fn()
+    offerChat('What am I looking at?', defer)
+    expect(defer).not.toHaveBeenCalled()
+    expect(trigger().classList.contains('visible')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(input().value).toBe('')
+  })
 })
 
 describe('clearChat', () => {
@@ -361,6 +875,10 @@ describe('clearChat', () => {
 })
 
 describe('notifyDatasetChanged', () => {
+  // Orbit's open state is module state, and a test that opens it leaves
+  // it open for whichever test runs next.
+  beforeEach(() => closeChat())
+
   it('does not throw with null', () => {
     initChatUI(makeCallbacks())
     expect(() => notifyDatasetChanged(null)).not.toThrow()
@@ -391,6 +909,39 @@ describe('notifyDatasetChanged', () => {
     notifyDatasetChanged(dataset)
     const prompt = document.getElementById('chat-dataset-prompt')
     expect(prompt?.classList.contains('hidden')).toBe(true)
+  })
+
+  describe('in an embed', () => {
+    const dataset = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
+    const prompt = () => document.getElementById('chat-dataset-prompt')!
+    afterEach(() => document.body.classList.remove('embed-mode', 'embed-show-chat'))
+
+    it('shows no prompt where the embed hides Orbit\'s button (no chat=1)', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      expect(prompt().textContent).toBe('')
+    })
+
+    // Passes with or without the gate: it catches the opposite mistake,
+    // a gate on embed mode alone, which would hide the prompt here too.
+    it('shows the prompt with chat=1', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode', 'embed-show-chat')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+
+    it('shows the prompt once an offer has shown the button', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      offerChat()
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
   })
 })
 
@@ -1389,6 +1940,134 @@ describe('feedback mechanism', () => {
     })
 
     fetchSpy.mockRestore()
+  })
+})
+
+describe('a node with feedback turned off (setRatingsEnabled)', () => {
+  afterEach(() => setRatingsEnabled(true))
+
+  const session = {
+    messages: [
+      { id: 'u1', role: 'user', text: 'hello', timestamp: 1 },
+      { id: 'd1', role: 'docent', text: 'Hi there!', timestamp: 2 },
+    ],
+  }
+
+  it('draws replies with no rating buttons and no empty rating row', () => {
+    setRatingsEnabled(false)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const docentMsg = document.querySelector('#chat-messages [data-msg-id="d1"]')!
+    expect(docentMsg.querySelector('.chat-msg-text')?.textContent).toContain('Hi there!')
+    expect(docentMsg.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // The row is shared with the speak button; it is drawn only to hold one.
+    docentMsg.querySelectorAll('.chat-feedback').forEach(row => {
+      expect(row.querySelector('button')).not.toBeNull()
+    })
+  })
+
+  it('takes away ratings already drawn, with their follow-up sheet, and rescues focus', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const thumbsUp = document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement
+    thumbsUp.click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const tag = document.querySelector('.chat-feedback-tag') as HTMLElement
+    tag.focus()
+    expect(document.activeElement).toBe(tag)
+
+    setRatingsEnabled(false)
+
+    expect(document.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // Desktop: the inline sheet goes at once (a phone's slides away).
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+  })
+
+  it('opens no follow-up sheet for a rating still in flight when the switch lands', async () => {
+    // A phone, where the sheet is appended to the panel rather than the reply.
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 768px'),
+      media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList)
+    let okRead = false
+    const res = new Response(JSON.stringify({ ok: true }), { status: 200 })
+    Object.defineProperty(res, 'ok', { get: () => { okRead = true; return true } })
+    let answer: (r: Response) => void = () => {}
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(r => { answer = r }))
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    const cb = makeCallbacks()
+    initChatUI(cb)
+
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    setRatingsEnabled(false)
+    answer(res)
+
+    // Reading `ok` is the last await; everything after it is synchronous.
+    await until(() => okRead, 'the rating response to be read')
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(cb.announce).not.toHaveBeenCalledWith('Feedback submitted')
+  })
+
+  it("closes, and sends nothing from, a follow-up sheet whose Send is pressed after the switch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const sheet = document.getElementById('chat-feedback-expansion')!
+    ;(sheet.querySelector('.chat-feedback-comment') as HTMLTextAreaElement).value = 'More the node would discard'
+    const send = sheet.querySelector('.chat-feedback-send') as HTMLButtonElement
+    expect(fetchSpy).toHaveBeenCalledOnce()
+
+    setRatingsEnabled(false)
+    send.click()
+
+    // Without the switch, Send disables itself and posts synchronously.
+    expect(send.disabled).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('moves focus past a disabled chat input', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.disabled = true
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(document.getElementById('chat-close'))
+  })
+
+  it('leaves focus alone when it was not on a rating', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('draws ratings again once switched back on', () => {
+    setRatingsEnabled(false)
+    setRatingsEnabled(true)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    expect(document.querySelectorAll('[data-msg-id="d1"] .chat-feedback-btn')).toHaveLength(2)
   })
 })
 

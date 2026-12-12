@@ -52,6 +52,7 @@ import { type FilterState } from '../services/datasetFilter'
 import type { Dataset } from '../types'
 import { emit } from '../analytics'
 import { escapeHtml, escapeAttr } from './domUtils'
+import { titleWithNotice } from './dataNoticeUI'
 import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 
@@ -573,7 +574,7 @@ export function createCatalogTimeline(
       // throughout either). Rounding 2024.8 → 2025 would announce
       // a year of coverage that doesn't exist.
       t('browse.timeline.row.aria', {
-        title: d.title,
+        title: titleWithNotice(d.title, d.dataNotice),
         start: formatNumber(Math.floor(d.start)),
         end: formatNumber(Math.floor(d.end)),
       }),
@@ -591,7 +592,7 @@ export function createCatalogTimeline(
           ? d.title.slice(0, maxLabelChars - 1) + '…'
           : d.title,
       )
-    merged.select<SVGTitleElement>('title').text((d) => d.title)
+    merged.select<SVGTitleElement>('title').text((d) => titleWithNotice(d.title, d.dataNotice))
 
     // Bar: x = scale(start) + gutter + axisPad ; width = max(
     // MIN_BAR_WIDTH_PX, scale(end) - scale(start)). Each row carries

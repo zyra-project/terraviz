@@ -44,6 +44,48 @@
     box-shadow: 0 0 8px var(--accent-o40);
 }
 
+/* A map canvas fills a container that clips its overflow, so the
+   ring above, drawn outside, was cut off entirely and a focused globe
+   showed nothing. Drawn inside instead, and thicker than the active
+   panel's 1px outline so the two cannot be mistaken. */
+.maplibregl-canvas:focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: -3px;
+    box-shadow: none;
+}
+
+/* Where the browser can find the map from its canvas, the ring moves
+   onto the map's own box and gains a dark band inside it, so it still
+   stands out over cloud, ice or snow, where the accent alone is about
+   2.6:1. On the map's box because an inset shadow is painted under a
+   canvas's pixels and never shows, and because an out-of-range panel
+   dims the canvas's container (base.css), which faded a ring drawn on
+   the canvas. An outline over a border rather than two shadows, which
+   forced colours would remove. */
+@supports selector(:has(*)) {
+    .maplibregl-canvas:focus-visible {
+        outline: none;
+    }
+    .maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border: 5px solid rgb(0 0 0 / 0.6);
+        outline: 3px solid var(--color-accent);
+        outline-offset: -3px;
+        pointer-events: none;
+    }
+    /* Forced colours makes both bands one system colour, which a dark
+       theme draws white and loses over cloud; two contrasting system
+       colours keep one band visible whatever the picture. */
+    @media (forced-colors: active) {
+        .maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+            border-color: Canvas;
+            outline-color: CanvasText;
+        }
+    }
+}
+
 .transport-btn:focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;

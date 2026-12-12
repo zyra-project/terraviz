@@ -40,6 +40,7 @@
  */
 
 import { t } from '../../../i18n'
+import { isolate } from '../../../i18n/rtl'
 import {
   EMBED_MODES,
   FILE_SOURCE,
@@ -269,12 +270,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 let cardCount = 0
-
-/** Unicode first-strong isolate: a header value or a URL keeps its own
- *  left-to-right order inside a translated right-to-left sentence. */
-function isolate(value: string): string {
-  return `\u2068${value}\u2069`
-}
 
 /** A button that stays focusable while its action runs. Setting
  *  `disabled` on the focused button sends focus to `<body>`, which

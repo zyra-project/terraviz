@@ -28,8 +28,12 @@
  * - `analytics` — the portal analytics dashboard (the nightly
  *                 rollup export is deliberately NOT gated, so
  *                 re-enabling leaves no archive gap).
- * - `feedback`  — the portal feedback review page and the public
- *                 feedback write endpoints.
+ * - `feedback`  — the portal feedback review page, the public
+ *                 feedback write endpoints, and in the public SPA the
+ *                 Help panel's Feedback tab and Orbit's reply
+ *                 ratings, which are hidden while it is off. The
+ *                 endpoints still accept and discard a submission
+ *                 then, for a page that missed the switch.
  * - `datasets`  — dataset AUTHORING only (portal pages + publisher
  *                 mutations); public catalog reads are never gated.
  * - `orbit`     — Orbit, the generative-AI docent: the chat panel and

@@ -700,6 +700,8 @@ describe('audit_events writes', () => {
     expect(updateRows).toHaveLength(1)
     expect(JSON.parse(updateRows[0].metadata_json ?? '{}')).toEqual({
       fields: ['abstract', 'title'],
+      changed: { title: { from: 'Pre-edit', to: 'Renamed' } },
+      notice: { choice: 'undecided', shown: null },
     })
   })
 

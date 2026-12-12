@@ -1,12 +1,12 @@
 # Build-tooling module map (`scripts/lib/`)
 
 One row per non-test module under `scripts/lib/` — the shared library
-behind the repo's build, provisioning and audit scripts. It is the third
-map alongside the SPA + Rust maps in [`CLAUDE.md`](../CLAUDE.md) and the
-backend map in [`BACKEND_MODULES.md`](BACKEND_MODULES.md), and lives here
-for the same reason the backend map does: it is tooling rather than
-product code, and adding twenty rows to CLAUDE.md would bloat the SPA map
-without helping anyone reading it.
+behind the repo's build, provisioning and audit scripts. It sits
+alongside the SPA map in [`SPA_MODULES.md`](SPA_MODULES.md), the Rust map
+in [`CLAUDE.md`](../CLAUDE.md) and the backend map in
+[`BACKEND_MODULES.md`](BACKEND_MODULES.md), and has its own file for the
+same reason the backend map does: it is tooling rather than product code,
+and twenty rows of it in the SPA map would not help anyone reading that.
 
 > **Enforced.** `npm run check:doc-coverage` (in the `type-check` chain)
 > fails CI if a module under `scripts/lib/` is missing from this file.

@@ -70,6 +70,18 @@ describe('crossesAntimeridian', () => {
   })
 })
 
+describe('buildMap — data notice', () => {
+  it("carries a dataset's data notice for the tooltip, and nothing for one without", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    const map = buildMap([
+      makeDataset({ id: 'smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst' }),
+    ], {}, '', { now: NOW_MS })
+    expect(map.bboxes.find(b => b.datasetId === 'smoke')?.dataNotice).toEqual(notice)
+    expect(map.bboxes.find(b => b.datasetId === 'sst')).not.toHaveProperty('dataNotice')
+  })
+})
+
 describe('buildMap — baseline shape', () => {
   it('emits one overlay per filtered dataset with a boundingBox', () => {
     const datasets: Dataset[] = [

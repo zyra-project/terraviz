@@ -188,6 +188,26 @@ export interface DatasetRow {
    * can re-verify before encoding. NULL on rows that never went
    * through the source-upload flow. */
   source_digest: string | null
+  /** The data notice assigned to the row (0062): a `data_notices.id`,
+   *  or NULL for none. With `data_notice_decided_at` NULL as well, the
+   *  row is undecided. Optional because a database without 0062 has
+   *  none of the three. None of them ever reaches the wire; only the
+   *  resolved notice below does. */
+  data_notice_id?: string | null
+  data_notice_decided_at?: string | null
+  data_notice_decided_by?: string | null
+  /** The notice the row resolves to, joined in by the public readers
+   *  ({@link DATA_NOTICE_JOIN}): the assigned entry, or the library's
+   *  default on an undecided row when the node shows it. Absent on a
+   *  database without 0062 and on readers that do not join it; all
+   *  four NULL when the row resolves to no notice. Aliased because
+   *  `data_notices` shares `id`, `created_at` and `updated_at` with
+   *  `datasets`, and an unaliased notice column would replace the
+   *  dataset's. */
+  notice_label?: string | null
+  notice_text?: string | null
+  notice_lang?: string | null
+  notice_icon?: string | null
 }
 
 export interface DecorationRows {
@@ -356,6 +376,96 @@ export async function upsertNodeIdentity(
  */
 export const PUBLIC_DATASET_PREDICATE = "visibility = 'public' AND is_hidden = 0 AND retracted_at IS NULL AND published_at IS NOT NULL"
 
+/**
+ * The columns and join that resolve each dataset's data notice (0062,
+ * `docs/DATA_DISCLAIMER_PLAN.md` §Resolution): the assigned library
+ * entry; for an undecided row (no notice and no decision), the
+ * library's default entry when `node_settings.data_notice_undecided`
+ * is `'default'`; otherwise none. One join on one resolved id, so the
+ * four columns always come from the same entry. Both subqueries are
+ * uncorrelated, so SQLite evaluates each once per statement.
+ *
+ * In the same statement as the row, so a notice cannot fail to load
+ * while its dataset loads. A query using it selects `datasets.*` and
+ * qualifies `id`, `created_at` and `updated_at`, which the two tables
+ * share.
+ */
+export const DATA_NOTICE_COLUMNS =
+  'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
+
+/** The id of the notice an undecided dataset shows, or NULL for none:
+ *  the default entry while the node's option is `default`. Part of
+ *  {@link RESOLVED_DATA_NOTICE_ID_SQL}, and read on its own by a write
+ *  judging a choice (`readNoticeChoiceState`) and by the create that
+ *  holds what it read (`dataset-mutations.ts`), since a new dataset is
+ *  undecided until its insert lands. Uncorrelated: it names no row. */
+export const UNDECIDED_DATA_NOTICE_ID_SQL = `(CASE WHEN (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
+           THEN (SELECT id FROM data_notices WHERE is_default = 1)
+      END)`
+
+/** The id of the notice a `datasets` row resolves to, or NULL for none:
+ *  the rule at {@link DATA_NOTICE_COLUMNS} as one expression. Shared by the join, the bulk
+ *  assignment's touch (`data-notice-store.ts`) and the dataset write's
+ *  removal guard (`dataset-mutations.ts`). The library and option
+ *  writes restate the rule for the one case each can change, and tests
+ *  hold those restatements to this. */
+export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
+      datasets.data_notice_id,
+      CASE WHEN datasets.data_notice_decided_at IS NULL
+           THEN ${UNDECIDED_DATA_NOTICE_ID_SQL}
+      END)`
+export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
+
+/** {@link dataNoticeChoice} as SQL over a `datasets` row, for the
+ *  `notice` every dataset audit row records, read in its write's own
+ *  batch (`audit-store.ts`). Tests hold the two to the same answers. */
+export const DATA_NOTICE_CHOICE_SQL = `(CASE WHEN datasets.data_notice_id IS NOT NULL THEN datasets.data_notice_id
+           WHEN datasets.data_notice_decided_at IS NOT NULL THEN 'none'
+           ELSE 'undecided' END)`
+
+/** A row's data-notice choice as the audit records it: the notice id,
+ *  `none` for an explicit "No notice", or `undecided`. Null is a row
+ *  that does not exist yet (a create's "before"). Tests on null, as
+ *  {@link DATA_NOTICE_CHOICE_SQL} does, so the `dataNotice` change a
+ *  write records and the `notice` its audit row reads in SQL agree on
+ *  every row. */
+export function dataNoticeChoice(
+  row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null,
+): string {
+  if (row?.data_notice_id != null) return row.data_notice_id
+  return row?.data_notice_decided_at != null ? 'none' : 'undecided'
+}
+
+/** `SELECT datasets.*[, notice columns][, extra] FROM datasets[ JOIN …]`,
+ *  with the notice joined in or not. `extra` is further select-list
+ *  items, such as the feed's `feed_visible`. */
+export function selectDatasetsSql(withNotices: boolean, extra?: string): string {
+  const columns = ['datasets.*', ...(withNotices ? [DATA_NOTICE_COLUMNS] : []), ...(extra ? [extra] : [])]
+  return `SELECT ${columns.join(', ')} FROM datasets${withNotices ? ` ${DATA_NOTICE_JOIN}` : ''}`
+}
+
+/** True for the error a database without 0062 gives a query that names
+ *  its table or columns: `no such table: data_notices`, or `no such
+ *  column: …data_notice…`. Nothing broader, so a one-off failure is
+ *  never mistaken for "this node has no notices". */
+export function isMissingDataNoticeSchema(err: unknown): boolean {
+  return err instanceof Error && /no such (?:table|column):?[^\n]*data_notice/i.test(err.message)
+}
+
+/**
+ * Run a read with the notice joined in, and again without it only if
+ * the database has not run 0062, so a fork that deploys before
+ * migrating keeps its catalog.
+ */
+export async function withDataNotices<T>(run: (withNotices: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true)
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) return run(false)
+    throw err
+  }
+}
+
 export async function listPublicDatasets(
   db: D1Database,
   options: { since?: string } = {},
@@ -385,17 +495,18 @@ export async function listPublicDatasets(
   const where = [PUBLIC_DATASET_PREDICATE]
   const binds: unknown[] = []
   if (since) {
-    where.push('updated_at > ?')
+    where.push('datasets.updated_at > ?')
     binds.push(since)
   }
-  const sql = `
-    SELECT * FROM datasets
-    WHERE ${where.join(' AND ')}
-    ORDER BY weight DESC, id ASC
-  `
-  const stmt = db.prepare(sql).bind(...binds)
-  const result = await stmt.all<DatasetRow>()
-  return result.results ?? []
+  return withDataNotices(async withNotices => {
+    const sql = `
+      ${selectDatasetsSql(withNotices)}
+      WHERE ${where.join(' AND ')}
+      ORDER BY weight DESC, datasets.id ASC
+    `
+    const result = await db.prepare(sql).bind(...binds).all<DatasetRow>()
+    return result.results ?? []
+  })
 }
 
 /** Single dataset by id. Honors the same visibility filter as the list. */
@@ -403,14 +514,33 @@ export async function getPublicDataset(
   db: D1Database,
   id: string,
 ): Promise<DatasetRow | null> {
-  return db
-    .prepare(
-      `SELECT * FROM datasets
-       WHERE id = ? AND ${PUBLIC_DATASET_PREDICATE}
-       LIMIT 1`,
-    )
-    .bind(id)
-    .first<DatasetRow>()
+  return withDataNotices(withNotices =>
+    db
+      .prepare(
+        `${selectDatasetsSql(withNotices)}
+         WHERE datasets.id = ? AND ${PUBLIC_DATASET_PREDICATE}
+         LIMIT 1`,
+      )
+      .bind(id)
+      .first<DatasetRow>(),
+  )
+}
+
+/**
+ * Any dataset by id, published or not, with its notice: the preview
+ * route's read, which serves drafts to a holder of a preview token and
+ * so must show the notice a visitor will see once it is published.
+ */
+export async function getDatasetWithNotice(
+  db: D1Database,
+  id: string,
+): Promise<DatasetRow | null> {
+  return withDataNotices(withNotices =>
+    db
+      .prepare(`${selectDatasetsSql(withNotices)} WHERE datasets.id = ? LIMIT 1`)
+      .bind(id)
+      .first<DatasetRow>(),
+  )
 }
 
 /**

@@ -60,6 +60,7 @@ import { renderHeroPanel, destroyHeroPanel } from './heroPanelUI'
 import { fetchApprovedEvents, type PublicEvent } from '../services/eventsService'
 import { buildCatalogEvents, type EventOverlay } from '../services/catalogEvents'
 import { getCatalogMode } from '../utils/catalogMode'
+import { noticeMarkerHtml, noticeTextHtml, titleWithNotice } from './dataNoticeUI'
 import type { CatalogGraphController } from './catalogGraphUI'
 import type { CatalogTimelineController } from './catalogTimelineUI'
 import type { CatalogMapController } from './catalogMapUI'
@@ -2055,6 +2056,12 @@ export function showBrowseUI(
       const shortDescHtml = shortDesc
         ? `<p class="browse-card-desc">${escapeHtml(shortDesc)}</p>`
         : ''
+      // The data notice's label shows on the card itself, by the
+      // categories rather than over the thumbnail; its full text leads
+      // the details. A visitor can tell a research run from an
+      // operational product before loading either.
+      const noticeHtml = d.dataNotice ? noticeMarkerHtml(d.dataNotice, 'browse-card-notice') : ''
+      const noticeTextBlock = d.dataNotice ? noticeTextHtml(d.dataNotice, 'browse-card-notice-text') : ''
 
       const fullDescHtml = fullDescRendered
         ? `<div class="browse-card-full-desc">${fullDescRendered}</div>`
@@ -2116,7 +2123,7 @@ export function showBrowseUI(
         + ` title="${escapeAttr(t('playlist.action.addToPlaylist'))}"`
         + `>+</button>`
 
-      return `<div class="browse-card" data-id="${escapeAttr(d.id)}" role="listitem" tabindex="0" aria-label="${escapeAttr(d.title)}" aria-expanded="false">
+      return `<div class="browse-card" data-id="${escapeAttr(d.id)}" role="listitem" tabindex="0" aria-label="${escapeAttr(titleWithNotice(d.title, d.dataNotice))}" aria-expanded="false">
           ${thumbHtml}
           <div class="browse-card-body">
             <div class="browse-card-header">
@@ -2126,9 +2133,9 @@ export function showBrowseUI(
               ${zipBtn}
               <button class="browse-card-load" data-id="${escapeAttr(d.id)}" aria-label="${escapeAttr(t('browse.card.load.aria', { title: d.title }))}">${escapeHtml(t('browse.card.load'))}</button>
             </div>
-            ${catsHtml}${shortDescHtml}
+            ${noticeHtml}${catsHtml}${shortDescHtml}
             <div class="browse-card-details">
-              ${fullDescHtml}${metaHtml}${keywordsHtml}
+              ${noticeTextBlock}${fullDescHtml}${metaHtml}${keywordsHtml}
             </div>
           </div>
         </div>`
