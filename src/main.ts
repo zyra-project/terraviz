@@ -85,7 +85,7 @@ import {
   type PlaybackState,
 } from './ui/playbackController'
 import {
-  loadImageDataset, loadVideoDataset, displayDatasetInfo,
+  loadImageDataset, loadVideoDataset, displayDatasetInfo, openLegendModal,
   type EventNavResult,
 } from './services/datasetLoader'
 import { resolveRegion } from './data/regions'
@@ -147,6 +147,7 @@ import {
 import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
+import { t } from './i18n'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
 import { initShaderSettings } from './services/shaderSettingsService'
@@ -1754,8 +1755,13 @@ class InteractiveSphere {
       getRenderer: () => this.renderer!,
       getAllRenderers: () => this.viewports.getAll(),
       getPrimarySlot: () => this.viewports.getPrimaryIndex(),
+      // Silent: a `datasetAnimation` task starts or stops the video,
+      // not the visitor. Announced, it said "Playback started" on most
+      // sections, in the same breath as their captions and pause line,
+      // with the dataset transport hidden for the whole tour. The
+      // engine announces what a tour does (`tourEngine`).
       togglePlayPause: () => {
-        togglePlayPause(this.hlsService, this.appState, (m) => this.announce(m))
+        togglePlayPause(this.hlsService, this.appState, () => {})
       },
       isPlaying: () => this.appState.isPlaying,
       setPlaybackRate: (rate) => {
@@ -1815,7 +1821,7 @@ class InteractiveSphere {
     this.cleanupTourOverlays()
     this.tourEngine = null
     this.tourIsStandalone = false
-    this.announce('Tour ended')
+    this.announce(t('tour.announce.ended'))
 
     if (wasStandalone) {
       // Standalone tour (tour/json dataset) — return home so user isn't stuck.
@@ -2296,7 +2302,7 @@ class InteractiveSphere {
             bars.appendChild(renderVolumeBar(
               'surface',
               dataset.title,
-              renderLegendImageButton(legendLink, dataset.title, () => this.openLegendModal(legendLink, dataset.title)),
+              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn)),
             ))
           }
         }
@@ -2332,7 +2338,7 @@ class InteractiveSphere {
       if (showFloating && legendLink && dataset) {
         this.viewports.setPanelLegend(slot, legendLink, {
           title: dataset.title,
-          onClick: () => this.openLegendModal(legendLink, dataset.title),
+          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn),
         })
       } else {
         this.viewports.setPanelLegend(slot, null)
@@ -2404,36 +2410,6 @@ class InteractiveSphere {
         this.refreshPanelLegends()
       },
     })
-  }
-
-  /** Open the full-size legend modal for a dataset. Mirrors the
-   *  legend click handler inside datasetLoader's info panel so the
-   *  floating legends and the info-panel thumbnail use the same UI. */
-  private openLegendModal(src: string, title: string): void {
-    let overlay = document.getElementById('legend-modal-overlay')
-    if (!overlay) {
-      overlay = document.createElement('div')
-      overlay.id = 'legend-modal-overlay'
-      overlay.className = 'legend-modal-overlay'
-      overlay.setAttribute('role', 'dialog')
-      overlay.setAttribute('aria-modal', 'true')
-      overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-      const closeModal = () => overlay!.classList.add('hidden')
-      overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-        e.stopPropagation()
-        closeModal()
-      })
-      overlay.addEventListener('click', closeModal)
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-      })
-      document.body.appendChild(overlay)
-    }
-    const img = overlay.querySelector('img') as HTMLImageElement
-    img.src = src
-    img.alt = `${title} legend`
-    overlay.setAttribute('aria-label', `${title} legend`)
-    overlay.classList.remove('hidden')
   }
 
   private dismissBrowseAfterLoad(): void {
