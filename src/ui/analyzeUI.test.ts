@@ -67,6 +67,7 @@ function makeSource(over: Partial<AnalyzeSource> = {}): AnalyzeSource {
     visibleBounds: () => ({ n: 85, s: 5, w: -175, e: -20 }),
     display: () => DEFAULT_DISPLAY,
     datasetTitle: () => 'Wildfire Smoke Overhead',
+    dataNotice: () => null,
     datasetId: () => 'INTERNAL_SMOKE_COLUMN',
     ...over,
   }
@@ -266,6 +267,60 @@ describe('buildCsvText', () => {
     expect(csv).toContain('units,mg m-2') // no gratuitous quoting
   })
 
+  describe('a dataset with a data notice', () => {
+    const notice = {
+      label: 'RESEARCH PURPOSES ONLY',
+      text: 'Experimental product, not for decisions about the safety of life and property.',
+      lang: 'en',
+      icon: 'research' as const,
+    }
+
+    it('carries the notice right under the title, verbatim', () => {
+      // The file is the data off the page; on the page the notice sits
+      // beside it. A reader should meet it before any number.
+      const csv = buildCsvText(stats, hist, SCALE, {
+        datasetTitle: 'HRRR-Smoke', dataNotice: notice, scopeLabel: 'dataset',
+      })
+      const head = csv.split('\r\n').slice(0, 3)
+      expect(head).toEqual([
+        'dataset,HRRR-Smoke',
+        'data_notice_label,RESEARCH PURPOSES ONLY',
+        `data_notice,"${notice.text}"`,
+      ])
+    })
+
+    it('leaves the label row out for a notice that came without one', () => {
+      // The header's keys are fixed English for whatever reads the file;
+      // the app's translated "Data notice" would be the one value that
+      // changed with the browser's language.
+      const csv = buildCsvText(stats, hist, SCALE, {
+        datasetTitle: 'HRRR-Smoke', dataNotice: { ...notice, label: null }, scopeLabel: 'dataset',
+      })
+      expect(csv).not.toContain('data_notice_label')
+      expect(csv).toContain(`data_notice,"${notice.text}"`)
+    })
+
+    it('writes no notice rows for a dataset without one', () => {
+      const csv = buildCsvText(stats, hist, SCALE, {
+        datasetTitle: 'HRRR-Smoke', dataNotice: null, scopeLabel: 'dataset',
+      })
+      expect(csv).not.toContain('data_notice')
+    })
+
+    it('carries it in the transect and zonal exports too', () => {
+      const ctx = { datasetTitle: 'HRRR-Smoke', dataNotice: notice, scopeLabel: 'x' }
+      const transect = buildTransectCsvText(
+        [{ distanceKm: 0, lat: 0, lon: 0, value: 1 }], SCALE, ctx)
+      const zonal = buildZonalCsvText([{ lat: 0, mean: 1, count: 1 }], SCALE, ctx)
+      for (const csv of [transect, zonal]) {
+        expect(csv.split('\r\n').slice(0, 2)).toEqual([
+          'dataset,HRRR-Smoke',
+          'data_notice_label,RESEARCH PURPOSES ONLY',
+        ])
+      }
+    })
+  })
+
   it('is downloadable without throwing when the DOM has no object URLs', () => {
     // happy-dom has no createObjectURL; the export must degrade rather
     // than take the click handler down with it.
@@ -288,6 +343,31 @@ describe('export button', () => {
     ;(document.querySelector('.analyze-export') as HTMLButtonElement).click()
     expect(spy).toHaveBeenCalled()
     URL.createObjectURL = original
+  })
+
+  it('writes the data notice the source gives into the file, legible in Excel', async () => {
+    const spy = vi.fn()
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    try {
+      URL.createObjectURL = spy.mockReturnValue('blob:x')
+      URL.revokeObjectURL = () => {}
+      initAnalyzeUI(makeSource({
+        dataNotice: () => ({ label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' }),
+      }))
+      openAnalyzeUI()
+      ;(document.querySelector('.analyze-export') as HTMLButtonElement).click()
+      const bytes = new Uint8Array(await (spy.mock.calls[0][0] as Blob).arrayBuffer())
+      // A UTF-8 byte order mark, so Excel does not read the file in the
+      // ANSI code page and garble a notice in another script.
+      expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf])
+      const csv = new TextDecoder().decode(bytes)
+      expect(csv.startsWith('dataset,Wildfire Smoke Overhead\r\n')).toBe(true)
+      expect(csv).toContain('data_notice_label,RESEARCH PURPOSES ONLY\r\ndata_notice,Not for decisions.\r\n')
+    } finally {
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+    }
   })
 })
 
