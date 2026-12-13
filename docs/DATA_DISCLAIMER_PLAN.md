@@ -418,6 +418,62 @@ settled something, or differs from this plan's wording:
   opener on close, and every re-render (a checkbox toggled, the size
   estimate arriving) replaces its markup and drops focus to the page.
 
+**Phase 4c implemented 2026-12-13** (share text). Where the code
+settled something, or differs from this plan's wording:
+- **The label, after the message.** Share now sends `Check out
+  "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY`, the
+  operator's label verbatim; never the full text, which the link opens
+  on (question 7). "Data notice", not the strip's "Notice": the message
+  goes out in the visitor's voice with no strip beside it, and a bare
+  "Notice:" reads as the sender's own warning or an email footer (from
+  the `Science Communicator`'s review). A notice without a label (a
+  peer's, from Phase 2) sends "Read the data notice at the link."
+  instead. The message is built by `buildDatasetShareText` in
+  `shareService.ts`, so it is tested apart from the menu, and the
+  menu's `getCurrentDataset` names `dataNotice` in its type, so a host
+  that narrows what it returns cannot drop it unseen.
+- **Spanish falls back to English** for a noticed dataset's message
+  until Weblate translates the two new strings, where it sent Spanish
+  before. Every other notice string is untranslated in Spanish too,
+  and whole-sentence strings translate better than a Spanish sentence
+  with an English one joined on.
+- **What it cannot reach.** A share target that keeps only the link
+  and drops the message (some do), and the clipboard fallback, which
+  copies the bare link so that a pasted link still opens in an address
+  bar. In both, the link is what travels, and it opens on the notice.
+  The label is not wrapped in direction isolates, which a share target
+  may draw as boxes. The cost: a right-to-left label ending in neutral
+  punctuation, with the link appended after it, can show that
+  punctuation on the wrong side. The title has never been isolated
+  either.
+- **Not changed:** the Web Share `title`, which stays the dataset's
+  title; share sheets show it as a heading and many drop it.
+
+**Phase 4d recorded 2026-12-13, with no code** (desktop offline
+downloads; the maintainer, 2026-12-13, choosing among recording it,
+a notice marker in the downloads panel, and `NOTICE.txt` written
+beside each cached download). The plan assumed an offline view built from the
+Rust `DownloadedDataset` index, which would lose the notice since the
+index stores only the title. No such view exists:
+- **The desktop cannot show a dataset without the catalog.** Boot
+  fetches it (`dataService.fetchDatasets`) and fails without it, and
+  the desktop keeps no copy between launches, so the app does not
+  start offline at all. Every view of a downloaded dataset is a
+  catalog `Dataset`, notice included, whose media `datasetLoader`
+  reads from the local cache instead of the network. The strip shows
+  as it does online.
+- **The index names files and nothing else uses it.** `downloadUI`
+  lists each entry's title, kind and size, with a delete button; no
+  path loads a dataset from it.
+- **The cache folder is app storage, not an export.** The files sit in
+  the app's data directory for the app to play, as a browser cache
+  does; the zip download (4b) is the export, and it carries the
+  notice.
+- **If an offline catalog is ever built,** from the index or from a
+  stored copy of the catalog, it must carry each dataset's notice: the
+  index would need the notice stored at download time, and a stored
+  catalog already has it.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -2206,9 +2262,13 @@ this order:
   the data. *Implemented 2026-12-13, with the Analyze panel's CSV
   exports, which this list had missed.*
 - **4c. Share text** (`shareService`): the label appended.
+  *Implemented 2026-12-13.*
 - **4d. Desktop offline downloads,** last: the Rust `DownloadedDataset`
   index stores `title` but no metadata, so an offline view would lose
   the notice. Carry it in the index (`Desktop App Engineer` review).
+  *No offline view exists: the desktop cannot start without the
+  catalog, which carries the notice. Recorded with no code (the
+  maintainer, 2026-12-13); see the 4d entry at the top.*
 - **Parked:** the ISO 19115 `useLimitation` crosswalk. (The Second
   Life exhibit card, parked here before, is now part of 1d.)
 
@@ -2541,4 +2601,4 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
-| 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |
+| 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |

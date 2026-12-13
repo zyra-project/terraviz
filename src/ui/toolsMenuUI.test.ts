@@ -296,6 +296,35 @@ describe('Meet Orbit link', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Share
+// ---------------------------------------------------------------------------
+
+describe('Tools menu Share', () => {
+  afterEach(() => {
+    Object.defineProperty(navigator, 'share', { value: undefined, writable: true, configurable: true })
+  })
+
+  it('shares a noticed dataset with its notice label in the message', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'share', { value: share, writable: true, configurable: true })
+    const announce = vi.fn()
+    initToolsMenu(makeViewports(1) as any, {
+      announce,
+      getCurrentDataset: () => ({
+        id: 'DS01', slug: 'hrrr-smoke', title: 'HRRR-Smoke',
+        dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
+      }),
+    })
+    ;(document.getElementById('tools-menu-share') as HTMLButtonElement).click()
+    await until(() => announce.mock.calls.length > 0, 'the share to finish')
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'HRRR-Smoke',
+      text: 'Check out "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY',
+    }))
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Open / close
 // ---------------------------------------------------------------------------
 
