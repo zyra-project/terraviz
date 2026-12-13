@@ -199,6 +199,25 @@ export function dataNoticeFixtures(base: FixtureRule[]): FixtureRule[] {
   ]
 }
 
+/**
+ * The output page (`/output/output?dataset=…`) showing the noticed
+ * dataset: its record, its manifest, and a node that allows noticed
+ * datasets there. The page reads the record and the manifest by id
+ * rather than through the catalog, and the manifest's rule comes first
+ * because the record's address is a prefix of it.
+ */
+export function outputNoticeFixtures(): FixtureRule[] {
+  const record = `/api/v1/datasets/${NOTICE_DATASET_ID}`
+  return [
+    {
+      url: `${record}/manifest`,
+      json: { kind: 'image', variants: [], fallback: '/assets/equirect-sample.png' },
+    },
+    { url: record, json: NOTICE_DATASETS[0] },
+    { url: '/api/v1/node-profile', json: { profile: null, features: {}, dataNotices: { output: 'allow' } } },
+  ]
+}
+
 /** Route-stub rules for the catalog + tours endpoints. */
 export function catalogFixtures(): FixtureRule[] {
   return [

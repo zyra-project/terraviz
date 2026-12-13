@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { serializeDataset } from '../../functions/api/v1/_lib/dataset-serializer'
 import {
   CARD_ABSTRACT_CHARS,
+  CARD_ABSTRACT_MIN_CHARS,
   CARD_BUDGET,
   CARD_SKELETON,
   PAGE_BUDGET,
@@ -231,7 +232,9 @@ describe('second-life exhibit scripts', () => {
     const card = body(info, 'card(string b, integer cut)')
     const gate = 'if (llJsonGetValue(b, ["showable"]) != JSON_TRUE || (kind != "video" && kind != "image"))'
     expect(card).toContain('if (kind == "tour") { unshowable(')
-    expect(card).toMatch(/if \(llJsonGetValue\(b, \["showable"\]\) != JSON_TRUE \|\| \(kind != "video" && kind != "image"\)\)\n\s+\{\n\s+unshowable\(/)
+    expect(card).toMatch(
+      /if \(llJsonGetValue\(b, \["showable"\]\) != JSON_TRUE \|\| \(kind != "video" && kind != "image"\)\)\n\s+\{\n\s+string why = [^\n]+\n(\s+\/\/[^\n]*\n)*\s+if \(llJsonGetValue\(b, \["noticeRefused"\]\) == JSON_TRUE\)\n\s+why = [^\n]+\n[^\n]+;\n\s+unshowable\(why\);\n\s+return;/,
+    )
     // The chooser is kept only until the node has answered about their
     // choice, and the README's account of what the scripts keep says so.
     expect(card.indexOf('gChose = NULL_KEY;')).toBeGreaterThan(card.indexOf(gate))
@@ -365,7 +368,7 @@ describe('second-life exhibit scripts', () => {
     const read = [...all(card, /value\(b, "(\w+)"\)/g), ...all(card, /llJsonGetValue\(b, \["(\w+)"\]\)/g)]
     expect(new Set(read)).toEqual(new Set([
       'kind', 'showable', 'title', 'page', 'credit', 'license', 'licenseText', 'truncated', 'abstract',
-      'startTime', 'endTime', 'period', 'exactDuration', 'retry',
+      'startTime', 'endTime', 'period', 'exactDuration', 'retry', 'noticeRefused', 'noticeLabel', 'noticeText',
     ]))
     for (const name of read) expect(Object.keys(shape), name).toContain(name)
     // Numbers are cast, and the one boolean is compared with JSON_TRUE,
@@ -565,7 +568,7 @@ describe('second-life exhibit scripts', () => {
     // title and credit share what is left, and it is drawn whole.
     expect(hover).toMatch(/if \(stamp != ""\) tail \+= "\\n" \+ stamp;\n\s+if \(gTelemetry\) tail \+= "\\nCounts anonymous use: " \+ gNode \+ "\/privacy";/)
     expect(hover).toContain('integer avail = 254 - bytes(tail) - bytes(end);')
-    expect(hover).toContain('string s = title + tail;')
+    expect(hover).toContain('string s = title + label + tail;')
     expect(body(globe, 'describe()')).toContain('desc = "TerraViz globe. Counts anonymous use: " + NODE + "/privacy";')
     // Kept short, at the maintainer's request: no line naming the globe.
     expect(info).not.toMatch(/llSetText\("TerraViz/)
@@ -588,7 +591,81 @@ describe('second-life exhibit scripts', () => {
       // The live Earth's lines fit whole, with nothing cut.
       const live = string('LIVE_LINE') + privacy + '\n' + string('LIVE_CREDIT') + end
       expect(bytes(live), node).toBeLessThanOrEqual(254)
+      // A data notice's label at the library's cap of 40 characters fits
+      // whole beside the title's floor, in the worst case.
+      expect(left - bytes(`\n${'W'.repeat(40)}`), node).toBeGreaterThanOrEqual(minTitle)
     }
+    // A longer one (the card allows 120 bytes, 40 characters of a script
+    // of three bytes each) is cut only to leave the title its floor, out
+    // of what is left once the credit's newline is counted, so `left`
+    // above, with its `- 1`, is what the script has.
+    expect(hover).toMatch(/if \(credit != ""\) avail -= 1;\n(\s+\/\/.*\n)+\s+if \(label != ""\)\n\s+\{\n\s+label = fit\(label, avail - MIN_TITLE\);\n\s+avail -= bytes\(label\);/)
+    expect(hover.indexOf('label = fit(label')).toBeLessThan(hover.indexOf('if (t + c > avail)'))
+    // The label comes before the credit's floor, which it can take (on
+    // the production node with every other line up, a 40-character label
+    // leaves the credit under its 48), so the script says so rather than
+    // promising the credit its floor: the credit is whole in About.
+    expect(info).toContain("The label is\n//   counted before the credit's 48")
+  })
+
+  it("show a dataset's data notice: its label on the hover text, and the notice first in About", () => {
+    // docs/DATA_DISCLAIMER_PLAN.md, 1d. The label after the title, once
+    // the card for the dataset shown has been read.
+    const hover = body(info, 'hover()')
+    expect(hover).toMatch(/stamp = date\(\);\n\s+if \(gLabel != ""\) label = "\\n" \+ gLabel;/)
+    // Read from the card, and forgotten with the rest when the dataset
+    // changes, so one dataset's notice is never shown over another.
+    const card = body(info, 'card(string b, integer cut)')
+    expect(card).toContain('gLabel = value(b, "noticeLabel");')
+    expect(card).toContain('gNotice = value(b, "noticeText");')
+    expect(body(info, 'forget()')).toContain('gLabel = ""; gNotice = "";')
+    // In About, after the title and ahead of the abstract, and before a
+    // notecard the owner wrote, which may not carry it.
+    const about = body(info, 'about(key av)')
+    const said = about.indexOf('if (gLabel != "") lines += [notice(link)];')
+    expect(said).toBeGreaterThan(about.indexOf('list lines = [title];'))
+    expect(said).toBeLessThan(about.indexOf('if (gAbstract != "") lines += [gAbstract];'))
+    expect(about.indexOf('say(av, notice(gNode + gPage));')).toBeLessThan(about.indexOf('llGiveInventory(av, gDataset);'))
+    expect(about).toContain('else if (gLabel != "") say(av, notice(gNode + gPage));')
+    // And not before the card is read: given first, the notecard would
+    // reach a visitor without a notice the card brought a moment later.
+    // For a few seconds after a choice they are asked to press again, and
+    // that press is answered inside About's ten seconds. The wait is by
+    // the clock, so a node that sends no card, or a reply that never
+    // comes, holds no notecard back for long; after it, the notecard
+    // comes with the page, which has the notice.
+    const waits = about.indexOf('if (!gHaveRec && llGetUnixTime() - gAskedAt < WAIT_CARD)')
+    expect(waits).toBeGreaterThan(-1)
+    expect(waits).toBeLessThan(about.indexOf('llGiveInventory(av, gDataset);'))
+    const wait = about.slice(waits, about.indexOf('return;', waits))
+    expect(wait).toContain('gLastAbout = NULL_KEY;')
+    expect(wait).toContain('Choose About again in a moment.')
+    expect(info).toMatch(/^integer WAIT_CARD = 15;/m)
+    expect(body(info, 'forget()')).toContain('gAskedAt = llGetUnixTime();')
+    expect(about).toContain('if (!gHaveRec) say(av, title + ". More about it: " + gNode + gPage);')
+    // The text whole, or, when the card had room for the label alone,
+    // where to read the rest.
+    const notice = body(info, 'string notice(string link)')
+    expect(notice).toContain('if (gNotice != "") return gLabel + "\\n" + gNotice;')
+    expect(notice).toContain('return gLabel + ": the full notice is at " + link;')
+    // The abstract takes what the notice leaves of ABSTRACT_MAX, so About
+    // gives at most the notice and its label over the 500 it gave before,
+    // and none under ABSTRACT_MIN. The guard matters: at a room of 0 or
+    // less, llGetSubString(s, 0, room - 1) would be the whole abstract.
+    // A dataset with no abstract is never said to have been cut, however
+    // long its notice (a room under 0 is less than an empty string's 0).
+    expect(card).toContain('integer room = ABSTRACT_MAX - llStringLength(gNotice);')
+    expect(card).toMatch(/if \(gAbstract != "" && llStringLength\(gAbstract\) > room\)\n\s+\{\n\s+gCut = TRUE;\n\s+if \(room < ABSTRACT_MIN\) gAbstract = "";/)
+    const min = Number(constant(info, 'integer', 'ABSTRACT_MIN'))
+    expect(min).toBeGreaterThan(0)
+    expect(min).toBeLessThan(Number(constant(info, 'integer', 'ABSTRACT_MAX')))
+    // A notice is at most 600 characters and the node sends at most
+    // CARD_ABSTRACT_CHARS of an abstract, the script's ABSTRACT_MAX.
+    expect(Number(constant(info, 'integer', 'ABSTRACT_MAX'))).toBe(CARD_ABSTRACT_CHARS)
+    // And sends none where the script would drop it, so a long notice's
+    // card isn't held with an abstract the script then throws away
+    // (smoke step 12 read 63 KB of 64 that way).
+    expect(min).toBe(CARD_ABSTRACT_MIN_CHARS)
   })
 
   it("take the dataset ids the globe takes, from the notecard", () => {

@@ -223,6 +223,17 @@ export function exhibitProse(
   return { text, cut }
 }
 
+/**
+ * Text that is never markup, such as a data notice, as a script can hold
+ * it: nothing read as HTML or entities, only what `exhibitProse` drops for
+ * the script's sake dropped here too (U+FDD0 to U+FDEF above all, which
+ * LSL's `JSON_*` constants use) and breaks made spaces. A notice's own
+ * rules already refuse the rest.
+ */
+export function exhibitVerbatim(value: string): string {
+  return scriptSafe(value)
+}
+
 /** `exhibitProse`'s text alone. */
 export function exhibitPlainText(value: string | null | undefined, options: { markdown?: boolean } = {}): string {
   return exhibitProse(value, options).text

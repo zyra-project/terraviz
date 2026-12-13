@@ -46,6 +46,31 @@
  * while reads fail up to `LIST_STALE_MS` apart, and a retracted dataset
  * can stay in pages that long. A card reads its own row (`findPublicRow`),
  * so it is as current as the dataset's record.
+ *
+ * **The data notice** (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 1d). A card
+ * carries the dataset's notice as `noticeLabel` and `noticeText`, "" when
+ * it has none, resolved as the catalog resolves it (`serializeDataNotice`,
+ * the undecided default included). The text is never cut: it goes whole,
+ * ahead of the abstract, which takes what it leaves of the card's bytes
+ * and of the info script's 500 characters; where that share is under 100
+ * (`CARD_ABSTRACT_MIN_CHARS`), an abstract longer than it is left out and
+ * `truncated` set, as the script would drop it. Or, when the text can't fit
+ * beside the other fields, it is left out, the label goes alone and
+ * `truncated` is set, and the info script points to the dataset's page for
+ * the rest. A node whose output page refuses noticed datasets
+ * (`node_settings.data_notice_output`) marks them not `showable`, with
+ * `noticeRefused` saying that is why, so pages and tags leave them out and
+ * no script offers one; that setting is read for a card with a notice and
+ * for a list that holds one.
+ *
+ * Two rules a reader can lean on: `noticeLabel` is never "" when the
+ * dataset has a notice (`NOTICE_LABEL_FALLBACK` stands in for a missing
+ * one), and `noticeText` is "" beside a label only when it didn't fit, and
+ * then `truncated` is true. And beside a notice's text the abstract is at
+ * most what the text leaves of `CARD_ABSTRACT_CHARS`, so a script that
+ * keeps that much never has to cut it; a copy older than notices shows
+ * less of it for a noticed dataset, or none, and points to the page,
+ * which has the notice.
  */
 
 import {
@@ -58,9 +83,11 @@ import { parseDataRef } from './data-ref'
 import { readHlsDuration, readVimeoDuration, type HlsDurationReading } from './hls-duration'
 import { DEFAULT_VIDEO_PROXY_BASE } from './video-proxy'
 import { isSafeLicenseUrl } from './metadata-readiness'
-import { canonicalTag, cutProse, exhibitPlainText, exhibitProse, jsonBytes, machineValue } from './exhibit-text'
+import { canonicalTag, cutProse, exhibitPlainText, exhibitProse, exhibitVerbatim, jsonBytes, machineValue } from './exhibit-text'
 import { SLUG_RE } from './validators'
 import type { CatalogEnv } from './env'
+import { serializeDataNotice } from './dataset-serializer'
+import { getDataNoticeOutput } from './node-settings-store'
 
 export const CARD_BUDGET = 2048
 export const PAGE_BUDGET = 1024
@@ -72,7 +99,7 @@ export const PAGE_MAX_OFFSET = 100_000
 export const TAGS_MAX = 30
 
 /** A card's caps, in bytes as sent. The abstract takes what's left, within
- *  `CARD_ABSTRACT_CHARS`. */
+ *  `CARD_ABSTRACT_CHARS` less the notice's text sent. */
 export const CARD_CAPS = {
   id: 64,
   page: 9 + 64, // "/dataset/" and a slug or an id
@@ -87,23 +114,45 @@ export const CARD_CAPS = {
   credit: 200,
   license: 64,
   licenseText: 400,
+  noticeRefused: 5,
+  // A notice's label is at most 40 UTF-16 units (`DATA_NOTICE_LABEL_MAX_LEN`),
+  // and none takes more than 3 bytes as sent: a surrogate pair is 4 for 2,
+  // a quote or a backslash escaped is 2, and a control character is
+  // refused. The text has no cap of its own: it takes the abstract's share.
+  // A test holds this to the label's limit, which may only widen.
+  noticeLabel: 120,
   truncated: 5,
 } as const
 
 /**
  * The most of an abstract a card sends, in characters: the 500 the info
  * script keeps (its `ABSTRACT_MAX`, which every copy that reads a card has
- * had), so the script never cuts it again and About shows nearly what it
- * showed: the node's `...` falls inside the 500, so a short word or two
- * can go, and in a long run with no space the node cuts within it where
+ * had), so a script without notices never cuts it again and About shows
+ * nearly what it showed: the node's `...` falls inside the 500, so a
+ * short word or two can go, and in a long run with no space the node cuts within it where
  * the script cut at a space before it. Counted in UTF-16 units, which is
  * what a script holds, two bytes each, and never fewer than it counts. A
  * reply is held whole while it is read: in-world on 27 October 2026 the
  * info script reached 63 KB of its 64 reading a card filled to 2,048 bytes
  * by an abstract of 1,496 characters, of which it kept 500, or answering
- * About.
+ * About. Beside a notice it sends only what the notice's text leaves of
+ * the 500, which is what a script that reads a notice keeps, so that one
+ * never cuts it again either (`CARD_ABSTRACT_MIN_CHARS`).
  */
 export const CARD_ABSTRACT_CHARS = 500
+
+/**
+ * The least share of an abstract worth cutting to, beside a notice: where
+ * the notice's text leaves less of `CARD_ABSTRACT_CHARS` than this, an
+ * abstract longer than that share goes unsent, since the info script drops
+ * it (its `ABSTRACT_MIN`); one that fits the share whole still goes. Sent anyway
+ * it was dead weight in a reply the script holds whole while reading it:
+ * smoke step 12 read 63 KB of 64 on a 1.7 KB card whose 498-character
+ * abstract the script then dropped beside a 597-character notice
+ * (December 2026). The same card without it is 1.2 KB, about the size of
+ * the cards that read 57.
+ */
+export const CARD_ABSTRACT_MIN_CHARS = 100
 
 /** A tag longer than this is left out of `tags` rather than cut, and a
  *  page asked for one is a 400. At 40, thirty tags fit `TAGS_BUDGET` by
@@ -132,8 +181,14 @@ export const RETRY_SECONDS = 15
 /** A card with nothing in its prose: the fixed part every card spends. */
 export const CARD_SKELETON = JSON.stringify({
   id: '', page: '', kind: '', showable: false, title: '', startTime: '', endTime: '', period: '',
-  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', abstract: '', truncated: false,
+  exactDuration: 0, retry: 0, credit: '', license: '', licenseText: '', noticeRefused: false, noticeLabel: '',
+  noticeText: '', abstract: '', truncated: false,
 })
+
+/** What a notice's label reads as when the notice has none, which this
+ *  node's own library never allows (it is required there): a card never
+ *  drops a notice for want of a label. */
+const NOTICE_LABEL_FALLBACK = 'Data notice'
 
 export interface ExhibitCard {
   id: string
@@ -149,6 +204,11 @@ export interface ExhibitCard {
   credit: string
   license: string
   licenseText: string
+  /** Not `showable` only because the node keeps noticed datasets off its
+   *  output page: the page could show it otherwise. */
+  noticeRefused: boolean
+  noticeLabel: string
+  noticeText: string
   abstract: string
   truncated: boolean
 }
@@ -171,6 +231,8 @@ interface ListEntry {
   row: DatasetRow
   kind: string
   showable: boolean
+  /** Not showable only for its notice (`ExhibitCard.noticeRefused`). */
+  noticeRefused: boolean
   tags: string[]
 }
 
@@ -178,8 +240,9 @@ interface ListEntry {
  * `video` for a `video/*` format, `image` for `image/*`, and a word of its
  * own for anything else: `tour` for `tour/json`, otherwise the format's
  * first part. The set is open. What a kind says is the media, not whether
- * the output page can show it, which is `canShow`'s: a script shows a
- * card that says `showable`, and only a kind it knows.
+ * the output page can show it, which is `canShow`'s and, on a node that
+ * keeps noticed datasets off its output page, the notice's: a script
+ * shows a card that says `showable`, and only a kind it knows.
  */
 export function kindOf(format: string): string {
   const major = (format.split('/')[0] ?? '').toLowerCase()
@@ -238,14 +301,27 @@ async function tagsFor(db: D1Database, ids: string[]): Promise<Map<string, strin
   return out
 }
 
-function entryFor(row: DatasetRow, tags: string[]): ListEntry {
-  return { row, kind: kindOf(row.format), showable: canShow(row), tags }
+/** Whether the row resolves to a notice a visitor would be shown: the
+ *  serializer's own test, so it agrees with the record's `dataNotice`. */
+function hasNotice(row: DatasetRow): boolean {
+  return serializeDataNotice(row) !== undefined
+}
+
+/** `refuseNoticed`: the node's output page leaves noticed datasets off. */
+function entryFor(row: DatasetRow, tags: string[], refuseNoticed: boolean): ListEntry {
+  const showable = canShow(row)
+  // The notice is the reason only for a row the page could show.
+  const noticeRefused = showable && refuseNoticed && hasNotice(row)
+  return { row, kind: kindOf(row.format), showable: showable && !noticeRefused, noticeRefused, tags }
 }
 
 async function buildList(db: D1Database): Promise<ListEntry[]> {
   const rows = await listPublicDatasets(db)
   const tags = await tagsFor(db, rows.map(r => r.id))
-  return rows.map(row => entryFor(row, tags.get(row.id) ?? [])).sort(browseOrder)
+  // Only a list holding a noticed row needs the setting, so a node with
+  // none never fails its menu over a read it has no use for.
+  const refuse = rows.some(hasNotice) && (await getDataNoticeOutput(db)) === 'refuse'
+  return rows.map(row => entryFor(row, tags.get(row.id) ?? [], refuse)).sort(browseOrder)
 }
 
 /**
@@ -296,7 +372,10 @@ export async function exhibitList(db: D1Database, nowMs: number = Date.now()): P
 /** A public row by id, read on its own, or null. */
 export async function findPublicRow(db: D1Database, id: string): Promise<ListEntry | null> {
   const row = await getPublicDataset(db, id)
-  return row ? entryFor(row, []) : null
+  if (!row) return null
+  // Only a noticed row needs the setting.
+  const refuse = hasNotice(row) && (await getDataNoticeOutput(db)) === 'refuse'
+  return entryFor(row, [], refuse)
 }
 
 /**
@@ -399,14 +478,38 @@ export function buildCard(entry: ListEntry, length: HlsDurationReading): Exhibit
     credit,
     license: machineValue(row.license_spdx?.trim(), SPDX, CARD_CAPS.license),
     licenseText,
+    noticeRefused: entry.noticeRefused,
+    noticeLabel: '',
+    noticeText: '',
     abstract: '',
     truncated: false,
   }
+  // The notice, ahead of the abstract and never cut. Its label always
+  // fits (`CARD_CAPS.noticeLabel`). Its text fits whole in what the other
+  // fields leave, or is left out and the card marked as cut.
+  const notice = serializeDataNotice(row)
+  if (notice) {
+    card.noticeLabel = exhibitVerbatim(notice.label ?? '') || NOTICE_LABEL_FALLBACK
+    const text = exhibitVerbatim(notice.text)
+    if (jsonBytes(text) <= CARD_BUDGET - byteLength({ ...card, truncated: false })) {
+      card.noticeText = text
+    } else {
+      truncated = true
+    }
+  }
   // The abstract takes whatever the rest leaves, counted with `false`,
   // the longer of the two values `truncated` can end as, and no more than
-  // the characters the info script keeps.
+  // the characters the info script keeps beside the notice's text sent:
+  // what that leaves of its 500. Under `CARD_ABSTRACT_MIN_CHARS` it keeps
+  // an abstract that fits whole and drops one that doesn't, so that one
+  // isn't sent. Counted in UTF-16 units, which is never fewer than the
+  // script counts, so it never has to cut what it is sent (and drops one
+  // only an astral character in the notice tips under its least).
   const room = CARD_BUDGET - byteLength({ ...card, truncated: false })
-  card.abstract = fit(exhibitProse(row.abstract, { markdown: true }), room, CARD_ABSTRACT_CHARS)
+  const chars = CARD_ABSTRACT_CHARS - card.noticeText.length
+  const abstract = exhibitProse(row.abstract, { markdown: true })
+  if (chars >= CARD_ABSTRACT_MIN_CHARS || abstract.text.length <= chars) card.abstract = fit(abstract, room, chars)
+  else if (abstract.text !== '' || abstract.cut) truncated = true
   card.truncated = truncated
   return card
 }

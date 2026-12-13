@@ -37,7 +37,7 @@ import {
   fetchDataNoticeLibrary,
   type DataNoticeLibrary,
 } from '../data-notice-library'
-import type { DataNoticeEntry, DataNoticeInput, NodeSettingsResponse, PublisherDataset } from '../types'
+import type { DataNoticeEntry, DataNoticeInput, DataNoticeOptions, NodeSettingsResponse, PublisherDataset } from '../types'
 import { filterDatasetsByTitle, loadDatasetsForNotices } from './events/dataset-search'
 
 /** A preview strip that can be handed a new notice without rebuilding,
@@ -220,11 +220,12 @@ const REGION_SELECTOR = '.publisher-nodeprofile-notice-editor, .publisher-nodepr
  * *Assign to datasets…* drawer. Each part saves on its own, as the
  * Embedding card does, so nothing here waits on the profile's Save.
  *
- * *Show datasets with a notice on the output page* is not here yet:
- * the output page reads it only from 1d, and a switch that does
- * nothing would mislead (the maintainer, 2026-12-12). A save of the
- * undecided option sends the stored `output` back unchanged, and is
- * refused when the stored options could not be read.
+ * *Show datasets with a notice on the output page* (1d) is the node's
+ * `output` option, which the output page and the exhibit reads enforce.
+ * It and the undecided option are one setting on the wire, replaced
+ * whole, so each saves with the other's **stored** value, never its pick
+ * on screen, and each is refused when the stored options could not be
+ * read.
  *
  * **State and focus.** Everything the admin has in hand (the draft, the
  * drawer, the undecided pick) is the card's, not the DOM's, and every
@@ -246,9 +247,23 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
   let drawerState: DrawerState | null = null
   /** The undecided option as picked but not yet saved. */
   let undecidedPick: 'none' | 'default' | null = null
+  /** The output-page switch as set but not yet saved. */
+  let outputPick: 'allow' | 'refuse' | null = null
   /** Writes in flight. Card-wide, since a repaint builds fresh buttons
    *  that a per-button flag would not stop. */
-  const inFlight = { editor: false, undecided: false, assign: false, deletes: new Set<string>() }
+  // `options` covers both option saves, the undecided choice and the
+  // output switch: each sends the other's stored value and the node
+  // replaces `dataNotices` whole, so a second save sent while the first
+  // was out would put back what the first changed.
+  const inFlight = { editor: false, options: false, assign: false, deletes: new Set<string>() }
+  const OPTION_SAVES = () => [`#${id}-undecided-save`, `#${id}-output-save`]
+  const markOptionSaves = (busy: boolean): void => {
+    for (const sel of OPTION_SAVES()) {
+      const b = card.querySelector(sel)
+      if (busy) b?.setAttribute('aria-disabled', 'true')
+      else b?.removeAttribute('aria-disabled')
+    }
+  }
   let resultsTimer: ReturnType<typeof setTimeout> | null = null
   /** The drawer's result count. One node for the card's life, moved
    *  into each repaint's drawer, so a repaint for anything else is not
@@ -321,6 +336,20 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
         ? { ...fresh, options: library.options, optionsRead: library.optionsRead }
         : fresh
     return true
+  }
+
+  /** What a successful options save stored, kept before the reload that
+   *  follows it: a reload that fails, or reads no settings, keeps the
+   *  options the card has, and those must be the saved ones, or the
+   *  redrawn controls show the old setting and the next save of the
+   *  other option sends it back. The response's own copy when it has a
+   *  well-formed one, else what was sent. */
+  const keepSaved = (sent: DataNoticeOptions, stored: DataNoticeOptions | undefined): void => {
+    const saved =
+      stored && (stored.undecided === 'none' || stored.undecided === 'default') && (stored.output === 'allow' || stored.output === 'refuse')
+        ? { undecided: stored.undecided, output: stored.output }
+        : sent
+    library = { ...library, options: saved, optionsRead: true }
   }
 
   const sessionOr = (res: { ok: false; kind: string }, fallback: string): void => {
@@ -456,30 +485,28 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
       className: 'publisher-button publisher-button-secondary publisher-nodeprofile-notice-undecided-save',
       textContent: t('publisher.dataNotices.undecided.save'),
     })
-    if (inFlight.undecided) save.setAttribute('aria-disabled', 'true')
+    if (inFlight.options) save.setAttribute('aria-disabled', 'true')
     save.addEventListener('click', () => {
-      if (inFlight.undecided) return
+      if (inFlight.options) return
       // `output` goes back as stored, so it must have been read.
       if (library.optionsRead === false) {
         say(t('publisher.dataNotices.error.optionsUnread'), true)
         return
       }
       const chosen = radios.find(r => r.checked)?.value === 'default' ? 'default' : 'none'
-      inFlight.undecided = true
-      save.setAttribute('aria-disabled', 'true')
+      inFlight.options = true
+      markOptionSaves(true)
       say('')
-      void publisherSend<NodeSettingsResponse>(
-        SETTINGS_ENDPOINT,
-        // Replaced whole: `output` goes back as stored (1d's setting).
-        { dataNotices: { undecided: chosen, output: library.options.output } },
-        { method: 'PUT', fetchFn },
-      )
+      // Replaced whole: `output` goes back as stored (1d's setting).
+      const sent: DataNoticeOptions = { undecided: chosen, output: library.options.output }
+      void publisherSend<NodeSettingsResponse>(SETTINGS_ENDPOINT, { dataNotices: sent }, { method: 'PUT', fetchFn })
         .then(async res => {
           const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          if (res.ok) keepSaved(sent, res.data?.dataNotices)
           // The library read first, with the save still flagged: until
           // it lands the old buttons are still drawn and must not send.
           if (res.ok || conflict) await reload()
-          inFlight.undecided = false
+          inFlight.options = false
           // Read after the reload, which is the last wait before the
           // repaint, so a move the admin made during it counts.
           const elsewhere = focusIsElsewhere(null)
@@ -494,11 +521,104 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
             finish(elsewhere, [`${id}-undecided-save`], { text: t('publisher.dataNotices.error.noDefault'), error: true })
             return
           }
-          card.querySelector(`#${id}-undecided-save`)?.removeAttribute('aria-disabled')
+          markOptionSaves(false)
           sessionOr(res, t('publisher.nodeProfile.error.generic'))
         })
     })
     section.append(fieldset, save)
+    return section
+  }
+
+  // ----- The output page -----
+  const outputSection = (): HTMLElement => {
+    const section = el('div', { className: 'publisher-nodeprofile-notice-output' })
+    if (!options.canEdit) {
+      section.append(
+        el('p', {
+          className: 'publisher-nodeprofile-hint',
+          // Unread, the stored value is the default, which says nothing.
+          textContent:
+            library.optionsRead === false
+              ? t('publisher.dataNotices.output.readOnlyUnread')
+              : library.options.output === 'refuse'
+                ? t('publisher.dataNotices.output.readOnlyRefuse')
+                : t('publisher.dataNotices.output.readOnlyAllow'),
+        }),
+      )
+      return section
+    }
+    const picked = outputPick ?? library.options.output
+    const box = el('input', {
+      type: 'checkbox',
+      id: `${id}-output`,
+      className: 'publisher-nodeprofile-feature-toggle',
+      checked: picked === 'allow',
+    })
+    // Unread, the box shows the default, which may not be the node's.
+    const unread = library.optionsRead === false
+    box.setAttribute('aria-describedby', unread ? `${id}-output-help ${id}-output-unread` : `${id}-output-help`)
+    box.addEventListener('change', () => {
+      outputPick = box.checked ? 'allow' : 'refuse'
+    })
+    const save = el('button', {
+      type: 'button',
+      id: `${id}-output-save`,
+      className: 'publisher-button publisher-button-secondary',
+      textContent: t('publisher.dataNotices.output.save'),
+    })
+    if (inFlight.options) save.setAttribute('aria-disabled', 'true')
+    save.addEventListener('click', () => {
+      if (inFlight.options) return
+      // `undecided` goes back as stored, so it must have been read.
+      if (library.optionsRead === false) {
+        say(t('publisher.dataNotices.error.optionsUnread'), true)
+        return
+      }
+      const chosen = box.checked ? 'allow' : 'refuse'
+      inFlight.options = true
+      markOptionSaves(true)
+      say('')
+      // Replaced whole: `undecided` goes back as stored.
+      const sent: DataNoticeOptions = { undecided: library.options.undecided, output: chosen }
+      void publisherSend<NodeSettingsResponse>(SETTINGS_ENDPOINT, { dataNotices: sent }, { method: 'PUT', fetchFn })
+        .then(async res => {
+          // A stored "show the default" with no default to show, which
+          // the node refuses whatever else is sent.
+          const conflict = !res.ok && res.kind === 'server' && res.status === 409
+          if (res.ok) keepSaved(sent, res.data?.dataNotices)
+          if (res.ok || conflict) await reload()
+          inFlight.options = false
+          const elsewhere = focusIsElsewhere(null)
+          if (res.ok) {
+            if (outputPick === chosen) outputPick = null
+            // The button, not the box: the box's long description would
+            // be read again ahead of the status (VoiceOver can cut it).
+            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.output.saved') })
+            return
+          }
+          if (conflict) {
+            finish(elsewhere, [`${id}-output-save`], { text: t('publisher.dataNotices.output.error.noDefault'), error: true })
+            return
+          }
+          markOptionSaves(false)
+          sessionOr(res, t('publisher.nodeProfile.error.generic'))
+        })
+    })
+    section.append(
+      el('div', { className: 'publisher-nodeprofile-feature-row' }, [
+        box,
+        el('label', {
+          className: 'publisher-nodeprofile-feature-name',
+          htmlFor: box.id,
+          textContent: t('publisher.dataNotices.output.label'),
+        }),
+      ]),
+      el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-output-help`, textContent: t('publisher.dataNotices.output.help') }),
+      ...(unread
+        ? [el('p', { className: 'publisher-nodeprofile-hint', id: `${id}-output-unread`, textContent: t('publisher.dataNotices.output.readOnlyUnread') })]
+        : []),
+      save,
+    )
     return section
   }
 
@@ -1304,7 +1424,7 @@ export function buildDataNoticeCard(options: DataNoticeCardOptions): HTMLElement
     if (!options.canEdit) {
       out.push(el('p', { className: 'publisher-nodeprofile-hint', textContent: t('publisher.dataNotices.readOnly') }))
     }
-    if (library.notices.length > 0) out.push(undecidedSection())
+    if (library.notices.length > 0) out.push(undecidedSection(), outputSection())
     if (drawerState && !library.notices.some(n => n.id === drawerState!.entryId)) drawerState = null
 
     if (library.notices.length === 0) {
