@@ -623,6 +623,7 @@ class InteractiveSphere {
         visibleBounds: () => this.viewports.getPrimary()?.visibleBounds() ?? null,
         display: () => this.colorScaleDisplay,
         datasetTitle: () => this.appState.currentDataset?.title ?? null,
+        dataNotice: () => this.appState.currentDataset?.dataNotice ?? null,
         datasetId: () => this.appState.currentDataset?.id ?? null,
         // Primary panel only, matching the probe readout: `probeValueAt`
         // is a MapRenderer method rather than part of the GlobeRenderer

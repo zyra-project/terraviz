@@ -241,7 +241,7 @@ function renderDialog(): void {
   const sotNote = primary ? sourceOfTruthMessage(primary.sourceOfTruth) : ''
 
   const sizeRowHtml = renderSizeRow()
-  const assetRowsHtml = renderAssetCheckboxes()
+  const assetRowsHtml = renderAssetCheckboxes(dataset)
   const actionRowHtml = renderActionRow()
   const progressRowHtml = renderProgressRow()
 
@@ -262,7 +262,7 @@ function renderDialog(): void {
   wireDialogEvents(panel)
 }
 
-function renderAssetCheckboxes(): string {
+function renderAssetCheckboxes(dataset: Dataset): string {
   if (resolvedAssets.length === 0) {
     return `<div class="zip-dl-loading">${tHtml('zip.dialog.loading')}</div>`
   }
@@ -284,12 +284,20 @@ function renderAssetCheckboxes(): string {
     ))
   }
   // Manifest is always-on, non-toggleable; shown for clarity.
-  rows.push(`<label class="zip-dl-asset-row disabled">
-    <input type="checkbox" checked disabled>
-    <span class="zip-dl-asset-name">${tHtml('zip.asset.manifest')}</span>
-    <span class="zip-dl-asset-size">${tHtml('zip.size.alwaysIncluded')}</span>
-  </label>`)
+  rows.push(alwaysIncludedRow(t('zip.asset.manifest')))
+  // So is a data notice (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4): the
+  // visitor can see before they start that the archive carries it,
+  // and that it is not theirs to leave out.
+  if (dataset.dataNotice) rows.push(alwaysIncludedRow(t('zip.asset.notice')))
   return `<div class="zip-dl-assets" role="group" aria-label="${tAttr('zip.assets.aria')}">${rows.join('')}</div>`
+}
+
+function alwaysIncludedRow(label: string): string {
+  return `<label class="zip-dl-asset-row disabled">
+    <input type="checkbox" checked disabled>
+    <span class="zip-dl-asset-name">${escapeHtml(label)}</span>
+    <span class="zip-dl-asset-size">${tHtml('zip.size.alwaysIncluded')}</span>
+  </label>`
 }
 
 function renderAssetCheckbox(kind: AssetKind, label: string, bytes: number | undefined): string {

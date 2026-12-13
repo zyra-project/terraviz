@@ -337,6 +337,56 @@ something, or differs from this plan's wording:
   Second Life user agent, and on a refusing node no caption and no
   manifest read.
 
+**Phase 4b implemented 2026-12-13** (zip downloads, and the Analyze
+panel's CSV), the first of [Phase 4](#phase-4--the-notice-travels-with-the-data),
+which now letters its steps in Shannon's order: 4a screenshots, 4b zip
+downloads, 4c share text, 4d desktop offline downloads. Where the code
+settled something, or differs from this plan's wording:
+- **4a has nothing to caption yet.** `screenshotService` captures for
+  two callers only, and neither hands a visitor an image: the feedback
+  form's capture goes to the node's own operators and already contains
+  the strip (it renders the page), and Orbit's vision capture, of the
+  globe alone, goes to a model, which is Phase 3's ground. The app has
+  no screenshot a visitor can save. An operating-system screenshot of
+  the window has the strip in it whenever noticed data is on screen; a
+  crop of the globe alone loses it, which only a watermark on the
+  canvas could prevent, rejected on screen
+  [above](#why-not-the-alternatives). Whether 4a records that or adds
+  a "save image" action with the notice drawn in is the maintainer's
+  call, open as of this writing.
+- **An export the plan missed: the Analyze CSV.** Tools → Analyze
+  saves the numbers of a noticed dataset (statistics, transect, zonal
+  profile) as a file, which takes the data off the page as surely as a
+  zip does. Each export now has `data_notice_label` and `data_notice`
+  rows right under `dataset`, the operator's words verbatim. The label
+  row is left out for a notice without a label rather than filled with
+  the app's translated "Data notice", since the header's keys are fixed
+  English for whatever reads the file; like `source_units`, the rows
+  appear only when they apply. Orbit's analysis tools read the same
+  frame through a second source and are left to Phase 3.
+- **`NOTICE.txt`** sits at the archive root, written first. It holds
+  the label (or "Data notice" for a notice without one, as on the
+  page), the full text, then one translated line naming the dataset
+  and its share link, so whoever receives the folder can find the page
+  where the notice is kept current. The operator's words are not
+  wrapped or cut; the framing line is in the visitor's language, as the
+  page's framing is. It is UTF-8 with a byte order mark and CRLF line
+  endings, for older Windows Notepad, which reads a file without the
+  mark in the machine's ANSI code page.
+- **`manifest.json` carries it too,** as `dataNotice: { label, text,
+  lang }`, so a script reading the archive needn't parse the text file.
+  Neither counts as data: an archive whose every data asset failed is
+  refused as before, rather than produced holding only a notice.
+- **The dialog lists `NOTICE.txt` as always included,** ticked and
+  disabled beside `manifest.json`, so a visitor sees before starting
+  that the archive carries the notice and that it is not theirs to
+  leave out. Both ways into the dialog, the browse card and the info
+  panel, already show the notice.
+- **Not covered:** the info panel's thumbnail link, a plain
+  `<a download>` of the publisher's image. Captioning it would mean
+  fetching and redrawing an image that is usually on another origin,
+  where browsers ignore `download` and open the image instead.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -2106,13 +2156,16 @@ These are the places a visitor takes the data *off* the page, where a
 notice that exists only on screen is lost. Shannon wants them, in
 this order:
 
-- **Screenshots** (`screenshotService`): a caption strip with the
+- **4a. Screenshots** (`screenshotService`): a caption strip with the
   label and text when noticed data is captured. This is where a
-  watermark-like form earns its place.
-- **Zip downloads** (`zipDownloadService`): a `NOTICE.txt` beside the
-  data.
-- **Share text** (`shareService`): the label appended.
-- **Desktop offline downloads,** last: the Rust `DownloadedDataset`
+  watermark-like form earns its place. *The service turned out to
+  capture only for the feedback form and Orbit; see the 4b entry at
+  the top for what that leaves.*
+- **4b. Zip downloads** (`zipDownloadService`): a `NOTICE.txt` beside
+  the data. *Implemented 2026-12-13, with the Analyze panel's CSV
+  exports, which this list had missed.*
+- **4c. Share text** (`shareService`): the label appended.
+- **4d. Desktop offline downloads,** last: the Rust `DownloadedDataset`
   index stores `title` but no metadata, so an offline view would lose
   the notice. Carry it in the index (`Desktop App Engineer` review).
 - **Parked:** the ISO 19115 `useLimitation` crosswalk. (The Second
@@ -2420,13 +2473,13 @@ reviewed it.
 
 | Touches | Reviewer(s) | Phase |
 |---|---|---|
-| `src/ui/**`, `src/styles/**`, the output page's caption | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 1d, 3 |
+| `src/ui/**`, `src/styles/**`, the output page's caption | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 1d, 3, 4 |
 | `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer` (migration first: CI applies migrations to remote D1 on push to `main`) | 1a |
 | `dataset-serializer.ts`, `catalog-store.ts`, `public/schema/v1/**`, `docs/protocol/**`, `docs/CATALOG_FEDERATION_PROTOCOL.md`, a migration on `datasets`, `docs/EMBED_URL_GRAMMAR.md`, `src/services/dataService.ts` inbound copy, the federation mirror | `TerraViz Federation Reviewer` | 1a, 1b, 2 |
 | `functions/api/v1/publish/**` | `Application Security Engineer`, `API Platform Engineer`, plus `Code Reviewer` | 1a |
 | The exhibit reads (`exhibit-reads.ts`), whose shapes rezzed scripts depend on | `API Platform Engineer` | 1d |
 | The output page (`src/output/webOutput.ts`, `webDataset.ts`) | `TerraViz Federation Reviewer` (the embed grammar's readers) | 1d |
-| `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c |
+| `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c, 4 |
 | The touch's side effects on STAC (`stac-history.ts`, `stac-builders.ts`) | `Scientific Data Steward`, as a follow-up | 1a |
 | `src-tauri/**` (offline index) | `Desktop App Engineer` | 4 |
 | Any other code | `Code Reviewer` | all |
@@ -2447,4 +2500,4 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
-| 4 | — | `screenshotService.ts`, `zipDownloadService.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs` |
+| 4 | — | `screenshotService.ts`, `zipDownloadService.ts`, `downloadDialogUI.ts`, `analyzeExport.ts`, `analyzeUI.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs` |

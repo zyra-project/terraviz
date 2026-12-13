@@ -111,6 +111,30 @@ describe('downloadDialogUI — mount + open', () => {
     expect(kinds).toEqual(['legend', 'primary', 'thumbnail'])
   })
 
+  it('lists NOTICE.txt as always included for a dataset with a data notice', async () => {
+    restoreDataset = stubDataset(makeDataset({
+      dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
+    }))
+    await openDownloadDialog('DS01', null)
+    await new Promise(r => setTimeout(r, 0))
+    const fixed = Array.from(document.querySelectorAll('.zip-dl-asset-row.disabled'))
+    const names = fixed.map(row => row.querySelector('.zip-dl-asset-name')?.textContent)
+    expect(names).toEqual(['manifest.json', "NOTICE.txt (the dataset's data notice)"])
+    // Not the visitor's to leave out: ticked, disabled, and not a kind
+    // the Start handler reads.
+    const box = fixed[1].querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(box.checked).toBe(true)
+    expect(box.disabled).toBe(true)
+    expect(box.dataset.kind).toBeUndefined()
+  })
+
+  it('lists no NOTICE.txt row for a dataset without one', async () => {
+    restoreDataset = stubDataset(makeDataset())
+    await openDownloadDialog('DS01', null)
+    await new Promise(r => setTimeout(r, 0))
+    expect(document.getElementById('zip-download-dialog')!.textContent).not.toContain('NOTICE.txt')
+  })
+
   it('defaults every asset checkbox to checked', async () => {
     restoreDataset = stubDataset(makeDataset({
       legendLink: 'https://r2.terraviz.zyra-project.org/legend.png',
