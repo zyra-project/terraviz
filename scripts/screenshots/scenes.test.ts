@@ -19,10 +19,12 @@ describe('screenshot scene manifest', () => {
   // Raised to 48 for the output page's data-notice caption (Phase 1d):
   // the one notice surface outside the main app, on a page no other
   // scene opens, and the wording a sphere or a Second Life screen shows.
+  // Raised to 49 for the Second Life exhibit's kiosk page
+  // (`/output/kiosk`), a page of its own that no other scene opens.
   // Raise it again deliberately, not to make room by default.
   it('covers the high-traffic surface within the scene budget', () => {
     expect(scenes.length).toBeGreaterThanOrEqual(15)
-    expect(scenes.length).toBeLessThanOrEqual(48)
+    expect(scenes.length).toBeLessThanOrEqual(49)
   })
 
   it('every scene has a unique name', () => {

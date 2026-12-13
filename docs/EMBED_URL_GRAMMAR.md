@@ -445,6 +445,127 @@ https://terraviz.zyra-project.org/output/output?dataset=<id>&fit=fill&width=2048
 
 ---
 
+## The kiosk page — what a globe shows, to read
+
+A screen beside an output-page globe, saying what the globe shows
+([`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §7 item 9), at a base
+URL of its own:
+
+```
+https://<terraviz-node>/output/kiosk#<params>
+```
+
+The path is exactly `/output/kiosk`. It shows the dataset's title, the
+date the globe shows and whether it is playing, its data notice if it
+carries one, its full abstract as plain text, its thumbnail, its legend (the dataset's legend image, or
+for a data-encoded dataset its colour bar), and its credit and licence.
+In a window at least 2048×1024, the largest media face Second Life
+gives and the one the exhibit's kiosk script asks for, it is a fixed
+page of that size, scaled to fit and centred; in a smaller window, an
+ordinary browser, it is a page that reflows and scrolls. Layout is not
+part of this contract. It is display only: nothing on it can be
+clicked. It plays no video, runs no WebGL and reports no telemetry.
+A node older than this page has no `/output/kiosk`, and a path the site
+doesn't recognise serves the main app, which reports Essential
+telemetry by default; check the node serves the kiosk before putting
+its address on a screen.
+
+**It reads the output page's keys, through the output page's own
+reader**, so a kiosk and a globe given the same keys can't read them
+differently. It acts on five of them, and accepts and ignores the rest,
+so a composer may hand it the globe's own fragment:
+
+| Parameter | Effect on the kiosk |
+|---|---|
+| `dataset` | The dataset to describe, read from the node (below). Absent, an empty `dataset=`, or a value the output page would refuse is the live Earth, dated now, as it is on the globe. The empty form lets a composer keep a `#` in the address on the live Earth. |
+| `t`, `at`, `rate`, `paused` | The globe's clock, exactly as the output page reads it, defaults included. The kiosk shows the date the globe is at: where the clip is, placed on the dataset's span at the cadence its frames step, the instant the main app's time label would show. |
+
+- **Give the kiosk the globe's `at`.** With it, both pages count from the
+  same moment and show the same date. Without it, each page counts from
+  when it read its address, and two pages loaded a second apart are a
+  second apart for good, which on a fast clip is hours of the dataset.
+  The exhibit's scripts always write `at` while a clip plays.
+- **The date is in UTC**, unlike the main app's time label, which uses
+  the viewer's zone. Every visitor at a screen runs their own copy, and
+  a presenter pointing at "12:00" needs every copy to say the same. It
+  follows the app's rules for when there is a date and when it has a
+  time of day: a video is dated only when the dataset gives both ends
+  of its span, with the time when its stated period is under a day (or,
+  with no period, when its frames step faster than one); a picture shows
+  its date, with the time only when its period is under a day, and
+  where it gives a second date the kiosk shows the span, where the app
+  shows the first. While a clip plays too fast for its date to be read,
+  the kiosk writes a coarser one, the day, the month or the year, so it
+  changes at most about once a second; paused, it is exact.
+- **The clip's length is the node's.** The kiosk plays no video, so it
+  takes the length the globe's copies loop on from the node's exhibit
+  card (`/api/exhibit/v1/datasets/:id`, its `exactDuration`). While the
+  node is still reading it from the stream's playlists, the kiosk shows
+  the dataset's whole span rather than a date from a guessed length,
+  and reads the card again when it says to, four times at its interval
+  and then every 5 minutes for as long as the dataset is shown. For a
+  video the node has no playlist for, a single file, the card never
+  gives a length, so the kiosk shows the span for as long as it is up.
+  A length once given is kept. Where the browser has no Media Source
+  Extensions, the globe beside it plays HLS itself and loops on its
+  video's own length, so the kiosk shows the span there too; every
+  Second Life viewer has them.
+- **It describes only what the globe can show.** A dataset the card
+  says the globe can't show (`showable: false`: a tour, or a format the
+  output page doesn't draw) is the live Earth on the kiosk, as on the
+  globe, and so is one the node keeps off its output page for its data
+  notice (the card's `noticeRefused`), which is read again every 5
+  minutes and comes back if the node stops keeping it off. One the node
+  hasn't got says so, and is not asked for again.
+- **A data notice is kept here too.** A dataset carrying a data notice
+  shows it whole between the date and the abstract, the notice the node
+  resolves for every visitor (the record's `dataNotice`), and no
+  parameter removes it. In Second Life the output page draws no caption
+  (above), so the kiosk is where an exhibit's visitors read the notice
+  as text; the floating text and the info script carry its label and a
+  shortened copy.
+- **What it reads:** the exhibit card, for the length, whether the
+  globe can show it, the credit and the licence, and the record
+  (`GET /api/v1/datasets/:id`), for the title, full abstract, thumbnail,
+  legend and colour scale, and for the whole of a credit or licence
+  statement the card cut short. Only the node's own 404
+  (`{ "error": "not_found" }`) means it hasn't got the dataset. Any
+  other read that fails, or takes longer than 20 seconds, is retried
+  after 5 s, 30 s and 2 minutes, then every 5 minutes, while the address
+  still asks for that dataset. A read that lands after the address moved
+  on is dropped, a failure included. While a dataset is shown, or kept
+  off for its notice, both are read again every 5 minutes, past the
+  browser's cache, as the output page reads its record, so a notice
+  assigned, reworded or removed later reaches a screen left running. A
+  read again that fails leaves the screen as it was and is tried again 5
+  minutes later, unless the node says it no longer has the dataset (the
+  screen says so, where the globe shows the live Earth) or that the
+  globe can't show it (the live Earth). In Second Life that is two
+  requests every five minutes from each visitor's viewer at the screen.
+- **The query and the fragment are one parameter set**, as on the
+  output page: keep a `#` for the whole session, so a change never
+  reloads the page.
+- **Labels are in the viewer's language** where the app has a
+  translation, as the main app chooses it: a language chosen in the
+  main app on the same site, then a `lang` in the query, then the
+  browser's. `lang` is the app's own switch rather than a key of this
+  page, and read only before the `#`, so in Second Life it would set the
+  language for every visitor at the screen; the exhibit's scripts write
+  none. The dataset's own text is as the node holds it.
+
+```text
+# The live Earth
+https://terraviz.zyra-project.org/output/kiosk#dataset=
+
+# A dataset paused at 61.2 s, the same fragment its globe was given
+https://terraviz.zyra-project.org/output/kiosk#dataset=<id>&t=61.2&paused=1
+
+# The same dataset playing from 100 s at twice its speed, as of 17:00 UTC on 24 October 2026
+https://terraviz.zyra-project.org/output/kiosk#dataset=<id>&t=100&at=1792861200&rate=2
+```
+
+---
+
 ## Composition examples
 
 These are the exact shapes the WordPress blocks (and the poster)
@@ -519,6 +640,7 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 | v1 | 2026-12-11 | Two behavior changes to Orbit beside a data notice, both reaching only a dataset carrying one; no parameter, type or value is added or removed. First, `orbit=open`: Orbit's panel opens above the notice where there is room, and where the frame is too short for both when the link's own dataset or tour has loaded (a 640 × 360 embed meeting the notice for the first time, for one), `orbit=open` shows Orbit's button instead of opening the panel, in an embed without `chat=1` too, with `prompt`'s seed waiting in the input ("`orbit=open` shows Orbit's button where its panel would cover the notice"). Second, a visitor who opens the notice under an open Orbit that the opened notice leaves no room for closes Orbit to its button, which an embed without `chat=1` then shows too. Either way, once an embed without `chat=1` has shown the button, it shows wherever a dataset is shown for the rest of the page load. The first changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 11 December 2026, recorded in #553: it reaches only a dataset carrying a data notice, which no node shows before deploying the 2026-12-10 change; opening the panel there would break the guarantee that no parameter covers a notice, which a node may be required to keep; Orbit stays one press away with the link's question kept; and no consumer known to compose `orbit=open` pairs it with a dataset (the poster's links carry no selector, and the WordPress plugin's URL builder can add `orbit=open` but none of its shortcodes or blocks asks it to). Migration: a host that needs Orbit open at load beside such a dataset should give the frame room above the notice. An 854 × 480 frame is enough for a notice of a few lines; more exactly, the info panel's top edge has to be 232 px or more below the top of the frame at the default interface scale and the usual text size (a frame about 244 px taller than the info panel), and 344 px or more at the 1.5 scale a Science On a Sphere deployment uses by default. A dataset's `dataNotice` in the catalog says whether it carries one. A host should not count on a returning visitor's closed notice, which an embed rarely sees. A host that wants no Orbit button at all in a minimal embed of such a dataset cannot be sure of it: leaving out `orbit=open` removes the button the first change shows, but a minimal embed still offers Orbit through the "Ask the Docent about …" prompt it shows for a few seconds after a dataset loads, as it did before, and a visitor who opens Orbit from it and then opens the notice gets the button the second change shows. |
 | v1 | 2026-12-12 | One behavior change to `embed`, reaching every embed without `chat=1`; no parameter, type or value is added or removed, and nothing different loads. Such an embed no longer shows the "Ask the Docent about …" prompt that appeared for a few seconds after each dataset loaded. The prompt now follows Orbit's button: it shows where the button shows, so with `chat=1`, outside an embed, and in an embed whose button `orbit=open` or Orbit closing for a notice has shown, where later dataset loads show it beside the button, as with `chat=1`. Until now the prompt was a minimal embed's one way into Orbit, which the `chat` row promised and the 2026-12-11 row named as the reason a host could not be sure of a minimal embed with no Orbit button. That gap is closed for dataset and tour embeds: one without `orbit=open` or `chat=1` now offers no way into Orbit. A catalog embed (`catalog=true&embed=1`) still offers Orbit through the browse panel's Ask Orbit button and the hint shown when a search matches nothing, as before, so there the 2026-12-11 row's caveat stands. This changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 12 December 2026, recorded in #564: `embed=1` is documented as minimal chrome that hides Orbit's way in, and the prompt was an entry point its host had not asked for; nothing different loads, so "`embed=1` is presentational only" still holds; and the prompt is a clickable status line that a keyboard cannot reach, so it was never a way in for every visitor. Migration: a host that wants visitors to be able to open Orbit from an embed should add `chat=1`, which keeps both the button and the prompt. The WordPress plugin's blocks and shortcode add `chat=1` only when their "Show Orbit chat" setting is on, which it is not by default, so its embeds lose the prompt unless it is; no plugin change is needed. |
 | v1 | 2026-12-12 | Four behavior changes to the output page; no parameter, type or value is added or removed. The first three reach only a dataset carrying a data notice. First, in an ordinary browser the page draws such a dataset's notice in a caption along its bottom, whose height grows with the text and the reader's text size, up to 60% of the page. No parameter removes it ("A data notice is kept here too"). Second, while a caption shows, a letterboxed picture moves from the centre to the top of the page to make room; at `fit=fill`, or on a page wider than 2:1, the caption lies over the foot of the picture. In a Second Life viewer, told by its user agent, the page draws no caption and the picture stays where it was; that check is read from the viewers' source and not yet verified in-world. Third, a node may keep such datasets off its output page, a node setting that is off by default; there `dataset=` with such an id shows the live Earth. Fourth, reaching every dataset shown: an open page asks the node again every five minutes for the record of the dataset it shows or refuses, and for its node profile when that dataset has a notice, so a notice or a setting changed later reaches a page left running, and a dataset withdrawn while shown goes to the live Earth. In Second Life that is a request every five minutes from each visitor's viewer. A node that has not deployed this, or shows no notices, draws the same picture as before, and a copy loaded before a node deploys it shows no caption and ignores the setting until it reloads, which a `#` change doesn't do. The first two change what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 12 December 2026, recorded in #578: they reach only a dataset carrying a data notice, which no node shows on this page before deploying them; the one known composer of output-page addresses, the Second Life exhibit, is exempt by its user agent; the WordPress plugin composes none; and a parameter that removed the caption would break the guarantee that none removes a notice. Migration: a host that runs the page in a browser as a sphere's or a projector's texture, and needs the picture with nothing over it, should use the desktop app's output windows, which show no caption; one that shows such a dataset at `fit=fill` should expect the caption on the picture's foot, which on a sphere is the South Pole, and one that crops the page's foot crops the caption. |
+| v1 | 2026-12-13 | Additive. A new page, the kiosk (`/output/kiosk`), reads the output page's `dataset` and clock keys (`t`, `at`, `rate`, `paused`) through the output page's own reader and describes what the globe shows, with its date in UTC; it accepts and ignores the output page's other keys. It shows a dataset's data notice whole, which no parameter removes; shows the live Earth for a dataset the node keeps off its output page for its notice, as the output page does; reads the dataset again every five minutes while it is shown or kept off, two requests from each viewer at the screen; and, in a browser without Media Source Extensions, shows a video's span rather than a date. Written from 28 October 2026 and dated the day it reaches `main` (#507). No output-page or main-app parameter changes. |
 
 ---
 
@@ -533,6 +655,7 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 - `src/services/deepLinkService.ts` — `/dataset/:id` path form and native `zyra://` links
 - `src/styles/embed.css` — the chrome-hiding rules `embed=1` switches on
 - `src/output/webMode.ts` — the output page's reader; `webOutput.ts` — how it is applied; `webDataset.ts` — the dataset fetch; `webClock.ts` — the shared clock; `webCamera.ts` — the camera and its glide
+- `src/output/kioskMain.ts` — the kiosk page, which reads its address with `webMode.ts`; `kioskPage.ts` — how a reading is applied; `kioskModel.ts` — what it reads from the node and how it dates the globe
 - `scripts/second-life-probe/terraviz-globe.lsl` — an in-world composer of output-page addresses, and of a main-app `/?dataset=` link for visitors. Its `globe.test.ts` fails if a key it writes is renamed or removed, or stops accepting a value the script writes; a change in what a value does is not caught there
 - `scripts/second-life-exhibit/terraviz-exhibit.lsl` — the exhibit's globe script, composing the same output-page addresses, with `sound=1` besides, from a copy of the smoke-test script's code, held to the page by the same `globe.test.ts`, which likewise doesn't catch a change in what a value does. Unlike the smoke-test script it writes `t` within the clip's loop once it knows the clip's length, from the exhibit card. Its `terraviz-exhibit-info.lsl` gives visitors a main-app `/dataset/<slug>` link, or `/dataset/<id>` for a slug `src/utils/datasetUrl.ts` wouldn't emit
 - [`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §7 — why the output page takes these parameters
