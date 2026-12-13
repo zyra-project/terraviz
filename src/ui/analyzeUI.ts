@@ -46,6 +46,7 @@ import {
   type ColorScaleDisplay,
 } from '../services/colorScaleDisplay'
 import type { DisplayColorScale } from '../types/unit-scale'
+import type { DataNotice } from '../types/data-notice'
 import type { DatasetOverlayOptions } from '../types'
 import { getRegionNames, resolveRegion } from '../data/regions'
 import {
@@ -78,6 +79,11 @@ export interface AnalyzeSource {
   display(): ColorScaleDisplay
   /** Title of the dataset being analysed, for the CSV header. */
   datasetTitle(): string | null
+  /** That dataset's data notice, for the CSV header beside its title
+   *  (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4b). Required, unlike the
+   *  feature hooks below: those visibly do nothing when absent, where a
+   *  missing notice would silently leave the file without one. */
+  dataNotice(): DataNotice | null
   /** Identity of that dataset, so the panel can tell when the globe
    *  underneath it has been replaced. Title is not enough — two rows
    *  can share one. */
@@ -771,6 +777,7 @@ function renderZonalSection(
         // The same region label the statistics export carries — this
         // profile is of that region, not of a separate pick.
         datasetTitle: source?.datasetTitle() ?? null,
+        dataNotice: source?.dataNotice() ?? null,
         scopeLabel: scopeToValue(scope),
       }),
     )
@@ -907,6 +914,7 @@ function renderTransectSection(): void {
       'terraviz-transect.csv',
       buildTransectCsvText(lastTransect.samples, lastTransect.scale, {
         datasetTitle: source?.datasetTitle() ?? null,
+        dataNotice: source?.dataNotice() ?? null,
         scopeLabel: t('analyze.transect.title'),
       }),
     )
@@ -1273,6 +1281,7 @@ function renderExport(src: AnalyzeSource): HTMLElement {
       'terraviz-analysis.csv',
       buildCsvText(lastResult.stats, lastResult.hist, lastResult.scale, {
         datasetTitle: src.datasetTitle(),
+        dataNotice: src.dataNotice(),
         scopeLabel: scopeToValue(scope),
       }),
     )

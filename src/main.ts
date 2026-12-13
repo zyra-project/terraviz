@@ -618,11 +618,18 @@ class InteractiveSphere {
       // primary panel, which is the one the info panel, playback and
       // the value readout all already follow — analysing a globe the
       // user is not driving would be a different feature.
+      //
+      // The frame, the title and the notice all come from the dataset
+      // whose pixels are on the primary panel (`analysedDataset`), so an
+      // export cannot put one dataset's notice, or none, on another's
+      // numbers: after a failed load the panel still holds the previous
+      // picture under the requested row.
       initAnalyzeUI({
-        frame: () => this.viewports.getPrimary()?.analysisFrame() ?? null,
+        frame: () => (this.analysedDataset() ? this.viewports.getPrimary()?.analysisFrame() ?? null : null),
         visibleBounds: () => this.viewports.getPrimary()?.visibleBounds() ?? null,
         display: () => this.colorScaleDisplay,
-        datasetTitle: () => this.appState.currentDataset?.title ?? null,
+        datasetTitle: () => this.analysedDataset()?.title ?? null,
+        dataNotice: () => this.analysedDataset()?.dataNotice ?? null,
         datasetId: () => this.appState.currentDataset?.id ?? null,
         // Primary panel only, matching the probe readout: `probeValueAt`
         // is a MapRenderer method rather than part of the GlobeRenderer
@@ -2021,6 +2028,24 @@ class InteractiveSphere {
     if (!panel) return
     panel.mediaDatasetId = datasetId
     this.refreshInfoPanelMode()
+  }
+
+  /**
+   * The dataset the Analyze panel measures: the primary panel's, but
+   * only once its pixels are that dataset's (`panelMirrorState` is
+   * `ready`). While a load is in flight, after one failed, or on a tour
+   * row that paints nothing, the panel holds the *previous* dataset's
+   * picture under the requested row, so measuring it and labelling the
+   * result with the row's title and data notice would export one
+   * dataset's numbers under another's notice, or under none
+   * (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4b; found in review). Null
+   * then, and the panel shows nothing to analyse until the panel
+   * settles, as `publishMirroredDataset` publishes nothing.
+   */
+  private analysedDataset(): Dataset | null {
+    const panel = this.panelStates[this.viewports.getPrimaryIndex()]
+    if (!panel?.dataset) return null
+    return panelMirrorState(panel.dataset.id, panel.mediaDatasetId) === 'ready' ? panel.dataset : null
   }
 
   /** Every notice the visible panels answer for: each panel's requested

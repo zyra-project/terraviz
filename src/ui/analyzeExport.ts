@@ -16,8 +16,9 @@
  *
  * `buildCsvText` is pure so the format is testable without a DOM. The
  * serialisation rules match `src/ui/publisher/analytics-charts.ts`
- * (RFC-4180, CRLF, quote only when needed) rather than importing it —
- * that module is publisher-portal-scoped.
+ * (RFC-4180, CRLF, quote only when needed, a UTF-8 byte order mark on
+ * the saved file) rather than importing it — that module is
+ * publisher-portal-scoped.
  */
 
 import {
@@ -28,6 +29,7 @@ import {
   type ZonalSample,
 } from '../services/datasetStats'
 import { lumaToValue } from '../types/color-scale'
+import type { DataNotice } from '../types/data-notice'
 import type { DisplayColorScale } from '../types/unit-scale'
 
 type Cell = string | number | null | undefined
@@ -45,6 +47,43 @@ function rows(list: readonly Cell[][]): string {
 export interface CsvContext {
   datasetTitle: string | null
   scopeLabel: string
+  /** The analysed dataset's data notice, when it shows one. */
+  dataNotice?: DataNotice | null
+}
+
+/**
+ * The dataset rows every export opens with: its title, then its data
+ * notice when it shows one (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4).
+ *
+ * The numbers are the dataset's, so a notice limiting what the data
+ * may be used for limits them too, and on the page it sits beside the
+ * data. This file is the data off the page, and these rows are the
+ * only place the notice survives in it. Second, right under the title,
+ * so a reader meets it before any number.
+ *
+ * The operator's words go in verbatim, as the page shows them. The
+ * label row is left out for a notice that came without a label rather
+ * than filled with the app's translated "Data notice": the keys in
+ * this header are fixed English for whatever reads the file, and a
+ * placeholder in the visitor's language would read as the operator's
+ * label. Like `source_units`, the rows appear only when they apply, so
+ * a reader finds them by key.
+ *
+ * Verbatim includes a leading `=`, `+`, `-` or `@`, which a
+ * spreadsheet takes for a formula (`- RESEARCH ONLY -` opens as
+ * `#NAME?`). Today the words are this node's own operator's; prefixing
+ * a quote to defuse it would change them in every other reader. The
+ * plan's Phase 2 list carries the question for peers' notices, which
+ * are untrusted.
+ */
+function datasetRows(ctx: CsvContext): Cell[][] {
+  const list: Cell[][] = [['dataset', ctx.datasetTitle ?? '']]
+  const notice = ctx.dataNotice
+  if (notice) {
+    if (notice.label !== null) list.push(['data_notice_label', notice.label])
+    list.push(['data_notice', notice.text])
+  }
+  return list
 }
 
 /**
@@ -79,7 +118,7 @@ export function buildCsvText(
 ): string {
   const step = Math.abs(scale.vmax - scale.vmin) / 255
   const head: Cell[][] = [
-    ['dataset', ctx.datasetTitle ?? ''],
+    ...datasetRows(ctx),
     ['region', ctx.scopeLabel],
     ...unitRows(scale),
     ['value_min', scale.vmin],
@@ -134,7 +173,7 @@ export function buildTransectCsvText(
   const total = samples.length > 0 ? samples[samples.length - 1].distanceKm : 0
   const withData = samples.reduce((n, s) => n + (s.value == null ? 0 : 1), 0)
   const head: Cell[][] = [
-    ['dataset', ctx.datasetTitle ?? ''],
+    ...datasetRows(ctx),
     ['region', ctx.scopeLabel],
     ...unitRows(scale),
     ['value_min', scale.vmin],
@@ -173,7 +212,7 @@ export function buildZonalCsvText(
   const step = Math.abs(scale.vmax - scale.vmin) / 255
   const withData = samples.reduce((n, s) => n + (s.mean == null ? 0 : 1), 0)
   const head: Cell[][] = [
-    ['dataset', ctx.datasetTitle ?? ''],
+    ...datasetRows(ctx),
     ['region', ctx.scopeLabel],
     ...unitRows(scale),
     ['value_min', scale.vmin],
@@ -188,10 +227,19 @@ export function buildZonalCsvText(
   return `${rows(head)}\r\n${rows(body)}\r\n`
 }
 
-/** Trigger a browser download. No-op-safe outside a DOM. */
+/**
+ * Trigger a browser download. No-op-safe outside a DOM.
+ *
+ * The file opens with a UTF-8 byte order mark, as the portal's CSVs do:
+ * Excel, which is where a double-clicked CSV goes, reads a file without
+ * one in the machine's ANSI code page, turning `µg m-3`, an accented
+ * title or a data notice in another script into mojibake. The cost is
+ * that a reader decoding plain `utf-8` (Python's `csv` without
+ * `utf-8-sig`) sees the mark on the first key.
+ */
 export function downloadCsv(filename: string, text: string): void {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return
-  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
+  const blob = new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
