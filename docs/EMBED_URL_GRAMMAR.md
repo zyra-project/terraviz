@@ -19,10 +19,16 @@ read `src/main.ts` to know what is safe to rely on.
 
 The parameters are read at boot by `src/main.ts` and the helpers in
 `src/utils/{catalogMode,embedMode,posterDeepLinks}.ts` /
-`src/services/deepLinkService.ts`. Behaviour is deliberately
-conservative: an unknown parameter value is a silent no-op, and the
-URL is not rewritten after boot, so a refresh preserves the linked
-state. The output page's parameters (below) are read by
+`src/services/deepLinkService.ts`, and `telemetry` by
+`src/analytics/pageOptOut.ts`. Behaviour is deliberately
+conservative: an unknown parameter value is a silent no-op. The app
+does rewrite its own address, at boot and as the visitor moves around:
+the dataset on screen goes in the path as `/dataset/<slug>`, and the
+catalog view and its filters set their own keys. Every such rewrite
+keeps the rest of the query and the part after `#` as they were
+(`src/utils/datasetUrl.ts`), so a refresh preserves the linked state
+and a key a host set, `telemetry` included, is still there after it.
+The output page's parameters (below) are read by
 `src/output/webMode.ts`, at load and on every change to the part after
 `#`, under the same rules, and applied by `src/output/webOutput.ts`,
 `webDataset.ts` and `webClock.ts`.
@@ -49,15 +55,15 @@ the WordPress site's own origin.
 
 Exactly one selector is normally used per embed. If more than one is
 present, the precedence is `dataset` > `tour` > `catalog` (`?dataset=`
-wins, and `?tour=` is skipped when `?dataset=` is also set —
-`src/utils/posterDeepLinks.ts:174-188`).
+wins, and `?tour=` is skipped when `?dataset=` is also set — step 1
+of `applyPosterDeepLinks` in `src/utils/posterDeepLinks.ts`).
 
 | Parameter | Value | Effect | Source |
 |---|---|---|---|
 | `dataset` | catalog ID (e.g. `INTERNAL_SOS_123`) | Boot straight into that dataset on the globe. | `src/main.ts` initial-load path |
-| *(path form)* `/dataset/<id>` | catalog ID | Equivalent to `?dataset=<id>`; canonicalized to the query form at boot. | `src/services/deepLinkService.ts:72-77` |
-| `tour` | tour slug, catalog ID, or legacy ID | Boot straight into a tour. Resolves **only** to rows whose `format === 'tour/json'`; a non-tour match is a no-op by design. | `src/utils/posterDeepLinks.ts:111-137` |
-| `catalog` | `true` (or any value except `false`/`0`) | Catalog mode — the dataset browser is the primary surface; the globe stays hidden until selection. | `src/utils/catalogMode.ts:21-28` |
+| *(path form)* `/dataset/<id>` | slug or catalog ID | Equivalent to `?dataset=<id>`, and the canonical form: at boot either form is rewritten to `/dataset/<slug>` (the ID, for a dataset without a slug; a reference the catalog doesn't hold is written as given), keeping the rest of the query and the part after `#`. When both forms are present the query wins. A `?preview=` address is not rewritten. | `src/utils/datasetUrl.ts` (`parseDatasetPathname`, `buildDatasetPath`), `src/main.ts` (`writeDatasetUrl`); `src/services/deepLinkService.ts` (`parseDatasetFromUrl`) for desktop deep links |
+| `tour` | tour slug, catalog ID, or legacy ID | Boot straight into a tour. Resolves **only** to rows whose `format === 'tour/json'`; a non-tour match is a no-op by design. | `src/utils/posterDeepLinks.ts` (`resolveTourId`) |
+| `catalog` | `true` (or any value except `false`/`0`) | Catalog mode — the dataset browser is the primary surface; the globe stays hidden until selection. | `src/utils/catalogMode.ts:24-31` |
 | `preview` | opaque token (with `&dataset=<id>`) | Load a token-gated **draft** dataset. For authoring previews, not public embeds. | `src/main.ts` preview deep-link path |
 
 ---
@@ -66,14 +72,135 @@ wins, and `?tour=` is skipped when `?dataset=` is also set —
 
 | Parameter | Value | Effect |
 |---|---|---|
-| `embed` | `1` (or any value except `false`/`0`) | **Minimal-chrome mode.** Hides the tools menu, help trigger, home button, and Orbit chat trigger; outside catalog mode also hides the browse overlay and the catalog↔sphere tab control. Keeps the globe and the playback transport. Applied before first paint so no chrome flashes in. |
-| `chat` | `1` | Only meaningful with `embed=1`. Keeps the **Orbit chat trigger** for a "dataset + ask Orbit" embed. Omit for a fully minimal embed. |
+| `embed` | `1` (or any value except `false`/`0`) | **Minimal-chrome mode.** Hides the tools menu, help trigger, home button, and Orbit chat trigger with the "Ask the Docent about …" prompt beside it (except as `chat` describes); outside catalog mode also hides the browse overlay and the catalog↔sphere tab control. Keeps the globe and the playback transport. Applied before first paint so no chrome flashes in. |
+| `chat` | `1` | Only meaningful with `embed=1`. Keeps the **Orbit chat trigger** for a "dataset + ask Orbit" embed, and the "Ask the Docent about …" prompt shown beside it for a few seconds after a dataset loads. Omit for a minimal embed, which shows neither. Without it, beside a data notice the trigger can still appear: `orbit=open` shows it where its panel would cover the notice, and so does Orbit closing for a notice the visitor opens (see "`orbit=open` shows Orbit's button where its panel would cover the notice", below). Once the trigger has appeared, later dataset loads show the prompt beside it, as with `chat=1`. |
 
 `embed` and `chat` parse with the same truthy convention as
 `catalog` (`false`/`0` are the only opt-outs, case-insensitive —
 `src/utils/embedMode.ts`). In catalog mode (`?catalog=true&embed=1`)
 the browse grid and the tab control are **kept**, since the catalog
-grid is the point of that embed.
+grid is the point of that embed, and with them the browse panel's Ask
+Orbit button, a way into Orbit without `chat=1`.
+
+**A data notice is always kept.** In the main app, a dataset whose
+node attaches a data notice (an operator's disclaimer, such as
+"research purposes only": `docs/DATA_DISCLAIMER_PLAN.md`) shows it as a
+strip at the top of the info panel. Embed mode keeps that panel, so an
+embed shows the notice with nothing to set. No parameter removes it,
+`embed=1` included; one that did would be a breaking change (see
+Stability guarantees). A visitor can collapse the notice to its label, and it
+opens by itself the first time a browser meets a wording. The output
+page (`output.html`) shows no notice yet; that is Phase 1d of the plan.
+
+One limit no node can lift: a host page can crop its `<iframe>` so the
+info panel's corner is out of view. The panel sits at the bottom left,
+or the bottom right in a right-to-left language, and grows upward when
+the notice opens. A host showing such a dataset should leave that
+corner in the frame, with room above it for a few lines of text.
+
+**`orbit=open` shows Orbit's button where its panel would cover the
+notice.** Orbit's chat panel opens above a noticed info panel wherever
+about 10 rem of usable height is left above it: at the default
+interface scale and the usual text size, where the info panel's top
+edge is 232 px or more below the top of the frame, so in a frame about
+244 px taller than the info panel. The edge moves in proportion to the
+text size: at a 20 px text size it is 288 px. `orbit=open` asks once, when the
+link's own dataset or tour has loaded. Where there is too little room,
+it leaves the panel closed and shows Orbit's button instead, in an
+embed too, where the button otherwise needs `chat=1`; `prompt`'s text
+waits in Orbit's input for when the visitor opens it, and a screen
+reader hears that Orbit is ready, after the notice. For a `tour` link
+the question is asked once the tour has started, before the datasets
+it loads later; a tour starts by closing Orbit, and while one plays a
+noticed info panel is drawn above Orbit's panel.
+
+A frame meets this more often than in an extreme case: a 640 × 360
+embed does on first contact, when the notice opens by itself, as do
+larger phones turned sideways (812 × 375) and a page zoomed to 400 %.
+An 854 × 480 embed does not. A returning visitor's notice starts
+closed, which leaves a 640 × 360 frame room for Orbit, but in an embed
+do not count on one: the browser's memory of which notices a visitor
+has met is kept apart for each site that embeds the page, or refused to
+a frame, so an embed's visitor is usually meeting the notice for the
+first time. A node that sets a larger interface scale needs a taller
+frame (at 1.5, an info panel whose top edge is about 344 px down). How
+tall a notice stands depends on its wording, so these sizes are for a
+notice of a few lines, not a guarantee.
+
+What happens after that is the visitor's. One who opens Orbit where
+there is no room above gets the panel over the info panel, as for a
+dataset without a notice, and the notice is back when it closes. An
+Orbit already open when the frame later grows too short for both, a
+phone turned sideways or a host page resizing its `<iframe>`, stays
+open over the notice the same way, since the question is not asked
+again. Both are the app's choice, made so Orbit stays usable once
+someone has it open. One case goes the other way: a visitor who opens
+the notice to read it in full, under an Orbit that the opened notice
+leaves no room for, closes Orbit to its button, with the conversation
+and any text in its input kept (in an embed without `chat=1` too, where
+the button then shows whenever a dataset is shown for the rest of the
+page load), and a screen reader hears why it closed and where the
+button is. The notice is announced to screen
+readers either way.
+
+---
+
+## Privacy parameters — what the page reports
+
+| Parameter | Value | Effect |
+|---|---|---|
+| `telemetry` | `1` or `true` (case-insensitive, untrimmed) leaves reporting as the visitor set it; **any other value**, a bare `telemetry` and an empty value included, turns it off | Whether this page load sends the app's anonymous telemetry. It can only turn reporting **off**: `telemetry=1` never turns on telemetry a visitor switched off, and when the key appears more than once, a value that turns it off wins. Read once, when the page loads, from the query **and** the part after `#`, so `#telemetry=0` works too. A later change to the address neither turns it off nor back on, so a host that decides after the frame has loaded has to reload it. Applies to any page of the app, not only `embed=1`. Nothing is stored, so the visitor's own setting stands on their next visit without it. |
+
+**What an embed reports, and what a host can do about it.** An
+embedded view (`embed=1`) sends the same anonymous Essential telemetry
+the app sends on its own site (`docs/PRIVACY.md` §2). It shows no
+first-run notice and no Tools menu, so a visitor has no Privacy panel to
+reach. And a mode they chose on the node's own site does not carry into
+a frame on another site, because current browsers keep a framed page's
+storage separate per site. So the host page's own privacy promise has
+to cover it, or the embed code turns it off:
+
+```text
+https://terraviz.zyra-project.org/?telemetry=0&dataset=INTERNAL_SOS_123&embed=1
+```
+
+Put it first, straight after the `?`, as above. A content system that
+escapes the `&` twice turns `&telemetry=0` into a key named
+`amp;telemetry`, which the app does not read, so the embed would go on
+reporting; the first key has no `&` in front of it to escape.
+`#telemetry=0` works as well, for a host that writes its settings
+there, since the app keeps both parts of the address whenever it
+rewrites it. Then check it works, in a browser that sends no Global
+Privacy Control and runs no content blocker, since either also stops
+the requests. With the developer tools on the Network tab, load the
+embed once without `telemetry=0` and wait until a request to
+`/api/ingest` appears (the app sends its first batch a few seconds
+after it boots). Then load it with the key and confirm that none
+appears over the same wait, at least ten seconds. That check matters
+most when the node is someone else's,
+because a node that has not deployed this ignores the key, and nothing
+a node publishes says whether its build reads it.
+
+Two things hold whatever the host writes:
+
+- **Global Privacy Control turns it off.** A visitor whose browser
+  sends it is not reported, on any page of the app, embedded or not.
+  It is not a parameter, and `embed=1` changes nothing about it. The
+  Privacy panel, where there is one, says so.
+- **The framing page is never recorded.** The app notes that it is in
+  a frame, and whether `embed=1` was set (`session_start.window_context`);
+  it never reads the host page's address. The dataset or tour an embed
+  opens is recorded, though, so where only one site embeds it, the
+  record points to that site (`docs/PRIVACY_ANALYSIS.md` §9l).
+
+A single `telemetry` value reads the same way on the output page, where
+reporting is off unless it is `1` or `true` (below), and a misread fails
+toward off on both. Two things differ. The default: a main-app page
+reports unless told not to, as it does on the node's own site, and an
+output page reports only when told to. And a repeated key: the output
+page takes the first value, the fragment's winning over the query's,
+while the main app, where the key can only turn reporting off, takes
+any value that does.
 
 ---
 
@@ -87,10 +214,10 @@ These layer on top of any selector. Each is independent.
 | `labels` | `on` | Show place labels. | " |
 | `borders` | `on` | Show country/coastline borders. | " |
 | `rotate` | `on` | Start auto-rotation. | " |
-| `layout` | `1`, `2`, `4` | Multi-globe grid (`2` = side-by-side). | `src/utils/posterDeepLinks.ts:74-94` |
+| `layout` | `1`, `2`, `4` | Multi-globe grid (`2` = side-by-side). | `src/utils/posterDeepLinks.ts` (`resolveLayout`) |
 | `setview` | `1`, `2h`, `2v`, `4` | Legacy/advanced layout form (accepts vertical `2v`). | Prefer `layout`; `setview` is the older dev alias. |
-| `orbit` | `open` | Open the Orbit chat panel on load. | Optionally seed the input with `&prompt=tour`. |
-| `prompt` | `tour` | Seed text for the Orbit input when `orbit=open`. | Unknown values open the panel without a seed. |
+| `orbit` | `open` | Open the Orbit chat panel on load. Where the panel would cover a data notice, show Orbit's button instead, in an embed without `chat=1` too (see "`orbit=open` shows Orbit's button where its panel would cover the notice", above). | Optionally seed the input with `&prompt=tour`. Once shown this way, the button shows whenever a dataset is shown for the rest of the page load, as if the embed had `chat=1`; the globe's home view hides it, as it hides Orbit's button anywhere. A panel opened this way in an embed without `chat=1` leaves no button once the visitor closes it, as it always has, and, since 2026-12-12, no dataset prompt, unless it closed for a notice the visitor opened. |
+| `prompt` | `tour` | Seed text for the Orbit input when `orbit=open`. | Unknown values open the panel without a seed. Where `orbit=open` shows the button instead, the seed waits in the input. |
 
 The view toggles (`terrain`/`labels`/`borders`/`rotate`) are applied
 by clicking the real Tools-menu buttons, so analytics, accessibility
@@ -116,7 +243,10 @@ It draws the globe unwrapped into a 2:1 equirectangular picture with
 no chrome at all. That is the texture a sphere, a dome or a Second Life
 prim is wrapped in
 ([`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §7). So none of the
-main app's parameters apply here, and these apply nowhere else. A bare
+main app's parameters apply here, and these apply nowhere else. Two
+keys share a name: `dataset`, read more narrowly here (below), and
+`telemetry`, with opposite defaults
+([Privacy parameters](#privacy-parameters--what-the-page-reports)). A bare
 address is the live Earth: today's clouds and the real day/night line.
 
 **The query and the fragment are one parameter set.** A key after `#`
@@ -419,18 +549,31 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 - **Truthy convention is fixed.** `catalog`, `embed`, and `chat`, and
   the output page's `debug` and `paused`, all treat presence as on and
   only `false`/`0` (case-insensitive, untrimmed) as off. New boolean
-  flags should follow the same convention. The two exceptions are the
-  output page's `telemetry`, a privacy switch, and its `sound`, which
-  everyone within earshot of a globe hears: for each, only `1`/`true`
-  (case-insensitive, untrimmed) is on, and anything else, presence
-  alone included, is off, because the usual reading would turn it on
-  for `telemetry=off` or `sound=off`.
+  flags should follow the same convention. The exceptions are
+  `telemetry`, a privacy switch, on both the main app and the output
+  page, and the output page's `sound`, which everyone within earshot of
+  a globe hears: for each, only `1`/`true` (case-insensitive,
+  untrimmed) is on, and anything else, presence alone included, is off,
+  because the usual reading would turn it on for `telemetry=off` or
+  `sound=off`. On the main app `telemetry` can only turn reporting off,
+  so there `1`/`true` means "as the visitor set it".
 - **Breaking changes bump the version.** Renaming or removing a
   parameter, or changing what an existing value does, is a v2 change
   and appears in the Changelog with a migration note.
 - **`embed=1` is presentational only.** It never changes what data
   loads or which API is called — only which chrome is visible. A
   host can add or drop `embed=1` on any otherwise-valid URL.
+- **No parameter removes a data notice, covers it, or stops it being
+  announced.** That holds for every parameter here, `orbit=open`
+  included: when the link's own dataset or tour has loaded in a frame
+  too short for Orbit's panel and the notice both, it shows Orbit's
+  button rather than open the panel over the notice (above). The
+  guarantee is about what a link does as the page opens. A visitor who
+  then opens Orbit covers the notice until they close it, and a frame
+  resized afterwards, by the visitor or the host page, meets an open
+  Orbit as a visitor's would. A parameter that removed or covered one
+  would be a v2 change, and none is planned: a node may be required to
+  show its notices.
 
 ---
 
@@ -444,6 +587,10 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 | v1 | 2026-10-26 | One behavior change. The output page's clock (`t`, `at`, `rate`, `paused`) wraps on the clip's playlist total, the `#EXTINF`s summed from the first rendition a copy loads, rather than on the video element's `duration`. That `duration` was the same number until a stream had buffered to its end and then the latest end of every track: measured in Chromium, 21 to 40 ms longer on the node's bundles with a sound track. So a copy changed its period partway through, copies on different engines looped on different periods, and the gap grew with every loop since `at`. A copy with no playlist to read a length from (a single file, or a browser playing HLS itself) still wraps on the video's own length. No key, type or range changes. Kept in v1 by the maintainer's decision of 26 October 2026, recorded in #502: the section was two days old, and the old period was never stable even on one copy. **Migration:** nothing for a composer, which writes the same keys. A copy opened before the change keeps the old period until it reloads, so on a bundle with a sound track it can show a different point of the loop from a new copy; any change before the `#` reloads every copy. No main-app parameter changes. The same day, "Paused is exact; playing is close" was reworded to state its limit, which was already so: each pass round the clip restarts the video, so how close playing copies stay depends on the clip's length and the rate, and on a short clip at a high rate they don't settle. No behavior changes with that. |
 | v1 | 2026-10-27 | Additive. The output page gains `sound=1`, which plays a video's sound track. It is muted by default and fails toward muted like `telemetry`, so every address without `sound=1` stays silent; a browser that refuses to play aloud without a click leaves that copy muted until it reloads. A copy loaded before a node deploys this ignores `sound` and stays muted until it reloads, which a `#` change doesn't do, so during a rollout visitors at one globe can hear different things. No main-app parameter changes. |
 | v1 | 2026-10-28 | Additive. A new page, the kiosk (`/output/kiosk`), reads the output page's `dataset` and clock keys (`t`, `at`, `rate`, `paused`) through the output page's own reader and describes what the globe shows, with its date in UTC; it accepts and ignores the output page's other keys. No output-page or main-app parameter changes. |
+| v1 | 2026-11-07 | Additive, with one behavior change: the app's address rewrites now keep the part after `#`, which they dropped before (a `?dataset=` link lost it at the boot rewrite). No accepted value changes what it does, and `telemetry` is the only key the main app reads after the `#`. The main app gains `telemetry`: any value but `1`/`true`, in the query or after the `#`, turns off the page's telemetry for that page load, read like the output page's key and failing toward off, and able only to lower what the visitor set. It is the control the maintainer decided on 6 November 2026 for embedded views, which have no notice and no Privacy panel (`docs/PRIVACY_ANALYSIS.md` §9l), and by the decisions of 7 November 2026 it applies on every page of the app, and keeping the part after `#` on rewrites, above, is what stops `#telemetry=0` being lost on a change of dataset. The app also honours Global Privacy Control on every page; that is not a parameter, and it leaves `embed=1` presentational. A node that has not deployed this ignores `telemetry` and reports as before, and nothing a node publishes (its `/.well-known/terraviz.json` included) says whether its build reads the key. Two descriptions corrected with no behaviour change: the app canonicalizes to the path form `/dataset/<slug>`, not from it, and it does rewrite its address after boot. No output-page parameter changes. |
+| v1 | 2026-12-10 | Additive, with one behavior change, reaching only a dataset carrying a data notice: in the main app, a dataset carrying a data notice shows it in a strip at the top of the info panel, in embed mode as everywhere, and no parameter removes it ("A data notice is always kept", and the guarantee under Stability). No parameter, type or value is added or removed. The behavior change is the room the strip takes: an embed of such a dataset now draws it in the info panel's bottom corner, and opens it upward the first time a browser meets the wording. Migration: a host that crops its `<iframe>` should leave the bottom-left corner (bottom-right in a right-to-left language) in the frame, with room above it for the notice to open. The output page shows no notice yet. A node that has not deployed this shows no notices, embedded or not. |
+| v1 | 2026-12-11 | Two behavior changes to Orbit beside a data notice, both reaching only a dataset carrying one; no parameter, type or value is added or removed. First, `orbit=open`: Orbit's panel opens above the notice where there is room, and where the frame is too short for both when the link's own dataset or tour has loaded (a 640 × 360 embed meeting the notice for the first time, for one), `orbit=open` shows Orbit's button instead of opening the panel, in an embed without `chat=1` too, with `prompt`'s seed waiting in the input ("`orbit=open` shows Orbit's button where its panel would cover the notice"). Second, a visitor who opens the notice under an open Orbit that the opened notice leaves no room for closes Orbit to its button, which an embed without `chat=1` then shows too. Either way, once an embed without `chat=1` has shown the button, it shows wherever a dataset is shown for the rest of the page load. The first changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 11 December 2026, recorded in #553: it reaches only a dataset carrying a data notice, which no node shows before deploying the 2026-12-10 change; opening the panel there would break the guarantee that no parameter covers a notice, which a node may be required to keep; Orbit stays one press away with the link's question kept; and no consumer known to compose `orbit=open` pairs it with a dataset (the poster's links carry no selector, and the WordPress plugin's URL builder can add `orbit=open` but none of its shortcodes or blocks asks it to). Migration: a host that needs Orbit open at load beside such a dataset should give the frame room above the notice. An 854 × 480 frame is enough for a notice of a few lines; more exactly, the info panel's top edge has to be 232 px or more below the top of the frame at the default interface scale and the usual text size (a frame about 244 px taller than the info panel), and 344 px or more at the 1.5 scale a Science On a Sphere deployment uses by default. A dataset's `dataNotice` in the catalog says whether it carries one. A host should not count on a returning visitor's closed notice, which an embed rarely sees. A host that wants no Orbit button at all in a minimal embed of such a dataset cannot be sure of it: leaving out `orbit=open` removes the button the first change shows, but a minimal embed still offers Orbit through the "Ask the Docent about …" prompt it shows for a few seconds after a dataset loads, as it did before, and a visitor who opens Orbit from it and then opens the notice gets the button the second change shows. |
+| v1 | 2026-12-12 | One behavior change to `embed`, reaching every embed without `chat=1`; no parameter, type or value is added or removed, and nothing different loads. Such an embed no longer shows the "Ask the Docent about …" prompt that appeared for a few seconds after each dataset loaded. The prompt now follows Orbit's button: it shows where the button shows, so with `chat=1`, outside an embed, and in an embed whose button `orbit=open` or Orbit closing for a notice has shown, where later dataset loads show it beside the button, as with `chat=1`. Until now the prompt was a minimal embed's one way into Orbit, which the `chat` row promised and the 2026-12-11 row named as the reason a host could not be sure of a minimal embed with no Orbit button. That gap is closed for dataset and tour embeds: one without `orbit=open` or `chat=1` now offers no way into Orbit. A catalog embed (`catalog=true&embed=1`) still offers Orbit through the browse panel's Ask Orbit button and the hint shown when a search matches nothing, as before, so there the 2026-12-11 row's caveat stands. This changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 12 December 2026, recorded in #564: `embed=1` is documented as minimal chrome that hides Orbit's way in, and the prompt was an entry point its host had not asked for; nothing different loads, so "`embed=1` is presentational only" still holds; and the prompt is a clickable status line that a keyboard cannot reach, so it was never a way in for every visitor. Migration: a host that wants visitors to be able to open Orbit from an embed should add `chat=1`, which keeps both the button and the prompt. The WordPress plugin's blocks and shortcode add `chat=1` only when their "Show Orbit chat" setting is on, which it is not by default, so its embeds lose the prompt unless it is; no plugin change is needed. |
 
 ---
 
@@ -451,6 +598,8 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 
 - [`WORDPRESS_INTEGRATION_PLAN.md`](WORDPRESS_INTEGRATION_PLAN.md) §3 — the Gutenberg blocks that consume this grammar
 - `src/utils/embedMode.ts` — the `embed` / `chat` reader + body-class application
+- `src/analytics/pageOptOut.ts` — the main app's `telemetry` reader, and Global Privacy Control
+- `src/utils/datasetUrl.ts` — the `/dataset/<slug>` path form, and the address rewrites that keep the rest of the query and the part after `#`
 - `src/utils/catalogMode.ts` — the `catalog` reader
 - `src/utils/posterDeepLinks.ts` — `tour` / view-toggle / `orbit` dispatch
 - `src/services/deepLinkService.ts` — `/dataset/:id` path form and native `zyra://` links

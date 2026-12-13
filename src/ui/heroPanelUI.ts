@@ -18,6 +18,17 @@
  * dismiss button hides the panel for the rest of the session
  * (per-session, not persisted — it reappears next launch).
  *
+ * The node's `hero` feature switch turns the whole panel off
+ * (`setHeroEnabled`, decided by the maintainer on 2026-11-09): not
+ * only a portal pin but the file, the approved event and the
+ * automatic pick, since the Features card promises an off feature's
+ * public surfaces go quiet. `main.ts` sets it once the node profile
+ * read settles, which happens before boot shows the browse panel;
+ * a render a user starts earlier (the Tools menu or Home behind the
+ * loading screen) is torn down by the setter when it lands, so the
+ * worst case is a brief flash. A page already open picks a change up
+ * on its next load.
+ *
  * Lifecycle mirrors the floating-panel idioms used elsewhere
  * (`playlistUI`, `downloadDialogUI`): an AbortController guards the
  * async candidate resolution so closing/leaving the catalog mid-fetch
@@ -27,7 +38,8 @@
 
 import type { Dataset } from '../types'
 import { getHeroCandidate, type HeroCandidate } from '../services/heroService'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
+import { noticeLabel, noticeMarkerHtml } from './dataNoticeUI'
 import { t } from '../i18n'
 import { logger } from '../utils/logger'
 
@@ -44,6 +56,21 @@ export interface HeroPanelOptions {
  *  reappears on the next launch. */
 let dismissed = false
 
+/** The node's `hero` feature switch. On until told otherwise, as
+ *  every feature is (fail-open, `normalizeFeatures`). */
+let heroEnabled = true
+
+/**
+ * Apply the node's `hero` feature switch. Off hides the panel and
+ * stops any resolution in flight; every later render returns before
+ * fetching a candidate. Set once per page load from the node profile
+ * (`nodeFeatures.settle()`), so no re-read happens here.
+ */
+export function setHeroEnabled(enabled: boolean): void {
+  heroEnabled = enabled
+  if (!enabled) destroyHeroPanel()
+}
+
 /** Guards the async candidate resolution against a render that's been
  *  superseded (or a catalog close) mid-fetch. */
 let activeController: AbortController | null = null
@@ -59,10 +86,10 @@ function hide(host: HTMLElement): void {
 }
 
 /**
- * Resolve and render the hero. No-ops to hidden when not in catalog
- * mode, when the user has dismissed it this session, or when no
- * candidate qualifies. Safe to call repeatedly — each call aborts the
- * previous in-flight resolution.
+ * Resolve and render the hero. No-ops to hidden when the node turned
+ * the hero off, when not in catalog mode, when the user has dismissed
+ * it this session, or when no candidate qualifies. Safe to call
+ * repeatedly — each call aborts the previous in-flight resolution.
  */
 export async function renderHeroPanel(opts: HeroPanelOptions): Promise<void> {
   const host = hostEl()
@@ -71,7 +98,7 @@ export async function renderHeroPanel(opts: HeroPanelOptions): Promise<void> {
   // Abort any prior in-flight resolution before starting a new one.
   activeController?.abort()
 
-  if (!opts.isCatalogMode || dismissed) {
+  if (!heroEnabled || !opts.isCatalogMode || dismissed) {
     activeController = null
     hide(host)
     return
@@ -105,9 +132,13 @@ function renderCard(
 ): void {
   const { dataset, headline } = candidate
   const title = headline && headline.length > 0 ? headline : dataset.title
-  const thumb = dataset.thumbnailLink
-    ? `<img class="hero-panel-thumb" src="${escapeAttr(dataset.thumbnailLink)}" alt="" loading="lazy">`
+  // Links from data are parsed to an absolute http(s) URL and written
+  // with `escapeHtml`, which escapes `&` (`escapeAttr` does not).
+  const thumbSrc = httpUrlOrNull(dataset.thumbnailLink)
+  const thumb = thumbSrc
+    ? `<img class="hero-panel-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy">`
     : ''
+  const sourceHref = candidate.source === 'event' ? httpUrlOrNull(candidate.event?.source.url) : null
 
   // For an event-sourced hero, cite the reputable source beneath the
   // card. Rendered OUTSIDE the card <button> (an <a> inside a <button>
@@ -117,8 +148,10 @@ function renderCard(
     candidate.source === 'event' && candidate.event
       ? `<div class="hero-panel-source">`
         + escapeHtml(t('browse.hero.via'))
-        + ` <a class="hero-panel-source-link" href="${escapeAttr(candidate.event.source.url)}"`
-        + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+        + (sourceHref
+          ? ` <a class="hero-panel-source-link" href="${escapeHtml(sourceHref)}"`
+            + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+          : ` ${escapeHtml(candidate.event.source.name)}`)
         + `</div>`
       : ''
 
@@ -126,12 +159,19 @@ function renderCard(
     `<div class="hero-panel-inner">`
     + `<button type="button" class="hero-panel-dismiss" aria-label="${escapeAttr(t('browse.hero.dismiss.aria'))}">&#x2715;</button>`
     + `<button type="button" class="hero-panel-card" data-id="${escapeAttr(dataset.id)}"`
-    + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title }))}">`
+    + ` aria-label="${escapeAttr(
+      dataset.dataNotice
+        ? t('dataNotice.loadWithLabel', { title, label: noticeLabel(dataset.dataNotice) })
+        : t('browse.card.load.aria', { title }),
+    )}">`
     + thumb
     + `<span class="hero-panel-text">`
     + `<span class="hero-panel-eyebrow">${escapeHtml(t('browse.hero.heading'))}</span>`
     + `<span class="hero-panel-title">${escapeHtml(title)}</span>`
     + `<span class="hero-panel-badge">${escapeHtml(t('browse.hero.label'))}</span>`
+    // A real-time hero is often an experimental run, which is when its
+    // notice matters most before a visitor loads it.
+    + (dataset.dataNotice ? noticeMarkerHtml(dataset.dataNotice, 'hero-panel-notice') : '')
     + `</span>`
     + `</button>`
     + cite
@@ -160,11 +200,13 @@ export function destroyHeroPanel(): void {
   if (host) hide(host)
 }
 
-/** Test-only — reset the session dismiss flag + in-flight controller.
+/** Test-only — reset the session dismiss flag, the feature switch and
+ *  the in-flight controller.
  *  Aborts any in-flight fetch first so a late resolution can't render
  *  into the DOM after a test has moved on. */
 export function resetHeroPanelForTests(): void {
   dismissed = false
+  heroEnabled = true
   activeController?.abort()
   activeController = null
 }

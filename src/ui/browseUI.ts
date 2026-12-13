@@ -24,7 +24,7 @@ import { closeDownloadPanel } from './downloadUI'
 import { openDownloadDialog } from './downloadDialogUI'
 import { toggleHelp } from './helpUI'
 import { openAddToPlaylistPopover } from './playlistUI'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
 import { emit, startDwell, hashQuery, type DwellHandle } from '../analytics'
 import { plural, t } from '../i18n'
 import { formatDate, formatNumber } from '../i18n/format'
@@ -60,6 +60,7 @@ import { renderHeroPanel, destroyHeroPanel } from './heroPanelUI'
 import { fetchApprovedEvents, type PublicEvent } from '../services/eventsService'
 import { buildCatalogEvents, type EventOverlay } from '../services/catalogEvents'
 import { getCatalogMode } from '../utils/catalogMode'
+import { noticeMarkerHtml, noticeTextHtml, titleWithNotice } from './dataNoticeUI'
 import type { CatalogGraphController } from './catalogGraphUI'
 import type { CatalogTimelineController } from './catalogTimelineUI'
 import type { CatalogMapController } from './catalogMapUI'
@@ -1969,8 +1970,9 @@ export function showBrowseUI(
       return
     }
     const cards = recent.slice(0, CONTINUE_MAX_CARDS).map(d => {
-      const thumb = d.thumbnailLink
-        ? `<img class="browse-continue-card-thumb" src="${escapeAttr(d.thumbnailLink)}" alt="" loading="lazy">`
+      const thumbSrc = httpUrlOrNull(d.thumbnailLink)
+      const thumb = thumbSrc
+        ? `<img class="browse-continue-card-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy">`
         : ''
       return `<button type="button" class="browse-continue-card" data-id="${escapeAttr(d.id)}" role="listitem"`
         + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title: d.title }))}">`
@@ -2054,6 +2056,12 @@ export function showBrowseUI(
       const shortDescHtml = shortDesc
         ? `<p class="browse-card-desc">${escapeHtml(shortDesc)}</p>`
         : ''
+      // The data notice's label shows on the card itself, by the
+      // categories rather than over the thumbnail; its full text leads
+      // the details. A visitor can tell a research run from an
+      // operational product before loading either.
+      const noticeHtml = d.dataNotice ? noticeMarkerHtml(d.dataNotice, 'browse-card-notice') : ''
+      const noticeTextBlock = d.dataNotice ? noticeTextHtml(d.dataNotice, 'browse-card-notice-text') : ''
 
       const fullDescHtml = fullDescRendered
         ? `<div class="browse-card-full-desc">${fullDescRendered}</div>`
@@ -2063,7 +2071,9 @@ export function showBrowseUI(
       const visDev = d.enriched?.visDeveloper?.name
       const dateAdded = d.enriched?.dateAdded
       const keywords = [...(d.enriched?.keywords ?? []), ...(d.tags ?? [])]
-      const catalogUrl = d.enriched?.catalogUrl
+      // Held to http(s) and written with escapeHtml, as the info panel's
+      // links are: escaping alone does not stop a `javascript:` href.
+      const catalogUrl = httpUrlOrNull(d.enriched?.catalogUrl)
       const timeRange = d.startTime && d.endTime
         ? `${formatDate(d.startTime)} – ${formatDate(d.endTime)}`
         : ''
@@ -2076,14 +2086,16 @@ export function showBrowseUI(
       const scrubberHtml = renderFrameScrubber(d)
       if (scrubberHtml) metaHtml += scrubberHtml
       if (dateAdded) metaHtml += `<div class="browse-card-meta"><strong>${escapeHtml(t('browse.card.meta.added'))}</strong> ${escapeHtml(dateAdded)}</div>`
-      if (catalogUrl) metaHtml += `<div class="browse-card-meta"><a href="${escapeAttr(catalogUrl)}" target="_blank" rel="noopener" style="color: #4da6ff; text-decoration: none; font-size: 0.65rem;">${escapeHtml(t('browse.card.catalogLink'))}</a></div>`
+      if (catalogUrl) metaHtml += `<div class="browse-card-meta"><a href="${escapeHtml(catalogUrl)}" target="_blank" rel="noopener" style="color: #4da6ff; text-decoration: none; font-size: 0.65rem;">${escapeHtml(t('browse.card.catalogLink'))}</a></div>`
 
       const keywordsHtml = keywords.length
         ? `<div class="browse-card-keywords">${keywords.slice(0, MAX_CARD_KEYWORDS).map(k => `<span class="browse-card-keyword" data-keyword="${escapeAttr(k)}" role="button" tabindex="0" aria-label="${escapeAttr(t('browse.card.keyword.aria', { keyword: k }))}">${escapeHtml(k)}</span>`).join('')}</div>`
         : ''
 
-      const thumbHtml = d.thumbnailLink
-        ? `<img class="browse-card-thumb" src="${escapeAttr(d.thumbnailLink)}" alt="${escapeAttr(t('browse.card.thumb.alt', { title: d.title }))}" loading="lazy">`
+      // Parsed and escaped as the info panel's links are (`httpUrlOrNull`).
+      const thumbSrc = httpUrlOrNull(d.thumbnailLink)
+      const thumbHtml = thumbSrc
+        ? `<img class="browse-card-thumb" src="${escapeHtml(thumbSrc)}" alt="${escapeAttr(t('browse.card.thumb.alt', { title: d.title }))}" loading="lazy">`
         : ''
 
       const downloadBtn = isDownloadAvailable()
@@ -2111,7 +2123,7 @@ export function showBrowseUI(
         + ` title="${escapeAttr(t('playlist.action.addToPlaylist'))}"`
         + `>+</button>`
 
-      return `<div class="browse-card" data-id="${escapeAttr(d.id)}" role="listitem" tabindex="0" aria-label="${escapeAttr(d.title)}" aria-expanded="false">
+      return `<div class="browse-card" data-id="${escapeAttr(d.id)}" role="listitem" tabindex="0" aria-label="${escapeAttr(titleWithNotice(d.title, d.dataNotice))}" aria-expanded="false">
           ${thumbHtml}
           <div class="browse-card-body">
             <div class="browse-card-header">
@@ -2121,9 +2133,9 @@ export function showBrowseUI(
               ${zipBtn}
               <button class="browse-card-load" data-id="${escapeAttr(d.id)}" aria-label="${escapeAttr(t('browse.card.load.aria', { title: d.title }))}">${escapeHtml(t('browse.card.load'))}</button>
             </div>
-            ${catsHtml}${shortDescHtml}
+            ${noticeHtml}${catsHtml}${shortDescHtml}
             <div class="browse-card-details">
-              ${fullDescHtml}${metaHtml}${keywordsHtml}
+              ${noticeTextBlock}${fullDescHtml}${metaHtml}${keywordsHtml}
             </div>
           </div>
         </div>`

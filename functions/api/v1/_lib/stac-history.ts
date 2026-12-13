@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import type { CatalogEnv } from './env'
-import type { DatasetRow, DecorationRows } from './catalog-store'
+import { isMissingDataNoticeSchema, type DatasetRow, type DecorationRows } from './catalog-store'
 import type { StacDatasetReadModel } from './stac-read-model'
 import { loadFrameManifest, frameTimestamp } from './frames-manifest'
 import { evaluateMetadataReadiness, evaluateTemporal } from './metadata-readiness'
@@ -140,13 +140,22 @@ export async function prepareHistory(env: CatalogEnv, row: DatasetRow, capturedA
   }
 }
 
-export async function writeWithHistory(db: D1Database, statement: D1PreparedStatement, history: D1PreparedStatement[]): Promise<number> {
+/** Run `statement`, with `history` and then `alongside` before it in one
+ *  transaction, and return its row count. `alongside` is what must land
+ *  exactly when the write does (its audit row), so it stays when a
+ *  failed history transaction is retried without the history. A missing
+ *  notice column is the audit row's, not the history's: it is thrown,
+ *  and the caller's `withDataNotices` retries the whole write. */
+export async function writeWithHistory(db: D1Database, statement: D1PreparedStatement, history: D1PreparedStatement[],
+  alongside: D1PreparedStatement[] = []): Promise<number> {
   if (history.length) {
-    try { return (await db.batch([...history, statement])).at(-1)!.meta.changes }
+    try { return (await db.batch([...history, ...alongside, statement])).at(-1)!.meta.changes }
     catch (error) {
+      if (isMissingDataNoticeSchema(error)) throw error
       console.warn('[stac-history] history transaction failed; retrying native write without history:', error instanceof Error ? error.message : String(error))
     }
   }
+  if (alongside.length) return (await db.batch([...alongside, statement])).at(-1)!.meta.changes
   return (await statement.run()).meta.changes
 }
 

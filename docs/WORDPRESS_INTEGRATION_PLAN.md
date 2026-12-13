@@ -105,7 +105,7 @@ three load-bearing facts:
 - **Single dataset, single tour, and full catalog are already
   URL-addressable.** `?dataset=<id>` (`src/main.ts:503-538`),
   `/dataset/:id` (`src/services/deepLinkService.ts:72-77`),
-  `?tour=<slug>` (`src/utils/posterDeepLinks.ts:34-37`), and
+  `?tour=<slug>` (`TOUR_ALIASES` in `src/utils/posterDeepLinks.ts`), and
   `?catalog=true` (`src/utils/catalogMode.ts:21-28`) all boot the
   app into the right state. A Gutenberg block is, at its core, a
   UI for composing one of these URLs into an iframe.
@@ -181,9 +181,9 @@ abstract, thumbnail, and a link — the interactive globe is
 |---|---|---|
 | Cross-origin iframe embedding of the web app | **Works in prod** | `poster/index.html:6090-6117`; no `X-Frame-Options`/`frame-ancestors` on the public app by default (`public/_headers` limits only `/publish` and a few static folders to `'self'`; an admin can restrict the app with the §4 setting) |
 | Boot into a single dataset | **Live** | `?dataset=<id>` `src/main.ts:503-538`; `/dataset/:id` `src/services/deepLinkService.ts:72-77` |
-| Boot into a tour | **Live** | `?tour=<slug>` `src/utils/posterDeepLinks.ts:34-37,111-137` |
+| Boot into a tour | **Live** | `?tour=<slug>` `src/utils/posterDeepLinks.ts` (`TOUR_ALIASES`, `resolveTourId`) |
 | Boot into the full catalog browser | **Live** | `?catalog=true` `src/utils/catalogMode.ts:21-28`, `src/main.ts:335-336,539-566` |
-| Composable view flags | **Live** | `?terrain=on`/`?labels=on`/`?borders=on`/`?rotate=on`/`?layout=`/`?orbit=open` `src/utils/posterDeepLinks.ts:191-226` |
+| Composable view flags | **Live** | `?terrain=on`/`?labels=on`/`?borders=on`/`?rotate=on`/`?layout=`/`?orbit=open` `src/utils/posterDeepLinks.ts` (`applyPosterDeepLinks`) |
 | Public, unauthenticated catalog read API | **Live** | `GET /api/v1/catalog`, `/datasets/:id`, `/datasets/:id/manifest`, `/related`, `/events`, `/search`, `/featured`, `/blog`, `/blog/:slug` (see §4 of the auth map) |
 | Publish API the CLI already drives | **Live** | `/api/v1/publish/**`, one middleware `functions/api/v1/publish/_middleware.ts:113` |
 | A validated postMessage bridge to copy | **Live (for `/orbit` only)** | `src/ui/orbitPostMessageBridge.ts` — allow-list-validated host↔iframe channel; good template |
@@ -504,7 +504,12 @@ by WordPress — which does not exist today. Concretely, one of:
   instead of a service token. This attributes actions to the real
   user with no main-repo change — but it constrains the WP
   deployment to live behind the same Access team, which most NOAA
-  sites will not.
+  sites will not. Forward that one header only, never the
+  browser's request headers as a whole. A user's write must also
+  carry an `Origin` naming the node, or the publish middleware
+  refuses it (403 `origin_required`; see
+  [`CATALOG_PUBLISHING_TOOLS.md`](CATALOG_PUBLISHING_TOOLS.md)
+  §Authentication).
 
 **Recommendation:** do *not* build Option 2 speculatively. Ship
 Option 1, and let the publisher-CLI pilot (federation §8 decision
@@ -693,8 +698,8 @@ Phases are ordered by value-over-risk and by the read/publish seam
   at `https://<node>/schema/v1/`. Prose + versioning policy in
   [`protocol/README.md`](protocol/README.md) and
   [`protocol/CHANGELOG.md`](protocol/CHANGELOG.md). The federation
-  `feed.schema.json` remains deferred to Phase 4 because its serializer
-  does not exist yet. STAC uses the separate routes and schemas defined
+  `feed.schema.json` now exists too (metadata Phase 5), but it is a
+  node-to-node contract the plugin does not read. STAC uses the separate routes and schemas defined
   by the [metadata and STAC audit](metadata/README.md).
 
 **Exit:** an embed URL renders a chromeless globe; the embed grammar
@@ -901,7 +906,7 @@ exploration on the branch tip):
 - `src/main.ts:503-618,3318-3335,714-717` — boot seam, deep-link routing, blog/publish gates
 - `src/services/deepLinkService.ts:72-77` — `/dataset/:id` parsing
 - `src/utils/catalogMode.ts:21-28` — `?catalog=true`
-- `src/utils/posterDeepLinks.ts:34-37,74-94,111-137,191-226` — `?tour=`, layout, view flags
+- `src/utils/posterDeepLinks.ts` (`TOUR_ALIASES`, `resolveLayout`, `resolveTourId`, `applyPosterDeepLinks`) — `?tour=`, layout, view flags
 - `src/services/catalogSource.ts:28-33,88-98,149-159,177-191` — `VITE_CATALOG_SOURCE`, `VITE_API_ORIGIN` (Tauri-only)
 - `src/config/endpoints.ts:40-66` — proxy base env vars
 - `src/vite.config.ts:30-51,85-92` — two entry points, default base `/`, dev proxy

@@ -16,6 +16,569 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1c, publisher portal)
+
+Admins and publishers can now manage data notices in the portal
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1c). No
+migration and no change to the public wire. On a node without
+migration 0062, the portal looks as it did before.
+
+- **Node profile → Data notices:** the node's notice library. Admins
+  add, edit and delete notices, with character counters, an optional
+  language, three icons, a default, and a live preview drawn by the
+  public app's own strip. Each notice shows how many datasets use it,
+  linked to that list. Delete is unavailable while a notice is in use,
+  and says why. *Assign to datasets…* gives one notice, or *No notice*,
+  to many datasets at once; the list starts on the undecided ones, and
+  a tick shows the rest. The card also holds the node's choice for
+  undecided datasets: show no notice, or show the default. Other roles
+  see the card read-only.
+- **The dataset form:** a *Data notice* select in *Licensing &
+  attribution*, with what visitors will see previewed beneath it. A
+  new dataset starts on the default notice. The readiness checklist
+  shows the publish rule. An author sees why *No notice* isn't
+  available over a notice visitors already see. A save sends the
+  choice only when it changed, so a form loaded before another admin
+  assigned a notice can't take that notice off.
+- **The datasets list and detail:** a *Data notice* column and filter
+  (each notice, *No notice*, *Not decided*, applied with its *Apply*
+  button), and a row on the detail page. `?notice=` in the address filters the list across every
+  lifecycle under an *All* tab: *Not decided* is the worklist for a
+  node's existing datasets.
+- **API (additive):** `GET /api/v1/publish/datasets` takes
+  `?notice=<id>|none|undecided`. An id lists the datasets *assigned*
+  that notice, not the undecided ones that show it as the default. An
+  id the library doesn't hold is a 200 with no rows. Anything that
+  isn't an id (a ULID), `none` or `undecided` is a 400
+  `invalid_notice`, an empty value and a typo such as `None` included.
+  On a node without 0062, a filtered request is a 503
+  `migration_missing`, and the unfiltered list is unchanged.
+- **API (tightened):** `?limit=` on the same list must now be a whole
+  number. `limit=1.5` was a 500; it is a 400 `invalid_limit`, as `0`
+  and `abc` already were.
+- **Not yet:** the switch that keeps noticed datasets off the output
+  page comes with 1d, which is when the output page reads it.
+
+## Unreleased - Self-hosting fixes from a fresh install
+
+Fixes [#538](https://github.com/zyra-project/terraviz/issues/538).
+
+- `npm run setup -- --apply --only=r2` no longer crashes with
+  `existing.some is not a function` when it attaches the R2 public domain.
+  It read the custom-domain list as a bare array; the API wraps it.
+- Setup now writes `CATALOG_R2_BUCKET` to both Pages environments with the
+  `CATALOG_R2` binding. Uploads, signed URLs, the thumbnail job, the
+  `upload` / `migrate-r2-*` CLI and the transcode and Zyra workflow runners
+  read the bucket name from that variable and fell back to `terraviz-assets`
+  without it, so a renamed bucket was addressed by two names. Setup refuses
+  to write when the shell exports a `CATALOG_R2_BUCKET` naming a different
+  bucket, and the handoff report asks for the value in the CLI's shell and
+  the runners' GitHub secrets.
+- Setup writes `ANALYTICS_AE_DATASET` with the `ANALYTICS` binding for the same
+  reason: the 14.2 export queries by that variable and fell back to
+  `terraviz_events`, so a renamed dataset was exported by the wrong name.
+- Setup checks a `CATALOG_R2_BUCKET` the shell contradicts before any step that
+  uses the bucket name, not at the bindings step after two have run.
+- A viewer node's `/setup` plan prints a setup command scoped to a viewer
+  (`--only=pages,resources,wrangler-toml,migrations,bindings`), and the
+  interview asks the Access questions only when the access step runs. Zyra's
+  workflows include `transcode-hls.yml`, which every run's output goes through.
+- `npm run check:pages-bindings` now fails when the `CATALOG_R2` binding and
+  `CATALOG_R2_BUCKET` name different buckets, and notes an environment whose
+  values it cannot read.
+- Setup prints the CNAME a Pages custom domain needs. Attaching a domain
+  through the API, as setup does, does not create the DNS record.
+- `docs/SELF_HOSTING.md`: the node needs a hostname of its own, not a path;
+  the setup token's permissions fill Cloudflare's ten-per-token limit; the
+  server's own `VIDEO_PROXY_BASE`; the CSP hosts every node needs
+  (`tiles.openfreemap.org` and two S3 hosts); and a troubleshooting entry
+  for a block page from an account-level WAF rule.
+- `/setup` now opens on what the node should do (a checkbox per capability)
+  and whether you can run GitHub Actions in a repository you control, before
+  the node-type picker. The plan beneath says what you will have, what is not
+  possible without Actions and why, what to set up, which workflows to turn
+  on, and the `npm run setup -- --with=` command; the picker follows the answers.
+  The line that matters is Actions, not the tier: video uploads, Zyra, the
+  feeds, analytics history and desktop builds all run there, and a node
+  deployed from a clone of upstream has none of them.
+- `npm run setup -- --with=` takes `zyra`, `feeds` and `analytics` as well as
+  `r2` and `transcode`. The handoff names the workflows each runs, to turn on
+  in the Actions tab, and ends with the features the run left out.
+- `docs/SELF_HOSTING.md` has a capability table under "Pick your node type
+  first", says a clone of upstream cannot run the workflows, and lists
+  `zyra-run.yml`, `zyra-scheduler.yml`, `import-events.yml` and
+  `refresh-video-sources.yml` in Reference B. The `/setup` add-ons card no
+  longer says the events feed runs with nothing to turn on.
+- **Operators:** if you never turned on your fork's scheduled workflows, the
+  events feed, Zyra schedules and the analytics export have not been running:
+  enable them in the Actions tab (Reference B). If you deployed from a clone of
+  upstream, there is no Actions tab of yours to do that in. Fork first and
+  point your checkout at it (§0.2), then set the workflow secrets and turn
+  them on. `/setup`'s questions show what your node needs.
+- **Operators:** if you renamed the R2 bucket, run
+  `npm run check:pages-bindings`. If it reports a mismatch, point the binding
+  and `CATALOG_R2_BUCKET` at the bucket that holds your assets in both Pages
+  environments, then redeploy: a Pages variable takes effect on the next
+  deployment. Set the same value in the shell you run the CLI from and, if
+  you use video transcode or Zyra workflows, as a GitHub secret. Then check
+  that nothing was uploaded to a `terraviz-assets` bucket in the same account,
+  such as an earlier install's or another node's.
+
+## Unreleased - Data notices (Phase 1b, public app)
+
+Visitors now see a dataset's data notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+server change, no migration, and no change to the public wire: the app
+reads the `dataNotice` 1a put there. Nothing shows on a node that has
+not assigned notices.
+
+- **The strip:** a dataset with a notice shows it in a strip at the top
+  of the info panel: its icon and label, and a button, *Read full
+  notice*, that opens the full text. It opens by itself the first time
+  a browser sees a given wording, and stays closed after that until
+  the wording changes. Screen readers hear the full text the first
+  time in a page, and the label after that, in the notice's own
+  language, and a notice in a right-to-left language reads right to
+  left whatever letter it opens with.
+  With several globes, panels sharing a wording are grouped and named
+  ("panels 1 and 3").
+- **It stays on screen (behaviour change):** turning off *Dataset
+  info* in Tools now leaves the strip on screen while a notice is
+  showing, with the rest of the panel hidden. So do a tour on a small
+  screen and an empty panel in a multi-globe layout. Embed mode keeps
+  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`,
+  which now asks a host that crops its frame to leave the panel's
+  corner in view). A noticed panel is held to the height of the
+  screen: the dataset's description scrolls first, then the notice's
+  text, and the notice's button never leaves the screen.
+- **Around it:** during a tour a noticed panel sits above the tour's
+  captions and images, and on a narrow screen above the tour's
+  controls; on a phone held upright the caption sheet moves up above
+  the panel instead. Orbit's chat panel opens above it rather than
+  over it, below Help and, on a wide screen, above its own button.
+  Where there is no usable room above (a page zoomed to 400 %, a
+  phone turned sideways with the notice open, or a 640 × 360 embed
+  with the notice open), Orbit still opens when a visitor asks for it,
+  where it always did, over the panel, until it is closed.
+  **`orbit=open` no longer does (behaviour change):** where its panel
+  would cover the notice when the link's dataset or tour has loaded,
+  it shows Orbit's button instead, in an embed without `chat=1` too,
+  with the link's question waiting in the input, and tells screen
+  readers so after the notice. And when a visitor opens a notice that
+  leaves an open Orbit no room, Orbit closes to its button, keeping
+  the conversation, and says why. `docs/EMBED_URL_GRAMMAR.md` records
+  both, kept in v1 by the maintainer, with what a host should do. The
+  Tools bar and the playback bar move up rather than cover the
+  notice, and stay off each other.
+- **Elsewhere:** each globe's panel indicator carries the notice's
+  icon, and the globe's name for screen readers carries its label.
+  Catalog cards, the "Right now" card and the Map and Timeline
+  tooltips mark a noticed dataset with its label, and an expanded
+  card shows the full text.
+- **Reading a notice:** the app reads `dataNotice` leniently. It shows
+  a notice longer than this node's own limits, drops characters the
+  node would refuse rather than the notice, and shows an unknown icon
+  as the default. Only a notice whose text is empty is not shown.
+- **Orbit:** the chat button and its dataset prompt now follow the
+  info panel's top edge rather than its height, so a lifted panel no
+  longer covers them.
+- **Embeds (behaviour change):** an embed without `chat=1` no longer
+  shows the "Ask the Docent about …" prompt after a dataset loads. The
+  prompt now shows only where Orbit's button does, so a dataset or tour
+  embed no longer offers a way into Orbit its host did not ask for (a
+  catalog embed keeps its browse panel's Ask Orbit button). A host
+  that wants visitors to be able to open Orbit should add `chat=1`.
+  `docs/EMBED_URL_GRAMMAR.md` records it, kept in v1 by the
+  maintainer.
+
+## Unreleased - Data notices (Phase 1b, server)
+
+The two server changes 1b needs before visitors are shown a notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+migration, and no change to the public wire.
+
+- **Audit:** every `dataset.*` audit row (create, update, publish,
+  retract, delete, a data upload's `/complete`, and both transcode
+  callbacks) is now written in its write's own D1 batch, under the
+  write's own condition. The row exists exactly when the change lands:
+  a change that cannot write its audit row does not land, and a change
+  held back writes none. Before, all but the delete's were written
+  after the change, best effort. Values the row records from the
+  dataset, such as `changed.data_ref.from` and a transcode's
+  `source_digest`, are read in that batch, so `/transcode-complete`
+  records what the swap actually replaced. `/transcode-failed` now
+  writes a row when it abandons a binding that was already dangling,
+  where it wrote none. Still not audited, as before: a thumbnail,
+  legend, caption or sphere thumbnail applied by `/complete`, the stamp
+  that marks a row transcoding and its revert, and the background
+  embedding and sphere-thumbnail jobs. None of them touches a notice.
+- **Decorations in the same batch:** a dataset's categories, keywords
+  and tags are written with the row and its audit row, or not at all,
+  as a `DELETE` and an `INSERT` a kind. A `PUT` naming 6 categories,
+  20 keywords and 20 tags made 55 to 58 D1 calls, past the 50 the
+  Workers Free plan allows a request, and could save the row and stop
+  partway through its tags with no audit row. It now makes the same
+  few calls whatever it names.
+- **Publishing (behaviour change):** the data-notice rule now asks what
+  a visitor would be shown. An undecided dataset is refused (400
+  `required` on `data_notice`) when the node's default notice is one
+  the library marks `unreadable`, where it was allowed; the message
+  names that default. A dataset assigned an entry marked `unreadable`
+  is refused with a new code, 400 `unreadable` on `data_notice`, whose
+  message names the entry; it was published. Fix the entry in the
+  library (an admin saving it again with every field), or choose
+  another. An entry marked `unknown-icon` is shown, and does not hold a
+  publish back.
+- **Publishing (new refusal):** a publish whose dataset notice, node
+  default, undecided option or library emptiness changed between the
+  server's read and its write answers 409 `concurrent_update` on
+  `data_notice` and writes nothing; sending it again is safe. It was
+  published on the decision read before the change.
+- **Behaviour change (publish API):** `POST /publish/datasets/{id}/publish`
+  and `/retract` answer 404 `not_found` for a dataset deleted while the
+  request ran. A retract failed with a 500; a publish whose row went
+  after its write answered 200 with `dataset: null`. A row deleted
+  after the write committed keeps the write and its audit row.
+- **Importer:** `import-snapshot` refuses a run (exit 2) whose rows
+  would fall back to a node default the library marks `unreadable`,
+  since they could not be published, and names the default. Fix the
+  entry, or pass `--data-notice` with an entry it can read.
+- **Code:** `publishDataset`'s `deps.actor` is required (`null` for a
+  call no publisher made), so no caller can leave the audit's actor out
+  by accident.
+
+## Unreleased - Data notices (Phase 1a)
+
+Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),
+the data and API half. A node keeps a small library of named notices,
+such as "for research purposes only, not for operational decision
+making", and each dataset is assigned one, *No notice*, or nothing yet
+(undecided). Nothing shows a notice to visitors yet (Phases 1b and 1c),
+and no node has one until an admin creates it, so this lands dark.
+
+- **Migration 0062** adds the `data_notices` table and nullable columns
+  on `datasets` and `node_settings`. CI applies it to the remote D1 on
+  the push to `main`. A NULL reads as today's behaviour, and every read
+  and write path runs on a database without it.
+- **Wire:** the dataset record, catalog and feed gain an optional
+  `dataNotice`, appended last, so positional readers are unaffected.
+  One behaviour change: a dataset's `updatedAt` moves when the notice it
+  resolves to changes, though none of its own fields did. See
+  [docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md).
+- **New publish routes:** `/api/v1/publish/data-notices` (list,
+  create), `/data-notices/{id}` (update, delete) and
+  `/data-notices/assign`, writes admin-only. Datasets take
+  `data_notice_id` on create and update (`"none"` for *No notice*;
+  `null` takes an assigned notice off), and node settings take
+  `dataNotices`. Taking a notice off needs an editor or admin signed in
+  as themselves.
+- **Publishing:** once a node's library holds a notice, an undecided
+  dataset is refused publication (400 `required` on `data_notice`)
+  unless the node shows its default on undecided datasets.
+  `import-snapshot` checks this before creating anything and takes
+  `--data-notice=<id|none>` for the rows it creates.
+- **Audit:** every `dataset.*` audit row records the notice the row
+  resolves to. A delete writes its row in its own batch, with what
+  identified the row it removed; an update records the slug, title,
+  `data_ref`, `legacy_id`, visibility and hidden flag it changed, before
+  and after; a data upload now writes a row (it wrote none), and
+  `/transcode-complete`'s records the data it replaced and the
+  digest. Any string an audit row records is cut
+  at 1,024 characters. The queries are in
+  [`docs/CATALOG_PUBLISHING_TOOLS.md`](docs/CATALOG_PUBLISHING_TOOLS.md).
+- **Behaviour change (publish API):**
+  - A dataset `title` over 1,024 characters counting the spaces around
+    it is a 400 `too_long`, and one with a vertical tab or form feed at
+    either end a 400 `invalid_characters`. The 200-character rule, which
+    counts the title trimmed, is unchanged. Create, update and publish
+    all check it.
+  - A `categories` facet name must be 1-80 characters with no control
+    character (400 `invalid_facet` on `categories`, given once), and a
+    body may name at most 32 facets (400 `too_many_facets`).
+  - `PUT /publish/datasets/{id}` answers a row deleted during the
+    request with 404 `not_found` in the `{ error, message }` envelope.
+    It answered a 404 in the `{ errors }` envelope, a 500 or a 200 with
+    `dataset: null`, depending on when the delete landed. When the
+    delete lands after the save, the save and its audit row stand. A
+    notice that moved during the request is a 409 `concurrent_update`
+    on `data_notice_id`.
+  - `DELETE /publish/datasets/{id}` answers 404 for a row another
+    delete removed first; it answered 409.
+  - `POST /publish/datasets/{id}/publish` refuses a dataset whose
+    transcode (video or image sequence) started after its checks and
+    before its write: 409 `transcoding_in_progress` on `transcoding`,
+    as for one already transcoding, or 404 if the dataset was deleted
+    in that time. The first was published, and a draft went public with
+    the data the transcode had blanked; the second was a 500.
+  - `/asset/{upload_id}/complete` writes the dataset only while the
+    upload is pending. A call that loses the race to settle it writes
+    nothing and answers as a later call would: a 200 whose body has
+    `idempotent: true` (with `dataset`, `upload` and `transcoding`, and
+    no `verified_digest`), 409 `upload_failed`, or 404 if the dataset
+    went with it. It answered 200 "completed" before, even for an
+    upload the other call had failed. A dataset deleted before a
+    video or image-sequence upload's transcode is stamped is a 404
+    `not_found`; it was a 409 `transcoding_in_progress`.
+  - Two answers guard states that should not occur: `PUT` 409
+    `concurrent_update` on `id`, for a write that changed no row with
+    no guard to explain it, and `/complete` 409 `concurrent_update`
+    (in `{ error }`), for an upload still pending after a completion
+    that changed nothing. Send
+    the request again, once or a few times; a repeat means the row is
+    changing under every attempt, which is worth reporting.
+  - A failed transcode dispatch puts back only what its stamp changed
+    and the row still holds, so data another request wrote in the
+    meantime stays, with its digests; it used to write back what the
+    route read first. A second `/complete` for an upload that has
+    already stamped the row leaves the revert to the call that stamped
+    first. If that call is gone (it died, or its own revert failed),
+    the row now stays transcoding when the second call's dispatch fails
+    too, where it was released, and every other upload to it is refused
+    409 `transcoding_in_progress`. It clears when a retry of that same
+    upload dispatches and its transcode finishes, or with
+    `POST /publish/datasets/{id}/transcode-failed` naming that upload
+    (an admin or service token; `cli/report-transcode-failure.ts`), or
+    with the SQL that 409 prints. A draft cleared the last two ways has
+    no data, since only the call that died held it.
+- **Operators, before upgrading:** a stored title outside the new
+  title rules blocks every save that sends it, and publishing. A stored facet
+  name outside the facet rules blocks only a save that sends
+  `categories`. Find them with the queries below. Fix a title in
+  **/publish**. The portal has no category editor and publishing does
+  not check categories, so fix those with `terraviz update <id>
+  <metadata.json>` or a `PUT`, naming the dataset's whole set, since a
+  `PUT` of `categories` replaces it.
+
+  ```sql
+  SELECT id, length(CAST(title AS BLOB)) AS bytes FROM datasets
+   WHERE length(CAST(title AS BLOB)) > 1024
+      OR instr(CAST(title AS BLOB), x'00') > 0
+      OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  SELECT DISTINCT dataset_id, facet FROM dataset_categories
+   WHERE facet = '' OR length(CAST(facet AS BLOB)) > 80
+      OR instr(CAST(facet AS BLOB), x'00') > 0
+      OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  ```
+
+  They are read-only. Paste each into the database's **Console** tab in
+  the Cloudflare dashboard, or pass each to `npx wrangler d1 execute
+  <catalog database> --remote --command "…"`. Not `--file`: Wrangler
+  runs a file against a remote database as an import, which prints no
+  rows and takes the database offline while it runs. The `instr` and
+  `GLOB` clauses match the control characters the rules refuse (every
+  C0 control but tab, LF and CR, and DEL; `GLOB` cannot hold NUL). The
+  lengths are counted in bytes, which is never less than the rules'
+  count of UTF-16 units, so nothing the rules refuse is missed, but a
+  title or name with non-ASCII text in it may be listed though it
+  passes. SQLite's own `length` stops at a NUL and could miss one.
+
+## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
+
+Fixes for six vulnerabilities: four reported privately, and two found
+while fixing them. Each has an advisory with the detail:
+
+- [GHSA-q5hr-hvrh-q2fr](https://github.com/zyra-project/terraviz/security/advisories/GHSA-q5hr-hvrh-q2fr): `/api/legend`
+- [GHSA-rq5p-3q5r-j3fv](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rq5p-3q5r-j3fv): dataset asset links
+- [GHSA-rjcg-88xg-wjmc](https://github.com/zyra-project/terraviz/security/advisories/GHSA-rjcg-88xg-wjmc): the zyra-run workflow
+- [GHSA-3g65-j8m3-v83m](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3g65-j8m3-v83m): `/api/v1/media/video-proxy`
+- [GHSA-89jr-r4c8-xch8](https://github.com/zyra-project/terraviz/security/advisories/GHSA-89jr-r4c8-xch8): `/api/chat/completions`
+- [GHSA-3p6v-hqqr-v34f](https://github.com/zyra-project/terraviz/security/advisories/GHSA-3p6v-hqqr-v34f): `/api/feedback` and `/api/general-feedback`
+
+**Sync your fork and redeploy the day this lands**: the diff is public
+from the merge.
+
+- **`/api/legend`** fetches only from an allow-list: the SOS legend hosts,
+  your `R2_PUBLIC_BASE` host, and exact hostnames in the new optional
+  plaintext variable `LEGEND_PROXY_HOSTS`. It refuses redirects, serves PNG,
+  JPEG, WebP and GIF only, up to 1 MB, and every answer is inert as a
+  document.
+  - **Operators:** if your datasets' legends live on another host, list it
+    in `LEGEND_PROXY_HOSTS`. Without it, Orbit doesn't describe those
+    legends. Nothing else changes.
+- **`/api/v1/media/video-proxy`** sandboxes every answer and re-emits only
+  the upstream's parsed media type from an allow-list, so SVG, any other
+  `+xml` type but a DASH manifest, and anything non-media is served as
+  `application/octet-stream`. It still follows redirects (video CDNs need
+  them) and logs, once per pair, any that land on a host that is not a
+  registered video source.
+- **Dataset and tour asset references** (`thumbnail_ref`, `legend_ref`,
+  `caption_ref`, `color_table_ref` on datasets; `thumbnail_ref` on tours)
+  must be an `r2:` key or a URL starting `http://` or `https://`, at most
+  1024 characters, with no whitespace, double quotes, angle brackets,
+  backticks or backslashes. A single quote is allowed and served
+  percent-encoded.
+  - **Behaviour change (publish API):** a value outside that rule is a 400
+    with code `invalid_ref`; these fields can now also return `too_long` and
+    `invalid_type`. Publishing re-checks a dataset's stored refs.
+  - **Behaviour change (catalog API):** `thumbnailLink`, `legendLink`,
+    `closedCaptionLink` and `colorTableLink` are served only as http(s)
+    URLs with none of the refused characters (a single quote
+    percent-encoded); any other stored value is omitted. So are the
+    `thumbnail_url` fields of `/api/v1/tours` and `/api/v1/featured`
+    ([docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md)), and the
+    featured list no longer falls back to `R2_S3_ENDPOINT` URLs, which 403
+    on a private bucket. The catalog's KV snapshot key moves to
+    `catalog:snapshot:v2`, so the cached catalog rebuilds on its first read
+    after the deploy: no step needed. Every publisher write also deletes
+    the old key, so rolling back across this release serves the catalog
+    as it is, not as it was. If your node serves the federation feed, ask
+    subscribers for one full resync.
+  - **Operators, before upgrading:** a stored value outside the rule blocks
+    every later save of that dataset. Find them, and fix or clear each one
+    (the CLI can send `null`):
+
+    ```sql
+    WITH refs AS (
+      SELECT 'datasets' AS tbl, id, 'thumbnail_ref' AS col, thumbnail_ref AS v FROM datasets
+      UNION ALL SELECT 'datasets', id, 'legend_ref', legend_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'caption_ref', caption_ref FROM datasets
+      UNION ALL SELECT 'datasets', id, 'color_table_ref', color_table_ref FROM datasets
+      UNION ALL SELECT 'tours', id, 'thumbnail_ref', thumbnail_ref FROM tours
+    )
+    SELECT tbl, id, col, v FROM refs
+    WHERE v IS NOT NULL AND v <> '' AND (
+      length(v) > 1024
+      OR v GLOB ('*[' || char(60, 62, 34, 32, 96, 92) || ']*')
+      OR v GLOB ('*[' || char(1) || '-' || char(31) || char(127, 160, 5760, 8192) || '-' || char(8202) || char(8232, 8233, 8239, 8287, 12288, 65279) || ']*')
+      OR (v GLOB 'r2:*' AND (
+        substr(v, 4) = ''
+        OR substr(v, 4) GLOB '*[^A-Za-z0-9._/-]*'
+        OR '/' || substr(v, 4) || '/' GLOB '*//*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/./*'
+        OR '/' || substr(v, 4) || '/' GLOB '*/../*'
+      ))
+      OR (NOT v GLOB 'r2:*' AND lower(substr(v, 1, 7)) <> 'http://' AND lower(substr(v, 1, 8)) <> 'https://')
+      OR (lower(substr(v, 1, 8)) = 'https://' AND length(v) = 8)
+      OR (lower(substr(v, 1, 7)) = 'http://' AND length(v) = 7)
+    )
+    ORDER BY tbl, id, col
+    ```
+
+    It is read-only. Paste it into the database's **Console** tab in the
+    Cloudflare dashboard, or pass it to `npx wrangler d1 execute <catalog
+    database> --remote --command "…"`. Not `--file`: Wrangler runs a file
+    against a remote database as an import, which prints no rows and
+    takes the database offline while it runs. The query finds what the
+    validator refuses except a value that does not parse as a URL at
+    all, which is rare. A dataset row is easiest to fix in **/publish**:
+    edit the field named, correct or clear it, and save.
+- **`/api/chat/completions`** honours only the model names `/api/models`
+  lists (any other name gets the default), reads at most 2 MB, accepts only
+  the message shape Orbit sends, with at most 200,000 characters of text,
+  4 images (base64 raster data URLs) and 32 tools, and rate-limits requests
+  that carry no client address. Its per-caller limit counts an IPv6 /64 as
+  one caller, as the voice routes already did.
+  - **Operators:** these limits are per isolate. Put a Cloudflare WAF
+    rate-limiting rule on `/api/chat/completions` and `/api/voice/*`, or
+    turn Orbit off if you don't use it ([SECURITY.md](SECURITY.md#for-node-operators)).
+- **`/api/feedback` and `/api/general-feedback`** bound what an anonymous
+  caller can store. Their rows live in the same D1 database as the catalog,
+  and an over-long field or an unbounded body let anyone fill it, which
+  stops every catalog write. Both routes now rate-limit each caller (an
+  IPv6 /64 or an IPv4 address) before reading the body, count the body
+  while reading it, and cap every stored field, so no row exceeds about
+  210 KB. Each feedback table also has a node-wide budget for a
+  rolling day, applied as part of the insert, so a burst of concurrent
+  requests cannot overshoot it: 200 Orbit ratings, and 100 reports shared
+  by the Help form and the standalone widget. Together they grow by at most
+  about 55 MB a day.
+  - **Behaviour change:** past the budget, a new rating or report gets a 503
+    with `Retry-After` until the oldest rows age out. A comment or tags
+    added to a stored rating are still accepted. The Help form shows the
+    error, and the standalone widget falls back to email. An Orbit rating
+    whose message id is over 128 characters is a 400. Stored fields are
+    shorter: the conversation keeps the newest messages that fit in 48 KB
+    (it was up to 500,000 characters), the system prompt 64 KB (was
+    100,000 characters), the rated reply 16 KB (was 50,000) and your
+    message 8 KB (was 10,000). The Help form's screenshot must be valid
+    base64.
+  - **What it does not do:** the budget limits how fast feedback grows, not
+    how much there is. Nothing deletes old feedback, so a caller who spends
+    it every day adds about 55 MB a day until you delete the flood. Anyone
+    can spend it with 200 ratings or 100 reports, which stops new feedback
+    for everyone until the rows age out. Widget screenshots go to R2, up to
+    9 MB each, so at most about 900 MB a day.
+  - **Operators:** add `/api/feedback` and `/api/general-feedback` to the
+    WAF rate-limiting rule above, and check **/publish/feedback** if new
+    feedback stops arriving. Or turn Feedback off under Features if you
+    don't review it.
+- **`.github/workflows/zyra-run.yml`** reads the dispatch payload's ids from
+  environment variables, never inline in a script.
+  - **Operators:** the workflow runs from your default branch, so syncing
+    is the fix.
+- **[SECURITY.md](SECURITY.md#for-node-operators)** gains a section for
+  node operators: creating the first admin, the dispatch token's scope, and
+  bounding the public AI and feedback endpoints. It also says those
+  endpoints need no sign-in by design.
+- **Past exposure.** To check a node:
+  - Run the query above and look at who last edited any row it returns.
+  - In your fork's Actions history, look for a `zyra-run` run whose
+    **Validate payload** step failed. If you find one, rotate the Access
+    service token, the R2 keys and the dispatch token.
+
+## Unreleased - Feedback admin routes verify the Access token
+
+- The six feedback admin routes (`/api/feedback-admin` and the older
+  `feedback-dashboard`, `feedback-export`, `general-feedback-dashboard`,
+  `general-feedback-export` and `general-feedback-screenshot`) used to let in
+  any request carrying an Access header. A client can send that header itself,
+  so on a path no Access application covers, anyone could read the feedback:
+  reports, contact emails, screenshots and rated Orbit chats.
+- They now check the token's signature and issuer against the node's Access
+  team. A node with no `ACCESS_TEAM_DOMAIN` refuses every Access header. The
+  `FEEDBACK_ADMIN_TOKEN` bearer is unchanged.
+- **Operators:** with `ACCESS_TEAM_DOMAIN` set, set the new plaintext variable
+  `ACCESS_FEEDBACK_AUD` in both Production and Preview, then redeploy
+  (`docs/SELF_HOSTING.md` §6.4). `npm run setup` writes it only if you export
+  it, then keeps that value on later runs.
+  - If an Access application covers `/api/feedback-admin`, use its AUD.
+  - If your publisher application covers that path, use `ACCESS_AUD`'s value.
+  - If no application does, use `none`. Every Access token is then refused,
+    and only the bearer works.
+  - Once it is set, only that application's tokens are accepted.
+- **Transitional.** Until `ACCESS_FEEDBACK_AUD` is set, a token for any of the
+  team's applications is accepted, and one for an application other than the
+  publisher's is logged with its audience. A later release will refuse them.
+- **Behaviour change:** a node that put Access on these paths without setting
+  `ACCESS_TEAM_DOMAIN` loses Access-based reads. Set `ACCESS_TEAM_DOMAIN`, or
+  use the bearer.
+- **Past exposure.** Until this release, the feedback could be read without
+  credentials on every path no Access application covered:
+  - all six routes on a node built by `npm run setup`;
+  - the five direct routes on a node with the §6.4 application;
+  - all six on every deployment's own `*.<project>.pages.dev` hostname, which
+    an application listing only the node's hostnames does not cover.
+
+  Preview and earlier deployments use the production database when they were
+  built by `npm run setup`, and each keeps running the code it was built with.
+  - Put the six paths behind an Access application on every hostname,
+    including `*.<project>.pages.dev`, or delete the old deployments.
+  - Pages Functions keep no request logs by default, so most nodes cannot tell
+    who read what. Where Cloudflare logs are retained, look for requests to
+    the six paths on every hostname.
+  - Decide whether your privacy policy or the law requires telling anyone.
+
+## Unreleased - Publisher API origin check
+
+- The publisher API (`/api/v1/publish/**`) now refuses a request that a page
+  on another origin started, with 403 `cross_origin_request`, before it reads
+  the caller's identity. This closes requests from sibling hosts under the
+  node's domain and from `pages.dev` branch previews, which the Access
+  cookie's `SameSite=Lax` does not.
+  - A write (anything but GET, HEAD or OPTIONS) is refused unless the browser
+    says `Sec-Fetch-Site: same-origin`. Without that header, `Origin` must be
+    the node's own.
+  - A read another site starts is refused too, unless it is a top-level visit.
+- A write the Access cookie authenticated that carries neither header gets
+  403 `origin_required`.
+- **API clients:** the CLI, the GitHub Actions jobs and the WordPress plugin
+  are unaffected, since they send neither header by default and use service
+  tokens. A client that sets `Origin` must send the node's origin, such as
+  `https://terraviz.example.org`, with no path. A client acting as a signed-in
+  user (a copied cookie, `cloudflared access`) must send that `Origin`.
+- **Local development:** open the Vite dev server at `http://localhost:5173`,
+  not a LAN address. See `docs/CATALOG_BACKEND_DEVELOPMENT.md`.
+
 ## Unreleased - Metadata Phase 2
 
 - STAC core 1.1.0 resources are opt-in via `STAC_ENABLED=true`; this is not

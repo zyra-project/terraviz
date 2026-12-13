@@ -11,11 +11,25 @@
  * watched without leaking a registered engine into other suites.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 const engineStop = vi.fn()
+const engineStart = vi.fn()
 
 vi.mock('../services/voiceService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/voiceService')>()
@@ -25,7 +39,7 @@ vi.mock('../services/voiceService', async (importOriginal) => {
       provider: 'browser',
       supportsLanguage: () => true,
       isAvailable: () => true,
-      start: () => ({ stop: engineStop, abort: engineStop }),
+      start: () => { engineStart(); return { stop: engineStop, abort: engineStop } },
     }),
   }
 })
@@ -45,6 +59,7 @@ const { processMessage } = await import('../services/docentService')
 const { emit } = await import('../analytics')
 const { HandsFreeController } = await import('./voiceHandsFree')
 const { withdrawOrbit, resetOrbitAvailabilityForTests } = await import('../services/orbitAvailability')
+const { markVoiceNoticeSeen, resetVoiceNoticeForTests } = await import('./voiceNotice')
 
 function setupDOM(): void {
   document.body.innerHTML = `
@@ -114,7 +129,9 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   resetOrbitAvailabilityForTests()
+  resetVoiceNoticeForTests()
   engineStop.mockClear()
+  engineStart.mockClear()
   announce.mockClear()
   onLoadDataset.mockClear()
   onFlyTo.mockClear()
@@ -138,6 +155,7 @@ describe('Orbit withdrawn mid-session', () => {
 
   it('stops a capture in progress, and the hands-free session', () => {
     const teardown = vi.spyOn(HandsFreeController.prototype, 'teardown')
+    markVoiceNoticeSeen('browser', 'tap')
     startChat()
     openChat()
     document.getElementById('chat-mic')!.click()
@@ -145,6 +163,19 @@ describe('Orbit withdrawn mid-session', () => {
     withdrawOrbit('voice')
     expect(engineStop).toHaveBeenCalled()
     expect(teardown).toHaveBeenCalled()
+  })
+
+  it('closes a first-use voice notice still open, so its Continue cannot start the microphone', async () => {
+    startChat()
+    openChat()
+    document.getElementById('chat-mic')!.click()
+    const notice = document.querySelector('dialog.voice-notice')
+    expect(notice).not.toBeNull()
+    withdrawOrbit('recheck')
+    expect(notice!.isConnected).toBe(false)
+    // The notice settles on a microtask; the capture it would have started must not.
+    await Promise.resolve()
+    expect(engineStart).not.toHaveBeenCalled()
   })
 
   it('refuses a new capture afterwards', () => {

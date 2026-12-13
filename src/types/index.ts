@@ -6,6 +6,7 @@
  */
 
 import type { ColorScale, RenderEncoding } from './color-scale'
+import type { DataNotice } from './data-notice'
 import type { DisplayColorScale } from './unit-scale'
 // Imported rather than restated so the telemetry `mode` field cannot
 // name a geometry the wire format does not have (or miss one it
@@ -187,6 +188,17 @@ export interface Dataset {
    * `dataLink`.
    */
   frames?: DatasetFrames
+
+  /**
+   * The operator's data notice for this dataset
+   * (`docs/DATA_DISCLAIMER_PLAN.md`), shown by the strip on the info
+   * panel and the catalog's markers whenever the dataset is on screen.
+   * Read from the wire with `parseDataNoticeForReader`, never the
+   * producer's strict parse. Absent when the record carried none, which
+   * claims nothing about the data's fitness for use: the `legacy` SOS
+   * source never carries one.
+   */
+  dataNotice?: DataNotice
 
   /**
    * Which SOS catalog surface(s) this dataset is published on.
@@ -409,8 +421,15 @@ export interface GlobeRenderer {
   setVideoTexture(video: HTMLVideoElement, options?: DatasetOverlayOptions): VideoTextureHandle
   flyTo(lat: number, lon: number, altitude?: number): void | Promise<void>
   toggleAutoRotate(): boolean
+  /** `volume` is the voxel under the pointer over a 3D volume, `'unread'`
+   *  where one shows but could not be read (with `lat` / `lng` `NaN`), or
+   *  `null` for the surface: a `VolumeReadout`, which
+   *  `MapRenderer.setLatLngCallbacks` declares. It is `unknown` here
+   *  because `functions/` compiles this barrel, and naming the type would
+   *  bring the volume pass, and through `datasetProbe` the i18n runtime,
+   *  into that build. */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number) => void,
+    onUpdate: (lat: number, lng: number, volume?: unknown) => void,
     onClear: () => void,
   ): void
   setCanvasDescription(text: string): void
@@ -1179,6 +1198,16 @@ export type ScreenClass = 'mobile' | 'tablet' | '1080p' | '2k' | '4k+'
  * `environment='production'` but `build_channel='internal'`. */
 export type BuildChannel = 'public' | 'internal' | 'canary'
 export type VrCapability = 'none' | 'vr' | 'ar' | 'both'
+/** Where the app is running and whether the page asked for embed
+ * mode — two facts in one bucket. The first half is whether the app
+ * has its own window (`top`) or sits in a frame on another page
+ * (`framed`); the second is whether the address carried `?embed=1`
+ * (`src/utils/embedMode.ts`). `framed` without `-embed` is someone
+ * framing the full app; `top-embed` is the embed address opened on
+ * its own (a kiosk, or a check before pasting it into a page). Never
+ * says *which* page framed it: neither `document.referrer` nor
+ * `location.ancestorOrigins` is read. */
+export type WindowContext = 'top' | 'top-embed' | 'framed' | 'framed-embed'
 export type LayerSource = 'network' | 'cache' | 'hls' | 'image'
 /** `'output'`: shown by the output page because its address named the
  * dataset. Whoever set up the globe chose it, not a visitor. */
@@ -1258,15 +1287,22 @@ export interface SessionStartEvent extends TelemetryEventBase {
    * from viewport because a user on a 4K monitor may resize the
    * browser to a 1080p window. */
   screen_class: ScreenClass
-  /** Build audience — `'public'` unless the bundle was produced
+  /** Build audience — `'public'` for a build unless it was produced
    * with `VITE_BUILD_CHANNEL=internal` (staff dogfood) or
-   * `VITE_BUILD_CHANNEL=canary` (staged rollout). */
+   * `VITE_BUILD_CHANNEL=canary` (staged rollout). The Vite dev server
+   * defaults to `'internal'` (#531); see `resolveBuildChannel` in
+   * `scripts/lib/build-channel.ts`. */
   build_channel: BuildChannel
   vr_capable: VrCapability
   schema_version: string
   /** True when this is a re-start after the user switched telemetry
    * back on mid-app-lifetime (not a fresh app boot). */
   resumed?: boolean
+  /** Own window or another page's frame, and whether `?embed=1` was
+   * set — how embedded views (a StoryMap, a Hub page, a WordPress
+   * post) are counted. Sorts after every other field, so it was
+   * appended without moving one (`docs/ANALYTICS_QUERIES.md`). */
+  window_context: WindowContext
 }
 
 export interface SessionEndEvent extends TelemetryEventBase {

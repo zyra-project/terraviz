@@ -318,6 +318,8 @@ describe('public feedback writes soft-accept and drop while feedback is off', ()
       },
       text: async () => bodyText,
       json: async () => JSON.parse(bodyText),
+      // The feedback routes read the body as a stream, counting it.
+      body: new Response(bodyText).body,
     }
     return {
       request: request as unknown as Request,

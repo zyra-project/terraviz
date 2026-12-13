@@ -268,10 +268,14 @@
 }
 .chat-event-source {
     font-size: calc(0.64rem * var(--ui-scale));
+}
+/* Link styling for a real link only: a source with no usable URL is a
+   plain span and should not look clickable. */
+.chat-event-source:any-link {
     color: var(--color-accent);
     text-decoration: none;
 }
-.chat-event-source:hover {
+.chat-event-source:any-link:hover {
     text-decoration: underline;
 }
 .chat-action-loaded {
@@ -867,6 +871,15 @@
     color: var(--color-text-muted);
 }
 
+/* Above a data notice (`placeChatPanel` in chatUI.ts), the bottom
+   sheet a phone shows is a floating panel: rounded all round, with its
+   bottom edge, since the notice's panel sits below it. */
+#chat-panel.chat-panel--above-notice {
+    border-radius: var(--component-chat-panel-radius);
+    border-bottom: 1px solid var(--white-o08);
+    padding-bottom: 0;
+}
+
 /* --- Node has Orbit turned off (Node profile → Features) ---
  * `body.orbit-disabled` is set by `setOrbitAvailable(false)` in
  * `src/ui/chatUI.ts` when the node's `orbit` feature is off. Orbit is
@@ -888,4 +901,83 @@ body.orbit-disabled .browse-docent-hint,
 body.orbit-disabled .tools-menu-section-orbit,
 body.orbit-disabled .help-guide-section-orbit {
     display: none !important;
+}
+
+/* --- First-use voice notice (src/ui/voiceNotice.ts) ---
+ * A native <dialog> opened with showModal(), so it sits in the top
+ * layer above every panel and the page behind it is inert. */
+.voice-notice {
+    /* The global reset zeroes the margin the browser centres a modal
+     * dialog with. */
+    margin: auto;
+    box-sizing: border-box;
+    width: min(calc(26rem * var(--ui-scale)), calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    padding: calc(1rem * var(--ui-scale)) calc(1.1rem * var(--ui-scale));
+    background: var(--glass-bg);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+    color: var(--color-text);
+    border: 1px solid var(--color-surface-border);
+    border-radius: var(--radius-xl);
+    font-size: calc(0.85rem * var(--ui-scale));
+    line-height: 1.5;
+}
+.voice-notice::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+}
+.voice-notice-title {
+    margin: 0 0 calc(0.5rem * var(--ui-scale));
+    font-size: calc(1rem * var(--ui-scale));
+    font-weight: 600;
+}
+/* Focused on open so the text is in view; not a control, so no ring. */
+.voice-notice-title:focus {
+    outline: none;
+}
+.voice-notice-body p {
+    margin: 0 0 calc(0.6rem * var(--ui-scale));
+    color: var(--color-text-secondary);
+}
+.voice-notice-policy {
+    margin: 0 0 calc(0.8rem * var(--ui-scale));
+}
+.voice-notice-policy a {
+    display: inline-block;
+    padding-block: calc(0.25rem * var(--ui-scale));
+    color: var(--color-accent);
+}
+.voice-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: calc(0.5rem * var(--ui-scale));
+}
+.voice-notice-actions button {
+    min-height: max(24px, calc(32px * var(--ui-scale)));
+    padding: calc(0.35rem * var(--ui-scale)) calc(0.9rem * var(--ui-scale));
+    font: inherit;
+    font-weight: 500;
+    border-radius: var(--radius-md);
+}
+/* A transparent border shows in forced colours, where base.css's
+ * `border: none` left Start listening as bare text. */
+.voice-notice-continue {
+    border: 1px solid transparent;
+}
+/* Both choices read as buttons: a consent gate weighs them alike. */
+.voice-notice-cancel {
+    background: var(--color-surface);
+    color: var(--color-text);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.voice-notice-cancel:hover {
+    background: var(--color-surface-hover);
+}
+@media (max-width: 768px), (pointer: coarse) {
+    .voice-notice-actions button {
+        min-height: 44px;
+    }
 }

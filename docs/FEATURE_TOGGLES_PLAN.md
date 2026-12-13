@@ -16,6 +16,15 @@
 > which the "Never gated" list below predates. See the `orbit` entry in
 > `src/types/node-features.ts` and `functions/api/_lib/orbit-gate.ts`.
 >
+> **Since then, too:** `feedback` off now also **hides** the public
+> app's feedback surfaces — the Help panel's Feedback tab and Orbit's
+> reply ratings — read from the node profile at boot as `hero` is
+> (`helpUI.setFeedbackEnabled`, `chatUI.setRatingsEnabled`). The
+> soft-accept-and-drop below stays, as the backstop for a page that
+> missed the switch, but it is no longer what visitors see: a form
+> that answered "Thanks! Your feedback was received." for a report
+> the node discarded was the failure, not the safe default.
+>
 > **Since then, too:** `node-settings` carries the node's embedding
 > policy (migration 0057). GET adds `embedding: { mode, origins }`;
 > a PUT may send `features`, `embedding` or both. Each section sent is
@@ -129,7 +138,8 @@ Gated response: `403 { error: 'feature_disabled', feature: '<key>', message: ...
 ### Public SPA
 
 - **Blog** (`src/ui/blog/index.ts`): boot already fetches `/api/v1/node-profile`; when `features.blog === false` render the existing not-found/empty state for both `/blog` and `/blog/:slug` (server 404 is the backstop).
-- Hero panel, events overlays, "In the news", docent events: no changes — `null`/empty responses already hide/degrade them.
+- Events overlays, "In the news", docent events: no changes — `null`/empty responses already hide/degrade them.
+- Hero panel: **corrected 2026-11-09.** The line above once covered it too, and was wrong for it: a `{ hero: null }` read only removed the portal pin, and the client went on to `featured-now.json`, the approved event (gated by `events`) and the automatic real-time pick, so turning `hero` off left the panel up. The maintainer decided off hides the panel entirely, picked up on the next page load. `main.ts` passes `features.hero` from the node-profile read it already makes for `orbit` to `heroPanelUI.setHeroEnabled`, and the panel then fetches nothing.
 
 ## Files (summary)
 

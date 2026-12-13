@@ -71,11 +71,39 @@ const FORWARD_HEADERS = [
  *  media type only (parameters like `; charset` are ignored). */
 const ALLOWED_CONTENT_TYPE_RE = /^(?:video\/|audio\/|image\/|application\/(?:vnd\.apple\.mpegurl|x-mpegurl|dash\+xml|octet-stream)\b)/i
 
-/** The content-type to advertise: the upstream value when it's a media
- *  type, else a non-renderable default. */
+/** The content-type to advertise: the upstream's media type, parsed and
+ *  re-emitted alone, when it is a media type; else a non-renderable
+ *  default. Never upstream's string: `video/mp4, text/html` matches the
+ *  prefix rule, and a browser takes the last type in a list. SVG is
+ *  the exception among `image/` types: opened as a page it is a
+ *  document that runs script, on this app's origin. */
 function safeContentType(upstream: string | null): string {
-  if (upstream && ALLOWED_CONTENT_TYPE_RE.test(upstream.trim())) return upstream
-  return 'application/octet-stream'
+  const type = upstream?.split(';')[0].trim().toLowerCase() ?? ''
+  if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(type)) return 'application/octet-stream'
+  // Any `+xml` type is rendered as an XML document when opened, where
+  // XHTML script runs (SVG among them); only the DASH manifest is media.
+  if (!ALLOWED_CONTENT_TYPE_RE.test(type) || (type.endsWith('+xml') && type !== 'application/dash+xml')) {
+    return 'application/octet-stream'
+  }
+  return type
+}
+
+/** Off-list redirect pairs already logged by this isolate, so a video
+ *  that redirects is logged once rather than on every Range request. */
+const loggedRedirects = new Set<string>()
+
+/** On every answer, so nothing this proxy serves can run as a document
+ *  on the app's origin, whatever its type: browsers render any `+xml`
+ *  type (a DASH manifest included) as an XML document, where XHTML
+ *  script runs. A CSP on a response a `<video>` or hls.js consumes has
+ *  no effect on playback; it applies only when the response is opened
+ *  as a page. */
+const INERT_DOCUMENT_HEADERS: Record<string, string> = {
+  // `media-src` / `img-src 'self'` so a video or image opened directly
+  // still shows in the browser's own media page; `sandbox` blocks
+  // script there whatever else is allowed.
+  'Content-Security-Policy': "default-src 'none'; media-src 'self'; img-src 'self'; sandbox",
+  'X-Content-Type-Options': 'nosniff',
 }
 
 function corsHeaders(): Record<string, string> {
@@ -90,7 +118,7 @@ function corsHeaders(): Record<string, string> {
 function refuse(status: number, message: string): Response {
   return new Response(message, {
     status,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders() },
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders(), ...INERT_DOCUMENT_HEADERS },
   })
 }
 
@@ -135,6 +163,29 @@ async function handle(context: Parameters<PagesFunction<CatalogEnv>>[0], method:
     return refuse(502, 'Could not reach the upstream video.')
   }
 
+  // Redirects are followed, wherever they land: agency CDNs move video
+  // to another host (Ocean Today's videos all 301 from
+  // oceantoday.noaa.gov to cdn.oceanservice.noaa.gov), and the index
+  // records only the host a sitemap names. Refusing an off-list landing
+  // broke every such video. What keeps this safe is that nothing it
+  // serves can run as a document (`INERT_DOCUMENT_HEADERS`,
+  // `safeContentType`). An off-list landing is logged so an operator
+  // can see where a source's video actually comes from; holding
+  // redirects to vouched hosts needs the final host recorded at index
+  // time.
+  if (upstream.url) {
+    let finalHost = ''
+    try {
+      finalHost = new URL(upstream.url).hostname.toLowerCase()
+    } catch { /* logged below as an unparseable host */ }
+    const pair = `${target.hostname} -> ${finalHost || '(unparseable)'}`
+    if (finalHost !== target.hostname.toLowerCase() && !allowed.has(finalHost) && !loggedRedirects.has(pair)) {
+      if (loggedRedirects.size >= 256) loggedRedirects.clear()
+      loggedRedirects.add(pair)
+      console.warn(`[video-proxy] ${target.hostname} redirected to unregistered host ${finalHost || '(unparseable)'}`)
+    }
+  }
+
   const headers = new Headers(corsHeaders())
   for (const name of FORWARD_HEADERS) {
     const value = upstream.headers.get(name)
@@ -144,7 +195,7 @@ async function handle(context: Parameters<PagesFunction<CatalogEnv>>[0], method:
   // served through this same-origin proxy can never execute as HTML on
   // the app's origin (the upstream, or a redirect target, is untrusted).
   headers.set('Content-Type', safeContentType(upstream.headers.get('content-type')))
-  headers.set('X-Content-Type-Options', 'nosniff')
+  for (const [name, value] of Object.entries(INERT_DOCUMENT_HEADERS)) headers.set(name, value)
   // A HEAD has no body; a GET streams the upstream body straight through.
   return new Response(method === 'HEAD' ? null : upstream.body, {
     status: upstream.status,

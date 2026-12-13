@@ -270,6 +270,7 @@ Focus indicators use the accent blue in a glow style that matches the frosted-gl
 ```
 
 - Browse cards use border highlight instead of outline (since they already have visible borders)
+- An element whose box reaches the edge an outward ring would be drawn past draws its ring **inside**, with a dark band inside the accent so it shows over cloud and ice: the globe's canvas, whose container clips it, and the main region `#container`, which is the size of the viewport. The canvas's ring moves onto `.maplibregl-map::after` where the browser supports `:has()`, and is a plain inset outline elsewhere; the region's is on `#container::after`, and **dashed**, so a Tab between the two, which share edges in a single-globe layout, still shows (`accessibility.css`)
 - Never add `outline: none` to interactive elements without providing an alternative focus style
 
 ### ARIA Patterns
@@ -279,3 +280,4 @@ Focus indicators use the accent blue in a glow style that matches the frosted-gl
 - Use `aria-pressed` on toggle filter chips
 - Use `role="alert"` for error messages, `aria-live="polite"` for status updates
 - Use a hidden announcer (`#a11y-announcer`) for transient status — never put `aria-live` on rapidly updating elements (e.g., time display at 60fps)
+- Inside an `aria-modal` dialog, put the live region inside the dialog instead: assistive technology can treat everything outside a modal as hidden (VoiceOver does), `#a11y-announcer` included. The help panel's feedback counter (`src/ui/helpUI.ts`) is the example

@@ -118,6 +118,16 @@ describe('TerravizClient', () => {
     }
   })
 
+  it('reports a 2xx body that is not JSON as a failure, keeping its status', async () => {
+    // An older node answers a route it lacks with the app's own page.
+    const { fetchImpl } = recordingFetch(
+      () => new Response('<!DOCTYPE html><html></html>', { status: 200 }),
+    )
+    const client = new TerravizClient(baseConfig, { fetchImpl })
+    const result = await client.listDataNotices()
+    expect(result).toMatchObject({ ok: false, status: 200, error: 'non_json_response' })
+  })
+
   it('list() builds a ?status=&limit=&cursor= query string', async () => {
     const { fetchImpl, calls } = recordingFetch(
       () => new Response(JSON.stringify({ datasets: [] }), { status: 200 }),

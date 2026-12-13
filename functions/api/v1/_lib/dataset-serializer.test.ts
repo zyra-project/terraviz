@@ -111,6 +111,20 @@ const fakeIdentity: NodeIdentityRow = {
 const passthroughResolver: DataRefResolver = (ref) =>
   ref.startsWith('url:') ? ref.slice(4) : null
 
+describe('developer provenance', () => {
+  it('preserves every producer while retaining the legacy singular credit', () => {
+    const developers = [
+      { role: 'data' as const, name: 'Producer One', affiliation_url: null },
+      { role: 'data' as const, name: 'Producer Two', affiliation_url: 'https://example.org' },
+      { role: 'vis' as const, name: 'Visualizer', affiliation_url: null },
+    ]
+    const wire = serializeDataset(fakeRow(), { ...emptyDecoration, developers }, fakeIdentity, passthroughResolver)
+    expect(wire.enriched?.datasetDevelopers?.map(developer => developer.name)).toEqual(['Producer One', 'Producer Two'])
+    expect(wire.enriched?.datasetDeveloper?.name).toBe('Producer Two')
+    expect(wire.enriched?.visDevelopers?.map(developer => developer.name)).toEqual(['Visualizer'])
+  })
+})
+
 describe('serializeDataset — tour rows', () => {
   it('sets tourJsonUrl when format is tour/json and the resolver finds a URL', () => {
     const wire = serializeDataset(
@@ -398,6 +412,38 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.legendLink).toBe('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')
   })
 
+  it('drops a stored auxiliary ref that does not resolve to an http(s) URL', () => {
+    // Rows written before the publish API validated these refs can hold
+    // anything; the resolver passes non-r2 values through verbatim.
+    const wire = serializeDataset(
+      fakeRow({
+        thumbnail_ref: 'javascript:alert(1)',
+        legend_ref: 'https://example.org/a.png" onerror="alert(1)',
+        caption_ref: '&#x6a;avascript:alert(1)',
+        color_table_ref: 'vimeo:123',
+      }),
+      emptyDecoration,
+      fakeIdentity,
+      undefined,
+      r2Resolver,
+    )
+    expect(wire.thumbnailLink).toBeUndefined()
+    expect(wire.legendLink).toBeUndefined()
+    expect(wire.closedCaptionLink).toBeUndefined()
+    expect(wire.colorTableLink).toBeUndefined()
+  })
+
+  it('serves a single quote in a link percent-encoded', () => {
+    const wire = serializeDataset(
+      fakeRow({ thumbnail_ref: "https://upload.wikimedia.org/a/Earth's_City_Lights.jpg" }),
+      emptyDecoration,
+      fakeIdentity,
+      undefined,
+      r2Resolver,
+    )
+    expect(wire.thumbnailLink).toBe('https://upload.wikimedia.org/a/Earth%27s_City_Lights.jpg')
+  })
+
   it('omits fields when null even with the resolver bound', () => {
     const wire = serializeDataset(
       fakeRow({
@@ -478,16 +524,18 @@ describe('serializeDataset — asset-ref resolution (3b/N)', () => {
     expect(wire.runTourOnLoad).toBeUndefined()
   })
 
-  it('falls back to verbatim passthrough when no resolver is given (test convenience)', () => {
-    // Existing tests don't pass a resolver. Behavior must stay
-    // unchanged (verbatim r2: string) so we don't have to pipe a
-    // resolver through every legacy test fixture.
+  it('with no resolver, passes http(s) refs through and omits an unresolved r2: ref', () => {
+    // Existing tests don't pass a resolver, and every production
+    // route does. An auxiliary link is served only as an http(s) URL,
+    // so an `r2:` string nothing resolved (unrenderable anyway) is
+    // omitted rather than served verbatim.
     const wire = serializeDataset(
-      fakeRow({ thumbnail_ref: r2Thumbnail }),
+      fakeRow({ thumbnail_ref: r2Thumbnail, legend_ref: 'https://d3sik7mbbzunjo.cloudfront.net/x/legend.png' }),
       emptyDecoration,
       fakeIdentity,
     )
-    expect(wire.thumbnailLink).toBe(r2Thumbnail)
+    expect(wire.thumbnailLink).toBeUndefined()
+    expect(wire.legendLink).toBe('https://d3sik7mbbzunjo.cloudfront.net/x/legend.png')
   })
 })
 
@@ -696,6 +744,84 @@ describe('serializeDataset — what the Second Life globe scripts read', () => {
     expect(cut).toBeGreaterThan(0)
     expect(JSON.parse(`${head.slice(0, cut)}}`)).toEqual({ id: '01KQG611HF8YXJNRBEHT0757KT', slug, title })
     expect(head.slice(cut + ',"format":"'.length)).toMatch(/^tour\/json"/)
+  })
+})
+
+describe('serializeDataset — the data notice', () => {
+  const notice = {
+    notice_label: 'RESEARCH PURPOSES ONLY',
+    notice_text: 'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY.',
+    notice_lang: 'en',
+    notice_icon: 'research',
+  }
+
+  it('serves the resolved notice', () => {
+    expect(serializeDataset(fakeRow(notice), emptyDecoration, fakeIdentity).dataNotice).toEqual({
+      text: notice.notice_text,
+      label: notice.notice_label,
+      lang: 'en',
+      icon: 'research',
+    })
+  })
+
+  it('omits the field, not nulls it, when the row resolves to no notice', () => {
+    for (const over of [
+      {},
+      { notice_label: null, notice_text: null, notice_lang: null, notice_icon: null },
+    ]) {
+      const wire = JSON.parse(JSON.stringify(serializeDataset(fakeRow(over), emptyDecoration, fakeIdentity)))
+      expect(Object.keys(wire)).not.toContain('dataNotice')
+    }
+  })
+
+  it('is the last key of the record, after every object the record can carry', () => {
+    // Rezzed Second Life scripts read a record by byte position; a
+    // 600-character notice earlier in it would push the fields they read
+    // out of their budgets (docs/DATA_DISCLAIMER_PLAN.md, "Last in the
+    // record"). scripts/second-life-exhibit/exhibit.test.ts pins it too.
+    const wire = serializeDataset(
+      fakeRow({ ...notice, abstract: 'An abstract.', bbox_n: 10, bbox_s: 0, bbox_w: 0, bbox_e: 10 }),
+      { ...emptyDecoration, keywords: ['k'], tags: ['t'] },
+      fakeIdentity,
+    )
+    const keys = Object.keys(JSON.parse(JSON.stringify(wire)))
+    expect(keys[keys.length - 1]).toBe('dataNotice')
+    expect(keys.indexOf('enriched')).toBeGreaterThan(-1)
+  })
+
+  it('never puts the assignment or the decision on the wire', () => {
+    const wire = serializeDataset(
+      fakeRow({
+        ...notice,
+        data_notice_id: 'NOTICE-ID-SENTINEL',
+        data_notice_decided_at: '2026-02-01T00:00:00.000Z',
+        data_notice_decided_by: 'PUBLISHER-SENTINEL',
+      }),
+      emptyDecoration,
+      fakeIdentity,
+    )
+    const text = JSON.stringify(wire)
+    for (const leak of ['NOTICE-ID-SENTINEL', 'PUBLISHER-SENTINEL', '2026-02-01', 'decided', 'data_notice', 'notice_']) {
+      expect(text, leak).not.toContain(leak)
+    }
+  })
+
+  it('serves no notice, never a partial one, when the stored value no longer passes', () => {
+    for (const over of [
+      { notice_text: '   ' },
+      { notice_text: 'x'.repeat(601) },
+      { notice_text: 'two\nlines' },
+      { notice_label: 'x'.repeat(41) },
+      { notice_lang: 'not a tag' },
+    ]) {
+      expect(serializeDataset(fakeRow({ ...notice, ...over }), emptyDecoration, fakeIdentity).dataNotice).toBeUndefined()
+    }
+  })
+
+  it('serves an icon it does not know as the default, and keeps the notice', () => {
+    expect(
+      serializeDataset(fakeRow({ ...notice, notice_icon: 'triangle' }), emptyDecoration, fakeIdentity).dataNotice?.icon,
+    ).toBe('notice')
   })
 })
 

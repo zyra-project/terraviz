@@ -202,6 +202,168 @@ describe('GET /api/v1/publish/datasets', () => {
     expect(res.status).toBe(400)
     expect((await readJson<{ error: string }>(res)).error).toBe('invalid_status')
   })
+
+  it('rejects a ?limit that is not a positive integer', async () => {
+    const { env } = setupEnv()
+    for (const bad of ['0', '-1', '1.5', 'abc', 'Infinity']) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?limit=${bad}` }),
+      )
+      expect(res.status, bad).toBe(400)
+      expect((await readJson<{ error: string }>(res)).error).toBe('invalid_limit')
+    }
+  })
+
+  it('takes any spelling Number() reads as a whole number, and an empty ?limit as none', async () => {
+    // Pinned, not endorsed: `1e2` and `0x10` are integers to Number(),
+    // and harmless, since the value is bound and capped at 200.
+    const { env } = setupEnv()
+    for (const spelling of ['1e2', '0x10', '+5', '']) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?limit=${spelling}` }),
+      )
+      expect(res.status, spelling).toBe(200)
+    }
+  })
+})
+
+describe('GET /api/v1/publish/datasets?notice=', () => {
+  // Ids as the store mints them: 26 Crockford base32 characters.
+  const NOTICE_A = '01JA' + '0'.repeat(22)
+  const NOTICE_B = '01JB' + '0'.repeat(22)
+  // Four rows, one per choice: assigned A, assigned B, marked No
+  // notice, and undecided. A is the default and the node shows it on
+  // undecided rows, so the filter must still list only what was
+  // *assigned* A, never the undecided row that shows it.
+  function setupNotices() {
+    const { env, sqlite } = setupEnv()
+    sqlite
+      .prepare(
+        `INSERT INTO node_settings (id, features_json, updated_by, updated_at, data_notice_undecided)
+         VALUES (1, '{}', ?, ?, 'default')`,
+      )
+      .run(ADMIN.id, '2026-01-01T00:00:00.000Z')
+    const notice = sqlite.prepare(
+      `INSERT INTO data_notices (id, label, text, lang, icon, is_default, created_by, created_at, updated_by, updated_at)
+       VALUES (?, ?, 'Some text.', 'en', 'research', ?, ?, ?, ?, ?)`,
+    )
+    const at = '2026-01-01T00:00:00.000Z'
+    notice.run(NOTICE_A, 'Notice A', 1, ADMIN.id, at, ADMIN.id, at)
+    notice.run(NOTICE_B, 'Notice B', 0, ADMIN.id, at, ADMIN.id, at)
+    return { env, sqlite }
+  }
+
+  async function createWith(env: ReturnType<typeof setupEnv>['env'], title: string, choice?: string) {
+    const body: Record<string, unknown> = { title, format: 'video/mp4' }
+    if (choice) body.data_notice_id = choice
+    const res = await onRequestPost(ctxWithPublisher({ env, method: 'POST', body }))
+    expect(res.status).toBe(201)
+  }
+
+  async function listTitles(env: ReturnType<typeof setupEnv>['env'], query: string) {
+    const res = await onRequestGet(
+      ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?${query}`, publisher: PUBLISHER }),
+    )
+    expect(res.status).toBe(200)
+    const body = await readJson<{ datasets: Array<{ title: string }> }>(res)
+    return body.datasets.map(d => d.title).sort()
+  }
+
+  async function seedFour(env: ReturnType<typeof setupEnv>['env']) {
+    await createWith(env, 'Assigned A', NOTICE_A)
+    await createWith(env, 'Assigned B', NOTICE_B)
+    await createWith(env, 'Marked none', 'none')
+    await createWith(env, 'Left undecided')
+  }
+
+  it('lists the datasets assigned an entry, not the undecided ones showing it', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, `notice=${NOTICE_A}`)).toEqual(['Assigned A'])
+    expect(await listTitles(env, `notice=${NOTICE_B}`)).toEqual(['Assigned B'])
+  })
+
+  it('lists No notice and undecided apart', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'notice=none')).toEqual(['Marked none'])
+    expect(await listTitles(env, 'notice=undecided')).toEqual(['Left undecided'])
+  })
+
+  it('combines with ?status=', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, 'status=draft&notice=undecided')).toEqual(['Left undecided'])
+    expect(await listTitles(env, 'status=published&notice=undecided')).toEqual([])
+  })
+
+  it('lists nothing for an id the library does not hold', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    expect(await listTitles(env, `notice=${'01JZ' + '0'.repeat(22)}`)).toEqual([])
+  })
+
+  // Pages one row at a time, following next_cursor, so the cursor
+  // predicate is exercised beside the notice and status ones.
+  async function walkTitles(env: ReturnType<typeof setupEnv>['env'], query: string) {
+    const titles: string[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < 20; page++) {
+      const q = cursor ? `${query}&cursor=${encodeURIComponent(cursor)}` : query
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?${q}&limit=1`, publisher: PUBLISHER }),
+      )
+      expect(res.status).toBe(200)
+      const body = await readJson<{ datasets: Array<{ title: string }>; next_cursor: string | null }>(res)
+      expect(body.datasets.length).toBeLessThanOrEqual(1)
+      titles.push(...body.datasets.map(d => d.title))
+      cursor = body.next_cursor
+      if (!cursor) return titles.sort()
+    }
+    throw new Error('the cursor never ran out')
+  }
+
+  it('pages a notice filter through next_cursor without dropping or leaking rows', async () => {
+    const { env } = setupNotices()
+    await seedFour(env)
+    await createWith(env, 'Also undecided')
+    await createWith(env, 'Another A', NOTICE_A)
+    expect(await walkTitles(env, 'notice=undecided')).toEqual(['Also undecided', 'Left undecided'])
+    expect(await walkTitles(env, `notice=${NOTICE_A}&status=draft`)).toEqual(['Another A', 'Assigned A'])
+  })
+
+  it('rejects a value that is not an id, none or undecided', async () => {
+    const { env } = setupNotices()
+    // A typo is refused, not read as "no datasets": a choice in the
+    // wrong case or cut short, an id lowercased, one a character short,
+    // one with a letter Crockford base32 leaves out.
+    const typos = ['None', 'UNDECIDED', 'undecide', NOTICE_A.toLowerCase(), NOTICE_A.slice(1), NOTICE_A.slice(0, -1) + 'U']
+    for (const bad of ['', 'a%20b', 'x%27%20OR%201%3D1', 'a'.repeat(65), ...typos]) {
+      const res = await onRequestGet(
+        ctxWithPublisher({ env, url: `https://localhost/api/v1/publish/datasets?notice=${bad}` }),
+      )
+      expect(res.status, bad).toBe(400)
+      expect((await readJson<{ error: string }>(res)).error).toBe('invalid_notice')
+    }
+  })
+
+  it('answers 503 migration_missing without 0062, and lists as before without ?notice=', async () => {
+    const { env, sqlite } = setupEnv()
+    await createWith(env, 'Before notices')
+    sqlite.exec(`
+      DROP INDEX idx_datasets_data_notice;
+      ALTER TABLE datasets DROP COLUMN data_notice_id;
+      ALTER TABLE datasets DROP COLUMN data_notice_decided_at;
+      ALTER TABLE datasets DROP COLUMN data_notice_decided_by;
+      DROP TABLE data_notices;
+    `)
+    const res = await onRequestGet(
+      ctxWithPublisher({ env, url: 'https://localhost/api/v1/publish/datasets?notice=undecided' }),
+    )
+    expect(res.status).toBe(503)
+    expect((await readJson<{ error: string }>(res)).error).toBe('migration_missing')
+    expect(await listTitles(env, 'status=draft')).toEqual(['Before notices'])
+  })
 })
 
 describe('GET / PUT /api/v1/publish/datasets/{id}', () => {
@@ -700,6 +862,8 @@ describe('audit_events writes', () => {
     expect(updateRows).toHaveLength(1)
     expect(JSON.parse(updateRows[0].metadata_json ?? '{}')).toEqual({
       fields: ['abstract', 'title'],
+      changed: { title: { from: 'Pre-edit', to: 'Renamed' } },
+      notice: { choice: 'undecided', shown: null },
     })
   })
 

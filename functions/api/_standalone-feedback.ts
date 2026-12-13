@@ -32,6 +32,13 @@
  */
 
 import { getEffectiveFeatures } from './v1/_lib/node-settings-store'
+import { makeRateLimiter } from './_lib/client-rate-key'
+import {
+  budgetCondition,
+  feedbackBudgetResponse,
+  isFeedbackBudgetKnownSpent,
+  noteFeedbackBudgetSpent,
+} from './_lib/feedback-budget'
 
 export interface StandaloneFeedbackEnv {
   FEEDBACK_DB?: D1Database
@@ -76,30 +83,16 @@ const MAX_SCREENSHOT_BYTES = 9_000_000
 const MAX_UA = 500
 const MAX_DATASET = 300
 
-// --- Rate limiting (in-memory, per-isolate, same pattern as the
+// --- Rate limiting (in-memory, per-isolate, same limiter as the
 // sibling feedback routes). Internal reviewers only — 10/hour is
-// generous for legitimate use. ---
+// generous for legitimate use. A caller is an IPv6 /64 or an IPv4
+// address (`clientRateKey`); a request with no address counts in one
+// shared bucket rather than skipping the limit. `feedback.ts` has
+// already applied its per-minute limit before reading the body. ---
 
 const RATE_LIMIT = 10
 const RATE_WINDOW_MS = 3_600_000
-
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-    if (rateLimitMap.size > 1000) {
-      for (const [key, val] of rateLimitMap) {
-        if (now > val.resetAt) rateLimitMap.delete(key)
-      }
-    }
-    return false
-  }
-  entry.count++
-  return entry.count > RATE_LIMIT
-}
+const isRateLimited = makeRateLimiter(RATE_LIMIT, RATE_WINDOW_MS)
 
 // --- CORS ---
 
@@ -213,8 +206,7 @@ export async function handleStandaloneFeedback(
   context: EventContext<StandaloneFeedbackEnv, string, Record<string, unknown>>,
   body: unknown,
 ): Promise<Response> {
-  const ip = context.request.headers.get('CF-Connecting-IP')
-  if (ip && isRateLimited(ip)) {
+  if (isRateLimited(context.request.headers.get('CF-Connecting-IP') ?? 'anon')) {
     return json(429, { error: 'Rate limit exceeded. Try again later.' })
   }
 
@@ -237,40 +229,38 @@ export async function handleStandaloneFeedback(
     return json(503, { error: 'Feedback storage is not configured' })
   }
 
-  // Screenshot → R2 binary. A malformed data URL is a client bug and
-  // fails honestly; a missing R2 binding or a failed put degrades to
-  // storing the report without its screenshot (the text is the
-  // valuable part, and mailto would lose it entirely).
-  let screenshotKey = ''
+  // A malformed or oversize screenshot is a client bug and fails
+  // honestly, before anything is stored.
+  let screenshot: Uint8Array | null = null
   if (b.screenshot) {
-    const bytes = decodePngDataUrl(b.screenshot)
-    if (!bytes) return json(400, { error: 'screenshot must be a data:image/png;base64 URL' })
-    if (bytes.length > MAX_SCREENSHOT_BYTES) return json(413, { error: 'Screenshot too large' })
-    const r2 = context.env.CATALOG_R2
-    if (r2) {
-      const key = `feedback/screenshots/${crypto.randomUUID()}.png`
-      try {
-        await r2.put(key, bytes, { httpMetadata: { contentType: 'image/png' } })
-        screenshotKey = key
-      } catch (err) {
-        console.error('standalone feedback: R2 screenshot put failed:', err)
-      }
-    } else {
-      console.error('standalone feedback: CATALOG_R2 binding missing, dropping screenshot')
-    }
+    screenshot = decodePngDataUrl(b.screenshot)
+    if (!screenshot) return json(400, { error: 'screenshot must be a data:image/png;base64 URL' })
+    if (screenshot.length > MAX_SCREENSHOT_BYTES) return json(413, { error: 'Screenshot too large' })
   }
+
+  // The node-wide daily budget is the insert's own condition (a 503
+  // sends the widget to its mailto fallback), and the row goes in before
+  // the screenshot goes to R2, so a refused report writes nothing to R2
+  // either. The key is chosen first so the row can name it.
+  if (isFeedbackBudgetKnownSpent('general_feedback')) return budgetRefused()
+  const r2 = context.env.CATALOG_R2
+  if (screenshot && !r2) console.error('standalone feedback: CATALOG_R2 binding missing, dropping screenshot')
+  const screenshotKey = screenshot && r2 ? `feedback/screenshots/${crypto.randomUUID()}.png` : ''
 
   const meta = (b.meta && typeof b.meta === 'object') ? b.meta as Record<string, unknown> : null
   const metaUa = typeof meta?.ua === 'string' ? meta.ua : ''
   const dataset = typeof meta?.dataset === 'string' ? meta.dataset.slice(0, MAX_DATASET) : null
 
+  let id: number
   try {
+    const budget = budgetCondition('general_feedback')
     const result = await db.prepare(
       `INSERT INTO general_feedback (
          kind, message, contact, url, user_agent, app_version, platform,
          dataset_id, screenshot, created_at,
          source, rating, reporter_name, meta, screenshot_r2_key, status, country
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ${budget.sql}`,
     ).bind(
       b.type,
       b.text.trim().slice(0, MAX_TEXT),
@@ -282,17 +272,43 @@ export async function handleStandaloneFeedback(
       dataset,
       '',
       new Date().toISOString(),
-      (b.source ?? STANDALONE_FEEDBACK_SOURCE).slice(0, MAX_SOURCE),
+      (typeof b.source === 'string' ? b.source : STANDALONE_FEEDBACK_SOURCE).slice(0, MAX_SOURCE),
       b.rating ?? null,
       (b.name ?? '').trim().slice(0, MAX_NAME),
       sanitizeMeta(meta),
       screenshotKey,
       'new',
-      context.request.headers.get('CF-IPCountry') ?? '',
+      (context.request.headers.get('CF-IPCountry') ?? '').slice(0, 8),
+      ...budget.binds,
     ).run()
-    return json(200, { ok: true, id: String(result.meta.last_row_id) })
+    if (!result.meta.changes) {
+      noteFeedbackBudgetSpent('general_feedback')
+      return budgetRefused()
+    }
+    id = result.meta.last_row_id
   } catch (err) {
     console.error('standalone feedback: D1 insert failed:', err)
     return json(500, { error: 'Failed to store feedback' })
   }
+
+  // Screenshot → R2 binary. A failed put keeps the report without its
+  // screenshot (the text is the valuable part, and mailto would lose it
+  // entirely), so the row stops naming an object that is not there.
+  if (screenshot && screenshotKey) {
+    try {
+      await context.env.CATALOG_R2!.put(screenshotKey, screenshot, { httpMetadata: { contentType: 'image/png' } })
+    } catch (err) {
+      console.error('standalone feedback: R2 screenshot put failed:', err)
+      try {
+        await db.prepare(`UPDATE general_feedback SET screenshot_r2_key = '' WHERE id = ?`).bind(id).run()
+      } catch (clearErr) {
+        console.error('standalone feedback: could not clear the screenshot key:', clearErr)
+      }
+    }
+  }
+  return json(200, { ok: true, id: String(id) })
+}
+
+function budgetRefused(): Response {
+  return feedbackBudgetResponse(standaloneCorsHeaders())
 }

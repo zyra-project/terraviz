@@ -5,14 +5,31 @@
  * The public SPA's read of this node's feature toggles
  * (`src/types/node-features.ts`), from the public
  * `GET /api/v1/node-profile` the blog boot and the portal chrome
- * already read.
+ * already read — and, from the same response, the node's two display
+ * lines (`profile.tagline` for the loading screen, `profile.browseSubtitle`
+ * for the dataset browser), so neither costs a second request. The
+ * lines have no deadline of their own here: their binders
+ * (`src/ui/splashTagline.ts`, `src/ui/browseSubtitle.ts`) take each
+ * whenever it arrives, and a read that fails or is aborted answers
+ * null, the app's own line.
  *
  * Most toggles need no client read at all: a disabled feature's
  * public endpoint answers empty and the surface that renders it
  * degrades on its own. `orbit` is the exception, because hiding Orbit
  * means not drawing the trigger and not starting the chat — including
  * the hands-free wake word, which opens the microphone — and the only
- * way to know that before drawing is to ask.
+ * way to know that before drawing is to ask. `hero` is another: the
+ * panel falls back to sources the `hero` switch does not gate (the
+ * static file, an approved event, which the `events` switch gates,
+ * and the real-time pick), so an empty portal pin did not hide it,
+ * and `main.ts` applies `features.hero` through
+ * `heroPanelUI.setHeroEnabled`. Unlike `orbit` it is not re-read, so
+ * an open page picks a change up on its next load. `feedback` is the
+ * third, on `hero`'s terms: its endpoints answer a submission with the
+ * success they always did and discard it, so the Help panel's form and
+ * Orbit's reply ratings would never degrade on their own, and
+ * `main.ts` hides them (`helpUI.setFeedbackEnabled`,
+ * `chatUI.setRatingsEnabled`).
  *
  * **Fail-open, and bounded.** Every failure answers all-enabled: a
  * network error, a non-2xx, a body that is not the expected JSON, and
@@ -26,7 +43,10 @@
  * one and nothing can hold boot past it. The worst outcome is a
  * disabled Orbit offered to a page whose node did not answer in time;
  * its endpoints refuse it, which withdraws it (`orbitAvailability`),
- * and so does {@link watchForOrbitWithdrawal}'s next re-read.
+ * and so does {@link watchForOrbitWithdrawal}'s next re-read. For the
+ * hero it is a panel the node turned off shown for the life of the
+ * page, since nothing refuses it and nothing re-reads; for feedback,
+ * a form whose reports the node discards.
  *
  * `no-store` on the request: the endpoint is served with a five-minute
  * `max-age`, and a browser holding an `orbit: true` from before the
@@ -68,21 +88,68 @@ export interface PendingNodeFeatures {
    * call's answer, so every waiter acts on the same one.
    */
   settle(timeoutMs?: number): Promise<FeatureMap>
+  /**
+   * The node's splash tagline once the read finishes, or null when it
+   * has none, the read failed, or a `settle` deadline aborted it.
+   * Never rejects, and has no deadline of its own: a request that
+   * stalls past the abort leaves it pending, which its one reader,
+   * the splash, tolerates by revealing the default from CSS.
+   */
+  tagline: Promise<string | null>
+  /**
+   * The node's dataset-browser subtitle, on the same terms as
+   * {@link tagline} but one: a line the read delivers after a `settle`
+   * deadline aborted it answers null. The browse panel is revealed
+   * once `settle` answers, so a line landing later would swap the
+   * default under a visitor; the abort normally ends the read, and
+   * this holds when a fetch layer carries on regardless. The splash
+   * tagline keeps a late line, since the splash is still up.
+   */
+  browseSubtitle: Promise<string | null>
+}
+
+interface ProfileRead {
+  features: FeatureMap
+  tagline: string | null
+  browseSubtitle: string | null
+}
+
+function failedRead(): ProfileRead {
+  return { features: defaultFeatures(), tagline: null, browseSubtitle: null }
+}
+
+/** A display line of `profile` as a display string: a non-empty,
+ *  trimmed string, or null for anything else (an older node that does
+ *  not send the field included). The node bounds and validates it; this
+ *  only refuses what is not text, since it reaches the page through
+ *  `textContent` either way. */
+function profileLine(body: unknown, key: 'tagline' | 'browseSubtitle'): string | null {
+  if (!body || typeof body !== 'object') return null
+  const profile = (body as { profile?: unknown }).profile
+  if (!profile || typeof profile !== 'object') return null
+  const raw = (profile as Record<string, unknown>)[key]
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 /** Start reading the toggles now; wait for them later. */
 export function startNodeFeaturesRead(opts: NodeFeaturesOptions = {}): PendingNodeFeatures {
   const fetchFn = opts.fetchFn ?? apiFetch
   const controller = new AbortController()
-  const read = (async (): Promise<FeatureMap> => {
+  const read = (async (): Promise<ProfileRead> => {
     try {
       const res = await fetchFn(NODE_PROFILE_PATH, { signal: controller.signal, cache: 'no-store' })
-      if (!res.ok) return defaultFeatures()
+      if (!res.ok) return failedRead()
       const body = (await res.json()) as { features?: unknown } | null
-      return normalizeFeatures(body?.features)
+      return {
+        features: normalizeFeatures(body?.features),
+        tagline: profileLine(body, 'tagline'),
+        browseSubtitle: profileLine(body, 'browseSubtitle'),
+      }
     } catch (err) {
       logger.debug('[nodeFeatures] read failed; treating every feature as enabled:', err)
-      return defaultFeatures()
+      return failedRead()
     }
   })()
 
@@ -94,13 +161,15 @@ export function startNodeFeaturesRead(opts: NodeFeaturesOptions = {}): PendingNo
           controller.abort()
           resolve(defaultFeatures())
         }, timeoutMs)
-        void read.then(features => {
+        void read.then(({ features }) => {
           clearTimeout(timer)
           resolve(features)
         })
       })
       return settled
     },
+    tagline: read.then(r => r.tagline),
+    browseSubtitle: read.then(r => (controller.signal.aborted ? null : r.browseSubtitle)),
   }
 }
 
