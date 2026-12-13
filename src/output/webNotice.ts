@@ -46,9 +46,10 @@ import { noticeDirection, noticeIcon } from '../ui/dataNoticeMarkup'
  * What a Second Life viewer's media browser adds to its user agent,
  * `SecondLife/<version> (<channel>; <skin> skin)`, after Chromium's own
  * (`LLViewerMedia::getCurrentUserAgent`, the same in Linden Lab's viewer
- * and in Firestorm, read from their source in December 2026). **Not yet
- * checked in-world**, which the plan asks for before 1d ships (smoke step
- * 12 in `scripts/second-life-exhibit/README.md`).
+ * and in Firestorm, read from their source in December 2026). Checked
+ * in-world in Firestorm 7.2.4 on 12 December 2026 (smoke step 12 in
+ * `scripts/second-life-exhibit/README.md`): the globe drew no caption and
+ * Chrome, on the same address, did. Linden Lab's viewer is not yet checked.
  */
 const SECOND_LIFE_VIEWER = /\bSecondLife\/\d/
 
