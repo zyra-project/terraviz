@@ -1256,6 +1256,16 @@ The work, smallest first:
      - *The dataset chosen for the globe:* the title, thumbnail, credit and the full
        abstract, read from the node by the page itself
        (`GET /api/v1/datasets/:id`), so no script holds the text.
+     - *The data notice,* when the dataset carries one
+       ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)): whole,
+       between the date and the abstract, from the same record. The
+       globe page draws no caption in a Second Life viewer, and the
+       floating text and the info script hold only a label and a
+       shortened copy, so the screen is where a visitor reads it in
+       full. A node that keeps noticed datasets off its output page
+       puts the live Earth on the screen as on the globe, and the page
+       reads the dataset again every five minutes, as the globe page
+       does, so the notice and that setting reach a screen left running.
      - *The legend.* An SOS dataset's own legend image (`legendLink`,
        `functions/api/v1/_lib/dataset-serializer.ts:380`). A
        data-encoded dataset has no image; its colour bar is drawn from

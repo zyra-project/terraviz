@@ -26,6 +26,15 @@
  * re-read leaves the dataset up and is tried again on the failure
  * schedule. Only a re-read that brings the length redraws the screen.
  *
+ * While a dataset is up, or kept off the globe for its data notice, it is
+ * read again every `KIOSK_RECHECK_MS`, the globe page's own interval, past
+ * the browser's cache: a notice assigned, reworded or taken off reaches
+ * the screen, and a node that starts keeping noticed datasets off its
+ * output page takes the dataset off the screen as the globe page takes it
+ * off the globe (and puts it back if it stops), on a page that is never
+ * reloaded. A read again that fails changes nothing: the last answer
+ * stands until one succeeds. Only a change redraws the screen.
+ *
  * The clock is the globe's: an address with no `at` is timed from when
  * this copy read it, and only a change to the clock moves that moment,
  * so a change to the dataset alone doesn't restart the date.
@@ -41,9 +50,17 @@ export const KIOSK_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000,
  *  the last of `KIOSK_RETRY_DELAYS_MS`. */
 export const KIOSK_LENGTH_RETRIES = 4
 
+/** How often a dataset that is up, or kept off for its notice, is read
+ *  again: the globe page's `NOTICE_RECHECK_MS` (webOutput.ts), which a
+ *  test holds this to. Not imported, since that module's graph is the
+ *  globe's, and this page draws no globe. */
+export const KIOSK_RECHECK_MS = 300_000
+
 export interface KioskPageDeps {
   screen: Pick<KioskScreen, 'show' | 'setWhen'>
-  fetchDataset: (id: string) => Promise<KioskDataset>
+  /** `fresh` reads past the browser's cache, for a read whose job is to
+   *  see a change: a retry, a re-read for the length, a recheck. */
+  fetchDataset: (id: string, opts: { fresh: boolean }) => Promise<KioskDataset>
   /** Whether a globe in this browser loops on the length the node gives
    *  (`globeLoopsOnPlaylist`); a video's date shows only where it does. */
   exactLoop?: boolean
@@ -60,6 +77,12 @@ export interface KioskPage {
 }
 
 const SLOWEST_MS = KIOSK_RETRY_DELAYS_MS[KIOSK_RETRY_DELAYS_MS.length - 1]
+
+/** Whether a read again brought nothing the screen shows differently:
+ *  everything but when the node said to ask for the length again. */
+function sameDataset(a: KioskDataset, b: KioskDataset): boolean {
+  return JSON.stringify({ ...a, retryS: 0 }) === JSON.stringify({ ...b, retryS: 0 })
+}
 
 export function createKioskPage(deps: KioskPageDeps): KioskPage {
   const now = deps.nowMs ?? (() => Date.now())
@@ -99,37 +122,59 @@ export function createKioskPage(deps: KioskPageDeps): KioskPage {
   const retryDelay = (attempt: number): number =>
     KIOSK_RETRY_DELAYS_MS[Math.min(attempt, KIOSK_RETRY_DELAYS_MS.length - 1)]
 
-  /** Read `id`: `attempt` failed reads so far, `lengthReads` reads made
-   *  only to learn the length. */
-  const load = (id: string, gen: number, attempt: number, lengthReads: number): void => {
+  /**
+   * Read `id`. `attempt` is the failed reads so far; `lengthReads` the
+   * reads made only to learn the length; `again` says the dataset already
+   * has an answer on screen (it is up, or kept off for its notice), so
+   * this read is for its length or a recheck, and failing leaves that
+   * answer standing.
+   */
+  const load = (id: string, gen: number, attempt: number, lengthReads: number, again: boolean): void => {
     timer = null
-    deps.fetchDataset(id).then(
+    // Past the cache on a retry and on a read again, which exist to see
+    // an answer change, as the globe page reads.
+    deps.fetchDataset(id, { fresh: again || attempt > 0 }).then(
       (ds) => {
         if (gen !== generation) return
-        // A re-read that brought no length changes nothing on screen.
-        if (lengthReads === 0 || !shown || ds.lengthS > 0) show({ kind: 'dataset', dataset: ds })
+        // Read again, it redraws only for a change: a length that arrived,
+        // a notice assigned, reworded or taken off, or a dataset the node
+        // stopped keeping off the globe.
+        if (!again || !shown || !sameDataset(shown, ds)) show({ kind: 'dataset', dataset: ds })
         else shown = ds
         tick()
         if (ds.lengthS === 0 && ds.retryS > 0) {
           const delay = lengthReads < KIOSK_LENGTH_RETRIES ? ds.retryS * 1000 : SLOWEST_MS
-          timer = setTimer(() => load(id, gen, 0, lengthReads + 1), delay)
+          timer = setTimer(() => load(id, gen, 0, lengthReads + 1, true), delay)
+        } else {
+          timer = setTimer(() => load(id, gen, 0, lengthReads, true), KIOSK_RECHECK_MS)
         }
       },
       (err: unknown) => {
         if (gen !== generation) return
-        log(`[kiosk] ${err instanceof Error ? err.message : String(err)}`)
         const failure = err instanceof KioskDataError ? err.failure : null
-        // A re-read for the length that fails leaves the dataset up: its
-        // span is still right, and its text has not changed.
-        if (lengthReads > 0 && shown && failure !== 'not_found' && failure !== 'not_playable') {
-          timer = setTimer(() => load(id, gen, attempt + 1, lengthReads), retryDelay(attempt))
+        // The operator's setting, not a failure: the live Earth, as on the
+        // globe, and read again in case it lifts. Said once, when it lands.
+        if (failure === 'refused') {
+          if (view !== 'earth') {
+            log(`[kiosk] ${err instanceof Error ? err.message : String(err)}`)
+            show({ kind: 'earth' })
+          }
+          timer = setTimer(() => load(id, gen, 0, lengthReads, true), KIOSK_RECHECK_MS)
+          tick()
+          return
+        }
+        log(`[kiosk] ${err instanceof Error ? err.message : String(err)}`)
+        // Read again, a failure leaves the last answer up, a dataset's span
+        // and text or the live Earth in its place, until a read succeeds.
+        if (again && (shown || view === 'earth') && failure !== 'not_found' && failure !== 'not_playable') {
+          timer = setTimer(() => load(id, gen, attempt + 1, lengthReads, true), retryDelay(attempt))
           return
         }
         if (failure === 'not_playable') show({ kind: 'earth' })
         else if (failure === 'not_found') show({ kind: 'notFound' })
         else {
           show({ kind: 'unavailable' })
-          timer = setTimer(() => load(id, gen, attempt + 1, 0), retryDelay(attempt))
+          timer = setTimer(() => load(id, gen, attempt + 1, 0, false), retryDelay(attempt))
         }
         tick()
       },
@@ -149,7 +194,7 @@ export function createKioskPage(deps: KioskPageDeps): KioskPage {
       if (wanted === null) show({ kind: 'earth' })
       else {
         show({ kind: 'loading' })
-        load(wanted, generation, 0, 0)
+        load(wanted, generation, 0, 0, false)
       }
     }
     tick()

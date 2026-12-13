@@ -1125,7 +1125,7 @@ export const scenes: Scene[] = [
   {
     name: 'exhibit-kiosk',
     description:
-      "The Second Life exhibit's kiosk screen (/output/kiosk) as a browser window shows it, the reflowing page rather than the 2048x1024 stage Second Life gets: a data-encoded dataset paused on the globe's clock, with its colour bar and an abstract written in HTML, as SOS abstracts are",
+      "The Second Life exhibit's kiosk screen (/output/kiosk) as a browser window shows it, the reflowing page rather than the 2048x1024 stage Second Life gets: a data-encoded dataset paused on the globe's clock, with its data notice, its colour bar and an abstract written in HTML, as SOS abstracts are",
     // Paused, so the date is the same on every run; a playing clock or
     // the live Earth would date the shot by when it was taken.
     fixtures: [
@@ -1146,6 +1146,12 @@ export const scenes: Scene[] = [
           abstractTxt:
             '<p>Smoke from wildfires carries fine particles far from the fires themselves.\nThis forecast shows the near-surface concentration of fine particulate matter\nfrom wildfire smoke across the contiguous United States, hour by hour for the next two days.</p>\n<p>Made by <a href="https://gsl.noaa.gov/">NOAA&#39;s Global Systems Laboratory</a> &amp; updated hourly.</p>',
           thumbnailLink: '/assets/basemaps/earth_diffuse_2048.jpg',
+          dataNotice: {
+            label: 'Research forecast',
+            text: 'This forecast comes from a research model. It is not an official forecast, and should not be used for decisions about health or safety.',
+            lang: 'en',
+            icon: 'research',
+          },
           renderEncoding: 'data-luma',
           colorScale: {
             stops: [{ t: 0, rgba: [255, 255, 229, 0] }, { t: 0.3, rgba: [254, 196, 79, 200] }, { t: 1, rgba: [102, 37, 6, 255] }],

@@ -18,6 +18,16 @@
  * learns who is looking at it, so a click could not be held to the
  * globe's hold and talk rules, and touches go to a script instead.
  *
+ * A dataset's data notice (docs/DATA_DISCLAIMER_PLAN.md) sits between the
+ * date and the abstract, whole and always expanded, as the output page's
+ * caption is: in a Second Life viewer that caption is left off the globe,
+ * so this screen is where the notice reads as text. It is never cut. On
+ * the stage its type shrinks within `NOTICE_FONT_PX` to keep it to
+ * `NOTICE_MAX_PX`, and the abstract below takes what it leaves; a notice
+ * that still doesn't fit grows past that, and the abstract gives way.
+ * Its words are the operator's, in their own language and direction, and
+ * a notice without a label shows the app's own, as the app's strip does.
+ *
  * The labels go through the i18n layer. The dataset's own text comes from
  * the node as written, usually English, so each piece of it is isolated
  * and takes its own direction (`dir="auto"`, `<bdi>`): under a
@@ -29,7 +39,9 @@
 import { t } from '../i18n'
 import type { KioskDataset, KioskWhen } from '../output/kioskModel'
 import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
+import type { DataNotice } from '../types/data-notice'
 import { renderColorbar } from './colorbarUI'
+import { noticeDirection, noticeIcon, noticeLabelElement, operatorText } from './dataNoticeUI'
 
 /** The stage, in CSS pixels: Second Life's largest media face, 2:1. */
 export const KIOSK_STAGE = { width: 2048, height: 1024 } as const
@@ -40,6 +52,15 @@ export const ABSTRACT_FONT_PX = { max: 34, min: 26 } as const
 
 /** The date's type size on the stage: it shrinks to stay on one line. */
 export const DATE_FONT_PX = { max: 50, min: 30 } as const
+
+/** The data notice's type size on the stage, largest first: it shrinks to
+ *  keep the notice to `NOTICE_MAX_PX`, and is never cut. */
+export const NOTICE_FONT_PX = { max: 30, min: 22 } as const
+
+/** The most of the main column's height the notice takes before its type
+ *  is at its smallest: a 600-character notice, the longest a node keeps,
+ *  fits well inside it at 22 px. */
+export const NOTICE_MAX_PX = 360
 
 export type KioskView =
   | { kind: 'earth' }
@@ -122,8 +143,12 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
   const date = el('span', 'kiosk-date')
   const state = el('span', 'kiosk-state')
   when.append(date, state)
+  // The notice: read as a note, never a control, like the rest.
+  const notice = el('section', 'kiosk-notice')
+  notice.setAttribute('role', 'note')
+  notice.hidden = true
   const abstract = el('div', 'kiosk-abstract')
-  main.append(title, when, abstract)
+  main.append(title, when, notice, abstract)
 
   const side = el('aside', 'kiosk-side')
   const thumb = el('img', 'kiosk-thumb')
@@ -143,6 +168,19 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
   let shownWhen = ''
   let dateLength = -1
   let whenHeight = -1
+
+  // On the stage the notice keeps to its height by shrinking its type, as
+  // far as its floor, and is never cut; off it, it is the page's size.
+  const fitNotice = (): void => {
+    if (layout !== 'stage' || notice.hidden) {
+      notice.style.fontSize = ''
+      return
+    }
+    notice.style.fontSize = `${fitFontPx(NOTICE_FONT_PX.min, NOTICE_FONT_PX.max, (size) => {
+      notice.style.fontSize = `${size}px`
+      return notice.offsetHeight > NOTICE_MAX_PX
+    })}px`
+  }
 
   const fitAbstract = (): void => {
     abstract.classList.remove('kiosk-abstract-cut')
@@ -181,6 +219,7 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
       stage.dataset.layout = next
       document.body.classList.toggle('kiosk-scroll', next === 'page')
       fitDate()
+      fitNotice()
       fitAbstract()
     }
     if (layout === 'page') {
@@ -239,6 +278,24 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
     }
   }
 
+  const setNotice = (next: DataNotice | null): void => {
+    notice.replaceChildren()
+    notice.hidden = next === null
+    if (next === null) {
+      notice.removeAttribute('dir')
+      return
+    }
+    // The side the icon sits on follows the operator's language. The
+    // words carry their own language each: a label the notice lacks is
+    // the app's, in the page's.
+    notice.setAttribute('dir', noticeDirection(next.lang))
+    const label = el('p', 'kiosk-notice-label')
+    label.append(noticeLabelElement(document, next))
+    const words = el('div', 'kiosk-notice-words')
+    words.append(label, operatorText(document, 'p', 'kiosk-notice-text', next.text, next.lang))
+    notice.append(noticeIcon(next.icon, document), words)
+  }
+
   const show = (view: KioskView): void => {
     // The heading claims what the screen knows: the dataset the globe was
     // asked to show, which it reads from the same address. Whether each
@@ -274,9 +331,11 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
       labelled(credit, t('kiosk.credit'), ds.credit)
     }
     labelled(license, t('kiosk.license'), ds ? [ds.license, ds.licenseText].filter(Boolean).join(' · ') : '')
+    setNotice(ds?.notice ?? null)
     setImage(thumb, ds?.thumbnail ?? null)
     setLegend(ds)
     document.title = ds ? t('kiosk.pageTitleDataset', { title: ds.title }) : t('kiosk.pageTitle')
+    fitNotice()
     fitAbstract()
   }
 

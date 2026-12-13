@@ -1819,6 +1819,24 @@ describe("the exhibit's kiosk screen", () => {
     // A dataset the card says the globe can't show is refused.
     const tour = buildCard({ row, kind: 'tour', showable: false, tags: [] } as Parameters<typeof buildCard>[0], { seconds: 0, settled: true })
     expect(() => kioskDatasetFrom(json(tour), json(wire), 'https://n.example/')).toThrow(/can't show/)
+    // The notice is the record's, whole, as the node resolves it for
+    // every reader; the fixture's row carries one.
+    const sentNotice = json(wire).dataNotice as Record<string, unknown>
+    expect(sentNotice).toBeTruthy()
+    expect(ds.notice).toEqual({ label: sentNotice.label, text: sentNotice.text, lang: sentNotice.lang, icon: sentNotice.icon })
+    // And a node that keeps noticed datasets off its output page says so
+    // on the card, which the screen tells from a dataset it can never show.
+    const kept = buildCard(
+      { row, kind: 'video', showable: false, noticeRefused: true, tags: [] } as Parameters<typeof buildCard>[0],
+      { seconds: 96.5, settled: true },
+    )
+    let caught: unknown
+    try {
+      kioskDatasetFrom(json(kept), json(wire), 'https://n.example/')
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toMatchObject({ failure: 'refused' })
   })
 
   it('answers on a number of its own, never a retired one', () => {

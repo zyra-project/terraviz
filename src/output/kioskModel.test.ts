@@ -164,6 +164,35 @@ describe('kioskDatasetFrom', () => {
     }
     expect(caught).toMatchObject({ failure: 'not_playable' })
   })
+
+  it('says when the only reason is the node keeping noticed datasets off its output page, which can lift', () => {
+    let caught: unknown
+    try {
+      kioskDatasetFrom({ ...CARD, showable: false, noticeRefused: true, noticeLabel: 'RESEARCH PURPOSES ONLY' }, RECORD, BASE)
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toMatchObject({ failure: 'refused' })
+    // `noticeRefused` beside a showable card means nothing to refuse.
+    expect(() => kioskDatasetFrom({ ...CARD, noticeRefused: true }, RECORD, BASE)).not.toThrow()
+  })
+
+  it("takes the data notice whole from the record, as every reader of one does, or none", () => {
+    expect(kioskDatasetFrom(CARD, RECORD, BASE).notice).toBeNull()
+    const text = 'These forecasts are experimental. '.repeat(17).trim()
+    const ds = kioskDatasetFrom(
+      // The card's text may be left out for room; the record's never is.
+      { ...CARD, noticeLabel: 'RESEARCH PURPOSES ONLY', noticeText: '' },
+      { ...RECORD, dataNotice: { label: 'RESEARCH PURPOSES ONLY', text, lang: 'en', icon: 'research' } },
+      BASE,
+    )
+    expect(ds.notice).toEqual({ label: 'RESEARCH PURPOSES ONLY', text, lang: 'en', icon: 'research' })
+    // The reader's lenient rules: no label reads as none, an unknown icon
+    // as the default, and a notice with no text is no notice.
+    expect(kioskDatasetFrom(CARD, { ...RECORD, dataNotice: { text: 'Read this.', icon: 'sparkle' } }, BASE).notice)
+      .toEqual({ label: null, text: 'Read this.', lang: null, icon: 'notice' })
+    expect(kioskDatasetFrom(CARD, { ...RECORD, dataNotice: { label: 'X', text: '  ' } }, BASE).notice).toBeNull()
+  })
 })
 
 describe('plainParagraphs', () => {
@@ -214,6 +243,18 @@ describe('fetchKioskDataset', () => {
     const ds = await fetchKioskDataset('a b', { fetchFn, base: BASE })
     expect(seen.sort()).toEqual(['/api/exhibit/v1/datasets/a%20b', '/api/v1/datasets/a%20b'])
     expect(ds.title).toBe('Record title')
+  })
+
+  it('reads both past the browser\'s cache when asked to, and through it otherwise', async () => {
+    const caches: Array<RequestCache | undefined> = []
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      caches.push(init?.cache)
+      return url.includes('/exhibit/') ? answer(CARD) : answer(RECORD)
+    })
+    await fetchKioskDataset('A', { fetchFn, base: BASE })
+    expect(caches).toEqual([undefined, undefined])
+    await fetchKioskDataset('A', { fetchFn, base: BASE, fresh: true })
+    expect(caches.slice(2)).toEqual(['no-cache', 'no-cache'])
   })
 
   it('says why a read failed', async () => {

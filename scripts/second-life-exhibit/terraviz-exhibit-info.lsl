@@ -478,8 +478,9 @@ hover()
         }
     }
     // A kiosk shows the date and the credit in full, so they are left out
-    // here. The title stays, for a visitor whose viewer shows no media,
-    // and so does what the kiosk doesn't say.
+    // here. The title stays, and a notice's label with it, though the
+    // kiosk shows the notice too, for a visitor whose viewer shows no
+    // media; and so does what the kiosk doesn't say.
     if (gKiosk) { stamp = ""; credit = ""; }
     string tail = "";
     if (stamp != "") tail += "\n" + stamp;

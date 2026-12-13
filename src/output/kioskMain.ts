@@ -37,7 +37,7 @@ async function boot(): Promise<void> {
   const base = new URL('/', window.location.href).href
   const page = createKioskPage({
     screen,
-    fetchDataset: (id) => fetchKioskDataset(id, { base }),
+    fetchDataset: (id, { fresh }) => fetchKioskDataset(id, { base, fresh }),
     // The globe beside the screen runs in this same browser.
     exactLoop: globeLoopsOnPlaylist(),
     log: (message) => logger.warn(message),

@@ -15,6 +15,7 @@ const dataset = (over: Partial<KioskDataset> = {}): KioskDataset => ({
   credit: 'NOAA',
   license: 'CC-BY-4.0',
   licenseText: '',
+  notice: null,
   kind: 'video',
   startTime: null,
   endTime: null,
@@ -115,6 +116,78 @@ describe('mountKiosk', () => {
     expect(q('.kiosk-credit').textContent).toBe(t('kiosk.credit') + 'NOAA')
     expect(q('.kiosk-license').textContent).toBe(t('kiosk.license') + 'CC-BY-4.0 · Use freely')
     expect(document.title).toBe(t('kiosk.pageTitleDataset', { title: 'Sea Surface Temperature' }))
+  })
+
+  it("shows a dataset's data notice whole, as a note, in the operator's words and language", () => {
+    const screen = mountKiosk(q('#kiosk'))
+    const text = 'These forecasts are experimental and are not for decisions. '.repeat(10).trim()
+    screen.show({
+      kind: 'dataset',
+      dataset: dataset({ notice: { label: 'RESEARCH PURPOSES ONLY', text, lang: 'en', icon: 'research' } }),
+    })
+    const notice = q('.kiosk-notice')
+    expect(notice.hidden).toBe(false)
+    expect(notice.getAttribute('role')).toBe('note')
+    // Between the date and the abstract.
+    expect(notice.previousElementSibling).toBe(q('.kiosk-when'))
+    expect(notice.nextElementSibling).toBe(q('.kiosk-abstract'))
+    expect(notice.querySelector('svg.data-notice-icon--research')).not.toBeNull()
+    expect(q('.kiosk-notice-label').textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(q('.kiosk-notice-label [lang]')?.getAttribute('lang')).toBe('en')
+    // Whole: nothing on the screen cuts it.
+    expect(q('.kiosk-notice-text').textContent).toBe(text)
+    expect(q('.kiosk-notice-text').getAttribute('lang')).toBe('en')
+  })
+
+  it("labels a notice that came without one as the app does, and runs a right-to-left notice that way", () => {
+    const screen = mountKiosk(q('#kiosk'))
+    screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: null, text: 'للبحث فقط', lang: 'ar', icon: 'notice' } }) })
+    expect(q('.kiosk-notice-label').textContent).toBe(t('dataNotice.label.default'))
+    // The app's own label is in the page's language, not the notice's.
+    expect(q('.kiosk-notice-label').querySelector('[lang]')).toBeNull()
+    expect(q('.kiosk-notice').getAttribute('dir')).toBe('rtl')
+    expect(q('.kiosk-notice-text').getAttribute('dir')).toBe('rtl')
+  })
+
+  it('shows no notice for a dataset without one, or for anything but a dataset', () => {
+    const screen = mountKiosk(q('#kiosk'))
+    screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y', lang: 'en', icon: 'info' } }) })
+    expect(q('.kiosk-notice').hidden).toBe(false)
+    screen.show({ kind: 'dataset', dataset: dataset() })
+    expect(q('.kiosk-notice').hidden).toBe(true)
+    expect(q('.kiosk-notice').childElementCount).toBe(0)
+    for (const kind of ['earth', 'loading', 'unavailable', 'notFound'] as const) {
+      screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y', lang: 'en', icon: 'info' } }) })
+      screen.show({ kind })
+      expect(q('.kiosk-notice').hidden, kind).toBe(true)
+    }
+  })
+
+  it('keeps the notice to its budget on the stage by its type alone, and never below the floor', () => {
+    windowSize(2048, 1024)
+    const screen = mountKiosk(q('#kiosk'))
+    const notice = () => q('.kiosk-notice')
+    // A layout engine's answer, stood in for: taller the larger the type.
+    let perPx = 10
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('kiosk-notice') ? parseFloat(this.style.fontSize || '30') * perPx : 0
+      },
+    })
+    try {
+      screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y', lang: 'en', icon: 'info' } }) })
+      expect(notice().style.fontSize).toBe('30px')
+      perPx = 15 // 360 px holds 24 px type
+      screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y.', lang: 'en', icon: 'info' } }) })
+      expect(notice().style.fontSize).toBe('24px')
+      perPx = 40 // nothing fits: the floor, and the notice is still whole
+      screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y!', lang: 'en', icon: 'info' } }) })
+      expect(notice().style.fontSize).toBe('22px')
+      expect(q('.kiosk-notice-text').textContent).toBe('Y!')
+    } finally {
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight
+    }
   })
 
   it("isolates the node's text, which takes its own direction whatever the page's", () => {

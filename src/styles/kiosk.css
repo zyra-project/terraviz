@@ -147,6 +147,55 @@
   color: var(--color-accent, #4da6ff);
 }
 
+/* The dataset's data notice, whole and always expanded: the icon and the
+   label in the app's warning colour, as its notice strip draws them, and
+   the operator's text beside a rule of that colour. Never clamped or cut:
+   on the stage kioskUI shrinks its type to keep it to its budget, and the
+   abstract below takes what it leaves. */
+.kiosk-notice {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6em;
+  margin: 0 0 32px;
+  padding: 0.55em 0.8em;
+  font-size: 30px;
+  line-height: 1.35;
+  color: var(--color-text, #e8eaf0);
+  background: rgb(255 255 255 / 5%);
+  border-inline-start: 6px solid var(--color-warning, #ffcc66);
+  border-radius: 10px;
+}
+
+.kiosk-notice svg {
+  flex: none;
+  inline-size: 1.3em;
+  block-size: 1.3em;
+  margin-block-start: 0.02em;
+  color: var(--color-warning, #ffcc66);
+}
+
+/* A flex item won't shrink below its longest word by default, so a long
+   unbroken one (an address, an identifier) wraps instead of running off
+   the face, as it does in the app's notice. */
+.kiosk-notice-words {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.kiosk-notice p {
+  margin: 0;
+}
+
+.kiosk-notice-label {
+  margin-block-end: 0.2em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--color-warning, #ffcc66);
+}
+
 /* The font size is set by kioskUI's fit: the largest that holds the
    abstract, down to a floor below which it is cut with a fade. */
 .kiosk-abstract {
@@ -312,6 +361,13 @@
   padding: 0.125rem 0.625rem;
   border-width: 1px;
   font-size: 0.8125rem;
+}
+
+[data-layout='page'] .kiosk-notice {
+  margin-block-end: 1rem;
+  border-inline-start-width: 4px;
+  border-radius: 0.5rem;
+  font-size: 1.125rem;
 }
 
 [data-layout='page'] .kiosk-abstract {

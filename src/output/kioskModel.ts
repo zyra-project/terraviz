@@ -25,6 +25,18 @@
  * can't share the screen's period, and the screen shows the clip's span
  * rather than a date it can't stand behind.
  *
+ * The data notice (`docs/DATA_DISCLAIMER_PLAN.md`) is the record's
+ * `dataNotice`, the one the node resolves for every reader, the undecided
+ * default included, read with the lenient reader parse every reader of a
+ * served record uses, and shown whole. In Second Life the screen is the
+ * one place the notice shows as page text: the globe page leaves its
+ * caption out in a Second Life viewer, since whatever it draws is painted
+ * onto the sphere (`webNotice.ts`). A node that keeps noticed datasets off
+ * its output page marks such a card not `showable`, with `noticeRefused`
+ * saying why: the globe then shows the live Earth, so does the screen, and
+ * `kioskPage` reads the dataset again, as the globe page does, to put it
+ * back if the node stops refusing it.
+ *
  * The abstract is made plain text here (`plainParagraphs`): the node's
  * SOS abstracts are HTML and the portal's Markdown, and the screen is
  * read, never clicked, so links and markup have nothing to do on it.
@@ -46,6 +58,7 @@
  */
 import { formatDate, formatDateRange } from '../i18n/format'
 import { RENDER_ENCODING_DATA_LUMA, parseColorScale } from '../types/color-scale'
+import { parseDataNoticeForReader, type DataNotice } from '../types/data-notice'
 import { toDisplayUnits, type DisplayColorScale } from '../types/unit-scale'
 import { inferDisplayInterval, isSubDailyPeriod, videoTimeToDate } from '../utils/time'
 import { clockTargetS } from './webClock'
@@ -54,8 +67,10 @@ import type { WebClock } from './webMode'
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
 /** Why a dataset could not be shown: as `webDataset` says it, with
- *  `not_playable` for one the node says the globe can't show. */
-export type KioskFailure = 'not_found' | 'not_playable' | 'bad_response' | 'http' | 'network'
+ *  `not_playable` for one the node says the globe can't show, and
+ *  `refused` for one it can't show only because the node keeps datasets
+ *  with a data notice off its output page, which may change. */
+export type KioskFailure = 'not_found' | 'not_playable' | 'refused' | 'bad_response' | 'http' | 'network'
 
 export class KioskDataError extends Error {
   constructor(
@@ -84,6 +99,9 @@ export interface KioskDataset {
   license: string
   /** A licence statement and its address, or "". */
   licenseText: string
+  /** The dataset's data notice, as the node resolves it for visitors, or
+   *  `null` for none. Shown whole: it is never cut. */
+  notice: DataNotice | null
   /** `video`, `image`, `tour` or another kind the node names. */
   kind: string
   startTime: Date | null
@@ -296,7 +314,11 @@ function attributionFrom(card: Record<string, unknown>, record: Record<string, u
 export function kioskDatasetFrom(card: Record<string, unknown>, record: Record<string, unknown>, base: string): KioskDataset {
   const id = text(record.id)
   if (!id) throw new KioskDataError('bad_response', 'the record came back with no id')
-  if (card.showable === false) throw new KioskDataError('not_playable', `the globe can't show ${id}`)
+  if (card.showable === false) {
+    // The node's own reason, when it is the notice: that one can lift.
+    if (card.noticeRefused === true) throw new KioskDataError('refused', `${id} carries a data notice this node keeps off its output page`)
+    throw new KioskDataError('not_playable', `the globe can't show ${id}`)
+  }
   const scale = record.renderEncoding === RENDER_ENCODING_DATA_LUMA ? parseColorScale(record.colorScale) : null
   const legendImage = imageAddress(record.legendLink, base)
   const legend: KioskLegend | null = scale
@@ -314,6 +336,7 @@ export function kioskDatasetFrom(card: Record<string, unknown>, record: Record<s
     thumbnail: imageAddress(record.thumbnailLink, base),
     legend,
     ...attributionFrom(card, record),
+    notice: parseDataNoticeForReader(record.dataNotice),
     kind: text(card.kind),
     startTime: instant(card.startTime),
     endTime: instant(card.endTime),
@@ -329,10 +352,10 @@ export function kioskDatasetFrom(card: Record<string, unknown>, record: Record<s
  *  stream's playlists, which takes seconds, never this long. */
 export const KIOSK_READ_TIMEOUT_MS = 20_000
 
-async function readJson(fetchFn: FetchFn, url: string, what: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+async function readJson(fetchFn: FetchFn, url: string, what: string, signal: AbortSignal, fresh: boolean): Promise<Record<string, unknown>> {
   let res: Response
   try {
-    res = await fetchFn(url, { headers: { Accept: 'application/json' }, signal })
+    res = await fetchFn(url, { headers: { Accept: 'application/json' }, signal, ...(fresh ? { cache: 'no-cache' as const } : {}) })
   } catch {
     throw new KioskDataError('network', `${what}: no answer`)
   }
@@ -361,14 +384,20 @@ async function readJson(fetchFn: FetchFn, url: string, what: string, signal: Abo
  * The deadline is raced as well as passed as the abort signal, so a fetch
  * that ignores the signal can't hold it, and when either read fails the
  * other is aborted, since the dataset is read again whole.
+ *
+ * `fresh` reads past the browser's HTTP cache (`cache: 'no-cache'`, a
+ * revalidation), as the globe page's recheck does: a read again exists
+ * to see a change, a notice assigned or reworded or the node starting to
+ * refuse one, and a cached answer would repeat the old one.
  */
 export async function fetchKioskDataset(
   id: string,
-  opts: { fetchFn?: FetchFn; apiBase?: string; base: string; timeoutMs?: number },
+  opts: { fetchFn?: FetchFn; apiBase?: string; base: string; timeoutMs?: number; fresh?: boolean },
 ): Promise<KioskDataset> {
   const fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
   const apiBase = opts.apiBase ?? ''
   const timeoutMs = opts.timeoutMs ?? KIOSK_READ_TIMEOUT_MS
+  const fresh = opts.fresh === true
   const path = encodeURIComponent(id)
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -378,8 +407,8 @@ export async function fetchKioskDataset(
   try {
     const [card, record] = await Promise.race([
       Promise.all([
-        readJson(fetchFn, `${apiBase}/api/exhibit/v1/datasets/${path}`, `card for ${id}`, controller.signal),
-        readJson(fetchFn, `${apiBase}/api/v1/datasets/${path}`, `dataset ${id}`, controller.signal),
+        readJson(fetchFn, `${apiBase}/api/exhibit/v1/datasets/${path}`, `card for ${id}`, controller.signal, fresh),
+        readJson(fetchFn, `${apiBase}/api/v1/datasets/${path}`, `dataset ${id}`, controller.signal, fresh),
       ]),
       deadline,
     ])

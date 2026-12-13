@@ -658,12 +658,17 @@ stand at the globe.
     should be a colour bar with its units, where Earthquakes had an
     image. Choose Live Earth, and the screen should say what
     the live Earth is. The floating text should keep only the lines
-    step 7 of the setup names throughout. Turn the globe, tip a pole
+    step 7 of the setup names throughout. Show step 12's dataset with
+    the data notice: the screen should show the notice's label and the
+    whole notice between the date and the abstract, and the floating
+    text should keep the label under the title. Turn the globe, tip a pole
     toward you and stand it Upright again, `/9 spin 10` and
     `/9 spin 0`: the screen should stay where it is throughout. Take
     the object into your inventory and rez it again: the screen should
-    face the way it did. Then `/9 memory`: the info script's most is
-    the number to report, since the kiosk added to it. Stop the kiosk
+    face the way it did. Then `/9 memory`, after showing step 12's
+    dataset and answering About for it: the info script's most is the
+    number to report, since the kiosk added to it, and like step 12's
+    it must stay under 64 KB with room to spare. Stop the kiosk
     script (untick Running in its window) and pause the globe: within
     about ten seconds the date and the credit should come back to the
     floating text. Tick Running again and reset the script: they should
@@ -674,7 +679,7 @@ stand at the globe.
     visitor stands.
 
 When you report results, say which viewer and version (Help → About)
-each avatar used, and what steps 2, 9, 11 and 12 showed.
+each avatar used, and what steps 2, 9, 11, 12 and 13 showed.
 
 ## Things that will trip you up
 

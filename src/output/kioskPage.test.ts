@@ -2,10 +2,12 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, expect, it } from 'vitest'
+import type { DataNotice } from '../types/data-notice'
 import { until } from '../test-utils'
 import type { KioskView } from '../ui/kioskUI'
 import { KioskDataError, type KioskDataset, type KioskWhen } from './kioskModel'
-import { createKioskPage, KIOSK_LENGTH_RETRIES, KIOSK_RETRY_DELAYS_MS } from './kioskPage'
+import { createKioskPage, KIOSK_LENGTH_RETRIES, KIOSK_RECHECK_MS, KIOSK_RETRY_DELAYS_MS } from './kioskPage'
+import { NOTICE_RECHECK_MS } from './webOutput'
 import type { WebClock } from './webMode'
 
 const clock = (over: Partial<WebClock> = {}): WebClock => ({ positionS: 0, atUnixS: null, rate: 1, paused: false, ...over })
@@ -19,6 +21,7 @@ const dataset = (id: string, over: Partial<KioskDataset> = {}): KioskDataset => 
   credit: '',
   license: '',
   licenseText: '',
+  notice: null,
   kind: 'video',
   startTime: new Date('2024-01-01T00:00:00Z'),
   endTime: new Date('2024-01-11T00:00:00Z'),
@@ -34,12 +37,12 @@ function harness(opts: { exactLoop?: boolean } = {}) {
   const shown: KioskView[] = []
   const whens: KioskWhen[] = []
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = []
-  const reads: { id: string; resolve: (ds: KioskDataset) => void; reject: (e: unknown) => void }[] = []
+  const reads: { id: string; fresh: boolean; resolve: (ds: KioskDataset) => void; reject: (e: unknown) => void }[] = []
   const logs: string[] = []
   let now = Date.UTC(2026, 9, 28, 12)
   const page = createKioskPage({
     screen: { show: (v) => shown.push(v), setWhen: (w) => whens.push(w) },
-    fetchDataset: (id) => new Promise((resolve, reject) => reads.push({ id, resolve, reject })),
+    fetchDataset: (id, { fresh }) => new Promise((resolve, reject) => reads.push({ id, fresh, resolve, reject })),
     log: (message) => logs.push(message),
     exactLoop: opts.exactLoop,
     nowMs: () => now,
@@ -168,7 +171,8 @@ describe('createKioskPage', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(h.shown.some((v) => v.kind === 'unavailable')).toBe(false)
     expect(h.last()).toMatchObject({ dataset: { id: 'B' } })
-    expect(h.timers).toHaveLength(0)
+    // B's recheck, and no retry of A.
+    expect(h.timers.map((t) => t.ms)).toEqual([KIOSK_RECHECK_MS])
   })
 
   it('reads a length the node could not give yet again when it says to, then more slowly, for as long as the dataset is up', async () => {
@@ -224,6 +228,94 @@ describe('createKioskPage', () => {
     // A new clock starts its own moment.
     h.page.apply({ datasetId: 'B', clock: clock({ positionS: 10 }) })
     expect(h.lastWhen().text).toBe('Jan 2, 2024')
+  })
+
+  describe('reading the dataset again, as the globe page does', () => {
+    const NOTICE: DataNotice = { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' }
+    const refused = () => new KioskDataError('refused', 'kept off the output page')
+
+    it('is on the globe page\'s own interval', () => {
+      expect(KIOSK_RECHECK_MS).toBe(NOTICE_RECHECK_MS)
+    })
+
+    it('reads past the cache only when it is reading again', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      expect(h.reads[0].fresh).toBe(false)
+      h.reads[0].reject(new KioskDataError('network', 'no answer'))
+      await until(() => h.timers.length === 1, 'a retry')
+      h.timers[0].fn()
+      expect(h.reads[1].fresh).toBe(true)
+      h.reads[1].resolve(dataset('A'))
+      await until(() => h.timers.length === 2, 'a recheck')
+      expect(h.timers[1].ms).toBe(KIOSK_RECHECK_MS)
+      h.timers[1].fn()
+      expect(h.reads[2].fresh).toBe(true)
+    })
+
+    it('shows a notice assigned while the dataset is up, and redraws nothing when nothing changed', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].resolve(dataset('A'))
+      await until(() => h.timers.length === 1, 'a recheck')
+      h.timers[0].fn()
+      h.reads[1].resolve(dataset('A', { retryS: 30 }))
+      await until(() => h.timers.length === 2, 'the next recheck')
+      expect(h.shown.filter((v) => v.kind === 'dataset')).toHaveLength(1)
+      h.timers[1].fn()
+      h.reads[2].resolve(dataset('A', { notice: NOTICE }))
+      await until(() => h.shown.filter((v) => v.kind === 'dataset').length === 2, 'the notice shown')
+      expect(h.last()).toMatchObject({ kind: 'dataset', dataset: { notice: NOTICE } })
+    })
+
+    it('leaves the dataset up when a recheck fails, and tries again on the failure schedule', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].resolve(dataset('A', { notice: NOTICE }))
+      await until(() => h.timers.length === 1, 'a recheck')
+      h.timers[0].fn()
+      h.reads[1].reject(new KioskDataError('http', 'HTTP 503'))
+      await until(() => h.timers.length === 2, 'a retry')
+      expect(h.timers[1].ms).toBe(KIOSK_RETRY_DELAYS_MS[0])
+      expect(h.shown.map((v) => v.kind)).toEqual(['loading', 'dataset'])
+    })
+
+    it('shows the live Earth for a dataset kept off the globe for its notice, and puts it back when the node stops', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].reject(refused())
+      await until(() => h.last().kind === 'earth', 'the live Earth')
+      expect(h.lastWhen().state).toBe('live')
+      expect(h.timers.map((t) => t.ms)).toEqual([KIOSK_RECHECK_MS])
+      // Still refused: nothing redrawn, nothing said again.
+      h.timers[0].fn()
+      h.reads[1].reject(refused())
+      await until(() => h.timers.length === 2, 'the next recheck')
+      expect(h.shown.filter((v) => v.kind === 'earth')).toHaveLength(1)
+      expect(h.logs).toHaveLength(1)
+      // A recheck that fails leaves the live Earth up.
+      h.timers[1].fn()
+      h.reads[2].reject(new KioskDataError('network', 'no answer'))
+      await until(() => h.timers.length === 3, 'a retry')
+      expect(h.last().kind).toBe('earth')
+      h.timers[2].fn()
+      h.reads[3].resolve(dataset('A', { notice: NOTICE }))
+      await until(() => h.last().kind === 'dataset', 'A back')
+    })
+
+    it('takes the dataset off when the node starts refusing it, and says when it is gone', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].resolve(dataset('A', { notice: NOTICE }))
+      await until(() => h.timers.length === 1, 'a recheck')
+      h.timers[0].fn()
+      h.reads[1].reject(refused())
+      await until(() => h.last().kind === 'earth', 'the live Earth')
+      h.timers[1].fn()
+      h.reads[2].reject(new KioskDataError('not_found', 'gone'))
+      await until(() => h.last().kind === 'notFound', 'not found')
+      expect(h.timers).toHaveLength(2)
+    })
   })
 
   it('stops for good when disposed', async () => {
