@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { serializeDataset } from '../../functions/api/v1/_lib/dataset-serializer'
 import {
   CARD_ABSTRACT_CHARS,
+  CARD_ABSTRACT_MIN_CHARS,
   CARD_BUDGET,
   CARD_SKELETON,
   PAGE_BUDGET,
@@ -661,6 +662,10 @@ describe('second-life exhibit scripts', () => {
     // A notice is at most 600 characters and the node sends at most
     // CARD_ABSTRACT_CHARS of an abstract, the script's ABSTRACT_MAX.
     expect(Number(constant(info, 'integer', 'ABSTRACT_MAX'))).toBe(CARD_ABSTRACT_CHARS)
+    // And sends none where the script would drop it, so a long notice's
+    // card isn't held with an abstract the script then throws away
+    // (smoke step 12 read 63 KB of 64 that way).
+    expect(min).toBe(CARD_ABSTRACT_MIN_CHARS)
   })
 
   it("take the dataset ids the globe takes, from the notecard", () => {

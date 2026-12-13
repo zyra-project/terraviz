@@ -272,6 +272,12 @@ shows it in two places:
   most 640 characters of the three, against 500 before notices, and the
   script holds a notice of up to 600 beside the card while reading it.
   Step 12 of the smoke test reads its memory with the longest notice.
+  The node sends no more of the abstract than the script keeps, and
+  none beside a notice that leaves it under 100, since a card is held
+  whole while it is read: before the node did that, step 12 read
+  **63 KB** of 64 on Hurricane Maria's card, 1.7 KB with a 597-character
+  notice and a 498-character abstract the script then dropped
+  (Firestorm 7.2.4, 12 December 2026). Without it the card is 1.2 KB.
   When the card had no room for the
   text (600 characters of a script of three bytes each can pass 1,800
   of its 2,048 bytes), "About" gives the label and the dataset's page,

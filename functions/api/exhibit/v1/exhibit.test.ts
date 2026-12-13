@@ -18,6 +18,7 @@ import { freshMigratedDb } from '../../../../scripts/lib/catalog-migrations'
 import {
   byteLength,
   CARD_ABSTRACT_CHARS,
+  CARD_ABSTRACT_MIN_CHARS,
   CARD_BUDGET,
   CARD_CAPS,
   CARD_SKELETON,
@@ -1207,15 +1208,43 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
     expect(body.noticeText).toBe('Not for use & <b>not</b> markup.')
   })
 
-  it('gives the abstract only what the notice leaves', async () => {
+  it('gives the abstract only what the notice leaves of the 500 characters the script keeps', async () => {
     const sqlite = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }])
-    addNotice(sqlite, NOTICE, { text: 'n'.repeat(600) })
+    addNotice(sqlite, NOTICE, { text: 'n'.repeat(300) })
     assign(sqlite, ULID(1), NOTICE)
     const { body, text } = await card(sqlite, ULID(1))
-    expect(body.noticeText).toBe('n'.repeat(600))
+    expect(body.noticeText).toBe('n'.repeat(300))
     expect(body.abstract.endsWith('...')).toBe(true)
+    // Within the 200 the script keeps beside it, so it never cuts again.
+    expect(body.abstract.length).toBeLessThanOrEqual(CARD_ABSTRACT_CHARS - 300)
+    expect(body.abstract.length).toBeGreaterThan(150)
     expect(body.truncated).toBe(true)
     expect(bytesOf(text)).toBeLessThanOrEqual(CARD_BUDGET)
+  })
+
+  it('sends no abstract where a long notice leaves the script under its least, and says so', async () => {
+    // Smoke step 12, December 2026: the info script read 63 KB of 64 on a
+    // 1.7 KB card whose abstract it then dropped beside a long notice.
+    const sqlite = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }, { id: ULID(2), abstract: '' }])
+    addNotice(sqlite, NOTICE, { text: 'n'.repeat(CARD_ABSTRACT_CHARS - CARD_ABSTRACT_MIN_CHARS + 1) })
+    assign(sqlite, ULID(1), NOTICE)
+    assign(sqlite, ULID(2), NOTICE)
+    const { body, text } = await card(sqlite, ULID(1))
+    expect(body.noticeText.length).toBe(401)
+    expect(body.abstract).toBe('')
+    expect(body.truncated).toBe(true)
+    expect(bytesOf(text)).toBeLessThan(1024)
+    // Nothing was left out of a dataset with no abstract.
+    const bare = (await card(sqlite, ULID(2))).body
+    expect(bare.abstract).toBe('')
+    expect(bare.truncated).toBe(false)
+    // At exactly the least, the abstract still goes.
+    const sqlite2 = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }])
+    addNotice(sqlite2, NOTICE, { text: 'n'.repeat(CARD_ABSTRACT_CHARS - CARD_ABSTRACT_MIN_CHARS) })
+    assign(sqlite2, ULID(1), NOTICE)
+    const edge = (await card(sqlite2, ULID(1))).body
+    expect(edge.abstract.length).toBeGreaterThan(50)
+    expect(edge.abstract.length).toBeLessThanOrEqual(CARD_ABSTRACT_MIN_CHARS)
   })
 
   it('never lets a label past its cap, the worst label the library allows', () => {

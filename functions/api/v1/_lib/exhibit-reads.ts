@@ -51,7 +51,9 @@
  * carries the dataset's notice as `noticeLabel` and `noticeText`, "" when
  * it has none, resolved as the catalog resolves it (`serializeDataNotice`,
  * the undecided default included). The text is never cut: it goes whole,
- * ahead of the abstract, which takes what it leaves, or, when it can't fit
+ * ahead of the abstract, which takes what it leaves of the card's bytes
+ * and of the info script's 500 characters (none under 100,
+ * `CARD_ABSTRACT_MIN_CHARS`, with `truncated` set), or, when it can't fit
  * beside the other fields, it is left out, the label goes alone and
  * `truncated` is set, and the info script points to the dataset's page for
  * the rest. A node whose output page refuses noticed datasets
@@ -132,6 +134,18 @@ export const CARD_CAPS = {
  * About.
  */
 export const CARD_ABSTRACT_CHARS = 500
+
+/**
+ * The fewest characters of an abstract a card sends beside a notice: what
+ * the notice's text leaves of `CARD_ABSTRACT_CHARS`, under this, goes
+ * unsent, since the info script drops it (its `ABSTRACT_MIN`). Sent anyway
+ * it was dead weight in a reply the script holds whole while reading it:
+ * smoke step 12 read 63 KB of 64 on a 1.7 KB card whose 498-character
+ * abstract the script then dropped beside a 597-character notice
+ * (December 2026). The same card without it is 1.2 KB, about the size of
+ * the cards that read 57.
+ */
+export const CARD_ABSTRACT_MIN_CHARS = 100
 
 /** A tag longer than this is left out of `tags` rather than cut, and a
  *  page asked for one is a 400. At 40, thirty tags fit `TAGS_BUDGET` by
@@ -478,9 +492,15 @@ export function buildCard(entry: ListEntry, length: HlsDurationReading): Exhibit
   }
   // The abstract takes whatever the rest leaves, counted with `false`,
   // the longer of the two values `truncated` can end as, and no more than
-  // the characters the info script keeps.
+  // the characters the info script keeps: what the notice's text leaves of
+  // its 500, and none under `CARD_ABSTRACT_MIN_CHARS`, which it would drop.
+  // Counted in UTF-16 units, never fewer than the script counts, so it
+  // never has to cut again what it is sent.
   const room = CARD_BUDGET - byteLength({ ...card, truncated: false })
-  card.abstract = fit(exhibitProse(row.abstract, { markdown: true }), room, CARD_ABSTRACT_CHARS)
+  const chars = CARD_ABSTRACT_CHARS - card.noticeText.length
+  const abstract = exhibitProse(row.abstract, { markdown: true })
+  if (chars >= CARD_ABSTRACT_MIN_CHARS) card.abstract = fit(abstract, room, chars)
+  else if (abstract.text !== '' || abstract.cut) truncated = true
   card.truncated = truncated
   return card
 }
