@@ -414,8 +414,9 @@ function forDatasetPieces(): string[] {
   return split.length > 1 ? split : [`${template} `, '']
 }
 
-/** "for {title}" as text: the button's name and the hidden copy. */
-function forDatasetText(titles: readonly string[]): string {
+/** "for {title}" as text: the button's name and the hidden copy, here
+ *  and under Orbit's replies (`chatNotice.ts`). */
+export function forDatasetText(titles: readonly string[]): string {
   return forDatasetPieces().join(formatList(titles))
 }
 
@@ -437,7 +438,7 @@ function forDatasetText(titles: readonly string[]): string {
  * name, and `isolate()`'s control characters would be in the one and
  * not the other.
  */
-function datasetPhraseNodes(doc: Document, titles: readonly string[]): (string | HTMLElement)[] {
+export function datasetPhraseNodes(doc: Document, titles: readonly string[]): (string | HTMLElement)[] {
   const parts = formatListParts(titles)
   const nodes: (string | HTMLElement)[] = []
   forDatasetPieces().forEach((words, i) => {

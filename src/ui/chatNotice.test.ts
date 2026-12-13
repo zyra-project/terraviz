@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ChatAction } from '../types'
+import type { DataNotice } from '../types/data-notice'
+import {
+  chatNoticeGroups,
+  chatNoticesHtml,
+  keepingNoticeFocus,
+  noticedDatasetIds,
+  resetChatNotices,
+  wireChatNotices,
+  type ChatNoticeDataset,
+} from './chatNotice'
+
+const RESEARCH: DataNotice = {
+  label: 'RESEARCH PURPOSES ONLY',
+  text: 'Experimental output. Not for decisions about life or property.',
+  lang: 'en',
+  icon: 'research',
+}
+const PROVISIONAL: DataNotice = { label: 'Provisional', text: 'Values may change.', lang: 'en', icon: 'notice' }
+
+const CATALOG: Record<string, ChatNoticeDataset> = {
+  SMOKE: { title: 'HRRR Smoke', dataNotice: RESEARCH },
+  SMOKE_SFC: { title: 'HRRR Smoke Near-Surface', dataNotice: { ...RESEARCH } },
+  SST: { title: 'Sea Surface Temperature' },
+  RAIN: { title: 'Rainfall', dataNotice: PROVISIONAL },
+}
+const lookup = (id: string) => CATALOG[id]
+
+const load = (datasetId: string): ChatAction => ({ type: 'load-dataset', datasetId, datasetTitle: CATALOG[datasetId]?.title ?? datasetId })
+
+describe('noticedDatasetIds', () => {
+  it('reads Load, Load frame, measurement and auto-load, each once, in order', () => {
+    const ids = noticedDatasetIds({
+      autoLoadedDatasetId: 'RAIN',
+      actions: [
+        load('SMOKE'),
+        { type: 'fly-to', lat: 1, lon: 2 },
+        { type: 'load-frame', datasetId: 'SST', datasetTitle: 'SST', frameQuery: 'latest', displayName: 'SST latest' },
+        { type: 'measurement', valueText: '3 kg m-2', datasetId: 'SMOKE' },
+        load('RAIN'),
+      ],
+    })
+    expect(ids).toEqual(['RAIN', 'SMOKE', 'SST'])
+  })
+
+  it('reads nothing from a measurement saved without a dataset id', () => {
+    expect(noticedDatasetIds({ actions: [{ type: 'measurement', valueText: '3', dataset: 'HRRR Smoke' }] })).toEqual([])
+  })
+})
+
+describe('chatNoticeGroups', () => {
+  it('groups datasets by wording and skips those without a notice', () => {
+    const groups = chatNoticeGroups({ actions: [load('SST'), load('SMOKE'), load('RAIN'), load('SMOKE_SFC')] }, lookup)
+    expect(groups.map(g => g.notice.label)).toEqual(['RESEARCH PURPOSES ONLY', 'Provisional'])
+    expect(groups[0].titles).toEqual(['HRRR Smoke', 'HRRR Smoke Near-Surface'])
+    expect(groups[1].titles).toEqual(['Rainfall'])
+  })
+
+  it('skips a dataset the catalog no longer has', () => {
+    expect(chatNoticeGroups({ actions: [load('GONE')] }, lookup)).toEqual([])
+  })
+
+  it('names a measured dataset', () => {
+    const groups = chatNoticeGroups({ actions: [{ type: 'measurement', valueText: '3 kg m-2', datasetId: 'SMOKE' }] }, lookup)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].titles).toEqual(['HRRR Smoke'])
+  })
+})
+
+describe('chatNoticesHtml and wireChatNotices', () => {
+  let container: HTMLElement
+
+  beforeEach(() => {
+    resetChatNotices()
+    document.body.innerHTML = '<div id="log"></div>'
+    container = document.getElementById('log')!
+  })
+  afterEach(() => resetChatNotices())
+
+  const draw = (msgId: string, groups = chatNoticeGroups({ actions: [load('SMOKE'), load('SMOKE_SFC')] }, lookup)) => {
+    container.innerHTML = `<div data-msg-id="${msgId}">${chatNoticesHtml(msgId, groups)}</div>`
+    return groups
+  }
+
+  it('draws nothing without a notice', () => {
+    expect(chatNoticesHtml('m1', [])).toBe('')
+  })
+
+  it('draws one closed disclosure per wording, named with what it shows', () => {
+    draw('m1')
+    const buttons = container.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    expect(buttons).toHaveLength(1)
+    const button = buttons[0]
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.getAttribute('aria-label')).toBe(
+      'RESEARCH PURPOSES ONLY, for HRRR Smoke and HRRR Smoke Near-Surface. Read full notice',
+    )
+    // The visible words are the name's words (WCAG 2.5.3).
+    expect(button.textContent).toContain('RESEARCH PURPOSES ONLY')
+    expect(button.textContent).toContain('for HRRR Smoke and HRRR Smoke Near-Surface')
+    expect(button.textContent).toContain('Read full notice')
+    const text = document.getElementById(button.getAttribute('aria-controls')!)!
+    expect(text.hidden).toBe(true)
+    expect(text.textContent).toBe(RESEARCH.text)
+    expect(text.getAttribute('lang')).toBe('en')
+  })
+
+  it('keeps the operator\'s words and the titles as text', () => {
+    const groups = chatNoticeGroups({ actions: [load('X')] }, () => ({
+      title: '<img src=x onerror=alert(1)>',
+      dataNotice: { label: '<b>bold</b>', text: '<script>alert(1)</script>', lang: null, icon: 'notice' },
+    }))
+    draw('m1', groups)
+    expect(container.querySelector('img, b, script')).toBeNull()
+    expect(container.textContent).toContain('<b>bold</b>')
+    expect(container.textContent).toContain('<script>alert(1)</script>')
+  })
+
+  it('writes a right-to-left notice right to left', () => {
+    const groups = chatNoticeGroups({ actions: [load('X')] }, () => ({
+      title: 'Rain',
+      dataNotice: { label: 'للأغراض البحثية فقط', text: 'بيانات تجريبية.', lang: 'ar', icon: 'notice' },
+    }))
+    draw('m1', groups)
+    const text = container.querySelector('.chat-notice-text')!
+    expect(text.getAttribute('dir')).toBe('rtl')
+    expect(text.getAttribute('lang')).toBe('ar')
+  })
+
+  it('opens and closes the text on a press, renaming the button', () => {
+    let groups = draw('m1')
+    wireChatNotices(container, () => groups)
+    const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    const text = document.getElementById(button.getAttribute('aria-controls')!)!
+
+    button.click()
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(text.hidden).toBe(false)
+    expect(button.getAttribute('aria-label')).toMatch(/\. Hide full notice$/)
+    expect(button.querySelector('.chat-notice-action')!.textContent).toBe('Hide full notice')
+
+    // A redraw keeps it open.
+    groups = draw('m1')
+    const again = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(again.getAttribute('aria-expanded')).toBe('true')
+    expect(document.getElementById(again.getAttribute('aria-controls')!)!.hidden).toBe(false)
+
+    again.click()
+    expect(again.getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById(again.getAttribute('aria-controls')!)!.hidden).toBe(true)
+  })
+
+  it('keeps each reply\'s line apart', () => {
+    const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
+    container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
+    wireChatNotices(container, () => groups)
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    expect(first.getAttribute('aria-controls')).not.toBe(second.getAttribute('aria-controls'))
+    first.click()
+    expect(first.getAttribute('aria-expanded')).toBe('true')
+    expect(second.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('puts focus back on the button a redraw replaced', () => {
+    draw('m1')
+    container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
+    keepingNoticeFocus(container, () => { draw('m1') })
+    const again = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(document.activeElement).toBe(again)
+  })
+
+  it('leaves focus alone when no notice button had it', () => {
+    container.insertAdjacentHTML('afterend', '<button id="other">Other</button>')
+    const other = document.getElementById('other')!
+    other.focus()
+    draw('m1')
+    keepingNoticeFocus(container, () => { draw('m1') })
+    expect(document.activeElement).toBe(other)
+  })
+})

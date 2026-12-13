@@ -476,6 +476,50 @@ index stores only the title. No such view exists:
   index would need the notice stored at download time, and a stored
   catalog already has it.
 
+**Phase 3a implemented 2026-12-13** (Orbit), the first half of
+[Phase 3](#phase-3--orbit-and-vr), which now letters its steps 3a
+Orbit and 3b VR. Where the code settled something, or differs from
+[the Orbit section](#orbit-phase-3):
+- **The line opens the text in the reply, not the strip.** The section
+  had "**Read it**" expand the strip. An offered dataset is not on the
+  globe, so the strip holds no notice for it; and for one that is,
+  opening the strip under Orbit is what closes Orbit where the two do
+  not both fit (question 26), taking the visitor out of the
+  conversation they were reading. So the line is a disclosure button,
+  as the strip's is, and the operator's text opens under it in its own
+  language and direction. The strip is unchanged and still shows a
+  loaded dataset's notice as before.
+- **The strip's words, nothing new to translate.** The line is the
+  icon, the label and "· for HRRR Smoke", then "Read full notice": the
+  way the strip names a notice that is not the header's, with the same
+  strings (`dataNotice.forDataset`, `dataNotice.toggle.*`). The
+  section's "this dataset carries a notice" sentence was not needed
+  once the line names the dataset, and a reply that offers three
+  datasets would have needed three of it. One line per wording, naming
+  every dataset in the reply that carries it.
+- **Which datasets, read from the app's own actions.** Load and Load
+  frame buttons, a dataset the reply loaded by itself (the `auto-load`
+  path names none in its actions, so the reply now records
+  `autoLoadedDatasetId`), and a measurement card's dataset. The card
+  gains `datasetId`, taken from the measured frame's own options, never
+  from app state, for the reason the card's `dataset` title already
+  is; `docentService` strips it before the result goes to the model,
+  since an internal id in model input invites the model to print it. A
+  card saved in a session before this names no dataset and draws no
+  line, rather than guessing. All three analysis tools reach the card,
+  `probe_value` included.
+- **Load buttons say the label.** A Load button in a reply for a
+  noticed dataset is named "Load HRRR Smoke. Notice: RESEARCH PURPOSES
+  ONLY", as the "Right now" card's is (`dataNotice.loadWithLabel`).
+- **The prompt is unchanged**, so the Communications Clearance route
+  for a prompt change does not fire, and no new LLM call is made.
+- **Not covered: spoken replies.** Orbit's text-to-speech reads the
+  reply's text, and the line is not in it, so a visitor using
+  hands-free voice on an exhibit hears the answer without the caveat.
+  Speaking it means a sentence for the voice path and a decision on
+  when to say it (every reply, or the first per wording). Left for the
+  maintainer.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -1640,7 +1684,9 @@ a fixed line rendered by `chatUI`, not an instruction to the model.**
   doesn't fire.
 
 The line itself: "*RESEARCH PURPOSES ONLY* — this dataset carries a notice.
-**Read it**", where the button expands the strip. No new LLM call is
+**Read it**", where the button expands the strip. (As built in 3a, the
+line names the dataset with the strip's own words and opens the text
+in the reply instead: see the 3a entry at the top.) No new LLM call is
 made, so `docs/AGENT_SDK_EVALUATION.md` and
 `docs/LLM_INTEGRATION_OPPORTUNITIES.md` are unaffected.
 
@@ -2247,6 +2293,11 @@ The app-authored caveat in `chatUI` for load actions and analysis
 results, and the HUD line and text panel in VR, as described above.
 VR waiting until this phase is acceptable to GSL (Shannon, on #548).
 
+- **3a, Orbit.** The app-authored caveat in `chatUI` for load actions
+  and analysis results.
+  *Implemented 2026-12-13; see the 3a entry at the top.*
+- **3b, VR.** The HUD line and text panel.
+
 ### Phase 4 — the notice travels with the data
 
 These are the places a visitor takes the data *off* the page, where a
@@ -2584,6 +2635,7 @@ reviewed it.
 | `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c, 4 |
 | The touch's side effects on STAC (`stac-history.ts`, `stac-builders.ts`) | `Scientific Data Steward`, as a follow-up | 1a |
 | `src-tauri/**` (offline index) | `Desktop App Engineer` | 4 |
+| `docentService.ts`, `docentAnalysisTools.ts` (the measurement card's dataset id, kept out of model input) | `AI-Generated Code Security Auditor` | 3 |
 | Any other code | `Code Reviewer` | all |
 
 The WordPress plugin's `src/Contract/*` regeneration follows 1a, with
@@ -2601,5 +2653,5 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
-| 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
+| 3 | `chatNotice.ts` (3a) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts` and a text panel (3b) |
 | 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |

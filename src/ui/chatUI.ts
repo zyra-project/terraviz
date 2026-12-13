@@ -33,6 +33,8 @@ import { HandsFreeController, isWakeWordConfigured } from './voiceHandsFree'
 import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNoticeOpen, noticeEngineFor, type VoiceNoticeEngine, type VoiceNoticeMode } from './voiceNotice'
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
+import { noticeLabel } from './dataNoticeUI'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, resetChatNotices, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -655,6 +657,7 @@ export function getMessages(): ChatMessage[] {
 export function clearChat(): void {
   messages = []
   actionClickMap.clear()
+  resetChatNotices()
   saveSession()
   renderMessages()
 }
@@ -805,6 +808,15 @@ export function hideChatTrigger(): void {
 
 /** Wire DOM event listeners for the chat panel: trigger, input, send, settings, vision toggle. */
 function wireEvents(): void {
+  // The data notice lines under replies (`chatNotice.ts`): one listener
+  // on the log, so it outlives every redraw of the messages.
+  const log = document.getElementById('chat-messages')
+  if (log) {
+    wireChatNotices(log, (msgId) => {
+      const msg = messages.find(m => m.id === msgId)
+      return msg ? noticeGroupsOf(msg) : []
+    })
+  }
   for (const id of ['chat-trigger', 'browse-chat-btn']) {
     const button = document.getElementById(id)
     button?.addEventListener('click', () => toggleChatFrom(button))
@@ -1979,6 +1991,9 @@ async function handleSend(): Promise<void> {
           const autoAction = chunk.action
           if (autoAction.type === 'load-dataset') {
             callbacks.onLoadDataset(autoAction.datasetId)
+            // No action names it, but its notice belongs under this
+            // reply as an offered dataset's does (`chatNotice.ts`).
+            docentMsg.autoLoadedDatasetId = autoAction.datasetId
             if (!docentMsg.text) {
               const altHint = chunk.alternatives.length > 0 ? t('chat.autoLoad.altHint') : ''
               docentMsg.text = t('chat.autoLoad.message', { title: autoAction.datasetTitle, altHint })
@@ -2187,10 +2202,38 @@ function renderMessages(): void {
     return
   }
 
-  container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  keepingNoticeFocus(container, () => {
+    container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  })
   wireActionButtons(container)
   wireFeedbackButtons(container)
   wireSpeakButtons(container)
+}
+
+/** The catalog by id, rebuilt only when the host hands back a new list. */
+let datasetIndex: { source: readonly Dataset[]; byId: Map<string, Dataset> } | null = null
+
+function datasetById(id: string): Dataset | undefined {
+  const all = callbacks?.getDatasets() ?? []
+  if (!datasetIndex || datasetIndex.source !== all) {
+    datasetIndex = { source: all, byId: new Map(all.map(d => [d.id, d])) }
+  }
+  return datasetIndex.byId.get(id)
+}
+
+/** A reply's data notice lines (`chatNotice.ts`), read from the catalog
+ *  as it is now, so a notice the operator changed shows as changed. */
+function noticeGroupsOf(msg: ChatMessage): ChatNoticeGroup[] {
+  return msg.role === 'docent' ? chatNoticeGroups(msg, datasetById) : []
+}
+
+/** A Load button's name, with the dataset's notice label when it
+ *  carries one, as the "Right now" card's Load button says it. */
+function loadAriaLabel(datasetId: string, title: string): string {
+  const notice = datasetById(datasetId)?.dataNotice
+  return notice
+    ? t('dataNotice.loadWithLabel', { title, label: noticeLabel(notice) })
+    : t('chat.action.load.aria', { title })
 }
 
 /** Render a single chat message as an HTML string with inline action buttons. */
@@ -2215,10 +2258,12 @@ function renderMessage(msg: ChatMessage): string {
          ${ratingHtml}
        </div>`
     : ''
+  const noticesHtml = chatNoticesHtml(msg.id, noticeGroupsOf(msg))
   return `<div class="chat-msg ${roleClass}" data-msg-id="${escapeAttr(msg.id)}">
     <div class="chat-msg-text">${textHtml}</div>
     ${feedbackHtml}
     ${actionsHtml}
+    ${noticesHtml}
   </div>`
 }
 
@@ -2254,6 +2299,15 @@ function updateStreamingMessage(msg: ChatMessage): void {
     } else if (existingActions) {
       existingActions.remove()
     }
+    // The notice lines follow the actions as they stream in, last in
+    // the message.
+    const noticesHtml = chatNoticesHtml(msg.id, noticeGroupsOf(msg))
+    const existingNotices = el.querySelector('.chat-notices')
+    const msgEl = el
+    keepingNoticeFocus(msgEl, () => {
+      if (existingNotices) existingNotices.remove()
+      if (noticesHtml) msgEl.insertAdjacentHTML('beforeend', noticesHtml)
+    })
     wireActionButtons(el)
   }
 }
@@ -2299,7 +2353,7 @@ function renderChatText(
     if (action.datasetId === currentDatasetId) {
       return `<span class="chat-action-btn chat-action-inline chat-action-loaded"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
     }
-    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: action.datasetTitle }))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
+    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeAttr(loadAriaLabel(action.datasetId, action.datasetTitle))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
   })
 
   return { html, inlinedIds }
@@ -2314,7 +2368,7 @@ function renderActions(actions: ChatAction[]): string {
       if (a.datasetId === currentDatasetId) {
         return `<span class="chat-action-btn chat-action-loaded"><span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
       }
-      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: a.datasetTitle }))}">
+      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeAttr(loadAriaLabel(a.datasetId, a.datasetTitle))}">
         <span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span>
         <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span>
       </button>`

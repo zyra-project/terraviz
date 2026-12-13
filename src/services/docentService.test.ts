@@ -2945,6 +2945,27 @@ describe('processMessage — §A6 value tools', () => {
     expect(payload.region).toBe('Alaska')
   })
 
+  it('puts the frame\'s dataset id on the measurement card and keeps it out of the model\'s payload', async () => {
+    // The id is for the app's data-notice caveat under the reply
+    // (`chatNotice.ts`); an internal id in the model's input invites
+    // the model to print it.
+    const { registerAnalysisSource } = await import('./docentAnalysisTools')
+    registerAnalysisSource(frameSource({
+      frame: () => ({
+        snapshot: { data: new Uint8Array(64).fill(200), width: 8, height: 8 },
+        scale: SCALE,
+        options: { ...OPTIONS, datasetId: 'INTERNAL_SMOKE_COLUMN', datasetTitle: 'Wildfire Smoke Overhead' },
+      }),
+    }))
+    const { chunks, round2 } = await runToolCall('find_extremum', { kind: 'max' })
+    const payload = JSON.parse(round2!.find((m: any) => m.role === 'tool').content)
+    expect(payload.dataset).toBe('Wildfire Smoke Overhead')
+    expect(payload.datasetId).toBeUndefined()
+    expect(JSON.stringify(round2)).not.toContain('INTERNAL_SMOKE_COLUMN')
+    const card = chunks.find(c => c.type === 'action' && c.action.type === 'measurement')
+    expect(card && card.type === 'action' && card.action.type === 'measurement' && card.action.datasetId).toBe('INTERNAL_SMOKE_COLUMN')
+  })
+
   it('sends an extremum as a place and a written value, nothing looser', async () => {
     const { registerAnalysisSource } = await import('./docentAnalysisTools')
     registerAnalysisSource(frameSource())

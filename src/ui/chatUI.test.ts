@@ -2260,3 +2260,106 @@ describe('§A6 — the Analyze chip', () => {
     expect(view!.textContent).not.toBe(whole!.textContent)
   })
 })
+
+describe('data notice lines under replies (Phase 3)', () => {
+  const NOTICE = {
+    label: 'RESEARCH PURPOSES ONLY',
+    text: 'Experimental output. Not for decisions about life or property.',
+    lang: 'en',
+    icon: 'research' as const,
+  }
+  const SMOKE = { id: 'SMOKE', title: 'HRRR Smoke', dataNotice: NOTICE }
+  const SST = { id: 'SST', title: 'Sea Surface Temperature', dataNotice: null }
+
+  async function reply(chunks: unknown[], question = 'tell me about smoke'): Promise<void> {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      for (const chunk of chunks) yield chunk as never
+    })
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = question
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+  }
+
+  function start(): MockCallbacks {
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([SMOKE, SST])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+    return cb
+  }
+
+  it('draws a line under a reply that offers a noticed dataset, and names the notice on its Load button', async () => {
+    start()
+    await reply([
+      { type: 'delta', text: 'Try this one.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await until(() => document.querySelector('.chat-notice-toggle') !== null, 'the notice line')
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(toggle.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    expect(toggle.closest('.chat-msg-docent')).not.toBeNull()
+    const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SMOKE"]')!
+    expect(load.getAttribute('aria-label')).toBe('Load HRRR Smoke. Notice: RESEARCH PURPOSES ONLY')
+  })
+
+  it('draws none under a reply whose datasets carry no notice', async () => {
+    start()
+    await reply([
+      { type: 'delta', text: 'Try this one.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SST', datasetTitle: 'Sea Surface Temperature' } },
+      { type: 'done', fallback: false },
+    ])
+    // Anchored on the reply's own Load button, drawn in the same pass.
+    await until(() => document.querySelector('.chat-action-btn[data-dataset-id="SST"]') !== null, 'the Load button')
+    expect(document.querySelector('.chat-notices')).toBeNull()
+    const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SST"]')!
+    expect(load.getAttribute('aria-label')).toBe('Load Sea Surface Temperature')
+  })
+
+  it('draws a line under a measurement of a noticed dataset', async () => {
+    start()
+    await reply([
+      { type: 'delta', text: 'The smoke is worst over Canada.' },
+      { type: 'action', action: { type: 'measurement', valueText: '0.000427 kg m-2', dataset: 'HRRR Smoke', datasetId: 'SMOKE' } },
+      { type: 'done', fallback: false },
+    ], 'where is it worst')
+    await until(() => document.querySelector('.chat-measurement') !== null, 'the measurement card')
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')
+    expect(toggle?.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+  })
+
+  it('draws a line under a reply that loaded a noticed dataset by itself', async () => {
+    const cb = start()
+    await reply([
+      { type: 'auto-load', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' }, alternatives: [] },
+      { type: 'done', fallback: false },
+    ])
+    await until(() => cb.onLoadDataset.mock.calls.length > 0 && document.querySelector('.chat-notice-toggle') !== null, 'the auto-load and its line')
+    expect(cb.onLoadDataset).toHaveBeenCalledWith('SMOKE')
+    expect(getMessages().at(-1)?.autoLoadedDatasetId).toBe('SMOKE')
+  })
+
+  it('keeps an opened line open when the next reply redraws the chat', async () => {
+    start()
+    await reply([
+      { type: 'delta', text: 'Try this one.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await until(() => document.querySelector('.chat-notice-toggle') !== null, 'the notice line')
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    toggle.click()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+
+    // A second reply ends in a full redraw (`renderMessages`).
+    await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+    await until(() => document.querySelector('.chat-notice-toggle') !== toggle, 'the redraw')
+    const again = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(again.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+  })
+})
