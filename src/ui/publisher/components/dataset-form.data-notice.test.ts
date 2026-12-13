@@ -245,32 +245,56 @@ describe('an existing dataset', () => {
     expect(select(root)!.value).toBe('none')
   })
 
-  it('disables No notice for an author over an assigned notice, and says why', async () => {
-    primeDataNotices({ notices: [GSL], role: 'author' })
+  /** Each option's value and whether it can be chosen. */
+  function offered(root: HTMLElement): Record<string, boolean> {
+    return Object.fromEntries(Array.from(select(root)!.options).map(o => [o.value, !o.disabled]))
+  }
+
+  it('disables No notice and every other notice for an author over an assigned notice, and says why', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL], role: 'author' })
     const { root } = await mountReady({
       mode: 'edit',
       initial: row({ data_notice_id: GSL.id, data_notice_decided_at: '2026-12-01T00:00:00Z' }),
     })
-    const none = Array.from(select(root)!.options).find(o => o.value === 'none')!
-    expect(none.disabled).toBe(true)
+    // Replacing a notice needs an editor, as taking it off does
+    // (question 18); keeping the one it shows changes nothing.
+    expect(offered(root)).toEqual({ none: false, [GSL.id]: true, [PROVISIONAL.id]: false })
     const why = root.querySelector('#dataset-data-notice-why')
     expect(why?.textContent).toContain('Only an editor or admin')
-    expect(select(root)!.getAttribute('aria-describedby')).toContain('dataset-data-notice-why')
+    expect(why?.textContent).toContain('No notice or another notice')
+    // Why the choices are closed comes before the general help.
+    expect(select(root)!.getAttribute('aria-describedby')).toBe('dataset-data-notice-why dataset-data-notice-help')
   })
 
-  it('leaves No notice open to an author while nothing shows', async () => {
-    primeDataNotices({ notices: [GSL], role: 'author' })
-    const { root } = await mountReady({ mode: 'edit', initial: row() })
-    const none = Array.from(select(root)!.options).find(o => o.value === 'none')!
-    expect(none.disabled).toBe(false)
+  it('leaves every choice open to an editor over an assigned notice', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL], role: 'editor' })
+    const { root } = await mountReady({
+      mode: 'edit',
+      initial: row({ data_notice_id: GSL.id, data_notice_decided_at: '2026-12-01T00:00:00Z' }),
+    })
+    expect(offered(root)).toEqual({ none: true, [GSL.id]: true, [PROVISIONAL.id]: true })
     expect(root.querySelector('#dataset-data-notice-why')).toBeNull()
   })
 
-  it('disables No notice for an author while the default shows on the undecided dataset', async () => {
-    primeDataNotices({ notices: [GSL], role: 'author', options: { undecided: 'default' } })
+  it('leaves every choice open to an author while nothing shows', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL], role: 'author' })
     const { root } = await mountReady({ mode: 'edit', initial: row() })
-    const none = Array.from(select(root)!.options).find(o => o.value === 'none')!
-    expect(none.disabled).toBe(true)
+    expect(offered(root)).toMatchObject({ none: true, [GSL.id]: true, [PROVISIONAL.id]: true })
+    expect(root.querySelector('#dataset-data-notice-why')).toBeNull()
+  })
+
+  it('leaves an author only the default while it shows on the undecided dataset, new ones included', async () => {
+    primeDataNotices({ notices: [GSL, PROVISIONAL], role: 'author', options: { undecided: 'default' } })
+    const { root } = await mountReady({ mode: 'edit', initial: row() })
+    expect(offered(root)).toEqual({ undecided: true, none: false, [GSL.id]: true, [PROVISIONAL.id]: false })
+    expect(root.querySelector('#dataset-data-notice-why')?.textContent).toContain('Only an editor or admin')
+    document.body.replaceChildren()
+
+    // A new dataset is undecided until it lands, so the default shows on it.
+    const created = await mountReady({ mode: 'create' })
+    expect(select(created.root)!.value).toBe(GSL.id)
+    expect(offered(created.root)).toEqual({ undecided: true, none: false, [GSL.id]: true, [PROVISIONAL.id]: false })
+    expect(created.root.querySelector('#dataset-data-notice-why')).not.toBeNull()
   })
 
   it('never offers an unreadable entry, unless the dataset holds it', async () => {
@@ -311,12 +335,13 @@ describe('the notice refusals', () => {
     choose(root, 'none')
     save(root)
     await until(() => root.querySelector('#dataset-data-notice-err') !== null, 'the field error')
-    expect(root.querySelector('#dataset-data-notice-err')?.textContent).toContain('Only an editor or admin')
+    expect(root.querySelector('#dataset-data-notice-err')?.textContent).toContain('only an editor or admin can change the notice')
     expect(select(root)!.getAttribute('aria-invalid')).toBe('true')
     // Described by the sentence, not by the box holding a button too.
     const describedBy = select(root)!.getAttribute('aria-describedby')!.split(' ')
-    expect(describedBy).toContain('dataset-data-notice-err-message')
-    expect(root.querySelector('#dataset-data-notice-err-message')?.textContent).toContain('Only an editor or admin')
+    // The refusal first, since a description's end can go unheard.
+    expect(describedBy[0]).toBe('dataset-data-notice-err-message')
+    expect(root.querySelector('#dataset-data-notice-err-message')?.textContent).toContain('Nothing was saved')
     const licensing = root.querySelector<HTMLElement>('#ds-section-licensing')!
     expect(licensing.style.display).not.toBe('none')
     expect(root.querySelector('.publisher-form-notice-save-again')).toBeNull()

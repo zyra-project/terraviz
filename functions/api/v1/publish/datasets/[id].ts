@@ -15,13 +15,15 @@
  *       notice: an id, or `"none"` for "No notice"; `null` takes an
  *       assigned notice off and otherwise changes nothing. Taking a
  *       notice off where one showed (the default an undecided dataset
- *       shows included) needs an editor or admin signed in as
- *       themselves, else 403 on that field (a service token never
- *       may). An entry that shows visitors nothing is refused (400
- *       `unreadable`) unless the dataset already holds it, and a write
- *       whose notice moved between the server's own read and its write
- *       in this request is refused 409 `concurrent_update`, with
- *       nothing written; sending it again is safe. The audit row,
+ *       shows included), or replacing it with another entry, needs an
+ *       editor or admin signed in as themselves, else 403 on that
+ *       field (a service token never may; question 18). An entry that
+ *       shows visitors nothing is refused (400 `unreadable`) unless
+ *       the dataset already holds it, and a write whose notice moved
+ *       between the server's own read and its write in this request is
+ *       refused with nothing written, 403 if the choice now takes off
+ *       or replaces what the dataset shows, else 409
+ *       `concurrent_update`; sending it again is safe. The audit row,
  *       written in the write's own batch with the categories, keywords
  *       and tags, so all of them land together or none does, carries
  *       the notice the row resolves to after the write; the
@@ -35,8 +37,8 @@
  *       in which case the write and its audit row stand. A write that changed no row
  *       for another reason is refused 409 (`concurrent_update` from a
  *       guard or the closing check, `transcoding_in_progress`) or 403
- *       when the notice re-check finds the caller may no longer take a
- *       notice off.
+ *       when the notice re-check finds the caller may no longer make
+ *       the choice (it would take off or replace the notice shown).
  *
  * DELETE → Hard-delete a non-published row (drafts + retracted).
  *       409 `published` for live rows (retract first) and

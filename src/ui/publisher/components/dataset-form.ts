@@ -44,7 +44,7 @@ import {
   entryAsNotice,
   fetchDataNoticeLibrary,
   noticeShownFor,
-  roleMayRemoveNotice,
+  roleMayChangeNotice,
   undecidedShows,
   type DataNoticeLibrary,
 } from '../data-notice-library'
@@ -1520,14 +1520,16 @@ function licensingCard(state: FormState, update: () => void): HTMLElement {
  *   write can make a dataset undecided again.
  * - **An author** cannot take a notice off a dataset that shows one
  *   (its assigned notice, or the default an undecided dataset shows),
- *   so *No notice* is disabled there and the help says why. The server
- *   decides; an unknown role disables nothing.
+ *   nor change it to another entry (question 18), so *No notice* and
+ *   every other entry are disabled there and the help says why. The
+ *   notice it shows stays open, since choosing it changes nothing
+ *   visitors see. The server decides; an unknown role disables nothing.
  * - **An entry the library cannot read** shows visitors nothing, so it
  *   cannot be chosen, unless the dataset already holds it.
  * - **The refusals** arrive on `data_notice_id`: `forbidden` (taking a
- *   notice off) and `concurrent_update`, where the form offers to save
- *   again rather than reload, since the race was in the server's own
- *   read and a reload would discard the edit.
+ *   notice off or replacing it) and `concurrent_update`, where the form
+ *   offers to save again rather than reload, since the race was in the
+ *   server's own read and a reload would discard the edit.
  */
 /** The notice field's *Save again*, which goes once its save lands:
  *  focus then moves to the field's select rather than to the page. */
@@ -1552,10 +1554,10 @@ function dataNoticeField(
   label.textContent = t('publisher.datasetForm.field.dataNotice')
   wrap.appendChild(label)
 
-  // What visitors saw before this save: the removal gate's question.
+  // What visitors saw before this save: the change gate's question.
   const shownBefore = noticeShownFor(state.noticeChoiceSaved, library)
   const authorBlocked =
-    library.role != null && !roleMayRemoveNotice(library.role) && shownBefore !== null
+    library.role != null && !roleMayChangeNotice(library.role) && shownBefore !== null
 
   const select = document.createElement('select')
   select.id = id
@@ -1590,7 +1592,7 @@ function dataNoticeField(
         : entry.isDefault
           ? t('publisher.datasetForm.dataNotice.defaultEntry', { label: entry.label })
           : entry.label,
-      unreadable && entry.id !== state.noticeChoiceSaved,
+      (unreadable && entry.id !== state.noticeChoiceSaved) || (authorBlocked && entry.id !== shownBefore?.id),
       bare ? entry.lang : '',
     )
   }
@@ -1615,7 +1617,7 @@ function dataNoticeField(
     const why = document.createElement('p')
     why.id = `${id}-why`
     why.className = 'publisher-form-help'
-    why.textContent = t('publisher.datasetForm.dataNotice.authorCannotRemove')
+    why.textContent = t('publisher.datasetForm.dataNotice.authorCannotChange')
     describedBy.push(why.id)
     wrap.append(select, help, why)
   } else {
@@ -1638,7 +1640,7 @@ function dataNoticeField(
       error.code === 'concurrent_update'
         ? t('publisher.datasetForm.dataNotice.concurrentUpdate')
         : error.code === 'forbidden'
-          ? t('publisher.datasetForm.dataNotice.forbidden')
+          ? t('publisher.datasetForm.dataNotice.forbiddenChange')
           : error.message
     err.appendChild(message)
     if (error.code === 'concurrent_update') {
@@ -1658,7 +1660,10 @@ function dataNoticeField(
     }
     wrap.appendChild(err)
   }
-  select.setAttribute('aria-describedby', describedBy.join(' '))
+  // Most pressing first (the refusal, then why choices are closed,
+  // then the general help): VoiceOver reads a description as a delayed
+  // hint, and not at all with hints off, so the end may go unheard.
+  select.setAttribute('aria-describedby', [...describedBy].reverse().join(' '))
 
   // What visitors will see: the strip itself, or a sentence saying
   // there is nothing to see.
