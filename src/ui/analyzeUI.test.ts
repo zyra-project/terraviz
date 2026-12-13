@@ -67,6 +67,7 @@ function makeSource(over: Partial<AnalyzeSource> = {}): AnalyzeSource {
     visibleBounds: () => ({ n: 85, s: 5, w: -175, e: -20 }),
     display: () => DEFAULT_DISPLAY,
     datasetTitle: () => 'Wildfire Smoke Overhead',
+    dataNotice: () => null,
     datasetId: () => 'INTERNAL_SMOKE_COLUMN',
     ...over,
   }
@@ -344,19 +345,29 @@ describe('export button', () => {
     URL.createObjectURL = original
   })
 
-  it('writes the data notice the source gives into the file', async () => {
+  it('writes the data notice the source gives into the file, legible in Excel', async () => {
     const spy = vi.fn()
-    const original = URL.createObjectURL
-    URL.createObjectURL = spy.mockReturnValue('blob:x')
-    URL.revokeObjectURL = () => {}
-    initAnalyzeUI(makeSource({
-      dataNotice: () => ({ label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' }),
-    }))
-    openAnalyzeUI()
-    ;(document.querySelector('.analyze-export') as HTMLButtonElement).click()
-    const csv = await (spy.mock.calls[0][0] as Blob).text()
-    expect(csv).toContain('data_notice_label,RESEARCH PURPOSES ONLY\r\ndata_notice,Not for decisions.\r\n')
-    URL.createObjectURL = original
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    try {
+      URL.createObjectURL = spy.mockReturnValue('blob:x')
+      URL.revokeObjectURL = () => {}
+      initAnalyzeUI(makeSource({
+        dataNotice: () => ({ label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' }),
+      }))
+      openAnalyzeUI()
+      ;(document.querySelector('.analyze-export') as HTMLButtonElement).click()
+      const bytes = new Uint8Array(await (spy.mock.calls[0][0] as Blob).arrayBuffer())
+      // A UTF-8 byte order mark, so Excel does not read the file in the
+      // ANSI code page and garble a notice in another script.
+      expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf])
+      const csv = new TextDecoder().decode(bytes)
+      expect(csv.startsWith('dataset,Wildfire Smoke Overhead\r\n')).toBe(true)
+      expect(csv).toContain('data_notice_label,RESEARCH PURPOSES ONLY\r\ndata_notice,Not for decisions.\r\n')
+    } finally {
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+    }
   })
 })
 

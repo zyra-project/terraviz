@@ -40,6 +40,7 @@ import JSZip from 'jszip'
 import type { Dataset } from '../types'
 import type { DataNotice } from '../types/data-notice'
 import { t } from '../i18n'
+import { formatDate } from '../i18n/format'
 import { buildDatasetShareUrl } from './shareService'
 import {
   expandFrameAssets,
@@ -385,16 +386,6 @@ export async function buildZip(
   let bytesWritten = 0
   let assetsDone = 0
 
-  // The notice goes in first, so an archive lister that keeps the
-  // writer's order (`unzip -l`) shows it ahead of the data. It is not
-  // counted in `bytesWritten`, which, like the manifest, measures data:
-  // an archive holding only a notice is refused below like one holding
-  // only a manifest.
-  const notice = dataset.dataNotice ?? null
-  if (notice) {
-    zip.file(NOTICE_FILENAME, buildNoticeFile(notice, dataset.title, buildDatasetShareUrl(dataset)))
-  }
-
   // "Primary-equivalent" — the asset role that, if absent, means the
   // archive is meaningless. The `primary` kind is the default, but
   // frame-mode datasets replace the rendered primary with their
@@ -524,6 +515,17 @@ export async function buildZip(
     )
   }
 
+  // The data notice, written with the manifest and dated from the same
+  // moment, so the two files agree on when the download happened. Like
+  // the manifest it is not counted in `bytesWritten`, which measures
+  // data: the check above has already refused an archive that would
+  // hold only these two.
+  const downloadedAt = new Date()
+  const notice = dataset.dataNotice ?? null
+  if (notice) {
+    zip.file(NOTICE_FILENAME, buildNoticeFile(notice, dataset.title, buildDatasetShareUrl(dataset), downloadedAt))
+  }
+
   // Manifest — describes the archive's contents, the source-of-
   // truth provenance per asset, and any failures so the user can
   // tell at a glance whether their archive is complete.
@@ -531,7 +533,7 @@ export async function buildZip(
     datasetId: dataset.id,
     title: dataset.title,
     format: dataset.format,
-    downloadedAt: new Date().toISOString(),
+    downloadedAt: downloadedAt.toISOString(),
     framesDigest: dataset.frames?.framesDigest,
     ...(notice ? { dataNotice: { label: notice.label, text: notice.text, lang: notice.lang } } : {}),
     notes: buildManifestNotes(manifestEntries, dataset),
@@ -628,21 +630,31 @@ function buildManifestNotes(entries: ReadonlyArray<ManifestEntry>, dataset: Data
 }
 
 /**
- * The text of `NOTICE.txt`: the notice as the page shows it, then
- * which dataset it came with and where that dataset lives.
+ * The text of `NOTICE.txt`: the notice as the page showed it, then
+ * which dataset it came with, when, and where to check it is current.
  *
  * - **The operator's words verbatim.** The label (or the app's
  *   translated "Data notice" for a notice without one, as on the
  *   page) and the full text, untouched: the reader parse has already
- *   made the text one paragraph, and a hard wrap here would break
- *   words in scripts that do not separate them with spaces. An editor
- *   wraps it.
- * - **The framing in the visitor's language**, as the page's framing
- *   is: the person who chose the download reads it first. The
- *   operator's words stay in the notice's own language.
+ *   made the text one paragraph. It is not hard-wrapped, even though
+ *   older Windows Notepad opens with word wrap off and shows it as one
+ *   long line: a hard wrap breaks words in scripts that do not
+ *   separate them with spaces, leaves ragged fragments when someone
+ *   enlarges the font in an editor that does wrap, and splits
+ *   sentences for a screen reader reading line by line.
+ * - **The framing line in the visitor's language**, as the page's
+ *   framing is: the person who chose the download reads it first. It
+ *   says the notice *was shown* with the dataset on a date, not that
+ *   it applies to the data, which would be the app adding a claim to
+ *   the operator's words; and since the operator may reword or remove
+ *   the notice later, it points to the page to check.
  * - **The link back** is the dataset's share link, the same one Share
- *   gives, so whoever receives the folder can find the page where the
- *   notice is kept current.
+ *   gives.
+ * - **Not marked:** the notice's language and direction. A plain-text
+ *   file has nowhere to say either, so a screen reader reads it in its
+ *   default voice and an always left-to-right editor lays a
+ *   right-to-left notice out left to right. `manifest.json` keeps
+ *   `lang` for a script that needs it.
  * - **A UTF-8 byte order mark and CRLF line endings.** Neither is
  *   needed by a modern editor; both are for older Windows Notepad,
  *   which reads a file without the mark in the machine's ANSI code
@@ -650,17 +662,20 @@ function buildManifestNotes(entries: ReadonlyArray<ManifestEntry>, dataset: Data
  *   A notice is the one file here that must be legible wherever it
  *   lands.
  */
-function buildNoticeFile(notice: DataNotice, title: string, url: string): string {
+function buildNoticeFile(notice: DataNotice, title: string, url: string, downloadedAt: Date): string {
   const heading = notice.label ?? t('dataNotice.label.default')
+  // The month spelled out, so a reader in another country cannot take
+  // 03/04 for the 3rd of April when it was the 4th of March.
+  const date = formatDate(downloadedAt, { year: 'numeric', month: 'long', day: 'numeric' })
   const lines = [
     heading,
     '',
     notice.text,
     '',
-    t('zip.notice.shownWith', { title }),
+    t('zip.notice.shownWith', { title, date }),
     url,
   ]
-  return `﻿${lines.join('\r\n')}\r\n`
+  return `\uFEFF${lines.join('\r\n')}\r\n`
 }
 
 /** Strip filesystem-unfriendly characters from a stem like a dataset

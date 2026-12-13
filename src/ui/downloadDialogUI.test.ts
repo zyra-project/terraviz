@@ -18,6 +18,7 @@ import {
   openDownloadDialog,
 } from './downloadDialogUI'
 import { dataService } from '../services/dataService'
+import { until } from '../test-utils'
 import type { Dataset } from '../types'
 
 function makeDataset(overrides: Partial<Dataset> = {}): Dataset {
@@ -111,28 +112,32 @@ describe('downloadDialogUI — mount + open', () => {
     expect(kinds).toEqual(['legend', 'primary', 'thumbnail'])
   })
 
-  it('lists NOTICE.txt as always included for a dataset with a data notice', async () => {
+  it('says the archive always carries the notice, and makes it the Start button\'s description', async () => {
     restoreDataset = stubDataset(makeDataset({
       dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
     }))
     await openDownloadDialog('DS01', null)
-    await new Promise(r => setTimeout(r, 0))
-    const fixed = Array.from(document.querySelectorAll('.zip-dl-asset-row.disabled'))
-    const names = fixed.map(row => row.querySelector('.zip-dl-asset-name')?.textContent)
-    expect(names).toEqual(['manifest.json', "NOTICE.txt (the dataset's data notice)"])
-    // Not the visitor's to leave out: ticked, disabled, and not a kind
-    // the Start handler reads.
-    const box = fixed[1].querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    expect(box.checked).toBe(true)
-    expect(box.disabled).toBe(true)
-    expect(box.dataset.kind).toBeUndefined()
+    const always = document.getElementById('zip-dl-always')!
+    expect(always.textContent).toBe(
+      'Always included: the notice shown with this dataset (NOTICE.txt), and manifest.json, which lists what the archive holds.')
+    // A sentence, not a disabled checkbox a keyboard user tabs past.
+    expect(always.closest('label, [role="group"]')).toBeNull()
+    // The Start button only renders once the estimate is in; the
+    // description is what everyone who starts a download hears.
+    await until(() => document.getElementById('zip-dl-start')?.hasAttribute('disabled') === false, 'the size estimate')
+    expect(document.getElementById('zip-dl-start')!.getAttribute('aria-describedby')).toBe('zip-dl-always')
   })
 
-  it('lists no NOTICE.txt row for a dataset without one', async () => {
+  it('names only manifest.json for a dataset without a notice', async () => {
     restoreDataset = stubDataset(makeDataset())
     await openDownloadDialog('DS01', null)
-    await new Promise(r => setTimeout(r, 0))
+    // Anchor: the line rendered at all, so the absence below means
+    // something.
+    const always = document.getElementById('zip-dl-always')!
+    expect(always.textContent).toBe('Always included: manifest.json, which lists what the archive holds.')
     expect(document.getElementById('zip-download-dialog')!.textContent).not.toContain('NOTICE.txt')
+    // And no checkbox pretends to be one.
+    expect(document.querySelectorAll('input[type="checkbox"]:disabled')).toHaveLength(0)
   })
 
   it('defaults every asset checkbox to checked', async () => {

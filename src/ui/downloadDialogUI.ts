@@ -241,7 +241,8 @@ function renderDialog(): void {
   const sotNote = primary ? sourceOfTruthMessage(primary.sourceOfTruth) : ''
 
   const sizeRowHtml = renderSizeRow()
-  const assetRowsHtml = renderAssetCheckboxes(dataset)
+  const assetRowsHtml = renderAssetCheckboxes()
+  const alwaysHtml = renderAlwaysIncluded(dataset)
   const actionRowHtml = renderActionRow()
   const progressRowHtml = renderProgressRow()
 
@@ -254,6 +255,7 @@ function renderDialog(): void {
     <p class="zip-dl-dataset">${escapeHtml(dataset.title)}</p>
     ${sotNote ? `<p class="zip-dl-source-note">${escapeHtml(sotNote)}</p>` : ''}
     ${assetRowsHtml}
+    ${alwaysHtml}
     ${sizeRowHtml}
     ${progressRowHtml}
     ${actionRowHtml}
@@ -262,7 +264,7 @@ function renderDialog(): void {
   wireDialogEvents(panel)
 }
 
-function renderAssetCheckboxes(dataset: Dataset): string {
+function renderAssetCheckboxes(): string {
   if (resolvedAssets.length === 0) {
     return `<div class="zip-dl-loading">${tHtml('zip.dialog.loading')}</div>`
   }
@@ -283,21 +285,31 @@ function renderAssetCheckboxes(dataset: Dataset): string {
       totalFrameBytes > 0 ? totalFrameBytes : undefined,
     ))
   }
-  // Manifest is always-on, non-toggleable; shown for clarity.
-  rows.push(alwaysIncludedRow(t('zip.asset.manifest')))
-  // So is a data notice (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4): the
-  // visitor can see before they start that the archive carries it,
-  // and that it is not theirs to leave out.
-  if (dataset.dataNotice) rows.push(alwaysIncludedRow(t('zip.asset.notice')))
   return `<div class="zip-dl-assets" role="group" aria-label="${tAttr('zip.assets.aria')}">${rows.join('')}</div>`
 }
 
-function alwaysIncludedRow(label: string): string {
-  return `<label class="zip-dl-asset-row disabled">
-    <input type="checkbox" checked disabled>
-    <span class="zip-dl-asset-name">${escapeHtml(label)}</span>
-    <span class="zip-dl-asset-size">${tHtml('zip.size.alwaysIncluded')}</span>
-  </label>`
+/** Id of the "Always included" line, which the Start button names as
+ *  its description. */
+const ALWAYS_INCLUDED_ID = 'zip-dl-always'
+
+/**
+ * What every archive carries whatever is ticked: `manifest.json`, and
+ * for a dataset that shows a data notice, `NOTICE.txt`
+ * (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4b), named first because it is
+ * for people and the manifest is for scripts.
+ *
+ * A sentence, not disabled checkboxes in the list (which is what the
+ * manifest used to be). A disabled checkbox cannot take focus, so a
+ * keyboard user tabbing through the dialog never reached it; a screen
+ * reader announced it as "unavailable", which beside the notice reads
+ * as "the notice is unavailable"; and the dimmed row drew its "always
+ * included" below legible contrast and cut a long name with an
+ * ellipsis. The sentence wraps, keeps full contrast, and is the Start
+ * button's description, so everyone who starts a download hears it.
+ */
+function renderAlwaysIncluded(dataset: Dataset): string {
+  const text = dataset.dataNotice ? t('zip.always.noticeAndManifest') : t('zip.always.manifest')
+  return `<p class="zip-dl-always" id="${ALWAYS_INCLUDED_ID}">${escapeHtml(text)}</p>`
 }
 
 function renderAssetCheckbox(kind: AssetKind, label: string, bytes: number | undefined): string {
@@ -362,6 +374,7 @@ function renderActionRow(): string {
     !hasAnySelection()
   return `<div class="zip-dl-actions">
     <button type="button" class="zip-dl-btn-primary" id="zip-dl-start"
+      aria-describedby="${ALWAYS_INCLUDED_ID}"
       ${disabled ? 'disabled' : ''}>${tHtml('zip.action.start')}</button>
   </div>`
 }

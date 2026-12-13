@@ -16,8 +16,9 @@
  *
  * `buildCsvText` is pure so the format is testable without a DOM. The
  * serialisation rules match `src/ui/publisher/analytics-charts.ts`
- * (RFC-4180, CRLF, quote only when needed) rather than importing it —
- * that module is publisher-portal-scoped.
+ * (RFC-4180, CRLF, quote only when needed, a UTF-8 byte order mark on
+ * the saved file) rather than importing it — that module is
+ * publisher-portal-scoped.
  */
 
 import {
@@ -64,9 +65,16 @@ export interface CsvContext {
  * label row is left out for a notice that came without a label rather
  * than filled with the app's translated "Data notice": the keys in
  * this header are fixed English for whatever reads the file, and a
- * value in the visitor's language beside them would be the one cell
- * that changed with the browser's settings. Like `source_units`, the
- * rows appear only when they apply, so a reader finds them by key.
+ * placeholder in the visitor's language would read as the operator's
+ * label. Like `source_units`, the rows appear only when they apply, so
+ * a reader finds them by key.
+ *
+ * Verbatim includes a leading `=`, `+`, `-` or `@`, which a
+ * spreadsheet takes for a formula (`- RESEARCH ONLY -` opens as
+ * `#NAME?`). Today the words are this node's own operator's; prefixing
+ * a quote to defuse it would change them in every other reader. The
+ * plan's Phase 2 list carries the question for peers' notices, which
+ * are untrusted.
  */
 function datasetRows(ctx: CsvContext): Cell[][] {
   const list: Cell[][] = [['dataset', ctx.datasetTitle ?? '']]
@@ -219,10 +227,19 @@ export function buildZonalCsvText(
   return `${rows(head)}\r\n${rows(body)}\r\n`
 }
 
-/** Trigger a browser download. No-op-safe outside a DOM. */
+/**
+ * Trigger a browser download. No-op-safe outside a DOM.
+ *
+ * The file opens with a UTF-8 byte order mark, as the portal's CSVs do:
+ * Excel, which is where a double-clicked CSV goes, reads a file without
+ * one in the machine's ANSI code page, turning `µg m-3`, an accented
+ * title or a data notice in another script into mojibake. The cost is
+ * that a reader decoding plain `utf-8` (Python's `csv` without
+ * `utf-8-sig`) sees the mark on the first key.
+ */
 export function downloadCsv(filename: string, text: string): void {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return
-  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
+  const blob = new Blob(['\uFEFF', text], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

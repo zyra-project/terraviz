@@ -368,28 +368,37 @@ describe('buildZip — data notice', () => {
     return JSZip.loadAsync(await result.blob.arrayBuffer())
   }
 
-  it('puts NOTICE.txt beside the data, first in the archive', async () => {
+  it('puts NOTICE.txt at the root, beside the data', async () => {
     const zip = await zipFor(makeDataset({ slug: 'hrrr-smoke', dataNotice: notice }))
-    // Insertion order is what `unzip -l` shows.
-    expect(Object.keys(zip.files)).toEqual([NOTICE_FILENAME, 'video.mp4', 'manifest.json'])
+    expect(Object.keys(zip.files).sort()).toEqual([NOTICE_FILENAME, 'manifest.json', 'video.mp4'])
   })
 
-  it('writes the label, the text, and where the dataset lives', async () => {
+  it('writes the label, the text, when it was shown and where to check it', async () => {
     const zip = await zipFor(makeDataset({ slug: 'hrrr-smoke', title: 'HRRR-Smoke', dataNotice: notice }))
     const bytes = await zip.file(NOTICE_FILENAME)!.async('uint8array')
     // UTF-8 with a byte order mark, so older Notepad does not read it
     // in the ANSI code page.
     expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf])
     const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+    // Dated from the manifest's own timestamp, so the two files agree.
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+    const date = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'long', day: 'numeric' })
+      .format(new Date(manifest.downloadedAt))
     expect(text).toBe(
       '\uFEFF'
       + 'RESEARCH PURPOSES ONLY\r\n'
       + '\r\n'
       + `${notice.text}\r\n`
       + '\r\n'
-      + 'This notice is shown with “HRRR-Smoke”, the dataset in this archive, at:\r\n'
+      + `This notice was shown with the dataset “HRRR-Smoke” when it was downloaded on ${date}. `
+      + 'To see whether the notice has changed since, visit the dataset\'s page:\r\n'
       + `${window.location.origin}/dataset/hrrr-smoke\r\n`,
     )
+  })
+
+  it('spells the month out, so 03/04 cannot be read either way', () => {
+    const text = buildNoticeFile(notice, 'T', 'https://node.example/dataset/x', new Date(2026, 2, 4, 12))
+    expect(text).toContain('downloaded on March 4, 2026.')
   })
 
   it('records the notice in manifest.json for a script reading the archive', async () => {
@@ -406,7 +415,7 @@ describe('buildZip — data notice', () => {
   })
 
   it('heads a notice without a label with the page\'s "Data notice"', () => {
-    const text = buildNoticeFile({ ...notice, label: null }, 'HRRR-Smoke', 'https://node.example/dataset/x')
+    const text = buildNoticeFile({ ...notice, label: null }, 'HRRR-Smoke', 'https://node.example/dataset/x', new Date())
     expect(text.split('\r\n')[0]).toBe('\uFEFFData notice')
     expect(text).toContain(notice.text)
   })
@@ -415,7 +424,7 @@ describe('buildZip — data notice', () => {
     // A hard wrap would break words in scripts that do not separate
     // them with spaces; an editor wraps the paragraph instead.
     const long = { ...notice, label: 'ملاحظة', text: 'نص '.repeat(400).trim(), lang: 'ar' }
-    const lines = buildNoticeFile(long, 'T', 'https://node.example/dataset/x').split('\r\n')
+    const lines = buildNoticeFile(long, 'T', 'https://node.example/dataset/x', new Date()).split('\r\n')
     expect(lines[0]).toBe('\uFEFFملاحظة')
     expect(lines[2]).toBe(long.text)
   })
