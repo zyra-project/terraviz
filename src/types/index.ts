@@ -629,11 +629,12 @@ export interface ChatMessage {
   role: ChatRole
   text: string
   actions?: ChatAction[]
-  /** A dataset the reply loaded by itself (an `auto-load`), which no
-   *  action names: the reply's text says it is loading, and its data
-   *  notice belongs under the reply as an offered one's does
+  /** Datasets the reply offered, loaded or measured that no action on
+   *  it names: one it loaded by itself (an `auto-load`, which has no
+   *  action), and those whose actions the chat removed when the visitor
+   *  pressed Load. Kept so the reply's data notice line stays
    *  (`chatNotice.ts`). */
-  autoLoadedDatasetId?: string
+  noticeDatasetIds?: string[]
   timestamp: number
   /** LLM context that produced this response (docent messages only, in-memory only) */
   llmContext?: LLMContextSnapshot

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatAction } from '../types'
 import type { DataNotice } from '../types/data-notice'
 import {
@@ -9,10 +9,20 @@ import {
   chatNoticesHtml,
   keepingNoticeFocus,
   noticedDatasetIds,
+  noticeHasFocus,
+  replaceNoticeBlock,
   resetChatNotices,
   wireChatNotices,
   type ChatNoticeDataset,
 } from './chatNotice'
+
+// Every wording shares one short key here, so a test that still sees
+// two lines proves the grouping compares wordings whole: the short key
+// is a hash, and two wordings can share one.
+vi.mock('./dataNoticeUI', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./dataNoticeUI')>()),
+  noticeWordingKey: () => 'same-key',
+}))
 
 const RESEARCH: DataNotice = {
   label: 'RESEARCH PURPOSES ONLY',
@@ -33,9 +43,9 @@ const lookup = (id: string) => CATALOG[id]
 const load = (datasetId: string): ChatAction => ({ type: 'load-dataset', datasetId, datasetTitle: CATALOG[datasetId]?.title ?? datasetId })
 
 describe('noticedDatasetIds', () => {
-  it('reads Load, Load frame, measurement and auto-load, each once, in order', () => {
+  it('reads kept ids, Load, Load frame and measurement, each once, in order', () => {
     const ids = noticedDatasetIds({
-      autoLoadedDatasetId: 'RAIN',
+      noticeDatasetIds: ['RAIN'],
       actions: [
         load('SMOKE'),
         { type: 'fly-to', lat: 1, lon: 2 },
@@ -62,6 +72,15 @@ describe('chatNoticeGroups', () => {
 
   it('skips a dataset the catalog no longer has', () => {
     expect(chatNoticeGroups({ actions: [load('GONE')] }, lookup)).toEqual([])
+  })
+
+  it('draws two wordings as two lines even when their short keys match', () => {
+    const groups = chatNoticeGroups({ actions: [load('A'), load('B')] }, (id) => ({
+      title: id,
+      dataNotice: { ...RESEARCH, text: id === 'A' ? 'First wording.' : 'Second wording.' },
+    }))
+    expect(groups).toHaveLength(2)
+    expect(groups.map(g => g.titles)).toEqual([['A'], ['B']])
   })
 
   it('names a measured dataset', () => {
@@ -106,7 +125,7 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     const text = document.getElementById(button.getAttribute('aria-controls')!)!
     expect(text.hidden).toBe(true)
     expect(text.textContent).toBe(RESEARCH.text)
-    expect(text.getAttribute('lang')).toBe('en')
+    expect(text.querySelector('.chat-notice-body')!.getAttribute('lang')).toBe('en')
   })
 
   it('keeps the operator\'s words and the titles as text', () => {
@@ -126,9 +145,12 @@ describe('chatNoticesHtml and wireChatNotices', () => {
       dataNotice: { label: 'للأغراض البحثية فقط', text: 'بيانات تجريبية.', lang: 'ar', icon: 'notice' },
     }))
     draw('m1', groups)
-    const text = container.querySelector('.chat-notice-text')!
-    expect(text.getAttribute('dir')).toBe('rtl')
-    expect(text.getAttribute('lang')).toBe('ar')
+    // The words carry their own direction; the wrapper keeps the
+    // reply's, so its rule sits on the same edge as the button's bar.
+    const body = container.querySelector('.chat-notice-body')!
+    expect(body.getAttribute('dir')).toBe('rtl')
+    expect(body.getAttribute('lang')).toBe('ar')
+    expect(container.querySelector('.chat-notice-text')!.hasAttribute('dir')).toBe(false)
   })
 
   it('opens and closes the text on a press, renaming the button', () => {
@@ -165,11 +187,23 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(second.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('opens once when wired twice', () => {
+    const groups = draw('m1')
+    wireChatNotices(container, () => groups)
+    wireChatNotices(container, () => groups)
+    const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    button.click()
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+  })
+
   it('puts focus back on the button a redraw replaced', () => {
     draw('m1')
-    container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
-    keepingNoticeFocus(container, () => { draw('m1') })
+    const before = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    before.focus()
+    expect(noticeHasFocus(container)).toBe(true)
+    expect(keepingNoticeFocus(container, () => { draw('m1') })).toBe(true)
     const again = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(again).not.toBe(before)
     expect(document.activeElement).toBe(again)
   })
 
@@ -178,7 +212,65 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     const other = document.getElementById('other')!
     other.focus()
     draw('m1')
-    keepingNoticeFocus(container, () => { draw('m1') })
+    expect(noticeHasFocus(container)).toBe(false)
+    expect(keepingNoticeFocus(container, () => { draw('m1') })).toBe(false)
     expect(document.activeElement).toBe(other)
+  })
+})
+
+describe('replaceNoticeBlock', () => {
+  let msg: HTMLElement
+
+  beforeEach(() => {
+    resetChatNotices()
+    document.body.innerHTML = '<div id="msg"><div class="chat-msg-text">Hi</div></div>'
+    msg = document.getElementById('msg')!
+  })
+  afterEach(() => resetChatNotices())
+
+  const html = (ids: string[]) => chatNoticesHtml('m1', chatNoticeGroups({ actions: ids.map(load) }, lookup))
+
+  it('adds the block last, and leaves it alone while the markup is the same', () => {
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    const block = msg.querySelector(':scope > .chat-notices')
+    expect(block).not.toBeNull()
+    expect(msg.lastElementChild).toBe(block)
+
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    expect(msg.querySelector(':scope > .chat-notices')).toBe(block)
+  })
+
+  it('replaces the block when the markup changes, keeping focus on its line', () => {
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    const block = msg.querySelector(':scope > .chat-notices')!
+    block.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
+
+    replaceNoticeBlock(msg, html(['SMOKE', 'RAIN']))
+    const next = msg.querySelector(':scope > .chat-notices')!
+    expect(next).not.toBe(block)
+    expect(msg.querySelectorAll('.chat-notices')).toHaveLength(1)
+    expect(next.querySelectorAll('.chat-notice-toggle')).toHaveLength(2)
+    expect(document.activeElement).toBe(next.querySelector('.chat-notice-toggle'))
+  })
+
+  it('recognises a block a full redraw drew, and one a press changed', () => {
+    msg.insertAdjacentHTML('beforeend', html(['SMOKE']))
+    const block = msg.querySelector(':scope > .chat-notices')!
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    expect(msg.querySelector(':scope > .chat-notices')).toBe(block)
+
+    const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
+    wireChatNotices(msg, () => groups)
+    block.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    expect(msg.querySelector(':scope > .chat-notices')).toBe(block)
+    expect(block.querySelector('.chat-notice-toggle')!.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('removes the block when the reply no longer has a notice', () => {
+    replaceNoticeBlock(msg, html(['SMOKE']))
+    replaceNoticeBlock(msg, '')
+    expect(msg.querySelector('.chat-notices')).toBeNull()
+    expect(msg.querySelector('.chat-msg-text')).not.toBeNull()
   })
 })

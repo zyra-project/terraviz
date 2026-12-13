@@ -2270,15 +2270,32 @@ describe('data notice lines under replies (Phase 3)', () => {
   }
   const SMOKE = { id: 'SMOKE', title: 'HRRR Smoke', dataNotice: NOTICE }
   const SST = { id: 'SST', title: 'Sea Surface Temperature', dataNotice: null }
+  const NAME = 'RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice'
+  const OFFER = [
+    { type: 'delta', text: 'Try this one.' },
+    { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+    { type: 'done', fallback: false },
+  ]
 
-  async function reply(chunks: unknown[], question = 'tell me about smoke'): Promise<void> {
+  async function reply(chunks: unknown[], question = 'tell me about smoke', gate?: Promise<void>): Promise<void> {
     const { processMessage } = await import('../services/docentService')
     vi.mocked(processMessage).mockImplementation(async function* () {
-      for (const chunk of chunks) yield chunk as never
+      for (const chunk of chunks) {
+        if (gate && (chunk as { type: string }).type === 'done') await gate
+        yield chunk as never
+      }
     })
     const input = document.getElementById('chat-input') as HTMLTextAreaElement
     input.value = question
     ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+  }
+
+  /** Waits for the `n`th reply to finish: its full redraw is done. */
+  function finished(cb: MockCallbacks, n = 1): Promise<void> {
+    return until(
+      () => cb.announce.mock.calls.filter(([m]) => m === 'Docent responded').length >= n,
+      `reply ${n} to finish`,
+    )
   }
 
   function start(): MockCallbacks {
@@ -2291,44 +2308,64 @@ describe('data notice lines under replies (Phase 3)', () => {
   }
 
   it('draws a line under a reply that offers a noticed dataset, and names the notice on its Load button', async () => {
-    start()
-    await reply([
-      { type: 'delta', text: 'Try this one.' },
-      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
-      { type: 'done', fallback: false },
-    ])
-    await until(() => document.querySelector('.chat-notice-toggle') !== null, 'the notice line')
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
     const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
-    expect(toggle.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    expect(toggle.getAttribute('aria-label')).toBe(NAME)
     expect(toggle.closest('.chat-msg-docent')).not.toBeNull()
     const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SMOKE"]')!
     expect(load.getAttribute('aria-label')).toBe('Load HRRR Smoke. Notice: RESEARCH PURPOSES ONLY')
   })
 
   it('draws none under a reply whose datasets carry no notice', async () => {
-    start()
+    const cb = start()
     await reply([
       { type: 'delta', text: 'Try this one.' },
       { type: 'action', action: { type: 'load-dataset', datasetId: 'SST', datasetTitle: 'Sea Surface Temperature' } },
       { type: 'done', fallback: false },
     ])
-    // Anchored on the reply's own Load button, drawn in the same pass.
-    await until(() => document.querySelector('.chat-action-btn[data-dataset-id="SST"]') !== null, 'the Load button')
+    await finished(cb)
+    expect(document.querySelector('.chat-action-btn[data-dataset-id="SST"]')).not.toBeNull()
     expect(document.querySelector('.chat-notices')).toBeNull()
     const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SST"]')!
     expect(load.getAttribute('aria-label')).toBe('Load Sea Surface Temperature')
   })
 
+  it('keeps the line when the Load button is drawn inside the reply\'s text', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'Try <<LOAD:SMOKE>> for today.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(document.querySelector('.chat-action-inline[data-dataset-id="SMOKE"]')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
   it('draws a line under a measurement of a noticed dataset', async () => {
-    start()
+    const cb = start()
     await reply([
       { type: 'delta', text: 'The smoke is worst over Canada.' },
       { type: 'action', action: { type: 'measurement', valueText: '0.000427 kg m-2', dataset: 'HRRR Smoke', datasetId: 'SMOKE' } },
       { type: 'done', fallback: false },
     ], 'where is it worst')
-    await until(() => document.querySelector('.chat-measurement') !== null, 'the measurement card')
-    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')
-    expect(toggle?.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice')
+    await finished(cb)
+    expect(document.querySelector('.chat-measurement')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
+  it('draws a line under a Load frame button for a noticed dataset', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'Here is the latest frame.' },
+      { type: 'action', action: { type: 'load-frame', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke', frameQuery: 'latest', displayName: 'HRRR Smoke, latest' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(document.querySelector('.chat-action-frame')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
   })
 
   it('draws a line under a reply that loaded a noticed dataset by itself', async () => {
@@ -2337,29 +2374,75 @@ describe('data notice lines under replies (Phase 3)', () => {
       { type: 'auto-load', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' }, alternatives: [] },
       { type: 'done', fallback: false },
     ])
-    await until(() => cb.onLoadDataset.mock.calls.length > 0 && document.querySelector('.chat-notice-toggle') !== null, 'the auto-load and its line')
+    await finished(cb)
     expect(cb.onLoadDataset).toHaveBeenCalledWith('SMOKE')
-    expect(getMessages().at(-1)?.autoLoadedDatasetId).toBe('SMOKE')
+    expect(getMessages().at(-1)?.noticeDatasetIds).toEqual(['SMOKE'])
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
   })
 
-  it('keeps an opened line open when the next reply redraws the chat', async () => {
-    start()
-    await reply([
-      { type: 'delta', text: 'Try this one.' },
-      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
-      { type: 'done', fallback: false },
-    ])
-    await until(() => document.querySelector('.chat-notice-toggle') !== null, 'the notice line')
+  it('keeps the line after Load is pressed, through the next redraw', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SMOKE"]')!.click()
+    expect(cb.onLoadDataset).toHaveBeenCalledWith('SMOKE')
+    const offered = getMessages().find(m => m.role === 'docent')!
+    expect(offered.actions).toBeUndefined()
+    expect(offered.noticeDatasetIds).toEqual(['SMOKE'])
+
+    await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+    await finished(cb, 2)
     const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(toggle.closest('.chat-msg')?.getAttribute('data-msg-id')).toBe(offered.id)
+  })
+
+  it('leaves the line in place while the reply streams on after it', async () => {
+    const cb = start()
+    const removed: Node[] = []
+    const observer = new MutationObserver((records) => {
+      for (const r of records) r.removedNodes.forEach(n => { if (n instanceof Element && n.classList.contains('chat-notices')) removed.push(n) })
+    })
+    observer.observe(document.getElementById('chat-messages')!, { childList: true, subtree: true })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    await reply([
+      { type: 'delta', text: 'Try ' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'delta', text: 'this ' },
+      { type: 'delta', text: 'one, ' },
+      { type: 'delta', text: 'today.' },
+      { type: 'done', fallback: false },
+    ], 'tell me about smoke', gate)
+    try {
+      await until(() => document.querySelector('.chat-msg-docent .chat-msg-text')?.textContent?.includes('today.') === true, 'the last token')
+      await Promise.resolve()
+      expect(document.querySelectorAll('.chat-notices')).toHaveLength(1)
+      expect(removed).toHaveLength(0)
+    } finally {
+      observer.disconnect()
+      release()
+    }
+    await finished(cb)
+  })
+
+  it('opens the text on a press, renaming the button, and keeps it open and focused through the next reply', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    toggle.focus()
     toggle.click()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Hide full notice')
     expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
 
     // A second reply ends in a full redraw (`renderMessages`).
     await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
-    await until(() => document.querySelector('.chat-notice-toggle') !== toggle, 'the redraw')
+    await finished(cb, 2)
     const again = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(again).not.toBe(toggle)
     expect(again.getAttribute('aria-expanded')).toBe('true')
     expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+    expect(document.activeElement).toBe(again)
   })
 })

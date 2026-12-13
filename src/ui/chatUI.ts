@@ -34,7 +34,7 @@ import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNotice
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
 import { noticeLabel } from './dataNoticeUI'
-import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, resetChatNotices, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, replaceNoticeBlock, resetChatNotices, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -1993,7 +1993,7 @@ async function handleSend(): Promise<void> {
             callbacks.onLoadDataset(autoAction.datasetId)
             // No action names it, but its notice belongs under this
             // reply as an offered dataset's does (`chatNotice.ts`).
-            docentMsg.autoLoadedDatasetId = autoAction.datasetId
+            docentMsg.noticeDatasetIds = [autoAction.datasetId]
             if (!docentMsg.text) {
               const altHint = chunk.alternatives.length > 0 ? t('chat.autoLoad.altHint') : ''
               docentMsg.text = t('chat.autoLoad.message', { title: autoAction.datasetTitle, altHint })
@@ -2228,7 +2228,10 @@ function noticeGroupsOf(msg: ChatMessage): ChatNoticeGroup[] {
 }
 
 /** A Load button's name, with the dataset's notice label when it
- *  carries one, as the "Right now" card's Load button says it. */
+ *  carries one, as the "Right now" card's Load button says it. Written
+ *  into the attribute with `escapeHtml`, not `escapeAttr`, which leaves
+ *  `&` alone, so a label holding "&lt;" would be heard decoded while
+ *  the line under the reply shows it as written. */
 function loadAriaLabel(datasetId: string, title: string): string {
   const notice = datasetById(datasetId)?.dataNotice
   return notice
@@ -2291,23 +2294,21 @@ function updateStreamingMessage(msg: ChatMessage): void {
     const existingActions = el.querySelector('.chat-actions')
     if (remaining?.length) {
       const actionsHtml = renderActions(remaining)
+      const notices = el.querySelector(':scope > .chat-notices')
       if (existingActions) {
         existingActions.outerHTML = actionsHtml
+      } else if (notices) {
+        // The notice lines stay last in the message.
+        notices.insertAdjacentHTML('beforebegin', actionsHtml)
       } else {
         el.insertAdjacentHTML('beforeend', actionsHtml)
       }
     } else if (existingActions) {
       existingActions.remove()
     }
-    // The notice lines follow the actions as they stream in, last in
-    // the message.
-    const noticesHtml = chatNoticesHtml(msg.id, noticeGroupsOf(msg))
-    const existingNotices = el.querySelector('.chat-notices')
-    const msgEl = el
-    keepingNoticeFocus(msgEl, () => {
-      if (existingNotices) existingNotices.remove()
-      if (noticesHtml) msgEl.insertAdjacentHTML('beforeend', noticesHtml)
-    })
+    // The notice lines follow the actions as they stream in, replaced
+    // only when they change, not on every token (`replaceNoticeBlock`).
+    replaceNoticeBlock(el, chatNoticesHtml(msg.id, noticeGroupsOf(msg)))
     wireActionButtons(el)
   }
 }
@@ -2353,7 +2354,7 @@ function renderChatText(
     if (action.datasetId === currentDatasetId) {
       return `<span class="chat-action-btn chat-action-inline chat-action-loaded"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
     }
-    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeAttr(loadAriaLabel(action.datasetId, action.datasetTitle))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
+    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(action.datasetId, action.datasetTitle))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
   })
 
   return { html, inlinedIds }
@@ -2368,7 +2369,7 @@ function renderActions(actions: ChatAction[]): string {
       if (a.datasetId === currentDatasetId) {
         return `<span class="chat-action-btn chat-action-loaded"><span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
       }
-      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeAttr(loadAriaLabel(a.datasetId, a.datasetTitle))}">
+      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(a.datasetId, a.datasetTitle))}">
         <span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span>
         <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span>
       </button>`
@@ -2553,10 +2554,17 @@ function wireActionButtons(container: Element): void {
           actionClickMap.set(msgId, clicks)
         }
 
-        // Remove action cards from this message after loading
+        // Remove action cards from this message after loading, keeping
+        // the datasets they named for the reply's notice lines
+        // (`chatNotice.ts`), which the strip alone would otherwise
+        // carry for the one loaded.
         if (msgId) {
           const msg = messages.find(m => m.id === msgId)
-          if (msg) delete msg.actions
+          if (msg) {
+            const named = noticedDatasetIds(msg)
+            if (named.length > 0) msg.noticeDatasetIds = named
+            delete msg.actions
+          }
         }
         const actionsEl = btn.closest('.chat-actions')
         actionsEl?.remove()
@@ -2923,7 +2931,10 @@ function hideTyping(): void {
 /** Scroll the chat message container to the bottom. */
 function scrollToBottom(): void {
   const container = document.getElementById('chat-messages')
-  if (container) {
+  // A visitor on a reply's notice line, which a redraw just handed back
+  // to them (`keepingNoticeFocus`), keeps their place: scrolling to the
+  // bottom would carry their focus out of view.
+  if (container && !noticeHasFocus(container)) {
     requestAnimationFrame(() => {
       container.scrollTop = container.scrollHeight
     })

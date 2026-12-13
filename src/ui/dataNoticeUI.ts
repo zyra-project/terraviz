@@ -185,7 +185,7 @@ export function applyInfoPanelMode(panel: HTMLElement, mode: InfoPanelMode, noti
  * character none of them can hold. The icon is left out, since
  * redrawing an icon is not rewording a notice.
  */
-function wordingIdentity(notice: DataNotice): string {
+export function wordingIdentity(notice: DataNotice): string {
   return `${notice.lang ?? ''}\u0000${notice.label ?? ''}\u0000${notice.text}`
 }
 

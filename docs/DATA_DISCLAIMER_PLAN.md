@@ -498,9 +498,14 @@ Orbit and 3b VR. Where the code settled something, or differs from
   datasets would have needed three of it. One line per wording, naming
   every dataset in the reply that carries it.
 - **Which datasets, read from the app's own actions.** Load and Load
-  frame buttons, a dataset the reply loaded by itself (the `auto-load`
-  path names none in its actions, so the reply now records
-  `autoLoadedDatasetId`), and a measurement card's dataset. The card
+  frame buttons, a measurement card's dataset, and the ones no action
+  names, which the reply now records (`noticeDatasetIds`): a dataset
+  it loaded by itself (the `auto-load` path names none in its
+  actions), and those whose actions the chat removes when the visitor
+  presses Load, so the line outlives the press. A reply that only
+  mentions a dataset in its prose, or one whose measurement the tool
+  refused, gets no line: the app cannot tell which dataset prose
+  means, and a refused reading has no card. The card
   gains `datasetId`, taken from the measured frame's own options, never
   from app state, for the reason the card's `dataset` title already
   is; `docentService` strips it before the result goes to the model,
@@ -511,6 +516,36 @@ Orbit and 3b VR. Where the code settled something, or differs from
 - **Load buttons say the label.** A Load button in a reply for a
   noticed dataset is named "Load HRRR Smoke. Notice: RESEARCH PURPOSES
   ONLY", as the "Right now" card's is (`dataNotice.loadWithLabel`).
+  A Load frame button does not: its name is built from the frame's
+  display name by another template, and naming the notice there would
+  need a new string. The line under the reply names it either way.
+- **Accessibility, as reviewed.** The text opens inside the chat's
+  `role="log"`, so a screen reader reads it out as it opens; that is
+  what the press asked for, and is kept. A button's name is one
+  string in one language, so the label's `lang` does not reach it,
+  though the visible label and the opened text keep theirs. The chat
+  replaces its whole log at the end of every reply, and rewrites a
+  streaming reply's text and actions on every token (both older than
+  this phase), so the line keeps its own open state, puts focus back
+  without scrolling on the button a redraw replaced, stops the chat
+  scrolling to the bottom while a line has focus, and is swapped
+  during streaming only when it changed. In Windows high-contrast
+  mode the icon takes the button's colour. Not checked with a real
+  screen reader (NVDA, JAWS, VoiceOver).
+- **Found, not fixed: the strip wraps badly at large text.** At 200 %
+  text the strip's label can break mid-word in a narrow panel, the
+  defect the review found in the first draft of the chat line, which
+  wraps by word and lets its action move to the next line instead.
+  The strip is Phase 1b's and unchanged here.
+- **No screenshot scene.** The scene budget stands at 49, its
+  ceiling (`scripts/screenshots/scenes.test.ts`); a scene for the
+  chat line needs the maintainer to raise it to 50. Unit tests cover
+  the line in the chat's real rendering path.
+- **Hardening left for later.** `docentService` removes named fields
+  from a result before it goes to the model. Listing the fields the
+  model may see, rather than those it may not, would keep a field
+  added later out by default; the security review suggested it, and
+  it is wider than this phase.
 - **The prompt is unchanged**, so the Communications Clearance route
   for a prompt change does not fire, and no new LLM call is made.
 - **Not covered: spoken replies.** Orbit's text-to-speech reads the
@@ -1636,7 +1671,7 @@ first ([Phase 0](#phase-0--fix-133)).
 | Concern | Decision |
 |---|---|
 | Role | A disclosure: `<button aria-expanded aria-controls="data-notice-text">`. The full text is a plain region, not a live region |
-| Name | "RESEARCH PURPOSES ONLY. Show the full notice", from the translated template and the operator's label |
+| Name | "RESEARCH PURPOSES ONLY. Show the full notice", from the translated template and the operator's label. As built, the name starts with the button's visible words and ends with its action: "RESEARCH PURPOSES ONLY, panels 2 and 3. Read full notice", with ", for HRRR Smoke" after the panels when the dataset's heading is hidden (see the implementation notes below); Orbit's chat line (Phase 3a) is named the same way |
 | Icon | `aria-hidden` and never the only signal: the label and the accessible name always say what the notice is. Drawn with `currentColor`, so `forced-colors` repaints it with the text |
 | Text | Written with `textContent`, carrying `dir="auto"` and `lang` from the notice (`""` when unset), the way `writeNodeLine` writes the tagline |
 | Announcement | Once per wording per page, with the dataset-loaded announcement: "HRRR Smoke carries a notice: <full text>". After that, the label alone is appended. Never repeated on repaint |
