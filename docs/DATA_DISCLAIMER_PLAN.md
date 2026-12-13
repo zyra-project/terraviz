@@ -184,6 +184,76 @@ wording, the plan now says what the code does:
   or on a build from before data notices, it needs no flag and
   refuses one.
 
+**Phase 1c implemented 2026-12-12** (the portal). The three follow-ups
+1a left for it are done (the `?notice=` filter, the form sending only
+a changed choice, the form reading the notice refusals). Where the
+code settled something, or differs from this plan's wording:
+- **One read for every surface.** `src/ui/publisher/data-notice-library.ts`
+  reads the library and the node's options together; null (no 0062,
+  an older deploy, a failed read) leaves every surface as it was
+  before 1c, which is safe because the server enforces the publish
+  rule and the removal gate whatever the portal shows. The form, the
+  list's column and filter, and the detail row appear only once the
+  library holds an entry; the card appears with an empty library, so
+  an admin can write the first one.
+- **No output-page switch on the card yet.** The output page reads it
+  only from 1d, and a switch that does nothing would mislead (the
+  maintainer, 2026-12-12). A save of the undecided option sends the
+  stored `output` back unchanged.
+- **The icons are shown, not sampled.** Each icon radio carries its
+  glyph in the strip's colour, and the one live preview under the
+  editor draws the chosen icon in a real strip, rather than three
+  sample strips side by side.
+- **The drawer is a region inside its entry, not a modal.** It opens
+  under the entry it assigns, focused on its heading. It reads every
+  lifecycle (a draft needs a decision before it can publish as much as
+  a live row does), only the undecided ones by default, 200 rows a
+  page and strictly (a failed page is a failed read, and a read the
+  page cap stopped says so), lists up to 50 at a time with a title
+  search, and offers the entry or *No notice*. Delete is disabled up
+  front with its reason beside it (in use, or the default undecided
+  datasets show), and asks before it deletes.
+- **The card keeps its own state and focus.** The draft, the drawer
+  and the undecided pick are the card's, so a repaint for one save
+  redraws the rest as the admin left it, and a write that answers late
+  (its library read included) does not pull focus out of an editor or
+  drawer the admin has since opened, or back from wherever else on the
+  page they went. Its one status line sits near the top, outside the
+  repainted part. The undecided option will not save when the node's settings
+  could not be read, since it sends `output` back as read.
+- **Wording.** The undecided choice reads *Show no notice* (this plan
+  says *Show nothing* above), to match *No notice* in the dataset
+  form, and its legend is *Undecided datasets*. Every "within about
+  five minutes" says that a page already open, such as a kiosk, may
+  keep the old wording until it reloads.
+- **`?notice=` alone lists every lifecycle**, under an *All* tab that
+  exists only while a notice filter is set. That is what the card's
+  usage links open. A tab the address named keeps the filter; on a tab
+  that only defaulted to Drafts, a filter opens *All*. The filter
+  applies on an *Apply* button rather than on the select's change, and
+  the new list's count is said once it draws. The
+  tab counts are counted within it. On the server, anything that is
+  not an id (a ULID), `none` or `undecided` is a 400 `invalid_notice`,
+  so a typo such as `None` is said rather than read as an empty list,
+  and the portal sends what the address holds and shows that refusal.
+  A filter on a node without 0062 is a 503 `migration_missing` while
+  the unfiltered list keeps working.
+- **A field-shaped 403 reaches the form.** `src/ui/publisher/api.ts`
+  sends a 403 carrying `errors: [...]` to the validation path, so the
+  removal gate's refusal lands under the select; any other 403 stays
+  a server error. `sectionForField` maps `data_notice_id` to the
+  licensing step; `metadata` stays unmapped, since no step holds it.
+- **The WordPress plugin needs no change yet.** Its
+  `PublishClient::list_datasets` passes only `status`, `cursor` and
+  `limit`, and its dataset body never carries `data_notice_id`, so it
+  cannot send a stale `null`. Follow-up 2's rule applies the day it
+  saves a dataset it read.
+- **Screenshot budget 45 to 47** (the maintainer, 2026-12-12): scenes
+  for the form's field and the Node profile card, which sit behind a
+  step or a click no other scene takes. The list's column and filter
+  ride on `publish-datasets`; the drawer and the filtered list are
+  covered by smoke instead.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -1368,8 +1438,8 @@ placeholder globe is not the data the notice describes.
   how many datasets use it. *Assign to datasets…* opens a drawer with
   catalog search (reusing the Events tab's `dataset-search.ts`) to
   give many datasets that notice, or *No notice*, at once. Above the
-  entries, the node's choice for undecided datasets: *Show nothing* or
-  *Show the default notice*, with the count of undecided datasets it
+  entries, the node's choice for undecided datasets: *Show nothing*
+  (*Show no notice* as built) or *Show the default notice*, with the count of undecided datasets it
   affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)),
   and *Show datasets with a notice on the output page*
   ([The output page](#the-output-page-and-second-life)).
@@ -1861,9 +1931,11 @@ mixed node.
   preselection and the readiness item. `pages/datasets.ts` and
   `pages/dataset-detail.ts`: the column, the filters and the detail
   row.
-- **Tests:** fixture-backed scenes for the card, the drawer, the form
-  field and the filtered list, and a smoke assertion that assigning a
-  notice in the form shows it in the preview.
+- **Tests:** fixture-backed scenes for the card and the form field,
+  and smoke assertions that assigning a notice in the form shows it
+  in the preview, and that the drawer assigns and the usage link
+  opens the filtered list. (Implemented 2026-12-12; see the status
+  note at the top.)
 
 **1d. The output page and the exhibit card.** After 1b, and before a
 node whose exhibit shows research datasets turns notices on.
@@ -2218,7 +2290,7 @@ And one the maintainer deferred from 17:
     needed to replace an assigned notice, or notices ranked by
     strictness with only a move to a milder one needing an editor.
 
-Follow-ups 1a leaves for 1c:
+Follow-ups 1a leaves for 1c (all three done in 1c, 2026-12-12):
 - An undecided filter on the publisher datasets list
   (`?notice=undecided`), so the portal's triage view can list what the
   bulk assign is for without paging the whole catalog.

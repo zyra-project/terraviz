@@ -53,6 +53,10 @@ export const DATA_NOTICE_TEXT_MAX_LEN = 600
  *  expects implementations to handle. */
 export const DATA_NOTICE_LANG_MAX_LEN = 35
 
+/** The most datasets one assignment may name (the plan's cap). Shared
+ *  so the portal's picker stops where the server would refuse. */
+export const DATA_NOTICE_ASSIGN_MAX = 500
+
 /** The icons a notice may draw: a flask, a circled exclamation, a
  *  circled i. The set can grow: a reader ignores a value it does not
  *  know as if absent, and draws the default. */

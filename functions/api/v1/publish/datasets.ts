@@ -5,9 +5,23 @@
  * /api/v1/publish/datasets
  *
  * GET  → List datasets visible to the caller (`?status=`,
- *        `?cursor=`, `?limit=`). Community publishers see only
- *        their own rows; staff see everything (role-aware filter
- *        in `dataset-mutations.ts`).
+ *        `?notice=`, `?cursor=`, `?limit=`). Every publisher sees the
+ *        whole catalog; `can_edit` marks the rows the caller may
+ *        mutate. `?notice=` lists one data-notice choice: a library
+ *        entry's id (datasets assigned it), `none` (marked *No
+ *        notice*) or `undecided` (nobody has decided; the worklist the
+ *        bulk assignment serves). A well-formed id (a ULID) is
+ *        matched as given, so an unknown one lists nothing (200,
+ *        empty); anything else is 400 `invalid_notice`, an empty
+ *        `?notice=` included, deliberately: a typo or a filter left
+ *        blank by a client bug should fail loudly rather than quietly
+ *        list nothing or everything. `?limit=` is any value `Number()`
+ *        reads as a whole number from 1 (values above 200 are capped
+ *        at 200); an empty `?limit=` is the same as none (50), as it
+ *        always has been, and anything else is 400 `invalid_limit`.
+ *        503
+ *        `migration_missing` for `?notice=` on a database without
+ *        0062.
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
@@ -32,7 +46,7 @@
 
 import type { CatalogEnv } from '../_lib/env'
 import type { PublisherData } from './_middleware'
-import { getNodeIdentity, IDENTITY_MISSING_MESSAGE } from '../_lib/catalog-store'
+import { getNodeIdentity, IDENTITY_MISSING_MESSAGE, isMissingDataNoticeSchema } from '../_lib/catalog-store'
 import {
   canMutateDataset,
   createDataset,
@@ -58,6 +72,12 @@ function validationFailure(errors: unknown[], status = 400): Response {
   })
 }
 
+/** `?notice=`: an entry's id, which the store mints as a ULID
+ *  (`newUlid`, Crockford base32) and nothing else writes, or one of the
+ *  two choices that name no entry. Strict from the start, since
+ *  loosening it later is additive and tightening it is not. */
+const NOTICE_FILTER = /^(?:[0-9A-HJKMNP-TV-Z]{26}|none|undecided)$/
+
 export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
   const publisher = (context.data as unknown as PublisherData).publisher
   const url = new URL(context.request.url)
@@ -70,21 +90,35 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
 
   const limitRaw = url.searchParams.get('limit')
   const limit = limitRaw ? Number(limitRaw) : undefined
-  if (limitRaw && (!Number.isFinite(limit) || limit! < 1)) {
+  if (limitRaw && (!Number.isInteger(limit) || limit! < 1)) {
     return jsonError(400, 'invalid_limit', '?limit= must be a positive integer.')
+  }
+
+  // Exactly what a filter can be, so a typo (`None`, `undecide`, an id
+  // lowercased) is refused rather than read as "no datasets". The id is
+  // bound either way, never spliced.
+  const noticeParam = url.searchParams.get('notice')
+  if (noticeParam !== null && !NOTICE_FILTER.test(noticeParam)) {
+    return jsonError(400, 'invalid_notice', '?notice= must be a notice id, none or undecided.')
   }
 
   const options: ListOptions = {
     status: (statusParam as ListOptions['status']) ?? undefined,
+    notice: noticeParam ?? undefined,
     cursor: url.searchParams.get('cursor') ?? undefined,
     limit,
   }
 
-  const { datasets, next_cursor } = await listDatasetsForPublisher(
-    context.env.CATALOG_DB!,
-    publisher,
-    options,
-  )
+  let listed: Awaited<ReturnType<typeof listDatasetsForPublisher>>
+  try {
+    listed = await listDatasetsForPublisher(context.env.CATALOG_DB!, publisher, options)
+  } catch (err) {
+    if (options.notice && isMissingDataNoticeSchema(err)) {
+      return jsonError(503, 'migration_missing', 'Apply catalog migration 0062 before using data notices.')
+    }
+    throw err
+  }
+  const { datasets, next_cursor } = listed
   // Resolve each row's `thumbnail_ref` to a public URL so the list
   // table can render a thumbnail cell (null when none / unresolvable),
   // and stamp `can_edit` so the portal only shows the Edit / Retract /

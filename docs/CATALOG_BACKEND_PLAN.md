@@ -732,7 +732,7 @@ milestone in which each endpoint becomes available.
 | Method & path | Phase | Purpose |
 |---|---|---|
 | `GET    /api/v1/publish/me` | 1a | Returns the calling publisher's profile + role. |
-| `GET    /api/v1/publish/datasets` | 1a | List drafts + published datasets visible to the caller (own datasets for community publishers; org-scoped for staff). Supports `?status=draft|published|retracted` and pagination. |
+| `GET    /api/v1/publish/datasets` | 1a | List drafts + published datasets. Every authenticated publisher sees the whole node catalog; each row's `can_edit` marks the ones the caller may change. Supports `?status=draft|published|retracted`, `?notice=<id>|none|undecided` (data notices, `DATA_DISCLAIMER_PLAN.md` §1c) and cursor pagination. |
 | `GET    /api/v1/publish/datasets/{id}` | 1a | Single dataset full body (draft or published). The CLI's `terraviz get` reads from here. |
 | `POST   /api/v1/publish/datasets` | 1a | Create dataset. Body validated against the JSON schema in `CATALOG_PUBLISHING_TOOLS.md` → "Validation rules"; returns `{ id, slug, upload_targets }`. |
 | `PUT    /api/v1/publish/datasets/{id}` | 1a | Edit metadata. Idempotent. |

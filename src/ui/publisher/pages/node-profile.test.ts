@@ -9,10 +9,11 @@
  * who sees it and how.
  */
 
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { FEATURE_KEYS } from '../../../types/node-features'
 import { renderNodeProfilePage } from './node-profile'
 import { until } from '../../../test-utils'
+import { noticeEntry, primeDataNotices } from '../test-helpers'
 
 interface RouteMap {
   [pathPrefix: string]: unknown
@@ -51,6 +52,12 @@ const PROFILE = {
 const flush = () => new Promise<void>(r => setTimeout(r, 0))
 
 describe('renderNodeProfilePage', () => {
+  // The data-notice library is read on its own seam. A node without
+  // 0062 by default, so the card stays out of the tests about the rest.
+  beforeEach(() => {
+    primeDataNotices(null)
+  })
+
   it('renders the form pre-filled from the stored profile', async () => {
     const mount = document.createElement('div')
     await renderNodeProfilePage(mount, {
@@ -261,6 +268,41 @@ describe('renderNodeProfilePage', () => {
     })
     expect(mount.querySelector('.publisher-nodeprofile-feature-toggle')).toBeTruthy()
     expect(mount.querySelector('.publisher-nodeprofile-embedding')).toBeNull()
+  })
+
+  it('renders the Data notices card for an admin, editable, once the library is there', async () => {
+    const seam = primeDataNotices({ notices: [noticeEntry({ usage: 2 })], undecidedDatasets: 3 })
+    const mount = document.createElement('div')
+    const fetchFn = mockFetch({ '/publish/me': ADMIN_ME, '/publish/node-profile': PROFILE })
+    await renderNodeProfilePage(mount, { fetchFn })
+    const card = mount.querySelector('.publisher-nodeprofile-notices')!
+    expect(card.querySelector('[data-notice-id="NOTICE-GSL"] h3')!.textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).toContain('Add a notice')
+    // Read on its own seam, never through the profile's fetch.
+    expect(seam.calls()).toBeGreaterThan(0)
+    expect(fetchFn.mock.calls.some(c => String(c[0]).includes('/data-notices'))).toBe(false)
+  })
+
+  it('shows the Data notices card read-only to a service caller', async () => {
+    primeDataNotices({ notices: [noticeEntry()] })
+    const mount = document.createElement('div')
+    await renderNodeProfilePage(mount, {
+      fetchFn: mockFetch({
+        '/publish/me': { role: 'service', is_admin: false },
+        '/publish/node-profile': PROFILE,
+        '/publish/node-settings': { features: {} },
+      }),
+    })
+    const card = mount.querySelector('.publisher-nodeprofile-notices')!
+    expect(card.textContent).toContain('Only an admin can change this library.')
+    expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).not.toContain('Add a notice')
+  })
+
+  it('hides the Data notices card on a node without the notice tables', async () => {
+    const mount = document.createElement('div')
+    await renderNodeProfilePage(mount, { fetchFn: mockFetch({ '/publish/me': ADMIN_ME, '/publish/node-profile': PROFILE }) })
+    expect(mount.querySelector('#nodeprofile-org')).toBeTruthy()
+    expect(mount.querySelector('.publisher-nodeprofile-notices')).toBeNull()
   })
 
   it('Save features PUTs the full toggle map and fires the change event', async () => {
