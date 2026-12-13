@@ -867,6 +867,15 @@
     color: var(--color-text-muted);
 }
 
+/* Above a data notice (`placeChatPanel` in chatUI.ts), the bottom
+   sheet a phone shows is a floating panel: rounded all round, with its
+   bottom edge, since the notice's panel sits below it. */
+#chat-panel.chat-panel--above-notice {
+    border-radius: var(--component-chat-panel-radius);
+    border-bottom: 1px solid var(--white-o08);
+    padding-bottom: 0;
+}
+
 /* --- Node has Orbit turned off (Node profile → Features) ---
  * `body.orbit-disabled` is set by `setOrbitAvailable(false)` in
  * `src/ui/chatUI.ts` when the node's `orbit` feature is off. Orbit is

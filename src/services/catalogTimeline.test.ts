@@ -186,6 +186,18 @@ describe('buildTimeline — baseline shape', () => {
   })
 })
 
+describe('buildTimeline — data notice', () => {
+  it("carries a dataset's data notice for the row's name, and nothing for one without", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    const tl = buildTimeline([
+      makeDataset({ id: 'smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst' }),
+    ], {}, '', { now: NOW_MS })
+    expect(tl.rows.find(r => r.datasetId === 'smoke')?.dataNotice).toEqual(notice)
+    expect(tl.rows.find(r => r.datasetId === 'sst')).not.toHaveProperty('dataNotice')
+  })
+})
+
 describe('buildTimeline — row shape', () => {
   it('preserves start/end fractional years and original ISO strings', () => {
     const datasets: Dataset[] = [

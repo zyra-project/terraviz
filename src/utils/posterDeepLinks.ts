@@ -64,6 +64,16 @@ export interface PosterDeepLinkContext {
   loadDataset: (id: string) => Promise<void> | void
   /** Open the chat panel, optionally pre-filling the input. */
   openChatWithQuery: (query?: string) => void
+  /**
+   * Whether opening the chat panel now would cover a data notice:
+   * there is too little room for it above the noticed info panel.
+   */
+  chatWouldCoverNotice: () => boolean
+  /**
+   * Show the chat button instead of opening the panel, optionally
+   * pre-filling the input for when the visitor opens it.
+   */
+  offerChatWithQuery: (query?: string) => void
 }
 
 /**
@@ -167,7 +177,11 @@ export function resolveOrbitPrompt(raw: string | null): string | undefined {
  *      sync.
  *   3. `?orbit=open` — open the chat panel, optionally seeded with
  *      a recommendation prompt. Runs last so the tour's setup pass
- *      can't dismiss the panel after we open it.
+ *      can't dismiss the panel after we open it. Where the panel
+ *      would cover a data notice (a short screen, or a page zoomed
+ *      far in), it shows the chat button instead, seeded the same
+ *      way: a link may ask for Orbit, but not over a notice
+ *      (`docs/DATA_DISCLAIMER_PLAN.md`, question 20).
  */
 export async function applyPosterDeepLinks(
   ctx: PosterDeepLinkContext,
@@ -199,8 +213,13 @@ export async function applyPosterDeepLinks(
   // 3. Orbit chat panel.
   if (params.get('orbit') === 'open') {
     const seed = resolveOrbitPrompt(params.get('prompt'))
-    logger.debug('[PosterDeepLinks] openChat seed:', seed ?? '(none)')
-    ctx.openChatWithQuery(seed)
+    if (ctx.chatWouldCoverNotice()) {
+      logger.debug('[PosterDeepLinks] offerChat seed:', seed ?? '(none)')
+      ctx.offerChatWithQuery(seed)
+    } else {
+      logger.debug('[PosterDeepLinks] openChat seed:', seed ?? '(none)')
+      ctx.openChatWithQuery(seed)
+    }
   }
 }
 

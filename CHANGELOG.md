@@ -16,6 +16,65 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1b, public app)
+
+Visitors now see a dataset's data notice
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md) §1b). No
+server change, no migration, and no change to the public wire: the app
+reads the `dataNotice` 1a put there. Nothing shows on a node that has
+not assigned notices.
+
+- **The strip:** a dataset with a notice shows it in a strip at the top
+  of the info panel: its icon and label, and a button, *Read full
+  notice*, that opens the full text. It opens by itself the first time
+  a browser sees a given wording, and stays closed after that until
+  the wording changes. Screen readers hear the full text the first
+  time in a page, and the label after that, in the notice's own
+  language, and a notice in a right-to-left language reads right to
+  left whatever letter it opens with.
+  With several globes, panels sharing a wording are grouped and named
+  ("panels 1 and 3").
+- **It stays on screen (behaviour change):** turning off *Dataset
+  info* in Tools now leaves the strip on screen while a notice is
+  showing, with the rest of the panel hidden. So do a tour on a small
+  screen and an empty panel in a multi-globe layout. Embed mode keeps
+  it, and no URL parameter hides it (`docs/EMBED_URL_GRAMMAR.md`,
+  which now asks a host that crops its frame to leave the panel's
+  corner in view). A noticed panel is held to the height of the
+  screen: the dataset's description scrolls first, then the notice's
+  text, and the notice's button never leaves the screen.
+- **Around it:** during a tour a noticed panel sits above the tour's
+  captions and images, and on a narrow screen above the tour's
+  controls; on a phone held upright the caption sheet moves up above
+  the panel instead. Orbit's chat panel opens above it rather than
+  over it, below Help and, on a wide screen, above its own button.
+  Where there is no usable room above (a page zoomed to 400 %, a
+  phone turned sideways with the notice open, or a 640 × 360 embed
+  with the notice open), Orbit still opens when a visitor asks for it,
+  where it always did, over the panel, until it is closed.
+  **`orbit=open` no longer does (behaviour change):** where its panel
+  would cover the notice when the link's dataset or tour has loaded,
+  it shows Orbit's button instead, in an embed without `chat=1` too,
+  with the link's question waiting in the input, and tells screen
+  readers so after the notice. And when a visitor opens a notice that
+  leaves an open Orbit no room, Orbit closes to its button, keeping
+  the conversation, and says why. `docs/EMBED_URL_GRAMMAR.md` records
+  both, kept in v1 by the maintainer, with what a host should do. The
+  Tools bar and the playback bar move up rather than cover the
+  notice, and stay off each other.
+- **Elsewhere:** each globe's panel indicator carries the notice's
+  icon, and the globe's name for screen readers carries its label.
+  Catalog cards, the "Right now" card and the Map and Timeline
+  tooltips mark a noticed dataset with its label, and an expanded
+  card shows the full text.
+- **Reading a notice:** the app reads `dataNotice` leniently. It shows
+  a notice longer than this node's own limits, drops characters the
+  node would refuse rather than the notice, and shows an unknown icon
+  as the default. Only a notice whose text is empty is not shown.
+- **Orbit:** the chat button and its dataset prompt now follow the
+  info panel's top edge rather than its height, so a lifted panel no
+  longer covers them.
+
 ## Unreleased - Data notices (Phase 1b, server)
 
 The two server changes 1b needs before visitors are shown a notice
