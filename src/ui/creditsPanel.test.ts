@@ -307,8 +307,18 @@ describe('linkifyAttribution', () => {
   it('handles multiple URLs in one attribution string', () => {
     const out = linkifyAttribution('A: https://a.example · B: https://b.example')
     expect((out.match(/<a /g) || []).length).toBe(2)
-    expect(out).toContain('href="https://a.example"')
-    expect(out).toContain('href="https://b.example"')
+    // The href is the parsed URL (a bare origin gains its `/`); the
+    // visible text is the attribution as written.
+    expect(out).toContain('href="https://a.example/"')
+    expect(out).toContain('href="https://b.example/"')
+    expect(out).toContain('>https://a.example</a>')
+  })
+
+  it('writes an ampersand in a link escaped, so an entity cannot change the href', () => {
+    const out = linkifyAttribution('Source: https://x.example/a?q=1&amp;quot;b')
+    expect(out).toContain('href="https://x.example/a?q=1&amp;amp;quot;b"')
+    const a = new DOMParser().parseFromString(out, 'text/html').querySelector('a')!
+    expect(a.getAttribute('href')).toBe('https://x.example/a?q=1&amp;quot;b')
   })
 
   it('integrates into the rendered panel — datasets with a websiteLink get a clickable Source', () => {

@@ -35,6 +35,10 @@ export function escapeAttr(value: string): string {
  * scheme, so it parses as a relative path and passes, and the HTML
  * parser then decodes the entity inside the attribute. Write the
  * result with `escapeHtml`, which escapes `&`; `escapeAttr` does not.
+ *
+ * A relative value resolves against the page, so on the macOS and
+ * Linux desktop builds (`tauri://localhost/`) it comes out `tauri:`
+ * and is refused. Data that means a web address should carry one.
  */
 export function httpUrlOrNull(value: string | null | undefined): string | null {
   if (!value) return null

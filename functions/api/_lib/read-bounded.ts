@@ -8,8 +8,9 @@
  * a check on the header alone does not bound what is read. Cancels the
  * stream as soon as the limit is passed rather than draining it.
  *
- * Used by `/api/legend` (an upstream image) and `/api/chat/completions`
- * (a request body).
+ * Used by `/api/legend` (an upstream image) and, for request bodies,
+ * `/api/chat/completions`, the two feedback routes and the two voice
+ * routes. The result is a fresh buffer holding exactly the body.
  */
 export async function readBounded(
   body: ReadableStream<Uint8Array> | null,

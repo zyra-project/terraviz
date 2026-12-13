@@ -198,12 +198,14 @@
     font-size: calc(0.65rem * var(--ui-scale));
 }
 
-.info-news-source {
+/* Link styling for a real link only: a source with no usable URL is a
+   plain span and should not look clickable. */
+.info-news-source:any-link {
     color: var(--color-accent);
     text-decoration: none;
 }
 
-.info-news-source:hover {
+.info-news-source:any-link:hover {
     text-decoration: underline;
 }
 
