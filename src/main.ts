@@ -35,7 +35,7 @@ import {
   onPlaybackChange as onPlaylistPlaybackChange,
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, syncTerrainButton, resetTerrain } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
 import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat, yieldToNotice } from './ui/chatUI'
@@ -1105,6 +1105,10 @@ class InteractiveSphere {
    *  terrain in one loop, so the refresh waits for the loop to end and
    *  runs once. */
   private terrainChanged(slot: number): void {
+    // The Tools button reports the primary. A press has already set it,
+    // so this matters for a change nobody pressed for: the primary
+    // losing its graphics, which stops terrain being drawn.
+    if (this.viewports.getPrimaryIndex() === slot) syncTerrainButton(this.viewports)
     if (!this.panelVolumes.has(slot) || this.terrainRefreshQueued) return
     this.terrainRefreshQueued = true
     queueMicrotask(() => {
@@ -3422,20 +3426,21 @@ class InteractiveSphere {
       // they visually match the primary's labels/borders/terrain.
       // We read state from the DOM button classes rather than
       // querying a renderer, since the new renderers may still be
-      // mid-style-load when this fires. MapLibre queues layer
-      // operations internally until the style is ready, so
-      // dispatching the toggle now is safe.
-      const labelsActive = document.getElementById('tools-menu-labels')?.classList.contains('active') ?? false
-      const bordersActive = document.getElementById('tools-menu-borders')?.classList.contains('active') ?? false
-      const terrainActive = document.getElementById('tools-menu-terrain')?.classList.contains('active') ?? false
+      // mid-style-load when this fires. Read when the seed runs,
+      // not now, so a toggle pressed while a new panel is still
+      // loading, which that panel may have refused, reaches it.
+      // Terrain needs only the style parsed and is seeded then;
+      // labels and borders wait for `load`.
+      const toolActive = (id: string): boolean =>
+        document.getElementById(id)?.classList.contains('active') ?? false
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
         if (!newRenderer) continue
+        seedPanelTerrain(newRenderer, this.viewports)
         const map = newRenderer.getMap()
         const applyOverlayState = () => {
-          newRenderer.toggleLabels?.(labelsActive)
-          newRenderer.toggleBoundaries?.(bordersActive)
-          if (terrainActive) newRenderer.toggleTerrain?.(true)
+          newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))
+          newRenderer.toggleBoundaries?.(toolActive('tools-menu-borders'))
         }
         if (map && map.isStyleLoaded()) {
           applyOverlayState()
@@ -3478,6 +3483,11 @@ class InteractiveSphere {
     // dataset-swap teardown, which `notifyAnalyzeDatasetChanged` below
     // would miss whenever both panels hold the same row.
     closeAnalyzeUI()
+
+    // The terrain button reports the primary, and a panel promoted
+    // before it caught up with the button would otherwise sit flat
+    // under a button that says on.
+    syncTerrainToPrimary(this.viewports)
 
     // Rewire video sync to the new primary's video (if any)
     this.detachPrimaryVideoSync()
@@ -4600,14 +4610,19 @@ class InteractiveSphere {
     this.showTimeLabel(false)
     this.setInfoPanelMode('hidden')
     this.hideHomeButton()
-    // Reset overlays that tours may have turned on. In multi-view
-    // mode we fan out across every panel so siblings don't keep
-    // stale labels/borders after home.
+    // Reset the view toggles: labels and borders, which tours may
+    // have turned on, and terrain, which only the visitor can (no
+    // tour task sets it), so Home discards their choice as it
+    // discards their dataset. In multi-view mode we fan out across
+    // every panel so siblings don't keep stale overlays after home.
     for (const r of this.viewports.getAll()) {
       r.toggleLabels?.(false)
       r.toggleBoundaries?.(false)
     }
-    syncToolsMenuState({ labels: false, borders: false, terrain: false, autoRotate: false })
+    // Terrain's button reports what the primary draws, so it is set
+    // from the reset's result rather than assumed off.
+    resetTerrain(this.viewports)
+    syncToolsMenuState({ labels: false, borders: false, autoRotate: false })
     this.clearDatasetUrl('push')
 
     // Said here, as the dataset loads say theirs: the screen comes

@@ -607,6 +607,7 @@ export class MapRenderer implements GlobeRenderer {
     // symptom a viewer reports — "the globe went black" — names no
     // cause. There is no console on the device this was found on.
     this.map.on('webglcontextlost', () => {
+      this.markGraphicsLost()
       logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
       options?.onContextLost?.()
     })
@@ -775,10 +776,11 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
-    // Terrain turned on before this layer existed: `isStyleLoaded()` can
-    // be true for a frame before `load`, and `toggleTerrain` then sets
-    // MapLibre's terrain with no earth layer to tell (found in review).
-    if (this.terrainEnabled) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
+    // Terrain turned on before this layer existed (the style parses a
+    // frame after construction, the layer waits for `load` or its
+    // deadline), so its effects sphere and a volume's floor are lifted
+    // to the mesh MapLibre is drawing.
+    if (this.isTerrainEnabled()) this.earthLayer.setTerrainExaggeration(TERRAIN_EXAGGERATION)
 
     // Layer order: black-marble → [capture] → blue-marble → [earth-tile] → labels → [skybox] → [volume]
     // Insert capture layer between Black Marble and Blue Marble
@@ -1087,37 +1089,106 @@ export class MapRenderer implements GlobeRenderer {
 
   // --- 3D Terrain ---
 
-  private terrainEnabled = false
+  /** Set when this globe's WebGL context is lost, and never cleared. */
+  private graphicsLost = false
 
-  /** Toggle 3D terrain elevation. Useful for topography/geology datasets. */
+  /**
+   * Whether this globe has lost its WebGL context since it was made.
+   * Sticky, as the panel's "reload to restore" notice is: a restored
+   * context brings back MapLibre's resources but not this renderer's
+   * layers. Lets a control that this globe refuses say why, rather than
+   * telling someone to try again on a panel that needs a reload.
+   */
+  hasLostGraphics(): boolean {
+    return this.graphicsLost
+  }
+
+  /**
+   * Record a lost WebGL context. Terrain stops being drawn then, though
+   * MapLibre still holds its terrain options, so the panel's listener
+   * hears of it as of any other change in what is drawn: the Tools
+   * menu's button and a volume's chip follow the globe. MapLibre's
+   * options are left as they are, and so is the visitor's choice. The
+   * earth layer keeps its factor too: nothing draws on a lost context,
+   * and the flag is sticky (a restored context rebuilds none of this
+   * renderer's layers), so the two never meet on screen.
+   */
+  private markGraphicsLost(): void {
+    const wasDrawn = this.isTerrainEnabled()
+    this.graphicsLost = true
+    if (!wasDrawn) return
+    try {
+      this.onTerrainChange?.()
+    } catch (err) {
+      logger.warn('[MapRenderer] terrain change listener failed:', err)
+    }
+  }
+
+  /** Whether 3D terrain is drawn, as MapLibre has it rather than as it
+   *  was last asked for: a `setTerrain` that does not apply need not
+   *  throw (a spec that fails validation is reported as an event).
+   *  Never on a globe that has lost its WebGL context: MapLibre's
+   *  `getTerrain()` returns the options it was given, not whether it can
+   *  draw them, and a lost globe draws nothing until a reload. */
+  isTerrainEnabled(): boolean {
+    return !this.graphicsLost && this.map?.getTerrain() != null
+  }
+
+  /**
+   * Turn 3D terrain elevation on or off (flip it with no argument), and
+   * return whether terrain is drawn afterwards. That is the requested
+   * state when the change was applied, and the unchanged state when it
+   * was refused, so a caller can compare the two to tell. Asking for
+   * the state already drawn does nothing, so MapLibre does not rebuild
+   * its terrain mesh.
+   *
+   * The precondition is MapLibre's own: `setTerrain` needs the style
+   * *parsed*, and throws until it is. It does not need every source
+   * *loaded*, which is what `isStyleLoaded()` asks and what this once
+   * checked: that is false whenever any tile is still arriving, which
+   * while the globe auto-rotates is most of the time, so a click often
+   * did nothing. MapLibre parses the style object this renderer hands it
+   * on the first animation frame after construction (`style.load`
+   * fires then), so on a visible page a refusal is limited to that
+   * frame. A page in a background tab runs no animation frames and
+   * refuses until it is shown. A globe whose WebGL context is lost
+   * refuses every change, and leaves MapLibre's options alone.
+   *
+   * MapLibre's terrain mesh and the earth layer's effects sphere change
+   * together, here and nowhere else; `buildGlobeLayers` seeds a layer
+   * built after terrain was turned on. `onTerrainChange` hears of a
+   * change only when what is drawn changed, so a refused request does
+   * not redraw a volume's chip for a factor that did not move.
+   */
   toggleTerrain(enabled?: boolean): boolean {
-    if (!this.map || !this.map.isStyleLoaded()) return false
-    const was = this.terrainEnabled
-    this.terrainEnabled = enabled ?? !this.terrainEnabled
-    const exaggeration = TERRAIN_EXAGGERATION
-    if (this.terrainEnabled) {
-      this.map.setTerrain({ source: 'terrain-dem', exaggeration })
-      this.earthLayer?.setTerrainExaggeration(exaggeration)
-    } else {
-      this.map.setTerrain(null as any)
-      this.earthLayer?.setTerrainExaggeration(0)
+    if (!this.map || this.graphicsLost) return false
+    const drawn = this.isTerrainEnabled()
+    const target = enabled ?? !drawn
+    if (target === drawn) return drawn
+    try {
+      this.map.setTerrain(target ? { source: 'terrain-dem', exaggeration: TERRAIN_EXAGGERATION } : null)
+    } catch (err) {
+      logger.warn('[MapRenderer] 3D terrain not changed:', err)
     }
-    if (this.terrainEnabled !== was) {
-      // Isolated, so a listener that throws cannot stop the caller's loop
-      // over panels partway, leaving the rest untoggled.
-      try {
-        this.onTerrainChange?.()
-      } catch (err) {
-        logger.warn('[MapRenderer] terrain change listener failed:', err)
-      }
+    const now = this.isTerrainEnabled()
+    // A refused change leaves the earth layer as it is: it already holds
+    // the drawn factor, and handing it again costs a repaint.
+    if (now === drawn) return now
+    this.earthLayer?.setTerrainExaggeration(now ? TERRAIN_EXAGGERATION : 0)
+    // Isolated, so a listener that throws cannot stop the caller's loop
+    // over panels partway, leaving the rest untoggled.
+    try {
+      this.onTerrainChange?.()
+    } catch (err) {
+      logger.warn('[MapRenderer] terrain change listener failed:', err)
     }
-    return this.terrainEnabled
+    return now
   }
 
   /** The factor this globe draws its 3D terrain at, 0 with terrain off:
    *  the number the volume's floor is lifted by, and the chip gives. */
   terrainExaggeration(): number {
-    return this.terrainEnabled ? TERRAIN_EXAGGERATION : 0
+    return this.isTerrainEnabled() ? TERRAIN_EXAGGERATION : 0
   }
 
   /** Toggle auto-rotation and return the new state. */
