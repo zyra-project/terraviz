@@ -82,13 +82,22 @@ const VR_PROBE_INTERVAL_MS = 100
 let vrProbeLastAt = -1
 let vrProbeLastValue: string | null = null
 
+/** How often the HUD reads the notices on the globes, at most, while
+ *  the primary dataset stays the same: reading them allocates, and
+ *  while a picture is still up from another dataset, looks it up in
+ *  the catalog. A change of primary dataset reads them at once, so a
+ *  new title never shows beside the last dataset's notice. */
+const VR_NOTICE_POLL_MS = 250
+
 /** The HUD's notice entries, rebuilt only when what they are built
- *  from changes, since the HUD asks every frame and building them
- *  formats lists and plurals. The comparison is shallow, with no string
- *  built per frame: a notice is the dataset's own object, so a reworded
- *  one from a catalog reload is a new object. */
+ *  from changes, since building them formats lists and plurals. The
+ *  comparison is shallow, with no string built per frame: a notice is
+ *  the dataset's own object, so a reworded one from a catalog reload is
+ *  a new object. */
 let vrNoticeInputs: { panelCount: number; primary: number; title: string | null; noticed: readonly PanelNotice[] } | null = null
 let vrNoticeEntriesCache: VrNoticeEntry[] = []
+/** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
+let vrNoticePolledAt = -1
 
 function sameNotices(a: readonly PanelNotice[], b: readonly PanelNotice[]): boolean {
   if (a.length !== b.length) return false
@@ -100,12 +109,15 @@ function sameNotices(a: readonly PanelNotice[], b: readonly PanelNotice[]): bool
   return true
 }
 
-function hudNoticeEntries(ctx: VrSessionContext, panelCount: number): VrNoticeEntry[] {
-  const noticed = ctx.getDataNotices()
+function hudNoticeEntries(ctx: VrSessionContext, panelCount: number, now: number): VrNoticeEntry[] {
   const primary = ctx.getPrimaryIndex()
   const title = ctx.getDatasetTitle()
   const last = vrNoticeInputs
-  if (!last || last.panelCount !== panelCount || last.primary !== primary || last.title !== title || !sameNotices(last.noticed, noticed)) {
+  const sameFrame = last !== null && last.panelCount === panelCount && last.primary === primary && last.title === title
+  if (sameFrame && vrNoticePolledAt >= 0 && now - vrNoticePolledAt < VR_NOTICE_POLL_MS) return vrNoticeEntriesCache
+  vrNoticePolledAt = now
+  const noticed = ctx.getDataNotices()
+  if (!sameFrame || !sameNotices(last.noticed, noticed)) {
     vrNoticeInputs = { panelCount, primary, title, noticed }
     vrNoticeEntriesCache = vrNoticeEntries(noticed, panelCount, primary, title)
   }
@@ -116,6 +128,7 @@ function hudNoticeEntries(ctx: VrSessionContext, panelCount: number): VrNoticeEn
 function resetHudNotices(): void {
   vrNoticeInputs = null
   vrNoticeEntriesCache = []
+  vrNoticePolledAt = -1
 }
 
 /** Forget the cached reading so a new session starts clean. */
@@ -974,7 +987,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     panelCount: ctx.getPanelCount(),
     primaryIndex: ctx.getPrimaryIndex(),
     browseOpen: browse.isVisible(),
-    dataNotices: hudNoticeEntries(ctx, ctx.getPanelCount()),
+    // -1: before the XR clock starts; the first frame reads them again.
+    dataNotices: hudNoticeEntries(ctx, ctx.getPanelCount(), -1),
   })
 
   // XRControllerModelFactory was imported earlier (before scene
@@ -1294,6 +1308,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
    * panels don't overlap even when the user has zoomed the globe.
    */
   const tourControlsOffset = new THREE_.Vector3(0, -0.80, 0.15)
+  /** How far below the HUD's centre the strip sits with no data
+   *  notice bar: the two offsets' difference, 0.15 m. */
+  const tourStripBelowHud = hudOffset.y - tourControlsOffset.y
+  /** The HUD's own down axis, reused per frame. */
+  const hudDown = new THREE_.Vector3()
   /** Scratch reused per-frame for position math; avoids GC churn. */
   const scratchPos = new THREE_.Vector3()
   /** Scratch vector reused every frame by the billboard-lookAt block below. */
@@ -1402,7 +1421,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       browseOpen: active.browse.isVisible(),
       probeReadout: readVrProbe(active.interaction, ctx, now),
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
-      dataNotices: hudNoticeEntries(ctx, panelCount),
+      dataNotices: hudNoticeEntries(ctx, panelCount, now),
     })
 
     // Tour strip mirrors the engine state. Always poll; the strip's
@@ -1513,10 +1532,16 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       active.browse.mesh.lookAt(scratchCamPos)
     }
     if (active.tourControls.isVisible()) {
-      scratchPos.copy(active.scene.globe.position).add(tourControlsOffset)
-      // Clear of the data notice bar hanging under the HUD, which grows
-      // a line at a time (`vrDataNotice.ts`); 0 while there is none.
-      scratchPos.y -= active.hud.noticeBarDrop()
+      // Below the HUD along the HUD's own down axis, which tilts with
+      // it toward the viewer, and further down by as much as the data
+      // notice bar reaches (`vrDataNotice.ts`; 0 while there is none).
+      // The bar hangs in the HUD's frame, so a drop in world y alone
+      // shrinks seen from above, and a standing viewer saw the strip's
+      // top under the bar, where the strip, picked first, took presses
+      // meant for "Read full notice". With no bar and a level HUD this
+      // is the old globe + tourControlsOffset.
+      hudDown.set(0, -1, 0).applyQuaternion(active.hud.mesh.quaternion)
+      scratchPos.copy(active.hud.mesh.position).addScaledVector(hudDown, tourStripBelowHud + active.hud.noticeBarDrop())
       active.tourControls.mesh.position.copy(scratchPos)
       active.tourControls.mesh.lookAt(scratchCamPos)
     }

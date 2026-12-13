@@ -1427,12 +1427,24 @@ export function createVrInteraction(
       // Closest hit across all interactive surfaces wins for the
       // ray-dot position + line length.
       const hits = raycaster.intersectObjects(rayTargets, false)
-      if (hits.length > 0 && hits[0].point) {
-        const distance = hits[0].distance
+      // Except the data notice's open text panel: it draws over every
+      // other panel, and `pickHit` gives it the press wherever it
+      // covers one, so a ray through it ends on it.
+      let shown = hits[0]
+      let onNoticePanel = false
+      for (let h = 0; h < hits.length; h++) {
+        if (ctx.hud.hitTestNotice(hits[h].object) === 'notice-next') {
+          shown = hits[h]
+          onNoticePanel = true
+          break
+        }
+      }
+      if (shown?.point) {
+        const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
         // avoids a degenerate zero-length scale on extreme close-up.
         rayLines[i].scale.z = Math.max(0.001, distance / RAY_LENGTH)
-        dots[i].position.copy(hits[0].point)
+        dots[i].position.copy(shown.point)
         dots[i].visible = true
       } else {
         rayLines[i].scale.z = 1
@@ -1446,9 +1458,11 @@ export function createVrInteraction(
       // panel and a globe behind it would scroll-route incorrectly
       // (closest hit is globe → rayOnBrowse false → zoom instead of
       // scroll, mismatching the click-route above).
+      // The notice panel over the browse panel takes the thumbstick
+      // too, so it does not scroll a list hidden under the text.
       const browseMesh = ctx.browse.mesh
       let onBrowse = false
-      for (let h = 0; h < hits.length; h++) {
+      for (let h = 0; h < hits.length && !onNoticePanel; h++) {
         if (hits[h].object === browseMesh) { onBrowse = true; break }
       }
       rayOnBrowse[i] = onBrowse

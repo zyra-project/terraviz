@@ -11,7 +11,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import type { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRControllerModelFactory.js'
-import { createVrInteraction, type VrInteractionContext } from './vrInteraction'
+import { __resetVrInteractionThrottleForTests, createVrInteraction, type VrInteractionContext } from './vrInteraction'
+import { __peek, resetForTests } from '../analytics/emitter'
+import { setTier } from '../analytics/config'
 import { createVrHud, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
 import { vrNoticeEntries } from './vrDataNotice'
 import type { VrBrowseHandle } from './vrBrowse'
@@ -169,6 +171,26 @@ describe('VR HUD data notice', () => {
     const [, panel] = h.hud.noticeTargets()
     h.tap(panel)
     expect(h.actions).toEqual(['notice-next'])
+  })
+
+  it('counts a notice press as one HUD tap, as any HUD button press is counted', () => {
+    localStorage.clear()
+    resetForTests()
+    __resetVrInteractionThrottleForTests()
+    setTier('research')
+    try {
+      const h = harness()
+      h.hud.setState({ ...BASE, dataNotices: NOTICES })
+      h.tap(h.hud.noticeTargets()[0])
+      h.tap(h.hud.noticeTargets()[1])
+      const taps = __peek().filter(e => e.event_type === 'vr_interaction' && e.gesture === 'hud_tap')
+      expect(h.actions).toEqual(['notice', 'notice-next'])
+      expect(taps).toHaveLength(2)
+    } finally {
+      resetForTests()
+      __resetVrInteractionThrottleForTests()
+      localStorage.clear()
+    }
   })
 
   it('takes no press and moves nothing while the HUD is hidden', () => {

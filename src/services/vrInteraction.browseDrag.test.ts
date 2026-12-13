@@ -117,7 +117,7 @@ function createHarness(
     scene: new THREE.Scene(),
     globe: new THREE.Mesh(),
     getAllGlobes: () => [],
-    hud: { mesh: hudMesh, hitTest: () => null, noticeTargets: () => [] } as unknown as VrHudHandle,
+    hud: { mesh: hudMesh, hitTest: () => null, noticeTargets: () => [], hitTestNotice: () => null } as unknown as VrHudHandle,
     browse,
     tourControls: { isVisible: () => false, mesh: new THREE.Mesh() } as unknown as VrTourControlsHandle,
     tourOverlay: {

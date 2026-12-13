@@ -184,26 +184,46 @@ interface Segments {
 }
 type SegmenterConstructor = new (locale?: string, options?: { granularity: 'word' | 'grapheme' }) => Segments
 
+/** One segmenter per language and granularity: building one loads
+ *  locale data, and the panel lays its text out several times a draw. */
+const segmenters = new Map<string, Segments | null>()
+
 function segmenter(lang: string | null, granularity: 'word' | 'grapheme'): Segments | null {
+  const key = `${lang ?? ''}|${granularity}`
+  if (segmenters.has(key)) return segmenters.get(key) ?? null
   const Segmenter = (Intl as unknown as { Segmenter?: SegmenterConstructor }).Segmenter
-  if (typeof Segmenter !== 'function') return null
-  try {
-    return new Segmenter(lang ?? undefined, { granularity })
-  } catch {
-    return null
+  let made: Segments | null = null
+  if (typeof Segmenter === 'function') {
+    try {
+      made = new Segmenter(lang ?? undefined, { granularity })
+    } catch {
+      made = null
+    }
   }
+  segmenters.set(key, made)
+  return made
 }
 
-/** Punctuation a line may not start with; it stays on the line before. */
-const NO_LINE_START = /^[、。，．！？：；」』）〕】》〉・,.!?;:)\]]+/
+/** Punctuation and marks a line may not start with (Japanese kinsoku
+ *  shori's line-start set, with the Latin, Arabic and quotation
+ *  equivalents): closing brackets and quotes, stops, commas, small
+ *  kana, the long-vowel mark and the iteration mark. */
+const CLOSING_ONLY = /^[、。，．！？：；」』）〕】》〉］｝・ー々ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ,.!?;:)\]}”’»…‼⁇،؛؟]+$/u
+
+const isSpace = (token: string) => /^\s+$/.test(token)
 
 /**
  * Lines of `text` no wider than `maxWidth`, broken where the language
  * allows (`Intl.Segmenter`'s word boundaries, which find the breaks in
  * Chinese, Japanese and Thai too, which put no spaces between words),
  * and inside a word only where one word is wider than the line, then
- * between whole characters, never inside one. Closing punctuation
- * stays at the end of a line. Nothing is dropped.
+ * between whole characters, never inside one. Nothing is dropped.
+ *
+ * A closing mark that does not fit takes the word before it down to
+ * the next line rather than start a line itself; from a run broken by
+ * character, that is the last character. Only after a line that is a
+ * single word does a mark hang past the edge, rather than split the
+ * word: about a comma's width, which the callers' padding holds.
  */
 export function wrapNoticeText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, lang: string | null = null): string[] {
   const words = segmenter(lang, 'word')
@@ -211,39 +231,59 @@ export function wrapNoticeText(ctx: CanvasRenderingContext2D, text: string, maxW
   const tokens = words ? Array.from(words.segment(text), s => s.segment) : text.split(/(\s+)/)
   const fits = (s: string) => ctx.measureText(s).width <= maxWidth
   const lines: string[] = []
-  let current = ''
+  /** The tokens on the line being filled. */
+  let line: string[] = []
+  const joined = () => line.join('')
   const flush = () => {
-    if (current.trim()) lines.push(current.trimEnd())
-    current = ''
+    const done = joined().trimEnd()
+    if (done.trim()) lines.push(done)
+    line = []
   }
   for (const token of tokens) {
     if (!token) continue
-    const space = /^\s+$/.test(token)
-    if (space && !current) continue
-    if (fits((current + token).trimEnd())) {
-      current += token
+    const space = isSpace(token)
+    if (space && line.length === 0) continue
+    if (fits((joined() + token).trimEnd())) {
+      line.push(token)
+      continue
+    }
+    if (space) {
+      flush()
+      continue
+    }
+    if (line.length > 0 && CLOSING_ONLY.test(token)) {
+      let last = line.length - 1
+      while (last > 0 && isSpace(line[last])) last--
+      if (last === 0) {
+        // One word on the line: the mark hangs rather than split it.
+        line.push(token)
+        continue
+      }
+      const carried = line.slice(last)
+      line = line.slice(0, last)
+      flush()
+      line = [...carried, token]
       continue
     }
     flush()
-    if (space) continue
     if (fits(token)) {
-      current = token
+      line = [token]
       continue
     }
     const chars = graphemes ? Array.from(graphemes.segment(token), s => s.segment) : Array.from(token)
     for (const char of chars) {
-      if (current && !fits(current + char)) flush()
-      current += char
+      if (line.length > 0 && !fits(joined() + char)) {
+        // A small kana or long-vowel mark takes the character before it
+        // down with it.
+        const carried = line.length > 1 && CLOSING_ONLY.test(char) ? line.pop() : undefined
+        flush()
+        if (carried !== undefined) line.push(carried)
+      }
+      line.push(char)
     }
   }
   flush()
-  for (let i = 1; i < lines.length; i++) {
-    const held = NO_LINE_START.exec(lines[i])?.[0]
-    if (!held) continue
-    lines[i - 1] += held
-    lines[i] = lines[i].slice(held.length).trimStart()
-  }
-  return lines.filter(line => line.length > 0)
+  return lines
 }
 
 // --- Drawing ---------------------------------------------------------
@@ -389,19 +429,23 @@ export function drawNoticeBar(ctx: CanvasRenderingContext2D, entries: readonly V
   const inline = last !== undefined && lastWidth + 32 + actionWidth <= width
   const actionLine: Line = { text: action, font: actionFont, color: ACCENT, dir: layout, lang: null, height: BAR_SECOND_PX * 1.3, indent: false, atEnd: true }
   if (!inline) height += actionLine.height
+  // Whole pixels, and the background painted two rows further, so the
+  // filtered bottom edge of the shown part blends into the bar's own
+  // colour rather than the transparent canvas below it.
+  height = Math.min(BAR_CANVAS_H, Math.ceil(height))
 
   ctx.clearRect(0, 0, w, BAR_CANVAS_H)
   ctx.fillStyle = BAR_BG
-  ctx.fillRect(0, 0, w, height)
+  ctx.fillRect(0, 0, w, Math.min(BAR_CANVAS_H, height + 2))
   ctx.strokeStyle = open ? BORDER_OPEN : BORDER
   ctx.lineWidth = open ? 4 : 2
   ctx.strokeRect(1, 1, w - 2, height - 2)
 
   const end = drawLines(ctx, lines, padY, w, pad, 0, BAR_LABEL_PX, layout, doc)
   if (inline && last) {
-    // Same line as the last label line, its smaller words lowered to
-    // sit on the label's baseline.
-    drawLines(ctx, [actionLine], end - last.height + (BAR_LABEL_PX - BAR_SECOND_PX) * 0.85, w, pad, 0, BAR_LABEL_PX, layout, doc)
+    // Same line as the last line, its words lowered to sit on that
+    // line's baseline when that line's are larger (a label's).
+    drawLines(ctx, [actionLine], end - last.height + (last.height / 1.3 - BAR_SECOND_PX) * 0.85, w, pad, 0, BAR_LABEL_PX, layout, doc)
   } else {
     drawLines(ctx, [actionLine], end, w, pad, 0, BAR_LABEL_PX, layout, doc)
   }
@@ -454,15 +498,19 @@ export function drawNoticePanel(ctx: CanvasRenderingContext2D, entries: readonly
   const width = w - pad * 2 - endRoom
   const counterRoom = 48
 
+  // The counter takes the bottom row whenever there is more than one
+  // page, so with more than one notice the size is chosen with that
+  // row taken; one notice has the whole height unless it runs over.
+  const fullRoom = h - pad * 2
+  const counted = fullRoom - counterRoom
   let size: number = PANEL_SIZES[PANEL_SIZES.length - 1]
   let pages: Line[][] = []
   for (const candidate of PANEL_SIZES) {
     size = candidate
-    pages = panelPages(ctx, entries, size, width, h - pad * 2, layout)
+    pages = panelPages(ctx, entries, size, width, entries.length > 1 ? counted : fullRoom, layout)
     if (pages.length <= entries.length) break
   }
-  // With more than one page the counter takes the bottom row.
-  if (pages.length > 1) pages = panelPages(ctx, entries, size, width, h - pad * 2 - counterRoom, layout)
+  if (pages.length > 1 && entries.length <= 1) pages = panelPages(ctx, entries, size, width, counted, layout)
   const index = Math.min(Math.max(0, page), pages.length - 1)
 
   ctx.clearRect(0, 0, w, h)

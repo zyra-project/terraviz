@@ -27,18 +27,18 @@ const at = (slot: number, datasetId: string, title: string, notice: DataNotice):
   ({ slot, datasetId, title, notice })
 
 /** A 2D context that records what is drawn: each `fillText` with the
- *  direction, alignment and font size it was drawn in. Text is measured at half
+ *  direction, alignment, font size, baseline and y it was drawn at. Text is measured at half
  *  the font's pixel size per character. */
 function recorder() {
-  const texts: Array<{ text: string; direction: string; align: string; px: number }> = []
+  const texts: Array<{ text: string; direction: string; align: string; px: number; y: number; baseline: string }> = []
   const props: Record<PropertyKey, unknown> = { font: '10px sans-serif', direction: 'inherit', textAlign: 'start' }
   const px = () => Number(/(\d+)px/.exec(String(props.font))?.[1] ?? 10)
   const ctx = new Proxy(props, {
     get(target, prop) {
       if (prop === 'measureText') return (s: string) => ({ width: Array.from(s).length * px() * 0.5 })
       if (prop === 'fillText') {
-        return (text: string) => {
-          texts.push({ text, direction: String(target.direction), align: String(target.textAlign), px: px() })
+        return (text: string, _x: number, y: number) => {
+          texts.push({ text, direction: String(target.direction), align: String(target.textAlign), px: px(), y, baseline: String(target.textBaseline) })
         }
       }
       if (prop in target) return target[prop]
@@ -106,12 +106,13 @@ describe('wrapNoticeText', () => {
     expect(lines.join(' ')).toBe(RESEARCH.text)
   })
 
-  it('breaks a run with no spaces by character rather than cutting it', () => {
+  it('breaks a Chinese run, which has no spaces, without dropping anything', () => {
     const { ctx } = recorder()
     ctx.font = '20px sans-serif'
     const text = '本数据为实验性产品仅供研究使用不得用于生命或财产决策'
     const lines = wrapNoticeText(ctx, text, 100)
     expect(lines.length).toBeGreaterThan(1)
+    for (const line of lines) expect(ctx.measureText(line).width).toBeLessThanOrEqual(100)
     expect(lines.join('')).toBe(text)
   })
 
@@ -133,12 +134,32 @@ describe('wrapNoticeText', () => {
     }
   })
 
-  it('keeps closing punctuation at the end of a line', () => {
+  // Text below is measured at 10 px a character, so a 50 px line holds five.
+  it('takes the word before a closing mark down with it, rather than start a line with the mark', () => {
     const { ctx } = recorder()
     ctx.font = '20px sans-serif'
-    // Four characters fit; the comma after the fourth stays with it.
-    const lines = wrapNoticeText(ctx, 'abcd, efgh', 40)
-    expect(lines).toEqual(['abcd,', 'efgh'])
+    expect(wrapNoticeText(ctx, 'ab cd, ef', 50)).toEqual(['ab', 'cd,', 'ef'])
+    expect(wrapNoticeText(ctx, 'ab cd، ef', 50, 'ar')).toEqual(['ab', 'cd،', 'ef'])
+    expect(wrapNoticeText(ctx, 'ab cd) . ef', 50)).toEqual(['ab', 'cd) .', 'ef'])
+  })
+
+  it('takes the character before a closing mark down with it in a run broken by character', () => {
+    const { ctx } = recorder()
+    ctx.font = '20px sans-serif'
+    const lines = wrapNoticeText(ctx, 'abcdefghij。', 50)
+    expect(lines.join('')).toBe('abcdefghij。')
+    for (const line of lines) {
+      expect(ctx.measureText(line).width).toBeLessThanOrEqual(50)
+      expect(line.startsWith('。')).toBe(false)
+    }
+  })
+
+  it('hangs a closing mark past the edge only after a line that is one word', () => {
+    const { ctx } = recorder()
+    ctx.font = '20px sans-serif'
+    // Four characters fit; the comma after the fourth hangs rather than
+    // split the word or start a line.
+    expect(wrapNoticeText(ctx, 'abcd, efgh', 40)).toEqual(['abcd,', 'efgh'])
   })
 })
 
@@ -262,6 +283,31 @@ describe('drawing', () => {
     expect(drawnText(texts)).not.toMatch(/\d\/\d/)
   })
 
+  it('keeps every line above the panel\'s bottom padding, and above the page count', () => {
+    const sentence = 'Model output under evaluation, not reviewed for operational use. '
+    const list = entries([at(0, 'A', 'A', { ...RESEARCH, text: sentence.repeat(40).trim() }), at(0, 'B', 'B', PROVISIONAL)], 1, 'A')
+    const count = drawNoticePanel(recorder().ctx, list, 0)
+    for (let page = 0; page < count; page++) {
+      const { ctx, texts } = recorder()
+      drawNoticePanel(ctx, list, page)
+      const counter = texts.at(-1)!
+      expect(counter.text).toBe(`${page + 1}/${count}`)
+      for (const line of texts.slice(0, -1)) {
+        expect(line.baseline).toBe('top')
+        expect(line.y + line.px * 1.3).toBeLessThanOrEqual(700 - 40 - 48)
+      }
+    }
+  })
+
+  it('chooses the size with the page count\'s row taken when several notices share the panel', () => {
+    // Twelve lines at 34 px with the whole height, thirteen with the
+    // count's row taken; eleven at 32 px.
+    const long = { ...RESEARCH, text: 'word '.repeat(120).trim() }
+    const { ctx, texts } = recorder()
+    expect(drawNoticePanel(ctx, entries([at(0, 'A', 'A', long), at(0, 'B', 'B', PROVISIONAL)], 1, 'A'), 0)).toBe(2)
+    expect(texts.find(t => t.text.startsWith('word'))?.px).toBe(32)
+  })
+
   it('carries a long notice over pages at no less than 30 px, the label on each, dropping nothing', () => {
     const sentence = 'Model output under evaluation, not reviewed for operational use. '
     const long = { ...RESEARCH, text: sentence.repeat(40).trim() }
@@ -333,6 +379,20 @@ describe('createVrDataNotice', () => {
     notice.setEntries(ONE, false)
     expect(notice.bar.position.y).toBeLessThan(-0.075)
     expect(notice.panel.position.y).toBeGreaterThan(0.075)
+  })
+
+  it('shows only the top of the bar\'s canvas that it drew, its top edge under the HUD with a gap', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    notice.setEntries(ONE, false)
+    const map = (notice.bar.material as THREE.MeshBasicMaterial).map!
+    expect(map.repeat.y).toBeGreaterThan(0)
+    expect(map.repeat.y).toBeLessThan(1)
+    expect(map.repeat.y).toBeCloseTo(notice.bar.scale.y)
+    expect(map.offset.y).toBeCloseTo(1 - map.repeat.y)
+    const height = (notice.bar.geometry as THREE.PlaneGeometry).parameters.height * notice.bar.scale.y
+    expect(notice.bar.position.y + height / 2).toBeCloseTo(-(0.075 + 0.025))
+    // Drawn in whole pixels.
+    expect(Math.abs(map.repeat.y * 768 - Math.round(map.repeat.y * 768))).toBeLessThan(1e-6)
   })
 
   it('turns the panel\'s pages on a press, and closes it after the last', () => {

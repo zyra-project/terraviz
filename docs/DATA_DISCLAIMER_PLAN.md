@@ -607,8 +607,10 @@ or differs from [the VR section](#vr-phase-3):
   comment in `vrHud.ts` gives. The bar's label is now 38 px (about
   0.75 degrees) and its second lines 32 px, and a label wraps, so the
   bar grows a line at a time. The session moves the tour strip down
-  by as much as the bar reaches, since a bar overlapping the strip
-  took the strip's presses.
+  by as much as the bar reaches, along the HUD's own down axis (it
+  tilts toward the viewer), since a strip overlapping the bar takes
+  presses meant for "Read full notice"; a drop in world height alone
+  still overlapped from a standing viewer's eye.
 - **The text panel opens above the HUD and turns pages.** A press on
   the panel turns to its next page, and on the last closes it; a mark
   in its corner says which (an arrow or a cross), with "1/2" when
