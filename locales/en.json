@@ -2227,6 +2227,8 @@
   "tools.section.view": "View",
   "tools.section.view.aria": "View toggles",
   "tools.share.text": "Check out \"{title}\" on Terraviz",
+  "tools.share.textWithNotice": "Check out \"{title}\" on Terraviz. Data notice: {label}",
+  "tools.share.textWithUnlabeledNotice": "Check out \"{title}\" on Terraviz. Read the data notice at the link.",
   "tools.specular.announce": "Sun glint: {label}",
   "tools.specular.aria": "Sun glint over water",
   "tools.specular.comfortable": "Comfortable",
