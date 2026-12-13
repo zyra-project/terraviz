@@ -695,10 +695,10 @@ export function initToolsMenu(
       announce?.(t('tools.announce.noDatasetToShare'))
       return
     }
-    const { shareDataset, buildDatasetShareUrl } = await import('../services/shareService')
+    const { shareDataset, buildDatasetShareText, buildDatasetShareUrl } = await import('../services/shareService')
     const shared = await shareDataset({
       title: dataset.title,
-      text: t('tools.share.text', { title: dataset.title }),
+      text: buildDatasetShareText(dataset),
       url: buildDatasetShareUrl(dataset),
     })
     if (shared) announce?.(t('tools.announce.shared'))

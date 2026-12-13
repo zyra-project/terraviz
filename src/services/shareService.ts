@@ -15,6 +15,8 @@
 import { logger } from '../utils/logger'
 import { DATASET_PATH_PREFIX, datasetUrlRef, type DatasetUrlRef } from '../utils/datasetUrl'
 import { getApiOrigin } from './catalogSource'
+import { t } from '../i18n'
+import type { DataNotice } from '../types/data-notice'
 
 export interface ShareData {
   title: string
@@ -58,6 +60,30 @@ export async function shareDataset(data: ShareData): Promise<boolean> {
     logger.warn('[Share] Clipboard write failed')
     return false
   }
+}
+
+/**
+ * The message a dataset is shared with: "Check out “{title}” on
+ * Terraviz", and the dataset's data notice label after it when it shows
+ * one (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4c).
+ *
+ * The label and not the full text: Shannon's answer to the plan's
+ * question 7, since the message is short and the link leads back to
+ * the page, where the strip shows the whole notice. A notice that came
+ * without a label (a peer's, from Phase 2) says the dataset carries a
+ * notice rather than "Notice: Data notice".
+ *
+ * What it cannot reach, by the platform's design rather than this
+ * code's: a share target that keeps only the link and drops `text`
+ * (some do), and the clipboard fallback, which copies the bare link
+ * because a pasted link must still open in an address bar. In both,
+ * the link is what travels, and it opens on the notice.
+ */
+export function buildDatasetShareText(dataset: { title: string; dataNotice?: DataNotice | null }): string {
+  const { title, dataNotice } = dataset
+  if (!dataNotice) return t('tools.share.text', { title })
+  if (dataNotice.label === null) return t('tools.share.textWithUnlabeledNotice', { title })
+  return t('tools.share.textWithNotice', { title, label: dataNotice.label })
 }
 
 /**

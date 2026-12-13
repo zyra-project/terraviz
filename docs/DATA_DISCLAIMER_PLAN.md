@@ -420,6 +420,25 @@ settled something, or differs from this plan's wording:
   opener on close, and every re-render (a checkbox toggled, the size
   estimate arriving) replaces its markup and drops focus to the page.
 
+**Phase 4c implemented 2026-12-13** (share text). Where the code
+settled something, or differs from this plan's wording:
+- **The label, after the message.** Share now sends "Check out
+  “HRRR-Smoke” on Terraviz. Notice: RESEARCH PURPOSES ONLY", the
+  operator's label verbatim; never the full text, which the link opens
+  on (question 7). A notice without a label (a peer's, from Phase 2)
+  sends "It comes with a data notice." rather than "Notice: Data
+  notice". The message is built by `buildDatasetShareText` in
+  `shareService.ts`, so it is tested apart from the menu.
+- **What it cannot reach.** A share target that keeps only the link
+  and drops the message (some do), and the clipboard fallback, which
+  copies the bare link so that a pasted link still opens in an address
+  bar. In both, the link is what travels, and it opens on the notice.
+  The label is not wrapped in direction isolates: a share target may
+  draw them as boxes, and a right-to-left label at the end of a
+  left-to-right message reads acceptably without them.
+- **Not changed:** the Web Share `title`, which stays the dataset's
+  title; share sheets show it as a heading and many drop it.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -2207,6 +2226,7 @@ this order:
   the data. *Implemented 2026-12-13, with the Analyze panel's CSV
   exports, which this list had missed.*
 - **4c. Share text** (`shareService`): the label appended.
+  *Implemented 2026-12-13.*
 - **4d. Desktop offline downloads,** last: the Rust `DownloadedDataset`
   index stores `title` but no metadata, so an offline view would lose
   the notice. Carry it in the index (`Desktop App Engineer` review).
@@ -2542,4 +2562,4 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
 | 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
-| 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |
+| 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |
