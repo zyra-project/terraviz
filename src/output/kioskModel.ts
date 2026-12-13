@@ -17,10 +17,13 @@
  * The length is the playlists' total, which is what the globe page loops
  * on wherever it plays a stream through hls.js: every Second Life viewer,
  * whose browser is Chromium. A browser with no Media Source Extensions
- * plays HLS natively and loops on the element's own `duration`, which
- * can differ by a frame; a globe there differs from every other copy of
- * the globe as much as from the screen, so the screen keeps the period
- * the others share.
+ * plays HLS natively and loops on the element's own `duration`, which can
+ * differ by a frame, and a difference that small still grows into a
+ * different date round every loop since the address's anchor. The screen
+ * and the globe beside it run in one browser, each visitor's viewer, so
+ * where this page finds no MSE (`globeLoopsOnPlaylist`) the globe here
+ * can't share the screen's period, and the screen shows the clip's span
+ * rather than a date it can't stand behind.
  *
  * The abstract is made plain text here (`plainParagraphs`): the node's
  * SOS abstracts are HTML and the portal's Markdown, and the screen is
@@ -283,7 +286,8 @@ function attributionFrom(card: Record<string, unknown>, record: Record<string, u
  * tour, or a format the globe page doesn't draw), since the globe then
  * shows the live Earth and the screen says what the globe shows.
  *
- * What the screen names is what the globe was asked to show. Whether each
+ * What the screen names is what the globe was asked to show, and its
+ * heading says so ("Chosen for the globe", in `kioskUI`). Whether each
  * visitor's copy of the globe loaded it, nothing in the exhibit can see,
  * the floating text and the chat included: a copy whose media fails shows
  * the live Earth and tries again, so a dataset whose media fails for
@@ -446,6 +450,31 @@ export function dateDetail(finest: DateDetail, dataS: number, stepS: number): Da
   return 'year'
 }
 
+/**
+ * Whether a globe page in this browser loops a stream on its playlist's
+ * total, the period the screen's date is worked out on: whether
+ * `HLSService` plays a stream through hls.js here, which is hls.js's own
+ * test (`Hls.isSupported()`, which the tests hold this to) of a Media
+ * Source, managed or not, with a working `SourceBuffer`, that takes MP4
+ * video or audio in a codec it can play. Asked here rather than of
+ * hls.js, which the kiosk doesn't load. Where it answers no, a globe page
+ * plays HLS natively and loops on its element's own length.
+ */
+export function globeLoopsOnPlaylist(scope: Record<string, unknown> = globalThis as unknown as Record<string, unknown>): boolean {
+  type Source = { isTypeSupported?: (type: string) => boolean }
+  const source = (scope.ManagedMediaSource || scope.MediaSource || scope.WebKitMediaSource) as Source | undefined
+  if (!source) return false
+  const buffer = (scope.SourceBuffer ?? scope.WebKitSourceBuffer) as { prototype?: Record<string, unknown> } | undefined
+  if (buffer && !(buffer.prototype && typeof buffer.prototype.appendBuffer === 'function' && typeof buffer.prototype.remove === 'function')) {
+    return false
+  }
+  if (typeof source.isTypeSupported !== 'function') return false
+  // Written as hls.js writes them (`mimeTypeForCodec`), the codecs unquoted.
+  const video = ['avc1.42E01E,mp4a.40.2', 'av01.0.01M.08', 'vp09.00.50.08'].map((c) => `video/mp4;codecs=${c}`)
+  const audio = ['mp4a.40.2', 'fLaC'].map((c) => `audio/mp4;codecs=${c}`)
+  return [...video, ...audio].some((type) => Boolean(source.isTypeSupported?.(type)))
+}
+
 /** The live Earth's date: now, to the minute, as its day and night are. */
 export function earthWhen(nowMs: number): KioskWhen {
   return { state: 'live', text: kioskDate(new Date(nowMs), 'time'), rate: 1 }
@@ -453,7 +482,14 @@ export function earthWhen(nowMs: number): KioskWhen {
 
 const NONE: KioskWhen = { state: 'none', text: '', rate: 1 }
 
-export function kioskWhen(ds: KioskDataset, clock: WebClock, nowMs: number, readAtMs: number): KioskWhen {
+/**
+ * When the globe is. `exactLoop` says whether the globe beside the screen
+ * loops on the clip's length the node gave (`globeLoopsOnPlaylist`); where
+ * it doesn't, a video shows its span, as it does while that length is
+ * unknown, since a date worked out on another period would drift from the
+ * globe's with every loop.
+ */
+export function kioskWhen(ds: KioskDataset, clock: WebClock, nowMs: number, readAtMs: number, exactLoop = true): KioskWhen {
   const start = ds.startTime
   if (!start) return NONE
   if (ds.kind !== 'video') {
@@ -472,7 +508,7 @@ export function kioskWhen(ds: KioskDataset, clock: WebClock, nowMs: number, read
   })
   // The app's video rule: a stated period says, else the cadence does.
   const finest: DateDetail = (ds.period ? isSubDailyPeriod(ds.period) : interval.showTime) ? 'time' : 'day'
-  if (ds.lengthS <= 0) return { state: 'span', text: kioskSpan(start, end, finest), rate: 1 }
+  if (ds.lengthS <= 0 || !exactLoop) return { state: 'span', text: kioskSpan(start, end, finest), rate: 1 }
   const at = clockTargetS(clock, nowMs, readAtMs, ds.lengthS)
   const date = videoTimeToDate(at, ds.lengthS, start, end, interval.intervalMs)
   if (clock.paused) return { state: 'paused', text: kioskDate(date, finest), rate: clock.rate }

@@ -240,7 +240,12 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
   }
 
   const show = (view: KioskView): void => {
-    eyebrow.textContent = t('kiosk.nowShowing')
+    // The heading claims what the screen knows: the dataset the globe was
+    // asked to show, which it reads from the same address. Whether each
+    // visitor's copy of the globe loaded it, nothing here can see (a copy
+    // whose media fails shows the live Earth and tries again), so it says
+    // "chosen for the globe", not "now showing".
+    eyebrow.textContent = view.kind === 'earth' ? t('kiosk.onGlobe') : t('kiosk.chosen')
     stage.dataset.view = view.kind
     shownWhen = ''
     dateLength = -1

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
+import Hls from 'hls.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { __resetFormatterCacheForTests } from '../i18n/format'
 import {
   dateDetail,
   earthWhen,
   fetchKioskDataset,
+  globeLoopsOnPlaylist,
   imageAddress,
   KioskDataError,
   KIOSK_READ_TIMEOUT_MS,
@@ -368,6 +370,70 @@ describe('kioskWhen', () => {
 
   it("dates the live Earth now, to the minute, in UTC", () => {
     expect(earthWhen(T0)).toEqual({ state: 'live', text: 'Oct 28, 2026, 12:00 UTC', rate: 1 })
+  })
+
+  it("shows a video's span where the globe can't loop on the node's length", () => {
+    // A browser without Media Source Extensions plays the stream natively
+    // and loops on its element's length, which can be a frame off the
+    // playlists' total, and a frame a loop grows into a different date.
+    const ds = dataset()
+    const exact = kioskWhen(ds, clock({ positionS: 50, paused: true }), T0, T0, true)
+    expect(exact.state).toBe('paused')
+    const native = kioskWhen(ds, clock({ positionS: 50, paused: true }), T0, T0, false)
+    expect(native).toEqual(kioskWhen(dataset({ lengthS: 0 }), clock({ positionS: 50, paused: true }), T0, T0))
+    expect(native.state).toBe('span')
+    // A picture has no loop, so its date stands either way.
+    const still = dataset({ kind: 'image' })
+    expect(kioskWhen(still, clock(), T0, T0, false)).toEqual(kioskWhen(still, clock(), T0, T0, true))
+  })
+})
+
+describe('globeLoopsOnPlaylist', () => {
+  // The globe page loops on the playlists' total exactly where
+  // HLSService plays through hls.js, which is where `Hls.isSupported()`
+  // says yes. The kiosk asks the same question without loading hls.js,
+  // so it is held to hls.js's own answer, browser by browser.
+  const NAMES = ['MediaSource', 'ManagedMediaSource', 'WebKitMediaSource', 'SourceBuffer', 'WebKitSourceBuffer'] as const
+
+  const source = (accepts: (type: string) => boolean) =>
+    Object.assign(function MediaSourceStub() {}, { isTypeSupported: accepts })
+  const buffer = (complete: boolean) => {
+    function SourceBufferStub() {}
+    SourceBufferStub.prototype.appendBuffer = () => {}
+    if (complete) SourceBufferStub.prototype.remove = () => {}
+    return SourceBufferStub
+  }
+  // Exact strings, so a type written differently from hls.js's fails.
+  const h264 = (type: string) => type === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2'
+  const aacOnly = (type: string) => type === 'audio/mp4;codecs=mp4a.40.2'
+
+  const browsers: Array<[string, Partial<Record<(typeof NAMES)[number], unknown>>]> = [
+    ['no Media Source at all (native HLS)', {}],
+    ['Chromium: a Media Source taking H.264', { MediaSource: source(h264), SourceBuffer: buffer(true) }],
+    ['a managed Media Source only', { ManagedMediaSource: source(h264) }],
+    ['an old WebKit Media Source', { WebKitMediaSource: source(h264), WebKitSourceBuffer: buffer(true) }],
+    ['a Media Source taking only AAC audio', { MediaSource: source(aacOnly), SourceBuffer: buffer(true) }],
+    ['a Media Source taking nothing it plays', { MediaSource: source(() => false), SourceBuffer: buffer(true) }],
+    ['a SourceBuffer that cannot remove', { MediaSource: source(h264), SourceBuffer: buffer(false) }],
+    ['a Media Source with no isTypeSupported', { MediaSource: function NoCheck() {} }],
+  ]
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(browsers)('answers as hls.js does: %s', (_, globals) => {
+    for (const name of NAMES) vi.stubGlobal(name, globals[name])
+    expect(globeLoopsOnPlaylist()).toBe(Hls.isSupported())
+  })
+
+  it('says yes in a Chromium like the Second Life viewer\'s, and no without a Media Source', () => {
+    for (const name of NAMES) vi.stubGlobal(name, undefined)
+    expect(globeLoopsOnPlaylist()).toBe(false)
+    vi.stubGlobal('MediaSource', source(h264))
+    vi.stubGlobal('SourceBuffer', buffer(true))
+    expect(globeLoopsOnPlaylist()).toBe(true)
+    // And hls.js sees the stubs too, so the comparisons above aren't
+    // two answers to an empty question.
+    expect(Hls.isSupported()).toBe(true)
   })
 })
 

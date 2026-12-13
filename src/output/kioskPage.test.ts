@@ -30,7 +30,7 @@ const dataset = (id: string, over: Partial<KioskDataset> = {}): KioskDataset => 
 })
 
 /** A page over fake time, a fake screen, and reads the test settles by hand. */
-function harness() {
+function harness(opts: { exactLoop?: boolean } = {}) {
   const shown: KioskView[] = []
   const whens: KioskWhen[] = []
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = []
@@ -41,6 +41,7 @@ function harness() {
     screen: { show: (v) => shown.push(v), setWhen: (w) => whens.push(w) },
     fetchDataset: (id) => new Promise((resolve, reject) => reads.push({ id, resolve, reject })),
     log: (message) => logs.push(message),
+    exactLoop: opts.exactLoop,
     nowMs: () => now,
     setTimer: (fn, ms) => {
       const timer = { fn, ms, cleared: false }
@@ -79,6 +80,14 @@ describe('createKioskPage', () => {
     await until(() => h.last().kind === 'dataset', 'A shown')
     expect(h.last()).toMatchObject({ kind: 'dataset', dataset: { id: 'A' } })
     expect(h.lastWhen()).toMatchObject({ state: 'paused', text: 'Jan 6, 2024' })
+  })
+
+  it("shows a video's span in a browser whose globe loops on another period", async () => {
+    const h = harness({ exactLoop: false })
+    h.page.apply({ datasetId: 'A', clock: clock({ positionS: 50, paused: true }) })
+    h.reads[0].resolve(dataset('A'))
+    await until(() => h.last().kind === 'dataset', 'A shown')
+    expect(h.lastWhen().state).toBe('span')
   })
 
   it('drops a read that lands after the address moved on', async () => {

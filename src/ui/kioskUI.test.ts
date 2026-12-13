@@ -69,6 +69,23 @@ describe('mountKiosk', () => {
     expect(document.body.classList.contains('kiosk-scroll')).toBe(true)
   })
 
+  it('heads a dataset as chosen for the globe, never as showing on it', () => {
+    // The screen knows which dataset the globe was asked to show, not
+    // whether each visitor's copy of the globe loaded it.
+    const screen = mountKiosk(q('#kiosk'))
+    for (const view of [
+      { kind: 'dataset', dataset: dataset() },
+      { kind: 'loading' },
+      { kind: 'unavailable' },
+      { kind: 'notFound' },
+    ] as const) {
+      screen.show(view)
+      expect(q('.kiosk-eyebrow').textContent).toBe(t('kiosk.chosen'))
+    }
+    screen.show({ kind: 'earth' })
+    expect(q('.kiosk-eyebrow').textContent).toBe(t('kiosk.onGlobe'))
+  })
+
   it('shows the live Earth, its credit, and no picture or legend', () => {
     const screen = mountKiosk(q('#kiosk'))
     screen.show({ kind: 'earth' })

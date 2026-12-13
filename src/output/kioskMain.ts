@@ -19,7 +19,7 @@ import '../styles/kiosk.css'
 import { bootstrapI18n } from '../i18n/bootstrap'
 import { mountKiosk } from '../ui/kioskUI'
 import { logger } from '../utils/logger'
-import { fetchKioskDataset } from './kioskModel'
+import { fetchKioskDataset, globeLoopsOnPlaylist } from './kioskModel'
 import { createKioskPage } from './kioskPage'
 import { readWebSettings } from './webMode'
 
@@ -38,6 +38,8 @@ async function boot(): Promise<void> {
   const page = createKioskPage({
     screen,
     fetchDataset: (id) => fetchKioskDataset(id, { base }),
+    // The globe beside the screen runs in this same browser.
+    exactLoop: globeLoopsOnPlaylist(),
     log: (message) => logger.warn(message),
   })
   // Listening first, then reading: a `#` change in between is read

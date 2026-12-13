@@ -44,6 +44,9 @@ export const KIOSK_LENGTH_RETRIES = 4
 export interface KioskPageDeps {
   screen: Pick<KioskScreen, 'show' | 'setWhen'>
   fetchDataset: (id: string) => Promise<KioskDataset>
+  /** Whether a globe in this browser loops on the length the node gives
+   *  (`globeLoopsOnPlaylist`); a video's date shows only where it does. */
+  exactLoop?: boolean
   nowMs?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
@@ -63,6 +66,7 @@ export function createKioskPage(deps: KioskPageDeps): KioskPage {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
   const log = deps.log ?? (() => {})
+  const exactLoop = deps.exactLoop ?? true
 
   // `undefined` until the first reading, so the first is always applied.
   let wanted: string | null | undefined
@@ -88,7 +92,7 @@ export function createKioskPage(deps: KioskPageDeps): KioskPage {
   const tick = (): void => {
     if (disposed) return
     if (view === 'earth') deps.screen.setWhen(earthWhen(now()))
-    else if (view === 'dataset' && shown && clock) deps.screen.setWhen(kioskWhen(shown, clock, now(), readAtMs))
+    else if (view === 'dataset' && shown && clock) deps.screen.setWhen(kioskWhen(shown, clock, now(), readAtMs, exactLoop))
     else deps.screen.setWhen({ state: 'none', text: '', rate: 1 })
   }
 

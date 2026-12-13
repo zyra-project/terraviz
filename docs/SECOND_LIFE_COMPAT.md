@@ -1253,7 +1253,7 @@ The work, smallest first:
    moves everything a visitor *reads* there, and leaves the scripts
    carrying ids and state.
    - **What it shows.**
-     - *Now showing:* the title, thumbnail, credit and the full
+     - *The dataset chosen for the globe:* the title, thumbnail, credit and the full
        abstract, read from the node by the page itself
        (`GET /api/v1/datasets/:id`), so no script holds the text.
      - *The legend.* An SOS dataset's own legend image (`legendLink`,
