@@ -1,0 +1,1402 @@
+# Operator data notice (disclaimer) — implementation plan
+
+**Status: draft for review.** Plan for
+[#547](https://github.com/zyra-project/terraviz/issues/547), a notice
+an operator can switch on and word themselves. The NOAA GSL node
+needs one: its research and experimental products may not be used for
+decisions about the safety of life and property, and nothing in the
+app says so today. Written 2026-12-06 against `main` at `48337e7`.
+
+**Revised 2026-12-06** after the maintainer answered the first open
+question: GSL's wording covers only datasets built on research-grade
+data. Operational datasets (from NODD, from SOS and the like) may need
+no notice, or a different one. The first draft had every dataset
+inherit one node-wide notice. This revision replaces that with a
+library of named notices that datasets are assigned to, with none by
+default.
+
+**Revised again 2026-12-06** after Shannon's review on
+[#548](https://github.com/zyra-project/terraviz/pull/548):
+- **Undecided datasets.** A node option shows the default notice on
+  datasets nobody has decided for, and the publish rule is enforced
+  on the server.
+- **Tours.** The strip survives a tour on a small screen.
+- **The output page.** The public output page and the Second Life
+  exhibit carry the notice.
+- **GSL's wording.** Seed data and figures use GSL's dataset-scoped
+  wording rather than the rapidrefresh site-wide text.
+
+His answers to the open questions are recorded under
+[Open questions](#open-questions).
+
+**Revised a third time 2026-12-06** with the Federation Reviewer's
+answer to how a changed notice reaches peers: touch `updated_at` on
+the rows whose notice changed, under the conditions in
+[Propagating a change](#propagating-a-change-touching-updated_at), and
+at the costs listed there. The review also reshaped the wire field:
+its own type, no schema length limit, and last in the record.
+
+The issue calls it a *disclaimer*. This plan calls the feature a
+**data notice** in code and on the wire. The term covers notices that
+don't disclaim anything (USGS's standard "provisional data, subject to
+revision" statement is one), and it keeps the new module from being
+confused with `disclosureBanner.ts`, the privacy banner, one letter
+away. Where this plan says "notice", read "disclaimer".
+
+---
+
+## Summary
+
+- **The node keeps a small library of named notices, and each dataset
+  is assigned one or none.** GSL's research notice is one entry; a
+  different warning for another class of data is another. A dataset
+  holds a *reference* to its notice, never a copy, so when counsel
+  rewords a notice every dataset using it changes at once. A dataset
+  has no notice unless one is assigned, so operational and SOS
+  datasets are untouched. The reasons are under
+  [Where it lives](#where-it-lives-a-node-library-assigned-per-dataset).
+- **Forgetting is the risk that opt-in creates, and the plan guards
+  against it.** A node can show its default notice on every dataset
+  nobody has decided for, so *No notice* becomes the explicit
+  exception; GSL will turn this on. Without that option, the server
+  refuses to publish a dataset on a node with notices until someone
+  chooses a notice or *No notice*, whether the publish comes from the
+  portal, the CLI or an import. Either way nothing reaches visitors
+  showing nothing by accident. Existing datasets show as *not decided*,
+  an admin can assign a notice to many datasets at once, a notice in
+  use can't be deleted, and only an editor can take a notice off a
+  dataset.
+- **The server puts the resolved notice on each dataset record**
+  (`WireDataset.dataNotice`). Every entry point already fetches the
+  dataset to show it, so the notice arrives with the data. There is no
+  second read to fail, race or time out, and federation peers and API
+  consumers get it for free.
+- **On screen it is a one-line strip on the dataset's info panel**,
+  showing an icon, a short label and a "Read notice" control, and it
+  expands in place to the full text. It is never fully dismissible. It
+  opens expanded the first time a visitor meets each wording, and is
+  compact after that. It is not a top banner, a modal or a lone icon;
+  the reasons are in [the UI section](#ui-design).
+- **The output page and Second Life carry it too.** The public output
+  page draws a caption in an ordinary browser, the Second Life exhibit
+  shows the notice from its card, and a node can keep noticed datasets
+  off the output page entirely.
+- **Orbit's caveat is written by the app, not by the model.** It is a
+  fixed, translated line under any answer that offers, loads or
+  measures a dataset with a notice. The operator's and peers' text
+  stays out of the prompt.
+
+---
+
+## The request, and where each part lands
+
+| #547 asks for | How this plan meets it | Phase |
+|---|---|---|
+| Operator-supplied text, not hard-coded | Named notices (label and text) in a node library, shown verbatim (`textContent`, never markup) | 1 |
+| Enabled per node without a rebuild | Stored in D1 and read at request time; a notice shows on the datasets it is assigned to | 1 |
+| Default off; existing nodes see no change | An empty library, or a dataset with no notice assigned, means no notice on any wire record or screen | 1 |
+| Visible on the default globe, `?catalog=true`, embed mode, direct dataset links | Whenever a dataset with a notice is displayed. One code path: the notice rides on the dataset record, and the strip renders wherever the info panel does. Embed mode keeps the info panel today, and no URL parameter can turn the notice off | 1 |
+| *(Thread)* Only research-grade datasets; operational ones may need none or a different warning | No notice by default, several named notices, assignment per dataset | 1 |
+| Cannot be permanently dismissed | Collapsing it is allowed; removing it is not. The "Dataset info" view preference can't hide it either | 1 |
+| Full text readable without leaving the page | An in-place disclosure, with no link-out and no modal | 1 |
+| Accessible like the first-launch banner | A disclosure button announced once per wording through `#a11y-announcer`; spec below | 1 |
+| Must not stack with the privacy banner or cover the catalog tabs or playback controls | Different regions (bottom-start versus top-centre). #133 is fixed first as Phase 0 | 0, 1 |
+| *Nice:* text in the public node-profile response | Each dataset's notice on its own wire record (`dataNotice`), which is what an API or federation consumer needs. With notices assigned per dataset, a node-wide value would say nothing about any particular dataset | 1 |
+| *Nice:* VR | A label on the in-VR HUD, with the full text on a press | 3 |
+| *Nice:* publisher portal | The notice library card with a live preview, a notice picker in the dataset form and markers in the dataset list, rather than a visitor banner on every portal page (see [Portal](#publisher-portal)) | 1 |
+| *Nice:* a caveat in chat answers | An app-authored line under the answer, not a prompt instruction | 3 |
+| *(Thread)* Minimise to a warning icon | Collapsed to one line of icon plus label (two lines on a narrow screen), always with an accessible name. Not icon-only, which says too little to be conspicuous. The icon is chosen per notice (a flask for research notices, a circled exclamation otherwise), not a warning triangle, which reads as a hazard alert on this globe (see [The icon](#the-icon)) | 1 |
+| *(Thread)* Vary per dataset, beside licensing | Assigned per dataset, in the dataset form's licensing section | 1 |
+| *(Review)* The public output page | A caption outside Second Life, the notice on the exhibit card, and a node setting that keeps noticed datasets off the output page (see [The output page](#the-output-page-and-second-life)) | 1d |
+| *(Review)* A dataset nobody decided for must not show nothing | A node option that shows the default notice on undecided datasets, and a server-side publish rule (see [Undecided datasets](#undecided-datasets-the-nodes-choice)) | 1 |
+
+---
+
+## Where it lives: a node library, assigned per dataset
+
+The thread asked whether this belongs on the dataset with a node
+default. It belongs on the dataset. What the node supplies is the
+*wording*, not a default that every dataset gets. GSL's research
+notice applies only to datasets built on research-grade data;
+operational datasets from NODD, and SOS content, need no notice or a
+different one. So the node keeps a library of named notices, each
+dataset refers to one of them or to none, and nothing is assigned
+until someone assigns it. What an *undecided* dataset shows meanwhile
+is the node's choice: nothing, or the node's default notice
+([below](#undecided-datasets-the-nodes-choice)).
+
+The ways to give a dataset its notice:
+
+| Approach | When a notice is reworded | Operational datasets | A second, different warning | Verdict |
+|---|---|---|---|---|
+| **One node-wide notice** | Changes everywhere at once | Wrongly carry the research notice | Not possible | Rejected: GSL's notice doesn't cover every dataset |
+| **Inherit the node notice, with opt-out** (this plan's first draft) | Changes at once for inheriting datasets | Each needs an editor to opt it out, so the common case becomes the exception | Free text per dataset, which fixes that wording in place | Superseded by the answer above |
+| **Copy text on create** (the thread's first proposal) | Each dataset keeps its old text until someone edits it | Fine, if nothing is copied | Copy different text | Rejected: fixes legal wording at each dataset's creation date |
+| **Library of named notices, referenced per dataset** *(recommended)* | Changes at once for every dataset referencing it | No notice unless assigned, or marked *No notice* where the node shows its default on undecided datasets | Another library entry | Recommended |
+
+**Reference rather than copy** is the part of the first draft that
+survives. A legal notice is revised centrally: counsel rewords one
+paragraph and expects it everywhere by Monday. With copies, that means
+editing every dataset, and the first one missed shows last year's
+wording to the public. With references, an admin edits one library
+entry.
+
+**There is no free-text notice on a dataset.** A dataset that needs
+wording of its own gets a library entry, even if only that dataset
+uses it. Every notice's wording then lives in one admin-owned place,
+with one audit trail, and can be revised without opening datasets.
+
+**Workflows need nothing.** A Zyra workflow publishes into a dataset
+that already exists (`target_dataset_id`), and the runner's PATCH
+sends only the fields in its metadata template
+(`cli/zyra-publish-from-dispatch.ts`). A notice assigned to that
+dataset in the portal survives every re-publish, so GSL's HRRR runs
+are assigned once and stay assigned. `METADATA_TEMPLATE_ALLOWED_FIELDS`
+does not gain the field. The publish rule below doesn't reach them
+either: it runs on the draft-to-published step (`publishDataset`), and
+a run PATCHes a dataset that already exists through `updateDataset`.
+
+> **A finding along the way.** Licence and attribution are stored,
+> validated in the portal, and serialized on the wire
+> (`licenseSpdx`, `licenseStatement`, `attributionText`, `rightsHolder`
+> in `dataset-serializer.ts`), but `dataService.wireToDataset` drops
+> them, so **no rights information reaches visitors today**. Putting
+> the notice "beside licensing" therefore means building a new path to
+> the screen, not joining an existing one. Showing licence and
+> attribution in the info panel's credits is a natural follow-up on
+> the same path. It is out of scope here and recorded under
+> [Non-goals](#non-goals).
+
+---
+
+## Data model
+
+### The shared rules: `src/types/data-notice.ts` (new)
+
+The module is shared by the publish API, the portal form, the
+serializer and the SPA's inbound copy. That's the pattern
+`node-profile-lines.ts` and `color-scale.ts` follow, so the form never
+sends what the API refuses and the SPA never shows what the API would
+have refused.
+
+```ts
+export interface DataNotice {
+  /** Short label for the collapsed strip, shown verbatim. ≤ 40
+   *  characters. Required in this node's library, and unique there
+   *  ignoring case, because with several notices the label is what
+   *  tells them apart on screen. `null` only on a peer's notice, which
+   *  shows the app's translated default ("Data notice"). */
+  label: string | null
+  /** The full notice, shown verbatim as one paragraph. ≤ 600 characters. */
+  text: string
+  /** BCP 47 tag for the text, so a screen reader on a Spanish UI reads
+   *  English wording in an English voice. Set on each notice by the
+   *  operator, `en` by default. `null` only on a peer's notice that
+   *  sent none, which writes `lang=""`. */
+  lang: string | null
+  /** Which icon the strip draws (see "The icon"): 'research' (flask),
+   *  'notice' (circled exclamation, the default) or 'info' (circled i).
+   *  An unknown value is ignored as if absent, and absent draws
+   *  'notice', so the set can grow. The notice itself is never dropped
+   *  over its icon. */
+  icon: 'research' | 'notice' | 'info'
+}
+```
+
+- **The wire has its own type.** `DataNotice` is the parsed,
+  in-memory shape. What the serializer emits is a separate
+  `WireDataNotice { text: string; label?: string; lang?: string;
+  icon?: string }`: optional fields are omitted rather than `null`,
+  the serializer's convention, and `icon` is a plain string. The
+  schema is generated from the TypeScript types, and a literal union
+  there would come out as a closed `enum`, which would make a fourth
+  icon a breaking change (Federation Reviewer).
+
+- **Characters.** It reuses `DISPLAY_LINE_FORBIDDEN_CHARS` (control,
+  format and bidi characters, blank-drawing letters and lone
+  surrogates). The text is one paragraph: a pasted line break becomes
+  a space through `cleanDisplayLineInput`, as the display lines
+  already do. GSL's dataset-scoped wording is 244 characters, so 600
+  leaves room for a second organisation's longer statement without
+  inviting an essay into a strip. The limits are the producer's:
+  they live in `parseDataNotice` and the data-model doc, never in
+  `/schema/v1`, where a reader validating against a later, wider limit
+  would refuse records this node sends.
+- **Widen only.** As with the display lines, a stored value is
+  re-checked on every read, and the portal sends the whole notice on
+  every save. Tightening a rule later would let the next save quietly
+  clear a legally required notice.
+- **Plain text.** No markdown and no links in v1. Links in operator
+  text are a phishing surface on a page visitors trust, and plain
+  text goes through `textContent` with no sanitizer involved. A
+  "learn more" link (NWS links each experimental product to its
+  product description document) isn't needed for v1. Its later shape
+  is an admin-set `https` URL on the library entry, sent as `url` in
+  the wire object, which is additive.
+- **`parseDataNotice(value): DataNotice | null`** is fail-closed: a
+  malformed value is no notice, never a partial one. The SPA runs the
+  same parse on what arrives, because a static snapshot or a peer may
+  send anything (the stance `parseColorScale` takes).
+
+### The library and the assignment (migration `0062`)
+
+```sql
+CREATE TABLE data_notices (
+  id          TEXT PRIMARY KEY,            -- ULID
+  label       TEXT NOT NULL,               -- ≤ 40, unique ignoring case
+  text        TEXT NOT NULL,               -- ≤ 600, one paragraph
+  lang        TEXT NOT NULL DEFAULT 'en',  -- BCP 47
+  icon        TEXT NOT NULL DEFAULT 'notice',  -- research | notice | info
+  is_default  INTEGER NOT NULL DEFAULT 0,  -- the default: preselected in the form, and
+                                           -- shown on undecided datasets if the node says so
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  updated_by  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  FOREIGN KEY (created_by) REFERENCES publishers(id),
+  FOREIGN KEY (updated_by) REFERENCES publishers(id)
+);
+CREATE UNIQUE INDEX idx_data_notices_label   ON data_notices(lower(label));
+CREATE UNIQUE INDEX idx_data_notices_default ON data_notices(is_default) WHERE is_default = 1;
+
+ALTER TABLE datasets ADD COLUMN data_notice_id TEXT REFERENCES data_notices(id);
+ALTER TABLE datasets ADD COLUMN data_notice_decided_at TEXT;
+ALTER TABLE datasets ADD COLUMN data_notice_decided_by TEXT REFERENCES publishers(id);
+CREATE INDEX idx_datasets_data_notice ON datasets(data_notice_id);
+
+ALTER TABLE node_settings ADD COLUMN data_notice_undecided TEXT;  -- 'none' | 'default'; NULL is 'none'
+ALTER TABLE node_settings ADD COLUMN data_notice_output TEXT;     -- 'allow' | 'refuse'; NULL is 'allow'
+```
+
+0028's note applies to every `ALTER`: SQLite splices an added column
+onto the last column line of the stored `CREATE TABLE` text, so the
+migration itself carries no trailing comment on those lines (the
+comments above are for this plan). The two `node_settings` columns sit
+beside `embed_policy_json` (0057) rather than in `features_json`,
+because feature toggles fail open to *on*, and these two must default
+to the plan's behaviour when unset. `data_notice_output` is the output
+page's setting ([below](#the-output-page-and-second-life)). The index
+serves the usage counts, the touch on a rewording, and the
+foreign-key check when a notice is deleted.
+
+The first draft stored a single notice as a `node_settings` column. A
+library needs a table:
+
+- **References need integrity.** D1 enforces foreign keys, so a notice
+  in use can't be deleted from under the datasets that reference it.
+  The route answers 409 `notice_in_use` with the count. A required
+  notice disappearing silently from 40 datasets is the failure this
+  rules out.
+- **Usage is a query.** The card's "used by 42 datasets" is a
+  `GROUP BY`.
+- **The notice comes with the row.** The serializer joins the table in
+  the same query that reads the datasets, so a notice can't fail to
+  load while its dataset loads (see [Failure modes](#failure-modes-honestly)).
+- **An audit trail of the wording.** `data_notice.create`, `.update`
+  and `.delete` in `audit_events`, with old and new text. That gives
+  the operator a dated record of exactly which wording visitors were
+  shown when, which matters more to a federal lab than the feature
+  itself.
+
+Library writes are admin-only, as `node-settings` writes are: a
+legally required notice is an admin's decision.
+
+**`data_notice_decided_at` separates "no notice" from "nobody has
+decided".** `data_notice_id` set means that notice; `NULL` with a
+decision means an explicit *No notice*; `NULL` with no decision means
+undecided. `data_notice_decided_by` records who chose, beside when.
+Every dataset that exists when a node's first notice is created starts
+undecided, which gives the portal a worklist. A node whose library
+stays empty never sees any of this.
+
+### Undecided datasets: the node's choice
+
+An undecided dataset shows nothing unless the node says otherwise.
+That leaves every dataset that exists when a node creates its first
+notice unwarned until someone triages it, and a dataset created
+through the API, the CLI or an import with no choice is undecided too.
+For a safety-of-life notice that is the wrong way to fail (Shannon's
+review, point 1), so the node chooses:
+
+| `data_notice_undecided` | An undecided dataset shows | *No notice* means |
+|---|---|---|
+| `none` *(default, and when unset)* | nothing | the same as undecided, on screen |
+| `default` | the library's default notice | the explicit exception, made per dataset or in bulk |
+
+- **GSL turns it on.** Its research notice is the default entry, every
+  dataset carries it until someone marks it *No notice*, and the bulk
+  assign drawer clears operational datasets in a few passes.
+- **It needs a default.** Turning the option on without a default
+  entry is refused (409 `no_default_notice`). While it is on, the
+  default entry can't be unmarked or deleted (409 `default_in_use`):
+  marking another entry as the default moves it in one write, and the
+  option comes off first if the library is to have no default.
+- **The card counts both.** The default entry's usage reads "assigned
+  to 12 datasets, and shown on 180 undecided ones", each count linking
+  to the filtered dataset list.
+- **This node's rows only.** A peer's dataset carries the peer's
+  notice or none ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)).
+  A node's default never applies to someone else's data.
+- **It counts as a choice at publish.** With the option on, the
+  publish rule (below) is met by the default, so an import or a CLI
+  publish that sends no choice goes through and shows the default.
+  With it off, the same publish is refused. Either way the dataset
+  carries a notice or the publish fails; neither path is silent.
+- **Turning it on or off, moving the default, or rewording the default
+  while it is on** changes the resolved notice of every undecided row.
+  The same write touches those rows' `updated_at`, as a rewording does
+  ([below](#propagating-a-change-touching-updated_at)).
+- **Admin-only and audited**, through the existing `node_settings.update`
+  event.
+
+### Resolution: what ends up on the wire
+
+| Dataset | Row's origin | `dataNotice` on the wire |
+|---|---|---|
+| Assigned a notice | this node | that notice, as the library holds it now |
+| Marked *No notice* | this node | absent |
+| Undecided, option `none` | this node | absent |
+| Undecided, option `default` | this node | the default notice, as the library holds it now |
+| Mirrored from a peer | peer | whatever the peer sent, stored with the rest of its record ([Phase 2](#phase-2--mirrored-datasets-carry-their-origins-notice)) |
+
+---
+
+## Wire and API
+
+### `WireDataset.dataNotice` (additive, schema v1)
+
+`serializeDataset` reads the notice off the row. The queries behind
+its four callers (the catalog, `datasets/:id`, the preview route and
+the federation feed) fetch it with two `LEFT JOIN`s on `data_notices`:
+the assigned entry, and the default entry for an undecided row when
+`node_settings.data_notice_undecided` is `default`, that setting read
+by a scalar subquery in the same statement. The serializer stays pure
+and the notice arrives in the same query as the data it describes. The field is an object so a later `url` is
+additive, and it is omitted when absent, as the licence fields are.
+
+- **Name the joined columns.** `data_notices` shares `id`,
+  `created_at` and `updated_at` with `datasets`, and every one of these
+  readers selects `*`. Unqualified, an `ORDER BY` or `WHERE` on those
+  names fails as ambiguous; qualified, a `SELECT *` can still hand the
+  serializer the notice's `id` or `updated_at` in place of the
+  dataset's, and the feed cursor with them. So the queries select
+  `datasets.*` and alias each notice column (`dn.label AS notice_label`,
+  and so on). A test holds that a row with a notice keeps the dataset's
+  `id`, `created_at` and `updated_at`.
+- **The feed's join stays in its store.** The federation scoping doc's
+  first directive keeps D1 out of the route, so the join and the
+  subquery go in `federation-feed-d1.ts`, and the `FederationFeedStore`
+  contract in `federation-feed.ts` says rows arrive with their notice
+  resolved, which a store on another backend then has to do too.
+- **Last in the record.** Three Second Life scripts already rezzed
+  in-world read a record by byte position, including fields before
+  `createdAt`, and can't be updated (`docs/protocol/README.md`). A
+  600-character notice beside the licence fields would push those
+  fields out of their byte budgets, so `dataNotice` is appended after
+  every existing field, and the order tests in
+  `dataset-serializer.test.ts` and `exhibit.test.ts` pin it there.
+- **Only the resolved notice goes out.** `data_notice_id`,
+  `data_notice_decided_at` and `data_notice_decided_by` never reach the
+  wire, and a test says so.
+- **Absence claims nothing.** A record without `dataNotice` says the
+  origin attached no notice, not that the data is fit for any use. The
+  protocol doc says so in those words.
+- `public/schema/v1/dataset.schema.json`: an optional `dataNotice`
+  with `label`, `text`, `lang` and `icon`, regenerated from
+  `WireDataNotice` by `scripts/build-protocol-schemas.ts`.
+  `catalog.schema.json` and `feed.schema.json` regenerate in the same
+  run, since both inline the dataset record. There is **no
+  `maxLength`**: the generator runs with `jsDoc: 'none'` and can't
+  emit one, and published it would turn this plan's widen-only rule
+  into a break for any reader that validates. `icon` is a **string,
+  not an `enum`**, documented with its three known values. The
+  protocol's own rule makes a new value for a closed enum a version
+  bump, and a fourth icon shouldn't cost one. The same rule tells a
+  reader to refuse a value it does not know, so the field's
+  documentation carves out the exception: an unknown `icon` is ignored
+  as if absent, and the notice is still shown.
+- `docs/protocol/CHANGELOG.md`: an **additive** v1 entry. A reader
+  that ignores it misreads nothing; it just shows no notice, which is
+  the one property an old reader can't be blamed for. The entry also
+  records a **behaviour change**: `updatedAt` now moves when a dataset's
+  notice changes, though none of the dataset's own fields did
+  ([below](#propagating-a-change-touching-updated_at)). It says that
+  deploying 1a needs no resync, since no row holds a notice until one
+  is assigned and an assignment touches the row; and the icon rule
+  above.
+- `docs/CATALOG_FEDERATION_PROTOCOL.md` and `docs/CATALOG_DATA_MODEL.md`:
+  the field and its resolution rule, cross-linked in the same commit.
+- `docs/CATALOG_DATA_MODEL.md` gains a row under what bumps
+  `updated_at`: a change to the dataset's resolved notice.
+- The WordPress plugin regenerates `src/Contract/*` (CLAUDE.md's rule
+  for any `public/schema/v1/**` change), and someone checks whether it
+  shows `updatedAt` or syncs with `?since=`, which the touch affects.
+- **Metadata crosswalk (parked).** The standard field for this is ISO
+  19115 `MD_Constraints/useLimitation` ("not to be used for
+  navigation"). A STAC or ISO export could map `dataNotice.text`
+  there. That is the Scientific Data Steward's call, and not needed
+  for #547.
+
+### No node-wide field on `GET /api/v1/node-profile`
+
+The first draft added the node's notice here. With notices assigned
+per dataset, a node-wide value says nothing about any particular
+dataset. The `legacy` catalog source it was meant as a fallback for
+serves SOS content, which GSL's notice doesn't cover. The per-dataset
+wire field meets #547's nice-to-have (API and federation consumers see
+the text), so this response is unchanged.
+
+### Publish API
+
+- **`GET /api/v1/publish/data-notices`** returns the library, each
+  entry with its usage count. Any publisher may read it, since the
+  dataset form needs the list. **`POST`**, **`PUT /:id`** and
+  **`DELETE /:id`** are admin-only. Errors are field-shaped (`label`,
+  `text`); a duplicate label is 409 `label_taken`, deleting a notice
+  in use is 409 `notice_in_use` with the count, and a database without
+  0062 is 503 `migration_missing`. Each write is audit-logged with the
+  previous and the new text, read in the same D1 batch as the write.
+- **`POST /api/v1/publish/data-notices/assign`**, with body
+  `{ datasetIds, noticeId }` (`noticeId: null` for *No notice*). It is
+  admin-only and capped per call (500), writes one audit row listing
+  the ids, stamps `updated_at` on every row whose resolved notice
+  changes, and busts the snapshot once. This is the bulk path for
+  triaging a node's existing datasets. (The single-dataset path already
+  stamps `updated_at` through `updateDataset`.)
+- **Dataset create and update** accept `data_notice_id` (an id or
+  `null`) and stamp `data_notice_decided_at` and `data_notice_decided_by`.
+  An unknown id is a field error. Changing an assigned notice to `null`
+  needs `content.publish.any` (editor or admin), and the update's
+  `dataset.update` audit row carries the old and new notice with who
+  and when.
+- **The publish rule is a server rule.** `publishDataset` refuses the
+  draft-to-published step with a field error (`data_notice`,
+  `required`, 400, the shape the licence rule returns) when the
+  library has at least one entry, the row has no decision, and the
+  node's undecided option is not `default`. It is added to
+  `validateForPublish` (`functions/api/v1/_lib/validators.ts`), which
+  stays pure: `publishDataset` reads the library count and the option
+  and passes them in, as it already reads the row. A check only in the
+  form would be bypassed by a CLI or service-token publish. Scheduled
+  runs are unaffected, since they never take that step.
+- **The CLI and imports send the choice.** The CLI's dataset fields
+  gain `data_notice_id` (`none` for *No notice*), and `import-snapshot`
+  gains `--data-notice <id|none>` for the rows it imports, so an
+  operator can import SOS content as *No notice* in one run. On a node
+  whose option is `default` they may leave it out.
+- **The node option** is saved through `PUT /api/v1/publish/node-settings`,
+  which already takes `{ embedding }` alone from the Embedding card:
+  it gains `{ dataNotices: { undecided, output } }`, admin-only, with
+  the 409s above.
+- Every notice write, every assignment and every change to the node
+  option busts `catalog:snapshot:v2`, and each touches the rows whose
+  resolved notice it changes (below).
+
+### How fast a change reaches visitors
+
+| Step | Bound |
+|---|---|
+| Save or assignment → catalog snapshot | Rebuilt on the first read after the bust |
+| Catalog → a newly loaded page | ≤ 60 s `max-age`, plus up to 300 s `stale-while-revalidate`. The ETag is a hash of the body (`snapshot.computeEtag`), so a changed notice can't be held by a 304 |
+| An already open page | On reload, or when `dataService`'s in-memory cache expires (≤ 1 h; sooner for real-time rows) |
+
+That meets "changing the text takes effect without a rebuild" with
+**about five minutes** for a new page load. A kiosk tab that never
+reloads takes up to an hour. If that matters, the Orbit availability
+re-check (`watchForOrbitWithdrawal`) is a ready periodic read to
+extend.
+
+### Propagating a change: touching `updated_at`
+
+Rewording a notice changes the resolved text of every dataset that
+uses it without changing those rows. An incremental feed subscriber,
+or a `?since=` syncer, would keep the old text until its next full
+sync. (The no-cursor catalog is fine, since its snapshot is rebuilt.)
+So any write that changes a row's resolved notice also touches that
+row's `updated_at`, in the same batch, and the feed carries the row
+again.
+
+The Federation Reviewer confirmed this over the alternatives (open
+question 14). The feed reads in `(updated_at, id)` order with a strict
+tuple comparison and stops 30 seconds short of now, so a touched row
+only ever moves forward past a subscriber's cursor, and 500 rows
+sharing one timestamp page cleanly by id. The subscriber upserts by
+`(peer_id, remote_id)`, so redelivery is idempotent and over-touching
+costs only bandwidth. And the protocol already resends this way:
+`docs/protocol/README.md` restamps `updated_at` on a version bump and
+tells operators to touch held rows after a serializer fix.
+
+**The touch has to be exact.** Four conditions, each a way the old
+text could otherwise stay on a peer:
+
+1. **Every write that changes a resolved notice touches.** A change
+   to a notice's `label`, `text`, `lang` or `icon` (all four are on the
+   wire; a save that changes none of them touches nothing), the bulk
+   assign, moving the default, and turning the undecided option on or
+   off. The single-dataset path already does, through `updateDataset`.
+2. **The rows are chosen in SQL, in the same batch as the write.** A
+   list read beforehand misses a dataset assigned between the read and
+   the write, which then keeps the old text on peers. For a rewording:
+
+   ```sql
+   UPDATE datasets SET updated_at = ?1
+   WHERE data_notice_id = ?2
+      OR (?3 = 1                       -- the edited notice is the default
+          AND data_notice_id IS NULL AND data_notice_decided_at IS NULL
+          AND (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default')
+   ```
+
+3. **The time is bound as `new Date().toISOString()`**, the form every
+   writer of `datasets.updated_at` uses. The cursor compares strings,
+   and SQLite's `datetime('now')` form (`2026-12-06 16:00:00`) sorts
+   before same-day ISO strings, so rows stamped that way would land
+   behind every cursor already past that day and never be delivered.
+4. **A deploy that changes resolution touches nothing**, such as a
+   change to the parse or the later `url` field. Each one's CHANGELOG
+   entry asks peers for one full resync, as an earlier serializer
+   change's entry already does. Phase 1a needs none (above).
+
+Touching only the rows the feed serves (`FEED_VISIBLE_PREDICATE`) is
+optional: a draft, hidden or retracted row already moves `updated_at`
+when it becomes visible, so skipping them is safe and keeps their dates
+honest.
+
+**Volume.** The subscriber pulls 100 rows a page and 8 pages a pull,
+so a touch larger than 800 rows finishes over several pulls, resuming
+from the saved cursor. On the Workers Free plan's 50-query budget the
+page limit has to drop and a large touch takes many pulls: slower, not
+wrong. A 600-character notice in a three-byte script adds about 1.9 KB
+a row, well inside the page and row caps.
+
+**What the touch costs.** `updated_at` also means "this row was
+edited", and other readers use it that way. These costs are accepted:
+
+| Reader | What a touch does to it |
+|---|---|
+| `WireDataset.updatedAt` | Moves with none of the dataset's own fields changing. A behaviour change, recorded in the CHANGELOG and in `CATALOG_DATA_MODEL.md`. The SPA doesn't read it; the WordPress plugin is unchecked |
+| The Zyra acquisition soft-pass (`cli/lib/zyra-acquire-softpass.ts`) | For a real-time row with no `end_time`, `updated_at` is the staleness clock. A touch resets it, so a sustained download outage soft-passes instead of escalating for up to its stale-after window after a notice change |
+| STAC Item `properties.updated` (`stac-builders.ts`) | Moves with no STAC-visible change, so harvesters fetch again |
+| The STAC history guard (`stac-history.ts`) | Compares `updated_at` among the columns it checks. A touch landing between its read and its batch makes the history insert match nothing; the data write goes ahead and that one history entry is lost. Narrow, but permanent |
+| The portal's *Updated* column and the overview's activity list | Hundreds of rows read "updated today" after a rewording |
+| A subscriber's full sync already running | Rows it hadn't reached jump past its end, and it may flag its sweep. If the peer also withdrew rows for real, the sweep waits for an operator. Nothing is lost, and with no real withdrawals it clears on the next sync |
+| A future mass-edit detector (`docs/protocol/README.md`, "Watch for mass edits") | A legitimate rewording has exactly that shape. The detector should treat a change confined to `dataNotice` as expected |
+
+The two STAC rows go to the Scientific Data Steward and the soft-pass
+row to the Zyra workflow owner, as follow-ups rather than blockers.
+
+**The alternatives**, and why not:
+
+- **Notices by reference**: the record carries `dataNoticeId` and the
+  text comes from an envelope map or a second endpoint. A dataset
+  fetched alone (`GET /datasets/:id`) would arrive without its notice,
+  notice changes would need a second ordered stream merged under the
+  cursor, and the subscriber would need a table, so Phase 2 would need
+  a migration after all.
+- **A version number on each notice** propagates nothing without a
+  redelivery.
+- **Documenting a full resync**: the feed is open, with no list of
+  subscribers, so a node can't reach its peers, and they would keep
+  superseded wording with no end date. It stays only as the backstop
+  for deploys that change resolution (condition 4).
+- **A separate feed-position column** (`feed_at`), which the feed and
+  `?since=` would order by while `updatedAt` keeps meaning "row
+  edited". This removes the soft-pass, STAC and portal costs, at the
+  price of a migration on `datasets`, a replacement index, every writer
+  moving it, and a new cursor version. It is a decision for the whole
+  feed, not for notices, and cheapest while the feed is gated off. If
+  the maintainer wants it, it should be settled before the feed goes
+  live, outside #547, and this plan's touch becomes a write to that
+  column instead.
+
+The feed is gated off in production (federation-scoping.md, 2026-11-02
+amendment), so all of this lands before it matters.
+
+### Mirrored rows
+
+A peer's rows are stored whole, as the wire carried them, in
+`federated_datasets.payload_json` (0058), unknown fields included, and
+that table is never joined with `datasets`. So a peer's `dataNotice` is
+mirrored as the peer sent it, with no migration, and no local library
+entry, local default or local admin can change what a peer's dataset
+says. The first revision of this plan proposed an
+`origin_data_notice_json` column on `datasets`, which misread where
+mirrored rows live. Two caveats: existing mirrors pick up a peer's
+notices only because the peer touches the rows; and a row the peer's
+feed is holding keeps the notice it had when it was held.
+
+### Failure modes, honestly
+
+- **The dataset path can't drop the notice on its own.** The notice
+  is joined in the query that reads the dataset and is a field of the
+  record that draws it, so there is no separate read to fail, race or
+  time out.
+- **A database without 0062.** The queries must not name the table or
+  columns before they exist. The read falls back on a missing-table or
+  missing-column error only, so a fork that deploys before migrating
+  keeps its catalog, and a one-off failure isn't mistaken for "no
+  notices". `node-profile-store.ts` is the pattern, but it matches only
+  `no such column`; a join on a missing table fails with `no such
+  table`, so this check matches both.
+- **Under-warning: the failure mode opt-in creates.** A research
+  dataset nobody assigned shows nothing, and looks fine. The guards:
+  the node option shows the default on undecided datasets; without it,
+  the server refuses to publish without a decision; existing datasets
+  are listed as *not decided*; bulk assignment makes triage a few
+  minutes' work; a notice in use can't be deleted; and only an editor
+  can take a notice off a dataset. What remains is a person
+  deliberately marking a research dataset *No notice*, which the audit
+  trail records with who and when. On a node with the option off,
+  datasets published before the first notice still show nothing until
+  triaged; the *Not decided* filter is their worklist.
+- **A peer that strips the field** before re-serving a mirrored row
+  defeats it. That is out of any node's control.
+
+---
+
+## UI design
+
+### Principles
+
+1. **Attach the notice to the data, not to the app.** A notice sitting
+   beside the dataset's name reads as being about that dataset. That's
+   the convention operational meteorology uses: NWS puts
+   "Experimental" in the product's own title and header, not in the
+   site chrome. It matters most in multi-globe layouts, where one
+   panel may need a notice and the next may not.
+2. **Persistent, quiet, conspicuous on first contact.** It is always
+   on screen while noticed data is, small most of the time, and
+   unmistakable the first time each wording is met.
+3. **Reveal more in place.** The full text is one activation away, in
+   the same spot, so it survives a narrow embed and needs no focus
+   management. This is the compact-attribution pattern web maps use
+   (MapLibre's collapsed ⓘ that expands to its credits). This app
+   turned MapLibre's stock control off in favour of Tools → Credits,
+   which embed mode hides, so the notice can't live there.
+4. **Never on a timer.** It doesn't auto-collapse or pulse
+   indefinitely (WCAG 2.2.1, 2.2.2). The visitor collapses it.
+5. **No preference, URL parameter or embedder can switch it off.**
+   Collapsing is the only reduction available.
+
+### The notice strip
+
+A slim row, the first child of `#info-panel`, above `#info-header`.
+It is a **sibling** of the header, not inside it: `#info-header` is
+itself `role="button"` (it toggles the info body), and a button
+nested in a button is invalid markup, unreachable for many assistive
+technologies.
+
+![Figure 1: desktop globe view with a data notice, steady state. The notice strip, with a flask icon and the label "RESEARCH PURPOSES ONLY", sits on top of the dataset info panel at bottom left, with a Read notice control. Top centre is left free for the first-visit privacy banner.](images/data-notice/01-globe-desktop.svg)
+
+![Figure 2: the strip's states. Collapsed; expanded with GSL's dataset-scoped wording; only the strip when the Dataset info preference is off; a narrow embed with the label on two lines; and a phone in portrait with the strip on the info panel and the playback controls above it.](images/data-notice/02-strip-states.svg)
+
+- **Anatomy.** The notice's icon (see [The icon](#the-icon)), drawn as
+  inline SVG rather than an emoji, whose presentation varies by
+  platform (the reason the transport buttons carry U+FE0E). Then the
+  operator's label, or "Data notice" for a peer's notice without one,
+  and a "Read notice" / "Hide notice" toggle. Drawn in the existing
+  `warning` token (`#ffcc66`), not an error red, so it doesn't read as
+  a broken dataset.
+- **Growth is already handled.** The chat trigger and, in portrait,
+  the playback controls track the info panel's height through the
+  existing `ResizeObserver`s (`chatUI.updateTriggerForInfoPanel`,
+  `playbackController.initPlaybackPositioning`), so the expanded
+  strip pushes them rather than covering them. The expanded text gets
+  a `max-height` and scrolls, so the strip plus an open info body
+  can't run off a short screen.
+- **Small viewports.** The label is never truncated or replaced.
+  Below ~400 px wide, "Read notice" shortens to "▸" (the words stay in
+  the button's accessible name), and the label wraps to a second line
+  if it must; 40 characters fit in two lines at 320 CSS px. The first
+  revision truncated the label at ≤ 600 px and dropped it for the
+  word "Notice" below 400. GSL's real label, 22 capitals, showed why
+  that's wrong: "RESEARCH PURPOSES ON…" reads as something else, and
+  "Notice" says nothing about which notice it is.
+
+### Why not the alternatives
+
+| Form | Screen cost | Tied to the dataset | Survives embed | Verdict |
+|---|---|---|---|---|
+| Persistent top banner | A permanent band across the most valuable strip of the screen; stacks with the privacy banner and the catalog tabs (#133) | No | Yes | Rejected: this is the "takes over the screen" outcome |
+| Modal on load | Blocks everything | Per load | A non-dismissible modal makes an embed unusable | Rejected |
+| Icon only | Minimal | Depends | Yes | Rejected, as the default and as a narrow-viewport floor. A sighted visitor can't tell what a lone icon means without trying it, and it is unlikely to satisfy "conspicuous" in counsel's sense. The narrow floor is the icon and the label on two lines |
+| Watermark on the canvas | Covers data; not text to a screen reader | Yes | Yes | Rejected on screen. Reconsidered for **screenshots**, where it is the only form that travels (Phase 4) |
+| Tools → Credits entry | None | No | Hidden by embed mode | Not always visible, and needs navigation |
+| **Strip on the info panel** *(recommended)* | One line collapsed | Yes | Yes (embed keeps the info panel) | Recommended |
+
+### The icon
+
+**Not the warning triangle.** On most sites a ⚠ is a fair default. On
+this one it says the wrong thing. The triangle is the general hazard
+sign (ISO 7010's W001) and the symbol weather apps commonly put on
+severe-weather alerts, and this app is a globe that shows smoke plumes,
+hurricanes and fire weather. A triangle beside "HRRR-Smoke" reads as
+*there is a smoke hazard*, not *this product is experimental*. It
+describes the content when the notice is about the data's fitness for
+use. Repeated on every research dataset, it also trains visitors to
+stop seeing it, the fatigue a notice can least afford.
+
+**Recommended: the icon is part of each notice, chosen from a fixed
+set of three.**
+
+![Figure 4: four candidate icons, large and in a sample strip. The warning triangle, not recommended. A flask, for research notices. A circled exclamation mark, the default. A circled i, for informational notices only.](images/data-notice/04-icon-options.svg)
+
+| Value | Icon | Use it for | Why |
+|---|---|---|---|
+| `research` | Flask | Research and experimental products: GSL's notice | The established icon for "experimental": Google Labs, GitHub's feature previews and Material's `science` symbol all use a flask. It says exactly what GSL's wording says, before anyone reads it |
+| `notice` *(default)* | Circled exclamation | Any other notice: provisional data, use limitations, a partner's terms | "Important, read this" without "danger": GOV.UK's warning text component, a pattern built for legal-weight notices, uses it |
+| `info` | Circled i | Informational notes only, such as a pointer to the official source | Too quiet for safety-of-life wording, and next to a dataset it can read as "more about this dataset", so it isn't the default |
+
+- **Why per notice, not one icon for all.** On a node that mixes
+  products, the icon is what tells notices apart where there is no
+  room for a label: the multi-globe panel indicator carries the icon
+  alone (figure 3), and a catalog card's marker is cut down. With one
+  icon for everything, a visitor can't tell whether panel 2 is
+  experimental or provisional without opening it.
+- **One colour, many shapes.** Every notice uses the `warning` token.
+  The colour says *this is a notice*; the shape says which kind. A
+  second colour per kind would be one more thing to learn, and amber
+  versus red would read as severity, which the app has no basis to
+  judge.
+- **A fixed set, never an upload.** An uploaded SVG is a script
+  surface, and a raster logo is clutter that means nothing to a
+  visitor. The values name meanings, not shapes, so a glyph can be
+  redrawn without touching data.
+- **The icon never carries meaning alone.** It is `aria-hidden`, and
+  the label and accessible name always say what it is, so a screen
+  reader user, or anyone who doesn't know the flask convention, loses
+  nothing (WCAG 1.1.1, 1.4.1).
+
+### First contact and returning visitors
+
+- **Expanded once per wording per browser.** On a disclaimed dataset's
+  first load, the strip opens expanded if this browser hasn't seen
+  this exact wording. A hash of label, text and language is kept in
+  `localStorage`, the versioned-key pattern `voiceNotice.ts` uses per
+  engine, so a reworded notice is shown in full again everywhere.
+  After that it is compact.
+- **Returning visitors always see the strip**, which meets #547's
+  "including for returning visitors". The full text is one click away.
+- **Locked-down storage** (private mode, some school devices): it
+  opens expanded on every first dataset load of the page's life. This
+  errs the opposite way to the privacy banner, which treats unwritable
+  storage as "seen" so as not to nag. Here, over-showing is the safe
+  failure.
+
+### The "Dataset info" preference
+
+The Tools menu's *Dataset info* toggle (`viewPreferences.infoPanelVisible`)
+hides the info panel today. When the dataset on screen carries a
+notice, switching it off hides the header and body but **keeps the
+strip**, with the dataset's title in the strip's accessible name. The
+preference still declutters; it just isn't a way to hide a required
+notice. The tooltip on that toggle says so.
+
+### Everything else that hides the info panel
+
+The preference is one of several things that hide `#info-panel`, and
+the strip is the panel's child, so each would take the notice with it.
+Shannon's review found the tours; reading `src/main.ts` at `48337e7`
+turns up the rest. Seven places add `.hidden` to the panel:
+
+| Method | When | With a noticed dataset on screen |
+|---|---|---|
+| `loadDatasetForTour`, `runTourFromFile` | a tour runs at ≤ 768 px wide | **strip only** (today: the notice vanishes) |
+| `applyDatasetInfoVisibility` | *Dataset info* is off | strip only (above) |
+| `renderInfoPanel`, `onViewportPrimaryChange` | the panel being described is empty, in a multi-globe layout | strip only, if another panel's dataset carries a notice |
+| `unloadForTour`, `goHome` | everything is unloaded | hidden: there is nothing to warn about |
+
+- **One way to hide it.** The seven call sites go through one method,
+  `setInfoPanelMode('full' | 'strip' | 'hidden')`, and `hidden` becomes
+  `strip` whenever a visible panel's dataset carries a notice. The
+  decision is a pure function in `dataNoticeUI.ts`, since `main.ts`
+  exports nothing to test. A unit test reads `src/` and fails on any
+  other code that hides `#info-panel` directly, so the eighth call
+  site, written in a year by someone who never read this plan, can't
+  quietly bring the bug back.
+- **Where the strip goes during a tour on a small screen.** The tour
+  controls sit bottom-centre, with the playback controls lifted above
+  them in portrait (`tour.css`). A strip left at bottom-start would
+  sit under the tour controls on a phone. So in tour mode at ≤ 768 px
+  it docks above that stack, full width, with its offset following
+  the playback controls through the `ResizeObserver` pattern the chat
+  trigger already uses. It sits above a tour's own overlays in the
+  stacking order, so an author's caption or image can't cover it.
+- **Collapsed during a tour unless this is first contact.** The
+  first-contact rule still applies: a tour that loads a noticed
+  dataset the visitor hasn't seen shows the full text once. A tour's
+  narration can wait for one paragraph.
+
+### Multi-globe layouts
+
+- The strip shows while **any** visible panel's dataset carries a
+  notice, not only the panel the info panel is describing. Panels
+  sharing a notice are grouped: "RESEARCH PURPOSES ONLY · panels 2, 3".
+- Each panel with a notice carries the notice's icon on its viewport
+  indicator, and `globeLabel` adds the label to the globe's accessible
+  name ("Panel 2 of 4: HRRR Smoke, RESEARCH PURPOSES ONLY"). A panel with
+  no notice carries nothing, which is how a research run beside an
+  operational one reads at a glance.
+- Panels with different notices are listed one per line in the
+  expanded strip, each naming its panels. With a library this is an
+  ordinary case, which is why library labels must be unique: the label
+  is the only thing telling notices apart while the strip is collapsed.
+
+### Catalog mode, the hero panel, and Map/Timeline
+
+In `?catalog=true` the globe is hidden until a dataset is chosen, so
+what is on screen is the catalog itself. Each dataset with a notice
+shows the label as a small text marker in the browse card's metadata
+row, not over the thumbnail, where it would compete with the picture
+the visitor is choosing by. The card's detail view shows the full text. The
+"Right now" hero card gets the same marker, which matters on a node
+like GSL's, where the hero can be a real-time experimental run. The Map
+and Timeline views show it in their per-dataset tooltips.
+
+Telling visitors before they load is the better experience as well as
+the compliant one: the label is information they can use to choose. On
+a node that mixes research and operational products, it is also how a
+visitor tells them apart. A catalog filter on it (a predicate in
+`datasetFilter`) is a small later addition.
+
+![Figure 3: left, three catalog cards; a research smoke run carries a flask marker reading "RESEARCH PURPOSES ONLY", an operational satellite product carries none, and a soil moisture dataset carries a circled exclamation marker reading "Provisional". Right, two globes; panel 2's indicator carries the flask, and the info panel, describing panel 1, still shows the strip reading "RESEARCH PURPOSES ONLY, panel 2".](images/data-notice/03-catalog-and-panels.svg)
+
+### Embed mode and direct links
+
+Both load the dataset through the same path, and `embed.css` hides the
+tools, help, home and chat but not the info panel, so the strip
+appears with no embed-specific code. `docs/EMBED_URL_GRAMMAR.md` gets
+a sentence: embed mode keeps the data notice, and no parameter removes
+it. One honest limit: a host page can crop its `<iframe>` so the
+bottom-start corner is off-screen. No node can prevent that, and the
+grammar says so.
+
+### The output page and Second Life
+
+`/output/output?dataset=<id>` is the web output page: a 2:1 picture of
+the globe that a Second Life globe uses as its texture, and also a
+public address anyone can open or embed
+(`docs/SECOND_LIFE_COMPAT.md` §7). It fetches the same dataset record
+the app does (`webDataset.ts`), so the notice reaches it once 1a
+ships. What it lacks is anywhere to show it: the page is a texture,
+with no chrome by design. Shannon's review (point 4) asked for a
+caption when the page is opened in an ordinary browser, or a node
+setting that refuses noticed datasets. The plan does both, plus the
+exhibit card:
+
+| Where the page is | What carries the notice |
+|---|---|
+| An ordinary browser, or a site embedding the page | A caption on the page |
+| A Second Life viewer | The exhibit's floating text and *About*, from the exhibit card. Not the page: whatever the page draws is painted onto the sphere |
+| A node that refuses noticed datasets on the output page | Nothing needs to: the page shows the idle Earth, and the exhibit card marks the dataset not showable |
+| A desktop output window (an SOS sphere, a dome) | Unchanged: the operator sees the notice in the control window, and an installation uses its own signage ([Non-goals](#non-goals)) |
+
+- **The caption.** A band along the bottom of the page with the icon,
+  the label and the full text, always expanded, carrying
+  `role="note"`, the notice's `lang` and `dir="auto"`. It is drawn in
+  the letterbox under the picture when `fit=contain` leaves room, and
+  over the picture's bottom edge when it doesn't. It has no "Read
+  notice" control because the output page has no translated strings
+  (its bundle stays clear of the i18n runtime), so everything it shows
+  is the operator's own text. It sits above the debug HUD.
+- **Not in a Second Life viewer.** The page leaves the caption out when
+  its user agent says it is running in a Second Life viewer's media
+  browser. Of the signals that could say so, the user agent is the one
+  a site embedding the page can't set. A URL parameter could be copied
+  by anyone, and `fit=fill`, which Second Life uses, is one. The exact
+  token is **unverified**: the viewer's media code sets its browser
+  user agent to include the viewer's version (`setBrowserUserAgent`),
+  but what Linden Lab's viewer and Firestorm actually send has to be
+  checked in-world before 1d ships. A viewer the check misses gets the
+  caption on its sphere, which is ugly but never a missing notice.
+- **The exhibit card.** `GET /api/exhibit/v1/datasets/{id}` gains
+  `noticeLabel` and `noticeText`, empty strings when there is none (the
+  card's convention for an absent value). The notice is sent whole and
+  never cut, ahead of the abstract, which takes what's left of the
+  2,048-byte budget. A notice that can't fit whole (600 characters of a
+  non-Latin script can pass 1,800 bytes) is sent as its label alone,
+  and *About* points to the dataset's page for the text. The info
+  script puts the label on the floating text after the title, and the
+  full notice first in *About*. Scripts already rezzed ignore the new
+  keys and keep working, but show no notice until they are updated, so
+  on a node whose exhibit shows noticed datasets, updating them is part
+  of turning notices on.
+- **The refuse setting.** `node_settings.data_notice_output`, `allow` by
+  default or `refuse`, shown on the notice library card as *Show
+  datasets with a notice on the output page*. With `refuse`, the page
+  reads the record, finds a notice, and shows the idle Earth instead
+  of loading the media, and the exhibit card sets `showable: false` so
+  an in-world script doesn't offer the dataset. This is enforced by the
+  node's own surfaces, not by access control: the record and the media
+  stay public, because the app needs them, so a third party could
+  still build a page that shows them. What it guarantees is that this
+  node's own output page and exhibit never show a noticed dataset.
+
+Whether to refuse is GSL's call. For a node whose exhibit shows
+research data, *allow* with the card and the caption is the useful
+setting; *refuse* is for a node whose counsel wants research data off
+textures entirely.
+
+### Coexisting with the privacy banner (and #133)
+
+The privacy banner sits top-centre and the strip bottom-start, so
+they don't overlap. On a first visit both may appear. The strip's
+announcement is queued behind the banner's (`announcePolite` gathers
+announcements made in one frame, a line each), and the strip doesn't
+move focus. #133, the banner covering the catalog tabs, is unrelated
+to the notice but named in #547, and its fix is small enough to land
+first ([Phase 0](#phase-0--fix-133)).
+
+### Accessibility specification
+
+| Concern | Decision |
+|---|---|
+| Role | A disclosure: `<button aria-expanded aria-controls="data-notice-text">`. The full text is a plain region, not a live region |
+| Name | "RESEARCH PURPOSES ONLY. Show the full notice", from the translated template and the operator's label |
+| Icon | `aria-hidden` and never the only signal: the label and the accessible name always say what the notice is. Drawn with `currentColor`, so `forced-colors` repaints it with the text |
+| Text | Written with `textContent`, carrying `dir="auto"` and `lang` from the notice (`""` when unset), the way `writeNodeLine` writes the tagline |
+| Announcement | Once per wording per page, with the dataset-loaded announcement: "HRRR Smoke carries a notice: <full text>". After that, the label alone is appended. Never repeated on repaint |
+| Focus | Never moved by the strip. Expanding and collapsing keep focus on the button |
+| Timing | No timers and no auto-collapse; any pulse respects `prefers-reduced-motion` and stops after first show |
+| Contrast | Label ≥ 4.5:1 on the glass surface, icon ≥ 3:1, `forced-colors` mapped to `CanvasText` / `ButtonText` |
+| Target size | ≥ 24×24 CSS px (WCAG 2.5.8), 44 on coarse pointers |
+| Reflow | At 320 CSS px or 400% zoom, the text wraps and scrolls inside its `max-height`; nothing clips horizontally |
+| RTL | Logical properties throughout (`check:css-logical`); the operator's text takes its own direction from `dir="auto"` |
+| Operator text in capitals | Shown as entered. GSL's wording uses capitals on purpose, for the two points that need the emphasis (Shannon, #548). The portal hint mentions once that sentence case is easier to read; it is information, never an edit. 1b checks NVDA, JAWS and VoiceOver on GSL's text, since a screen reader can spell out a short capitalised word ("NO") letter by letter |
+
+### Localisation
+
+The app's own strings go through `t()`: the default label, "Read
+notice" and "Hide notice", the accessible-name and announcement
+templates, the panel list, the catalog marker's name, the Orbit
+caveat, and the portal card. Each template with a placeholder gets an
+`_explanations.json` entry. The operator's label and text are shown
+verbatim in every locale, like the tagline. `lang` exists so a
+translated UI still voices the notice in its own language.
+
+---
+
+## Orbit (Phase 3)
+
+#547 asks for a short caveat in chat answers. **The caveat should be
+a fixed line rendered by `chatUI`, not an instruction to the model.**
+
+- **Reliable.** A model told to add a caveat will sometimes not. A
+  line rendered under every assistant message that *offers*, *loads*
+  or *measures* a dataset with a notice is always there. That covers
+  the `<<LOAD:…>>` action buttons and the analysis tools
+  (`probe_value`, `summarize_region`, `find_extremum`). Reading values
+  off experimental data is the closest Orbit comes to "a decision
+  about life and property".
+- **Safe.** A dataset's notice can come from a federated peer, which
+  makes it external content. CONTRIBUTING.md §LLM Integrations: "external
+  content in model input is data, never instructions." Keeping the
+  text out of the prompt removes the injection surface entirely.
+- **Covers the fallback.** The local keyword engine goes through the
+  same rendering, so the caveat survives quota exhaustion and a
+  disabled LLM, which a prompt instruction would not.
+- **Needs no clearance route.** Orbit's system prompt is unchanged, so
+  the Communications Clearance route that a prompt change triggers
+  doesn't fire.
+
+The line itself: "*RESEARCH PURPOSES ONLY* — this dataset carries a notice.
+**Read it**", where the button expands the strip. No new LLM call is
+made, so `docs/AGENT_SDK_EVALUATION.md` and
+`docs/LLM_INTEGRATION_OPPORTUNITIES.md` are unaffected.
+
+## VR (Phase 3)
+
+`vrHud` already draws a warning `notice` under the title (for a
+dataset that didn't load). The data notice takes a second line, the
+label with its icon. A press on it opens the full text on a
+`CanvasTexture` panel, the pattern `vrTourOverlay` uses. The
+dataset-missing notice keeps priority on its line, since a grey
+placeholder globe is not the data the notice describes.
+
+## Publisher portal
+
+- **The notice library card on `/publish/node-profile`** (Phase 1).
+  Admins edit it; others see it read-only, as with the Embedding
+  card. Each entry has a label (counter at 40), the text (counter at
+  600), an optional language, the icon (three choices, each shown in a
+  sample strip, with *Circled exclamation* selected for a new entry),
+  *Default* (preselected in the form), a usage
+  count that links to the dataset list filtered to that notice, and a
+  **live preview rendered by the SPA's own module**, collapsed and
+  expanded, so what the admin approves is pixel-for-pixel what
+  visitors get. Delete is disabled while a notice is in use and says
+  how many datasets use it. *Assign to datasets…* opens a drawer with
+  catalog search (reusing the Events tab's `dataset-search.ts`) to
+  give many datasets that notice, or *No notice*, at once. Above the
+  entries, the node's choice for undecided datasets: *Show nothing* or
+  *Show the default notice*, with the count of undecided datasets it
+  affects ([Undecided datasets](#undecided-datasets-the-nodes-choice)),
+  and *Show datasets with a notice on the output page*
+  ([The output page](#the-output-page-and-second-life)).
+  The hint carries the sentence-case advice and says a change reaches
+  visitors within about five minutes.
+- **The dataset form** (Phase 1). A *Data notice* select in *Licensing
+  & attribution*: *No notice* plus each library entry, with the chosen
+  text previewed beneath. A new dataset starts on the default entry,
+  if there is one; that is the thread's "populates new datasets", as a
+  reference rather than a copy. On a node with a library, the
+  readiness checklist shows the server's publish rule as an item, as
+  it shows the licence rule; the server is what enforces it. Changing
+  an assigned notice to *No notice* needs an editor or admin, and
+  authors see why. On a node whose library is empty, the field
+  doesn't appear.
+- **The dataset list and detail** (Phase 1) show each dataset's
+  notice, with a filter for each notice, *No notice* and *Not
+  decided*. The last is the worklist for a node's existing datasets,
+  and reads *Not decided (showing the default)* when the node's option
+  is on.
+- **Not a visitor banner on every portal page**, as #547's
+  nice-to-have imagines. The portal's audience writes the notice, and
+  a permanent strip across their working surface would be noise they
+  learn to ignore. The preview and the markers answer the question an
+  author actually has ("what will visitors see on this dataset?").
+  Shannon agreed on #548.
+
+---
+
+## Phases
+
+Each phase is shippable and reviewable on its own. Phase 1 alone
+closes #547's acceptance criteria.
+
+### Phase 0 — fix #133
+
+`disclosureBanner.ts` adds `body.disclosure-banner-visible` on show
+(banner and badge) and removes it on dismiss and dispose.
+`browse.css` offsets `.catalog-tabs` below the banner while it is set,
+with the existing portrait-mobile split. This is the remediation #133
+itself recommends.
+
+- **Tests:** banner unit tests assert the class lifecycle; a first-launch
+  `?catalog=true` screenshot scene, desktop and mobile.
+- **Review:** `Section 508 Accessibility Specialist`.
+
+### Phase 1 — notices, assigned per dataset, end to end
+
+Four PRs, in this order. The first can merge dark, since nothing
+renders until the second.
+
+**Seed data.** Fixtures, screenshot scenes and this plan's figures use
+a single notice, GSL's dataset-scoped wording as Shannon supplied it
+on #548, with the icon `research`:
+
+- Label: `RESEARCH PURPOSES ONLY` (22 characters)
+- Text (244 characters): `PLEASE NOTE: This dataset is for
+  RESEARCH PURPOSES ONLY. It should not be used to make decisions
+  related to the safety of life and property. There is NO GUARANTEE
+  that the data will be updated or that this product will continue to
+  be available.`
+
+Never the rapidrefresh wording, which speaks for "the information on
+this website" and doesn't fit a notice attached to one dataset on a
+mixed node.
+
+**1a. Data, API and wire.**
+- `src/types/data-notice.ts`: type, limits, `parseDataNotice`, and a
+  test.
+- `migrations/catalog/0062_data_notices.sql` (the library table, the
+  three dataset columns and the two `node_settings` columns) and
+  `schema/catalog-schema.sql`.
+- `functions/api/v1/_lib/data-notice-store.ts` (new): library reads
+  and writes with usage counts, validation, the assignment batch, and
+  touching referencing rows on a rewording.
+- `functions/api/v1/publish/data-notices.ts`, `data-notices/[id].ts`
+  and `data-notices/assign.ts` (new): the routes above, with the 503
+  without 0062, audit rows with previous and new text, and snapshot
+  busts.
+- Dataset mutations: `data_notice_id`, the decision stamp (when and
+  who), and the editor gate on removal. `validators.ts`: the publish
+  rule in `validateForPublish`, fed by `publishDataset`.
+- `publish/node-settings.ts`: `dataNotices.undecided` and
+  `dataNotices.output`, with `no_default_notice` and `default_in_use`.
+- `cli/`: `data_notice_id` among the dataset fields, and
+  `import-snapshot --data-notice`.
+- `catalog-store.ts` and the detail, preview and feed queries: the
+  join, with named columns and a missing-table fallback; the feed's in
+  `federation-feed-d1.ts`, and the resolved-notice line in the
+  `FederationFeedStore` contract. `dataset-serializer.ts`:
+  `WireDataNotice`, appended last.
+- The touch: in `data-notice-store.ts`, the assign route and the node
+  option write, chosen in SQL in the same batch, stamped in ISO form.
+- `public/schema/v1/dataset.schema.json`, `catalog.schema.json` and
+  `feed.schema.json`, regenerated by `scripts/build-protocol-schemas.ts`
+  (its target list needs no change). `docs/protocol/CHANGELOG.md` (the
+  field, the `updatedAt` behaviour change, no resync at deploy, the
+  icon rule), `docs/protocol/README.md` (absence claims nothing),
+  `docs/CATALOG_FEDERATION_PROTOCOL.md`, `docs/CATALOG_DATA_MODEL.md`
+  (the field and the `updated_at` row), `docs/BACKEND_MODULES.md` rows.
+- **Tests:** validator edge cases (limits, forbidden characters, an
+  unknown `icon` read as `notice`, widen-only reads, duplicate labels,
+  one default); the serializer
+  with a notice, without one, and on a database without 0062; the
+  routes (admin-only writes, field errors, `notice_in_use`, migration
+  missing on both a missing column and a missing table, audit, busts);
+  assignment (bulk cap, the editor gate on removal, the decision
+  stamp); that a rewording touches exactly the referencing rows, and
+  the undecided rows when the default is involved, that a save
+  changing none of the four fields touches nothing, that bulk assign
+  and the option write touch, and that every touch is an ISO string;
+  end to end through the feed, with a cursor already past the rows, a
+  rewording, and the next page carrying the new text; a row with a
+  notice keeping the dataset's `id`, `created_at` and `updated_at`;
+  `dataNotice` last in the record, with the existing order pins
+  unchanged; the decision columns never on the wire; the publish rule (refused undecided with the option off,
+  allowed with it on, no rule on an empty library, never applied to an
+  update); and the resolution table row by row.
+
+**1b. The public SPA.**
+- `src/types/index.ts`: `Dataset.dataNotice`. `dataService.wireToDataset`:
+  re-parse on the way in. (A `legacy` catalog source has no notices,
+  which is right: it serves SOS content.)
+- `src/ui/dataNoticeUI.ts` (new): strip, disclosure, versioned memory,
+  announcement, and the info-panel mode decision. `datasetLoader.ts`
+  mounts it. `main.ts`: the seven call sites through
+  `setInfoPanelMode`. `tour.css`: the strip's place in tour mode.
+- `viewportManager.ts`: indicator icon, the `globeLabel` addition and
+  the any-panel rule. `browseUI.ts`, `heroPanelUI.ts`, and the
+  Map/Timeline tooltips: catalog markers.
+- `src/styles/data-notice.css` (new), `locales/en.json`,
+  `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md` (the
+  "keeps the notice" sentence), and CLAUDE.md module-map rows.
+- **Tests:** unit tests for state, memory, accessible names,
+  announcement once per wording, and the preference interaction.
+  Screenshot scenes for a dataset with a notice (collapsed and
+  expanded, desktop and mobile), a catalog card, an embed, a 2-up
+  layout with one panel noticed, and a tour that loads a noticed
+  dataset, taken at 375 × 812 and 812 × 375 as well as desktop, since
+  the tour hides the panel only at ≤ 768 px and a desktop-only scene
+  would pass with the bug in. A unit test for every row of the table
+  in [Everything else that hides the info panel](#everything-else-that-hides-the-info-panel),
+  and the test that nothing else hides the panel. A smoke assertion
+  that the strip is present and expands by keyboard, and one that it
+  is still present during a tour at phone width.
+
+**1c. The portal.**
+- `src/ui/publisher/components/data-notice-card.ts` (new), mounted by
+  `pages/node-profile.ts`: the library, with the live preview from
+  `dataNoticeUI`, and the assign drawer over `dataset-search.ts`.
+- `dataset-form.ts`: the *Data notice* select, its preview, the
+  preselection and the readiness item. `pages/datasets.ts` and
+  `pages/dataset-detail.ts`: the column, the filters and the detail
+  row.
+- **Tests:** fixture-backed scenes for the card, the drawer, the form
+  field and the filtered list, and a smoke assertion that assigning a
+  notice in the form shows it in the preview.
+
+**1d. The output page and the exhibit card.** After 1b, and before a
+node whose exhibit shows research datasets turns notices on.
+- `src/output/webDataset.ts`: returns the parsed notice beside the
+  `MirroredDataset`, rather than adding it to the protocol type the
+  desktop link shares. `src/output/webNotice.ts` (new): the caption,
+  and the viewer check as a pure function. `webOutput.ts`: shows the
+  caption and applies the refuse setting. `output.html`, `output.css`.
+- `functions/api/v1/_lib/exhibit-reads.ts`: `noticeLabel` and
+  `noticeText`, the budget rule, and `showable` under `refuse`. The
+  card's query resolves the notice the way the catalog does, undecided
+  default included.
+- `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and its
+  README: the label on the floating text, the notice first in *About*.
+- `docs/SECOND_LIFE_COMPAT.md` (the card's shape) and
+  `docs/EMBED_URL_GRAMMAR.md` (the output page keeps the caption, and
+  no parameter removes it).
+- **Tests:** the caption decision (with and without a notice, viewer
+  or not, letterbox room or not); the refuse setting on the page and
+  on `showable`; a card with a 600-character notice in a three-byte
+  script, which must keep the notice whole and drop to the label only
+  if it can't; and a screenshot scene of the output page with a
+  notice.
+
+**Phase 1 acceptance** (#547's own list, as the answer above scopes
+it, and Shannon's review):
+- Empty library: no `dataNotice` on any record, nothing rendered, no
+  new field in the form, and screenshot diffs against `main` are empty.
+- A notice assigned to a dataset: the strip on the default globe,
+  `?catalog=true` (cards, then the globe), `?embed=1` and
+  `/dataset/<slug>`, for first-time and returning visitors.
+- A dataset with no notice, on the same node: no strip, no marker.
+- The full text is readable in place.
+- Rewording a notice shows on a newly loaded page, on every dataset
+  that uses it, within about five minutes, with no rebuild.
+- The output page shows the caption in a browser and not in a Second
+  Life viewer, the exhibit card carries the notice, and with `refuse`
+  neither shows a noticed dataset.
+- A notice in use can't be deleted. With the undecided option off, a
+  dataset can't be published on a node with notices without a choice,
+  through the portal, the CLI or the API. With it on, an undecided
+  dataset shows the default notice.
+
+### Phase 2 — mirrored datasets carry their origin's notice
+
+- **No migration.** The subscriber stores each peer row whole in
+  `federated_datasets.payload_json`, so a peer's `dataNotice` is
+  already kept once Phase 1 is deployed on the peer, by subscribers on
+  older builds too. Existing mirrors pick it up because the peer
+  touches the rows ([Mirrored rows](#mirrored-rows)).
+- What remains is reading it: wherever mirrored rows are first shown
+  to visitors, the notice goes through `parseDataNotice` and the same
+  strip, attributed to the peer, since its label is the peer's
+  untrusted text. Nothing shows mirrored rows yet, so this phase lands
+  with whatever first does.
+- **Review:** federation code, high-scrutiny (see
+  [Review routing](#review-routing)).
+
+### Phase 3 — Orbit and VR
+
+The app-authored caveat in `chatUI` for load actions and analysis
+results, and the HUD line and text panel in VR, as described above.
+VR waiting until this phase is acceptable to GSL (Shannon, on #548).
+
+### Phase 4 — the notice travels with the data
+
+These are the places a visitor takes the data *off* the page, where a
+notice that exists only on screen is lost. Shannon wants them, in
+this order:
+
+- **Screenshots** (`screenshotService`): a caption strip with the
+  label and text when noticed data is captured. This is where a
+  watermark-like form earns its place.
+- **Zip downloads** (`zipDownloadService`): a `NOTICE.txt` beside the
+  data.
+- **Share text** (`shareService`): the label appended.
+- **Desktop offline downloads,** last: the Rust `DownloadedDataset`
+  index stores `title` but no metadata, so an offline view would lose
+  the notice. Carry it in the index (`Desktop App Engineer` review).
+- **Parked:** the ISO 19115 `useLimitation` crosswalk. (The Second
+  Life exhibit card, parked here before, is now part of 1d.)
+
+---
+
+## Non-goals
+
+- **The idle Earth.** With no dataset loaded, the screen shows NASA's
+  Blue Marble basemap, not the node's data, so the notice doesn't
+  show there (confirmed by Shannon).
+- **Desktop output windows** (SOS spheres, domes, projector rigs).
+  They render a texture for a physical surface with no chrome by
+  design. The operator sees the notice in the control window; a
+  physical installation uses its own signage. The web output page and
+  Second Life are covered ([above](#the-output-page-and-second-life)).
+- **A visitor acknowledgement or click-through.** Acknowledgement
+  ("I agree") is a terms-of-use mechanism with consent semantics,
+  well beyond a notice. If counsel requires it, that is a separate
+  design.
+- **Telemetry.** No event for showing or expanding the notice. If one
+  is wanted later, it goes through `analytics-reviewer` and the
+  checklist like any other event.
+- **Licence and attribution display** (the finding above). It is a
+  natural follow-up on the same wire-to-screen path, but not part of
+  #547.
+- **Markdown or links in the notice** in v1 (see Data model).
+- **Free-text notices on a dataset.** One-off wording is a library
+  entry (see [Where it lives](#where-it-lives-a-node-library-assigned-per-dataset)).
+- **Rules that assign notices automatically** (by organisation, tag,
+  source or workflow). A rule is invisible at the point of publishing,
+  and a rule that silently stops matching under-warns, which is the
+  failure that matters here. Assignment stays explicit, and bulk
+  assignment covers the scale.
+
+---
+
+## Open questions
+
+Resolved, with who answered and where:
+
+1. **Scope of the GSL notice.** It covers only datasets built on
+   research-grade data; operational datasets from NODD, SOS and
+   similar sources may need no notice or a different one. The
+   maintainer answered it first, and Shannon confirmed it on #548.
+2. **A second wording today?** No. The research notice is the only
+   one, so seed data and screenshots use a single notice (Shannon).
+3. **Require a decision before publishing?** Yes, enforced on the
+   server (Shannon). With the node's undecided option on, the default
+   notice satisfies the rule (the maintainer); see
+   [Undecided datasets](#undecided-datasets-the-nodes-choice).
+4. **Preselect a notice for new datasets?** Yes in the form, and the
+   default also covers datasets created outside it, through the node
+   option (Shannon).
+5. **Who may take a notice off a dataset?** An editor or admin, with
+   the audit row recording who and when (Shannon).
+6. **Re-expansion cadence.** Once per wording per browser (Shannon).
+   He will come back if counsel asks for once per visit.
+7. **Screenshots, downloads and shares?** Yes: screenshots first, then
+   `NOTICE.txt` in zip downloads; the label is enough on share text;
+   the desktop offline index can follow (Shannon). Phase 4 is ordered
+   that way.
+8. **A "learn more" link?** Not for v1. Later, an admin-set `https`
+   URL on the library entry (Shannon).
+9. **Portal: preview and markers instead of a banner?** Yes (Shannon).
+10. **Language.** Set by the operator on each notice, `en` by default
+    (Shannon).
+11. **The icon.** The flask for GSL's research notice. If counsel
+    prefers the circled exclamation, that is a setting on GSL's side
+    (Shannon).
+12. **Naming on the wire.** `dataNotice` (the maintainer; Shannon is
+    content with it).
+13. **The output page.** A caption outside Second Life, the notice on
+    the exhibit card, and a node setting to refuse noticed datasets
+    (the maintainer, choosing among the options in Shannon's review).
+14. **Feed propagation.** Touch `updated_at` on the rows whose resolved
+    notice changes, under four conditions and at the costs listed in
+    [Propagating a change](#propagating-a-change-touching-updated_at)
+    (the Federation Reviewer). Whether `updatedAt` should instead keep
+    meaning "row edited", with a separate feed-position column, is a
+    decision for the whole feed, outside this plan.
+
+Still open (the previous revision numbered mirrored rows 14 and feed
+propagation 15):
+
+15. **Mirrored rows** (for the maintainer): show the origin's notice
+    only (proposed), or also let a local admin add a local notice to a
+    peer's dataset? Mirrored rows aren't edited locally today, so the
+    second is a new capability.
+16. **Does GSL refuse noticed datasets on the output page?** Its call
+    once 1d ships; the plan recommends *allow* for a node whose exhibit
+    shows research data.
+
+And one check before 1d ships: the user-agent token each supported
+Second Life viewer sends, verified in-world.
+
+---
+
+## Review routing
+
+From CLAUDE.md's table, by phase. Phases 0, 1b and 1c are UI; 1a and
+2 touch high-scrutiny paths (a migration on `datasets`, the publish
+API, federation), which get their specialist **plus** the `Code
+Reviewer`, and the PR states whether a human outside the loop
+reviewed it.
+
+| Touches | Reviewer(s) | Phase |
+|---|---|---|
+| `src/ui/**`, `src/styles/**`, the output page's caption | `Section 508 Accessibility Specialist` | 0, 1b, 1c, 1d, 3 |
+| `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer` (migration first: CI applies migrations to remote D1 on push to `main`) | 1a |
+| `dataset-serializer.ts`, `catalog-store.ts`, `public/schema/v1/**`, `docs/protocol/**`, `docs/CATALOG_FEDERATION_PROTOCOL.md`, a migration on `datasets`, `docs/EMBED_URL_GRAMMAR.md`, `src/services/dataService.ts` inbound copy, the federation mirror | `TerraViz Federation Reviewer` | 1a, 1b, 2 |
+| `functions/api/v1/publish/**` | `Application Security Engineer`, `API Platform Engineer`, plus `Code Reviewer` | 1a |
+| The exhibit reads (`exhibit-reads.ts`), whose shapes rezzed scripts depend on | `API Platform Engineer` | 1d |
+| The output page (`src/output/webOutput.ts`, `webDataset.ts`) | `TerraViz Federation Reviewer` (the embed grammar's readers) | 1d |
+| `dataset-form.ts`, `locales/en.json` | `Science Communicator` | 1b, 1c |
+| The touch's side effects on STAC (`stac-history.ts`, `stac-builders.ts`) | `Scientific Data Steward`, as a follow-up | 1a |
+| `src-tauri/**` (offline index) | `Desktop App Engineer` | 4 |
+| Any other code | `Code Reviewer` | all |
+
+The WordPress plugin's `src/Contract/*` regeneration follows 1a, with
+a check of whether it shows `updatedAt` or syncs with `?since=`.
+
+---
+
+## Files at a glance
+
+| Phase | New | Changed |
+|---|---|---|
+| 0 | — | `src/ui/disclosureBanner.ts`, `src/styles/browse.css`, scenes |
+| 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
+| 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
+| 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
+| 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
+| 2 | — | whatever first shows mirrored rows |
+| 3 | — | `chatUI.ts`, `vrHud.ts` (and a text panel) |
+| 4 | — | `screenshotService.ts`, `zipDownloadService.ts`, `shareService.ts`, `src-tauri/src/download_manager.rs` |
