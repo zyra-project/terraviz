@@ -290,8 +290,13 @@ button.panel-colorbar:focus-visible {
 
 .panel-volume {
   position: absolute;
-  inset-inline-end: calc(0.5rem * var(--ui-scale));
-  bottom: calc(0.5rem * var(--ui-scale));
+  /* Placed 4px further out than the cards should sit, and padded back
+     by the same 4px: the padding is room for a focused control's
+     outline (2px, offset 2px), which the scrolling box below would
+     otherwise clip at its edges. */
+  inset-inline-end: calc(0.5rem * var(--ui-scale) - 4px);
+  bottom: calc(0.5rem * var(--ui-scale) - 4px);
+  padding: 4px;
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -304,7 +309,7 @@ button.panel-colorbar:focus-visible {
   /* At a large zoom the bars' labels and caption wrap to many lines:
      scroll inside the panel rather than grow above it, where the panel's
      overflow would clip the chip out of reach. */
-  max-block-size: calc(100% - 1rem * var(--ui-scale));
+  max-block-size: calc(100% - 1rem * var(--ui-scale) + 8px);
   /* Held inside the panel across too. Anchored by its end alone, the
      stack takes its widest unbreakable part as its width, so a chip
      part wider than a narrow panel (or enlarged text) grew the stack
@@ -312,19 +317,19 @@ button.panel-colorbar:focus-visible {
      and the chip's 100% only applied inside the oversized stack. Capped,
      what is still too wide scrolls inside it (overflow-y: auto makes
      the inline axis auto too) with its start in view. */
-  max-inline-size: calc(100% - 1rem * var(--ui-scale));
+  max-inline-size: calc(100% - 1rem * var(--ui-scale) + 8px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  pointer-events: none;
+  /* The box takes the pointer, not only its cards: its scrollbar belongs
+     to the box, and with `none` here a mouse could not drag it, only
+     wheel over a card. The box is shrink-wrapped to the cards in the
+     corner, so the globe loses only the gaps between them. */
+  pointer-events: auto;
 }
 
 .map-viewport:last-child .panel-volume {
-  bottom: calc(6rem * var(--ui-scale));
-  max-block-size: calc(100% - 6.5rem * var(--ui-scale));
-}
-
-.panel-volume > * {
-  pointer-events: auto;
+  bottom: calc(6rem * var(--ui-scale) - 4px);
+  max-block-size: calc(100% - 6.5rem * var(--ui-scale) + 8px);
 }
 
 .panel-volume-bars {
