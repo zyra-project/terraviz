@@ -354,7 +354,12 @@ shows it in two places:
   under 100), since a card is held whole while it is read: before the node did that, step 12 read
   **63 KB** of 64 on Hurricane Maria's card, 1.7 KB with a 597-character
   notice and a 498-character abstract the script then dropped
-  (Firestorm 7.2.4, 12 December 2026). Without it the card is 1.2 KB.
+  (Firestorm 7.2.4, 12 December 2026). Without it the card is 1.2 KB,
+  and after a reset, the same card read and About answered, the info
+  script read **at most 59**, as it did before notices; the globe script
+  57, and at most 60 while showing a dataset; the visitors script 52;
+  the menu script 43. That was 1d's info script (#578), before the
+  kiosk's handling joined it (#507); step 13 reads it again with both.
   When the card had no room for the
   text (600 characters of a script of three bytes each can pass 1,800
   of its 2,048 bytes), "About" gives the label and the dataset's page,
@@ -364,8 +369,10 @@ The page on the globe shows no notice in a Second Life viewer: whatever
 it draws is painted onto the sphere, so it leaves its caption out when
 the viewer's user agent says `SecondLife/` (an ordinary browser opening
 the same address gets the caption). That token is read from the
-viewers' source and not yet checked in-world; step 12 of the smoke test
-checks it.
+viewers' source, and step 12 of the smoke test confirmed it in Firestorm
+7.2.4 on 12 December 2026: no caption on the globe, and one in Chrome.
+Linden Lab's viewer hasn't been checked yet, so say which viewer it was
+if a globe ever shows a caption along its bottom.
 
 A node can also keep datasets with a notice **off its output page**.
 Then the card says the dataset can't be shown and why

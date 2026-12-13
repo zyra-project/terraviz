@@ -255,7 +255,8 @@ code settled something, or differs from this plan's wording:
   covered by smoke instead.
 
 **Phase 1d implemented 2026-12-12** (the output page, the exhibit card,
-the info script and the output-page switch). Where the code settled
+the info script and the output-page switch), merged as
+[#578](https://github.com/zyra-project/terraviz/pull/578). Where the code settled
 something, or differs from this plan's wording:
 - **The output page learns the setting from the public node profile.**
   `GET /api/v1/node-profile` gains `dataNotices: { output }`, read only
@@ -293,10 +294,19 @@ something, or differs from this plan's wording:
   Linden viewer (`develop`) and Firestorm (`master`) both build their
   media browser's user agent in `LLViewerMedia::getCurrentUserAgent`
   as Chromium's plus `SecondLife/<version> (<channel>; <skin> skin)`.
-  The page tests `\bSecondLife\/\d`. **Still owed in-world**, which
-  this plan asks for before 1d ships (Rollout, and the design under
-  "The output page and Second Life"): step 12 of the exhibit README's
-  smoke test checks it, and the info script's memory with a full card.
+  The page tests `\bSecondLife\/\d`. **Checked in-world** on 12
+  December 2026, in Firestorm 7.2.4 (80712, CEF 139), by step 12 of the
+  exhibit README's smoke test: the globe drew no caption and Chrome, on
+  the same address, did; the floating text carried the label and About
+  gave the notice first. Linden Lab's viewer is not yet checked. The
+  same step read the info script's memory with a 597-character notice:
+  **at most 63 KB** of 64 at first, on a 1.7 KB card whose 498-character
+  abstract the script then dropped. So the card sends none of an
+  abstract the script would drop, and keeps one that fits its share
+  whole; that card is now 1.2 KB, and after a reset the script read at
+  most 59, as it did before notices. That was 1d's info script; the
+  kiosk's handling joined it later (#507), whose smoke step 13 reads
+  it again.
 - **The card's label cap is 120 bytes**, and a card with a notice the
   text can't fit sends the label with `truncated: true`. Under
   `refuse` the menu and the tags leave the dataset out as well as the
@@ -1387,11 +1397,13 @@ exhibit card:
   browser. Of the signals that could say so, the user agent is the one
   a site embedding the page can't set. A URL parameter could be copied
   by anyone, and `fit=fill`, which Second Life uses, is one. The exact
-  token is **unverified**: the viewer's media code sets its browser
-  user agent to include the viewer's version (`setBrowserUserAgent`),
-  but what Linden Lab's viewer and Firestorm actually send has to be
-  checked in-world before 1d ships. A viewer the check misses gets the
-  caption on its sphere, which is ugly but never a missing notice.
+  token was **unverified** when this was written: the viewer's media
+  code sets its browser user agent to include the viewer's version
+  (`setBrowserUserAgent`), but what Linden Lab's viewer and Firestorm
+  actually send had to be checked in-world before 1d shipped. Firestorm
+  7.2.4 was, on 12 December 2026 (the 1d notes above); Linden Lab's
+  viewer is not yet. A viewer the check misses gets the caption on its
+  sphere, which is ugly but never a missing notice.
 - **The exhibit card.** `GET /api/exhibit/v1/datasets/{id}` gains
   `noticeLabel` and `noticeText`, empty strings when there is none (the
   card's convention for an absent value). The notice is sent whole and
@@ -2392,7 +2404,9 @@ Follow-ups 1a leaves for 1c (all three done in 1c, 2026-12-12):
 And one check before 1d ships: the user-agent token each supported
 Second Life viewer sends, verified in-world. 1d shipped the token read
 from the viewers' source (`SecondLife/`); the in-world check is step 12
-of the exhibit README's smoke test, still owed.
+of the exhibit README's smoke test. Done in Firestorm 7.2.4 on 12
+December 2026, with the info script's memory (the 1d notes); still owed
+in Linden Lab's viewer.
 
 ---
 
