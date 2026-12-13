@@ -133,6 +133,35 @@ export function noticeDirection(lang: string | null): 'rtl' | 'auto' {
   }
 }
 
+let rtlLetter: RegExp | null = null
+
+/** A letter of any script in `RTL_SCRIPTS` that Unicode names as a
+ *  script (a few codes there are only variants of one, such as Aran). */
+function rtlLetterPattern(): RegExp {
+  if (rtlLetter) return rtlLetter
+  const classes = [...RTL_SCRIPTS].flatMap((code) => {
+    try {
+      new RegExp(`\\p{Script=${code}}`, 'u')
+      return [`\\p{Script=${code}}`]
+    } catch {
+      return []
+    }
+  })
+  rtlLetter = new RegExp(`[${classes.join('')}]`, 'u')
+  return rtlLetter
+}
+
+/**
+ * What `dir="auto"` does, for a surface that has none (a 2D canvas, as
+ * in the VR HUD's notice bar): the direction of the first letter, or
+ * null for words with none.
+ */
+export function firstStrongDirection(text: string): 'rtl' | 'ltr' | null {
+  const letter = /\p{L}/u.exec(text)?.[0]
+  if (!letter) return null
+  return rtlLetterPattern().test(letter) ? 'rtl' : 'ltr'
+}
+
 /** The operator's words, as written: `textContent`, the notice's own
  *  language, and that language's direction. */
 export function operatorText(doc: Document, tag: string, className: string, text: string, lang: string | null): HTMLElement {

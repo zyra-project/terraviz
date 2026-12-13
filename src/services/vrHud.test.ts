@@ -61,7 +61,7 @@ const BASE: VrHudState = {
   browseOpen: false,
 }
 
-function harness() {
+function harness(options: { browseOverPanel?: boolean } = {}) {
   const controllers = [new THREE.Group(), new THREE.Group()]
   const renderer = {
     xr: {
@@ -76,13 +76,22 @@ function harness() {
   hud.mesh.position.set(0, 0, -1)
   hud.mesh.updateMatrixWorld(true)
 
-  const actions: VrHudAction[] = []
+  const actions: Array<VrHudAction | 'browse-close'> = []
+  // A browse panel standing in front of where the notice's text panel
+  // opens, nearer the viewer, as it can from some angles in a session.
+  const browseMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.9), new THREE.MeshBasicMaterial())
+  browseMesh.position.set(0.1, 0.3, -0.9)
+  browseMesh.updateMatrixWorld(true)
+  const browse = options.browseOverPanel
+    ? { isVisible: () => true, mesh: browseMesh, hitTest: () => ({ kind: 'close' }) }
+    : { isVisible: () => false, mesh: new THREE.Mesh() }
+
   const ctx: VrInteractionContext = {
     scene: new THREE.Scene(),
     globe: new THREE.Mesh(),
     getAllGlobes: () => [],
     hud,
-    browse: { isVisible: () => false, mesh: new THREE.Mesh() } as unknown as VrBrowseHandle,
+    browse: browse as unknown as VrBrowseHandle,
     tourControls: { isVisible: () => false, mesh: new THREE.Mesh() } as unknown as VrTourControlsHandle,
     tourOverlay: { getInteractiveMeshes: () => [], getDraggableMeshes: () => [] } as unknown as VrTourOverlayHandle,
     placement: null,
@@ -91,8 +100,9 @@ function harness() {
       actions.push(action)
       // As the session does.
       if (action === 'notice') hud.toggleNotice()
+      if (action === 'notice-next') hud.advanceNotice()
     },
-    onBrowseAction: () => {},
+    onBrowseAction: () => { actions.push('browse-close') },
     onTourAction: () => {},
     onPlaceButton: () => {},
     onPlaceConfirm: () => {},
@@ -107,9 +117,13 @@ function harness() {
   return {
     hud,
     actions,
-    /** Aim at a mesh's centre and press and release there. */
+    /** Aim just off a mesh's centre and press and release there. Off
+     *  it, because a plane's centre lies on the edge its two triangles
+     *  share, where a ray can pass between them. */
     tap(mesh: THREE.Object3D) {
       mesh.getWorldPosition(target)
+      target.x += 0.013
+      target.y += 0.007
       controller.quaternion.setFromUnitVectors(forward, target.normalize())
       controller.updateMatrixWorld()
       controller.dispatchEvent({ type: 'selectstart' } as never)
@@ -136,9 +150,38 @@ describe('VR HUD data notice', () => {
     const targets = h.hud.noticeTargets()
     expect(targets).toHaveLength(2)
 
+    // One short notice is one page: a press on it closes it.
     h.tap(targets[1])
-    expect(h.actions).toEqual(['notice', 'notice'])
+    expect(h.actions).toEqual(['notice', 'notice-next'])
     expect(h.hud.noticeTargets()).toEqual([bar])
+
+    // And a press on the bar while open closes it too.
+    h.tap(bar)
+    h.tap(bar)
+    expect(h.actions).toEqual(['notice', 'notice-next', 'notice', 'notice'])
+    expect(h.hud.noticeTargets()).toEqual([bar])
+  })
+
+  it('takes a press on the open text where it covers the browse panel, which it draws over', () => {
+    const h = harness({ browseOverPanel: true })
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
+    h.hud.toggleNotice()
+    const [, panel] = h.hud.noticeTargets()
+    h.tap(panel)
+    expect(h.actions).toEqual(['notice-next'])
+  })
+
+  it('takes no press and moves nothing while the HUD is hidden', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
+    expect(h.hud.noticeBarDrop()).toBeGreaterThan(0)
+    const [bar] = h.hud.noticeTargets()
+    // The loading scene hides the HUD, and its children with it.
+    h.hud.mesh.visible = false
+    expect(h.hud.noticeTargets()).toEqual([])
+    expect(h.hud.noticeBarDrop()).toBe(0)
+    h.tap(bar)
+    expect(h.actions).toEqual([])
   })
 
   it('shows no bar while the HUD says the data did not load', () => {
@@ -155,6 +198,7 @@ describe('VR HUD data notice', () => {
     const h = harness()
     h.hud.setState({ ...BASE, dataNotices: [] })
     expect(h.hud.noticeTargets()).toEqual([])
+    expect(h.hud.noticeBarDrop()).toBe(0)
   })
 
   it('redraws when only the value readout changes', () => {

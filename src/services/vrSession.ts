@@ -84,22 +84,29 @@ let vrProbeLastValue: string | null = null
 
 /** The HUD's notice entries, rebuilt only when what they are built
  *  from changes, since the HUD asks every frame and building them
- *  formats lists and plurals. */
-let vrNoticeInputKey: string | null = null
+ *  formats lists and plurals. The comparison is shallow, with no string
+ *  built per frame: a notice is the dataset's own object, so a reworded
+ *  one from a catalog reload is a new object. */
+let vrNoticeInputs: { panelCount: number; primary: number; title: string | null; noticed: readonly PanelNotice[] } | null = null
 let vrNoticeEntriesCache: VrNoticeEntry[] = []
+
+function sameNotices(a: readonly PanelNotice[], b: readonly PanelNotice[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.slot !== y.slot || x.datasetId !== y.datasetId || x.title !== y.title || x.notice !== y.notice || x.lingering !== y.lingering) return false
+  }
+  return true
+}
 
 function hudNoticeEntries(ctx: VrSessionContext, panelCount: number): VrNoticeEntry[] {
   const noticed = ctx.getDataNotices()
   const primary = ctx.getPrimaryIndex()
   const title = ctx.getDatasetTitle()
-  const key = [
-    panelCount,
-    primary,
-    title ?? '',
-    ...noticed.map(n => [n.slot, n.datasetId, n.title, n.notice.lang ?? '', n.notice.label ?? '', n.notice.text, n.notice.icon].join('\u0001')),
-  ].join('\u0002')
-  if (key !== vrNoticeInputKey) {
-    vrNoticeInputKey = key
+  const last = vrNoticeInputs
+  if (!last || last.panelCount !== panelCount || last.primary !== primary || last.title !== title || !sameNotices(last.noticed, noticed)) {
+    vrNoticeInputs = { panelCount, primary, title, noticed }
     vrNoticeEntriesCache = vrNoticeEntries(noticed, panelCount, primary, title)
   }
   return vrNoticeEntriesCache
@@ -107,7 +114,7 @@ function hudNoticeEntries(ctx: VrSessionContext, panelCount: number): VrNoticeEn
 
 /** Forget the cached entries so a new session starts clean. */
 function resetHudNotices(): void {
-  vrNoticeInputKey = null
+  vrNoticeInputs = null
   vrNoticeEntriesCache = []
 }
 
@@ -1103,9 +1110,12 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
         // next render shows the button in its active-state color.
         browse.setVisible(!browse.isVisible())
       } else if (action === 'notice') {
-        // The data notice bar or its open panel: open or close the
-        // operator's full text (`vrDataNotice.ts`).
+        // The data notice bar: open or close the operator's full text
+        // (`vrDataNotice.ts`).
         hud.toggleNotice()
+      } else if (action === 'notice-next') {
+        // The open text panel: its next page, or closed after the last.
+        hud.advanceNotice()
       } else if (action === 'exit-vr') {
         // Programmatic exit — fires the 'end' event, which routes
         // through the same teardown path as headset-initiated exits.
@@ -1268,6 +1278,13 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
 
   const hudOffset = new THREE_.Vector3(0, -0.65, 0.15)
   const placeOffset = new THREE_.Vector3(0, -0.5, 0.15)
+  // The AR Place button sits just above the HUD; the data notice's
+  // text panel, which opens over the HUD, starts above it, so the
+  // button stays in sight and in reach while the text is open.
+  if (placement) {
+    const placeHeight = (placement.placeButtonMesh.geometry as THREE.PlaneGeometry).parameters.height
+    hud.setNoticePanelFloor(placeOffset.y - hudOffset.y + placeHeight / 2 + 0.015)
+  }
   const browseOffset = new THREE_.Vector3(0.7, 0, 0.3)
   /**
    * Tour-control strip sits just below the dataset HUD, close
@@ -1497,6 +1514,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     }
     if (active.tourControls.isVisible()) {
       scratchPos.copy(active.scene.globe.position).add(tourControlsOffset)
+      // Clear of the data notice bar hanging under the HUD, which grows
+      // a line at a time (`vrDataNotice.ts`); 0 while there is none.
+      scratchPos.y -= active.hud.noticeBarDrop()
       active.tourControls.mesh.position.copy(scratchPos)
       active.tourControls.mesh.lookAt(scratchCamPos)
     }

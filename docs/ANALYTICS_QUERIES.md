@@ -610,7 +610,7 @@ alphabetical layout. Per-event positions:
 
 | Position | Field |
 |---|---|
-| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`) |
+| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`). `hud_tap` counts presses on the HUD's buttons, its data notice bar and the notice's text panel alike (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b); it records no action, so notice presses can't be told apart from play, mute, browse or exit |
 | `double1` | `client_offset_ms` |
 | `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap) |
 

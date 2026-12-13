@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import type { DataNotice } from '../types/data-notice'
 import type { PanelNotice } from '../ui/dataNoticeUI'
+import { firstStrongDirection } from '../ui/dataNoticeMarkup'
 import {
   createVrDataNotice,
   drawNoticeBar,
-  firstStrongDirection,
   drawNoticePanel,
   vrNoticeEntries,
   wrapNoticeText,
@@ -27,18 +27,18 @@ const at = (slot: number, datasetId: string, title: string, notice: DataNotice):
   ({ slot, datasetId, title, notice })
 
 /** A 2D context that records what is drawn: each `fillText` with the
- *  direction and alignment it was drawn in. Text is measured at half
+ *  direction, alignment and font size it was drawn in. Text is measured at half
  *  the font's pixel size per character. */
 function recorder() {
-  const texts: Array<{ text: string; direction: string; align: string; maxWidth?: number }> = []
+  const texts: Array<{ text: string; direction: string; align: string; px: number }> = []
   const props: Record<PropertyKey, unknown> = { font: '10px sans-serif', direction: 'inherit', textAlign: 'start' }
   const px = () => Number(/(\d+)px/.exec(String(props.font))?.[1] ?? 10)
   const ctx = new Proxy(props, {
     get(target, prop) {
       if (prop === 'measureText') return (s: string) => ({ width: Array.from(s).length * px() * 0.5 })
       if (prop === 'fillText') {
-        return (text: string, _x: number, _y: number, maxWidth?: number) => {
-          texts.push({ text, direction: String(target.direction), align: String(target.textAlign), ...(maxWidth !== undefined ? { maxWidth } : {}) })
+        return (text: string) => {
+          texts.push({ text, direction: String(target.direction), align: String(target.textAlign), px: px() })
         }
       }
       if (prop in target) return target[prop]
@@ -114,26 +114,108 @@ describe('wrapNoticeText', () => {
     expect(lines.length).toBeGreaterThan(1)
     expect(lines.join('')).toBe(text)
   })
+
+  it('breaks Thai between words, though it writes no spaces between them', () => {
+    const { ctx } = recorder()
+    ctx.font = '20px sans-serif'
+    const text = 'ข้อมูลนี้ใช้เพื่อการวิจัยเท่านั้น'
+    const lines = wrapNoticeText(ctx, text, 120, 'th')
+    expect(lines.length).toBeGreaterThan(1)
+    expect(lines.join('')).toBe(text)
+    // Every break falls on a word boundary the language's segmenter
+    // names, never inside a word or a combining mark.
+    const Segmenter = (Intl as unknown as { Segmenter: new (l: string, o: object) => { segment(s: string): Iterable<{ index: number }> } }).Segmenter
+    const bounds = new Set(Array.from(new Segmenter('th', { granularity: 'word' }).segment(text), s => s.index))
+    let at = 0
+    for (const line of lines.slice(0, -1)) {
+      at += line.length
+      expect(bounds.has(at)).toBe(true)
+    }
+  })
+
+  it('keeps closing punctuation at the end of a line', () => {
+    const { ctx } = recorder()
+    ctx.font = '20px sans-serif'
+    // Four characters fit; the comma after the fourth stays with it.
+    const lines = wrapNoticeText(ctx, 'abcd, efgh', 40)
+    expect(lines).toEqual(['abcd,', 'efgh'])
+  })
 })
 
 describe('drawing', () => {
   const entries = (notices: PanelNotice[], count = 1, title: string | null = null): VrNoticeEntry[] =>
     vrNoticeEntries(notices, count, 0, title)
+  const drawnText = (texts: Array<{ text: string }>) => texts.map(t => t.text).join(' ')
+  const fiveNotices = ['A', 'B', 'C', 'D', 'E'].map((id, i) =>
+    at(i % 4, id, id, { ...RESEARCH, label: `NOTICE ${id}`, text: `Text ${id}.` }))
 
-  it('never cuts the label on the bar, and counts the other notices', () => {
+  it('lists each notice with its panels, never cutting a label, and says what a press does', () => {
     const { ctx, texts } = recorder()
     const long = { ...RESEARCH, label: 'PROVISIONAL DATA SUBJECT TO REVISION SOON' }
     drawNoticeBar(ctx, entries([at(0, 'A', 'A', long), at(1, 'B', 'B', PROVISIONAL)], 2, 'A'), false)
-    expect(texts.map(t => t.text)).toContain(long.label)
-    expect(texts.some(t => t.text.includes('…'))).toBe(false)
-    expect(texts.map(t => t.text)).toContain('\u2066+1\u2069')
-    expect(texts.map(t => t.text)).toContain(' · panel 1')
+    const drawn = drawnText(texts)
+    for (const word of long.label.split(' ')) expect(drawn).toContain(word)
+    expect(drawn).toContain('panel 1')
+    expect(drawn).toContain('Data notice')
+    expect(drawn).toContain('panel 2')
+    expect(drawn).not.toContain('…')
+    // Both are listed, so nothing is counted.
+    expect(drawn).not.toContain('+')
+    expect(texts.at(-1)?.text).toBe('Read full notice')
   })
 
-  it('draws an Arabic label right to left', () => {
+  it('says the press hides the text while the panel is open', () => {
+    const { ctx, texts } = recorder()
+    drawNoticeBar(ctx, entries([at(0, 'A', 'A', RESEARCH)], 1, 'A'), true)
+    expect(texts.at(-1)?.text).toBe('Hide full notice')
+  })
+
+  it('lists four notices and counts the rest beside the action', () => {
+    const { ctx, texts } = recorder()
+    drawNoticeBar(ctx, entries(fiveNotices, 4, 'A'), false)
+    const drawn = drawnText(texts)
+    // The primary panel's two first, then the other panels in order.
+    expect(drawn.match(/NOTICE [A-E]/g)).toEqual(['NOTICE A', 'NOTICE E', 'NOTICE B', 'NOTICE C'])
+    expect(texts.at(-1)?.text).toBe('\u2066+1\u2069  Read full notice')
+  })
+
+  it('grows a line at a time rather than shrinking its words', () => {
+    const one = recorder()
+    const four = recorder()
+    const oneHeight = drawNoticeBar(one.ctx, entries(fiveNotices.slice(0, 1), 1, 'A'), false)
+    const fourHeight = drawNoticeBar(four.ctx, entries(fiveNotices.slice(0, 4), 4, 'A'), false)
+    expect(fourHeight).toBeGreaterThan(oneHeight * 2)
+    for (const text of four.texts) expect(text.px).toBeGreaterThanOrEqual(32)
+  })
+
+  it('names the dataset a notice covers when the HUD does not', () => {
+    const { ctx, texts } = recorder()
+    drawNoticeBar(ctx, entries([at(0, 'OLD', 'HRRR Smoke', RESEARCH)], 1, 'Sea Surface Temperature'), false)
+    expect(drawnText(texts)).toContain('for \u2068HRRR Smoke\u2069')
+  })
+
+  it('draws an Arabic label right to left, beside its icon', () => {
     const { ctx, texts } = recorder()
     drawNoticeBar(ctx, entries([at(0, 'A', 'A', { ...RESEARCH, label: 'للأغراض البحثية فقط', lang: 'ar' })]), false)
-    expect(texts.find(t => t.text === 'للأغراض البحثية فقط')?.direction).toBe('rtl')
+    const label = texts.find(t => t.text === 'للأغراض البحثية فقط')
+    expect(label?.direction).toBe('rtl')
+    // The icon is at the start edge of an English app's layout: left.
+    expect(label?.align).toBe('left')
+  })
+
+  it('keeps an English label beside its icon in a right-to-left app', () => {
+    const { ctx, texts } = recorder()
+    document.documentElement.dir = 'rtl'
+    try {
+      drawNoticeBar(ctx, entries([at(0, 'A', 'A', RESEARCH)], 1, 'A'), false)
+    } finally {
+      document.documentElement.dir = ''
+    }
+    const label = texts.find(t => t.text === RESEARCH.label)
+    expect(label?.direction).toBe('ltr')
+    expect(label?.align).toBe('right')
+    // The action at the other edge.
+    expect(texts.at(-1)?.align).toBe('left')
   })
 
   it('reads a notice saved without a right-to-left language by its first letter, as the strip does', () => {
@@ -151,33 +233,73 @@ describe('drawing', () => {
     expect(texts.find(t => t.text === 'Values may change.')?.direction).toBe('ltr')
   })
 
-  it('draws every word of the text on the panel, in its own direction', () => {
-    const { ctx, texts } = recorder()
+  it('puts each notice on a page of its own, every word in its own direction', () => {
     const arabic = { ...RESEARCH, label: null, text: 'بيانات تجريبية لا تستخدم لاتخاذ القرارات.', lang: 'ar' }
-    drawNoticePanel(ctx, entries([at(0, 'A', 'A', RESEARCH), at(0, 'B', 'B', arabic)], 1, 'A'))
-    const drawn = texts.map(t => t.text).join(' ')
+    const list = entries([at(0, 'A', 'A', RESEARCH), at(0, 'B', 'B', arabic)], 1, 'A')
+    const first = recorder()
+    expect(drawNoticePanel(first.ctx, list, 0)).toBe(2)
+    const drawn = drawnText(first.texts)
     for (const word of RESEARCH.text.split(' ')) expect(drawn).toContain(word)
-    const arabicLines = texts.filter(t => /[؀-ۿ]/.test(t.text))
+    expect(drawn).not.toContain('بيانات')
+    expect(drawn).toContain('1/2')
+
+    const second = recorder()
+    drawNoticePanel(second.ctx, list, 1)
+    const arabicLines = second.texts.filter(t => /[؀-ۿ]/.test(t.text))
     expect(arabicLines.length).toBeGreaterThan(0)
     for (const line of arabicLines) {
       expect(line.direction).toBe('rtl')
       expect(line.align).toBe('right')
     }
     // The second notice names its dataset: the HUD names "A".
-    expect(drawn).toContain('for ⁨B⁩')
+    expect(drawnText(second.texts)).toContain('for \u2068B\u2069')
+    expect(drawnText(second.texts)).toContain('2/2')
+  })
+
+  it('shows one short notice on one page, with no page count', () => {
+    const { ctx, texts } = recorder()
+    expect(drawNoticePanel(ctx, entries([at(0, 'A', 'A', RESEARCH)], 1, 'A'))).toBe(1)
+    expect(drawnText(texts)).not.toMatch(/\d\/\d/)
+  })
+
+  it('carries a long notice over pages at no less than 30 px, the label on each, dropping nothing', () => {
+    const sentence = 'Model output under evaluation, not reviewed for operational use. '
+    const long = { ...RESEARCH, text: sentence.repeat(40).trim() }
+    const list = entries([at(0, 'A', 'A', long)], 1, 'A')
+    const probe = recorder()
+    const count = drawNoticePanel(probe.ctx, list, 0)
+    expect(count).toBeGreaterThan(1)
+    const body: string[] = []
+    for (let page = 0; page < count; page++) {
+      const { ctx, texts } = recorder()
+      drawNoticePanel(ctx, list, page)
+      expect(texts[0].text).toBe(RESEARCH.label)
+      for (const text of texts) expect(text.px).toBeGreaterThanOrEqual(30)
+      body.push(...texts.slice(1, -1).map(t => t.text))
+    }
+    expect(body.join(' ')).toBe(long.text)
   })
 })
 
 describe('createVrDataNotice', () => {
   let draws: number
+  /** What each canvas drew, in creation order: the bar's, then the panel's. */
+  let canvases: Array<ReturnType<typeof recorder>>
 
   beforeEach(() => {
     draws = 0
+    canvases = []
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
-      const { ctx } = recorder()
-      return new Proxy(ctx, {
+      const rec = recorder()
+      canvases.push(rec)
+      return new Proxy(rec.ctx, {
         get(target, prop) {
-          if (prop === 'clearRect') return () => { draws++ }
+          if (prop === 'clearRect') {
+            return () => {
+              draws++
+              rec.texts.length = 0
+            }
+          }
           return Reflect.get(target, prop)
         },
       }) as never
@@ -186,6 +308,9 @@ describe('createVrDataNotice', () => {
   afterEach(() => vi.restoreAllMocks())
 
   const ONE = vrNoticeEntries([at(0, 'A', 'A', RESEARCH)], 1, 0, 'A')
+  const LONG_TEXT = 'Model output under evaluation, not reviewed for operational use. '.repeat(40).trim()
+  const LONG = vrNoticeEntries([at(0, 'A', 'A', { ...RESEARCH, text: LONG_TEXT })], 1, 0, 'A')
+  const panelText = () => canvases[1].texts.map(t => t.text).join(' ')
 
   it('starts hidden, shows the bar for a notice, and opens and closes the panel', () => {
     const notice = createVrDataNotice(THREE, 0.15)
@@ -205,8 +330,48 @@ describe('createVrDataNotice', () => {
 
   it('sits the bar under the HUD and the panel over it', () => {
     const notice = createVrDataNotice(THREE, 0.15)
+    notice.setEntries(ONE, false)
     expect(notice.bar.position.y).toBeLessThan(-0.075)
     expect(notice.panel.position.y).toBeGreaterThan(0.075)
+  })
+
+  it('turns the panel\'s pages on a press, and closes it after the last', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    notice.setEntries(LONG, false)
+    notice.toggle()
+    const count = Number(/1\/(\d+)/.exec(panelText())?.[1])
+    expect(count).toBeGreaterThan(1)
+    for (let page = 2; page <= count; page++) {
+      notice.advance()
+      expect(notice.isOpen()).toBe(true)
+      expect(panelText()).toContain(`${page}/${count}`)
+    }
+    notice.advance()
+    expect(notice.isOpen()).toBe(false)
+    // Opened again, it starts at the first page.
+    notice.toggle()
+    expect(panelText()).toContain(`1/${count}`)
+  })
+
+  it('closes a one-page panel on a press on it', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    notice.setEntries(ONE, false)
+    notice.toggle()
+    notice.advance()
+    expect(notice.isOpen()).toBe(false)
+    expect(notice.targets()).toEqual([notice.bar])
+  })
+
+  it('goes back to the first page, still open, when the notice is reworded', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    notice.setEntries(LONG, false)
+    notice.toggle()
+    notice.advance()
+    expect(panelText()).toMatch(/2\/\d/)
+    notice.setEntries(vrNoticeEntries([at(0, 'A', 'A', { ...RESEARCH, text: `Revised. ${LONG_TEXT}` })], 1, 0, 'A'), false)
+    expect(notice.isOpen()).toBe(true)
+    expect(panelText()).toMatch(/1\/\d/)
+    expect(panelText()).toContain('Revised.')
   })
 
   it('hides the bar and closes the panel while the data did not load', () => {
@@ -232,6 +397,30 @@ describe('createVrDataNotice', () => {
     expect(notice.isOpen()).toBe(false)
   })
 
+  it('says how far down to move what sits under the HUD, more for more notices', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    expect(notice.dropBelowHud()).toBe(0)
+    notice.setEntries(ONE, false)
+    const one = notice.dropBelowHud()
+    // At least past the bar's lowest edge.
+    const barBottom = notice.bar.position.y - (notice.bar.geometry as THREE.PlaneGeometry).parameters.height * notice.bar.scale.y / 2
+    expect(-0.075 - one).toBeLessThan(barBottom)
+    const four = ['A', 'B', 'C', 'D'].map((id, i) => at(i, id, id, { ...RESEARCH, label: `NOTICE ${id}` }))
+    notice.setEntries(vrNoticeEntries(four, 4, 0, 'A'), false)
+    expect(notice.dropBelowHud()).toBeGreaterThan(one * 2)
+    notice.setEntries(ONE, true)
+    expect(notice.dropBelowHud()).toBe(0)
+  })
+
+  it('keeps the panel above a floor the session sets, and never on the HUD', () => {
+    const notice = createVrDataNotice(THREE, 0.15)
+    const half = (notice.panel.geometry as THREE.PlaneGeometry).parameters.height / 2
+    notice.setPanelFloor(0.2)
+    expect(notice.panel.position.y - half).toBeCloseTo(0.2)
+    notice.setPanelFloor(0)
+    expect(notice.panel.position.y - half).toBeGreaterThan(0.075)
+  })
+
   it('redraws only what changed', () => {
     const notice = createVrDataNotice(THREE, 0.15)
     notice.setEntries(ONE, false)
@@ -239,7 +428,11 @@ describe('createVrDataNotice', () => {
     notice.setEntries(vrNoticeEntries([at(0, 'A', 'A', { ...RESEARCH })], 1, 0, 'A'), false)
     expect(draws).toBe(1)
     notice.toggle()
-    // The bar's arrow, and the panel.
+    // The bar's action words, and the panel.
     expect(draws).toBe(3)
+    // A one-page panel has no page to turn to: the press closes it,
+    // redrawing only the bar.
+    notice.advance()
+    expect(draws).toBe(4)
   })
 })

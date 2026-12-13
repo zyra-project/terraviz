@@ -590,13 +590,14 @@ export function createVrInteraction(
       if (action) return { kind: 'hud', action }
     }
 
-    // The data notice bar under the HUD and its open text panel above
-    // it: a press anywhere on either opens or closes the text. Before
-    // the globe, which the open panel stands in front of.
+    // The data notice (`vrDataNotice.ts`). Its open text panel draws
+    // over every other panel (render order 11), so a press where it
+    // covers the browse panel is the text's: taken here, before browse.
+    // A press on the bar is taken after the tour strip, below.
     const noticeTargets = ctx.hud.noticeTargets()
-    if (noticeTargets.length > 0 && raycaster.intersectObjects(noticeTargets, false).length > 0) {
-      return { kind: 'hud', action: 'notice' }
-    }
+    const noticeHit = noticeTargets.length > 0 ? raycaster.intersectObjects(noticeTargets, false)[0] : undefined
+    const noticeAction = noticeHit ? ctx.hud.hitTestNotice(noticeHit.object) : null
+    if (noticeAction === 'notice-next') return { kind: 'hud', action: noticeAction }
 
     // Browse panel — checked before globe so the user can interact
     // with the panel even when it overlaps the globe from their angle.
@@ -628,6 +629,11 @@ export function createVrInteraction(
         if (action) return { kind: 'tour-control', action }
       }
     }
+
+    // The data notice bar under the HUD: after the tour strip, which
+    // the session keeps clear of it, so the strip would win a press the
+    // two could share; before the tour overlays and the globe.
+    if (noticeAction) return { kind: 'hud', action: noticeAction }
 
     // Tour overlay interactive surfaces — currently question panels
     // with answer / Continue regions. Checked after tourControls so

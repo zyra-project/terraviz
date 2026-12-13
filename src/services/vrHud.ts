@@ -67,9 +67,11 @@ const BUTTON_LAYOUT = {
   // 0.28-0.64 is the dataset title — non-interactive.
 } as const
 
-/** `notice` is a press on the data notice bar or its open text panel
- *  (`vrDataNotice.ts`), which opens or closes the text. */
-export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice'
+/** `notice` is a press on the data notice bar (`vrDataNotice.ts`),
+ *  which opens or closes the full text; `notice-next` a press on the
+ *  open text panel, which turns to its next page or, on the last,
+ *  closes it. */
+export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next'
 
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
@@ -133,13 +135,25 @@ export interface VrHudHandle {
    */
   hitTest(uv: { x: number; y: number }): VrHudAction | null
   /**
-   * The data notice bar while it shows, and its text panel while open:
-   * a press on any of them is the `notice` action. Children of `mesh`,
-   * so they follow it; raycast them as well as `mesh`.
+   * The data notice bar while it shows, and its text panel while open,
+   * none while the HUD itself is hidden (the loading scene). Children
+   * of `mesh`, so they follow it; raycast them as well as `mesh`, and
+   * map a hit with `hitTestNotice`.
    */
   noticeTargets(): THREE.Mesh[]
+  /** The action for a press on one of `noticeTargets`: `notice` for the
+   *  bar, `notice-next` for the panel. */
+  hitTestNotice(object: THREE.Object3D): VrHudAction | null
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
+  /** Turns the open text panel to its next page, or closes it. */
+  advanceNotice(): void
+  /** How far below the HUD's bottom edge the notice bar reaches, with a
+   *  margin: move what sits under the HUD down by this. 0 with no bar. */
+  noticeBarDrop(): number
+  /** Keeps the text panel's bottom edge at least `y` metres above the
+   *  HUD's centre, clear of the AR Place button. */
+  setNoticePanelFloor(y: number): void
   dispose(): void
 }
 
@@ -465,10 +479,26 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       return null
     },
 
-    noticeTargets: () => dataNotice.targets(),
+    noticeTargets: () => (mesh.visible ? dataNotice.targets() : []),
+
+    hitTestNotice(object) {
+      if (object === dataNotice.bar) return 'notice'
+      if (object === dataNotice.panel) return 'notice-next'
+      return null
+    },
 
     toggleNotice() {
       dataNotice.toggle()
+    },
+
+    advanceNotice() {
+      dataNotice.advance()
+    },
+
+    noticeBarDrop: () => (mesh.visible ? dataNotice.dropBelowHud() : 0),
+
+    setNoticePanelFloor(y) {
+      dataNotice.setPanelFloor(y)
     },
 
     dispose() {
