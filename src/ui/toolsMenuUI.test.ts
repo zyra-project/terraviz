@@ -19,6 +19,7 @@ import {
   pulseBrowseButton,
   seedPanelTerrain,
   syncTerrainToPrimary,
+  syncTerrainButton,
   resetTerrain,
 } from './toolsMenuUI'
 import { createFullscreenController } from '../services/windowChrome'
@@ -1043,6 +1044,23 @@ describe('toolsMenuUI — terrain outside the click', () => {
       syncTerrainToPrimary(viewportsOf([healthy]))
       expect(healthy.state.drawn).toBe(true)
       expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+  })
+
+  describe('syncTerrainButton', () => {
+    it('turns the button off when the primary stops drawing terrain, and keeps the choice', () => {
+      // The primary lost its graphics: it reports terrain off, though
+      // nobody pressed anything.
+      choose(true)
+      const lost = panel()
+      syncTerrainButton(viewportsOf([lost]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      // A healthy panel promoted afterwards still gets the choice.
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(true)
     })
   })
 

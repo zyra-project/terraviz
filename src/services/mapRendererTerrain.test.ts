@@ -262,3 +262,48 @@ describe('the terrain change listener', () => {
     expect(earthLayer.setTerrainExaggeration).toHaveBeenLastCalledWith(5)
   })
 })
+
+describe('a globe that lost its graphics', () => {
+  const lose = (r: MapRenderer) =>
+    (r as unknown as { markGraphicsLost(): void }).markGraphicsLost()
+
+  it('reports terrain off though MapLibre still holds its options, and its listener hears so', () => {
+    // MapLibre's getTerrain() returns the options it was given, not
+    // whether it can draw, so a lost globe would otherwise read "on".
+    const map = fakeMap()
+    const r = rendererWith(map)
+    r.toggleTerrain(true)
+    const heard = vi.fn(() => r.isTerrainEnabled())
+    ;(r as unknown as Internals).onTerrainChange = heard
+
+    lose(r)
+
+    expect(map.getTerrain()).not.toBeNull()
+    expect(r.isTerrainEnabled()).toBe(false)
+    expect(r.terrainExaggeration()).toBe(0)
+    expect(heard).toHaveBeenCalledOnce()
+    expect(heard).toHaveLastReturnedWith(false)
+  })
+
+  it('tells its listener nothing when terrain was off', () => {
+    const r = rendererWith(fakeMap())
+    const heard = vi.fn()
+    ;(r as unknown as Internals).onTerrainChange = heard
+
+    lose(r)
+
+    expect(heard).not.toHaveBeenCalled()
+  })
+
+  it('refuses every terrain change and leaves MapLibre alone', () => {
+    const map = fakeMap()
+    const r = rendererWith(map)
+    r.toggleTerrain(true)
+    lose(r)
+    map.setTerrain.mockClear()
+
+    expect(r.toggleTerrain(false)).toBe(false)
+    expect(r.toggleTerrain(true)).toBe(false)
+    expect(map.setTerrain).not.toHaveBeenCalled()
+  })
+})

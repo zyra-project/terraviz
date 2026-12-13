@@ -607,7 +607,7 @@ export class MapRenderer implements GlobeRenderer {
     // symptom a viewer reports — "the globe went black" — names no
     // cause. There is no console on the device this was found on.
     this.map.on('webglcontextlost', () => {
-      this.graphicsLost = true
+      this.markGraphicsLost()
       logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
       options?.onContextLost?.()
     })
@@ -1103,11 +1103,35 @@ export class MapRenderer implements GlobeRenderer {
     return this.graphicsLost
   }
 
+  /**
+   * Record a lost WebGL context. Terrain stops being drawn then, though
+   * MapLibre still holds its terrain options, so the panel's listener
+   * hears of it as of any other change in what is drawn: the Tools
+   * menu's button and a volume's chip follow the globe. MapLibre's
+   * options are left as they are, and so is the visitor's choice. The
+   * earth layer keeps its factor too: nothing draws on a lost context,
+   * and the flag is sticky (a restored context rebuilds none of this
+   * renderer's layers), so the two never meet on screen.
+   */
+  private markGraphicsLost(): void {
+    const wasDrawn = this.isTerrainEnabled()
+    this.graphicsLost = true
+    if (!wasDrawn) return
+    try {
+      this.onTerrainChange?.()
+    } catch (err) {
+      logger.warn('[MapRenderer] terrain change listener failed:', err)
+    }
+  }
+
   /** Whether 3D terrain is drawn, as MapLibre has it rather than as it
    *  was last asked for: a `setTerrain` that does not apply need not
-   *  throw (a spec that fails validation is reported as an event). */
+   *  throw (a spec that fails validation is reported as an event).
+   *  Never on a globe that has lost its WebGL context: MapLibre's
+   *  `getTerrain()` returns the options it was given, not whether it can
+   *  draw them, and a lost globe draws nothing until a reload. */
   isTerrainEnabled(): boolean {
-    return this.map?.getTerrain() != null
+    return !this.graphicsLost && this.map?.getTerrain() != null
   }
 
   /**
@@ -1127,8 +1151,8 @@ export class MapRenderer implements GlobeRenderer {
    * on the first animation frame after construction (`style.load`
    * fires then), so on a visible page a refusal is limited to that
    * frame. A page in a background tab runs no animation frames and
-   * refuses until it is shown, and so does a map whose WebGL context is
-   * lost.
+   * refuses until it is shown. A globe whose WebGL context is lost
+   * refuses every change, and leaves MapLibre's options alone.
    *
    * MapLibre's terrain mesh and the earth layer's effects sphere change
    * together, here and nowhere else; `buildGlobeLayers` seeds a layer
@@ -1137,7 +1161,7 @@ export class MapRenderer implements GlobeRenderer {
    * not redraw a volume's chip for a factor that did not move.
    */
   toggleTerrain(enabled?: boolean): boolean {
-    if (!this.map) return false
+    if (!this.map || this.graphicsLost) return false
     const drawn = this.isTerrainEnabled()
     const target = enabled ?? !drawn
     if (target === drawn) return drawn

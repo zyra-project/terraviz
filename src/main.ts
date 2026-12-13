@@ -35,7 +35,7 @@ import {
   onPlaybackChange as onPlaylistPlaybackChange,
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, resetTerrain } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, syncTerrainButton, resetTerrain } from './ui/toolsMenuUI'
 import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
 import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat, yieldToNotice } from './ui/chatUI'
@@ -1105,6 +1105,10 @@ class InteractiveSphere {
    *  terrain in one loop, so the refresh waits for the loop to end and
    *  runs once. */
   private terrainChanged(slot: number): void {
+    // The Tools button reports the primary. A press has already set it,
+    // so this matters for a change nobody pressed for: the primary
+    // losing its graphics, which stops terrain being drawn.
+    if (this.viewports.getPrimaryIndex() === slot) syncTerrainButton(this.viewports)
     if (!this.panelVolumes.has(slot) || this.terrainRefreshQueued) return
     this.terrainRefreshQueued = true
     queueMicrotask(() => {

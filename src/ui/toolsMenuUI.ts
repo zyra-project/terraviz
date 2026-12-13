@@ -918,6 +918,14 @@ export function syncTerrainToPrimary(viewports: ViewportManager): void {
   setButtonState(btn, primary.toggleTerrain(terrainChoice))
 }
 
+/** Set the button from what the primary globe draws now, silently:
+ *  for a change the person did not make, such as the primary losing
+ *  its graphics. The visitor's choice is kept, as on promotion. */
+export function syncTerrainButton(viewports: ViewportManager): void {
+  const btn = terrainButton()
+  if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
+}
+
 /** Home: terrain off on every panel, and the button set from what the
  *  primary then draws rather than assuming the reset took. Silent, as
  *  the rest of Home's reset of the view toggles is. */
