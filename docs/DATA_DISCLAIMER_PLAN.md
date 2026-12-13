@@ -362,7 +362,13 @@ settled something, or differs from this plan's wording:
   row is left out for a notice without a label rather than filled with
   the app's translated "Data notice", since the header's keys are fixed
   English for whatever reads the file; like `source_units`, the rows
-  appear only when they apply. Verbatim includes a leading `=`, `+`,
+  appear only when they apply. The numbers, the title and the notice
+  all come from the dataset whose pixels are on the primary panel: after
+  a failed load the panel keeps the previous picture under the requested
+  row, and the export used to label those numbers with the row's title,
+  which with notices would have put one dataset's notice, or none, on
+  another's numbers (found by Copilot's review). Until the panel
+  settles, Analyze has nothing to measure. Verbatim includes a leading `=`, `+`,
   `-` or `@`, which a spreadsheet opens as a formula; defusing it would
   change the operator's words everywhere else, so it is left for
   Phase 2, where the words may be a peer's. Orbit's analysis tools read
