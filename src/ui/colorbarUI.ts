@@ -104,8 +104,14 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
   // exists for, and the reason this indirection is worth having.
   gradient.style.setProperty('--colorbar-ramp', `linear-gradient(to right, ${stops})`)
 
+  // The axis runs the way the ramp does, left to right in every language:
+  // its ticks are placed from its inline start, and under a right-to-left
+  // page that start is the right, which put the high value over the low
+  // colour (found in review of the exhibit kiosk, the first page to show
+  // the bar under `?lang=ar`).
   const axis = document.createElement('div')
   axis.className = 'panel-colorbar-axis'
+  axis.dir = 'ltr'
   for (const tick of colorbarTicks(scale, display, 4)) {
     const mark = document.createElement('span')
     mark.className = 'panel-colorbar-tick'

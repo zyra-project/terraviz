@@ -304,7 +304,9 @@ something, or differs from this plan's wording:
   abstract the script then dropped. So the card sends none of an
   abstract the script would drop, and keeps one that fits its share
   whole; that card is now 1.2 KB, and after a reset the script read at
-  most 59, as it did before notices.
+  most 59, as it did before notices. That was 1d's info script; the
+  kiosk's handling joined it later (#507), whose smoke step 13 reads
+  it again.
 - **The card's label cap is 120 bytes**, and a card with a notice the
   text can't fit sends the label with `truncated: true`. Under
   `refuse` the menu and the tags leave the dataset out as well as the
