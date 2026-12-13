@@ -22,6 +22,7 @@ import {
   renderVolumeBar,
   renderVolumeChip,
   renderVolumeLegend,
+  syncVolumeLegendOverflow,
   volumeChipDescription,
   volumeChipLabel,
   volumeChipSpokenLabel,
@@ -239,6 +240,31 @@ describe('the chip', () => {
     const chipOnly = renderVolumeLegend({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, colorbar: null })
     expect(chipOnly.querySelector('.panel-volume-chip')).not.toBeNull()
     expect(chipOnly.querySelector('.panel-colorbar')).toBeNull()
+  })
+
+  it('is a named, focusable region that takes the pointer only while it scrolls', () => {
+    const group = renderVolumeLegend({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, colorbar: null })
+    const size = { scroll: 100, client: 100 }
+    Object.defineProperty(group, 'scrollHeight', { get: () => size.scroll })
+    Object.defineProperty(group, 'clientHeight', { get: () => size.client })
+
+    syncVolumeLegendOverflow(group)
+    expect(group.classList.contains('panel-volume--scrolls')).toBe(false)
+    expect(group.hasAttribute('tabindex')).toBe(false)
+    expect(group.getAttribute('role')).toBeNull()
+
+    size.scroll = 300
+    syncVolumeLegendOverflow(group)
+    expect(group.classList.contains('panel-volume--scrolls')).toBe(true)
+    expect(group.tabIndex).toBe(0)
+    expect(group.getAttribute('role')).toBe('region')
+    expect(group.getAttribute('aria-label')).toBe('3D layer legend')
+
+    size.scroll = 100
+    syncVolumeLegendOverflow(group)
+    expect(group.classList.contains('panel-volume--scrolls')).toBe(false)
+    expect(group.hasAttribute('tabindex')).toBe(false)
+    expect(group.hasAttribute('aria-label')).toBe(false)
   })
 
   it('names each bar on screen, and captions the volume’s', () => {

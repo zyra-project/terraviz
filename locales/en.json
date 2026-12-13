@@ -2441,6 +2441,7 @@
   "volume.controls.title": "3D view",
   "volume.controls.voxels.hint": "Shows each grid cell (voxel) as a block, without smoothing, so you see the data's resolution.",
   "volume.controls.voxels.label": "Show grid cells",
+  "volume.legend.region": "3D layer legend",
   "volume.readout.ground": "near the ground",
   "volume.readout.heightKm": "{height} km above ground",
   "volume.readout.heightKmAbout": "about {height} km above ground",

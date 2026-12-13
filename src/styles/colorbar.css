@@ -320,10 +320,21 @@ button.panel-colorbar:focus-visible {
   max-inline-size: calc(100% - 1rem * var(--ui-scale) + 8px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* The box takes the pointer, not only its cards: its scrollbar belongs
-     to the box, and with `none` here a mouse could not drag it, only
-     wheel over a card. The box is shrink-wrapped to the cards in the
-     corner, so the globe loses only the gaps between them. */
+  /* Tab scrolls a control flush to the edge; this keeps its outline in
+     view as the padding does at rest. */
+  scroll-padding: 4px;
+  /* The box is as wide as its widest card, so beside a narrower chip it
+     covers globe: only its cards take the pointer... */
+  pointer-events: none;
+}
+
+/* ...until it scrolls, when the scrollbar, which is the box's, has to be
+   draggable (`syncVolumeLegendOverflow` sets the class). */
+.panel-volume.panel-volume--scrolls {
+  pointer-events: auto;
+}
+
+.panel-volume > * {
   pointer-events: auto;
 }
 
