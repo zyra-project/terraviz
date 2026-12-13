@@ -88,7 +88,7 @@ async function importAndPublish(
     legacy_id: outcome.row.legacyId,
   })
   if (!created.ok) throw new Error(`createDataset failed: ${JSON.stringify(created.errors)}`)
-  const published = await publishDataset(env, created.dataset.id)
+  const published = await publishDataset(env, created.dataset.id, { actor: null })
   if (!published.ok) {
     throw new Error(`publishDataset failed: ${JSON.stringify(published.errors)}`)
   }

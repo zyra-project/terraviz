@@ -8,10 +8,20 @@
  * `validateForPublish` rule set (see `validators.ts`); on success
  * stamps `published_at` and invalidates the KV catalog snapshot so
  * the next public read sees the change. That includes the data-notice
- * rule (`docs/DATA_DISCLAIMER_PLAN.md`): on a node whose library holds
- * a notice, a dataset with no decision is refused (400, field
- * `data_notice`, code `required`) unless the node shows its default on
- * undecided datasets.
+ * rule (`docs/DATA_DISCLAIMER_PLAN.md`), which asks what a visitor
+ * would be shown: on a node whose library holds a notice, a dataset
+ * with no decision is refused (400, field `data_notice`, code
+ * `required`) unless the node shows a default a reader can draw on
+ * undecided datasets; and a dataset assigned an entry a reader cannot
+ * draw is refused (400, field `data_notice`, code `unreadable`, the
+ * message naming the entry). The rule's read is held in the UPDATE's
+ * condition, so a notice or option that changed after it answers 409
+ * (field `data_notice`, code `concurrent_update`) with nothing
+ * written, and a row stamped transcoding after it answers 409
+ * `transcoding_in_progress`. The `dataset.publish` audit row is
+ * written in the publish's own batch, so it exists exactly when the
+ * row goes public. A row deleted while the request ran answers 404,
+ * after the publish and its audit row if it went after they committed.
  *
  * Community publishers can only publish their own rows; staff see
  * everything. 404 — same as GET — when the row isn't visible.
@@ -19,7 +29,6 @@
 
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import {
   getDatasetForPublisher,
   publishDataset,
@@ -59,7 +68,9 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   const jobQueue =
     (context.data as unknown as PublishContextData).jobQueue ??
     new WaitUntilJobQueue(context.env, context.waitUntil.bind(context))
-  const result = await publishDataset(context.env, id, { jobQueue })
+  // With the actor, publishDataset writes the `dataset.publish` audit
+  // row in the publish's own batch.
+  const result = await publishDataset(context.env, id, { jobQueue, actor: publisher })
   if (!result.ok) {
     // Structural errors collapse to {error, message}; the structured
     // 400 validateForPublish errors keep {errors} so the CLI surfaces
@@ -75,13 +86,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
       headers: { 'Content-Type': CONTENT_TYPE },
     })
   }
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.publish',
-    id,
-    { slug: result.dataset.slug },
-  )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 200,
     headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },

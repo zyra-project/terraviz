@@ -35,7 +35,7 @@ import { onRequestPost as onPublishDataset } from './datasets/[id]/publish'
 import { onRequestPost as onRetractDataset } from './datasets/[id]/retract'
 import { onRequestGet as onGetSettings, onRequestPut as onPutSettings } from './node-settings'
 import { createDataset, publishDataset, updateDataset } from '../_lib/dataset-mutations'
-import { validateForPublish } from '../_lib/validators'
+import { validateForPublish, type PublishNoticeContext } from '../_lib/validators'
 import { asD1, makeKV, seedFixtures } from '../_lib/test-helpers'
 import { SNAPSHOT_KEY } from '../_lib/snapshot'
 import type { PublisherRow } from '../_lib/publisher-store'
@@ -313,10 +313,15 @@ describe('choosing a notice on create', () => {
     expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject(conflict)
     expect(datasets()).toEqual({ n: 0 })
 
-    // Read with D1 as the default, inserted after it moved to D2.
+    // Read with D1 as the default, inserted after it moved to D2. Its
+    // categories, keywords and tags are held with it.
     const moveDefault = "UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D2'"
-    expect(await createDataset(concurrent(moveDefault) as never, ADMIN, { ...DRAFT, data_notice_id: 'none' })).toMatchObject(conflict)
+    const decorated = { ...DRAFT, data_notice_id: 'none', keywords: ['k'], tags: ['t'], categories: { Theme: ['Air'] } }
+    expect(await createDataset(concurrent(moveDefault) as never, ADMIN, decorated)).toMatchObject(conflict)
     expect(datasets()).toEqual({ n: 0 })
+    for (const table of ['dataset_categories', 'dataset_keywords', 'dataset_tags']) {
+      expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(), table).toEqual({ n: 0 })
+    }
 
     // A create that makes no choice is not held: it records nothing.
     const turnOff = "UPDATE node_settings SET data_notice_undecided = 'none'"
@@ -590,6 +595,15 @@ describe('changing the choice on update', () => {
     )
     expect(res.status).toBe(409)
     expect(audits(sqlite, 'dataset.update')).toHaveLength(before)
+
+    // Nor does it touch the decorations it named: the ones it would have
+    // replaced, or cleared, are kept.
+    sqlite.prepare("INSERT INTO dataset_keywords (dataset_id, keyword) VALUES (?, 'kept')").run(id)
+    sqlite.prepare("INSERT INTO dataset_tags (dataset_id, tag) VALUES (?, 'kept')").run(id)
+    const held = concurrent(`UPDATE datasets SET data_notice_id = 'N2' WHERE id = '${id}'`)
+    expect(await updateDataset(held as never, ADMIN, id, { data_notice_id: 'N1', keywords: ['other'], tags: [] })).toMatchObject(conflict)
+    expect(sqlite.prepare('SELECT keyword FROM dataset_keywords WHERE dataset_id = ?').all(id)).toEqual([{ keyword: 'kept' }])
+    expect(sqlite.prepare('SELECT tag FROM dataset_tags WHERE dataset_id = ?').all(id)).toEqual([{ tag: 'kept' }])
   })
 
   it('audits a notice taken off when the body repeats a tag, keyword or category', async () => {
@@ -655,14 +669,17 @@ describe('changing the choice on update', () => {
 })
 
 describe('the publish rule', () => {
-  it('is pure: refused only for an undecided dataset on a node with a library that shows no default', () => {
+  it('is pure: refused for a dataset that would show nothing undecided, or an entry a reader cannot draw', () => {
     const body = { ...DRAFT, slug: 'smoke', visibility: 'public' }
-    const rule = (libraryCount: number, undecidedShowsDefault: boolean, decided: boolean) =>
-      validateForPublish(body, { libraryCount, undecidedShowsDefault, decided }).filter(e => e.field === 'data_notice')
-    expect(rule(1, false, false)).toEqual([expect.objectContaining({ field: 'data_notice', code: 'required' })])
-    expect(rule(0, false, false)).toEqual([])
-    expect(rule(1, true, false)).toEqual([])
-    expect(rule(1, false, true)).toEqual([])
+    const rule = (libraryCount: number, shows: PublishNoticeContext['shows'], noticeId?: string) =>
+      validateForPublish(body, { libraryCount, shows, noticeId }).filter(e => e.field === 'data_notice')
+    expect(rule(1, 'nothing')).toEqual([expect.objectContaining({ field: 'data_notice', code: 'required' })])
+    expect(rule(0, 'nothing')).toEqual([])
+    expect(rule(1, 'notice')).toEqual([])
+    expect(rule(1, 'none')).toEqual([])
+    expect(rule(1, 'unreadable', 'N1')).toEqual([
+      expect.objectContaining({ field: 'data_notice', code: 'unreadable', message: expect.stringContaining('N1') }),
+    ])
     // Without the context (every caller but the publish step) there is no rule.
     expect(validateForPublish(body).filter(e => e.field === 'data_notice')).toEqual([])
   })
@@ -686,8 +703,8 @@ describe('the publish rule', () => {
     addNotice(sqlite, 'N1')
     const withNotice = await make(env, ADMIN, { data_notice_id: 'N1' })
     const noNotice = await make(env, ADMIN, { data_notice_id: 'none' })
-    expect(await publishDataset(env as never, withNotice)).toMatchObject({ ok: true })
-    expect(await publishDataset(env as never, noNotice)).toMatchObject({ ok: true })
+    expect(await publishDataset(env as never, withNotice, { actor: null })).toMatchObject({ ok: true })
+    expect(await publishDataset(env as never, noNotice, { actor: null })).toMatchObject({ ok: true })
   })
 
   it('passes an undecided dataset while the node shows its default, and only while a default exists', async () => {
@@ -696,22 +713,55 @@ describe('the publish rule', () => {
     const id = await make(env, ADMIN)
     setUndecided(sqlite, 'default')
     // The option on with no default entry shows nothing: still refused.
-    expect(await publishDataset(env as never, id)).toMatchObject({ ok: false, status: 400 })
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({ ok: false, status: 400 })
     sqlite.prepare("UPDATE data_notices SET is_default = 1 WHERE id = 'N1'").run()
-    expect(await publishDataset(env as never, id)).toMatchObject({ ok: true })
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({ ok: true })
+  })
+
+  it('refuses an undecided dataset whose default a reader cannot draw', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    sqlite.prepare("UPDATE data_notices SET is_default = 1 WHERE id = 'N1'").run()
+    setUndecided(sqlite, 'default')
+    const id = await make(env, ADMIN)
+    sqlite.prepare("UPDATE data_notices SET text = '' WHERE id = 'N1'").run()
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({
+      ok: false,
+      status: 400,
+      errors: [expect.objectContaining({ field: 'data_notice', code: 'required' })],
+    })
+    expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+  })
+
+  it('refuses a draft assigned an entry that broke after it was chosen, naming the entry', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    const id = await make(env, ADMIN, { data_notice_id: 'N1' })
+    sqlite.prepare("UPDATE data_notices SET text = '' WHERE id = 'N1'").run()
+    const res = await onPublishDataset(
+      ctx({ env, method: 'POST', url: `https://localhost/api/v1/publish/datasets/${id}/publish`, id }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      errors: [expect.objectContaining({ field: 'data_notice', code: 'unreadable', message: expect.stringContaining('N1') })],
+    })
+    expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+    // An icon this build does not know is drawn, so it does not hold a publish back.
+    sqlite.prepare("UPDATE data_notices SET text = 'Restored.', icon = 'sparkles' WHERE id = 'N1'").run()
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({ ok: true })
   })
 
   it('does not apply on a node with no library, or without 0062', async () => {
     const empty = setup()
-    expect(await publishDataset(empty.env as never, await make(empty.env, ADMIN))).toMatchObject({ ok: true })
+    expect(await publishDataset(empty.env as never, await make(empty.env, ADMIN), { actor: null })).toMatchObject({ ok: true })
     const old = setup({ before0062: true })
-    expect(await publishDataset(old.env as never, await make(old.env, ADMIN))).toMatchObject({ ok: true })
+    expect(await publishDataset(old.env as never, await make(old.env, ADMIN), { actor: null })).toMatchObject({ ok: true })
   })
 
   it('never applies to an update of a published dataset', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
-    expect(await publishDataset(env as never, id)).toMatchObject({ ok: true })
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({ ok: true })
     addNotice(sqlite, 'N1')
     expect(await updateDataset(env as never, ADMIN, id, { title: 'Edited after the library arrived' })).toMatchObject({ ok: true })
   })
@@ -895,6 +945,20 @@ describe('what the audit records of each row (question 19)', () => {
       },
     ])
     expect(audits(sqlite, 'dataset.create')).toEqual([
+      // The row deleted, as it was created.
+      {
+        subject_id: id,
+        metadata: {
+          slug: 'smoke',
+          title: 'Smoke',
+          legacy_id: 'INTERNAL_SOS_1',
+          data_ref: 'url:https://example.com/smoke.png',
+          format: 'image/png',
+          visibility: 'public',
+          dataNotice: { from: 'undecided', to: 'N1', shownBefore: null },
+          notice: { choice: 'N1', shown: 'N1' },
+        },
+      },
       {
         subject_id: expect.not.stringMatching(id),
         metadata: {
@@ -1131,55 +1195,103 @@ describe('what the audit records of each row (question 19)', () => {
     expect(audits(sqlite, 'dataset.update')).toEqual([])
   })
 
-  it('audits a write that committed, then answers 404 when the row was deleted while its decorations were written', async () => {
+  it('writes the row, its audit row and its decorations together, or none of them', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
-    // The delete lands after the UPDATE's batch, before the decoration
-    // inserts, which then fail their foreign key: the write stands.
-    const racing = raceBefore(env, sqlite, 'DELETE FROM dataset_categories', `DELETE FROM datasets WHERE id = '${id}'`)
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    let res: Response
-    try {
-      res = await put(racing, id, {
-        slug: 'smoke-moved',
-        categories: { Theme: ['Air'] },
-        keywords: ['smoke'],
-        tags: ['wildfire'],
-      })
-      // The failure is logged before the row is looked for, so a lookup
-      // that fails too cannot lose it.
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining(`decorations for ${id} failed`), expect.any(Error))
-    } finally {
-      logged.mockRestore()
+    const slugOf = () => (sqlite.prepare('SELECT slug FROM datasets WHERE id = ?').get(id) as { slug: string }).slug
+    const decorations = () => ({
+      categories: sqlite.prepare('SELECT facet, value FROM dataset_categories WHERE dataset_id = ? ORDER BY facet, value').all(id),
+      keywords: sqlite.prepare('SELECT keyword FROM dataset_keywords WHERE dataset_id = ? ORDER BY keyword').all(id),
+      tags: sqlite.prepare('SELECT tag FROM dataset_tags WHERE dataset_id = ? ORDER BY tag').all(id),
+    })
+    // A decoration that fails as the batch runs takes the write and its
+    // audit row with it: the write used to commit first, and fail with
+    // its decorations half written and no audit row (found in security
+    // review).
+    sqlite.exec(`CREATE TRIGGER keywords_down BEFORE INSERT ON dataset_keywords BEGIN SELECT RAISE(ABORT, 'D1 is down'); END`)
+    const body = {
+      slug: 'smoke-moved',
+      categories: { Theme: ['Air', 'Air'], Region: ['Global'] },
+      keywords: ['smoke', 'smoke', 'fire'],
+      tags: ['wildfire'],
     }
-    expect(res.status).toBe(404)
-    expect(await res.json()).toMatchObject({ error: 'not_found' })
-    const [row] = audits(sqlite, 'dataset.update')
-    expect(row.metadata).toMatchObject({ changed: { slug: { from: expect.any(String), to: 'smoke-moved' } } })
-    // The row is gone, so its audit row cannot say which notice it
-    // resolved to; the delete's own row, written first, does.
-    expect(row.metadata).not.toHaveProperty('notice')
+    await expect(put(env, id, body)).rejects.toThrow('D1 is down')
+    expect(slugOf()).toBe('smoke')
+    expect(decorations()).toEqual({ categories: [], keywords: [], tags: [] })
+    expect(audits(sqlite, 'dataset.update')).toEqual([])
+    // With nothing failing, all of it lands, each list once per value.
+    sqlite.exec('DROP TRIGGER keywords_down')
+    expect((await put(env, id, body)).status).toBe(200)
+    expect(slugOf()).toBe('smoke-moved')
+    expect(decorations()).toEqual({
+      categories: [{ facet: 'Region', value: 'Global' }, { facet: 'Theme', value: 'Air' }],
+      keywords: [{ keyword: 'fire' }, { keyword: 'smoke' }],
+      tags: [{ tag: 'wildfire' }],
+    })
+    expect(audits(sqlite, 'dataset.update')[0].metadata.changed).toEqual({ slug: { from: 'smoke', to: 'smoke-moved' } })
+    // A list sent empty clears it; one left out is kept.
+    expect((await put(env, id, { keywords: [] })).status).toBe(200)
+    expect(decorations()).toMatchObject({ keywords: [], tags: [{ tag: 'wildfire' }] })
   })
 
-  it('still fails a decorations write that fails while the row is there', async () => {
+  it('answers 404 and writes nothing when the row is deleted before the batch carrying its decorations', async () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
-    const db = env.CATALOG_DB
-    const failing = {
-      ...db,
-      prepare(sql: string) {
-        if (sql.startsWith('INSERT INTO dataset_keywords')) throw new Error('D1 is down')
-        return db.prepare(sql)
-      },
-    }
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      await expect(put({ ...env, CATALOG_DB: failing as typeof db }, id, { keywords: ['smoke'] })).rejects.toThrow('D1 is down')
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining(`decorations for ${id} failed`), expect.any(Error))
-    } finally {
-      logged.mockRestore()
-    }
+    const racing = raceBefore(env, sqlite, 'DELETE FROM dataset_categories', `DELETE FROM datasets WHERE id = '${id}'`)
+    const res = await put(racing, id, { slug: 'smoke-moved', categories: { Theme: ['Air'] }, keywords: ['smoke'], tags: ['wildfire'] })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toMatchObject({ error: 'not_found' })
     expect(audits(sqlite, 'dataset.update')).toEqual([])
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM dataset_keywords WHERE dataset_id = ?').get(id)).toEqual({ n: 0 })
+  })
+
+  it('makes as many D1 queries for a PUT naming every decoration as for one naming none', async () => {
+    // Written one statement a value after the row, 6 categories, 20
+    // keywords and 20 tags made a PUT 55 to 58 D1 calls, past the 50 the
+    // Free plan allows an invocation (found in security review). In the
+    // write's batch they cost nothing more.
+    const { env } = setup()
+    const queriesFor = async (body: Record<string, unknown>) => {
+      const id = await make(env, ADMIN)
+      let n = 0
+      const db = env.CATALOG_DB
+      const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+        const s = statement as unknown as Record<string, (...args: unknown[]) => unknown>
+        const counted = (name: string) => (...args: unknown[]) => {
+          n++
+          return s[name](...args)
+        }
+        return {
+          ...s,
+          bind: (...values: unknown[]) => wrap(s.bind(...values) as D1PreparedStatement),
+          first: counted('first'),
+          all: counted('all'),
+          run: counted('run'),
+          raw: counted('raw'),
+        } as unknown as D1PreparedStatement
+      }
+      const counting = {
+        ...db,
+        prepare: (sql: string) => wrap(db.prepare(sql)),
+        batch: (statements: D1PreparedStatement[]) => {
+          n++
+          return db.batch(statements)
+        },
+      }
+      const res = await put({ ...env, CATALOG_DB: counting as typeof db }, id, body)
+      expect({ status: res.status, body: res.status === 200 ? null : await res.json() }).toEqual({ status: 200, body: null })
+      return n
+    }
+    const words = (prefix: string) => Array.from({ length: 20 }, (_, i) => `${prefix}${i}`)
+    const everything = await queriesFor({
+      title: 'Renamed',
+      categories: Object.fromEntries(['A', 'B', 'C', 'D', 'E', 'F'].map(facet => [facet, ['x']])),
+      keywords: words('k'),
+      tags: words('t'),
+    })
+    const nothing = await queriesFor({ title: 'Renamed' })
+    expect(everything).toBe(nothing)
+    expect(everything).toBeLessThan(20)
   })
 
   it('audits a write that committed, then answers 404 when the row was deleted before it was read back', async () => {
@@ -1213,23 +1325,19 @@ describe('what the audit records of each row (question 19)', () => {
     const { sqlite, env } = setup()
     const id = await make(env, ADMIN)
     // No guard can hold back a write to a row that is there, so the
-    // count is faked: what is pinned is that an unexplained 0 is
-    // refused rather than answered 200 with an audit row.
+    // write is faked: a batch that writes nothing, as one whose WHERE
+    // clause matched nothing would. What is pinned is that an
+    // unexplained 0 is refused rather than answered 200.
     const db = env.CATALOG_DB
     const silent = {
       ...db,
       async batch(statements: Parameters<typeof db.batch>[0]) {
-        const results = await db.batch(statements)
-        return results.map((result, i) =>
-          (statements[i] as unknown as { __sql: string }).__sql.startsWith('UPDATE datasets SET')
-            ? { ...result, meta: { ...result.meta, changes: 0 } }
-            : result,
-        )
+        return statements.map(() => ({ success: true, results: [], meta: { changes: 0 } }))
       },
     }
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const res = await put({ ...env, CATALOG_DB: silent as typeof db }, id, { title: 'Renamed' })
+      const res = await put({ ...env, CATALOG_DB: silent as unknown as typeof db }, id, { title: 'Renamed' })
       expect(res.status).toBe(409)
       expect(await res.json()).toMatchObject({ errors: [{ field: 'id', code: 'concurrent_update' }] })
       expect(audits(sqlite, 'dataset.update')).toEqual([])
@@ -1274,6 +1382,99 @@ describe('what the audit records of each row (question 19)', () => {
       dataNotice: { from: 'N1', to: 'N2', shownBefore: 'N1' },
       notice: { choice: 'N2', shown: 'N2' },
     })
+  })
+
+  it('audits no publish a transcode stamped after the read held back', async () => {
+    const { sqlite, env } = setup()
+    const id = await make(env, ADMIN)
+    // The transcode is stamped between the publish's read and its batch.
+    const racing = raceBefore(env, sqlite, 'UPDATE datasets SET published_at', `UPDATE datasets SET transcoding = 1`)
+    const res = await onPublishDataset(ctx({ env: racing, method: 'POST', url: url(id, '/publish'), id }))
+    expect(res.status).toBe(409)
+    expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+    expect(audits(sqlite, 'dataset.publish')).toEqual([])
+  })
+
+  it('holds a publish back when the notice it was judged on changes before it lands', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'D', { isDefault: true })
+    setUndecided(sqlite, 'default')
+    const id = await make(env, ADMIN)
+    // Judged showing the default; the option is turned off before the
+    // publish lands, so it would go public showing nothing.
+    const turnedOff = raceBefore(env, sqlite, 'UPDATE datasets SET published_at', "UPDATE node_settings SET data_notice_undecided = 'none'")
+    const res = await onPublishDataset(ctx({ env: turnedOff, method: 'POST', url: url(id, '/publish'), id }))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ errors: [expect.objectContaining({ field: 'data_notice', code: 'concurrent_update' })] })
+    expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+    expect(audits(sqlite, 'dataset.publish')).toEqual([])
+    // Asked again, the rule refuses it.
+    expect(await publishDataset(env as never, id, { actor: null })).toMatchObject({
+      ok: false,
+      status: 400,
+      errors: [expect.objectContaining({ field: 'data_notice', code: 'required' })],
+    })
+
+    // Judged on an empty library, which gains its first notice first.
+    const fresh = setup()
+    const draft = await make(fresh.env, ADMIN)
+    const firstNotice = raceBefore(
+      fresh.env,
+      fresh.sqlite,
+      'UPDATE datasets SET published_at',
+      `INSERT INTO data_notices (id, label, text, lang, icon, is_default, created_by, created_at, updated_by, updated_at)
+       VALUES ('N1', 'Notice N1', 'Research only.', 'en', 'research', 0, '${ADMIN.id}', '${OLD}', '${ADMIN.id}', '${OLD}')`,
+    )
+    expect(await publishDataset(firstNotice as never, draft, { actor: null })).toMatchObject({
+      ok: false,
+      status: 409,
+      errors: [expect.objectContaining({ field: 'data_notice', code: 'concurrent_update' })],
+    })
+  })
+
+  it('answers 404, keeping the write and its audit row, when the row is deleted after a publish or retract commits', async () => {
+    const { sqlite, env } = setup()
+    for (const [tail, handler, action] of [
+      ['/publish', onPublishDataset, 'dataset.publish'],
+      ['/retract', onRetractDataset, 'dataset.retract'],
+    ] as const) {
+      const id = await make(env, ADMIN)
+      // The row goes between the batch and the read back.
+      const db = env.CATALOG_DB
+      let committed = false
+      const racing = {
+        ...db,
+        batch(statements: Parameters<typeof db.batch>[0]) {
+          committed = true
+          return db.batch(statements)
+        },
+        prepare(sql: string) {
+          if (committed && sql.startsWith('SELECT * FROM datasets WHERE id = ?')) {
+            committed = false
+            sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(id)
+          }
+          return db.prepare(sql)
+        },
+      }
+      const res = await handler(ctx({ env: { ...env, CATALOG_DB: racing as typeof db }, method: 'POST', url: url(id, tail), id }))
+      expect(res.status).toBe(404)
+      expect(await res.json()).toMatchObject({ error: 'not_found' })
+      expect(audits(sqlite, action).map(a => a.subject_id)).toEqual([id])
+    }
+  })
+
+  it('answers 404, and audits nothing, when the row is deleted before a publish or retract lands', async () => {
+    const { sqlite, env } = setup()
+    for (const [tail, handler, action] of [
+      ['/publish', onPublishDataset, 'dataset.publish'],
+      ['/retract', onRetractDataset, 'dataset.retract'],
+    ] as const) {
+      const id = await make(env, ADMIN)
+      const gone = raceBefore(env, sqlite, 'INSERT INTO audit_events', `DELETE FROM datasets WHERE id = '${id}'`)
+      const res = await handler(ctx({ env: gone, method: 'POST', url: url(id, tail), id }))
+      expect(res.status).toBe(404)
+      expect(audits(sqlite, action)).toEqual([])
+    }
   })
 
   it('deletes and audits without 0062, with no notice to record', async () => {

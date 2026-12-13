@@ -765,14 +765,15 @@ Commands:
                                       that data notice, or No notice with
                                       "none". A node with notices refuses to
                                       publish undecided rows unless it shows
-                                      its default on them, so without the
-                                      flag such a run is refused before any
-                                      row is created, and the node's notices
-                                      are listed. While the node shows its
-                                      default on undecided rows, "none" takes
-                                      it off, which a service token (how this
-                                      command signs in) may never do: the run
-                                      is refused before any row is created.
+                                      a default it can read on them, so
+                                      without the flag such a run is refused
+                                      before any row is created, and the
+                                      node's notices are listed. While the
+                                      node shows its default on undecided
+                                      rows, "none" takes it off, which a
+                                      service token (how this command signs
+                                      in) may never do: the run is refused
+                                      before any row is created.
                                       Run without the flag and have an admin
                                       assign No notice afterwards.
                                       --crosswalk defaults to the committed

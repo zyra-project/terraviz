@@ -104,7 +104,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
       data_ref: 'url:https://example.com/tour.json', license_statement: 'Native license',
     })
     expect(row).toMatchObject({ bbox_provenance: 'unknown', bbox_evidence: null, temporal_semantics: 'unknown', temporal_evidence: null, resource_kind: 'unknown' })
-    expect(await publishDataset(env, id)).toMatchObject({ ok: true })
+    expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
     const published = await getDatasetById(env.CATALOG_DB, id)
     expect(published?.published_at).toBeTruthy()
     expect(published).toMatchObject({ temporal_semantics: 'unknown', start_time: row.start_time, end_time: row.end_time, period: 'P1D' })
@@ -324,7 +324,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
 
     it.each(['rollback', 'published-abandon'] as const)('rejects B assertions before %s restores/retains source A', async failure => {
       const { env, sqlite, id, row } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
-      if (failure === 'published-abandon') expect(await publishDataset(env, id)).toMatchObject({ ok: true })
+      if (failure === 'published-abandon') expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
       const replacement = upload(id)
       expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).changes).toBe(1)
       const pending = await getDatasetById(env.CATALOG_DB, id)
@@ -351,7 +351,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
         start_time: assertion.start_time, end_time: assertion.end_time,
       })
       // Conservative unknown provenance does not block native publication.
-      expect(await publishDataset(env, id)).toMatchObject({ ok: true })
+      expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
     })
 
     it.each([
@@ -398,7 +398,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
       const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
       // Published + same bytes: stamp preserves data_ref and all assertions,
       // so the pending lifecycle comparison must still detect this race.
-      expect(await publishDataset(env, id)).toMatchObject({ ok: true })
+      expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
       sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
       // The stamp lands after the metadata read and just before the
       // update's batch runs (the UPDATE runs in a batch, between reads of
@@ -558,7 +558,7 @@ describe('listDatasetsForPublisher', () => {
     )
       .bind(a.dataset.id)
       .run()
-    await publishDataset(env, a.dataset.id)
+    await publishDataset(env, a.dataset.id, { actor: null })
 
     const drafts = await listDatasetsForPublisher(env.CATALOG_DB!, ADMIN, { status: 'draft' })
     const published = await listDatasetsForPublisher(env.CATALOG_DB!, ADMIN, { status: 'published' })
@@ -640,7 +640,7 @@ describe('updateDataset — slug lock', () => {
     )
       .bind(created.dataset.id)
       .run()
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     return created.dataset
   }
 
@@ -737,7 +737,7 @@ describe('updateDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     // Reseed the snapshot so we can detect re-invalidation.
     await kv.put(SNAPSHOT_KEY, JSON.stringify({ etag: '"x"', body: '{}', contentType: 'application/json' }))
 
@@ -981,7 +981,7 @@ describe('publishDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.dataset.published_at).not.toBeNull()
@@ -995,7 +995,7 @@ describe('publishDataset', () => {
       format: 'video/mp4',
     })
     if (!created.ok) throw new Error('seed')
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.status).toBe(400)
@@ -1030,7 +1030,7 @@ describe('publishDataset', () => {
       return prepare(sql)
     })
     try {
-      const result = await publishDataset(env, id)
+      const result = await publishDataset(env, id, { actor: null })
       expect(raced).toBe(true)
       expect(result).toMatchObject(
         race === 'stamped'
@@ -1057,10 +1057,10 @@ describe('retractDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     await kv.put(SNAPSHOT_KEY, JSON.stringify({ etag: '"x"', body: '{}', contentType: 'application/json' }))
 
-    const result = await retractDataset(env, created.dataset.id)
+    const result = await retractDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.dataset.retracted_at).not.toBeNull()
@@ -1133,7 +1133,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new CapturingJobQueue()
-    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(result.ok).toBe(true)
     expect(queue.records).toEqual([
       { name: EMBED_JOB_NAME, payload: { dataset_id: created.dataset.id } },
@@ -1150,7 +1150,7 @@ describe('publishDataset — embed enqueue', () => {
     })
     if (!created.ok) throw new Error('seed')
 
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true) // no throw, no queue.
   })
 
@@ -1165,7 +1165,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new CapturingJobQueue()
-    await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([])
   })
 
@@ -1182,7 +1182,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new SyncJobQueue(env)
-    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(result.ok).toBe(true)
 
     // Vector landed; a query against the same vocabulary finds it.
@@ -1215,7 +1215,7 @@ describe('updateDataset — embed enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id) // un-queued
+    await publishDataset(env, created.dataset.id, { actor: null }) // un-queued
 
     const queue = new CapturingJobQueue()
     await updateDataset(env, ADMIN, created.dataset.id, { title: 'Renamed' }, { jobQueue: queue })
@@ -1233,8 +1233,8 @@ describe('updateDataset — embed enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
-    await retractDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
+    await retractDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     await updateDataset(env, ADMIN, created.dataset.id, { title: 'Tomb' }, { jobQueue: queue })
@@ -1252,10 +1252,10 @@ describe('retractDataset — delete-embedding enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([
       { name: DELETE_EMBEDDING_JOB_NAME, payload: { dataset_id: created.dataset.id } },
     ])
@@ -1270,10 +1270,10 @@ describe('retractDataset — delete-embedding enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([])
   })
 
@@ -1289,14 +1289,14 @@ describe('retractDataset — delete-embedding enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new SyncJobQueue(env)
-    await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
 
     const queryVec = await embedDatasetText(env, 'volcano lava eruption')
     expect(
       (await queryEmbedding(env, queryVec)).find(m => m.dataset_id === created.dataset.id),
     ).toBeDefined()
 
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(
       (await queryEmbedding(env, queryVec)).find(m => m.dataset_id === created.dataset.id),
     ).toBeUndefined()
@@ -1313,7 +1313,7 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })
@@ -1358,8 +1358,8 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
-    await retractDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
+    await retractDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })
@@ -1378,7 +1378,7 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })
