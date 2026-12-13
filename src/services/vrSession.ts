@@ -21,6 +21,8 @@
 import type * as THREE from 'three'
 import { createVrScene, type VrSceneHandle, type VrDatasetTexture } from './vrScene'
 import { createVrHud, type VrHudHandle } from './vrHud'
+import { vrNoticeEntries, type VrNoticeEntry } from './vrDataNotice'
+import type { PanelNotice } from '../ui/dataNoticeUI'
 import { createVrBrowse, type VrBrowseHandle } from './vrBrowse'
 import { createVrTourControls, type VrTourControlsHandle } from './vrTourControls'
 import { createVrTourOverlay, type VrTourOverlayHandle } from './vrTourOverlay'
@@ -79,6 +81,35 @@ const VR_PROBE_INTERVAL_MS = 100
 /** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
 let vrProbeLastAt = -1
 let vrProbeLastValue: string | null = null
+
+/** The HUD's notice entries, rebuilt only when what they are built
+ *  from changes, since the HUD asks every frame and building them
+ *  formats lists and plurals. */
+let vrNoticeInputKey: string | null = null
+let vrNoticeEntriesCache: VrNoticeEntry[] = []
+
+function hudNoticeEntries(ctx: VrSessionContext, panelCount: number): VrNoticeEntry[] {
+  const noticed = ctx.getDataNotices()
+  const primary = ctx.getPrimaryIndex()
+  const title = ctx.getDatasetTitle()
+  const key = [
+    panelCount,
+    primary,
+    title ?? '',
+    ...noticed.map(n => [n.slot, n.datasetId, n.title, n.notice.lang ?? '', n.notice.label ?? '', n.notice.text, n.notice.icon].join('\u0001')),
+  ].join('\u0002')
+  if (key !== vrNoticeInputKey) {
+    vrNoticeInputKey = key
+    vrNoticeEntriesCache = vrNoticeEntries(noticed, panelCount, primary, title)
+  }
+  return vrNoticeEntriesCache
+}
+
+/** Forget the cached entries so a new session starts clean. */
+function resetHudNotices(): void {
+  vrNoticeInputKey = null
+  vrNoticeEntriesCache = []
+}
 
 /** Forget the cached reading so a new session starts clean. */
 function resetVrProbe(): void {
@@ -160,6 +191,13 @@ export interface VrSessionContext {
    * no dataset is loaded. Telemetry-only: the HUD itself uses
    * `getDatasetTitle()` for human display. */
   getDatasetId(): string | null
+  /**
+   * Every operator data notice the globes answer for, each panel's, as
+   * the 2D notice strip collects them (`noticesOnScreen`): drawn on the
+   * HUD's notice bar (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 3b). Polled
+   * per XR frame, so cheap; an empty list draws no bar.
+   */
+  getDataNotices(): readonly PanelNotice[]
   /**
    * Formatted time-label string for the current primary dataset —
    * mirrors the 2D `#time-label` overlay (e.g. `"2023-06-15"` or
@@ -929,6 +967,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     panelCount: ctx.getPanelCount(),
     primaryIndex: ctx.getPrimaryIndex(),
     browseOpen: browse.isVisible(),
+    dataNotices: hudNoticeEntries(ctx, ctx.getPanelCount()),
   })
 
   // XRControllerModelFactory was imported earlier (before scene
@@ -1063,6 +1102,10 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
         // feeds `hud.setState({ browseOpen })` each frame, so the
         // next render shows the button in its active-state color.
         browse.setVisible(!browse.isVisible())
+      } else if (action === 'notice') {
+        // The data notice bar or its open panel: open or close the
+        // operator's full text (`vrDataNotice.ts`).
+        hud.toggleNotice()
       } else if (action === 'exit-vr') {
         // Programmatic exit — fires the 'end' event, which routes
         // through the same teardown path as headset-initiated exits.
@@ -1342,6 +1385,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       browseOpen: active.browse.isVisible(),
       probeReadout: readVrProbe(active.interaction, ctx, now),
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
+      dataNotices: hudNoticeEntries(ctx, panelCount),
     })
 
     // Tour strip mirrors the engine state. Always poll; the strip's
@@ -1507,6 +1551,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // clear it or the next session opens showing the last session's
     // number until the first sample lands.
     resetVrProbe()
+    resetHudNotices()
     // Resolve any in-flight flyTo so awaiting callers don't hang
     // after the session ends (tour engine's execFlyTo, chat's
     // onFlyTo handler).

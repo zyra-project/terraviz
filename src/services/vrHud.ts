@@ -17,6 +17,7 @@
  */
 
 import type * as THREE from 'three'
+import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
 const HUD_WIDTH = 0.6
@@ -66,7 +67,9 @@ const BUTTON_LAYOUT = {
   // 0.28-0.64 is the dataset title — non-interactive.
 } as const
 
-export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr'
+/** `notice` is a press on the data notice bar or its open text panel
+ *  (`vrDataNotice.ts`), which opens or closes the text. */
+export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice'
 
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
@@ -105,8 +108,16 @@ export interface VrHudState {
    * placeholder Earth because the dataset failed to load or the
    * loading scene gave up waiting, so the grey globe isn't mistaken
    * for the data. The readout takes the slot when both are set.
+   * While it is set, the data notice bar is hidden: a placeholder globe
+   * is not the data the notice describes.
    */
   notice?: string | null
+  /**
+   * The operators' data notices on the globes (`vrNoticeEntries`), the
+   * primary's first: drawn on a bar under the HUD whose press opens
+   * the full text above it. Empty or absent draws no bar.
+   */
+  dataNotices?: readonly VrNoticeEntry[]
 }
 
 export interface VrHudHandle {
@@ -121,6 +132,14 @@ export interface VrHudHandle {
    * `Raycaster.intersectObject(mesh)` result.
    */
   hitTest(uv: { x: number; y: number }): VrHudAction | null
+  /**
+   * The data notice bar while it shows, and its text panel while open:
+   * a press on any of them is the `notice` action. Children of `mesh`,
+   * so they follow it; raycast them as well as `mesh`.
+   */
+  noticeTargets(): THREE.Mesh[]
+  /** Opens or closes the data notice's text panel. */
+  toggleNotice(): void
   dispose(): void
 }
 
@@ -372,6 +391,11 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
   mesh.position.set(HUD_POSITION.x, HUD_POSITION.y, HUD_POSITION.z)
   mesh.renderOrder = 10
 
+  // The data notice's bar and panel ride on the HUD, so they follow it
+  // wherever the session places it and face the visitor with it.
+  const dataNotice = createVrDataNotice(THREE_, HUD_HEIGHT)
+  mesh.add(dataNotice.bar, dataNotice.panel)
+
   // Mutable state; the canvas redraw is idempotent, so tracking the
   // current state here means setState() can skip redraws when nothing
   // changed (cheap but a nice win during typical playback).
@@ -397,6 +421,9 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
     mesh,
 
     setState(state) {
+      // Before the HUD's own check: the bar keeps its own, and has to
+      // follow the data-missing warning even when nothing else changed.
+      dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice))
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
         state.isPlaying !== currentState.isPlaying ||
@@ -405,6 +432,7 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
         state.panelCount !== currentState.panelCount ||
         state.primaryIndex !== currentState.primaryIndex ||
         state.browseOpen !== currentState.browseOpen ||
+        (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
         (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state
@@ -437,7 +465,14 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       return null
     },
 
+    noticeTargets: () => dataNotice.targets(),
+
+    toggleNotice() {
+      dataNotice.toggle()
+    },
+
     dispose() {
+      dataNotice.dispose()
       texture.dispose()
       material.dispose()
       geometry.dispose()

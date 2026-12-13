@@ -69,6 +69,39 @@ export function noticeIcon(icon: DataNoticeIcon, doc: Document = document): SVGS
 }
 
 /**
+ * The notice's icon drawn on a 2D canvas, from the same shapes as
+ * `noticeIcon`, for surfaces with no DOM to put an SVG in (the VR HUD,
+ * `vrDataNotice.ts`). Drawn in the context's current `fillStyle`, the
+ * canvas's `currentColor`, with its top-left corner at `x`, `y`. An
+ * icon this build does not know is drawn as the default, as a reader
+ * draws one it does not know. Draws nothing where the canvas has no
+ * `Path2D`.
+ */
+export function drawNoticeIcon(ctx: CanvasRenderingContext2D, icon: DataNoticeIcon, x: number, y: number, size: number): void {
+  if (typeof Path2D !== 'function') return
+  const shapes = ICON_SHAPES[icon] ?? ICON_SHAPES.notice
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(size / 24, size / 24)
+  ctx.strokeStyle = ctx.fillStyle
+  ctx.lineWidth = 2
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  if (shapes.ring) {
+    ctx.beginPath()
+    ctx.arc(12, 12, 9, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  for (const d of shapes.strokes) ctx.stroke(new Path2D(d))
+  for (const [cx, cy, r] of shapes.dots) {
+    ctx.beginPath()
+    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+/**
  * Scripts written right to left, by ISO 15924 code: the living ones
  * and the historic ones a dataset about inscriptions or manuscripts
  * might quote.

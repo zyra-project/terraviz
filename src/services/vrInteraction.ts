@@ -590,6 +590,14 @@ export function createVrInteraction(
       if (action) return { kind: 'hud', action }
     }
 
+    // The data notice bar under the HUD and its open text panel above
+    // it: a press anywhere on either opens or closes the text. Before
+    // the globe, which the open panel stands in front of.
+    const noticeTargets = ctx.hud.noticeTargets()
+    if (noticeTargets.length > 0 && raycaster.intersectObjects(noticeTargets, false).length > 0) {
+      return { kind: 'hud', action: 'notice' }
+    }
+
     // Browse panel — checked before globe so the user can interact
     // with the panel even when it overlaps the globe from their angle.
     if (ctx.browse.isVisible()) {
@@ -1379,6 +1387,8 @@ export function createVrInteraction(
     const allGlobes = ctx.getAllGlobes()
     for (let i = 0; i < allGlobes.length; i++) rayTargets.push(allGlobes[i])
     rayTargets.push(ctx.hud.mesh)
+    const noticeTargets = ctx.hud.noticeTargets()
+    for (let i = 0; i < noticeTargets.length; i++) rayTargets.push(noticeTargets[i])
     if (ctx.browse.isVisible()) {
       rayTargets.push(ctx.browse.mesh)
     }

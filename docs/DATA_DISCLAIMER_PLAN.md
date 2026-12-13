@@ -584,6 +584,52 @@ Orbit and 3b VR. Where the code settled something, or differs from
     (HRRR) are pronounced, and how auto-speak sits beside a screen
     reader reading the chat's log (two voices, which predates this).
 
+**Phase 3b implemented 2026-12-13** (VR), the second half of
+[Phase 3](#phase-3--orbit-and-vr). Where the code settled something,
+or differs from [the VR section](#vr-phase-3):
+- **A bar under the HUD, not a second line in it.** The section put
+  the label on a second line under the title. With a video loaded the
+  title column is about a third of the HUD wide, too narrow for a
+  40-character label, and a label is never cut, so it would have
+  shrunk to nothing; the value readout also takes that line whenever
+  the controller aims at the globe, which in VR is most of the time.
+  So the notice has a bar of its own, the HUD's full width, riding on
+  the HUD: icon, label, "· panel 2" in a multi-globe layout, a count
+  of any other notices ("+1"), and an arrow. The whole bar is the
+  press target. The label shrinks to fit and, past a floor, is
+  squeezed narrower; it is never ellipsised.
+- **The text panel opens above the HUD**, in front of the lower part
+  of the globe, and a press anywhere on it closes it, as a press on
+  the bar does. It is the tour overlays' pattern (a `CanvasTexture`
+  on a plane), drawn by its own module (`vrDataNotice.ts`), since the
+  overlays' word wrap cuts a word wider than the panel, which is every
+  line of a Chinese or Japanese notice.
+- **Every notice on the globes, not only the primary's.** The HUD
+  speaks for the primary globe, but the section's single line would
+  have left a secondary globe's data without its notice. The bar and
+  panel take what the 2D strip shows (`noticesOnScreen`), the
+  primary's first; the panel names each notice's panels, and the
+  datasets it covers where the HUD's title does not name them (a
+  secondary globe, or a picture still up while another dataset
+  loads).
+- **The dataset-missing warning keeps priority**, as the section
+  said: while it shows, the bar is hidden and the panel closed.
+- **Words and direction.** The strip's strings throughout, so nothing
+  new is translated. A canvas has no `dir="auto"`, so the operator's
+  words take their language's direction where it is right to left,
+  else their first letter's, which is what `auto` does; titles, and a
+  label inside a phrase in the app's language, are isolated as the
+  strip's `<bdi>` isolates them. Checked in Chromium with an English,
+  an unlabelled and an Arabic notice across three panels, in a
+  left-to-right and a right-to-left layout. Not checked on a headset.
+- **Found on the way: the value readout did not redraw on its own.**
+  The HUD's change check left the readout out, so a new reading only
+  appeared when something else on the HUD changed. Fixed here, since
+  the bar touched the same check.
+- **A press on the bar or panel counts as a HUD tap** in the existing
+  `vr_interaction` `hud_tap` gesture, which records no action; no
+  telemetry was added or changed.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -1763,6 +1809,10 @@ label with its icon. A press on it opens the full text on a
 dataset-missing notice keeps priority on its line, since a grey
 placeholder globe is not the data the notice describes.
 
+(As built in 3b, the label has a bar of its own under the HUD rather
+than a second line in it, and every globe's notice is shown; see the
+3b entry at the top.)
+
 ## Publisher portal
 
 - **The notice library card on `/publish/node-profile`** (Phase 1).
@@ -2361,6 +2411,7 @@ VR waiting until this phase is acceptable to GSL (Shannon, on #548).
   and analysis results.
   *Implemented 2026-12-13; see the 3a entry at the top.*
 - **3b, VR.** The HUD line and text panel.
+  *Implemented 2026-12-13; see the 3b entry at the top.*
 
 ### Phase 4 — the notice travels with the data
 
@@ -2717,5 +2768,5 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
-| 3 | `chatNotice.ts` (3a) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts` and a text panel (3b) |
+| 3 | `chatNotice.ts` (3a); `vrDataNotice.ts` (3b) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts`, `vrSession.ts`, `vrInteraction.ts`, `dataNoticeMarkup.ts`, `main.ts`, `docs/SPA_MODULES.md` (3b) |
 | 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |
