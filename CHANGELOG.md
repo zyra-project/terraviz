@@ -16,6 +16,131 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1a)
+
+Operator data notices ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)),
+the data and API half. A node keeps a small library of named notices,
+such as "for research purposes only, not for operational decision
+making", and each dataset is assigned one, *No notice*, or nothing yet
+(undecided). Nothing shows a notice to visitors yet (Phases 1b and 1c),
+and no node has one until an admin creates it, so this lands dark.
+
+- **Migration 0062** adds the `data_notices` table and nullable columns
+  on `datasets` and `node_settings`. CI applies it to the remote D1 on
+  the push to `main`. A NULL reads as today's behaviour, and every read
+  and write path runs on a database without it.
+- **Wire:** the dataset record, catalog and feed gain an optional
+  `dataNotice`, appended last, so positional readers are unaffected.
+  One behaviour change: a dataset's `updatedAt` moves when the notice it
+  resolves to changes, though none of its own fields did. See
+  [docs/protocol/CHANGELOG.md](docs/protocol/CHANGELOG.md).
+- **New publish routes:** `/api/v1/publish/data-notices` (list,
+  create), `/data-notices/{id}` (update, delete) and
+  `/data-notices/assign`, writes admin-only. Datasets take
+  `data_notice_id` on create and update (`"none"` for *No notice*;
+  `null` takes an assigned notice off), and node settings take
+  `dataNotices`. Taking a notice off needs an editor or admin signed in
+  as themselves.
+- **Publishing:** once a node's library holds a notice, an undecided
+  dataset is refused publication (400 `required` on `data_notice`)
+  unless the node shows its default on undecided datasets.
+  `import-snapshot` checks this before creating anything and takes
+  `--data-notice=<id|none>` for the rows it creates.
+- **Audit:** every `dataset.*` audit row records the notice the row
+  resolves to. A delete writes its row in its own batch, with what
+  identified the row it removed; an update records the slug, title,
+  `data_ref`, `legacy_id`, visibility and hidden flag it changed, before
+  and after; a data upload now writes a row (it wrote none), and
+  `/transcode-complete`'s records the data it replaced and the
+  digest. Any string an audit row records is cut
+  at 1,024 characters. The queries are in
+  [`docs/CATALOG_PUBLISHING_TOOLS.md`](docs/CATALOG_PUBLISHING_TOOLS.md).
+- **Behaviour change (publish API):**
+  - A dataset `title` over 1,024 characters counting the spaces around
+    it is a 400 `too_long`, and one with a vertical tab or form feed at
+    either end a 400 `invalid_characters`. The 200-character rule, which
+    counts the title trimmed, is unchanged. Create, update and publish
+    all check it.
+  - A `categories` facet name must be 1-80 characters with no control
+    character (400 `invalid_facet` on `categories`, given once), and a
+    body may name at most 32 facets (400 `too_many_facets`).
+  - `PUT /publish/datasets/{id}` answers a row deleted during the
+    request with 404 `not_found` in the `{ error, message }` envelope.
+    It answered a 404 in the `{ errors }` envelope, a 500 or a 200 with
+    `dataset: null`, depending on when the delete landed. When the
+    delete lands after the save, the save and its audit row stand. A
+    notice that moved during the request is a 409 `concurrent_update`
+    on `data_notice_id`.
+  - `DELETE /publish/datasets/{id}` answers 404 for a row another
+    delete removed first; it answered 409.
+  - `POST /publish/datasets/{id}/publish` refuses a dataset whose
+    transcode (video or image sequence) started after its checks and
+    before its write: 409 `transcoding_in_progress` on `transcoding`,
+    as for one already transcoding, or 404 if the dataset was deleted
+    in that time. The first was published, and a draft went public with
+    the data the transcode had blanked; the second was a 500.
+  - `/asset/{upload_id}/complete` writes the dataset only while the
+    upload is pending. A call that loses the race to settle it writes
+    nothing and answers as a later call would: a 200 whose body has
+    `idempotent: true` (with `dataset`, `upload` and `transcoding`, and
+    no `verified_digest`), 409 `upload_failed`, or 404 if the dataset
+    went with it. It answered 200 "completed" before, even for an
+    upload the other call had failed. A dataset deleted before a
+    video or image-sequence upload's transcode is stamped is a 404
+    `not_found`; it was a 409 `transcoding_in_progress`.
+  - Two answers guard states that should not occur: `PUT` 409
+    `concurrent_update` on `id`, for a write that changed no row with
+    no guard to explain it, and `/complete` 409 `concurrent_update`
+    (in `{ error }`), for an upload still pending after a completion
+    that changed nothing. Send
+    the request again, once or a few times; a repeat means the row is
+    changing under every attempt, which is worth reporting.
+  - A failed transcode dispatch puts back only what its stamp changed
+    and the row still holds, so data another request wrote in the
+    meantime stays, with its digests; it used to write back what the
+    route read first. A second `/complete` for an upload that has
+    already stamped the row leaves the revert to the call that stamped
+    first. If that call is gone (it died, or its own revert failed),
+    the row now stays transcoding when the second call's dispatch fails
+    too, where it was released, and every other upload to it is refused
+    409 `transcoding_in_progress`. It clears when a retry of that same
+    upload dispatches and its transcode finishes, or with
+    `POST /publish/datasets/{id}/transcode-failed` naming that upload
+    (an admin or service token; `cli/report-transcode-failure.ts`), or
+    with the SQL that 409 prints. A draft cleared the last two ways has
+    no data, since only the call that died held it.
+- **Operators, before upgrading:** a stored title outside the new
+  title rules blocks every save that sends it, and publishing. A stored facet
+  name outside the facet rules blocks only a save that sends
+  `categories`. Find them with the queries below. Fix a title in
+  **/publish**. The portal has no category editor and publishing does
+  not check categories, so fix those with `terraviz update <id>
+  <metadata.json>` or a `PUT`, naming the dataset's whole set, since a
+  `PUT` of `categories` replaces it.
+
+  ```sql
+  SELECT id, length(CAST(title AS BLOB)) AS bytes FROM datasets
+   WHERE length(CAST(title AS BLOB)) > 1024
+      OR instr(CAST(title AS BLOB), x'00') > 0
+      OR title GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  SELECT DISTINCT dataset_id, facet FROM dataset_categories
+   WHERE facet = '' OR length(CAST(facet AS BLOB)) > 80
+      OR instr(CAST(facet AS BLOB), x'00') > 0
+      OR facet GLOB '*[' || char(1,2,3,4,5,6,7,8,11,12,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,127) || ']*';
+  ```
+
+  They are read-only. Paste each into the database's **Console** tab in
+  the Cloudflare dashboard, or pass each to `npx wrangler d1 execute
+  <catalog database> --remote --command "…"`. Not `--file`: Wrangler
+  runs a file against a remote database as an import, which prints no
+  rows and takes the database offline while it runs. The `instr` and
+  `GLOB` clauses match the control characters the rules refuse (every
+  C0 control but tab, LF and CR, and DEL; `GLOB` cannot hold NUL). The
+  lengths are counted in bytes, which is never less than the rules'
+  count of UTF-16 units, so nothing the rules refuse is missed, but a
+  title or name with non-ASCII text in it may be listed though it
+  passes. SQLite's own `length` stops at a NUL and could miss one.
+
 ## Unreleased - Security fixes: proxies, dataset links, chat and feedback bounds, zyra-run
 
 Fixes for six vulnerabilities: four reported privately, and two found

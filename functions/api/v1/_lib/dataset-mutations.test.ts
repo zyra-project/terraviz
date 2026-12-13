@@ -326,7 +326,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
       const { env, sqlite, id, row } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
       if (failure === 'published-abandon') expect(await publishDataset(env, id)).toMatchObject({ ok: true })
       const replacement = upload(id)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).toBe(1)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).changes).toBe(1)
       const pending = await getDatasetById(env.CATALOG_DB, id)
       expect(pending).toMatchObject({ ...unknown, transcoding: 1 })
       expect(await updateDataset(env, PUBLISHER, id, {
@@ -366,7 +366,7 @@ describe('metadata provenance persistence and PATCH merge', () => {
     ] satisfies DatasetDraftBody[])('rejects setting/reaffirming an assertion or evidence even for same-source transcodes: %j', async patch => {
       const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4' })
       sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
-      expect(await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)).toBe(1)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)).changes).toBe(1)
       const pending = await getDatasetById(env.CATALOG_DB, id)
       expect(pending).toMatchObject({ bbox_provenance: assertion.bbox_provenance, temporal_semantics: 'represented' })
       expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({
@@ -400,22 +400,18 @@ describe('metadata provenance persistence and PATCH merge', () => {
       // so the pending lifecycle comparison must still detect this race.
       expect(await publishDataset(env, id)).toMatchObject({ ok: true })
       sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
-      const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
-      const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
-        const statement = prepare(sql)
-        if (sql.startsWith('UPDATE datasets SET')) {
-          const bind = statement.bind.bind(statement)
-          vi.spyOn(statement, 'bind').mockImplementation((...values) => {
-            const bound = bind(...values)
-            const run = bound.run.bind(bound)
-            vi.spyOn(bound, 'run').mockImplementation(async () => {
-              expect(await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).toBe(1)
-              return run()
-            })
-            return bound
-          })
+      // The stamp lands after the metadata read and just before the
+      // update's batch runs (the UPDATE runs in a batch, between reads of
+      // the identity columns the audit records).
+      const batch = env.CATALOG_DB.batch.bind(env.CATALOG_DB)
+      let stamped = false
+      const spy = vi.spyOn(env.CATALOG_DB, 'batch').mockImplementation(async statements => {
+        const sqls = statements.map(st => (st as unknown as { __sql: string }).__sql)
+        if (!stamped && sqls.some(sql => sql.startsWith('UPDATE datasets SET'))) {
+          stamped = true
+          expect((await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).changes).toBe(1)
         }
-        return statement
+        return batch(statements)
       })
       try {
         expect(await updateDataset(env, PUBLISHER, id, { ...patch, title: 'Must not persist', tags: ['not-written'] }))
@@ -690,7 +686,7 @@ describe('updateDataset — slug lock', () => {
 
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.abstract).toBe('Edited while published.')
+    expect(result.dataset?.abstract).toBe('Edited while published.')
     expect(await storedSlug(env, ds.id)).toBe(ds.slug)
   })
 
@@ -725,8 +721,8 @@ describe('updateDataset', () => {
     const result = await updateDataset(env, ADMIN, created.dataset.id, { title: 'Updated' })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Updated')
-    expect(result.dataset.abstract).toBe('Original abstract')
+    expect(result.dataset?.title).toBe('Updated')
+    expect(result.dataset?.abstract).toBe('Original abstract')
   })
 
   it('invalidates the KV snapshot when the row is currently published', async () => {
@@ -871,7 +867,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Renamed during transcode')
+    expect(result.dataset?.title).toBe('Renamed during transcode')
   })
 
   it('allows format updates after transcoding clears', async () => {
@@ -890,7 +886,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.format).toBe('image/png')
+    expect(result.dataset?.format).toBe('image/png')
   })
 
   it('rejects data_ref mutation while the row is mid-transcode', async () => {
@@ -1005,6 +1001,48 @@ describe('publishDataset', () => {
     expect(result.status).toBe(400)
     expect(result.errors.some(e => e.field === 'data_ref')).toBe(true)
     expect(result.errors.some(e => e.field === 'license')).toBe(true)
+  })
+
+  it.each(['stamped', 'deleted'] as const)('refuses a publish when the row is %s after its checks', async race => {
+    const { env, sqlite } = setupEnv()
+    const created = await createDataset(env, ADMIN, {
+      title: 'Ready', format: 'video/mp4', data_ref: 'vimeo:1', license_spdx: 'CC-BY-4.0',
+    })
+    if (!created.ok) throw new Error('seed')
+    const id = created.dataset.id
+    // A transcode stamped between the transcoding check and the UPDATE
+    // has blanked the draft's data: published, the row would go public
+    // with none, and a failed dispatch's revert would find it published
+    // (found in security review).
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    let raced = false
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (!raced && sql.includes('SET published_at = ?')) {
+        raced = true
+        if (race === 'stamped') {
+          sqlite
+            .prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = 'UP-X', data_ref = '' WHERE id = ?`)
+            .run(id)
+        } else {
+          sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(id)
+        }
+      }
+      return prepare(sql)
+    })
+    try {
+      const result = await publishDataset(env, id)
+      expect(raced).toBe(true)
+      expect(result).toMatchObject(
+        race === 'stamped'
+          ? { ok: false, status: 409, errors: [expect.objectContaining({ field: 'transcoding', code: 'transcoding_in_progress' })] }
+          : { ok: false, status: 404, errors: [expect.objectContaining({ field: 'id', code: 'not_found' })] },
+      )
+      if (race === 'stamped') {
+        expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+      }
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 
