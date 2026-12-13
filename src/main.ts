@@ -3136,6 +3136,7 @@ class InteractiveSphere {
       },
       getMapViewContext: () => this.renderer?.getViewContext() ?? null,
       getDatasets: () => this.appState.datasets,
+      getDatasetById: (id) => dataService.getDatasetById(id),
       getCurrentDataset: () => this.appState.currentDataset,
       announce: (msg) => this.announce(msg),
       onOpenBrowse: () => this.openBrowsePanel(),

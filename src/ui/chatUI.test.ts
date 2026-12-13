@@ -2425,6 +2425,55 @@ describe('data notice lines under replies (Phase 3)', () => {
     await finished(cb)
   })
 
+  it("reads notices through the host's lookup, which sees a preview draft the public list leaves out", async () => {
+    const cb = makeCallbacks()
+    // The public list holds SMOKE as published, with its notice, and
+    // knows nothing of DRAFT. The data service holds both as previewed:
+    // DRAFT with a notice, SMOKE's draft without one.
+    cb.getDatasets.mockReturnValue([SMOKE, SST])
+    cb.getCurrentDataset.mockReturnValue(null)
+    const drafts: Record<string, unknown> = {
+      DRAFT: { id: 'DRAFT', title: 'Draft Smoke', dataNotice: NOTICE },
+      SMOKE: { ...SMOKE, dataNotice: null },
+    }
+    const lookup = vi.fn((id: string) => drafts[id])
+    initChatUI({ ...cb, getDatasetById: lookup } as never)
+    openChat()
+    await reply([
+      { type: 'delta', text: 'Try these.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'DRAFT', datasetTitle: 'Draft Smoke' } },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    const toggles = document.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    expect(toggles).toHaveLength(1)
+    expect(toggles[0].getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for Draft Smoke. Read full notice')
+    expect(lookup).toHaveBeenCalledWith('DRAFT')
+  })
+
+  it('does not scroll a notice line out of view when focus reaches it after a scroll was queued', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    const container = document.getElementById('chat-messages')!
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 900 })
+    container.scrollTop = 0
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((frame) => {
+      frames.push(frame)
+      return frames.length
+    })
+    // The next reply streams with focus elsewhere, queueing scrolls.
+    await reply([{ type: 'delta', text: 'And ' }, { type: 'delta', text: 'more.' }, { type: 'done', fallback: false }], 'more')
+    await finished(cb, 2)
+    expect(frames.length).toBeGreaterThan(0)
+    // The visitor moves onto the notice line before the frames run.
+    document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
+    for (const frame of frames) frame(0)
+    expect(container.scrollTop).toBe(0)
+  })
+
   it('opens the text on a press, renaming the button, and keeps it open and focused through the next reply', async () => {
     const cb = start()
     await reply(OFFER)

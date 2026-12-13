@@ -64,6 +64,14 @@ export interface ChatCallbacks {
   onShowAnalysis?: (scope: 'dataset' | 'view' | 'named', regionName?: string) => void
   getMapViewContext: () => MapViewContext | null
   getDatasets: () => Dataset[]
+  /**
+   * The dataset with this id as the app would load it: the data
+   * service's lookup, which sees a publisher's preview draft that the
+   * public list from `getDatasets` leaves out (or still holds as its
+   * published version). The data notice lines under replies read
+   * through it; without it they fall back to `getDatasets`.
+   */
+  getDatasetById?: (id: string) => Dataset | undefined
   getCurrentDataset: () => Dataset | null
   announce: (message: string) => void
   onOpenBrowse?: () => void
@@ -2214,6 +2222,10 @@ function renderMessages(): void {
 let datasetIndex: { source: readonly Dataset[]; byId: Map<string, Dataset> } | null = null
 
 function datasetById(id: string): Dataset | undefined {
+  // The host's own lookup where it gives one, so a measurement of a
+  // preview draft shows the draft's notice, not none or the published
+  // row's.
+  if (callbacks?.getDatasetById) return callbacks.getDatasetById(id)
   const all = callbacks?.getDatasets() ?? []
   if (!datasetIndex || datasetIndex.source !== all) {
     datasetIndex = { source: all, byId: new Map(all.map(d => [d.id, d])) }
@@ -2934,11 +2946,13 @@ function scrollToBottom(): void {
   // A visitor on a reply's notice line, which a redraw just handed back
   // to them (`keepingNoticeFocus`), keeps their place: scrolling to the
   // bottom would carry their focus out of view.
-  if (container && !noticeHasFocus(container)) {
-    requestAnimationFrame(() => {
-      container.scrollTop = container.scrollHeight
-    })
-  }
+  if (!container || noticeHasFocus(container)) return
+  requestAnimationFrame(() => {
+    // Asked again in the frame: the visitor may have moved onto a
+    // notice line since the scroll was queued.
+    if (noticeHasFocus(container)) return
+    container.scrollTop = container.scrollHeight
+  })
 }
 
 // --- Feedback ---
