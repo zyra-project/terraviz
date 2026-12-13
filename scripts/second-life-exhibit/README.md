@@ -23,10 +23,12 @@ globe that stays up all the time:
   leaves, never during a talk.
 - **It says what it shows.** The floating text gives the title, the date
   in the animation, and a short credit. "About" in the menu gives the
-  abstract, the full credit and the licence. A kiosk screen beside the
-  globe, if you add one, shows all of that in full, with the dataset's
-  legend, and the floating text then leaves the date and the credit to
-  the screen.
+  abstract, the full credit and the licence. A dataset the node's
+  operator gave a data notice, such as "RESEARCH PURPOSES ONLY", has the
+  notice's label under the title and the whole notice first in "About".
+  A kiosk screen beside the globe, if you add one, shows all of that in
+  full, with the dataset's legend, and the floating text then leaves the
+  date and the credit to the screen.
 - **It plays a dataset's sound.** The movies have sound tracks, which
   each visitor hears at their own viewer's media volume, fainter with
   distance from the globe. The owner can turn it off.
@@ -205,7 +207,7 @@ menu that opens is theirs alone:
 
 | Button | Who gets it | What it does |
 |---|---|---|
-| About | everyone | The abstract, credit and licence, in their own chat, or a notecard the owner wrote. |
+| About | everyone | The abstract, credit and licence, in their own chat, or a notecard the owner wrote. A dataset's data notice comes first, ahead of either. Until the info script has read the dataset's card, which is usually a second or two after it is chosen, a visitor who would get a notecard is asked to choose About again, rather than get the notecard without the notice. After 15 seconds with no card they get the notecard and the dataset's page, which carries any notice. |
 | Datasets | whoever may act | The node's categories, then a category's datasets, nine to a page, numbered, with the titles in the menu's text. With a `datasets` notecard, its own list instead. |
 | Pause / Play | whoever may act, a dataset showing | Every visitor stops on, or starts from, the same frame. The reply gives the date the globe shows, where the info script knows it: not for a dataset with no dates, nor for a video whose exact length the node can't read. |
 | Back 10 s, Forward 10 s, Start over | the same | Move through the animation. |
@@ -323,6 +325,58 @@ The credit is the dataset's attribution, or else its rights holder, or
 else its organization, with the licence after it. A dataset that names
 none of them, as some imported ones don't, has no credit line; "About"
 still gives its licence statement.
+
+### Data notices
+
+A node's operator can give a dataset a **data notice**, a short label
+and a paragraph that the app shows with the dataset, for research data
+not meant for decisions, say
+([`docs/DATA_DISCLAIMER_PLAN.md`](../../docs/DATA_DISCLAIMER_PLAN.md)).
+The card carries it (`noticeLabel`, `noticeText`), and the info script
+shows it in two places:
+
+- **The floating text** puts the label on the line under the title. It
+  is never cut, except to leave the title its 32 bytes, which only a
+  label of 40 characters in a script of three bytes each, with every
+  other line up, would need. It comes before the credit's share, so a
+  long label with every other line up leaves the credit shorter, or
+  out: the credit is whole in About.
+- **"About"** says the label and the operator's text, whole, straight
+  after the title, before the abstract and before a notecard named by
+  the dataset's id, which the owner wrote and which may not carry it.
+  The abstract then gets what the notice leaves of the 500 characters
+  "About" gives, and none when that is under 100, so "About" gives at
+  most 640 characters of the three, against 500 before notices, and the
+  script holds a notice of up to 600 beside the card while reading it.
+  Step 12 of the smoke test reads its memory with the longest notice.
+  The node sends no more of the abstract than the script keeps beside
+  the notice, and none of one the script would drop (longer than a share
+  under 100), since a card is held whole while it is read: before the node did that, step 12 read
+  **63 KB** of 64 on Hurricane Maria's card, 1.7 KB with a 597-character
+  notice and a 498-character abstract the script then dropped
+  (Firestorm 7.2.4, 12 December 2026). Without it the card is 1.2 KB.
+  When the card had no room for the
+  text (600 characters of a script of three bytes each can pass 1,800
+  of its 2,048 bytes), "About" gives the label and the dataset's page,
+  where the text is.
+
+The page on the globe shows no notice in a Second Life viewer: whatever
+it draws is painted onto the sphere, so it leaves its caption out when
+the viewer's user agent says `SecondLife/` (an ordinary browser opening
+the same address gets the caption). That token is read from the
+viewers' source and not yet checked in-world; step 12 of the smoke test
+checks it.
+
+A node can also keep datasets with a notice **off its output page**.
+Then the card says the dataset can't be shown and why
+(`noticeRefused`), the globe goes back to the live Earth, and the owner
+is told that the node keeps datasets with a notice off its output page,
+which its operator sets in the publisher portal. The card is read once each time a dataset is
+chosen, so a notice the operator adds or changes later reaches the
+floating text when the dataset is next chosen. The page on the globe
+checks every five minutes, so a node that starts keeping a dataset off
+its page puts that globe on the live Earth within five minutes, under
+the floating text of the dataset chosen, until someone chooses another.
 
 ## Notecards
 
@@ -579,7 +633,21 @@ stand at the globe.
     playing on, and `/9 sound on` bring it back. Say which viewer, if
     one plays it silent. Then `/9 memory`: the globe script's most while
     showing a dataset is the number to report, since sound added to it.
-12. **The kiosk**, if you made one. When it first shows the page, the
+12. **A data notice.** On a node with a dataset carrying one, show it
+    with `/9 show <id>`. The floating text should give the notice's
+    label under the title, and About should give the label and the full
+    notice straight after the title, before the abstract. The globe
+    itself should show **no** caption along its bottom: if it does, the
+    viewer's user agent didn't say `SecondLife/`, so say which viewer and
+    version. Open the address `/9 status` gives in an ordinary browser:
+    it should show the caption. Then `/9 memory`, after showing a
+    dataset whose notice is 600 characters and whose abstract is long,
+    and answering About for it: the info script's most while reading a
+    card or answering About is the number to report, since the notice
+    added to both, and **it must stay under 64 KB with room to spare**
+    (it had about 5 KB before notices). If it doesn't, don't turn notices
+    on for the exhibit until the script is trimmed.
+13. **The kiosk**, if you made one. When it first shows the page, the
     kiosk script should say in chat which face the page is on. Show
     Earthquakes 2001-15: within a
     couple of seconds the screen should show its title, abstract,
@@ -744,7 +812,11 @@ each avatar used, and what steps 2, 9, 11 and 12 showed.
   less, which cuts most of them (135 of the 143 on the node in October
   2026). A node from before 27 October sends the abstract to what the
   rest of the card leaves, and the info script cuts it to 500 itself.
-  "About" then says the rest is at the dataset's page.
+  "About" then says the rest is at the dataset's page. A data notice is
+  never cut: the node sends it whole or sends its label alone. Beside a
+  notice's text the abstract gets what the text leaves of the 500, as
+  the info script does, and none when that is under 100 and the
+  abstract is longer.
   A date or a period is never cut: one the node couldn't read whole is
   left out, and the floating text shows no date, or a yearly dataset's
   date to the day.

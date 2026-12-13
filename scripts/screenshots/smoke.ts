@@ -29,7 +29,13 @@ import type { Browser, Page } from 'playwright'
 import { gotoApp, launchBrowser, withScenePage } from './core/browser'
 import { installFixtures, type FixtureRule } from './core/fixtures'
 import { attachSignalCollectors } from './core/signals'
-import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogFixtures, dataNoticeFixtures } from './fixtures/catalog'
+import {
+  NOTICE_DATASET_ID,
+  NOTICE_TOUR_ID,
+  catalogFixtures,
+  dataNoticeFixtures,
+  outputNoticeFixtures,
+} from './fixtures/catalog'
 import { DATA_NOTICE_ID, blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
@@ -850,6 +856,53 @@ const checks: Check[] = [
       await page.locator('#info-title', { hasText: 'Ocean Surface Currents' }).waitFor()
       await page.waitForFunction(() => !document.querySelector('.panel-loading:not(.hidden)'))
       assert(await strip.isHidden(), 'the notice should go once a picture without one replaces it')
+    },
+  },
+  {
+    // Phase 1d: the output page in an ordinary browser captions a noticed
+    // dataset; in a Second Life viewer it doesn't, since the page is
+    // painted onto the sphere; and a node that keeps noticed datasets off
+    // its output page gets the live Earth, its media never asked for.
+    // Unit tests hold each piece; this holds main.ts's wiring of them.
+    name: 'the output page captions a noticed dataset, except in Second Life and on a node that refuses it',
+    fixtures: outputNoticeFixtures(),
+    async run(page) {
+      const address = `/output/output?dataset=${NOTICE_DATASET_ID}`
+      await gotoApp(page, address)
+      const caption = page.locator('#output-data-notice')
+      await caption.waitFor({ state: 'visible', timeout: 15_000 })
+      assert((await caption.getAttribute('role')) === 'note', 'the caption should be a note')
+      assert((await caption.getAttribute('lang')) === 'en', "the caption should carry the notice's language")
+      const text = (await caption.textContent()) ?? ''
+      assert(text.includes('RESEARCH PURPOSES ONLY') && text.includes('NO GUARANTEE'), `the caption should hold the label and the text, not "${text}"`)
+
+      // A Second Life viewer: the same page, no caption. The caption is
+      // built before the page asks for anything, so once the manifest is
+      // asked for (the dataset is loading, the page is past boot), a
+      // browser would have one in the page.
+      const cdp = await page.context().newCDPSession(page)
+      const ua = await page.evaluate(() => navigator.userAgent)
+      await cdp.send('Emulation.setUserAgentOverride', { userAgent: `${ua} SecondLife/7.1.11.10000 (Second Life Release; default skin)` })
+      const manifest = page.waitForRequest(req => req.url().endsWith(`/api/v1/datasets/${NOTICE_DATASET_ID}/manifest`))
+      await gotoApp(page, address)
+      await manifest
+      assert((await page.locator('#output-data-notice').count()) === 0, 'a Second Life viewer should get no caption')
+      await cdp.send('Emulation.setUserAgentOverride', { userAgent: ua })
+
+      // A node that refuses: the record is read, the setting says refuse,
+      // and the page says so and asks for nothing more. Routes added
+      // later are matched first, so this answer replaces the fixture's.
+      await page.route('**/api/v1/node-profile', route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ profile: null, features: {}, dataNotices: { output: 'refuse' } }) }),
+      )
+      const asked: string[] = []
+      page.on('request', req => asked.push(new URL(req.url()).pathname))
+      const refused = page.waitForEvent('console', { predicate: m => m.text().includes('keeps off its output page'), timeout: 15_000 })
+      await gotoApp(page, address)
+      await refused
+      assert(asked.includes(`/api/v1/datasets/${NOTICE_DATASET_ID}`), 'the record should be read')
+      assert(!asked.includes(`/api/v1/datasets/${NOTICE_DATASET_ID}/manifest`), 'a refused dataset should not have its manifest read')
+      assert(await page.locator('#output-data-notice').isHidden(), 'a refused dataset should leave no caption')
     },
   },
   {

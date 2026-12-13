@@ -90,7 +90,8 @@ embed shows the notice with nothing to set. No parameter removes it,
 `embed=1` included; one that did would be a breaking change (see
 Stability guarantees). A visitor can collapse the notice to its label, and it
 opens by itself the first time a browser meets a wording. The output
-page (`output.html`) shows no notice yet; that is Phase 1d of the plan.
+page keeps it too, as a caption that no output-page parameter removes
+([below](#the-output-page--a-globes-texture)).
 
 One limit no node can lift: a host page can crop its `<iframe>` so the
 info panel's corner is out of view. The panel sits at the bottom left,
@@ -240,7 +241,8 @@ The path is exactly `/output/output`. Any path the site doesn't
 recognise, `/output.html` included, serves the main app instead.
 
 It draws the globe unwrapped into a 2:1 equirectangular picture with
-no chrome at all. That is the texture a sphere, a dome or a Second Life
+no chrome, apart from a data notice's caption in an ordinary browser
+(below). That is the texture a sphere, a dome or a Second Life
 prim is wrapped in
 ([`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §7). So none of the
 main app's parameters apply here, and these apply nowhere else. Two
@@ -279,6 +281,31 @@ is [`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §10 question 10.
 - **`dataset` is narrower than the main app's.** The app also resolves
   legacy catalog ids (`INTERNAL_SOS_123`) and slugs; this page asks the
   node for exactly the id it is given.
+- **A data notice is kept here too.** In an ordinary browser, a dataset
+  carrying one shows it in a caption along the bottom of the page: the
+  label and the full text, always open, as a `role="note"`. While it
+  shows, a letterboxed picture moves to the top so the caption sits in
+  the black below it when the page leaves room; at `fit=fill`, or on a
+  page wider than 2:1, it covers the foot of the picture. Its height
+  grows with the text (up to 600 characters) and with the reader's text
+  size, to at most 60% of the page, scrolling inside past that, so on a
+  small page it can cover a large share of the picture. A host that
+  crops the page's foot crops the caption with it. No parameter
+  removes it, `fit=fill` included. In a Second Life viewer, told by the
+  `SecondLife/` token its media browser puts in its user agent, the page
+  draws no caption, since it is painted onto the sphere there, and the
+  exhibit's floating text and About carry the notice instead. That
+  token is read from the viewers' source and **not yet checked
+  in-world**; a viewer the check misses gets the caption on its sphere.
+  A node can also keep datasets with a notice off its output page
+  altogether: then `dataset=` with such an id shows the live Earth, is
+  not retried, and is rechecked every five minutes, as an open page also
+  rechecks a shown dataset's notice. The setting fails closed: one the
+  page can't read is a failure, retried like any other (below), so a
+  noticed dataset can sit on the live Earth while the node can't read
+  it. A dataset withdrawn while shown goes to the live Earth at the next
+  recheck and is not asked for again. A desktop output window shows no
+  caption: its operator sees the notice in the control window.
 - **A dataset that will not show leaves the live Earth up**, on every
   copy, whatever it was showing before. So copies at one globe converge
   on the same picture rather than staying on different ones. They can
@@ -591,6 +618,7 @@ https://terraviz.zyra-project.org/?dataset=INTERNAL_SOS_123&embed=1&layout=4
 | v1 | 2026-12-10 | Additive, with one behavior change, reaching only a dataset carrying a data notice: in the main app, a dataset carrying a data notice shows it in a strip at the top of the info panel, in embed mode as everywhere, and no parameter removes it ("A data notice is always kept", and the guarantee under Stability). No parameter, type or value is added or removed. The behavior change is the room the strip takes: an embed of such a dataset now draws it in the info panel's bottom corner, and opens it upward the first time a browser meets the wording. Migration: a host that crops its `<iframe>` should leave the bottom-left corner (bottom-right in a right-to-left language) in the frame, with room above it for the notice to open. The output page shows no notice yet. A node that has not deployed this shows no notices, embedded or not. |
 | v1 | 2026-12-11 | Two behavior changes to Orbit beside a data notice, both reaching only a dataset carrying one; no parameter, type or value is added or removed. First, `orbit=open`: Orbit's panel opens above the notice where there is room, and where the frame is too short for both when the link's own dataset or tour has loaded (a 640 × 360 embed meeting the notice for the first time, for one), `orbit=open` shows Orbit's button instead of opening the panel, in an embed without `chat=1` too, with `prompt`'s seed waiting in the input ("`orbit=open` shows Orbit's button where its panel would cover the notice"). Second, a visitor who opens the notice under an open Orbit that the opened notice leaves no room for closes Orbit to its button, which an embed without `chat=1` then shows too. Either way, once an embed without `chat=1` has shown the button, it shows wherever a dataset is shown for the rest of the page load. The first changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 11 December 2026, recorded in #553: it reaches only a dataset carrying a data notice, which no node shows before deploying the 2026-12-10 change; opening the panel there would break the guarantee that no parameter covers a notice, which a node may be required to keep; Orbit stays one press away with the link's question kept; and no consumer known to compose `orbit=open` pairs it with a dataset (the poster's links carry no selector, and the WordPress plugin's URL builder can add `orbit=open` but none of its shortcodes or blocks asks it to). Migration: a host that needs Orbit open at load beside such a dataset should give the frame room above the notice. An 854 × 480 frame is enough for a notice of a few lines; more exactly, the info panel's top edge has to be 232 px or more below the top of the frame at the default interface scale and the usual text size (a frame about 244 px taller than the info panel), and 344 px or more at the 1.5 scale a Science On a Sphere deployment uses by default. A dataset's `dataNotice` in the catalog says whether it carries one. A host should not count on a returning visitor's closed notice, which an embed rarely sees. A host that wants no Orbit button at all in a minimal embed of such a dataset cannot be sure of it: leaving out `orbit=open` removes the button the first change shows, but a minimal embed still offers Orbit through the "Ask the Docent about …" prompt it shows for a few seconds after a dataset loads, as it did before, and a visitor who opens Orbit from it and then opens the notice gets the button the second change shows. |
 | v1 | 2026-12-12 | One behavior change to `embed`, reaching every embed without `chat=1`; no parameter, type or value is added or removed, and nothing different loads. Such an embed no longer shows the "Ask the Docent about …" prompt that appeared for a few seconds after each dataset loaded. The prompt now follows Orbit's button: it shows where the button shows, so with `chat=1`, outside an embed, and in an embed whose button `orbit=open` or Orbit closing for a notice has shown, where later dataset loads show it beside the button, as with `chat=1`. Until now the prompt was a minimal embed's one way into Orbit, which the `chat` row promised and the 2026-12-11 row named as the reason a host could not be sure of a minimal embed with no Orbit button. That gap is closed for dataset and tour embeds: one without `orbit=open` or `chat=1` now offers no way into Orbit. A catalog embed (`catalog=true&embed=1`) still offers Orbit through the browse panel's Ask Orbit button and the hint shown when a search matches nothing, as before, so there the 2026-12-11 row's caveat stands. This changes what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 12 December 2026, recorded in #564: `embed=1` is documented as minimal chrome that hides Orbit's way in, and the prompt was an entry point its host had not asked for; nothing different loads, so "`embed=1` is presentational only" still holds; and the prompt is a clickable status line that a keyboard cannot reach, so it was never a way in for every visitor. Migration: a host that wants visitors to be able to open Orbit from an embed should add `chat=1`, which keeps both the button and the prompt. The WordPress plugin's blocks and shortcode add `chat=1` only when their "Show Orbit chat" setting is on, which it is not by default, so its embeds lose the prompt unless it is; no plugin change is needed. |
+| v1 | 2026-12-12 | Four behavior changes to the output page; no parameter, type or value is added or removed. The first three reach only a dataset carrying a data notice. First, in an ordinary browser the page draws such a dataset's notice in a caption along its bottom, whose height grows with the text and the reader's text size, up to 60% of the page. No parameter removes it ("A data notice is kept here too"). Second, while a caption shows, a letterboxed picture moves from the centre to the top of the page to make room; at `fit=fill`, or on a page wider than 2:1, the caption lies over the foot of the picture. In a Second Life viewer, told by its user agent, the page draws no caption and the picture stays where it was; that check is read from the viewers' source and not yet verified in-world. Third, a node may keep such datasets off its output page, a node setting that is off by default; there `dataset=` with such an id shows the live Earth. Fourth, reaching every dataset shown: an open page asks the node again every five minutes for the record of the dataset it shows or refuses, and for its node profile when that dataset has a notice, so a notice or a setting changed later reaches a page left running, and a dataset withdrawn while shown goes to the live Earth. In Second Life that is a request every five minutes from each visitor's viewer. A node that has not deployed this, or shows no notices, draws the same picture as before, and a copy loaded before a node deploys it shows no caption and ignores the setting until it reloads, which a `#` change doesn't do. The first two change what an existing value does, which "Breaking changes bump the version" (Stability guarantees) would make a v2 change. Kept in v1 by the maintainer's decision of 12 December 2026, recorded in #578: they reach only a dataset carrying a data notice, which no node shows on this page before deploying them; the one known composer of output-page addresses, the Second Life exhibit, is exempt by its user agent; the WordPress plugin composes none; and a parameter that removed the caption would break the guarantee that none removes a notice. Migration: a host that runs the page in a browser as a sphere's or a projector's texture, and needs the picture with nothing over it, should use the desktop app's output windows, which show no caption; one that shows such a dataset at `fit=fill` should expect the caption on the picture's foot, which on a sphere is the South Pole, and one that crops the page's foot crops the caption. |
 
 ---
 

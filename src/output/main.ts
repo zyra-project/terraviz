@@ -41,6 +41,7 @@ import { createCloudRefresh } from './cloudRefresh'
 import { createDatasetMirror, createDefaultMediaLoader, datasetShowing } from './datasetMirror'
 import { readWebSettings, type WebOutputSettings } from './webMode'
 import { createWebOutput, followAddress, framebufferFor } from './webOutput'
+import { captionForBrowser } from './webNotice'
 import {
   OVERLAY_REFRESH_MS,
   createDebugOverlay,
@@ -534,6 +535,9 @@ async function boot(): Promise<void> {
 
   if (webSettings) {
     // See `webOutput.ts`: the address is this window's control window.
+    // The data notice's caption, left out in a Second Life viewer, where
+    // it would be painted onto the sphere (`webNotice.ts`).
+    const caption = captionForBrowser(navigator.userAgent)
     const webOutput = createWebOutput({
       mirror,
       scene,
@@ -543,6 +547,7 @@ async function boot(): Promise<void> {
       markDirty: () => {
         dirty = true
       },
+      showNotice: caption ? notice => caption.show(notice) : undefined,
       // The page reports for itself only in web mode, where no control
       // window can, and only once an address turns it on (`telemetry=1`).
       // A desktop output window never gets here, so it loads no

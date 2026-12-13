@@ -153,8 +153,9 @@ export async function getStoredEmbedPolicyJson(db: D1Database): Promise<string |
  * nobody has decided for shows (`none`, or the library's `default`),
  * and `output` whether the output page will show datasets that carry a
  * notice (`allow`) or leave them off (`refuse`). `output` is stored
- * from 1a and enforced by the output page from Phase 1d; until then it
- * changes nothing a visitor sees.
+ * from 1a and enforced from Phase 1d: the output page reads it from the
+ * public `GET /api/v1/node-profile` (`dataNotices.output`), and the
+ * exhibit reads mark such a dataset not `showable`.
  */
 export interface DataNoticeOptions {
   undecided: DataNoticeUndecided
@@ -180,6 +181,22 @@ export async function getStoredDataNoticeOptions(db: D1Database): Promise<DataNo
   return {
     undecided: row?.data_notice_undecided === 'default' ? 'default' : 'none',
     output: row?.data_notice_output === 'refuse' ? 'refuse' : 'allow',
+  }
+}
+
+/**
+ * The output page's setting alone, for the public readers that enforce
+ * it (`node-profile.ts`, `exhibit-reads.ts`). A database without 0062
+ * has no notices to refuse, so it reads `allow`; any other failure is
+ * thrown, since reading it as `allow` would put a noticed dataset on a
+ * node that refuses them.
+ */
+export async function getDataNoticeOutput(db: D1Database): Promise<DataNoticeOptions['output']> {
+  try {
+    return (await getStoredDataNoticeOptions(db)).output
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) return 'allow'
+    throw err
   }
 }
 

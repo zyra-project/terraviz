@@ -34,7 +34,13 @@ import type { FixtureRule } from './core/fixtures'
 import type { ExpectedBadResponse } from './core/signals'
 import type { Box } from './core/types'
 import { analyticsFixtures, feedbackFixtures } from './fixtures/admin'
-import { NOTICE_DATASET_ID, NOTICE_TOUR_ID, catalogReportFixtures, dataNoticeFixtures } from './fixtures/catalog'
+import {
+  NOTICE_DATASET_ID,
+  NOTICE_TOUR_ID,
+  catalogReportFixtures,
+  dataNoticeFixtures,
+  outputNoticeFixtures,
+} from './fixtures/catalog'
 import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 export interface Scene {
@@ -554,6 +560,28 @@ export const scenes: Scene[] = [
       // `data-notice-strip`.
       await page.locator('.data-notice-toggle').click()
       await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+    },
+  },
+  {
+    name: 'data-notice-output',
+    description:
+      "The output page (/output/output, the unwrapped globe a sphere or a Second Life screen shows) with a dataset carrying a data notice: the operator's label and text in a caption across the foot of the page, which the page lifts the picture clear of",
+    fixtures: outputNoticeFixtures(),
+    requiresFixtures: true,
+    // The caption is the operator's text, never a translated string, and
+    // the page draws a WebGL frame behind it.
+    skipWeblate: true,
+    crop: '#output-data-notice',
+    async setup(page) {
+      // The page's documented address (`docs/EMBED_URL_GRAMMAR.md`),
+      // which the dev server serves too.
+      await gotoApp(page, `/output/output?dataset=${NOTICE_DATASET_ID}`)
+      await page.locator('#output-data-notice:not([hidden])').waitFor({ state: 'visible' })
+      await page.locator('body.output-has-notice').waitFor({ state: 'attached' })
+      // The frame is the full-page canvas, so a mask over it would cover
+      // the caption too (a mask paints over its element's whole box).
+      // Hidden instead, as the report hides the main app's globe.
+      await page.addStyleTag({ content: '#output-canvas { visibility: hidden !important; }' })
     },
   },
   {
