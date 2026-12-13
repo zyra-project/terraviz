@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { t } from '../i18n'
 import type { KioskDataset } from '../output/kioskModel'
 import { ABSTRACT_FONT_PX, fitFontPx, KIOSK_STAGE, kioskLayout, mountKiosk, whenState } from './kioskUI'
@@ -149,6 +149,41 @@ describe('mountKiosk', () => {
     expect(q('.kiosk-notice-text').getAttribute('dir')).toBe('rtl')
   })
 
+  it("puts the icon on the side the notice's words resolved to, which a declared language doesn't always say", () => {
+    // A notice saved without a language is stored as `en`, so Hebrew
+    // words can arrive tagged `en`: the words resolve right to left, and
+    // the box, whose own `auto` would skip them, takes that. The bidi
+    // answer is the layout engine's, stood in for here.
+    const real = window.getComputedStyle
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      const style = real.call(window, el, pseudo)
+      if (!(el as Element).classList.contains('kiosk-notice-text')) return style
+      return new Proxy(style, { get: (target, key) => (key === 'direction' ? 'rtl' : Reflect.get(target, key)) })
+    })
+    try {
+      const screen = mountKiosk(q('#kiosk'))
+      screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'מחקר', text: 'לשימוש מחקרי בלבד', lang: 'en', icon: 'notice' } }) })
+      expect(q('.kiosk-notice-text').getAttribute('dir')).toBe('auto')
+      expect(q('.kiosk-notice').getAttribute('dir')).toBe('rtl')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('reads a separator between the date and the state, and none when there is no state', () => {
+    const screen = mountKiosk(q('#kiosk'))
+    screen.show({ kind: 'dataset', dataset: dataset() })
+    screen.setWhen({ state: 'paused', text: 'Jan 6, 2024', rate: 1 })
+    const separator = q('.kiosk-separator')
+    expect(separator.previousElementSibling).toBe(q('.kiosk-date'))
+    expect(separator.nextElementSibling).toBe(q('.kiosk-state'))
+    expect(q('.kiosk-when').textContent).toBe(`Jan 6, 2024, ${t('kiosk.when.paused')}`)
+    expect(separator.hidden).toBe(false)
+    screen.setWhen({ state: 'span', text: 'Jan 6 – 7, 2024', rate: 1 })
+    expect(q('.kiosk-state').hidden).toBe(true)
+    expect(separator.hidden).toBe(true)
+  })
+
   it('shows no notice for a dataset without one, or for anything but a dataset', () => {
     const screen = mountKiosk(q('#kiosk'))
     screen.show({ kind: 'dataset', dataset: dataset({ notice: { label: 'X', text: 'Y', lang: 'en', icon: 'info' } }) })
@@ -268,6 +303,34 @@ describe('mountKiosk', () => {
       screen.fit()
       expect(q('.kiosk-abstract').style.fontSize).toBe('')
       expect(q('.kiosk-abstract').classList.contains('kiosk-abstract-cut')).toBe(false)
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', box.scrollHeight ?? { configurable: true, value: 0 })
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', box.clientHeight ?? { configurable: true, value: 0 })
+    }
+  })
+
+  it('shows no sliver of the abstract when a long notice leaves it under a line and a half', () => {
+    windowSize(2048, 1024)
+    const box = Object.getOwnPropertyDescriptors(HTMLElement.prototype)
+    let room = ABSTRACT_FONT_PX.min * 2 - 1
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains('kiosk-abstract') ? 1000 : 0 },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains('kiosk-abstract') ? room : 0 },
+    })
+    try {
+      const screen = mountKiosk(q('#kiosk'))
+      const abstract = q('.kiosk-abstract')
+      screen.show({ kind: 'dataset', dataset: dataset() })
+      expect(abstract.classList.contains('kiosk-abstract-none')).toBe(true)
+      expect(abstract.classList.contains('kiosk-abstract-cut')).toBe(false)
+      room = ABSTRACT_FONT_PX.min * 2
+      screen.show({ kind: 'dataset', dataset: dataset() })
+      expect(abstract.classList.contains('kiosk-abstract-none')).toBe(false)
+      expect(abstract.classList.contains('kiosk-abstract-cut')).toBe(true)
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'scrollHeight', box.scrollHeight ?? { configurable: true, value: 0 })
       Object.defineProperty(HTMLElement.prototype, 'clientHeight', box.clientHeight ?? { configurable: true, value: 0 })

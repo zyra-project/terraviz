@@ -33,7 +33,7 @@ const dataset = (id: string, over: Partial<KioskDataset> = {}): KioskDataset => 
 })
 
 /** A page over fake time, a fake screen, and reads the test settles by hand. */
-function harness(opts: { exactLoop?: boolean } = {}) {
+function harness(opts: { exactLoop?: boolean; failToDraw?: boolean } = {}) {
   const shown: KioskView[] = []
   const whens: KioskWhen[] = []
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = []
@@ -41,7 +41,13 @@ function harness(opts: { exactLoop?: boolean } = {}) {
   const logs: string[] = []
   let now = Date.UTC(2026, 9, 28, 12)
   const page = createKioskPage({
-    screen: { show: (v) => shown.push(v), setWhen: (w) => whens.push(w) },
+    screen: {
+      show: (v) => {
+        shown.push(v)
+        if (opts.failToDraw && v.kind === 'dataset') throw new Error('no colour bar')
+      },
+      setWhen: (w) => whens.push(w),
+    },
     fetchDataset: (id, { fresh }) => new Promise((resolve, reject) => reads.push({ id, fresh, resolve, reject })),
     log: (message) => logs.push(message),
     exactLoop: opts.exactLoop,
@@ -268,7 +274,7 @@ describe('createKioskPage', () => {
       expect(h.last()).toMatchObject({ kind: 'dataset', dataset: { notice: NOTICE } })
     })
 
-    it('leaves the dataset up when a recheck fails, and tries again on the failure schedule', async () => {
+    it('leaves the dataset up when a recheck fails, and tries again at the full interval, as the globe page does', async () => {
       const h = harness()
       h.page.apply({ datasetId: 'A', clock: clock() })
       h.reads[0].resolve(dataset('A', { notice: NOTICE }))
@@ -276,8 +282,42 @@ describe('createKioskPage', () => {
       h.timers[0].fn()
       h.reads[1].reject(new KioskDataError('http', 'HTTP 503'))
       await until(() => h.timers.length === 2, 'a retry')
-      expect(h.timers[1].ms).toBe(KIOSK_RETRY_DELAYS_MS[0])
+      expect(h.timers[1].ms).toBe(KIOSK_RECHECK_MS)
       expect(h.shown.map((v) => v.kind)).toEqual(['loading', 'dataset'])
+    })
+
+    it('keeps a length once given when a recheck comes back without one', async () => {
+      const h = harness()
+      h.page.apply({ datasetId: 'A', clock: clock({ positionS: 50, paused: true }) })
+      h.reads[0].resolve(dataset('A'))
+      await until(() => h.timers.length === 1, 'a recheck')
+      expect(h.lastWhen()).toMatchObject({ state: 'paused', text: 'Jan 6, 2024' })
+      // A node that couldn't read the playlists in time, this once.
+      for (let i = 1; i <= KIOSK_LENGTH_RETRIES + 1; i++) {
+        h.timers[i - 1].fn()
+        h.reads[i].resolve(dataset('A', { lengthS: 0, retryS: 15 }))
+        await until(() => h.timers.length === i + 1, `recheck ${i}`)
+      }
+      expect(h.timers.map((t) => t.ms)).toEqual(Array(KIOSK_LENGTH_RETRIES + 2).fill(KIOSK_RECHECK_MS))
+      expect(h.shown.filter((v) => v.kind === 'dataset')).toHaveLength(1)
+      expect(h.lastWhen()).toMatchObject({ state: 'paused', text: 'Jan 6, 2024' })
+    })
+
+    it('asks for no length where the globe beside it loops on another period, since no date shows', async () => {
+      const h = harness({ exactLoop: false })
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].resolve(dataset('A', { lengthS: 0, retryS: 15 }))
+      await until(() => h.timers.length === 1, 'a recheck')
+      expect(h.timers[0].ms).toBe(KIOSK_RECHECK_MS)
+    })
+
+    it('keeps reading when the screen fails to draw, and says so', async () => {
+      const h = harness({ failToDraw: true })
+      h.page.apply({ datasetId: 'A', clock: clock() })
+      h.reads[0].resolve(dataset('A'))
+      await until(() => h.logs.length === 1, 'the failure said')
+      expect(h.logs[0]).toContain('no colour bar')
+      expect(h.timers.map((t) => t.ms)).toEqual([KIOSK_RECHECK_MS])
     })
 
     it('shows the live Earth for a dataset kept off the globe for its notice, and puts it back when the node stops', async () => {
@@ -297,6 +337,7 @@ describe('createKioskPage', () => {
       h.timers[1].fn()
       h.reads[2].reject(new KioskDataError('network', 'no answer'))
       await until(() => h.timers.length === 3, 'a retry')
+      expect(h.timers[2].ms).toBe(KIOSK_RECHECK_MS)
       expect(h.last().kind).toBe('earth')
       h.timers[2].fn()
       h.reads[3].resolve(dataset('A', { notice: NOTICE }))

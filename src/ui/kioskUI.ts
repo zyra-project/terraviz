@@ -58,8 +58,10 @@ export const DATE_FONT_PX = { max: 50, min: 30 } as const
 export const NOTICE_FONT_PX = { max: 30, min: 22 } as const
 
 /** The most of the main column's height the notice takes before its type
- *  is at its smallest: a 600-character notice, the longest a node keeps,
- *  fits well inside it at 22 px. */
+ *  is at its smallest: a 600-character notice in a Latin script, the
+ *  longest a node keeps, fits inside it at 29 px. One in Chinese or
+ *  Japanese, about twice as tall, grows past it at 22 px, and the
+ *  abstract gives way. */
 export const NOTICE_MAX_PX = 360
 
 export type KioskView =
@@ -142,9 +144,13 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
   const when = el('p', 'kiosk-when')
   const date = el('span', 'kiosk-date')
   const state = el('span', 'kiosk-state')
-  when.append(date, state)
+  // Unseen, so a screen reader doesn't run the date into the state
+  // ("08:00 UTCPaused"); shown and hidden with the state.
+  const separator = el('span', 'kiosk-separator')
+  separator.textContent = ', ' // i18n-exempt: punctuation read aloud, never seen
+  when.append(date, separator, state)
   // The notice: read as a note, never a control, like the rest.
-  const notice = el('section', 'kiosk-notice')
+  const notice = el('div', 'kiosk-notice')
   notice.setAttribute('role', 'note')
   notice.hidden = true
   const abstract = el('div', 'kiosk-abstract')
@@ -183,7 +189,7 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
   }
 
   const fitAbstract = (): void => {
-    abstract.classList.remove('kiosk-abstract-cut')
+    abstract.classList.remove('kiosk-abstract-cut', 'kiosk-abstract-none')
     if (layout !== 'stage') {
       abstract.style.fontSize = ''
       return
@@ -193,7 +199,11 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
       return abstract.scrollHeight > abstract.clientHeight + 1
     })
     abstract.style.fontSize = `${px}px`
-    if (abstract.scrollHeight > abstract.clientHeight + 1) abstract.classList.add('kiosk-abstract-cut')
+    if (abstract.scrollHeight > abstract.clientHeight + 1) {
+      // Under about a line and a half left, below a long notice: a sliver
+      // of a line under a fade reads as broken, so none is shown.
+      abstract.classList.add(abstract.clientHeight < ABSTRACT_FONT_PX.min * 2 ? 'kiosk-abstract-none' : 'kiosk-abstract-cut')
+    }
     whenHeight = when.offsetHeight
   }
 
@@ -285,15 +295,25 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
       notice.removeAttribute('dir')
       return
     }
-    // The side the icon sits on follows the operator's language. The
-    // words carry their own language each: a label the notice lacks is
-    // the app's, in the page's.
-    notice.setAttribute('dir', noticeDirection(next.lang))
+    // The side the icon sits on follows the operator's words. The words
+    // carry their own language each: a label the notice lacks is the
+    // app's, in the page's.
+    const direction = noticeDirection(next.lang)
     const label = el('p', 'kiosk-notice-label')
     label.append(noticeLabelElement(document, next))
+    const text = operatorText(document, 'p', 'kiosk-notice-text', next.text, next.lang)
     const words = el('div', 'kiosk-notice-words')
-    words.append(label, operatorText(document, 'p', 'kiosk-notice-text', next.text, next.lang))
+    words.append(label, text)
     notice.append(noticeIcon(next.icon, document), words)
+    notice.setAttribute('dir', direction)
+    // `auto` on the box would skip the words, which carry a `dir` of their
+    // own, and read only the app's label: the box takes the direction
+    // the text resolved to, so a Hebrew notice saved as `en` has its icon
+    // on the right.
+    if (direction === 'auto') {
+      const resolved = getComputedStyle(text).direction
+      if (resolved === 'rtl' || resolved === 'ltr') notice.setAttribute('dir', resolved)
+    }
   }
 
   const show = (view: KioskView): void => {
@@ -346,6 +366,7 @@ export function mountKiosk(root: HTMLElement): KioskScreen {
     date.textContent = next.text
     state.textContent = whenState(next)
     state.hidden = state.textContent === ''
+    separator.hidden = state.hidden
     // Hidden by visibility, not removed: the row keeps its height, so the
     // abstract fitted below it doesn't move when a date arrives.
     when.style.visibility = next.text === '' ? 'hidden' : ''

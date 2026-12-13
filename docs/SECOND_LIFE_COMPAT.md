@@ -1681,7 +1681,8 @@ yet.
     (`loopView`), and the card sends the same sum for the node's own
     bundles and the Vimeo streams it has checked. A copy playing HLS
     natively, with no hls.js to ask, still loops on its element's own
-    length.
+    length, so the kiosk beside one shows the clip's span rather than a
+    date (`globeLoopsOnPlaylist`).
   - **The loop's seam cost each copy a restart nobody timed**, done the
     same day. An element that ran past the period into its sound
     track's tail, or stopped at its own end, waited for the control
