@@ -422,20 +422,32 @@ settled something, or differs from this plan's wording:
 
 **Phase 4c implemented 2026-12-13** (share text). Where the code
 settled something, or differs from this plan's wording:
-- **The label, after the message.** Share now sends "Check out
-  “HRRR-Smoke” on Terraviz. Notice: RESEARCH PURPOSES ONLY", the
+- **The label, after the message.** Share now sends `Check out
+  "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY`, the
   operator's label verbatim; never the full text, which the link opens
-  on (question 7). A notice without a label (a peer's, from Phase 2)
-  sends "It comes with a data notice." rather than "Notice: Data
-  notice". The message is built by `buildDatasetShareText` in
-  `shareService.ts`, so it is tested apart from the menu.
+  on (question 7). "Data notice", not the strip's "Notice": the message
+  goes out in the visitor's voice with no strip beside it, and a bare
+  "Notice:" reads as the sender's own warning or an email footer (from
+  the `Science Communicator`'s review). A notice without a label (a
+  peer's, from Phase 2) sends "Read the data notice at the link."
+  instead. The message is built by `buildDatasetShareText` in
+  `shareService.ts`, so it is tested apart from the menu, and the
+  menu's `getCurrentDataset` names `dataNotice` in its type, so a host
+  that narrows what it returns cannot drop it unseen.
+- **Spanish falls back to English** for a noticed dataset's message
+  until Weblate translates the two new strings, where it sent Spanish
+  before. Every other notice string is untranslated in Spanish too,
+  and whole-sentence strings translate better than a Spanish sentence
+  with an English one joined on.
 - **What it cannot reach.** A share target that keeps only the link
   and drops the message (some do), and the clipboard fallback, which
   copies the bare link so that a pasted link still opens in an address
   bar. In both, the link is what travels, and it opens on the notice.
-  The label is not wrapped in direction isolates: a share target may
-  draw them as boxes, and a right-to-left label at the end of a
-  left-to-right message reads acceptably without them.
+  The label is not wrapped in direction isolates, which a share target
+  may draw as boxes. The cost: a right-to-left label ending in neutral
+  punctuation, with the link appended after it, can show that
+  punctuation on the wrong side. The title has never been isolated
+  either.
 - **Not changed:** the Web Share `title`, which stays the dataset's
   title; share sheets show it as a heading and many drop it.
 

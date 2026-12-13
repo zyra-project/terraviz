@@ -74,6 +74,7 @@ import {
 } from '../i18n'
 import { saveLocalePref } from '../i18n/persistence'
 import { escapeAttr, escapeHtml } from './domUtils'
+import type { DataNotice } from '../types/data-notice'
 
 /** Fire a `settings_changed` event for a toggle/action in the Tools
  * popover. `key` is the logical name (labels / borders / etc.) and
@@ -211,8 +212,11 @@ export interface ToolsMenuCallbacks {
   announce?: (message: string) => void
   /** Get the currently loaded dataset (used by the Share action).
    *  `slug` is what makes the copied link read as
-   *  `/dataset/north-america-smoke` rather than a bare ULID. */
-  getCurrentDataset: () => { id: string; title: string; slug?: string } | null
+   *  `/dataset/north-america-smoke` rather than a bare ULID, and
+   *  `dataNotice` puts the notice's label in the message
+   *  (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4c): named here so a host
+   *  that narrows the object it returns cannot drop it unseen. */
+  getCurrentDataset: () => { id: string; title: string; slug?: string; dataNotice?: DataNotice | null } | null
 }
 
 /** Open/close state for the popover. Tracked here because DOM tests

@@ -326,15 +326,15 @@ describe('Tools menu Share', () => {
     initToolsMenu(makeViewports(1) as any, {
       announce,
       getCurrentDataset: () => ({
-        id: 'DS01', slug: 'hrrr-smoke', title: 'HRRR-Smoke', format: 'video/mp4', dataLink: '',
+        id: 'DS01', slug: 'hrrr-smoke', title: 'HRRR-Smoke',
         dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
-      }) as any,
+      }),
     })
     ;(document.getElementById('tools-menu-share') as HTMLButtonElement).click()
     await until(() => announce.mock.calls.length > 0, 'the share to finish')
     expect(share).toHaveBeenCalledWith(expect.objectContaining({
       title: 'HRRR-Smoke',
-      text: 'Check out "HRRR-Smoke" on Terraviz. Notice: RESEARCH PURPOSES ONLY',
+      text: 'Check out "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY',
     }))
   })
 })

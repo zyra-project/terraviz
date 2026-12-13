@@ -63,15 +63,18 @@ export async function shareDataset(data: ShareData): Promise<boolean> {
 }
 
 /**
- * The message a dataset is shared with: "Check out “{title}” on
- * Terraviz", and the dataset's data notice label after it when it shows
+ * The message a dataset is shared with: `Check out "{title}" on
+ * Terraviz`, and `Data notice: {label}` after it when the dataset shows
  * one (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4c).
  *
  * The label and not the full text: Shannon's answer to the plan's
  * question 7, since the message is short and the link leads back to
- * the page, where the strip shows the whole notice. A notice that came
- * without a label (a peer's, from Phase 2) says the dataset carries a
- * notice rather than "Notice: Data notice".
+ * the page, where the strip shows the whole notice. "Data notice"
+ * rather than the strip's "Notice": the message is sent in the
+ * visitor's voice, with no strip beside it, and a bare "Notice:" reads
+ * as the sender's own warning or an email footer. A notice that came
+ * without a label (a peer's, from Phase 2) points to the link instead
+ * of saying "Data notice: Data notice".
  *
  * What it cannot reach, by the platform's design rather than this
  * code's: a share target that keeps only the link and drops `text`

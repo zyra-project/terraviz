@@ -108,12 +108,12 @@ describe('buildDatasetShareText', () => {
     // The label is what travels in a message; the link opens on the
     // page, where the strip shows the whole notice.
     const text = buildDatasetShareText({ title: 'HRRR-Smoke', dataNotice: notice })
-    expect(text).toBe('Check out "HRRR-Smoke" on Terraviz. Notice: RESEARCH PURPOSES ONLY')
+    expect(text).toBe('Check out "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY')
     expect(text).not.toContain(notice.text)
   })
 
-  it('says a notice without a label is there, rather than "Notice: Data notice"', () => {
+  it('points a notice without a label to the link, rather than "Data notice: Data notice"', () => {
     expect(buildDatasetShareText({ title: 'HRRR-Smoke', dataNotice: { ...notice, label: null } }))
-      .toBe('Check out "HRRR-Smoke" on Terraviz. It comes with a data notice.')
+      .toBe('Check out "HRRR-Smoke" on Terraviz. Read the data notice at the link.')
   })
 })
