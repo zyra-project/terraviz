@@ -16,10 +16,13 @@ describe('screenshot scene manifest', () => {
   // and their wording is what an admin approves for every visitor.
   // The datasets list's column and filter ride on publish-datasets,
   // and the drawer and filtered list are covered by smoke instead.
+  // Raised to 48 for the output page's data-notice caption (Phase 1d):
+  // the one notice surface outside the main app, on a page no other
+  // scene opens, and the wording a sphere or a Second Life screen shows.
   // Raise it again deliberately, not to make room by default.
   it('covers the high-traffic surface within the scene budget', () => {
     expect(scenes.length).toBeGreaterThanOrEqual(15)
-    expect(scenes.length).toBeLessThanOrEqual(47)
+    expect(scenes.length).toBeLessThanOrEqual(48)
   })
 
   it('every scene has a unique name', () => {

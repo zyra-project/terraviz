@@ -8,9 +8,10 @@
  *
  * Coverage: null profile before any write, orgName + resolved
  * logoUrl, the KV MISS→HIT cycle, the degrade-to-null path when
- * the table is missing, and the `features` field (all-enabled
+ * the table is missing, the `features` field (all-enabled
  * defaults, stored toggles, fail-open when node_settings is
- * missing).
+ * missing), and `dataNotices.output` (fail-closed: left out and not
+ * cached when it can't be read).
  */
 
 import { describe, expect, it } from 'vitest'
@@ -66,6 +67,21 @@ interface Payload {
     browseSubtitle: string | null
   } | null
   features: FeatureMap
+  dataNotices?: { output: 'allow' | 'refuse' }
+}
+
+/** The database, with every statement that reads the output-page
+ *  setting failing as a D1 outage would: not a missing column. */
+function failingNoticeReads(db: D1Database): D1Database {
+  return new Proxy(db, {
+    get(target, key, receiver) {
+      if (key !== 'prepare') return Reflect.get(target, key, receiver)
+      return (sql: string) => {
+        if (sql.includes('data_notice_output')) throw new Error('D1_ERROR: Network connection lost.')
+        return target.prepare(sql)
+      }
+    },
+  })
 }
 
 async function readJson(res: Response): Promise<Payload> {
@@ -216,6 +232,56 @@ describe('GET /api/v1/node-profile', () => {
     const payload = await readJson(res)
     expect(payload.profile?.orgName).toBe('The Zyra Project')
     expect(payload.features).toEqual(defaultFeatures())
+  })
+
+  it('carries the output-page setting, allow by default', async () => {
+    const { env } = setupEnv()
+    const res = await onRequestGet(ctx(env))
+    expect(res.headers.get('X-Cache')).toBe('MISS')
+    expect((await readJson(res)).dataNotices).toEqual({ output: 'allow' })
+  })
+
+  it('carries a stored refuse', async () => {
+    const { env, sqlite } = setupEnv()
+    insertProfile(sqlite)
+    sqlite
+      .prepare(
+        `INSERT INTO node_settings (id, features_json, data_notice_output, updated_by, updated_at)
+         VALUES (1, '{}', 'refuse', 'PUB-1', '2026-06-01T00:00:00.000Z')`,
+      )
+      .run()
+    expect((await readJson(await onRequestGet(ctx(env)))).dataNotices).toEqual({ output: 'refuse' })
+  })
+
+  it('reads allow on a database without 0062, which has no notices to refuse', async () => {
+    const { env, sqlite } = setupEnv()
+    sqlite.prepare('ALTER TABLE node_settings DROP COLUMN data_notice_output').run()
+    const res = await onRequestGet(ctx(env))
+    expect((await readJson(res)).dataNotices).toEqual({ output: 'allow' })
+    expect(res.headers.get('X-Cache')).toBe('MISS')
+  })
+
+  it('leaves the output-page setting out, uncached, when it cannot be read', async () => {
+    // Fail-closed: the output page treats a missing setting as unknown
+    // and shows no noticed dataset, so a guess of allow cached for the
+    // TTL would put one on a node that refuses them.
+    const { env, sqlite } = setupEnv()
+    insertProfile(sqlite)
+    sqlite
+      .prepare(
+        `INSERT INTO node_settings (id, features_json, updated_by, updated_at)
+         VALUES (1, ?, 'PUB-1', '2026-06-01T00:00:00.000Z')`,
+      )
+      .run(JSON.stringify({ orbit: false }))
+    const res = await onRequestGet(ctx({ ...env, CATALOG_DB: failingNoticeReads(env.CATALOG_DB) }))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    const payload = await readJson(res)
+    expect(payload).not.toHaveProperty('dataNotices')
+    // The rest is still read.
+    expect(payload.profile?.orgName).toBe('The Zyra Project')
+    expect(payload.features.orbit).toBe(false)
+    expect((env.CATALOG_KV as ReturnType<typeof makeKV>)._store.size).toBe(0)
   })
 
   it('never caches features it had to assume', async () => {

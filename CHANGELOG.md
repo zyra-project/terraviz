@@ -16,6 +16,41 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices (Phase 1d, the output page and the exhibit)
+
+A dataset's data notice now reaches the output page and the Second Life
+exhibit ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)
+§1d). No migration.
+
+- **The output page** (`/output/output`) shows a noticed dataset's
+  label and text in a caption along its bottom, in an ordinary browser.
+  A Second Life viewer gets no caption, since the page is painted onto
+  the sphere there. An open page rechecks the notice every five
+  minutes. See the `docs/EMBED_URL_GRAMMAR.md` changelog for what this
+  changes for a host.
+- **Node profile → Data notices:** *Show datasets with a notice on the
+  output page*, on by default. Off, the output page shows the live
+  Earth for those datasets and the Second Life exhibit doesn't offer
+  them. The app and its embeds are unaffected.
+- **The Second Life info script** puts the notice's label under the
+  title on the floating text, and says the whole notice first in
+  *About*. **Update the info script** in every exhibit globe on a node
+  that shows noticed datasets: copies rezzed before this show no notice.
+  Its smoke test's new step 12 checks the viewer's user agent and the
+  script's memory in-world, which hasn't been done yet.
+- **API (additive):** the exhibit card
+  (`/api/exhibit/v1/datasets/{id}`) gains `noticeLabel` and
+  `noticeText`, `""` when there is none; the notice is never cut, and
+  when its text can't fit the card's 2 KB it goes as its label with
+  `truncated: true`. Beside a notice's text the card's `abstract` gets
+  what the text leaves of 500 characters, and none of an abstract longer
+  than a share under 100, so copies of the info script from before
+  notices show less of it, or none, for a noticed dataset. The public `GET /api/v1/node-profile` gains
+  `dataNotices: { output: 'allow' | 'refuse' }`, left out (and not
+  cached) when the node can't read it. On a node set to refuse, the
+  exhibit's card says `showable: false` and `noticeRefused: true` for a
+  noticed dataset, and its menu and tags leave it out.
+
 ## Unreleased - Data notices (Phase 1c, publisher portal)
 
 Admins and publishers can now manage data notices in the portal
@@ -56,8 +91,8 @@ migration 0062, the portal looks as it did before.
 - **API (tightened):** `?limit=` on the same list must now be a whole
   number. `limit=1.5` was a 500; it is a 400 `invalid_limit`, as `0`
   and `abc` already were.
-- **Not yet:** the switch that keeps noticed datasets off the output
-  page comes with 1d, which is when the output page reads it.
+- **Since:** the switch that keeps noticed datasets off the output
+  page came with 1d (below).
 
 ## Unreleased - Self-hosting fixes from a fresh install
 

@@ -5256,11 +5256,15 @@
 }
 
 /* ---- Data notices card (Node profile) — the node's notice library ---- */
-.publisher-nodeprofile-notice-undecided {
+.publisher-nodeprofile-notice-undecided,
+.publisher-nodeprofile-notice-output {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: calc(0.5rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-output {
+  margin-block-start: calc(0.75rem * var(--ui-scale));
 }
 .publisher-nodeprofile-notice-list {
   list-style: none;

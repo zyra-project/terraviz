@@ -18,6 +18,7 @@ import { freshMigratedDb } from '../../../../scripts/lib/catalog-migrations'
 import {
   byteLength,
   CARD_ABSTRACT_CHARS,
+  CARD_ABSTRACT_MIN_CHARS,
   CARD_BUDGET,
   CARD_CAPS,
   CARD_SKELETON,
@@ -39,6 +40,7 @@ import {
   type ExhibitTags,
 } from '../../v1/_lib/exhibit-reads'
 import { jsonBytes } from '../../v1/_lib/exhibit-text'
+import { DATA_NOTICE_LABEL_MAX_LEN } from '../../../../src/types/data-notice'
 import { resetHlsDurationsForTests, type PlaylistBucket } from '../../v1/_lib/hls-duration'
 import { onRequestGet as getCard, onRequestHead as headCard } from './datasets/[id]'
 import { onRequestGet as getPage, onRequestHead as headPage } from './datasets'
@@ -216,17 +218,22 @@ describe('GET /api/exhibit/v1/datasets/{id}, the card', () => {
     expect(status).toBe(200)
     expect(Object.keys(body)).toEqual([
       'id', 'page', 'kind', 'showable', 'title', 'startTime', 'endTime', 'period', 'exactDuration', 'retry',
-      'credit', 'license', 'licenseText', 'abstract', 'truncated',
+      'credit', 'license', 'licenseText', 'noticeRefused', 'noticeLabel', 'noticeText', 'abstract', 'truncated',
     ])
     expect(Object.keys(JSON.parse(CARD_SKELETON))).toEqual(Object.keys(body))
-    expect(Object.keys(CARD_CAPS)).toEqual(Object.keys(body).filter(k => k !== 'abstract'))
+    // The notice's text and the abstract share what the caps leave.
+    expect(Object.keys(CARD_CAPS)).toEqual(Object.keys(body).filter(k => k !== 'abstract' && k !== 'noticeText'))
     const types = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, typeof v]))
     expect(types).toEqual({
       id: 'string', page: 'string', kind: 'string', showable: 'boolean', title: 'string',
       startTime: 'string', endTime: 'string',
       period: 'string', exactDuration: 'number', retry: 'number', credit: 'string', license: 'string',
-      licenseText: 'string', abstract: 'string', truncated: 'boolean',
+      licenseText: 'string', noticeRefused: 'boolean', noticeLabel: 'string', noticeText: 'string', abstract: 'string',
+      truncated: 'boolean',
     })
+    // A dataset with no notice: both empty, the card's convention for an absent value.
+    expect([body.noticeLabel, body.noticeText]).toEqual(['', ''])
+    expect(body.noticeRefused).toBe(false)
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=60')
     expect(res.headers.get('Content-Type')).toContain('application/json')
   })
@@ -625,7 +632,8 @@ describe('GET /api/exhibit/v1/datasets/{id}, the card', () => {
   it('leaves the abstract room by the sum of the other caps', () => {
     const fixed = byteLength(JSON.parse(CARD_SKELETON))
     const caps = Object.values(CARD_CAPS).reduce((a, b) => a + b, 0)
-    // At least 500 bytes of abstract on any card: 724 in fact.
+    // At least 500 bytes for the notice's text and the abstract to share
+    // on any card: 546 in fact. A noticed card's abstract can be none.
     expect(CARD_BUDGET - fixed - caps).toBeGreaterThanOrEqual(500)
   })
 
@@ -1084,5 +1092,295 @@ describe('a missing database binding', () => {
     }
     const { status } = await call(getCard as never, null, `/api/exhibit/v1/datasets/${ULID(1)}`, { params: { id: ULID(1) } })
     expect(status).toBe(503)
+  })
+})
+
+/** A notice in the library, as the portal would write one. */
+function addNotice(
+  sqlite: Database.Database,
+  id: string,
+  fields: { label?: string; text?: string; lang?: string; isDefault?: boolean } = {},
+): void {
+  sqlite
+    .prepare(
+      `INSERT INTO data_notices (id, label, text, lang, icon, is_default, created_by, created_at, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, 'research', ?, 'PUB001', ?, 'PUB001', ?)`,
+    )
+    .run(id, fields.label ?? `Label ${id}`, fields.text ?? 'For research purposes only.', fields.lang ?? 'en',
+      fields.isDefault ? 1 : 0, TS, TS)
+}
+
+/** Assign a notice to a dataset, or decide it has none (`null`). */
+function assign(sqlite: Database.Database, datasetId: string, noticeId: string | null): void {
+  sqlite
+    .prepare(`UPDATE datasets SET data_notice_id = ?, data_notice_decided_at = ?, data_notice_decided_by = 'PUB001' WHERE id = ?`)
+    .run(noticeId, TS, datasetId)
+}
+
+/** The node's data-notice options. */
+function options(sqlite: Database.Database, opts: { undecided?: 'none' | 'default'; output?: 'allow' | 'refuse' }): void {
+  sqlite
+    .prepare(
+      `INSERT INTO node_settings (id, features_json, data_notice_undecided, data_notice_output, updated_by, updated_at)
+       VALUES (1, '{}', ?, ?, 'PUB001', ?)
+       ON CONFLICT(id) DO UPDATE SET data_notice_undecided = excluded.data_notice_undecided,
+                                     data_notice_output = excluded.data_notice_output`,
+    )
+    .run(opts.undecided ?? null, opts.output ?? null, TS)
+}
+
+const NOTICE = '01KQG6NOT1CE0000000000000A'
+
+describe('the data notice on the exhibit reads (Phase 1d)', () => {
+  beforeEach(() => resetExhibitListForTests())
+
+  it('carries an assigned notice whole, ahead of the abstract', async () => {
+    const sqlite = setup([{ id: ULID(1), abstract: 'An abstract.' }, { id: ULID(2) }])
+    addNotice(sqlite, NOTICE, { label: 'RESEARCH PURPOSES ONLY', text: 'Not for operational use. <Values> may change.' })
+    assign(sqlite, ULID(1), NOTICE)
+    assign(sqlite, ULID(2), null)
+    const { body } = await card(sqlite, ULID(1))
+    // Verbatim: a notice is plain text, so nothing in it is read as markup.
+    expect(body.noticeLabel).toBe('RESEARCH PURPOSES ONLY')
+    expect(body.noticeText).toBe('Not for operational use. <Values> may change.')
+    expect(body.abstract).toBe('An abstract.')
+    expect(body.truncated).toBe(false)
+    expect(body.showable).toBe(true)
+    // "No notice" decided: nothing.
+    const none = (await card(sqlite, ULID(2))).body
+    expect([none.noticeLabel, none.noticeText]).toEqual(['', ''])
+  })
+
+  it('resolves an undecided dataset as the catalog does, the default included', async () => {
+    const sqlite = setup([{ id: ULID(1) }, { id: ULID(2) }])
+    addNotice(sqlite, NOTICE, { label: 'Provisional', text: 'Subject to revision.', isDefault: true })
+    assign(sqlite, ULID(2), null)
+    // Undecided shows nothing while the node's option is none.
+    expect((await card(sqlite, ULID(1))).body.noticeLabel).toBe('')
+    options(sqlite, { undecided: 'default' })
+    const undecided = (await card(sqlite, ULID(1))).body
+    expect([undecided.noticeLabel, undecided.noticeText]).toEqual(['Provisional', 'Subject to revision.'])
+    // An explicit "No notice" stays none.
+    expect((await card(sqlite, ULID(2))).body.noticeLabel).toBe('')
+  })
+
+  it('keeps a long notice in a three-byte script whole when it fits, and sends its label alone when it cannot', async () => {
+    // 400 characters at three bytes each fits beside short fields; 600
+    // (1,800 bytes, the most the library allows) never fits beside the
+    // card's fixed part, and is never cut.
+    const sqlite = setup([
+      { id: ULID(1), abstract: 'Short.' },
+      { id: ULID(2), abstract: 'Short.' },
+      {
+        id: ULID(3), title: 't'.repeat(300), attribution_text: 'c'.repeat(300),
+        license_statement: 's'.repeat(400), abstract: 'Short.',
+      },
+    ])
+    addNotice(sqlite, NOTICE, { label: '研究目的のみ', text: '観'.repeat(400), lang: 'ja' })
+    addNotice(sqlite, '01KQG6NOT1CE0000000000000B', { label: '研究用', text: '観'.repeat(600), lang: 'ja' })
+    assign(sqlite, ULID(1), NOTICE)
+    assign(sqlite, ULID(2), '01KQG6NOT1CE0000000000000B')
+    assign(sqlite, ULID(3), NOTICE)
+
+    const fits = await card(sqlite, ULID(1))
+    expect(fits.body.noticeText).toBe('観'.repeat(400))
+    // A short abstract fits whole in the 100 the notice leaves.
+    expect(fits.body.abstract).toBe('Short.')
+    expect(fits.body.truncated).toBe(false)
+    expect(bytesOf(fits.text)).toBeLessThanOrEqual(CARD_BUDGET)
+
+    for (const id of [ULID(2), ULID(3)]) {
+      const { body, text } = await card(sqlite, id)
+      // Whole or not at all: the label goes alone, and the card says it was cut.
+      expect(body.noticeText, id).toBe('')
+      expect(body.noticeLabel, id).not.toBe('')
+      // The text unsent leaves the abstract its full share.
+      expect(body.abstract, id).toBe('Short.')
+      expect(body.truncated, id).toBe(true)
+      expect(bytesOf(text), id).toBeLessThanOrEqual(CARD_BUDGET)
+    }
+  })
+
+  it('drops from a notice only what a script cannot hold', async () => {
+    // A noncharacter the library's rules allow, which LSL's JSON_*
+    // constants use: in a reply it would read back as JSON_INVALID.
+    const sqlite = setup([{ id: ULID(1) }])
+    addNotice(sqlite, NOTICE, { label: 'Research\uFDD0 only', text: 'Not for\uFDD1 use & <b>not</b> markup.' })
+    assign(sqlite, ULID(1), NOTICE)
+    const { body } = await card(sqlite, ULID(1))
+    expect(body.noticeLabel).toBe('Research only')
+    expect(body.noticeText).toBe('Not for use & <b>not</b> markup.')
+  })
+
+  it('gives the abstract only what the notice leaves of the 500 characters the script keeps', async () => {
+    const sqlite = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }])
+    addNotice(sqlite, NOTICE, { text: 'n'.repeat(300) })
+    assign(sqlite, ULID(1), NOTICE)
+    const { body, text } = await card(sqlite, ULID(1))
+    expect(body.noticeText).toBe('n'.repeat(300))
+    expect(body.abstract.endsWith('...')).toBe(true)
+    // Within the 200 the script keeps beside it, so it never cuts again.
+    expect(body.abstract.length).toBeLessThanOrEqual(CARD_ABSTRACT_CHARS - 300)
+    expect(body.abstract.length).toBeGreaterThan(150)
+    expect(body.truncated).toBe(true)
+    expect(bytesOf(text)).toBeLessThanOrEqual(CARD_BUDGET)
+  })
+
+  it('sends no abstract where a long notice leaves the script under its least, and says so', async () => {
+    // Smoke step 12, December 2026: the info script read 63 KB of 64 on a
+    // 1.7 KB card whose abstract it then dropped beside a long notice.
+    const sqlite = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }, { id: ULID(2), abstract: '' }])
+    addNotice(sqlite, NOTICE, { text: 'n'.repeat(CARD_ABSTRACT_CHARS - CARD_ABSTRACT_MIN_CHARS + 1) })
+    assign(sqlite, ULID(1), NOTICE)
+    assign(sqlite, ULID(2), NOTICE)
+    const { body, text } = await card(sqlite, ULID(1))
+    expect(body.noticeText.length).toBe(401)
+    expect(body.abstract).toBe('')
+    expect(body.truncated).toBe(true)
+    expect(bytesOf(text)).toBeLessThan(1024)
+    // Nothing was left out of a dataset with no abstract.
+    const bare = (await card(sqlite, ULID(2))).body
+    expect(bare.abstract).toBe('')
+    expect(bare.truncated).toBe(false)
+    // At exactly the least, the abstract still goes, cut to it.
+    const sqlite2 = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }])
+    addNotice(sqlite2, NOTICE, { text: 'n'.repeat(CARD_ABSTRACT_CHARS - CARD_ABSTRACT_MIN_CHARS) })
+    assign(sqlite2, ULID(1), NOTICE)
+    const edge = (await card(sqlite2, ULID(1))).body
+    expect(edge.abstract.length).toBeGreaterThan(50)
+    expect(edge.abstract.length).toBeLessThanOrEqual(CARD_ABSTRACT_MIN_CHARS)
+    expect(edge.truncated).toBe(true)
+  })
+
+  it('agrees with the info script on every abstract beside every notice length', () => {
+    // The script (terraviz-exhibit-info.lsl, card()): room = ABSTRACT_MAX
+    // less the notice's text; an abstract longer than room is cut to it,
+    // or dropped when room is under ABSTRACT_MIN. The node must never send
+    // what the script drops or cuts, nor drop what it keeps whole.
+    const scriptKeeps = (abstract: string, notice: number): string | null => {
+      const room = CARD_ABSTRACT_CHARS - notice
+      if (abstract.length <= room) return abstract
+      return room < CARD_ABSTRACT_MIN_CHARS ? '' : null // null: cut, by the node first
+    }
+    for (const notice of [0, 1, 399, 400, 401, 450, 499, 500, 600]) {
+      for (const abstract of ['', 'Short.', 'A short abstract of 24 c', 'word '.repeat(19) + 'w', 'word '.repeat(400)]) {
+        const row = {
+          id: ULID(1), slug: 'x', title: 'T', format: 'video/mp4', data_ref: 'url:https://x/v.mp4', abstract,
+          ...(notice ? { notice_label: 'Research only', notice_text: 'n'.repeat(notice), notice_lang: 'en', notice_icon: 'notice' } : {}),
+        } as unknown as Parameters<typeof buildCard>[0]['row']
+        const built = buildCard({ row, kind: 'video', showable: true, noticeRefused: false, tags: [] }, { seconds: 0, settled: true })
+        const at = `notice ${notice}, abstract ${abstract.length}`
+        expect(built.noticeText.length, at).toBe(notice)
+        const keeps = scriptKeeps(abstract, notice)
+        if (keeps === null) {
+          // Cut by the node to what the script keeps, so it isn't cut again.
+          expect(built.abstract.length, at).toBeLessThanOrEqual(CARD_ABSTRACT_CHARS - notice)
+          expect(built.abstract.length, at).toBeGreaterThan(0)
+          expect(built.truncated, at).toBe(true)
+        } else {
+          expect(built.abstract, at).toBe(keeps)
+          expect(built.truncated, at).toBe(keeps !== abstract)
+        }
+      }
+    }
+  })
+
+  it('never lets a label past its cap, the worst label the library allows', () => {
+    // 40 units, each a three-byte character, and a quote that escapes to two.
+    const row = {
+      id: ULID(1), slug: 'x', title: 'T', format: 'video/mp4', data_ref: 'url:https://x/v.mp4',
+      notice_label: '観'.repeat(39) + '"', notice_text: 'Text.', notice_lang: 'en', notice_icon: 'notice',
+    } as unknown as Parameters<typeof buildCard>[0]['row']
+    const built = buildCard({ row, kind: 'video', showable: true, noticeRefused: false, tags: [] }, { seconds: 0, settled: true })
+    expect(built.noticeLabel).toBe('観'.repeat(39) + '"')
+    expect(jsonBytes(built.noticeLabel)).toBeLessThanOrEqual(CARD_CAPS.noticeLabel)
+    // The cap leans on the library's limit, which may only widen: a
+    // wider one must widen the cap with it (three bytes a unit at most).
+    expect(3 * DATA_NOTICE_LABEL_MAX_LEN).toBeLessThanOrEqual(CARD_CAPS.noticeLabel)
+  })
+
+  it('marks a noticed dataset not showable on a node that refuses them, and only that one', async () => {
+    const sqlite = setup([{ id: ULID(1), tags: ['Air'] }, { id: ULID(2), tags: ['Air', 'Water'] }])
+    addNotice(sqlite, NOTICE)
+    assign(sqlite, ULID(1), NOTICE)
+    assign(sqlite, ULID(2), null)
+    expect((await card(sqlite, ULID(1))).body.showable).toBe(true)
+    expect((await page(sqlite)).body.total).toBe(2)
+
+    options(sqlite, { output: 'refuse' })
+    resetExhibitListForTests()
+    const refused = (await card(sqlite, ULID(1))).body
+    expect(refused.showable).toBe(false)
+    // And says why, so a script needn't guess.
+    expect(refused.noticeRefused).toBe(true)
+    expect((await card(sqlite, ULID(2))).body.noticeRefused).toBe(false)
+    // The notice still goes, so About can say what it is.
+    expect(refused.noticeText).toBe('For research purposes only.')
+    expect((await card(sqlite, ULID(2))).body.showable).toBe(true)
+    // The menu offers only what the page will show.
+    const listed = (await page(sqlite)).body
+    expect(listed.datasets.map(d => d.id)).toEqual([ULID(2)])
+    expect((await tags(sqlite)).body.tags).toEqual([{ tag: 'Air', count: 1 }, { tag: 'Water', count: 1 }])
+  })
+
+  it('says a notice is the reason only when the page could show the dataset otherwise', async () => {
+    const sqlite = setup([{ id: ULID(1), format: 'tour/json', data_ref: 'url:https://x/t.json' }])
+    addNotice(sqlite, NOTICE)
+    assign(sqlite, ULID(1), NOTICE)
+    options(sqlite, { output: 'refuse' })
+    expect((await card(sqlite, ULID(1))).body).toMatchObject({ kind: 'tour', showable: false, noticeRefused: false })
+  })
+
+  it('builds the menu without the setting on a node whose public datasets carry no notice', async () => {
+    const sqlite = setup([{ id: ULID(1), tags: ['Air'] }])
+    const db = asD1(sqlite)
+    const failing = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key !== 'prepare') return Reflect.get(target, key, receiver)
+        return (sql: string) => {
+          if (sql.includes('data_notice_output')) throw new Error('D1_ERROR: Network connection lost.')
+          return target.prepare(sql)
+        }
+      },
+    })
+    const listed = await call<ExhibitPage>(getPage as never, sqlite, '/api/exhibit/v1/datasets', { env: { CATALOG_DB: failing } })
+    expect(listed.status).toBe(200)
+    expect(listed.body.total).toBe(1)
+  })
+
+  it('refuses an undecided dataset that shows the default, since it carries a notice', async () => {
+    const sqlite = setup([{ id: ULID(1) }])
+    addNotice(sqlite, NOTICE, { isDefault: true })
+    options(sqlite, { undecided: 'default', output: 'refuse' })
+    expect((await card(sqlite, ULID(1))).body.showable).toBe(false)
+    options(sqlite, { undecided: 'none', output: 'refuse' })
+    expect((await card(sqlite, ULID(1))).body.showable).toBe(true)
+  })
+
+  it('answers unavailable rather than a showable card when the setting cannot be read', async () => {
+    const sqlite = setup([{ id: ULID(1) }])
+    addNotice(sqlite, NOTICE)
+    assign(sqlite, ULID(1), NOTICE)
+    const db = asD1(sqlite)
+    const failing = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key !== 'prepare') return Reflect.get(target, key, receiver)
+        return (sql: string) => {
+          if (sql.includes('data_notice_output')) throw new Error('D1_ERROR: Network connection lost.')
+          return target.prepare(sql)
+        }
+      },
+    })
+    const { status } = await card(sqlite, ULID(1), { CATALOG_DB: failing })
+    expect(status).toBe(503)
+  })
+
+  it('reads every dataset as showable on a database without 0062, which has no notices', async () => {
+    const sqlite = setup([{ id: ULID(1) }])
+    sqlite.prepare('ALTER TABLE node_settings DROP COLUMN data_notice_output').run()
+    const { status, body } = await card(sqlite, ULID(1))
+    expect(status).toBe(200)
+    expect(body.showable).toBe(true)
+    expect((await page(sqlite)).body.total).toBe(1)
   })
 })
