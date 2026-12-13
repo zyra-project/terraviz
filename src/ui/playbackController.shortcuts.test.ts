@@ -122,9 +122,20 @@ describe('playbackShortcutFor', () => {
     ['a modal <dialog>', '<dialog open><p tabindex="0">Notice</p></dialog>'],
     ['an alert dialog', '<div role="alertdialog"><p tabindex="0">Sure?</p></div>'],
     ['the open browse panel', '<div id="browse-overlay"><p tabindex="0">Catalog</p></div>'],
+    ['the first-launch privacy banner', '<section id="disclosure-banner"><p tabindex="0">Notice</p></section>'],
   ])('leaves every key to %s', (_, html) => {
     const inside = el(html, 'p')
     for (const k of [' ', ...NAV_KEYS]) expect(playbackShortcutFor(key(k, inside))).toBeNull()
+  })
+
+  // The banner scrolls from its buttons once its height cap is reached,
+  // and a button alone owns no arrows: outside the banner the same
+  // button steps the dataset.
+  it('leaves the arrows, Home and End on a privacy banner button to the banner', () => {
+    const inBanner = el('<section id="disclosure-banner"><button>Got it</button></section>', 'button')
+    const alone = el('<button>Got it</button>')
+    for (const k of NAV_KEYS) expect(playbackShortcutFor(key(k, inBanner))).toBeNull()
+    expect(playbackShortcutFor(key('ArrowRight', alone))).toBe('step-forward')
   })
 
   it('takes keys again once the browse panel is hidden', () => {

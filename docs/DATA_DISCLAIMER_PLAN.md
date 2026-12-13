@@ -1065,15 +1065,174 @@ closes #547's acceptance criteria.
 
 ### Phase 0 — fix #133
 
-`disclosureBanner.ts` adds `body.disclosure-banner-visible` on show
-(banner and badge) and removes it on dismiss and dispose.
-`browse.css` offsets `.catalog-tabs` below the banner while it is set,
-with the existing portrait-mobile split. This is the remediation #133
-itself recommends.
+The banner moves below the tabs, the catalog starts below the banner,
+and the tabs stay put.
 
-- **Tests:** banner unit tests assert the class lifecycle; a first-launch
-  `?catalog=true` screenshot scene, desktop and mobile.
-- **Review:** `Section 508 Accessibility Specialist`.
+- **The tabs' edge.** While the tabs are on screen, `catalogTabsUI.ts`
+  publishes their measured bottom edge as `--catalog-tabs-bottom` on
+  `<html>`, and clears it when they hide. `privacy-ui.css` derives the
+  banner's top edge from it (`--disclosure-banner-top`): that edge, or
+  the safe-area inset, whichever is further down.
+- **The catalog's room.** While the full banner is up, `disclosureBanner.ts`
+  publishes its measured height as `--disclosure-banner-height`. In
+  the empty catalog, where the browse panel is the whole page,
+  `browse.css` pads the panel down to the banner's bottom edge. Over
+  the globe the banner covers nothing a visitor needs, and no room is
+  made there.
+- **Short windows.** Where the catalog does not fit the window, it now
+  scrolls as a whole, and the card grid keeps a row's height. Before,
+  the panel's `overflow: hidden` clipped the filters and toolbar out of
+  reach and the grid shrank to 0 px: on a phone on its side, at large
+  text sizes, and under the banner's room. These rules hold whether
+  the banner is up or not. Made conditional on the banner, a panel the
+  visitor had scrolled stayed scrolled after dismissal, with no way to
+  scroll it back. Where everything fits they change nothing. The
+  Graph, Map and Timeline canvases keep their 320 px floor, so on a
+  short window those views scroll too.
+- **The layer and the cap.** The banner was at 850, above the Help
+  dialog (640/650), so it floated over a modal that had taken the page.
+  It and the badge are now at 630: above the browse panel (500) and the
+  panels and buttons pinned over it (600), below every modal dialog. A
+  tour's transport bar (700) also draws over it. The banner's height is
+  capped to the space below its top edge, and in the empty catalog to
+  half the window. With large text on a short window it otherwise left
+  the catalog 16–19 px. Past the cap the banner scrolls, text and
+  buttons together: a focused button scrolls into view, and from one
+  the arrow keys scroll the banner. A buttons row stuck to its foot was
+  tried and dropped: it hid the end of the text with nothing to say
+  there was more.
+- **Width and keyboard scrolling.** The banner was centred with
+  `left: 50%` and a transform. Review found that, once capped, it took
+  no keyboard scrolling at some sizes: from "Got it", Home, the arrows
+  and End did nothing, so the start of the text was out of keyboard
+  reach (WCAG 2.1.1). This is Chromium, headed and headless, with no
+  handler cancelling the keys. In a sweep of overflowing cases (601–1366
+  px wide, 24–40 px fonts), the transformed banner failed 4 of 16, all
+  at 32 px. Centred by its margins instead, it failed none: 0 of 11 in
+  the catalog, and 0 of 5 on `/` at 40 px. Keys pressed in the first
+  second and a half after load can still miss, whatever the layout.
+  The transform also hid a sizing bug: a fixed box at `left: 50%` takes
+  the right half of the window, so between 601 and 1279 px the banner
+  was half the window wide, not 640 px. Outside the empty catalog it
+  keeps that footprint (`max-width` includes `50vw`): wider, it covers
+  the Help button at 601–700 px and the browse panel's close button at
+  800 px. The empty catalog makes room for it, so there it takes its
+  full width and is 80 px tall rather than 100–140.
+- **Reading order and focus.** The banner and badge were appended last
+  in `<body>`, about 630 Tab stops from the catalog's search box. They
+  now go right after the skip link, first in reading and focus order as
+  they are on screen. Dismissing the banner from the keyboard used to
+  drop focus to `<body>` while the catalog moved up under it. Now it
+  returns focus to where it was before entering the notice, and so
+  does the privacy dialog when opened from the banner. A screen reader
+  activating a button in place moves no focus, and focus returns to
+  where it still is. A mouse press in Safari clears focus to `<body>`
+  before the click, so the banner records where focus was on
+  `pointerdown`, which comes first; that covers "Got it" as well as
+  Privacy settings. Unit tests model the press; it has not been tried
+  in Safari itself. The dialog returns focus only to a control still on
+  screen, else to the Tools button. The banner is also a key-owning
+  region for the page's playback keys, so with a video loaded (a first
+  visit through a shared `/dataset/…` link) Home, End and the arrows
+  on its buttons are the banner's, not the dataset's.
+- **The announcement.** Separately, and a bug of its own: the banner
+  was an `aria-live` region, which is read when its content changes,
+  and it arrived with its content already in it, so a screen reader
+  heard nothing at launch. It is now a labelled region with no
+  `aria-live`, and its text, after the region's name ("Privacy notice:
+  …"), goes through the page's `#a11y-announcer`. At launch that waits
+  until the loading screen starts to fade (`announceDisclosureBanner`,
+  called from `main.ts`). The line is about ten seconds of speech, and
+  said as the banner is built it would be cut off by the loading
+  screen's assertive "Ready" and the search box taking focus. The badge's
+  launch line waits too. Expanding the badge announces the banner at
+  once, since focus lands on "Got it".
+
+Both measurements go through one helper, `publishLayoutPx` in
+`domUtils.ts`: a `ResizeObserver` on the element's border box, the
+window's `resize` as a backstop for a move with no resize, and no write
+when the value is unchanged. The observer's writes wait for the next
+animation frame. Written inside the callback, the tabs' new edge
+resized the capped banner in the same delivery, and the browser
+reported a "ResizeObserver loop" page error, which the app's error
+capture would send as telemetry. Both are measured rather than derived,
+because both follow the browser's font size as well as `--ui-scale`.
+The banner publishes its height, not its bottom edge: CSS already knows
+its top, and a height cannot go stale when the banner moves without
+resizing.
+
+The order matters, and two designs were tried first:
+
+| Design | What went wrong |
+|---|---|
+| #133's suggestion: push the tabs below the banner while it shows | The tabs covered the search box, and moved back up on dismiss. Anything a visitor learns to find under their thumb should not move |
+| Banner below the tabs, nothing else | Review found the banner over the search box at 1280–1440 px wide, over the filter chips at 601–800 px, and over the Help dialog |
+| Banner below the tabs, catalog below the banner | This design. The catalog's content moves up once, when the visitor dismisses the banner, a change they asked for |
+
+Outside catalog mode nothing is published and the banner sits where it
+always has. Two gaps there predate this change and are left for later.
+On `/` at 800–1024 px wide the banner still covers the browse panel's
+title and the start of its search box. And at the 1.5× UI scale on a
+screen 320–360 px wide, the small-screen badge touches the Catalog
+pill's edge.
+
+One gap is this change's own, and also left for later. At large text in
+the empty catalog, the half-window cap can leave "Got it" below the
+fold inside the banner on load. The reviewer's sweep (601–1366 px wide,
+481–820 tall) found this at 46 of 160 overflowing sizes at a 40 px font
+and 2 of 45 at 32 px. Only the platform scrollbar says there is more,
+and macOS, iOS and Android hide it by default. It is a usability
+problem rather than a WCAG failure: a wheel, touch or the scrollbar
+reaches the button, and Tab does. Every cue tried that changes the
+banner's style after load broke keyboard scrolling of it in Chromium,
+which is the Level A requirement:
+
+| Cue tried | Keyboard failures (of 11 sizes) |
+|---|---|
+| Buttons stuck to the banner's foot | 6, all at 40 px |
+| A bottom fade, toggled as more lies below | 2 |
+| The fade kept, its height varied by scroll position | 6 |
+| The same, updated only after scrolling stops | 5 |
+
+A fade fixed from load kept keyboard scrolling working, but it fades
+"Got it" too, once scrolled to the end. A cue that changes nothing on
+the banner itself, such as a hint beside it, is still open. So is a
+taller cap: at 32 px, the sizes that hide "Got it" fit with the catalog
+still getting 93–136 px.
+
+- **Tests:**
+  - Unit tests for `publishLayoutPx`: rounding, box, the observer's
+    write on the next frame, the window, no box then a box, no
+    repeated write, stop with a frame pending, no `ResizeObserver`.
+  - For the tabs' edge: shown, resized, moved, hidden, rebuilt, shown
+    twice, no box then a box.
+  - For the banner: its height (shown and resized, cleared on each way
+    out, absent for the badge and present once it expands); its place
+    after the skip link; focus returned on dismissal, through the
+    badge, and through the privacy dialog, and not to a control that
+    has gone, and to the focus a press left in place; the announcement
+    deferred, said once, not said after dismissal, said on expansion in
+    place of the badge's line; and the region carrying no `aria-live`.
+  - For the playback keys: Home, End and the arrows on a button inside
+    the banner are left to the banner, while the same button outside
+    it steps the dataset.
+  - Two gating smoke checks on a first-launch `?catalog=true`. At
+    1440×900 and 1280×720: the banner starts below the tabs and
+    overlaps no visible control; Help's controls, at least one of them
+    in the banner's area, draw over it; the Sphere tab takes a click
+    with it up; and back in the catalog, dismissing it leaves the tabs
+    where they were, gives the catalog its room back and clears the
+    height. At 390×844: the badge is off the tabs, and tapping it opens
+    the banner below them, covering nothing, with focus on an on-screen
+    "Got it". Removing the room fails both checks, and restoring the
+    old layer fails the Help step.
+  - Keyboard scrolling of the capped banner was checked by hand, with
+    the sweeps above, not by a gating check. One was written and
+    dropped: the old banner's failure depends on timing, and the check
+    passed against it in the smoke runner while the sweeps caught it.
+  - No new scene: `catalog-landing` already captures it.
+- **Review:** `Section 508 Accessibility Specialist`, and the `Code
+  Reviewer` for the smoke check and `main.ts`.
 
 ### Phase 1 — notices, assigned per dataset, end to end
 
@@ -1392,7 +1551,7 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 
 | Phase | New | Changed |
 |---|---|---|
-| 0 | — | `src/ui/disclosureBanner.ts`, `src/styles/browse.css`, scenes |
+| 0 | — | `src/ui/catalogTabsUI.ts`, `src/ui/disclosureBanner.ts`, `src/ui/domUtils.ts`, `src/ui/playbackController.ts`, `src/main.ts`, `src/styles/privacy-ui.css`, `src/styles/browse.css`, `locales/en.json`, `scripts/screenshots/smoke.ts` |
 | 1a | `src/types/data-notice.ts`, `migrations/catalog/0062_data_notices.sql`, `_lib/data-notice-store.ts`, `publish/data-notices.ts`, `publish/data-notices/[id].ts`, `publish/data-notices/assign.ts` | dataset mutations, `validators.ts`, `publish/node-settings.ts`, `catalog-store.ts` and the detail and preview queries, `federation-feed-d1.ts`, `federation-feed.ts` (the store contract), `dataset-serializer.ts`, `cli/` dataset fields and `import-snapshot.ts`, `schema/catalog-schema.sql`, `public/schema/v1/{dataset,catalog,feed}.schema.json`, `docs/protocol/CHANGELOG.md`, `docs/protocol/README.md`, `docs/CATALOG_*`, `docs/BACKEND_MODULES.md` |
 | 1b | `src/ui/dataNoticeUI.ts`, `src/styles/data-notice.css` | `src/types/index.ts`, `dataService.ts`, `datasetLoader.ts`, `main.ts`, `src/styles/tour.css`, `viewportManager.ts`, `browseUI.ts`, `heroPanelUI.ts`, catalog Map/Timeline UIs, `locales/en.json`, `locales/_explanations.json`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
