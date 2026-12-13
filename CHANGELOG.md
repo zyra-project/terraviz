@@ -42,7 +42,10 @@ exhibit ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)
   (`/api/exhibit/v1/datasets/{id}`) gains `noticeLabel` and
   `noticeText`, `""` when there is none; the notice is never cut, and
   when its text can't fit the card's 2 KB it goes as its label with
-  `truncated: true`. The public `GET /api/v1/node-profile` gains
+  `truncated: true`. Beside a notice's text the card's `abstract` gets
+  what the text leaves of 500 characters, and none of an abstract longer
+  than a share under 100, so copies of the info script from before
+  notices show less of it, or none, for a noticed dataset. The public `GET /api/v1/node-profile` gains
   `dataNotices: { output: 'allow' | 'refuse' }`, left out (and not
   cached) when the node can't read it. On a node set to refuse, the
   exhibit's card says `showable: false` and `noticeRefused: true` for a

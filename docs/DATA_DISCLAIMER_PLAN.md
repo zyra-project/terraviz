@@ -1396,12 +1396,16 @@ exhibit card:
   `noticeLabel` and `noticeText`, empty strings when there is none (the
   card's convention for an absent value). The notice is sent whole and
   never cut, ahead of the abstract, which takes what's left of the
-  2,048-byte budget. A notice that can't fit whole (600 characters of a
+  2,048-byte budget and what the text leaves of the info script's 500
+  characters, sending none of an abstract longer than a share under 100,
+  which the script would drop. Sent anyway, it was 500 bytes of a reply
+  the script holds whole, and smoke step 12 read 63 KB of 64 that way. A notice that can't fit whole (600 characters of a
   non-Latin script can pass 1,800 bytes) is sent as its label alone,
   and *About* points to the dataset's page for the text. The info
   script puts the label on the floating text after the title, and the
   full notice first in *About*. Scripts already rezzed ignore the new
-  keys and keep working, but show no notice until they are updated, so
+  keys and keep working, but show no notice until they are updated, and
+  less of a noticed dataset's abstract, so
   on a node whose exhibit shows noticed datasets, updating them is part
   of turning notices on.
 - **The refuse setting.** `node_settings.data_notice_output`, `allow` by

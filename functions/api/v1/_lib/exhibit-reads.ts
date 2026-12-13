@@ -52,8 +52,9 @@
  * it has none, resolved as the catalog resolves it (`serializeDataNotice`,
  * the undecided default included). The text is never cut: it goes whole,
  * ahead of the abstract, which takes what it leaves of the card's bytes
- * and of the info script's 500 characters (none under 100,
- * `CARD_ABSTRACT_MIN_CHARS`, with `truncated` set), or, when it can't fit
+ * and of the info script's 500 characters; where that share is under 100
+ * (`CARD_ABSTRACT_MIN_CHARS`), an abstract longer than it is left out and
+ * `truncated` set, as the script would drop it. Or, when the text can't fit
  * beside the other fields, it is left out, the label goes alone and
  * `truncated` is set, and the info script points to the dataset's page for
  * the rest. A node whose output page refuses noticed datasets
@@ -65,7 +66,11 @@
  * Two rules a reader can lean on: `noticeLabel` is never "" when the
  * dataset has a notice (`NOTICE_LABEL_FALLBACK` stands in for a missing
  * one), and `noticeText` is "" beside a label only when it didn't fit, and
- * then `truncated` is true.
+ * then `truncated` is true. And beside a notice's text the abstract is at
+ * most what the text leaves of `CARD_ABSTRACT_CHARS`, so a script that
+ * keeps that much never has to cut it; a copy older than notices shows
+ * less of it for a noticed dataset, or none, and points to the page,
+ * which has the notice.
  */
 
 import {
@@ -94,7 +99,7 @@ export const PAGE_MAX_OFFSET = 100_000
 export const TAGS_MAX = 30
 
 /** A card's caps, in bytes as sent. The abstract takes what's left, within
- *  `CARD_ABSTRACT_CHARS`. */
+ *  `CARD_ABSTRACT_CHARS` less the notice's text sent. */
 export const CARD_CAPS = {
   id: 64,
   page: 9 + 64, // "/dataset/" and a slug or an id
@@ -123,22 +128,24 @@ export const CARD_CAPS = {
  * The most of an abstract a card sends, in characters: the 500 the info
  * script keeps (its `ABSTRACT_MAX`, which every copy that reads a card has
  * had), so a script without notices never cuts it again and About shows
- * nearly what it showed (one that reads a notice gives the abstract what
- * the notice's text leaves of those 500, and cuts it again to fit): the node's `...` falls inside the 500, so a short word or two
- * can go, and in a long run with no space the node cuts within it where
+ * nearly what it showed: the node's `...` falls inside the 500, so a
+ * short word or two can go, and in a long run with no space the node cuts within it where
  * the script cut at a space before it. Counted in UTF-16 units, which is
  * what a script holds, two bytes each, and never fewer than it counts. A
  * reply is held whole while it is read: in-world on 27 October 2026 the
  * info script reached 63 KB of its 64 reading a card filled to 2,048 bytes
  * by an abstract of 1,496 characters, of which it kept 500, or answering
- * About.
+ * About. Beside a notice it sends only what the notice's text leaves of
+ * the 500, which is what a script that reads a notice keeps, so that one
+ * never cuts it again either (`CARD_ABSTRACT_MIN_CHARS`).
  */
 export const CARD_ABSTRACT_CHARS = 500
 
 /**
- * The fewest characters of an abstract a card sends beside a notice: what
- * the notice's text leaves of `CARD_ABSTRACT_CHARS`, under this, goes
- * unsent, since the info script drops it (its `ABSTRACT_MIN`). Sent anyway
+ * The least share of an abstract worth cutting to, beside a notice: where
+ * the notice's text leaves less of `CARD_ABSTRACT_CHARS` than this, an
+ * abstract longer than that share goes unsent, since the info script drops
+ * it (its `ABSTRACT_MIN`); one that fits the share whole still goes. Sent anyway
  * it was dead weight in a reply the script holds whole while reading it:
  * smoke step 12 read 63 KB of 64 on a 1.7 KB card whose 498-character
  * abstract the script then dropped beside a 597-character notice
@@ -492,14 +499,16 @@ export function buildCard(entry: ListEntry, length: HlsDurationReading): Exhibit
   }
   // The abstract takes whatever the rest leaves, counted with `false`,
   // the longer of the two values `truncated` can end as, and no more than
-  // the characters the info script keeps: what the notice's text leaves of
-  // its 500, and none under `CARD_ABSTRACT_MIN_CHARS`, which it would drop.
-  // Counted in UTF-16 units, never fewer than the script counts, so it
-  // never has to cut again what it is sent.
+  // the characters the info script keeps beside the notice's text sent:
+  // what that leaves of its 500. Under `CARD_ABSTRACT_MIN_CHARS` it keeps
+  // an abstract that fits whole and drops one that doesn't, so that one
+  // isn't sent. Counted in UTF-16 units, which is never fewer than the
+  // script counts, so it never has to cut what it is sent (and drops one
+  // only an astral character in the notice tips under its least).
   const room = CARD_BUDGET - byteLength({ ...card, truncated: false })
   const chars = CARD_ABSTRACT_CHARS - card.noticeText.length
   const abstract = exhibitProse(row.abstract, { markdown: true })
-  if (chars >= CARD_ABSTRACT_MIN_CHARS) card.abstract = fit(abstract, room, chars)
+  if (chars >= CARD_ABSTRACT_MIN_CHARS || abstract.text.length <= chars) card.abstract = fit(abstract, room, chars)
   else if (abstract.text !== '' || abstract.cut) truncated = true
   card.truncated = truncated
   return card

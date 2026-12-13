@@ -1923,7 +1923,10 @@ driven by its owner in chat, with none of the visitor controls.
       for an undecided dataset included, and sent as the operator wrote
       it: plain text, never read as markup, with only what a script
       can't hold dropped. It is **never cut**. The text goes whole,
-      ahead of the abstract, which takes what it leaves; when it can't
+      ahead of the abstract, which takes what it leaves of the card's
+      bytes and of the 500 characters the info script keeps (none of an
+      abstract longer than a share under 100, which the script would
+      drop); when it can't
       fit beside the other fields (600 characters of a script three
       bytes a character is 1,800 bytes), the label goes alone,
       `noticeText` is `""` and `truncated` is true, so "About" points to
@@ -1938,9 +1941,11 @@ driven by its owner in chat, with none of the visitor controls.
       `noticeRefused` is `false` on every other card, including one
       the page couldn't show anyway. The menu and the tags leave such a
       dataset out. Scripts rezzed
-      before these keys ignore them and show no notice, so on a node
-      whose exhibit shows noticed datasets, updating the info script is
-      part of turning notices on.
+      before these keys ignore them and show no notice, and for a
+      noticed dataset less of the abstract, or none beside a notice of
+      more than 400 characters, with "About" pointing to the page, which
+      has the notice. So on a node whose exhibit shows noticed datasets,
+      updating the info script is part of turning notices on.
     - `abstract` is cut at a word. A value cut on the node ends `...`,
       and `truncated` is true when any was, so "About" can say the
       dataset's page has the rest. A script compares it with
@@ -2047,7 +2052,8 @@ driven by its owner in chat, with none of the visitor controls.
       caps come to 1,324 bytes with them, so the abstract always has at
       least 724, and takes what is left, within the 500 characters the
       info script keeps (since 27 October; counted in UTF-16 units, what a
-      script holds and never fewer than it counts). Before that it took
+      script holds and never fewer than it counts), less a data notice's
+      text beside it (since December 2026). Before that it took
       everything left, up to 2,048 bytes in all, of which the script
       threw away all but 500 characters, while holding the whole reply:
       in-world, the info script reached 63 KB of its 64 reading a card

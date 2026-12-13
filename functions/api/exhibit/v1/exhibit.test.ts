@@ -1184,6 +1184,8 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
 
     const fits = await card(sqlite, ULID(1))
     expect(fits.body.noticeText).toBe('観'.repeat(400))
+    // A short abstract fits whole in the 100 the notice leaves.
+    expect(fits.body.abstract).toBe('Short.')
     expect(fits.body.truncated).toBe(false)
     expect(bytesOf(fits.text)).toBeLessThanOrEqual(CARD_BUDGET)
 
@@ -1192,6 +1194,8 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
       // Whole or not at all: the label goes alone, and the card says it was cut.
       expect(body.noticeText, id).toBe('')
       expect(body.noticeLabel, id).not.toBe('')
+      // The text unsent leaves the abstract its full share.
+      expect(body.abstract, id).toBe('Short.')
       expect(body.truncated, id).toBe(true)
       expect(bytesOf(text), id).toBeLessThanOrEqual(CARD_BUDGET)
     }
@@ -1238,13 +1242,47 @@ describe('the data notice on the exhibit reads (Phase 1d)', () => {
     const bare = (await card(sqlite, ULID(2))).body
     expect(bare.abstract).toBe('')
     expect(bare.truncated).toBe(false)
-    // At exactly the least, the abstract still goes.
+    // At exactly the least, the abstract still goes, cut to it.
     const sqlite2 = setup([{ id: ULID(1), abstract: 'word '.repeat(400) }])
     addNotice(sqlite2, NOTICE, { text: 'n'.repeat(CARD_ABSTRACT_CHARS - CARD_ABSTRACT_MIN_CHARS) })
     assign(sqlite2, ULID(1), NOTICE)
     const edge = (await card(sqlite2, ULID(1))).body
     expect(edge.abstract.length).toBeGreaterThan(50)
     expect(edge.abstract.length).toBeLessThanOrEqual(CARD_ABSTRACT_MIN_CHARS)
+    expect(edge.truncated).toBe(true)
+  })
+
+  it('agrees with the info script on every abstract beside every notice length', () => {
+    // The script (terraviz-exhibit-info.lsl, card()): room = ABSTRACT_MAX
+    // less the notice's text; an abstract longer than room is cut to it,
+    // or dropped when room is under ABSTRACT_MIN. The node must never send
+    // what the script drops or cuts, nor drop what it keeps whole.
+    const scriptKeeps = (abstract: string, notice: number): string | null => {
+      const room = CARD_ABSTRACT_CHARS - notice
+      if (abstract.length <= room) return abstract
+      return room < CARD_ABSTRACT_MIN_CHARS ? '' : null // null: cut, by the node first
+    }
+    for (const notice of [0, 1, 399, 400, 401, 450, 499, 500, 600]) {
+      for (const abstract of ['', 'Short.', 'A short abstract of 24 c', 'word '.repeat(19) + 'w', 'word '.repeat(400)]) {
+        const row = {
+          id: ULID(1), slug: 'x', title: 'T', format: 'video/mp4', data_ref: 'url:https://x/v.mp4', abstract,
+          ...(notice ? { notice_label: 'Research only', notice_text: 'n'.repeat(notice), notice_lang: 'en', notice_icon: 'notice' } : {}),
+        } as unknown as Parameters<typeof buildCard>[0]['row']
+        const built = buildCard({ row, kind: 'video', showable: true, noticeRefused: false, tags: [] }, { seconds: 0, settled: true })
+        const at = `notice ${notice}, abstract ${abstract.length}`
+        expect(built.noticeText.length, at).toBe(notice)
+        const keeps = scriptKeeps(abstract, notice)
+        if (keeps === null) {
+          // Cut by the node to what the script keeps, so it isn't cut again.
+          expect(built.abstract.length, at).toBeLessThanOrEqual(CARD_ABSTRACT_CHARS - notice)
+          expect(built.abstract.length, at).toBeGreaterThan(0)
+          expect(built.truncated, at).toBe(true)
+        } else {
+          expect(built.abstract, at).toBe(keeps)
+          expect(built.truncated, at).toBe(keeps !== abstract)
+        }
+      }
+    }
   })
 
   it('never lets a label past its cap, the worst label the library allows', () => {

@@ -272,9 +272,9 @@ shows it in two places:
   most 640 characters of the three, against 500 before notices, and the
   script holds a notice of up to 600 beside the card while reading it.
   Step 12 of the smoke test reads its memory with the longest notice.
-  The node sends no more of the abstract than the script keeps, and
-  none beside a notice that leaves it under 100, since a card is held
-  whole while it is read: before the node did that, step 12 read
+  The node sends no more of the abstract than the script keeps beside
+  the notice, and none of one the script would drop (longer than a share
+  under 100), since a card is held whole while it is read: before the node did that, step 12 read
   **63 KB** of 64 on Hurricane Maria's card, 1.7 KB with a 597-character
   notice and a 498-character abstract the script then dropped
   (Firestorm 7.2.4, 12 December 2026). Without it the card is 1.2 KB.
@@ -683,7 +683,10 @@ each avatar used, and what steps 2, 9 and 11 showed.
   2026). A node from before 27 October sends the abstract to what the
   rest of the card leaves, and the info script cuts it to 500 itself.
   "About" then says the rest is at the dataset's page. A data notice is
-  never cut: the node sends it whole or sends its label alone.
+  never cut: the node sends it whole or sends its label alone. Beside a
+  notice's text the abstract gets what the text leaves of the 500, as
+  the info script does, and none when that is under 100 and the
+  abstract is longer.
   A date or a period is never cut: one the node couldn't read whole is
   left out, and the floating text shows no date, or a yearly dataset's
   date to the day.
