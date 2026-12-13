@@ -255,7 +255,8 @@ code settled something, or differs from this plan's wording:
   covered by smoke instead.
 
 **Phase 1d implemented 2026-12-12** (the output page, the exhibit card,
-the info script and the output-page switch), merged as #578. Where the code settled
+the info script and the output-page switch), merged as
+[#578](https://github.com/zyra-project/terraviz/pull/578). Where the code settled
 something, or differs from this plan's wording:
 - **The output page learns the setting from the public node profile.**
   `GET /api/v1/node-profile` gains `dataNotices: { output }`, read only

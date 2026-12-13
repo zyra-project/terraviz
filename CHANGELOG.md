@@ -39,8 +39,8 @@ exhibit ([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md)
   Its smoke test's new step 12 checks the viewer's user agent and the
   script's memory in-world: done in Firestorm 7.2.4 on 12 December
   2026, where the globe showed no caption and the info script peaked
-  at 59 KB of 64, as before notices. Linden Lab's viewer is not yet
-  checked.
+  at 59 KB of 64, as before notices, on a 1.2 KB card with a
+  597-character notice. Linden Lab's viewer is not yet checked.
 - **API (additive):** the exhibit card
   (`/api/exhibit/v1/datasets/{id}`) gains `noticeLabel` and
   `noticeText`, `""` when there is none; the notice is never cut, and
