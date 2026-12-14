@@ -231,6 +231,11 @@ export interface ProbeValueResult {
   valueText?: string
   error?: string
   dataset?: string
+  /** The id of the dataset the frame came from, for the app's own
+   *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
+   *  to the model: `docentService` strips it with the other fields that
+   *  are for the app rather than for quoting. */
+  datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
    *  is a claim about an unnamed instant. Sourced from the same label
@@ -274,6 +279,7 @@ export function executeProbeValue(
   return {
     ok: true,
     dataset: frameDatasetTitle(options),
+    ...(options.datasetId ? { datasetId: options.datasetId } : {}),
     ...(frameTime ? { frameTime } : {}),
     lat: roundCoord(lat),
     lon: roundCoord(lon),
@@ -350,6 +356,11 @@ export interface SummarizeRegionResult {
   distributionText?: string
   error?: string
   dataset?: string
+  /** The id of the dataset the frame came from, for the app's own
+   *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
+   *  to the model: `docentService` strips it with the other fields that
+   *  are for the app rather than for quoting. */
+  datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
    *  is a claim about an unnamed instant. Sourced from the same label
@@ -404,6 +415,7 @@ export function executeSummarizeRegion(
   return {
     ok: true,
     dataset: frameDatasetTitle(options),
+    ...(options.datasetId ? { datasetId: options.datasetId } : {}),
     ...(frameTime ? { frameTime } : {}),
     region: scope.label,
     scope: scope.scope,
@@ -446,6 +458,11 @@ export interface FindExtremumResult {
   valueText?: string
   error?: string
   dataset?: string
+  /** The id of the dataset the frame came from, for the app's own
+   *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
+   *  to the model: `docentService` strips it with the other fields that
+   *  are for the app rather than for quoting. */
+  datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
    *  is a claim about an unnamed instant. Sourced from the same label
@@ -552,6 +569,7 @@ export function executeFindExtremum(
   return {
     ok: true,
     dataset: frameDatasetTitle(options),
+    ...(options.datasetId ? { datasetId: options.datasetId } : {}),
     ...(frameTime ? { frameTime } : {}),
     region: scope.label,
     scope: scope.scope,

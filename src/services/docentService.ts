@@ -1792,6 +1792,7 @@ export async function* processMessage(
             ...(Number.isFinite(at.lon) ? { lon: at.lon } : {}),
             ...(r.frameTime ? { frameTime: r.frameTime } : {}),
             ...(r.dataset ? { dataset: r.dataset } : {}),
+            ...(r.datasetId ? { datasetId: r.datasetId } : {}),
           },
         }
       }
@@ -2285,13 +2286,19 @@ export async function* processMessage(
               // stays is what has no unit to get wrong: coordinates,
               // coverage, an area named in its own key, and the prose
               // caveats.
+              //
+              // `datasetId` goes too: it is for the app's data-notice
+              // caveat (`chatNotice.ts`), and an internal id in the
+              // model's input invites the model to print it.
               const {
                 scope: resultScope,
+                datasetId: _datasetId,
                 value: _value, units: _units, pinLabel: _pinLabel,
                 mean: _mean, median: _median, min: _min, max: _max, p10: _p10, p90: _p90,
                 ...forModel
               } = result as typeof result & {
                 scope?: ResolvedScope
+                datasetId?: string
                 value?: number; units?: string; pinLabel?: string
                 mean?: number; median?: number; min?: number; max?: number; p10?: number; p90?: number
               }
