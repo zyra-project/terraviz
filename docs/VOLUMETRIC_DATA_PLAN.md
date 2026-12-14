@@ -2258,8 +2258,11 @@ What it says, so far as one device can:
   32 steps fits. A phone's budget is 32–48 steps, or 48 at a lower
   render scale.
 - **The texture upload is.** An 8K frame costs 100–155 ms to put on
-  the GPU, so an 8K volume plays at 5–7 timesteps a second at best,
-  whatever the march costs. A 4K frame plays at 16–20. That is the
+  the GPU, so an 8K volume presents 5–7 frames a second, whatever the
+  march costs, against 16–20 at 4K. The bundle changes timestep three
+  times a second, so at `F = 1` both keep up with it; what the upload
+  caps is how smooth the globe stays while it plays, and the fastest
+  playback rate a volume can be given. That is the
   number the native-or-near-native decision turns on for phones, and
   it says a phone wants the 4096×2048 rung (or a lower one), not
   native at 8K.
