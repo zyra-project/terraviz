@@ -2610,9 +2610,9 @@ Decided after 1a (16 is still open, below):
 18. **Swaps between notices.** An editor or admin is needed to
     replace a notice a dataset shows with another, as to take it off,
     and a service token never may: the first of the options weighed
-    when the question was deferred from 17, settled on 2026-12-13
-    pending the maintainer's confirmation on the pull request that
-    makes it. It came back when a security review of the downstream
+    when the question was deferred from 17. Decided by the maintainer,
+    who merged [#584](https://github.com/zyra-project/terraviz/pull/584)
+    on 2026-12-14. It came back when a security review of the downstream
     pull request carrying data notices to NOAA GSL's fork ranked the
     open swap its first medium finding. Until then an author, or a
     service token across the catalog, could replace a dataset's
