@@ -27,6 +27,7 @@ import { parseIntent, generateResponse, searchDatasets, evaluateAutoLoad } from 
 import { clearDegraded as clearDegradedState, markDegraded as markDegradedState } from './docentDegradedState'
 import { withdrawOrbit } from './orbitAvailability'
 import { apiFetch } from './catalogSource'
+import { forModel } from './docentModelFields'
 import { ensureLoaded as ensureQALoaded, getRelevantQA } from './qaService'
 import { resolveRegion, boundsToGeoJSON } from '../data/regions'
 import { resolveFrameQuery } from '../utils/frames'
@@ -521,7 +522,9 @@ export function executeSearchEvents(
 // and the local engine fallback handles full LLM unavailability.
 // ---------------------------------------------------------------------------
 
-/** Hit shape forwarded back to the LLM after a search_datasets tool call. */
+/** A hit from `/api/v1/search`, as the node sends it
+ *  (`functions/api/v1/_lib/search-datasets.ts`). What reaches the LLM
+ *  is the listed part of it (`docentModelFields.ts`). */
 export interface SearchDatasetsHit {
   id: string
   title: string
@@ -529,9 +532,13 @@ export interface SearchDatasetsHit {
   categories: string[]
   peer_id: string
   score: number
+  /** Image-sequence rows only (Phase 3pg/C). The prompt offers
+   *  `<<LOAD_FRAME:…>>` only for a row that carries it. */
+  frames?: { count: number; startTime?: string; period?: string }
 }
 
-/** Hit shape forwarded back to the LLM after a list_featured_datasets tool call. */
+/** A hit from `/api/v1/featured`, as the node sends it. What reaches
+ *  the LLM is the listed part of it (`docentModelFields.ts`). */
 export interface FeaturedDatasetHit {
   id: string
   title: string
@@ -2233,7 +2240,7 @@ export async function* processMessage(
               conversationMessages.push({
                 role: 'tool',
                 tool_call_id: call.id,
-                content: JSON.stringify(result),
+                content: JSON.stringify(forModel('search_datasets', result)),
               })
             } else if (call.name === 'list_featured_datasets') {
               const result = await executeListFeaturedDatasets(call.arguments, cfg)
@@ -2249,7 +2256,7 @@ export async function* processMessage(
               conversationMessages.push({
                 role: 'tool',
                 tool_call_id: call.id,
-                content: JSON.stringify(result),
+                content: JSON.stringify(forModel('list_featured_datasets', result)),
               })
             } else if (
               call.name === 'probe_value' ||
@@ -2272,41 +2279,15 @@ export async function* processMessage(
                 `[Docent] ${call.name}(${JSON.stringify(call.arguments)}) → `
                 + (result.ok ? `ok: ${(result as { valueText?: string }).valueText ?? 'ok'}` : `refused: ${result.error}`),
               )
-              // `scope` is for us, not the model — strip it before the
-              // result goes into the prompt so it cannot be mistaken
-              // for something to quote.
-              //
-              // The raw parts go with it. Every unit-bearing number
-              // already has a written form beside it (`valueText`,
-              // `meanText`, `distributionText`), and a rule asking the
-              // model to prefer the written one over `value` + `units`
-              // has now failed twice against a unit it finds more
-              // plausible for the subject. A rule it can decline is a
-              // rule; a field that isn't there is a constraint. What
-              // stays is what has no unit to get wrong: coordinates,
-              // coverage, an area named in its own key, and the prose
-              // caveats.
-              //
-              // `datasetId` goes too: it is for the app's data-notice
-              // caveat (`chatNotice.ts`), and an internal id in the
-              // model's input invites the model to print it.
-              const {
-                scope: resultScope,
-                datasetId: _datasetId,
-                value: _value, units: _units, pinLabel: _pinLabel,
-                mean: _mean, median: _median, min: _min, max: _max, p10: _p10, p90: _p90,
-                ...forModel
-              } = result as typeof result & {
-                scope?: ResolvedScope
-                datasetId?: string
-                value?: number; units?: string; pinLabel?: string
-                mean?: number; median?: number; min?: number; max?: number; p10?: number; p90?: number
-              }
+              // Only the listed fields go back (`docentModelFields.ts`):
+              // `scope`, `datasetId`, `pinLabel` and the bare numbers
+              // are the app's, and stay here.
               conversationMessages.push({
                 role: 'tool',
                 tool_call_id: call.id,
-                content: JSON.stringify(forModel),
+                content: JSON.stringify(forModel(call.name, result)),
               })
+              const resultScope = (result as { scope?: ResolvedScope }).scope
               // §A6 — offer to open Analyze on the region just measured.
               // Chat cannot draw a chart, so the chip hands the same
               // selection to the surface that can, rather than leaving
@@ -2344,7 +2325,7 @@ export async function* processMessage(
               conversationMessages.push({
                 role: 'tool',
                 tool_call_id: call.id,
-                content: JSON.stringify(result),
+                content: JSON.stringify(forModel('search_events', result)),
               })
             } else {
               // Legacy in-process search_catalog.
@@ -2354,7 +2335,7 @@ export async function* processMessage(
               conversationMessages.push({
                 role: 'tool',
                 tool_call_id: call.id,
-                content: JSON.stringify(results),
+                content: JSON.stringify(forModel('search_catalog', results)),
               })
             }
           }
