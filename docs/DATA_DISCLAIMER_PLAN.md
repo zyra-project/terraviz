@@ -584,6 +584,89 @@ Orbit and 3b VR. Where the code settled something, or differs from
     (HRRR) are pronounced, and how auto-speak sits beside a screen
     reader reading the chat's log (two voices, which predates this).
 
+**Phase 3b implemented 2026-12-13** (VR), the second half of
+[Phase 3](#phase-3--orbit-and-vr). Where the code settled something,
+or differs from [the VR section](#vr-phase-3):
+- **A bar under the HUD, not a second line in it.** The section put
+  the label on a second line under the title. With a video loaded the
+  title column is about a third of the HUD wide, too narrow for a
+  40-character label, and a label is never cut, so it would have
+  shrunk to nothing; the value readout also takes that line whenever
+  the controller aims at the globe, which in VR is most of the time.
+  So the notice has a bar of its own, the HUD's full width, riding on
+  the HUD: each notice's icon and label, "· panel 2" in a multi-globe
+  layout, the datasets it covers where the HUD's title does not name
+  them, and "Read full notice" ("Hide full notice" while open) at the
+  end, so the bar says it can be pressed. The whole bar is the press
+  target. It lists up to four notices and counts any more ("+1")
+  beside the action.
+- **Nothing shrinks, nothing is cut.** The first draft shrank the
+  label to fit and ellipsised the panel's last line at its floor; the
+  reviews found that unreadable at the HUD's real distance, which is
+  1.5 to 1.7 m (the session places it from the globe), not the 1 m a
+  comment in `vrHud.ts` gives. The bar's label is now 38 px (about
+  0.75 degrees) and its second lines 32 px, and a label wraps, so the
+  bar grows a line at a time. The session moves the tour strip down
+  by as much as the bar reaches, along the HUD's own down axis (it
+  tilts toward the viewer), since a strip overlapping the bar takes
+  presses meant for "Read full notice"; a drop in world height alone
+  still overlapped from a standing viewer's eye.
+- **The text panel opens above the HUD and turns pages.** A press on
+  the panel turns to its next page, and on the last closes it; a mark
+  in its corner says which (an arrow or a cross), with "1/2" when
+  there is more than one page. A notice a page, at the largest of 34,
+  32 and 30 px at which each fits; a notice too long for a page at
+  30 px carries on to more pages, its label repeated on each, rather
+  than going smaller; the datasets it names flow with its text rather
+  than repeating. It stays above the AR Place button, and draws over
+  the browse panel, so a press where the two overlap is the panel's.
+  The bar draws over the browse panel too and takes a press there,
+  giving way only to a tour strip button. It is the tour overlays' pattern (a `CanvasTexture` on a
+  plane), drawn by its own module (`vrDataNotice.ts`), since the
+  overlays' word wrap cuts a word wider than the panel, which is every
+  line of a Chinese or Japanese notice.
+- **Every notice on the globes, not only the primary's.** The HUD
+  speaks for the primary globe, but the section's single line would
+  have left a secondary globe's data without its notice. The bar and
+  panel take what the 2D strip shows (`noticesOnScreen`), the
+  primary's first.
+- **The dataset-missing warning keeps priority**, as the section
+  said: while it shows, the bar is hidden and the panel closed.
+- **Words and direction.** The strip's strings throughout, so nothing
+  new is translated. A canvas has no `dir="auto"`, so the operator's
+  text takes its language's direction where it is right to left, else
+  its first letter's, which is what `auto` does; titles, and a label
+  inside a phrase in the app's language, are isolated as the strip's
+  `<bdi>` isolates them. Lines break where `Intl.Segmenter` finds word
+  boundaries, which covers Chinese, Japanese and Thai, never inside a
+  character, and closing punctuation stays at a line's end. Checked in
+  Chromium with English, unlabelled, Arabic, Thai and Japanese notices
+  across four panels, in a left-to-right and a right-to-left layout;
+  that check caught an English label drifting away from its icon in a
+  right-to-left layout, now fixed.
+- **Not checked on a headset.** Owed before this is called done:
+  whether the bar and panel read comfortably at that distance, the
+  canvas's choice of Chinese and Japanese glyphs (it sets `ctx.lang`
+  where the browser supports it), how the isolate characters render,
+  and how often a press meant for Exit VR lands on the bar.
+- **Open question: the first sight of a notice in VR.** In 2D the
+  strip opens expanded the first time this browser meets a wording,
+  and remembers the wording as seen. When a dataset is loaded from
+  VR's browse panel, the strip still does that, behind the headset
+  view, so the first sight is spent where the visitor cannot see it;
+  the VR panel never opens on its own. Opening the VR panel on a
+  wording's first sight would fix that; it is left for Eric to decide,
+  since an unasked panel over the globe is its own cost.
+- **Found on the way: the value readout did not redraw on its own.**
+  The HUD's change check left the readout out, so a new reading only
+  appeared when something else on the HUD changed. Fixed here, since
+  the bar touched the same check.
+- **A press on the bar or panel counts as a HUD tap** in the existing
+  `vr_interaction` `hud_tap` gesture, which records no action, so
+  notice presses are indistinguishable from play, mute, browse and
+  exit taps in that count; no telemetry was added or changed. Noted
+  beside `hud_tap` in `docs/ANALYTICS_QUERIES.md`.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -1763,6 +1846,10 @@ label with its icon. A press on it opens the full text on a
 dataset-missing notice keeps priority on its line, since a grey
 placeholder globe is not the data the notice describes.
 
+(As built in 3b, the label has a bar of its own under the HUD rather
+than a second line in it, and every globe's notice is shown; see the
+3b entry at the top.)
+
 ## Publisher portal
 
 - **The notice library card on `/publish/node-profile`** (Phase 1).
@@ -2361,6 +2448,7 @@ VR waiting until this phase is acceptable to GSL (Shannon, on #548).
   and analysis results.
   *Implemented 2026-12-13; see the 3a entry at the top.*
 - **3b, VR.** The HUD line and text panel.
+  *Implemented 2026-12-13; see the 3b entry at the top.*
 
 ### Phase 4 — the notice travels with the data
 
@@ -2717,5 +2805,5 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
-| 3 | `chatNotice.ts` (3a) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts` and a text panel (3b) |
+| 3 | `chatNotice.ts` (3a); `vrDataNotice.ts` (3b) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts`, `vrSession.ts`, `vrInteraction.ts`, `dataNoticeMarkup.ts`, `main.ts`, `docs/SPA_MODULES.md` (3b) |
 | 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |
