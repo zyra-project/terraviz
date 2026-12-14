@@ -38,7 +38,9 @@
  * (question 26). The text is the operator's, verbatim, with its own
  * language and direction. It opens inside the chat's `role="log"`, so
  * a screen reader reads it out as it opens, which is what the press
- * asked for.
+ * asked for; with Speak replies aloud on, Orbit's voice reads it too
+ * (`noticeSentences`, and `readNoticeAloud` in `chatUI.ts`, through
+ * `wireChatNotices`'s `onToggle`).
  *
  * The chat redraws its messages wholesale, so which lines are open is
  * kept here, by reply and wording; focus on a line's button is put
@@ -152,11 +154,12 @@ function shortNotice(group: ChatNoticeGroup): string {
  * What Orbit's voice says for a line: its short version, marked as a
  * notice so it is not heard as more of the answer ("Please note:
  * RESEARCH PURPOSES ONLY, for HRRR Smoke."). The operator's full text
- * is not read: a voice reading a paragraph of conditions after every
- * answer would be talked over or switched off, and the line holds it
- * for anyone who wants it. Spoken as written, not through the reply's
- * spoken-form projection, which rewrites markdown and acronyms and
- * would rewrite the operator's label with them.
+ * is not read after an answer: a voice reading a paragraph of
+ * conditions after every answer would be talked over or switched off,
+ * and the line holds it for anyone who wants it, read aloud when they
+ * open it (`noticeSentences`). Spoken as written, not through the
+ * reply's spoken-form projection, which rewrites markdown and acronyms
+ * and would rewrite the operator's label with them.
  */
 export function spokenNotice(group: ChatNoticeGroup): string {
   return t('dataNotice.spokenInChat', { notice: shortNotice(group) })
@@ -231,15 +234,39 @@ export function chatNoticesHtml(msgId: string, groups: readonly ChatNoticeGroup[
   return root.outerHTML
 }
 
+/**
+ * The operator's full text in sentences, for Orbit's voice to read one
+ * after another when a visitor opens its line. As written, not through
+ * the reply's spoken-form projection, which rewrites markdown and
+ * acronyms and would rewrite the operator's words with them. Broken
+ * after a full stop, question or exclamation mark and the space after
+ * it, after the Chinese and Japanese ones, which take no space, and at
+ * line breaks; a sentence at a time, because a voice handed a long
+ * paragraph whole can stop part way through (Chrome's does).
+ */
+export function noticeSentences(text: string): string[] {
+  return text
+    .replace(/([.!?\u061F])\s+/g, '$1\n')
+    .replace(/([\u3002\uFF01\uFF1F])\s*/g, '$1\n')
+    .split(/\n+/)
+    .map(sentence => sentence.trim())
+    .filter(Boolean)
+}
+
 /** A reply's groups as they are now, for a pressed line. */
 type GroupsFor = (msgId: string) => readonly ChatNoticeGroup[]
+
+/** Told of each line a press opens or closes, after it has. */
+type OnToggle = (group: ChatNoticeGroup, open: boolean) => void
 
 /**
  * Opens and closes the lines in `container` by one listener on the
  * container, so it outlives every redraw. Wiring the same container
- * again does nothing.
+ * again does nothing. `onToggle` hears each press, in the press's own
+ * task, so speech it starts counts as the press's on a browser that
+ * needs a gesture for it (iOS Safari).
  */
-export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor): void {
+export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor, onToggle?: OnToggle): void {
   if (wired.has(container)) return
   wired.add(container)
   container.addEventListener('click', (event) => {
@@ -260,6 +287,7 @@ export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor): v
     if (action) action.textContent = open ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
     const text = button.closest('.chat-notice')?.querySelector<HTMLElement>('.chat-notice-text')
     if (text) text.hidden = !open
+    onToggle?.(group, open)
   })
 }
 

@@ -10,6 +10,7 @@ import {
   keepingNoticeFocus,
   noticedDatasetIds,
   noticeHasFocus,
+  noticeSentences,
   replaceNoticeBlock,
   resetChatNotices,
   wireChatNotices,
@@ -176,6 +177,19 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(document.getElementById(again.getAttribute('aria-controls')!)!.hidden).toBe(true)
   })
 
+  it('tells the chat of each press, after the line has opened or closed, with its wording', () => {
+    const groups = draw('m1')
+    const heard: Array<[string, boolean, string | null]> = []
+    wireChatNotices(container, () => groups, (group, open) => {
+      const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+      heard.push([group.notice.text, open, button.getAttribute('aria-expanded')])
+    })
+    const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    button.click()
+    button.click()
+    expect(heard).toEqual([[RESEARCH.text, true, 'true'], [RESEARCH.text, false, 'false']])
+  })
+
   it('keeps each reply\'s line apart', () => {
     const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
     container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
@@ -215,6 +229,19 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(noticeHasFocus(container)).toBe(false)
     expect(keepingNoticeFocus(container, () => { draw('m1') })).toBe(false)
     expect(document.activeElement).toBe(other)
+  })
+})
+
+describe('noticeSentences', () => {
+  it('splits the text into sentences as written, dropping nothing', () => {
+    expect(noticeSentences(RESEARCH.text)).toEqual(['Experimental output.', 'Not for decisions about life or property.'])
+    // The operator's words are not projected: no glossary, no markdown.
+    expect(noticeSentences('SST is *provisional*.\nSee NWS.')).toEqual(['SST is *provisional*.', 'See NWS.'])
+  })
+
+  it('splits after the Chinese and Japanese stops, which take no space, and the Arabic question mark', () => {
+    expect(noticeSentences('実験的な出力です。判断には使わないでください。')).toEqual(['実験的な出力です。', '判断には使わないでください。'])
+    expect(noticeSentences('هل هي تجريبية؟ نعم.')).toEqual(['هل هي تجريبية؟', 'نعم.'])
   })
 })
 

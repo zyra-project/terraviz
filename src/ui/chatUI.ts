@@ -34,7 +34,7 @@ import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNotice
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
 import { noticeLabel } from './dataNoticeUI'
-import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, noticeSentences, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -142,13 +142,17 @@ let ttsSessionId = 0
  *  it once, after the first spoken reply, and again only once this has
  *  passed: an exhibit's conversation is not cleared between visitors,
  *  so once a conversation alone would leave every visitor after the
- *  first unwarned. */
+ *  first unwarned. Ten minutes is the maintainer's (2026-12-14). */
 const NOTICE_SPEECH_MEMORY_MS = 10 * 60 * 1000
 /** When Orbit's voice last finished saying each notice for each
  *  dataset (`noticeSpeechKey`). Set once it has been heard, never when
  *  queued, so a notice cut off by Stop or a new question is said the
  *  next time. */
 const noticeSpokenAt = new Map<string, number>()
+/** The speaking session reading a notice's full text aloud
+ *  (`readNoticeAloud`), so closing its line stops that and nothing
+ *  else. */
+let noticeReadSession = -1
 
 /** Globe-control actions deferred until a load-dataset action in the same message completes. */
 let pendingGlobeActions: ChatAction[] = []
@@ -836,7 +840,7 @@ function wireEvents(): void {
     wireChatNotices(log, (msgId) => {
       const msg = messages.find(m => m.id === msgId)
       return msg ? noticeGroupsOf(msg) : []
-    })
+    }, readNoticeAloud)
   }
   for (const id of ['chat-trigger', 'browse-chat-btn']) {
     const button = document.getElementById(id)
@@ -1627,6 +1631,57 @@ function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void
   }
   chain = chainNotices(chain, notices, session, (notice) => engine.speak(notice, { lang, rate, voice }))
   ttsChain = chain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
+}
+
+/**
+ * With Speak replies aloud on, a visitor who opens a notice's line
+ * hears the operator's full text in Orbit's voice (the maintainer,
+ * 2026-12-14), so a visitor at a hands-free exhibit who cannot read the
+ * screen can reach it; after an answer the voice says only the short
+ * version (`spokenNotice`), and names the line. The press asked for it,
+ * so it stops whatever the voice was saying, as a reply's own speak
+ * button does, and its first sentence starts in the press's own task,
+ * which iOS Safari needs. Closing the line while its text is being read
+ * stops it. Once read to the end, the notice counts as said for its
+ * datasets, so the next answer naming them does not say its short
+ * version again within `NOTICE_SPEECH_MEMORY_MS`.
+ *
+ * In Orbit's voice and language, as the short version is, which need
+ * not be the notice's. Not reported as a `voice_interaction`: its
+ * `trigger` names an answer read on its own or a reply's speak button,
+ * and this is neither.
+ */
+function readNoticeAloud(group: ChatNoticeGroup, open: boolean): void {
+  if (!open) {
+    if (speakingActive && ttsSessionId === noticeReadSession) stopSpeaking()
+    return
+  }
+  const cfg = loadConfig()
+  if (!cfg.voiceAutoSpeak) return
+  const engine = resolveTtsEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
+  if (!engine) return
+  const [first, ...rest] = noticeSentences(group.notice.text)
+  if (!first) return
+  primeBrowserTts()
+  stopSpeaking()
+  ttsSessionId++
+  const session = ttsSessionId
+  noticeReadSession = session
+  speakingActive = true
+  ttsEngine = engine
+  // Nothing is reported for this session (above).
+  ttsEmitted = true
+  setStopSpeakingVisible(true)
+  const live = (): boolean => speakingActive && session === ttsSessionId
+  const opts = { lang: cfg.voiceLang || getLocale(), rate: cfg.voiceRate, voice: cfg.voiceName }
+  let chain = engine.speak(first, opts)
+  for (const sentence of rest) chain = chain.then(() => (live() ? engine.speak(sentence, opts) : undefined))
+  chain = chain.then(() => {
+    if (!live()) return
+    const at = Date.now()
+    for (const title of group.titles) noticeSpokenAt.set(noticeSpeechKey(group, title), at)
+  })
+  ttsChain = chain.then(() => { if (live()) setStopSpeakingVisible(false) })
 }
 
 function wireSpeakButtons(container: ParentNode): void {

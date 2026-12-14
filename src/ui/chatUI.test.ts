@@ -2640,6 +2640,67 @@ describe('data notice lines under replies (Phase 3)', () => {
       })
     })
 
+    it('reads the full text when a visitor opens the line, which then counts as said', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE) && quiet(), 'the reply spoken')
+        // Ten minutes on, the short version would be said again; the
+        // full text read in between counts as said.
+        const realNow = Date.now.bind(Date)
+        const later = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10 * 60 * 1000 + 1)
+        try {
+          spoken.length = 0
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          await until(() => quiet(), 'the text read')
+          // A sentence at a time, as written.
+          expect(spoken).toEqual(['Experimental output.', 'Not for decisions about life or property.'])
+          spoken.length = 0
+          await reply([...OFFER], 'and again?')
+          await finished(cb, 2)
+          await until(() => spoken.includes('Try this one.') && quiet(), 'the second reply spoken')
+          expect(spoken).toEqual(['Try this one.'])
+        } finally {
+          later.mockRestore()
+        }
+      })
+    })
+
+    it('stops reading the text when the visitor closes the line', async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => { voice!.finishAll(); return spoken.includes(WHERE) && quiet() }, 'the reply spoken')
+        spoken.length = 0
+        const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+        toggle.click()
+        // The first sentence starts in the press itself, as iOS needs.
+        expect(spoken).toEqual(['Experimental output.'])
+        toggle.click()
+        expect(quiet()).toBe(true)
+        // The next answer is spoken, and the rest of the text never is.
+        await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+        await finished(cb, 2)
+        await until(() => { voice!.finishAll(); return spoken.includes('Anything else?') && quiet() }, 'the next answer spoken')
+        expect(spoken).toEqual(['Experimental output.', 'Anything else?'])
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    it('reads nothing on opening the line while Speak replies aloud is off', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        localStorage.setItem('sos-docent-config', JSON.stringify({ voiceAutoSpeak: false }))
+        await reply(OFFER)
+        await finished(cb)
+        document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+        expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+        expect(spoken).toEqual([])
+      })
+    })
+
     it('gives the voice to a reply asked for again while another streams', async () => {
       await withVoice(async (spoken) => {
         const cb = start()
