@@ -432,8 +432,17 @@ void main() {
     // check. uploadMs: every presented frame's upload, which reading the
     // header needs. copyMs: the copy into the array, made only for the
     // first copy of each frame, since held copies are ignored.
+    // headerReadMs: the header's readPixels on its own, timed after the
+    // upload has finished, so it is the readback's round trip and not the
+    // upload's; VolumeAtlas does not finish first, so a frame there pays
+    // roughly uploadMs + headerReadMs. maxFramesSinceShown: the longest
+    // run of presented frames with no timestep completed (VolumeAtlas's
+    // framesSinceShown), the number the "not keeping up" threshold is
+    // set from; framesPerTimestep is what one timestep takes at speed.
     const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, skipped: 0, badHeader: 0,
-                    uploadMs: [], copyMs: [], seekMs: [] }
+                    uploadMs: [], copyMs: [], headerReadMs: [], seekMs: [],
+                    framesSinceShown: 0, maxFramesSinceShown: 0,
+                    framesPerTimestep: L.framesPerStep * L.holdCopies }
     result.video = stats
     const F = L.framesPerStep
     const clipSteps = () => Number.isFinite(v.duration) ? Math.round(v.duration * 30 / (F * L.holdCopies)) : 0
@@ -456,7 +465,12 @@ void main() {
       // one, is what assembly trusts.
       const seq = Math.floor(Math.round(meta.mediaTime * 30) / L.holdCopies)
       let step = Math.floor(seq / F), sub = seq % F, ok = true
-      if (L.header) ({ step, sub, ok } = readHeader())
+      stats.framesSinceShown++
+      if (L.header) {
+        const tr = performance.now();
+        ({ step, sub, ok } = readHeader())
+        stats.headerReadMs.push(performance.now() - tr)
+      }
       if (!ok) stats.badHeader++
       else if (step !== completed) {
         if (step !== assembling) {
@@ -474,6 +488,8 @@ void main() {
             if (completed !== null && n) stats.skipped += Math.max(0, (step - completed - 1 + n) % n - droppedSince)
             droppedSince = 0
             completed = step; assembling = null; stats.steps++
+            stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+            stats.framesSinceShown = 0
             stats.lastStep = step
             stats.lastStepAt = performance.now()
           }
@@ -486,7 +502,7 @@ void main() {
     }
     // A seek starts assembly afresh, or a seek to the timestep last
     // completed would wait on frames it ignores as copies.
-    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0 }
+    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0; stats.framesSinceShown = 0 }
     v.stopRecording = () => { recording = false; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
@@ -546,7 +562,10 @@ void main() {
       lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, dropped timesteps ${v.dropped}, bad headers ${v.badHeader},`
         + ` dropped frames (metadata) ${v.droppedByMetadata},`
         + ` skipped timesteps ${v.skipped}, upload median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms,`
-        + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms`)
+        + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms,`
+        + ` header read median ${median(v.headerReadMs)?.toFixed(2) ?? '—'} ms p95 ${p95(v.headerReadMs)?.toFixed(2) ?? '—'} ms,`
+        + ` longest run without a timestep ${Math.max(v.maxFramesSinceShown, v.framesSinceShown)} frames`
+        + ` (one timestep is ${v.framesPerTimestep})`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
@@ -574,6 +593,11 @@ void main() {
     stats.seekTimeouts = 0
     const keys = ['steps', 'presented', 'dropped', 'skipped', 'badHeader', 'droppedByMetadata']
     const before = Object.fromEntries(keys.map(k => [k, stats[k]]))
+    // The run in progress when the seeks begin is playback's; each seek
+    // then starts a run of its own, and the longest of those is reported
+    // apart, since it includes the decoder's settling after the jump.
+    const playbackMaxRun = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+    stats.maxFramesSinceShown = 0
     for (const k of [7, 2, 10, 4, 9]) {
       if (reported) break
       const t0 = performance.now()
@@ -592,7 +616,10 @@ void main() {
       else stats.seekTimeouts++
     }
     stats.duringSeeks = Object.fromEntries(Object.entries(before).map(([k, n]) => [k, stats[k] - n]))
+    stats.duringSeeks.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
     Object.assign(stats, before)
+    stats.maxFramesSinceShown = playbackMaxRun
+    stats.framesSinceShown = 0
   }
 }
 
@@ -616,8 +643,12 @@ async function report() {
     Object.assign(v, { uploadMedianMs: at(v.uploadMs, 0.5), uploadP95Ms: at(v.uploadMs, 0.95),
                        copyMedianMs: at(v.copyMs, 0.5), copyP95Ms: at(v.copyMs, 0.95),
                        copyMaxMs: v.copyMs.length ? Math.max(...v.copyMs) : null,
+                       headerReadMedianMs: at(v.headerReadMs, 0.5), headerReadP95Ms: at(v.headerReadMs, 0.95),
+                       headerReadMaxMs: v.headerReadMs.length ? Math.max(...v.headerReadMs) : null,
+                       headerReads: v.headerReadMs.length,
+                       maxFramesSinceShown: Math.max(v.maxFramesSinceShown, v.framesSinceShown),
                        seekMedianMs: at(v.seekMs, 0.5) })
-    v.uploadMs = undefined; v.copyMs = undefined
+    v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
   }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result
