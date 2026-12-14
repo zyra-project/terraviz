@@ -24,10 +24,15 @@
 }
 
 /* The whole row is the disclosure button: icon, label, panels and
-   "Read full notice". */
+   "Read full notice". The action takes a line of its own, at the end
+   edge, when beside it the labels would be narrower than about a dozen
+   letters, rather than squeeze them into a column so narrow that a
+   word breaks mid-way: what 200 % text did in a 340 px panel, where
+   the panel keeps its width and the words double. */
 .data-notice-toggle {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: calc(0.5rem * var(--ui-scale));
     inline-size: 100%;
@@ -57,11 +62,15 @@
     }
 }
 
+/* `10em` is the narrowest the labels go beside the action: the
+   longest word a label commonly holds ("EXPERIMENTAL") with room to
+   spare. It is in the button's own text size, so it grows with the
+   words, and the action wraps sooner at large text. */
 .data-notice-labels {
     display: flex;
     flex-direction: column;
     gap: calc(0.2rem * var(--ui-scale));
-    flex: 1;
+    flex: 1 1 10em;
     min-inline-size: 0;
 }
 
@@ -79,10 +88,11 @@
 }
 
 /* Never cut: the label wraps rather than ending in an ellipsis that
-   says something else ("RESEARCH PURPOSES ON…"). */
+   says something else ("RESEARCH PURPOSES ON…"), between words, and
+   inside one only where a single word is wider than the whole line. */
 .data-notice-words {
     min-inline-size: 0;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 /* No tracking: spacing out a joined script (Arabic, Devanagari's
@@ -110,6 +120,8 @@
 
 .data-notice-action {
     flex-shrink: 0;
+    /* At the end edge on a line of its own, as it is beside the labels. */
+    margin-inline-start: auto;
     white-space: nowrap;
     text-decoration: underline;
     text-underline-offset: 2px;
