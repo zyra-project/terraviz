@@ -239,7 +239,9 @@ If you turn Research mode on, we additionally record:
   your query (so we can see common typos and missing datasets without
   ever storing what you actually typed) plus the length and result
   count
-- In VR / AR: gesture types (drag, pinch, zoom, flick) and magnitudes
+- In VR / AR: gesture types (drag, pinch, zoom, flick, pressing one of
+  the floating panel's buttons, pressing a data notice to read it) and
+  magnitudes
 - When you answer a tour quiz question — which numbered option you
   chose, whether it matched the correct answer, and how many
   milliseconds passed between the question being shown and your
@@ -585,6 +587,9 @@ profiling.
 - On desktop, any offline datasets you download (kept in the app's
   local data folder until you delete them)
 - Your telemetry mode preference
+- Which data notices you have already seen, on the page and in VR, as
+  short fingerprints of their wording rather than the words, so a
+  notice opens by itself only the first time you meet it
 - **Visit memory** — the datasets you've opened, and roughly how
   long you spent reading each one. This powers the "Continue
   exploring" row and the "new since your last visit" badge in the

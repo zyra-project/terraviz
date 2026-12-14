@@ -610,9 +610,9 @@ alphabetical layout. Per-event positions:
 
 | Position | Field |
 |---|---|
-| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`). `hud_tap` counts presses on the HUD's buttons and, from 2026-12-13 (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b), on its data notice bar and the notice's text panel alike: a rise in `hud_tap` after that date can be notice presses, not more use of the buttons. It records no action, so the two can't be told apart, and they share the gesture's 30-a-minute throttle |
+| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap` / `notice_tap`). `hud_tap` counts presses on the HUD's buttons. From 2026-12-13 to 2026-12-14 (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b) it also counted presses on the data notice's bar and text panel, which records no action can tell apart, so a rise in `hud_tap` in that window can be notice presses rather than more use of the buttons. From 2026-12-14 (the Phase 3 follow-ups) a notice press is `notice_tap`, with its own 30-a-minute throttle, as every gesture has. A new value in the same position: no column moves, and the schema version is unchanged |
 | `double1` | `client_offset_ms` |
-| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap) |
+| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap and notice_tap) |
 
 #### `browse_search`
 

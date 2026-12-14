@@ -264,7 +264,7 @@ export interface OrbitInteractionEvent extends TelemetryEventBase {
 ```ts
 export interface VrInteractionEvent extends TelemetryEventBase {
   event_type: 'vr_interaction'
-  gesture: 'drag' | 'pinch' | 'thumbstick_zoom' | 'flick_spin' | 'hud_tap'
+  gesture: 'drag' | 'pinch' | 'thumbstick_zoom' | 'flick_spin' | 'hud_tap' | 'notice_tap'
   magnitude: number                // rad/s for rotation, log2 for zoom
 }
 ```

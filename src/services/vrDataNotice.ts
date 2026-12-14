@@ -7,7 +7,10 @@
  * full notice", and a panel above the HUD with the operator's full
  * text, a notice a page. A press on the bar opens or closes the panel;
  * a press on the panel turns to its next page, and on its last closes
- * it.
+ * it. The panel also opens by itself, once per wording, the first time
+ * this browser meets that wording in VR (`openOnFirstSight`): the 2D
+ * strip's first contact happens behind the headset, so it keeps a
+ * memory of its own (the maintainer, 2026-12-14).
  *
  * A bar of its own rather than a line in the HUD's title column: with
  * a video loaded that column is about a third of the HUD wide, too
@@ -45,7 +48,7 @@
 import type * as THREE from 'three'
 import type { DataNoticeIcon } from '../types/data-notice'
 import { drawNoticeIcon, firstStrongDirection, noticeDirection } from '../ui/dataNoticeMarkup'
-import { datasetPhraseNodes, groupNotices, noticeLabel, panelsText, wordingIdentity, type PanelNotice } from '../ui/dataNoticeUI'
+import { datasetPhraseNodes, groupNotices, noticeLabel, panelsText, wordingIdentity, type PanelNotice, type SeenMemory } from '../ui/dataNoticeUI'
 import { isolate } from '../i18n/rtl'
 import { formatNumber } from '../i18n/format'
 import { t } from '../i18n'
@@ -54,6 +57,14 @@ import { t } from '../i18n'
 export interface VrNoticeEntry {
   /** Changes whenever anything drawn for this entry does. */
   key: string
+  /** The wording's short key (`noticeWordingKey`), for the memory of
+   *  wordings already met in VR. */
+  wordingKey: string
+  /** Whether a panel shows this wording for the dataset it holds, not
+   *  only for a picture still up while another loads: only such a
+   *  wording opens the panel on its first sight, as only such a one
+   *  opens the 2D strip. */
+  fresh: boolean
   label: string
   /** Whether the label is the operator's, rather than the app's
    *  default label in the app's own language and direction. */
@@ -98,12 +109,16 @@ export function vrNoticeEntries(
   ]
   return primaryFirst.map((group) => {
     const { notice } = group
+    const identity = wordingIdentity(notice)
     const label = noticeLabel(notice)
     const panels = panelsText(group.slots, panelCount)
     const onlyTheHeadersDataset = group.titles.length === 1 && group.titles[0] === primaryTitle
     const datasets = onlyTheHeadersDataset ? null : datasetsPhrase(group.titles)
+    const fresh = noticed.some(n => !n.lingering && wordingIdentity(n.notice) === identity)
     return {
-      key: [wordingIdentity(notice), notice.icon, label, panels ?? '', datasets ?? ''].join('\u0001'),
+      key: [identity, notice.icon, label, panels ?? '', datasets ?? ''].join('\u0001'),
+      wordingKey: group.key,
+      fresh,
       label,
       operatorLabel: notice.label !== null,
       labelLang: notice.label !== null ? notice.lang : null,
@@ -325,6 +340,17 @@ interface Line {
 
 const spacer = (height: number): Line => ({ text: '', font: '', color: '', dir: 'ltr', lang: null, height, indent: false, gap: true })
 
+/** `line` with an ellipsis after it, its words shortened by whole
+ *  characters until both fit in `maxWidth`: a label cut short, the
+ *  rest of it shown elsewhere. */
+function withEllipsis(ctx: CanvasRenderingContext2D, line: Line, maxWidth: number): Line {
+  ctx.font = line.font
+  const graphemes = segmenter(line.lang, 'grapheme')
+  const chars = graphemes ? Array.from(graphemes.segment(line.text), g => g.segment) : Array.from(line.text)
+  while (chars.length > 1 && ctx.measureText(`${chars.join('').trimEnd()}\u2026`).width > maxWidth) chars.pop()
+  return { ...line, text: `${chars.join('').trimEnd()}\u2026` }
+}
+
 /** An entry's header and datasets lines: the label, with its panels
  *  in a multi-globe layout, and the datasets it covers. */
 function entryHeadLines(ctx: CanvasRenderingContext2D, entry: VrNoticeEntry, size: number, secondSize: number, width: number, layout: Dir): Line[] {
@@ -460,8 +486,7 @@ export function drawNoticeBar(ctx: CanvasRenderingContext2D, entries: readonly V
       entryLines = entryLabelLines(ctx, entry, BAR_LABEL_PX, width, layout)
       if (!fits(entryLines)) {
         while (entryLines.length > 1 && !fits(entryLines)) entryLines.pop()
-        const cut = entryLines[entryLines.length - 1]!
-        entryLines[entryLines.length - 1] = { ...cut, text: `${cut.text}\u2026` }
+        entryLines[entryLines.length - 1] = withEllipsis(ctx, entryLines[entryLines.length - 1]!, width - (BAR_LABEL_PX + 14))
       }
     }
     lines.push(...entryLines)
@@ -507,15 +532,34 @@ export function drawNoticeBar(ctx: CanvasRenderingContext2D, entries: readonly V
   return height
 }
 
+/** Most lines of a notice's label repeated at the top of each page it
+ *  continues on. A label the portal allows takes one or two, and is
+ *  repeated whole; a reader takes a peer's longer one, which can be
+ *  taller than a page, and repeated whole it would leave a continuing
+ *  page no room for the text it heads, and draw past the panel's foot. */
+const REPEATED_LABEL_LINES = 3
+
+/** The pages of the panel, and the page each entry starts on. */
+interface PanelLayout {
+  size: number
+  pages: Line[][]
+  starts: number[]
+}
+
 /** The panel's pages: a notice a page, a long one over several, each
- *  continuing page starting with the notice's label again. The
+ *  continuing page starting with the notice's label again (its first
+ *  lines, `REPEATED_LABEL_LINES`, for a label longer than that). The
  *  datasets it covers flow with its text rather than repeating, so
- *  four long titles cannot fill a page before the text starts. */
-function panelPages(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEntry[], size: number, width: number, room: number, layout: Dir): Line[][] {
+ *  four long titles cannot fill a page before the text starts; so does
+ *  a label taller than a page, which goes on to the next one rather
+ *  than past the panel's foot. */
+function panelPages(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEntry[], size: number, width: number, room: number, layout: Dir): Omit<PanelLayout, 'size'> {
   const pages: Line[][] = []
+  const starts: number[] = []
+  const sum = (lines: readonly Line[]) => lines.reduce((total, line) => total + line.height, 0)
   for (const entry of entries) {
-    const head = [...entryLabelLines(ctx, entry, size, width, layout), spacer(size * 0.3)]
-    const headHeight = head.reduce((sum, line) => sum + line.height, 0)
+    starts.push(pages.length)
+    const label = entryLabelLines(ctx, entry, size, width, layout)
     const datasets = entryDatasetLines(ctx, entry, size, size, width, layout)
     const bodyFont = `400 ${size}px ${FONT_FAMILY}`
     ctx.font = bodyFont
@@ -523,31 +567,68 @@ function panelPages(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEnt
     const body: Line[] = wrapNoticeText(ctx, entry.text, width, entry.lang).map(text => ({
       text, font: bodyFont, color: TEXT, dir, lang: entry.lang, height: size * 1.3, indent: false,
     }))
-    // The first page keeps the datasets right under the label, as
-    // before; the gap after them only where the text follows on the
-    // same page.
-    const head0 = head.slice(0, -1)
-    const flow: Line[] = datasets.length > 0 ? [...datasets, spacer(size * 0.3), ...body] : body
-    let page: Line[] = datasets.length > 0 ? [...head0] : [...head]
-    let used = page.reduce((sum, line) => sum + line.height, 0)
+    // The datasets stay right under the label; the gap goes before the
+    // text.
+    const flow: Line[] = [...label, ...datasets, spacer(size * 0.3), ...body]
+    const repeated = label.length > REPEATED_LABEL_LINES
+      ? [...label.slice(0, REPEATED_LABEL_LINES - 1), withEllipsis(ctx, label[REPEATED_LABEL_LINES - 1]!, width - (size + 14))]
+      : label
+    const head = [...repeated, spacer(size * 0.3)]
+    let page: Line[] = []
+    let used = 0
     let fresh = true
-    for (const line of flow) {
+    flow.forEach((line, i) => {
       const isGap = line.gap === true
       if (used + line.height > room && !fresh) {
         pages.push(page)
-        page = [...head]
-        used = headHeight
+        // Part way through the label, the rest of it goes on with no
+        // label repeated above it.
+        const inLabel = i < label.length
+        page = inLabel ? [] : [...head]
+        used = inLabel ? 0 : sum(head)
         fresh = true
         // A gap that would open the page is already there.
-        if (isGap) continue
+        if (isGap) return
       }
       page.push(line)
       used += line.height
       if (!isGap) fresh = false
-    }
+    })
     pages.push(page)
   }
-  return pages
+  return { pages, starts }
+}
+
+const PANEL_PAD = 40
+/** The corner mark's size, and the room kept clear for it at the
+ *  layout's end edge. */
+const PANEL_MARK = 30
+const PANEL_END_ROOM = PANEL_MARK + 20
+const PANEL_TEXT_W = PANEL_CANVAS_W - PANEL_PAD * 2 - PANEL_END_ROOM
+/** The bottom row the "1/2" counter takes. */
+const PANEL_COUNTER_ROOM = 48
+
+/** The size the panel's words take for these entries, and its pages. */
+function panelLayout(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEntry[], layout: Dir): PanelLayout {
+  // The counter takes the bottom row whenever there is more than one
+  // page, so with more than one notice the size is chosen with that
+  // row taken; one notice has the whole height unless it runs over.
+  const fullRoom = PANEL_CANVAS_H - PANEL_PAD * 2
+  const counted = fullRoom - PANEL_COUNTER_ROOM
+  let size: number = PANEL_SIZES[PANEL_SIZES.length - 1]
+  let laid: Omit<PanelLayout, 'size'> = { pages: [], starts: [] }
+  for (const candidate of PANEL_SIZES) {
+    size = candidate
+    laid = panelPages(ctx, entries, size, PANEL_TEXT_W, entries.length > 1 ? counted : fullRoom, layout)
+    if (laid.pages.length <= entries.length) break
+  }
+  if (laid.pages.length > 1 && entries.length <= 1) laid = panelPages(ctx, entries, size, PANEL_TEXT_W, counted, layout)
+  return { size, ...laid }
+}
+
+/** The page of the panel each entry starts on. */
+export function noticePanelStarts(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEntry[], doc: Document = document): number[] {
+  return panelLayout(ctx, entries, uiDirection(doc)).starts
 }
 
 /**
@@ -561,25 +642,10 @@ export function drawNoticePanel(ctx: CanvasRenderingContext2D, entries: readonly
   const w = PANEL_CANVAS_W
   const h = PANEL_CANVAS_H
   const layout = uiDirection(doc)
-  const pad = 40
-  const mark = 30
-  const endRoom = mark + 20
-  const width = w - pad * 2 - endRoom
-  const counterRoom = 48
-
-  // The counter takes the bottom row whenever there is more than one
-  // page, so with more than one notice the size is chosen with that
-  // row taken; one notice has the whole height unless it runs over.
-  const fullRoom = h - pad * 2
-  const counted = fullRoom - counterRoom
-  let size: number = PANEL_SIZES[PANEL_SIZES.length - 1]
-  let pages: Line[][] = []
-  for (const candidate of PANEL_SIZES) {
-    size = candidate
-    pages = panelPages(ctx, entries, size, width, entries.length > 1 ? counted : fullRoom, layout)
-    if (pages.length <= entries.length) break
-  }
-  if (pages.length > 1 && entries.length <= 1) pages = panelPages(ctx, entries, size, width, counted, layout)
+  const pad = PANEL_PAD
+  const mark = PANEL_MARK
+  const endRoom = PANEL_END_ROOM
+  const { size, pages } = panelLayout(ctx, entries, layout)
   const index = Math.min(Math.max(0, page), pages.length - 1)
 
   ctx.clearRect(0, 0, w, h)
@@ -631,11 +697,19 @@ export interface VrDataNoticeHandle {
   /** The text panel above the HUD. Add it as a child of the HUD's mesh. */
   readonly panel: THREE.Mesh
   /**
-   * The notices on the globes, and whether the HUD is saying the data
-   * did not load, which hides the bar and closes the panel. Redraws
-   * only what changed; the same array again does nothing.
+   * The notices on the globes, whether the HUD is saying the data did
+   * not load, which hides the bar and closes the panel, and whether the
+   * HUD itself shows (the loading scene hides it, and the bar and panel
+   * with it). Redraws only what changed; the same array again does
+   * nothing.
+   *
+   * A wording this browser has not met in VR before, on a globe that
+   * holds its dataset, opens the panel by itself at that notice's first
+   * page, once it can be seen, and is remembered as met (the 2D strip's
+   * first contact, which in VR happens behind the headset). Once per
+   * wording: after that the bar's "Read full notice" opens it.
    */
-  setEntries(entries: readonly VrNoticeEntry[], dataMissing: boolean): void
+  setEntries(entries: readonly VrNoticeEntry[], dataMissing: boolean, shown?: boolean): void
   /** A press on the bar: opens the panel at its first page, or closes it. */
   toggle(): void
   /** A press on the panel: its next page, or closed after the last. */
@@ -681,9 +755,11 @@ function canvasMesh(THREE_: typeof THREE, cw: number, ch: number, width: number,
 /**
  * Builds the bar and the panel, placed for a HUD `hudHeight` metres
  * tall once added as its children: the bar just under it, the panel
- * just over it. Both start hidden.
+ * just over it. Both start hidden. `seen` is the memory of wordings
+ * already met in VR, which decides the panel's first sight; with none,
+ * the panel opens only when pressed.
  */
-export function createVrDataNotice(THREE_: typeof THREE, hudHeight: number): VrDataNoticeHandle {
+export function createVrDataNotice(THREE_: typeof THREE, hudHeight: number, seen: SeenMemory | null = null): VrDataNoticeHandle {
   // The HUD's own render order, so the bar never draws over the tour
   // strip the session puts below it; the open panel draws over the
   // globe and anything behind it.
@@ -692,6 +768,8 @@ export function createVrDataNotice(THREE_: typeof THREE, hudHeight: number): VrD
 
   let entries: readonly VrNoticeEntry[] = []
   let missing = false
+  /** Whether the HUD shows, so a first sight is not spent unseen. */
+  let shownNow = true
   let open = false
   let page = 0
   let pageCount = 1
@@ -707,6 +785,19 @@ export function createVrDataNotice(THREE_: typeof THREE, hudHeight: number): VrD
     panel.mesh.position.set(0, panelFloor + PANEL_HEIGHT_M / 2, 0)
   }
   placePanel()
+
+  /** Opens the panel on a wording met in VR for the first time, at its
+   *  first page, and remembers every such wording on the globes as met.
+   *  Says whether it opened. */
+  function openOnFirstSight(): boolean {
+    if (!seen || !shownNow || missing || entries.length === 0) return false
+    const unseen = entries.filter(entry => entry.fresh && !seen.has(entry.wordingKey))
+    if (unseen.length === 0) return false
+    seen.mark(unseen.map(entry => entry.wordingKey))
+    open = true
+    page = noticePanelStarts(panel.ctx, entries)[entries.indexOf(unseen[0]!)] ?? 0
+    return true
+  }
 
   function render(): void {
     const showing = entries.length > 0 && !missing
@@ -738,15 +829,20 @@ export function createVrDataNotice(THREE_: typeof THREE, hudHeight: number): VrD
   return {
     bar: bar.mesh,
     panel: panel.mesh,
-    setEntries(next, dataMissing) {
-      if (next === entries && dataMissing === missing) return
+    setEntries(next, dataMissing, shown = true) {
+      if (next === entries && dataMissing === missing && shown === shownNow) return
       const changed = keyOf(next) !== keyOf(entries)
+      const missingChanged = dataMissing !== missing
       entries = next
-      if (!changed && dataMissing === missing) return
+      missing = dataMissing
+      shownNow = shown
       // Reworded or different notices start again at the first page.
       if (changed) page = 0
-      missing = dataMissing
-      render()
+      // Checked on every new list, not only a redrawn one: a wording
+      // still on a picture that lingers draws the same as one whose own
+      // dataset has come.
+      const opened = openOnFirstSight()
+      if (changed || missingChanged || opened) render()
     },
     toggle() {
       if (entries.length === 0 || missing) return
