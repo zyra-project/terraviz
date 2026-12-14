@@ -1649,7 +1649,9 @@ function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void
  * In Orbit's voice and language, as the short version is, which need
  * not be the notice's. Not reported as a `voice_interaction`: its
  * `trigger` names an answer read on its own or a reply's speak button,
- * and this is neither.
+ * and this is neither. Nor is Stop during it a barge-in, which counts
+ * an answer cut short: `ttsEmitted` stays false for this session, the
+ * flag the Stop control reads as "an answer was being spoken".
  */
 function readNoticeAloud(group: ChatNoticeGroup, open: boolean): void {
   if (!open) {
@@ -1669,8 +1671,11 @@ function readNoticeAloud(group: ChatNoticeGroup, open: boolean): void {
   noticeReadSession = session
   speakingActive = true
   ttsEngine = engine
-  // Nothing is reported for this session (above).
-  ttsEmitted = true
+  // Nothing is reported for this session (above), and Stop reads this
+  // as no answer having been spoken, so it reports no barge-in either.
+  // Nothing in this session can emit: `pumpSpeech` speaks only into
+  // its own turn's session, and a speak button starts a new one.
+  ttsEmitted = false
   setStopSpeakingVisible(true)
   const live = (): boolean => speakingActive && session === ttsSessionId
   const opts = { lang: cfg.voiceLang || getLocale(), rate: cfg.voiceRate, voice: cfg.voiceName }

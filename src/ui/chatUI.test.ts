@@ -23,6 +23,8 @@ import {
 import type { ChatCallbacks } from './chatUI'
 import type { TtsEngine } from '../services/voiceService'
 import { until } from '../test-utils'
+import { __peek, resetForTests as resetTelemetryForTests } from '../analytics/emitter'
+import { setTier } from '../analytics/config'
 import { loadConfig } from '../services/docentService'
 import {
   clearDegraded,
@@ -2686,6 +2688,35 @@ describe('data notice lines under replies (Phase 3)', () => {
         await finished(cb, 2)
         await until(() => { voice!.finishAll(); return spoken.includes('Anything else?') && quiet() }, 'the next answer spoken')
         expect(spoken).toEqual(['Experimental output.', 'Anything else?'])
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    it('reports no barge-in when a visitor stops the notice being read', async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        resetTelemetryForTests()
+        setTier('research')
+        try {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => spoken.includes('Try this one.'), 'the reply being spoken')
+          // Hands-free, where Stop hands the turn back and counts a barge-in.
+          localStorage.setItem('sos-docent-config', JSON.stringify({ voiceAutoSpeak: true, voiceHandsFree: 'open-mic' }))
+          const bargeIns = () => __peek().filter(e => e.event_type === 'voice_interaction' && e.interrupted === true)
+          const stop = document.getElementById('chat-stop-speaking')!
+          // An answer cut short is one.
+          stop.click()
+          expect(bargeIns()).toHaveLength(1)
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          expect(spoken.at(-1)).toBe('Experimental output.')
+          // The notice cut short is not.
+          stop.click()
+          expect(bargeIns()).toHaveLength(1)
+          expect(__peek().filter(e => e.event_type === 'voice_interaction')).toHaveLength(2)
+        } finally {
+          resetTelemetryForTests()
+        }
       }, (spoken) => (voice ??= slowEngine(spoken)).engine)
     })
 

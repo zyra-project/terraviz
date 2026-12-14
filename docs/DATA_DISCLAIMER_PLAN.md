@@ -697,9 +697,11 @@ change:
   panel are their own `vr_interaction` gesture value, so `hud_tap` is
   back to the HUD's buttons. A new value of an existing field, so no
   positions move and the schema version is unchanged (the
-  maintainer's call); the date is recorded beside the gesture in
+  maintainer's call), so the window in which `hud_tap` also counted
+  notice presses is recorded beside the gesture in
   `docs/ANALYTICS_QUERIES.md`. Each value has its own 30-a-minute cap,
-  as every gesture does.
+  as every gesture does. It counts presses, not reads, and the panel's
+  first sight now takes none.
 - **Orbit reads the full text when the line is opened.** With Speak
   replies aloud on, opening a notice's line under a reply has Orbit's
   voice read the operator's text, a sentence at a time, as written
@@ -710,7 +712,10 @@ change:
   datasets for ten minutes. It is read in Orbit's voice and language,
   as the short version is, which need not be the notice's. Nothing is
   reported for it: `voice_interaction`'s `trigger` names an answer
-  read on its own or a speak button, and this is neither. A screen
+  read on its own or a speak button, and this is neither; and Stop
+  during it is not counted as a barge-in, which means an answer cut
+  short (found by the analytics review, which a first draft got
+  wrong). A screen
   reader also reads the opened text from the chat's log, so a visitor
   running both hears it twice, which predates this.
 - **HUD buttons no longer take a press while the HUD is hidden.** A

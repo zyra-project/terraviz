@@ -303,7 +303,7 @@
       "id": 6,
       "type": "table",
       "title": "VR interaction mix per gesture",
-      "description": "Which gestures carry the bulk of VR navigation? Magnitude semantics vary by gesture (rad/s for drag/pinch/flick, log2 ratio for thumbstick zoom, 1.0 for hud_tap and notice_tap; notice_tap from 2026-12-14, when it split from hud_tap) — read the bars per gesture, not across.",
+      "description": "Which gestures carry the bulk of VR navigation? Magnitude semantics vary by gesture (rad/s for drag/pinch/flick, log2 ratio for thumbstick zoom, 1.0 for hud_tap and notice_tap; notice_tap only since the data notice Phase 3 follow-ups' deploy, before which notice presses counted as hud_tap, see ANALYTICS_QUERIES.md) — read the bars per gesture, not across.",
       "gridPos": {
         "x": 12,
         "y": 24,
