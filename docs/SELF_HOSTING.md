@@ -169,7 +169,7 @@ halfway does not start over.
 
 Plain `npm run setup` never prompts. Without `--with=`,
 `--interactive` asks the first five of these; the last two are added
-only when you name the optional feature that needs them. Setting a
+only when you name an optional feature that needs them. Setting a
 question's environment variable answers it without a prompt, which
 is also how a non-interactive run supplies it. Two questions come
 back on every interactive run unless that variable is set: the Pages
@@ -182,9 +182,9 @@ while left blank.
 | Public hostname | `TERRAVIZ_HOSTNAME` | Always | The address people will visit, for example `terraviz.your-org.org`. Its zone must already be on Cloudflare DNS. Hostname only: no `https://`, no path. |
 | Pages project name | `CLOUDFLARE_PAGES_PROJECT_NAME` | Always; defaults to `terraviz` | The Pages project the node deploys to, which also serves previews at `<name>.pages.dev`. If the account already has a project by this name, setup adopts it instead of creating one, so pick another name unless that project is this node's. |
 | Staff email domain | `TERRAVIZ_STAFF_EMAIL_DOMAIN` | Always | The domain the Access Allow policy matches. Everyone with an address there can reach the publisher portal. Without it no person can sign in. |
-| Auto-approve domains | `TRUSTED_PUBLISHER_DOMAINS` | Always; may be left blank | Comma-separated domains whose sign-ins are approved at once as read-only reviewers. It only sorts people Access already admits and opens nothing on its own. Leave it blank and every sign-in waits for an admin. |
-| R2 public asset origin | `R2_PUBLIC_BASE` | With `--with=r2` | The full origin that will serve the asset bucket, for example `https://assets.your-org.org`. Setup attaches it to R2. Publisher asset uploads need it. |
-| Fork repo | `GITHUB_OWNER` and `GITHUB_REPO` | With `--with=transcode` | Your fork. The prompt takes `owner/repo`; the two variables take the owner and the repository name separately. The publisher API sends a `repository_dispatch` there when someone uploads a video. |
+| Auto-approve domains | `TRUSTED_PUBLISHER_DOMAINS` | Always; may be left blank | Comma-separated domains whose new sign-ins are approved at once as read-only reviewers. It only sorts people Access already admits, and it never changes an account that already exists. It has no say in who becomes admin: on a node with no admin, the first person to open `/publish` becomes one whether or not their domain is listed ([Phase 11](#phase-11--sign-in-and-become-admin)). After that, leave it blank and every new account waits for an admin to approve it. |
+| R2 public asset origin | `R2_PUBLIC_BASE` | With `--with=r2`, `--with=transcode` or `--with=zyra` | The full origin that will serve the asset bucket, for example `https://assets.your-org.org`. The `r2` step (`--only=r2`) attaches it to the bucket. Publisher asset uploads need it, and so do videos and Zyra runs, which publish into the same bucket. |
+| Fork repo | `GITHUB_OWNER` and `GITHUB_REPO` | With `--with=transcode` or `--with=zyra` | Your fork, which hosts `transcode-hls.yml` and `zyra-run.yml`. The prompt takes `owner/repo`; the two variables take the owner and the repository name separately. The publisher API sends a `repository_dispatch` there when someone uploads a video or image sequence, or starts a Zyra workflow run. |
 
 Answers are kept in `.terraviz-setup.json` between runs. Secrets
 never are: the [worksheet](#the-worksheet) marks each one 🔒, and
