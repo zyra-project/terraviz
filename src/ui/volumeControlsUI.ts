@@ -440,7 +440,53 @@ export function renderVolumeLegend(options: VolumeLegendOptions): HTMLElement {
   group.className = 'panel-volume'
   group.appendChild(renderVolumeChip(options))
   if (options.colorbar) group.appendChild(options.colorbar)
+  watchVolumeLegendOverflow(group)
   return group
+}
+
+/**
+ * Whether the stack has more than it shows, which happens at a large
+ * text size. Only then does it scroll, and only then is it a stop for
+ * Tab, named as a region: its captions hold nothing focusable, so with
+ * the chip as the only control a keyboard could not otherwise reach the
+ * text below it (a stack that fits is focusable by pointer only). Only
+ * then does it take the pointer too (the
+ * `panel-volume--scrolls` class), so its scrollbar can be dragged, while
+ * a stack that fits leaves the globe beside its narrower cards alone.
+ */
+export function syncVolumeLegendOverflow(group: HTMLElement): void {
+  const scrolls = group.scrollHeight > group.clientHeight || group.scrollWidth > group.clientWidth
+  group.classList.toggle('panel-volume--scrolls', scrolls)
+  if (scrolls) {
+    group.tabIndex = 0
+    group.setAttribute('role', 'region')
+    group.setAttribute('aria-label', t('volume.legend.region'))
+  } else {
+    // Focusable by pointer but not by Tab, so a click on a caption keeps
+    // focus on the stack, where the open 3D controls stay open
+    // (`keepsOpen`), rather than dropping it to the page.
+    group.tabIndex = -1
+    group.removeAttribute('role')
+    group.removeAttribute('aria-label')
+  }
+}
+
+function watchVolumeLegendOverflow(group: HTMLElement): void {
+  if (typeof ResizeObserver === 'undefined') return
+  // The stack's own box stops growing once it reaches its cap, while its
+  // content goes on, so the cards are watched as well as the stack.
+  const observer = new ResizeObserver(() => {
+    // Replaced wholesale on every change, so a stack taken off the page
+    // stops being watched rather than holding its observer.
+    if (!group.isConnected) {
+      if (group.dataset.watched) observer.disconnect()
+      return
+    }
+    group.dataset.watched = '1'
+    syncVolumeLegendOverflow(group)
+  })
+  observer.observe(group)
+  for (const child of Array.from(group.children)) observer.observe(child)
 }
 
 // --- the controls popover --------------------------------------------
@@ -829,7 +875,9 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
     root.contains(el) ||
     // The globe keeps them open (a drag to tilt focuses its canvas), and
     // a chip toggles them itself.
-    el.closest('.maplibregl-canvas-container, .panel-volume-chip') !== null
+    // A click on the stack around the chip (its scrollbar, a caption)
+    // lands where the globe's would have.
+    el.closest('.maplibregl-canvas-container, .panel-volume') !== null
   root.addEventListener('focusout', (ev) => {
     const to = ev.relatedTarget
     if (to instanceof Element) {

@@ -22,8 +22,8 @@ retrospective inventory and a GEFS-Aerosols listing read off the open
 buckets; open questions settled the same day; Phase 0's offline
 measurements folded in the same day; Phase 1 built and its review items
 settled the same day).
-**Revisit when:** Phase 0's device runs report (desktop Chrome, an
-iPhone, a Quest 3); a first 3D source other
+**Revisit when:** Phase 0's remaining device runs report (desktop
+Chrome and a Quest 3; the iPhone reported 12 December 2026); a first 3D source other
 than HRRR is chosen, RRFS above all, which is to replace HRRR once its
 3D smoke can be fetched from CI; the HEVC 8192×4096 rung
 ([`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
@@ -2230,7 +2230,54 @@ percentile). So for HRRR `nearSurface: 'field'` is `held` in effect: the
 0 m level is level 1 carried down. The planner should notice a
 near-surface record that repeats a level, and record `held`.
 
+### iPhone 16 Pro Max (12 December 2026)
+
+The first device run, from the bundle served off a Windows PC on the
+same Wi-Fi, in Safari and then in Chrome for iOS. Both are WebKit on
+iOS, so the second run is a repeat on the same engine rather than a
+second browser, and it agreed with the first. The raw results are on
+the serving machine, in the bundle's `results/` folder; they are not
+in the repository.
+
+| What | Result | Against |
+|---|---|---|
+| Streams that decode | All four, both 8K HEVC streams among them | — |
+| March, `src=png`, 48 steps at 3× | ~19–20 ms a frame | 16.7 ms for 60 fps: just misses |
+| March, 32 steps at 3× | Holds 60 fps | — |
+| Upload per presented frame, 8K | 100–155 ms | Playback at **5–7 fps** |
+| Upload per presented frame, 4K | — | Playback at 16–20 fps |
+| `F = 2` timesteps dropped by assembly | 0–8 of 40, varying run to run (Chrome for iOS: 1 and 1) | — |
+| Seek, keyframe per timestep (`native8k_g8_key`) | ~632 ms, steady | — |
+| Seek, production cadence (`native8k_g8`) | ~1,200 ms, varying | — |
+| Bad headers | 0 of 376 | — |
+
+What it says, so far as one device can:
+
+- **The march is not the problem on a phone.** 48 steps at full
+  device resolution lands a few milliseconds over a 60 Hz frame, and
+  32 steps fits. A phone's budget is 32–48 steps, or 48 at a lower
+  render scale.
+- **The texture upload is.** An 8K frame costs 100–155 ms to put on
+  the GPU, so an 8K volume presents 5–7 frames a second, whatever the
+  march costs, against 16–20 at 4K. The bundle changes timestep three
+  times a second, so at `F = 1` both keep up with it; what the upload
+  caps is how smooth the globe stays while it plays, and the fastest
+  playback rate a volume can be given. That is the
+  number the native-or-near-native decision turns on for phones, and
+  it says a phone wants the 4096×2048 rung (or a lower one), not
+  native at 8K.
+- **`F = 2` drops are not a keyframe effect.** They vary from 0 to 8 of
+  40 between runs of the same stream, which is jitter in when frame
+  callbacks land, not the GOP. The threshold at which a volume says it
+  is not keeping up (above) is still owed, and this is the device it
+  will matter on first.
+- **A keyframe per timestep halves seek and steadies it**, as the
+  offline encodes predicted, for the ~1.6× bitrate measured above.
+- **Headers survive the device decoder** as they survived the encode.
+
 ### Still owed on devices
+
+The iPhone is done (above). Desktop Chrome and the Quest 3 are owed.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
@@ -2253,7 +2300,8 @@ page as `native8k_g8_key` for the devices to time them.
 **The device bundle.** `python3 scripts/volume-spike/spike.py page
 --bundle` zips the page, its seven runs and its server into
 `out/volume-spike-devices.zip` (23 MB), which needs nothing but
-Python 3: unzip it on a machine the devices can reach, run
+Python 3 (the bundle's server ran on 3.11; building the bundle needs
+3.11 or newer, with the libraries `spike.py` lists): unzip it on a machine the devices can reach, run
 `python3 serve.py`, open the address it prints on each device, name the
 device and press **Run all**. Each run posts its result back to the
 server, since over plain HTTP on a LAN the browser withholds the
