@@ -2893,6 +2893,37 @@ describe('processMessage — backend tool round-trip', () => {
     })
     expect(JSON.stringify(round2Messages)).not.toContain(injected)
   })
+
+  it('writes [RELEVANT DATASETS] from the listed fields, and survives a malformed hit', async () => {
+    // A `categories` that is not a list used to reach `.join` and throw
+    // before the retry loop, skipping the local-engine fallback.
+    const { streamChat } = await import('./llmProvider')
+    const mockedStream = vi.mocked(streamChat)
+    let round1Messages: any[] | null = null
+    mockedStream.mockImplementation(async function* (msgs) {
+      round1Messages = [...msgs]
+      yield { type: 'delta' as const, text: 'Try the hurricane tracks.' }
+      yield { type: 'done' as const }
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({
+        datasets: [
+          { id: 'DS_HURR', title: 'Atlantic Hurricane Tracks', abstract_snippet: 'A.', categories: 'Atmosphere', peer_id: 'local', score: 0.9 },
+          { id: { injected: true }, title: 'Not an id' },
+        ],
+      }), { status: 200 }),
+    )
+
+    const chunks: DocentStreamChunk[] = []
+    for await (const c of processMessage('hurricane', [], datasets, null, baseConfig)) chunks.push(c)
+
+    expect(chunks.some(c => c.type === 'done')).toBe(true)
+    const user = round1Messages!.find((m: any) => m.role === 'user')
+    const text = typeof user.content === 'string' ? user.content : ''
+    expect(text).toContain('[RELEVANT DATASETS')
+    expect(text).toContain('- DS_HURR | Atlantic Hurricane Tracks |  | A.')
+    expect(text).not.toContain('Not an id')
+  })
 })
 
 describe('processMessage — §A6 value tools', () => {

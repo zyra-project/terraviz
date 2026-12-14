@@ -27,7 +27,7 @@ import { parseIntent, generateResponse, searchDatasets, evaluateAutoLoad } from 
 import { clearDegraded as clearDegradedState, markDegraded as markDegradedState } from './docentDegradedState'
 import { withdrawOrbit } from './orbitAvailability'
 import { apiFetch } from './catalogSource'
-import { forModel } from './docentModelFields'
+import { isModelTool, searchHitsForPrompt, toolResultMessage } from './docentModelFields'
 import { ensureLoaded as ensureQALoaded, getRelevantQA } from './qaService'
 import { resolveRegion, boundsToGeoJSON } from '../data/regions'
 import { resolveFrameQuery } from '../utils/frames'
@@ -1700,14 +1700,13 @@ export async function* processMessage(
     const approvedEvents = await fetchApprovedEvents()
 
     let preSearchContext = ''
-    if (preSearchHits.length > 0) {
-      const lines = preSearchHits.map(h => {
+    // Only the fields on `search_datasets`'s list reach the block
+    // (`docentModelFields.ts`), as they would a `tool` message.
+    const preSearchRows = searchHitsForPrompt(preSearchResult)
+    if (preSearchRows.length > 0) {
+      const lines = preSearchRows.map(h => {
         const cats = h.categories.join(', ')
-        const snippet = h.abstract_snippet
-          ? h.abstract_snippet.length > 200
-            ? h.abstract_snippet.slice(0, 200) + '…'
-            : h.abstract_snippet
-          : ''
+        const snippet = h.snippet.length > 200 ? h.snippet.slice(0, 200) + '…' : h.snippet
         return `- ${h.id} | ${h.title} | ${cats} | ${snippet}`
       })
       preSearchContext =
@@ -2016,17 +2015,11 @@ export async function* processMessage(
                 break
 
               case 'tool_call':
-                if (
-                  chunk.call.name === 'search_catalog' ||
-                  chunk.call.name === 'search_datasets' ||
-                  chunk.call.name === 'list_featured_datasets' ||
-                  chunk.call.name === 'search_events' ||
-                  chunk.call.name === 'probe_value' ||
-                  chunk.call.name === 'summarize_region' ||
-                  chunk.call.name === 'find_extremum'
-                ) {
+                if (isModelTool(chunk.call.name)) {
                   // All discovery tools need a tool-result message sent back
                   // to the LLM — queue for the end-of-round dispatch below.
+                  // Only a tool with a list of the fields the model may see
+                  // (`MODEL_TOOLS`, `docentModelFields.ts`) is queued.
                   pendingSearchCalls.push(chunk.call)
                 } else if (chunk.call.name === 'load_dataset') {
                   const args = chunk.call.arguments as { dataset_id?: string; dataset_title?: string }
@@ -2237,11 +2230,7 @@ export async function* processMessage(
               logger.info(
                 `[Docent] search_datasets("${String(call.arguments.query ?? '')}") → ${result.datasets.length} result(s)`,
               )
-              conversationMessages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: JSON.stringify(forModel('search_datasets', result)),
-              })
+              conversationMessages.push(toolResultMessage(call.id, 'search_datasets', result))
             } else if (call.name === 'list_featured_datasets') {
               const result = await executeListFeaturedDatasets(call.arguments, cfg)
               for (const hit of result.datasets) {
@@ -2253,11 +2242,7 @@ export async function* processMessage(
                 })
               }
               logger.info(`[Docent] list_featured_datasets → ${result.datasets.length} result(s)`)
-              conversationMessages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: JSON.stringify(forModel('list_featured_datasets', result)),
-              })
+              conversationMessages.push(toolResultMessage(call.id, 'list_featured_datasets', result))
             } else if (
               call.name === 'probe_value' ||
               call.name === 'summarize_region' ||
@@ -2282,11 +2267,7 @@ export async function* processMessage(
               // Only the listed fields go back (`docentModelFields.ts`):
               // `scope`, `datasetId`, `pinLabel` and the bare numbers
               // are the app's, and stay here.
-              conversationMessages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: JSON.stringify(forModel(call.name, result)),
-              })
+              conversationMessages.push(toolResultMessage(call.id, call.name, result))
               const resultScope = (result as { scope?: ResolvedScope }).scope
               // §A6 — offer to open Analyze on the region just measured.
               // Chat cannot draw a chart, so the chip hands the same
@@ -2322,21 +2303,13 @@ export async function* processMessage(
               // for this turn — no network, works on any deploy.
               const result = executeSearchEvents(call.arguments, approvedEvents)
               logger.info(`[Docent] search_events("${String(call.arguments.query ?? '')}") → ${result.events.length} result(s)`)
-              conversationMessages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: JSON.stringify(forModel('search_events', result)),
-              })
+              conversationMessages.push(toolResultMessage(call.id, 'search_events', result))
             } else {
               // Legacy in-process search_catalog.
               const results = executeSearchCatalog(call.arguments, datasets)
               searchResultsThisAttempt.push(...results)
               logger.info(`[Docent] search_catalog("${String(call.arguments.query ?? '')}") → ${results.length} result(s)`)
-              conversationMessages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                content: JSON.stringify(forModel('search_catalog', results)),
-              })
+              conversationMessages.push(toolResultMessage(call.id, 'search_catalog', results))
             }
           }
         }

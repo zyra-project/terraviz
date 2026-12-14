@@ -550,13 +550,21 @@ Orbit and 3b VR. Where the code settled something, or differs from
   tool result goes into the model's input through `forModel`
   (`docentModelFields.ts`), which copies the fields listed for that
   tool and drops the rest, so a field added later stays out until
-  someone lists it. It replaced a strip of named fields from the
+  someone lists it. That covers every `tool` message and the
+  `[RELEVANT DATASETS]` block, the search the app runs before the
+  model's first round. It replaced a strip of named fields from the
   value tools' results, which the 3a security review suggested
   turning round, and also covers the search and featured tools, which
   had passed the node's JSON to the model whole. Each list is the
   shape the system prompt already describes, so the prompt is
   unchanged. The one field that stopped reaching the model is the
-  search tool's `degraded` flag, which is for the app.
+  search tool's `degraded` flag, which is for the app. Not covered,
+  and found by the review: the injected blocks and the system prompt's
+  Current View write catalog text in raw, so a title holding a newline
+  and `]` can close its block and open a fake one. Every Orbit tool is
+  a UI action checked against the catalog, so the risk is a false
+  statement in Orbit's voice, not a write; it grows with peer rows
+  (Phase 2), so it is tracked separately.
 - **The prompt is unchanged**, so the Communications Clearance route
   for a prompt change does not fire, and no new LLM call is made.
 - **Spoken replies say the short version** (the maintainer,
