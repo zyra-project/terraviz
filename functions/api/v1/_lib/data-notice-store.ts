@@ -270,7 +270,7 @@ export async function readPublishNoticeState(
 
 /** Whether `id` names an entry a write may assign. An entry marked
  *  `unreadable` shows visitors nothing, so assigning it would take a
- *  notice off where the removal gate cannot see it (found in review;
+ *  notice off where the change gate cannot see it (found in review;
  *  the maintainer chose to refuse it, 2026-12-09). One marked
  *  `unknown-icon` is shown, and may be assigned. */
 export async function readNoticeEntryState(db: D1Database, id: string): Promise<NoticeEntryState> {

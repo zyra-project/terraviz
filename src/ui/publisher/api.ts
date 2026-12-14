@@ -308,7 +308,7 @@ export async function publisherSend<T>(
   if (res.status === 403) {
     // A 403 is field-shaped when the refusal is about one field the
     // caller may not set: `legacy_id`, or taking a data notice off a
-    // dataset (`data_notice_id`, `forbidden`), which the form shows
+    // dataset or replacing it (`data_notice_id`, `forbidden`), which the form shows
     // beside its select. Any other 403 (`{ error, message }`, a role
     // the route refuses outright) keeps the generic server path, with
     // its status and body, as before.
