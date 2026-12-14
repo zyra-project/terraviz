@@ -32,12 +32,15 @@
  *        (`docs/DATA_DISCLAIMER_PLAN.md`). Field errors on
  *        `data_notice_id`: 400 `unknown` (no such entry) or
  *        `unreadable` (an entry that shows visitors nothing); 403
- *        `forbidden` for "none" while the node shows its default on
- *        undecided datasets, unless an editor or admin signed in as
- *        themselves sends it (a service token never may); 409
- *        `concurrent_update` when that default changed between the
- *        server's own read and its write in this request, where
- *        nothing is written and sending it again is safe. 503
+ *        `forbidden` for "none", or any entry but the default, while
+ *        the node shows its default on undecided datasets, since that
+ *        takes it off or replaces it, unless an editor or admin signed
+ *        in as themselves sends it (a service token never may;
+ *        question 18); when that default changed between the server's
+ *        own read and its write in this request, nothing is written,
+ *        403 `forbidden` if the choice now takes off or replaces what
+ *        the dataset shows, else 409 `concurrent_update`, and sending
+ *        it again is safe. 503
  *        `migration_missing` for a choice on a node without 0062.
  *
  * Both routes assume the publish middleware has already attached

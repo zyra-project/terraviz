@@ -11,8 +11,9 @@
  * read stays undecided; an unknown notice id is a field error and a
  * database without 0062 refuses a choice rather than failing on a
  * column; the decision is stamped (when and who) only when it changes;
- * only an editor or admin may take a notice off a dataset, including the
- * default an undecided dataset shows, and a service token never may,
+ * only an editor or admin may take a notice off a dataset or replace it
+ * with another, including the default an undecided dataset shows, and a
+ * service token never may (question 18),
  * with the same rule held in the write against a notice assigned since
  * the read; an entry that shows visitors nothing may not be assigned,
  * though a row holding one may be sent back as it was; the dataset's audit row carries the old and
@@ -267,10 +268,11 @@ describe('choosing a notice on create', () => {
       ok: true,
     })
     // An icon this build does not draw is shown with the default one,
-    // so the entry still shows visitors something.
+    // so the entry still shows visitors something. Replacing the notice
+    // the dataset holds is an editor's (question 18).
     addNotice(sqlite, 'NEW')
     sqlite.prepare(`UPDATE data_notices SET icon = 'sparkle' WHERE id = 'NEW'`).run()
-    expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'NEW' })).toMatchObject({ ok: true })
+    expect(await updateDataset(env as never, EDITOR, id, { data_notice_id: 'NEW' })).toMatchObject({ ok: true })
     expect(noticeColumns(sqlite, id).data_notice_id).toBe('NEW')
   })
 
@@ -306,11 +308,25 @@ describe('choosing a notice on create', () => {
     expect(datasets()).toEqual({ n: 0 })
 
     // An editor may take it off, but the audit row would say nothing was
-    // shown before; so may a choice of a notice, for the same reason.
+    // shown before; so may an editor's choice of a notice, for the same
+    // reason, and an author's choice of the default that came on.
     setUndecided(sqlite, 'none')
     expect(await createDataset(concurrent(turnOn) as never, EDITOR, { ...DRAFT, data_notice_id: 'none' })).toMatchObject(conflict)
     setUndecided(sqlite, 'none')
-    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject(conflict)
+    expect(await createDataset(concurrent(turnOn) as never, EDITOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject(conflict)
+    setUndecided(sqlite, 'none')
+    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D1' })).toMatchObject(conflict)
+    expect(datasets()).toEqual({ n: 0 })
+
+    // An author's choice of another notice was allowed when read, since
+    // nothing showed; by the insert the default shows, and an author may
+    // not replace it (question 18).
+    setUndecided(sqlite, 'none')
+    expect(await createDataset(concurrent(turnOn) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D2' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
     expect(datasets()).toEqual({ n: 0 })
 
     // Read with D1 as the default, inserted after it moved to D2. Its
@@ -322,6 +338,16 @@ describe('choosing a notice on create', () => {
     for (const table of ['dataset_categories', 'dataset_keywords', 'dataset_tags']) {
       expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(), table).toEqual({ n: 0 })
     }
+
+    // An author keeping the default it read, D1, inserted after the
+    // default moved to D2: D1 would now replace what shows (question 18).
+    sqlite.exec("UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D1'")
+    expect(await createDataset(concurrent(moveDefault) as never, AUTHOR, { ...DRAFT, data_notice_id: 'D1' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
+    expect(datasets()).toEqual({ n: 0 })
 
     // A create that makes no choice is not held: it records nothing.
     const turnOff = "UPDATE node_settings SET data_notice_undecided = 'none'"
@@ -371,9 +397,9 @@ describe('changing the choice on update', () => {
     expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_decided_at: OLD, data_notice_decided_by: EDITOR.id })
     expect(noticeColumns(sqlite, id).updated_at).not.toBe(OLD)
 
-    const changed = await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'N2' })
+    const changed = await updateDataset(env as never, ADMIN, id, { data_notice_id: 'N2' })
     expect(changed).toMatchObject({ ok: true, dataNotice: { from: 'N1', to: 'N2' } })
-    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: 'N2', data_notice_decided_by: AUTHOR.id })
+    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: 'N2', data_notice_decided_by: ADMIN.id })
     expect(noticeColumns(sqlite, id).data_notice_decided_at).toMatch(ISO)
     expect(noticeColumns(sqlite, id).data_notice_decided_at).not.toBe(OLD)
 
@@ -399,21 +425,31 @@ describe('changing the choice on update', () => {
     expect(noticeColumns(sqlite, id).data_notice_decided_at).toMatch(ISO)
   })
 
-  it('lets only an editor or admin take a notice off a dataset, by null or by none', async () => {
+  it('lets only an editor or admin take a notice off a dataset, by null or by none, or replace it', async () => {
     const { sqlite, env } = setup()
     addNotice(sqlite, 'N1')
     addNotice(sqlite, 'N2')
     const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
-    for (const off of [null, 'none']) {
-      expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: off })).toMatchObject({
-        ok: false,
-        status: 403,
-        errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    // Replacing a notice with another trades a strict one for a milder
+    // one as surely as taking it off (question 18), and a service token
+    // could do it across the catalog.
+    for (const who of [AUTHOR, SERVICE]) {
+      for (const change of [null, 'none', 'N2']) {
+        expect(await updateDataset(env as never, who, id, { data_notice_id: change }), `${who.role} ${change}`).toMatchObject({
+          ok: false,
+          status: 403,
+          errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+        })
+      }
+    }
+    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: 'N1', data_notice_decided_by: AUTHOR.id })
+    for (const who of [EDITOR, ADMIN]) {
+      sqlite.prepare("UPDATE datasets SET data_notice_id = 'N1' WHERE id = ?").run(id)
+      expect(await updateDataset(env as never, who, id, { data_notice_id: 'N2' })).toMatchObject({
+        ok: true,
+        dataNotice: { from: 'N1', to: 'N2', shownBefore: 'N1' },
       })
     }
-    expect(noticeColumns(sqlite, id).data_notice_id).toBe('N1')
-    // Changing it to another notice is an author's to make.
-    expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'N2' })).toMatchObject({ ok: true })
     for (const who of [EDITOR, ADMIN]) {
       for (const off of [null, 'none']) {
         sqlite.prepare("UPDATE datasets SET data_notice_id = 'N1' WHERE id = ?").run(id)
@@ -428,6 +464,72 @@ describe('changing the choice on update', () => {
     for (const off of [null, 'none']) {
       expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: off })).toMatchObject({ ok: true })
     }
+  })
+
+  it('lets anyone who may edit a dataset give it a notice where none shows, or keep the one it shows', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'D', { isDefault: true })
+    addNotice(sqlite, 'N2')
+    // Undecided, with no default shown: nothing shows, so a notice adds one.
+    const undecided = await make(env, AUTHOR)
+    expect(await updateDataset(env as never, AUTHOR, undecided, { data_notice_id: 'N2' })).toMatchObject({
+      ok: true,
+      dataNotice: { from: 'undecided', to: 'N2', shownBefore: null },
+    })
+    // Marked No notice: the same.
+    const none = await make(env, AUTHOR, { data_notice_id: 'none' })
+    expect(await updateDataset(env as never, SERVICE, none, { data_notice_id: 'D' })).toMatchObject({ ok: true })
+
+    // Undecided while the default shows: choosing the default records
+    // what visitors already see; choosing another replaces it.
+    setUndecided(sqlite, 'default')
+    const shown = await make(env, AUTHOR)
+    expect(await updateDataset(env as never, AUTHOR, shown, { data_notice_id: 'N2' })).toMatchObject({ ok: false, status: 403 })
+    expect(noticeColumns(sqlite, shown)).toMatchObject({ data_notice_id: null, data_notice_decided_at: null })
+    expect(await updateDataset(env as never, AUTHOR, shown, { data_notice_id: 'D' })).toMatchObject({
+      ok: true,
+      dataNotice: { from: 'undecided', to: 'D', shownBefore: 'D' },
+    })
+
+    // On create the same, since a new dataset shows the default.
+    expect(await createDataset(env as never, AUTHOR, { ...DRAFT, data_notice_id: 'N2' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
+    expect(await createDataset(env as never, SERVICE, { ...DRAFT, data_notice_id: 'N2' })).toMatchObject({ ok: false, status: 403 })
+    expect(await createDataset(env as never, AUTHOR, { ...DRAFT, data_notice_id: 'D' })).toMatchObject({ ok: true })
+    // What import-snapshot --data-notice=<default> sends.
+    expect(await createDataset(env as never, SERVICE, { ...DRAFT, data_notice_id: 'D' })).toMatchObject({ ok: true })
+    expect(await createDataset(env as never, EDITOR, { ...DRAFT, data_notice_id: 'N2' })).toMatchObject({ ok: true })
+  })
+
+  it('counts an unreadable entry as shown: an author may not replace it, an editor may', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N2')
+    const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
+    sqlite.prepare(`UPDATE data_notices SET text = 'two' || char(10) || 'lines' WHERE id = 'N1'`).run()
+    // It shows visitors nothing, but the gate errs toward keeping a
+    // notice, so repairing it is an admin's (the library) or an editor's.
+    expect(await updateDataset(env as never, AUTHOR, id, { data_notice_id: 'N2' })).toMatchObject({
+      ok: false,
+      status: 403,
+      errors: [{ field: 'data_notice_id', code: 'forbidden' }],
+    })
+    expect(noticeColumns(sqlite, id).data_notice_id).toBe('N1')
+    expect(await updateDataset(env as never, EDITOR, id, { data_notice_id: 'N2' })).toMatchObject({
+      ok: true,
+      dataNotice: { from: 'N1', to: 'N2', shownBefore: 'N1' },
+    })
+
+    // The same for an unreadable default on an undecided dataset.
+    addNotice(sqlite, 'D', { isDefault: true })
+    sqlite.prepare(`UPDATE data_notices SET text = 'two' || char(10) || 'lines' WHERE id = 'D'`).run()
+    setUndecided(sqlite, 'default')
+    const undecided = await make(env, AUTHOR)
+    expect(await updateDataset(env as never, AUTHOR, undecided, { data_notice_id: 'N2' })).toMatchObject({ ok: false, status: 403 })
+    expect(await createDataset(env as never, SERVICE, { ...DRAFT, data_notice_id: 'N2' })).toMatchObject({ ok: false, status: 403 })
   })
 
   it('refuses a service token taking a notice off a dataset that exists', async () => {
@@ -471,6 +573,77 @@ describe('changing the choice on update', () => {
     const defaulting = raceBefore(env, sqlite, 'UPDATE datasets SET', "UPDATE node_settings SET data_notice_undecided = 'default'")
     expect(await updateDataset(defaulting as never, AUTHOR, id, { data_notice_id: 'none' })).toMatchObject({ ok: false, status: 403 })
     expect(noticeColumns(sqlite, id).data_notice_decided_at).toBeNull()
+  })
+
+  it('holds the rule in the write: a notice assigned since the read is not replaced by an author', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N2')
+    const id = await make(env, AUTHOR)
+    const assign = `UPDATE datasets SET data_notice_id = 'N1' WHERE id = '${id}'`
+    // Read showing nothing, so the author's N2 was allowed; by the write,
+    // N1 shows, and an author may not replace it.
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', assign) as never, AUTHOR, id, { data_notice_id: 'N2' }),
+    ).toMatchObject({ ok: false, status: 403, errors: [{ field: 'data_notice_id', code: 'forbidden' }] })
+    expect(noticeColumns(sqlite, id)).toMatchObject({ data_notice_id: 'N1', data_notice_decided_at: null })
+
+    // Choosing the notice that came to show passes the gate, but the
+    // choice was judged against what was read, so it is a conflict.
+    sqlite.prepare('UPDATE datasets SET data_notice_id = NULL WHERE id = ?').run(id)
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', assign) as never, AUTHOR, id, { data_notice_id: 'N1' }),
+    ).toMatchObject({ ok: false, status: 409, errors: [{ field: 'data_notice_id', code: 'concurrent_update' }] })
+
+    // An editor racing the same assignment gets the conflict, not a refusal.
+    sqlite.prepare('UPDATE datasets SET data_notice_id = NULL WHERE id = ?').run(id)
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', assign) as never, EDITOR, id, { data_notice_id: 'N2' }),
+    ).toMatchObject({ ok: false, status: 409 })
+  })
+
+  it('refuses an author keeping what it read once that has changed, rather than putting it back', async () => {
+    const { sqlite, env } = setup()
+    addNotice(sqlite, 'N1')
+    addNotice(sqlite, 'N3')
+    const id = await make(env, AUTHOR, { data_notice_id: 'N1' })
+    // The form sends N1 back as read; an admin replaces it with N3 first.
+    // Before question 18 that was a 409 whose retry restored N1.
+    const replace = `UPDATE datasets SET data_notice_id = 'N3' WHERE id = '${id}'`
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', replace) as never, AUTHOR, id, {
+        title: 'Raced',
+        data_notice_id: 'N1',
+      }),
+    ).toMatchObject({ ok: false, status: 403, errors: [{ field: 'data_notice_id', code: 'forbidden' }] })
+    expect(noticeColumns(sqlite, id).data_notice_id).toBe('N3')
+    expect(sqlite.prepare('SELECT title FROM datasets WHERE id = ?').get(id)).toEqual({ title: DRAFT.title })
+
+    // An undecided dataset kept on the default D1 it read, written after
+    // the default moved to D2: D1 would replace what shows.
+    addNotice(sqlite, 'D1', { isDefault: true })
+    addNotice(sqlite, 'D2')
+    setUndecided(sqlite, 'default')
+    const undecided = await make(env, AUTHOR)
+    const moveDefault = "UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D2'"
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', moveDefault) as never, AUTHOR, undecided, {
+        data_notice_id: 'D1',
+      }),
+    ).toMatchObject({ ok: false, status: 403 })
+    expect(noticeColumns(sqlite, undecided).data_notice_decided_at).toBeNull()
+
+    // Turned off instead, nothing shows by the write, so D1 adds a
+    // notice and the gate passes; what was read changed, so it is a
+    // conflict and safe to send again.
+    sqlite.exec("UPDATE data_notices SET is_default = 0; UPDATE data_notices SET is_default = 1 WHERE id = 'D1'")
+    const turnOff = "UPDATE node_settings SET data_notice_undecided = 'none'"
+    expect(
+      await updateDataset(raceBefore(env, sqlite, 'UPDATE datasets SET', turnOff) as never, AUTHOR, undecided, {
+        data_notice_id: 'D1',
+      }),
+    ).toMatchObject({ ok: false, status: 409, errors: [{ field: 'data_notice_id', code: 'concurrent_update' }] })
+    expect(await updateDataset(env as never, AUTHOR, undecided, { data_notice_id: 'D1' })).toMatchObject({ ok: true })
   })
 
   it('answers 404 for a dataset deleted between the read and a guarded write', async () => {

@@ -765,6 +765,7 @@ describe('runImportSnapshot --update-existing (3b/C)', () => {
 })
 
 const NOTICE = { id: '01JNOTICE0000000000000000A', label: 'RESEARCH PURPOSES ONLY', isDefault: false }
+const OTHER = { id: '01JNOTICE0000000000000000B', label: 'PROVISIONAL DATA', isDefault: false }
 
 describe('runImportSnapshot --data-notice', () => {
   it('gives every created row the notice, and none means No notice', async () => {
@@ -783,41 +784,59 @@ describe('runImportSnapshot --data-notice', () => {
     }
   })
 
-  it('refuses none up front for a service token or an author while the node shows its default, and lets an admin', async () => {
-    const shown = { notices: [{ ...NOTICE, isDefault: true }], undecided: 'default' as const }
+  it('refuses none or another notice up front for a service token or an author while the node shows its default, and lets an admin', async () => {
+    const shown = { notices: [{ ...NOTICE, isDefault: true }, OTHER], undecided: 'default' as const }
     for (const role of ['service', 'author'] as const) {
-      const refused = fakeClient({ ...shown, role })
-      const { ctx, err } = makeCtx(refused.client, { 'data-notice': 'none' })
-      expect(await runImportSnapshot(ctx), role).toBe(3)
-      expect(refused.handles.createDataset).not.toHaveBeenCalled()
-      expect(err.text()).toContain(`shows its default data notice (${NOTICE.label})`)
-      expect(err.text()).toContain('never a service token')
-      expect(err.text()).toContain('Import without --data-notice instead')
+      for (const [flag, said, assign] of [
+        ['none', 'marking new rows No notice would take it off', 'assign them No notice'],
+        [OTHER.id, `giving new rows "${OTHER.label}" (${OTHER.id}) would replace it`, `assign them ${OTHER.label}`],
+      ] as const) {
+        const refused = fakeClient({ ...shown, role })
+        const { ctx, err } = makeCtx(refused.client, { 'data-notice': flag })
+        expect(await runImportSnapshot(ctx), `${role} ${flag}`).toBe(3)
+        expect(refused.handles.createDataset).not.toHaveBeenCalled()
+        expect(err.text()).toContain(`shows its default data notice (${NOTICE.label})`)
+        expect(err.text()).toContain(said)
+        expect(err.text()).toContain('never a service token')
+        expect(err.text()).toContain('Import without --data-notice instead')
+        expect(err.text()).toContain(assign)
+      }
+
+      // Naming the default itself keeps what shows, so it is never
+      // refused, and who is asking is not asked.
+      const keep = fakeClient({ ...shown, role })
+      expect(await runImportSnapshot(makeCtx(keep.client, { 'data-notice': NOTICE.id }).ctx), role).toBe(0)
+      expect(keep.handles.createDataset).toHaveBeenCalledTimes(2)
+      expect(keep.handles.me).not.toHaveBeenCalled()
     }
 
-    const admin = fakeClient({ ...shown, role: 'admin' })
-    expect(await runImportSnapshot(makeCtx(admin.client, { 'data-notice': 'none' }).ctx)).toBe(0)
-    expect(admin.handles.createDataset).toHaveBeenCalledTimes(2)
+    for (const flag of ['none', OTHER.id]) {
+      const admin = fakeClient({ ...shown, role: 'admin' })
+      expect(await runImportSnapshot(makeCtx(admin.client, { 'data-notice': flag }).ctx), flag).toBe(0)
+      expect(admin.handles.createDataset).toHaveBeenCalledTimes(2)
 
-    // With the default off, nothing shows on a new row, so the token may,
-    // and who is asking is not asked.
-    const off = fakeClient({ notices: [{ ...NOTICE, isDefault: true }] })
-    expect(await runImportSnapshot(makeCtx(off.client, { 'data-notice': 'none' }).ctx)).toBe(0)
-    expect(off.handles.createDataset).toHaveBeenCalledTimes(2)
-    expect(off.handles.me).not.toHaveBeenCalled()
+      // With the default off, nothing shows on a new row, so the token may,
+      // and who is asking is not asked.
+      const off = fakeClient({ notices: [{ ...NOTICE, isDefault: true }, OTHER], role: 'service' })
+      expect(await runImportSnapshot(makeCtx(off.client, { 'data-notice': flag }).ctx), flag).toBe(0)
+      expect(off.handles.createDataset).toHaveBeenCalledTimes(2)
+      expect(off.handles.me).not.toHaveBeenCalled()
+    }
   })
 
-  it('leaves none to the node when it cannot read who is asking, or the node settings', async () => {
-    const shown = { notices: [{ ...NOTICE, isDefault: true }], undecided: 'default' as const }
-    const noMe = fakeClient({ ...shown, meError: true })
-    expect(await runImportSnapshot(makeCtx(noMe.client, { 'data-notice': 'none' }).ctx)).toBe(0)
-    expect(noMe.handles.me).toHaveBeenCalled()
-    expect(noMe.handles.createDataset).toHaveBeenCalledTimes(2)
+  it('leaves none or another notice to the node when it cannot read who is asking, or the node settings', async () => {
+    const shown = { notices: [{ ...NOTICE, isDefault: true }, OTHER], undecided: 'default' as const }
+    for (const flag of ['none', OTHER.id]) {
+      const noMe = fakeClient({ ...shown, meError: true })
+      expect(await runImportSnapshot(makeCtx(noMe.client, { 'data-notice': flag }).ctx), flag).toBe(0)
+      expect(noMe.handles.me).toHaveBeenCalled()
+      expect(noMe.handles.createDataset).toHaveBeenCalledTimes(2)
 
-    const noSettings = fakeClient({ ...shown, settingsError: true })
-    expect(await runImportSnapshot(makeCtx(noSettings.client, { 'data-notice': 'none' }).ctx)).toBe(0)
-    expect(noSettings.handles.me).not.toHaveBeenCalled()
-    expect(noSettings.handles.createDataset).toHaveBeenCalledTimes(2)
+      const noSettings = fakeClient({ ...shown, settingsError: true })
+      expect(await runImportSnapshot(makeCtx(noSettings.client, { 'data-notice': flag }).ctx), flag).toBe(0)
+      expect(noSettings.handles.me).not.toHaveBeenCalled()
+      expect(noSettings.handles.createDataset).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('refuses a notice that shows visitors nothing before creating a row, and marks it in the list', async () => {
@@ -891,16 +910,23 @@ describe('runImportSnapshot --data-notice', () => {
     expect(await runImportSnapshot(ctx)).toBe(2)
     expect(undecided.handles.createDataset).not.toHaveBeenCalled()
     expect(err.text()).toContain(`default data notice (${NOTICE.label}) can't be read`)
+    expect(err.text()).toContain('Have an admin save the default again')
     expect(err.text()).not.toContain('--data-notice=none')
 
-    // None is still taking it off, and the advice no longer points at
-    // the run just refused.
-    const none = fakeClient({ ...shown, role: 'service' })
-    const refused = makeCtx(none.client, { 'data-notice': 'none' })
-    expect(await runImportSnapshot(refused.ctx)).toBe(3)
-    expect(none.handles.createDataset).not.toHaveBeenCalled()
-    expect(refused.err.text()).toContain("That default can't be read")
-    expect(refused.err.text()).not.toContain('Import without --data-notice instead')
+    // None is still taking it off, and another notice still replaces it
+    // (an unreadable default counts as shown), and the advice points at
+    // neither the run just refused nor the other one.
+    for (const flag of ['none', OTHER.id]) {
+      const swap = fakeClient({ ...shown, notices: [...shown.notices, OTHER], role: 'service' })
+      const refused = makeCtx(swap.client, { 'data-notice': flag })
+      expect(await runImportSnapshot(refused.ctx), flag).toBe(3)
+      expect(swap.handles.createDataset).not.toHaveBeenCalled()
+      expect(refused.err.text()).toContain("That default can't be read")
+      expect(refused.err.text()).toContain('Have an admin save the default again')
+      expect(refused.err.text()).toContain('then re-run without --data-notice')
+      expect(refused.err.text()).not.toContain('Import without --data-notice instead')
+      expect(refused.err.text()).not.toContain('Re-run with --data-notice')
+    }
   })
 
   it('refuses an id the library does not hold, listing what it does', async () => {

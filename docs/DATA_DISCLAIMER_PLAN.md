@@ -75,18 +75,22 @@ wording, the plan now says what the code does:
   ULIDs) for *No notice*, and `null` only takes an assigned notice off
   (recorded as *No notice*); against no assigned notice it changes
   nothing, and on create it leaves the dataset undecided.
-- **The removal gate counts what visitors saw.** Taking a notice off
-  needs an editor or admin when the dataset showed one before the
-  write: its assigned notice, or the default an undecided dataset
-  shows while the option is on, a create included. Without the second
-  half an author could clear the node's default by creating or saving
-  a dataset as *No notice*.
+- **The change gate counts what visitors saw.** Taking a notice off,
+  or replacing it with another library entry, needs an editor or admin
+  when the dataset showed one before the write: its assigned notice,
+  or the default an undecided dataset shows while the option is on, a
+  create included. Without the default an undecided dataset shows, an
+  author could clear the node's default by creating or saving a
+  dataset as *No notice*, or trade it for a milder entry. Giving a
+  dataset a notice where none showed, or keeping the one it shows, is
+  open to anyone who may edit it. It was the removal gate until question 18 (2026-12-13) extended it
+  to swaps, and the decisions recorded before that keep the old name.
 - **A write holds the notice it read.** An update's `WHERE` requires
   the dataset's choice and the notice it shows to be what the route
-  read, since the removal gate and the audit row's change were both
+  read, since the change gate and the audit row's change were both
   judged against them. A notice assigned or taken off, or a default
   set or moved, between the read and the write refuses it: 403 when
-  the removal gate no longer passes, else 409 `concurrent_update` on
+  the change gate no longer passes, else 409 `concurrent_update` on
   `data_notice_id`. Without this, a save sending back the notice it
   read would restore it over another admin's change, with a fresh
   decision stamp and no change in the audit row. A change in place
@@ -98,7 +102,7 @@ wording, the plan now says what the code does:
   it lands, and is refused with nothing written by the same rule:
   without it, an author could mark a dataset *No notice* in the moment
   an admin turned the default on (found in review).
-- **A service token may never take a notice off.** It holds
+- **A service token may never take a notice off or replace it.** It holds
   `content.publish.any`, which the plan's "editor or admin" did not
   reckon with, and is held to an author's rule instead. 1a first let
   it on create, for the snapshot importer marking SOS content *No
@@ -108,9 +112,9 @@ wording, the plan now says what the code does:
   maintainer dropped the exemption (2026-12-09, question 17). The
   importer still marks new rows *No notice* while the node shows no
   default, since nothing showed on them before; while it shows one,
-  `import-snapshot --data-notice=none` is refused up front, and the
-  rows are imported undecided and assigned *No notice* afterwards by
-  an admin. (Importing with the option off is not offered: while it is
+  `import-snapshot --data-notice=none`, or naming any entry but the
+  default, is refused up front, and the rows are imported undecided
+  and assigned their notice afterwards by an admin. (Importing with the option off is not offered: while it is
   off, any author or token may mark every undecided dataset *No
   notice*, and those stay that way when it is turned back on.) With
   the option on this closes a token's delete-and-recreate. It does not
@@ -125,7 +129,7 @@ wording, the plan now says what the code does:
 - **An entry the library cannot read cannot be assigned.** An entry a
   hand edit has left without usable text, label or language (the
   library's `problem: 'unreadable'`) shows visitors nothing, so
-  assigning it would take a notice off where the removal gate cannot
+  assigning it would take a notice off where the change gate cannot
   see it. A dataset write and the bulk assign refuse it as a field
   error, `unreadable` (found in review; the maintainer, 2026-12-09,
   question 17), except a dataset write naming the entry the dataset
@@ -192,7 +196,7 @@ code settled something, or differs from this plan's wording:
   reads the library and the node's options together; null (no 0062,
   an older deploy, a failed read) leaves every surface as it was
   before 1c, which is safe because the server enforces the publish
-  rule and the removal gate whatever the portal shows. The form, the
+  rule and the change gate whatever the portal shows. The form, the
   list's column and filter, and the detail row appear only once the
   library holds an entry; the card appears with an empty library, so
   an admin can write the first one.
@@ -240,7 +244,7 @@ code settled something, or differs from this plan's wording:
   the unfiltered list keeps working.
 - **A field-shaped 403 reaches the form.** `src/ui/publisher/api.ts`
   sends a 403 carrying `errors: [...]` to the validation path, so the
-  removal gate's refusal lands under the select; any other 403 stays
+  change gate's refusal lands under the select; any other 403 stays
   a server error. `sectionForField` maps `data_notice_id` to the
   licensing step; `metadata` stays unmapped, since no step holds it.
 - **The WordPress plugin needs no change yet.** Its
@@ -696,7 +700,7 @@ away. Where this plan says "notice", read "disclaimer".
   showing nothing by accident. Existing datasets show as *not decided*,
   an admin can assign a notice to many datasets at once, a notice in
   use can't be deleted, and only an editor can take a notice off a
-  dataset.
+  dataset or replace it with another.
 - **The server puts the resolved notice on each dataset record**
   (`WireDataset.dataNotice`). Every entry point already fetches the
   dataset to show it, so the notice arrives with the data. There is no
@@ -1116,8 +1120,9 @@ under Status), which is a setting, not a notice.
   otherwise changes nothing, so a row saved as it was read stays
   undecided. An unknown id is a field error, and so is an entry that
   shows visitors nothing (`unreadable`), unless the dataset already
-  holds it. Taking a notice off needs `content.publish.any` and is
-  never a service token's (editor or admin), and the update's
+  holds it. Taking a notice off, or replacing it with another, needs
+  `content.publish.any` and is never a service token's (editor or
+  admin), and the update's
   `dataset.update` audit row carries the old and new notice, and the
   notice shown before, with who and when.
 - **Every dataset audit row records the row's notice** (question 19).
@@ -1291,11 +1296,12 @@ under Status), which is a setting, not a notice.
   notice or option that changes between the read and the write holds
   the publish back: 409 `concurrent_update` on `data_notice`, nothing
   written, safe to send again. The entry's wording is not held; a
-  rewording is its own audited step and touches the row. The removal
-  rule counts a default or an entry marked `unreadable` as shown where
+  rewording is its own audited step and touches the row. The change
+  gate counts a default or an entry marked `unreadable` as shown where
   the publish rule does not: it errs toward keeping a notice, so
-  taking one off still needs an editor or admin, and the publish
-  messages say so rather than offer *No notice* to everyone. A check only in the form would be bypassed by a CLI or
+  taking one off or replacing it still needs an editor or admin, and
+  the publish messages say so rather than offer *No notice* or
+  another notice to everyone. A check only in the form would be bypassed by a CLI or
   service-token publish. Scheduled runs are unaffected, since they
   never take that step.
 - **The CLI and imports send the choice.** The CLI's dataset fields
@@ -1303,9 +1309,10 @@ under Status), which is a setting, not a notice.
   gains `--data-notice <id|none>` for the rows it imports, so an
   operator can import SOS content as *No notice* in one run while the
   node shows no default. On a node whose option is `default` they may
-  leave it out, and `none` is refused there, since it would take the
-  default off and the importer signs in with a service token: the
-  rows are imported undecided and an admin assigns them *No notice*
+  leave it out, and `none` or any entry but the default is refused
+  there, since it would take the default off or replace it and the
+  importer signs in with a service token (question 18): the rows are
+  imported undecided and an admin assigns them their notice
   afterwards.
 - **The node option** is saved through `PUT /api/v1/publish/node-settings`,
   which already takes `{ embedding }` alone from the Embedding card:
@@ -1466,7 +1473,7 @@ feed is holding keeps the notice it had when it was held.
   the server refuses to publish without a decision; existing datasets
   are listed as *not decided*; bulk assignment makes triage a few
   minutes' work; a notice in use can't be deleted; and only an editor
-  can take a notice off a dataset. What remains is a person
+  can take a notice off a dataset or swap it for another. What remains is a person
   deliberately marking a research dataset *No notice*, which the audit
   trail records with who and when. On a node with the option off,
   datasets published before the first notice still show nothing until
@@ -1879,8 +1886,8 @@ than a second line in it, and every globe's notice is shown; see the
   reference rather than a copy. On a node with a library, the
   readiness checklist shows the server's publish rule as an item, as
   it shows the licence rule; the server is what enforces it. Changing
-  an assigned notice to *No notice* needs an editor or admin, and
-  authors see why. On a node whose library is empty, the field
+  a notice the dataset shows to *No notice* or another entry needs an
+  editor or admin (question 18), and authors see why. On a node whose library is empty, the field
   doesn't appear.
 - **The dataset list and detail** (Phase 1) show each dataset's
   notice, with a filter for each notice, *No notice* and *Not
@@ -2557,7 +2564,7 @@ Resolved, with who answered and where:
     add one to a peer's dataset, so no editing path for mirrored rows
     is opened (the maintainer, 2026-12-09).
 
-Decided after 1a (16 and 18 are still open, below):
+Decided after 1a (16 is still open, below):
 
 17. **How far the removal gate reaches.** Decided by the maintainer on
     2026-12-09, after the 1a reviews widened the question (the
@@ -2573,8 +2580,7 @@ Decided after 1a (16 and 18 are still open, below):
       is turned on, is accepted: authors are trusted publishers, every
       step is audited, and it keeps operational datasets (NODD, SOS)
       markable *No notice* without an editor.
-    - Swaps between notices stay open while a library holds one
-      notice: question 18.
+    - Swaps between notices: question 18, decided 2026-12-13.
     - A single dataset's choice is audited in its write's batch from
       1b.
 
@@ -2601,6 +2607,52 @@ Decided after 1a (16 and 18 are still open, below):
     the write, best effort, so "audited" held unless that write
     failed; since 1b each is in its write's batch (above), so the
     change and its audit row land together or not at all.
+18. **Swaps between notices.** An editor or admin is needed to
+    replace a notice a dataset shows with another, as to take it off,
+    and a service token never may: the first of the options weighed
+    when the question was deferred from 17, settled on 2026-12-13
+    pending the maintainer's confirmation on the pull request that
+    makes it. It came back when a security review of the downstream
+    pull request carrying data notices to NOAA GSL's fork ranked the
+    open swap its first medium finding. Until then an author, or a
+    service token across the catalog, could replace a dataset's
+    notice with any other entry, so a strict notice could be traded
+    for a milder one; GSL's library held one notice, so nothing could
+    be swapped yet, but nothing stopped a second entry from being
+    added.
+    - **What changes.** A create or update that names another entry,
+      or *No notice*, over a notice the dataset shows is refused for
+      a caller without `content.publish.any`, or with role `service`
+      (403 `forbidden` on `data_notice_id`). The write holds the
+      notice it read as before, so a notice assigned, or a default
+      turned on or moved, between the read and the write refuses the
+      choice (403) rather than replacing what landed; a keep that
+      loses that race is refused the same way, where it used to be a
+      409 whose retry put the old notice back. The portal disables
+      the other entries for an author over a shown notice, and
+      `import-snapshot` refuses a run naming another entry up front
+      (exit 3).
+    - **What does not.** What the gate counts as shown (the assigned
+      notice, or the default on an undecided dataset while the option
+      is on, an unreadable entry included, so it errs toward keeping
+      a notice), and what anyone who may edit a dataset may do: give
+      a notice where none shows, or keep the one that shows. An
+      author can therefore no longer repair a dataset holding an
+      unreadable entry by choosing another; an admin saves the entry
+      again, or an editor reassigns it.
+    - **Left as it was.** Keeping the default an undecided dataset
+      shows records a decision for that entry, so the dataset stops
+      following the default if an admin later moves it, and leaves
+      the *Not decided* view. Any author or token could do that
+      before this change, and it never lowers what visitors see at
+      the time. It is of a kind with the gaps question 17 accepts,
+      and is left for the maintainer to accept or close: treating
+      such a keep as no decision would close it.
+    - **Ranking notices by strictness**, the other option, would have
+      let an author tighten a notice without an editor, at the cost
+      of a rank on every entry and a judgement of which wording is
+      stricter that the library has no way to make; nothing asked for
+      it.
 19. **The gate reads only the row being written.** Accepted, and made
     visible in the audit: decided by the maintainer on 2026-12-09,
     choosing the third of the options below. Every dataset audit row
@@ -2726,17 +2778,6 @@ Still open:
 16. **Does GSL refuse noticed datasets on the output page?** Its call
     once 1d ships; the plan recommends *allow* for a node whose exhibit
     shows research data.
-
-And one the maintainer deferred from 17:
-
-18. **Swaps between notices** (for the maintainer). An author,
-    or a service token across the catalog, may replace a dataset's
-    notice with any other library entry, so a strict notice can be
-    traded for a milder one. GSL's library holds one notice, so there
-    is nothing to swap to; decide when any node's library holds a
-    second (the maintainer, 2026-12-09). The options weighed: an editor
-    needed to replace an assigned notice, or notices ranked by
-    strictness with only a move to a milder one needing an editor.
 
 Follow-ups 1a leaves for 1c (all three done in 1c, 2026-12-12):
 - An undecided filter on the publisher datasets list

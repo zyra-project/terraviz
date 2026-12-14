@@ -214,7 +214,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
-| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows a default a reader can draw on undecided datasets (field `data_notice`, code `required`), and a dataset assigned an entry a reader cannot draw is refused at publish (field `data_notice`, code `unreadable`, the message naming the entry); a publish whose notice, default, undecided option or library changed between the server's read and its write is refused with 409 `concurrent_update` on `data_notice`, nothing written. Taking a notice off needs an editor or admin; a service token never may, on create as well as update. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the removal rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
+| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows a default a reader can draw on undecided datasets (field `data_notice`, code `required`), and a dataset assigned an entry a reader cannot draw is refused at publish (field `data_notice`, code `unreadable`, the message naming the entry); a publish whose notice, default, undecided option or library changed between the server's read and its write is refused with 409 `concurrent_update` on `data_notice`, nothing written. Taking a notice off, or replacing it with another, needs an editor or admin; a service token never may, on create as well as update. Anyone who may edit the dataset may give it a notice where none shows, or keep the one it shows. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the change rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
@@ -797,7 +797,7 @@ columns and the review-queue rows are the Phase 6 target.
 | Manage federation peers | ✓ | — | — | — |
 | Manage user accounts (Users tab) | ✓ | — | — | — |
 | Manage data notices: the library, bulk assignment, the node's undecided and output options | ✓ | — | — | — |
-| Take a dataset's data notice off (*No notice* where one showed, the default an undecided dataset shows included) | ✓ | — (editor, `content.publish.any`) | — | — |
+| Take a dataset's data notice off or replace it (*No notice*, or another entry, where one showed, the default an undecided dataset shows included) | ✓ (never a service token) | — (editor, `content.publish.any`) | — | — |
 | View audit log for a dataset | ✓ | ✓ if owner | ✓ | — |
 | View audit log node-wide | ✓ | — | — | — |
 
@@ -872,7 +872,7 @@ and the order of the rows instead. Any string an audit
 row records is cut at 1,024 characters and marked, so no row is too
 large to write (the delete's in SQL, by code points; a value holding a
 NUL is recorded up to it and marked with its size in bytes). That is how a dataset moved onto a row without a
-notice is followed, a step the removal gate does not refuse
+notice is followed, a step the change gate does not refuse
 (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
 Dataset responses on the publisher API carry the decision columns
 (`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);

@@ -49,10 +49,11 @@
  * rather than leaving a draft behind for every row. An id the library
  * does not hold is refused the same way, and both refusals list the
  * library. While the node shows its default on undecided datasets,
- * `none` takes it off, which a service token may never do, so that run
- * is refused up front too. Rows already imported are left as they are, the
- * `--update-existing` backfill included: a decision made since is not
- * the importer's to overwrite.
+ * `none` takes it off and any other notice replaces it, which a service
+ * token may never do, so that run is refused up front too. Rows
+ * already imported are left as they are, the `--update-existing`
+ * backfill included: a decision made since is not the importer's to
+ * overwrite.
  *
  * Inputs default to the snapshot files committed under
  * `public/assets/`; `--list`, `--enriched`, and `--crosswalk` override paths so
@@ -367,10 +368,10 @@ async function checkDataNoticeRun(
     return 1
   }
   const notices = lib.body?.notices ?? []
-  if (dataNotice === 'none') return checkNoNoticeRun(ctx, notices)
+  if (dataNotice === 'none') return checkNoticeChangeRun(ctx, notices, null)
   if (dataNotice !== undefined) {
     const named = notices.find(n => n.id === dataNotice)
-    if (named && named.problem !== 'unreadable') return null
+    if (named && named.problem !== 'unreadable') return checkNoticeChangeRun(ctx, notices, named)
     ctx.stderr.write(
       named
         ? `--data-notice=${dataNotice} can't be read, so it would show visitors nothing and can't be ` +
@@ -400,8 +401,10 @@ async function checkDataNoticeRun(
   ctx.stderr.write(
     fallback
       ? `This node's default data notice (${fallback.label}) can't be read, so it shows nothing on undecided ` +
-          'datasets and publishing these rows would be refused. Re-run with --data-notice=<id>, or have an admin ' +
-          'save the default again in the library, with every field. No rows were imported.\n'
+          'datasets and publishing these rows would be refused. Have an admin save the default again in the ' +
+          'library, with every field, and re-run. (Giving the rows another notice with --data-notice=<id> ' +
+          'replaces the default, which only an editor or admin signed in as themselves may do, never a service ' +
+          'token.) No rows were imported.\n'
       : `This node's data-notice library holds ${notices.length} notice${notices.length === 1 ? '' : 's'} and ` +
           'shows none on undecided datasets, so publishing these rows would be refused. ' +
           'Re-run with --data-notice=<id> or --data-notice=none. No rows were imported.\n',
@@ -442,43 +445,49 @@ async function libraryAbsence(
 }
 
 /**
- * Whether `--data-notice=none` can go through: marking a new row No
- * notice takes off the default a node shows on undecided datasets, and
- * only an editor or admin signed in as themselves may do that, never a
- * service token (`docs/DATA_DISCLAIMER_PLAN.md`, the maintainer's
- * decision of 2026-12-09). This command signs in with a service token
- * (or the local dev bypass), so on a node showing its default the
- * answer is normally no. The node refuses each such row before writing
- * it, so nothing is stranded either way; asking first turns a run of
- * identical refusals into one message. It exits 3, the CLI's code
- * for an authorization refusal, where the importer's other refusals
- * are 2. A read that fails leaves the call to the node, and `/me` is
- * asked only when the default shows.
+ * Whether `--data-notice` can go through where the node shows its
+ * default on undecided datasets: `none` (`chosen` null) takes that
+ * default off and any other notice replaces it, and only an editor or
+ * admin signed in as themselves may do either, never a service token
+ * (`docs/DATA_DISCLAIMER_PLAN.md`: removal decided 2026-12-09, replacing
+ * as Q18 on 2026-12-13). Naming the default itself keeps it, so it is
+ * always allowed. This command signs in with a service token (or the
+ * local dev bypass), so on a node showing its default the answer is
+ * normally no. The node refuses each such row before writing it, so
+ * nothing is stranded either way; asking first turns a run of identical
+ * refusals into one message. It exits 3, the CLI's code for an
+ * authorization refusal, where the importer's other refusals are 2. A
+ * read that fails leaves the call to the node, and `/me` is asked only
+ * when the default shows.
  */
-async function checkNoNoticeRun(
+async function checkNoticeChangeRun(
   ctx: CommandContext,
   notices: NonNullable<NoticeLibraryEnvelope['notices']>,
+  chosen: NonNullable<NoticeLibraryEnvelope['notices']>[number] | null,
 ): Promise<number | null> {
   const fallback = notices.find(n => n.isDefault)
-  if (!fallback) return null
+  if (!fallback || fallback.id === chosen?.id) return null
   const settings = await ctx.client.getNodeSettings<NodeSettingsEnvelope>()
   if (!settings.ok || settings.body?.dataNotices?.undecided !== 'default') return null
   const me = await ctx.client.me<MeEnvelope>()
   if (!me.ok) return null
-  const mayTakeOff = me.body?.role !== 'service' && (me.body?.capabilities ?? []).includes('content.publish.any')
-  if (mayTakeOff) return null
+  const mayChange = me.body?.role !== 'service' && (me.body?.capabilities ?? []).includes('content.publish.any')
+  if (mayChange) return null
   ctx.stderr.write(
-    `This node shows its default data notice (${fallback.label}) on undecided datasets, so marking new rows ` +
-      'No notice takes it off, which only an editor or admin signed in as themselves may do, never a service ' +
-      'token. ' +
+    `This node shows its default data notice (${fallback.label}) on undecided datasets, so ` +
+      (chosen === null
+        ? 'marking new rows No notice would take it off'
+        : `giving new rows "${chosen.label}" (${chosen.id}) would replace it`) +
+      ', which only an editor or admin signed in as themselves may do, never a service token. ' +
       // An unreadable default still counts as shown here (the node errs
       // toward keeping a notice), but a row left undecided over it
       // cannot be published, so the usual advice would fail too.
       (fallback.problem === 'unreadable'
         ? "That default can't be read, so rows imported without --data-notice could not be published either. " +
-          'Re-run with --data-notice=<id>, or have an admin save the default again in the library, with every field.'
+          'Have an admin save the default again in the library, with every field, then re-run without ' +
+          '--data-notice.'
         : 'Import without --data-notice instead: the new rows show the default, and an admin can assign ' +
-          "them No notice afterwards with the library's bulk assign.") +
+          `them ${chosen === null ? 'No notice' : chosen.label} afterwards with the library's bulk assign.`) +
       ' No rows were imported.\n',
   )
   return 3

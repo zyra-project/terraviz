@@ -16,6 +16,42 @@ referenced in [`README.md`](README.md).
 
 ---
 
+## Unreleased - Data notices: replacing a notice needs an editor or admin
+
+Replacing a dataset's data notice with another library entry now needs
+an editor or admin signed in as themselves, as taking it off already
+did; a service token never may
+([`docs/DATA_DISCLAIMER_PLAN.md`](docs/DATA_DISCLAIMER_PLAN.md),
+question 18). Until now an author, or a service token across the
+catalog, could trade a strict notice for a milder one. No migration.
+
+- **Who is affected:** authors (contributors count as authors) and
+  service tokens, only on a dataset that shows a notice: its own, or
+  the node's default on an undecided dataset while *Undecided
+  datasets* is set to show the default notice. Anyone who may edit a
+  dataset can still give it a notice where none shows, or keep the one
+  it shows.
+- **API (behaviour change):** a dataset create or update by an author
+  or a service token that names a different notice over one the
+  dataset shows is refused, 403 `forbidden` on `data_notice_id`,
+  nothing written, in the envelope a removal already used. If another
+  notice is assigned, or the default changes, between the server's
+  read and its write, a choice that would now replace what shows is
+  refused with the same 403 rather than written; an author sending
+  back the notice it read after an admin replaced it used to get a 409
+  whose retry put the old notice back. The 403's message now ends
+  "Leave the notice as it is and ask an editor or admin to change it."
+  The publish messages for an unreadable notice say an editor or admin
+  must choose another.
+- **Portal:** for an author, on a dataset that shows a notice, the
+  *Data notice* select keeps that notice (and *Not decided*, where it
+  applies) and disables *No notice* and the other notices, with help
+  saying why.
+- **`import-snapshot`:** `--data-notice=<id>` naming any entry but the
+  default is refused up front (exit 3) while the node shows its
+  default, as `--data-notice=none` already was. Import without the
+  flag and have an admin assign the notice afterwards.
+
 ## Unreleased - Data notices (Phase 1d, the output page and the exhibit)
 
 A dataset's data notice now reaches the output page and the Second Life

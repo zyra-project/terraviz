@@ -473,8 +473,15 @@ function checkLegacyIdAllowed(
 }
 
 /**
- * Whether `publisher` may take a data notice off a dataset: an editor
- * or admin (`content.publish.any`), as the plan has it. A service token
+ * Whether `publisher` may change the data notice a dataset shows, by
+ * taking it off or by replacing it with another library entry: an
+ * editor or admin (`content.publish.any`). Taking one off was the
+ * plan's rule from the start; replacing one joined it on 2026-12-13
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 18), since a swap traded a
+ * strict notice for a milder one as surely as a removal, and a service
+ * token could do it across the catalog. Anyone who may edit a dataset
+ * may still give a notice to one that shows none, or choose the notice
+ * it already shows. A service token
  * holds that capability too but is a machine credential, so it never
  * may, on create as well as on update: a create exemption let a leaked
  * token delete a dataset and create it again as "No notice" while the
@@ -490,7 +497,7 @@ function checkLegacyIdAllowed(
  * removed, and an update the identity columns it changed
  * (`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
  */
-function mayTakeNoticeOff(publisher: PublisherRow): boolean {
+function mayChangeShownNotice(publisher: PublisherRow): boolean {
   return can(publisher, 'content.publish.any') && normalizeRole(publisher.role) !== 'service'
 }
 
@@ -501,15 +508,17 @@ interface NoticeWrite {
   id: string | null
   /** The choice and the shown notice as read, which the write holds (an
    *  update in its WHERE, a create as the default an undecided dataset
-   *  shows). `change`, the audit row and the removal gate are judged
+   *  shows). `change`, the audit row and the change gate are judged
    *  from them, so a write landing after another writer changed either
-   *  would record the wrong change, or none, or take a notice off that
-   *  the gate would refuse. Required, so no write can go unguarded. */
+   *  would record the wrong change, or none, or take off or replace a
+   *  notice the gate would refuse. Required, so no write can go
+   *  unguarded. */
   expect: { id: string | null; decided: boolean; shown: string | null }
-  /** The write records "No notice" for a caller who may not take a
-   *  notice off, allowed only because the dataset showed none when
-   *  read; a refused write is answered 403 rather than 409. */
-  guardRemoval: boolean
+  /** The caller may not change a shown notice, so the write is allowed
+   *  only because it leaves what the dataset showed when read: nothing,
+   *  or the entry chosen. A write refused because the dataset now shows
+   *  a different notice is answered 403 rather than 409. */
+  guardChange: boolean
 }
 
 type NoticeChoiceOutcome =
@@ -532,12 +541,13 @@ type NoticeChoiceOutcome =
  * The library must exist to record anything (503 `migration_missing`
  * without 0062), an id must name an entry (400 `unknown`) that shows
  * visitors something (400 `unreadable`, unless the dataset already
- * holds it), and taking a notice off needs {@link mayTakeNoticeOff}
- * (403 `forbidden`). "Off" means the dataset
- * showed one before the write: its assigned notice, or, while
- * undecided (a create included), the default the node shows on
- * undecided datasets. `current` is the row before the write, null on
- * create.
+ * holds it), and taking a shown notice off or choosing a different entry
+ * in its place needs {@link mayChangeShownNotice} (403 `forbidden`).
+ * "Shown" means what the dataset showed before the write: its assigned
+ * notice, or, while undecided (a create included), the default the node
+ * shows on undecided datasets, counted even when a reader cannot draw
+ * it, as the removal rule always has (it errs toward keeping a notice).
+ * `current` is the row before the write, null on create.
  */
 async function checkDataNoticeChoice(
   db: D1Database,
@@ -579,8 +589,10 @@ async function checkDataNoticeChoice(
   const before = dataNoticeChoice(current)
   const shownBefore =
     current?.data_notice_id ?? (before === 'undecided' ? state.undecidedShows : null)
-  const mayRemove = mayTakeNoticeOff(publisher)
-  if (chosen === null && shownBefore !== null && !mayRemove) return noticeRemovalForbidden()
+  const mayChange = mayChangeShownNotice(publisher)
+  // A removal (chosen null) and a swap (another entry) alike: only the
+  // shown notice itself, or a notice where none showed, is anyone's.
+  if (shownBefore !== null && chosen !== shownBefore && !mayChange) return noticeChangeForbidden()
   const after = chosen ?? 'none'
   return {
     ok: true,
@@ -591,7 +603,7 @@ async function checkDataNoticeChoice(
         decided: current?.data_notice_decided_at != null,
         shown: shownBefore,
       },
-      guardRemoval: chosen === null && !mayRemove,
+      guardChange: !mayChange,
     },
     change: after === before ? undefined : { from: before, to: after, shownBefore },
   }
@@ -603,7 +615,7 @@ function isNoticeForeignKeyFailure(err: unknown): boolean {
   return /FOREIGN KEY constraint failed/i.test(err instanceof Error ? err.message : String(err))
 }
 
-function noticeRemovalForbidden(): DraftCreateFailure {
+function noticeChangeForbidden(): DraftCreateFailure {
   return {
     ok: false,
     status: 403,
@@ -612,11 +624,18 @@ function noticeRemovalForbidden(): DraftCreateFailure {
         field: 'data_notice_id',
         code: 'forbidden',
         message:
-          'Only an editor or admin signed in as themselves can take the data notice off a dataset; a service ' +
-          'token never may. Leave it undecided and have an admin assign No notice.',
+          'Only an editor or admin signed in as themselves can take a dataset\'s data notice off or replace it ' +
+          'with another; a service token never may. Leave the notice as it is and ask an editor or admin to ' +
+          'change it.',
       },
     ],
   }
+}
+
+/** Whether a guarded write that lost a race is refused by the change
+ *  gate: the dataset now shows a notice other than the one chosen. */
+function changeNowForbidden(write: NoticeWrite | undefined, shown: string | null | undefined): boolean {
+  return write?.guardChange === true && shown != null && shown !== write.id
 }
 
 function noticeGone(id: string): DraftCreateFailure {
@@ -686,7 +705,7 @@ export async function createDataset(
   const noticeColumns = noticeChosen ? ', data_notice_id, data_notice_decided_at, data_notice_decided_by' : ''
   const noticeMarks = noticeChosen ? ',?,?,?' : ''
   // A new dataset is undecided until this lands, so the notice it showed
-  // before the choice is the node's undecided default, and the removal
+  // before the choice is the node's undecided default, and the change
   // gate and the audit row were judged against that default as read.
   // The insert holds it, as an update holds its row: a default turned
   // on, off or moved since the read leaves nothing written, and the
@@ -831,7 +850,7 @@ export async function createDataset(
     const held = await db
       .prepare(`SELECT ${UNDECIDED_DATA_NOTICE_ID_SQL} AS shown`)
       .first<{ shown: string | null }>()
-    if (noticeWrite?.guardRemoval && held?.shown) return noticeRemovalForbidden()
+    if (changeNowForbidden(noticeWrite, held?.shown)) return noticeChangeForbidden()
     return {
       ok: false,
       status: 409,
@@ -1223,7 +1242,7 @@ export async function updateDataset(
     guards.push('(transcoding IS NULL OR transcoding = 0)')
   }
   // The notice as read must still be the notice when the row is
-  // written: the change the audit row records, and the removal gate,
+  // written: the change the audit row records, and the change gate,
   // were both judged against it. A notice assigned or taken off, or a
   // default set or moved, since the read leaves the row untouched, and
   // the caller is refused below (403 when the gate no longer passes,
@@ -1325,7 +1344,7 @@ export async function updateDataset(
       if (!held) {
         return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
       }
-      if (noticeWrite?.guardRemoval && held.shown) return noticeRemovalForbidden()
+      if (changeNowForbidden(noticeWrite, held.shown)) return noticeChangeForbidden()
       if (held.id !== expected.id || Boolean(held.decided) !== expected.decided || held.shown !== expected.shown) {
         return {
           ok: false,
