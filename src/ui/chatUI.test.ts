@@ -26,6 +26,7 @@ import { until } from '../test-utils'
 import { __peek, resetForTests as resetTelemetryForTests } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { loadConfig } from '../services/docentService'
+import { HandsFreeController } from './voiceHandsFree'
 import {
   clearDegraded,
   markDegraded,
@@ -2717,6 +2718,125 @@ describe('data notice lines under replies (Phase 3)', () => {
         } finally {
           resetTelemetryForTests()
         }
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    /** What the chat last asked of the hands-free mic and of the
+     *  dataset's audio: held (true) or given back (false). */
+    function holds(cb: MockCallbacks, busy: ReturnType<typeof vi.spyOn>): { mic: unknown; audio: unknown } {
+      return { mic: busy.mock.calls.at(-1)?.[0], audio: (cb.onVoiceAudioFocus as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] }
+    }
+
+    it("holds the microphone and the dataset's audio while it reads the text, and gives both back after", async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      const busy = vi.spyOn(HandsFreeController.prototype, 'setBusy')
+      try {
+        await withVoice(async (spoken) => {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => { voice!.finishAll(); return spoken.includes(WHERE) && quiet() }, 'the reply spoken')
+          await until(() => holds(cb, busy).audio === false, 'the turn released')
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          // An open mic must not hear Orbit read it and send that as a question.
+          expect(holds(cb, busy)).toEqual({ mic: true, audio: true })
+          await until(() => { voice!.finishAll(); return quiet() }, 'the text read')
+          await until(() => holds(cb, busy).audio === false, 'the read released')
+          expect(holds(cb, busy)).toEqual({ mic: false, audio: false })
+        }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+      } finally {
+        busy.mockRestore()
+      }
+    })
+
+    it('gives the microphone back when the line is opened while the answer is still being spoken', async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      const busy = vi.spyOn(HandsFreeController.prototype, 'setBusy')
+      try {
+        await withVoice(async (spoken) => {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => spoken.includes('Try this one.'), 'the reply being spoken')
+          // The answer's last sentence tells the visitor where the line is.
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          expect(spoken.at(-1)).toBe('Experimental output.')
+          await until(() => { voice!.finishAll(); return quiet() }, 'the text read')
+          await until(() => holds(cb, busy).audio === false, 'the voice released')
+          expect(holds(cb, busy)).toEqual({ mic: false, audio: false })
+        }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+      } finally {
+        busy.mockRestore()
+      }
+    })
+
+    it('keeps the microphone held for an answer still streaming when a notice read ends first', async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      const busy = vi.spyOn(HandsFreeController.prototype, 'setBusy')
+      try {
+        await withVoice(async (spoken) => {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => { voice!.finishAll(); return spoken.includes(WHERE) && quiet() }, 'the first reply spoken')
+          let release!: () => void
+          const gate = new Promise<void>((resolve) => { release = resolve })
+          await reply([{ type: 'delta', text: 'Second answer. More words.' }, { type: 'done', fallback: false }], 'and again?', gate)
+          await until(() => spoken.includes('Second answer.'), 'the second reply speaking')
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          await until(() => { voice!.finishAll(); return quiet() }, 'the text read')
+          // The answer has not finished: its hold stands.
+          expect(holds(cb, busy)).toEqual({ mic: true, audio: true })
+          release()
+          await finished(cb, 2)
+          await until(() => holds(cb, busy).audio === false, 'the turn released')
+          expect(holds(cb, busy)).toEqual({ mic: false, audio: false })
+        }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+      } finally {
+        busy.mockRestore()
+      }
+    })
+
+    it("keeps reading one reply's line when the visitor closes another's", async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => { voice!.finishAll(); return spoken.includes(WHERE) && quiet() }, 'the first reply spoken')
+        await reply([...OFFER], 'and again?')
+        await finished(cb, 2)
+        await until(() => { voice!.finishAll(); return spoken.filter(s => s === 'Try this one.').length === 2 && quiet() }, 'the second reply spoken')
+        const [first, second] = document.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+        first.click()
+        second.click()
+        spoken.length = 0
+        // Closing the first reply's line leaves the second's being read.
+        first.click()
+        expect(quiet()).toBe(false)
+        await until(() => { voice!.finishAll(); return quiet() }, 'the text read')
+        expect(spoken).toEqual(['Not for decisions about life or property.'])
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    it('stops reading the text when the chat is cleared', async () => {
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => { voice!.finishAll(); return spoken.includes(WHERE) && quiet() }, 'the reply spoken')
+        document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+        expect(quiet()).toBe(false)
+        clearChat()
+        expect(quiet()).toBe(true)
+        spoken.length = 0
+        voice!.finishAll()
+        // The next conversation's first answer still says the notice.
+        await reply([...OFFER], 'smoke?')
+        await finished(cb, 2)
+        await until(() => { voice!.finishAll(); return spoken.includes(WHERE) }, 'the notice said')
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
       }, (spoken) => (voice ??= slowEngine(spoken)).engine)
     })
 

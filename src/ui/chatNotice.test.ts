@@ -190,6 +190,19 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(heard).toEqual([[RESEARCH.text, true, 'true'], [RESEARCH.text, false, 'false']])
   })
 
+  it('names the pressed line, the same on each press and apart from another reply\'s line', () => {
+    const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
+    container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
+    const lines: string[] = []
+    wireChatNotices(container, () => groups, (_group, _open, line) => { lines.push(line) })
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    first.click()
+    second.click()
+    first.click()
+    expect(lines[0]).toBe(lines[2])
+    expect(lines[1]).not.toBe(lines[0])
+  })
+
   it('keeps each reply\'s line apart', () => {
     const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
     container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
@@ -242,6 +255,11 @@ describe('noticeSentences', () => {
   it('splits after the Chinese and Japanese stops, which take no space, and the Arabic question mark', () => {
     expect(noticeSentences('実験的な出力です。判断には使わないでください。')).toEqual(['実験的な出力です。', '判断には使わないでください。'])
     expect(noticeSentences('هل هي تجريبية؟ نعم.')).toEqual(['هل هي تجريبية؟', 'نعم.'])
+  })
+
+  it('splits after the Devanagari danda and the Urdu full stop', () => {
+    expect(noticeSentences('यह प्रयोगात्मक है। निर्णय के लिए नहीं।')).toEqual(['यह प्रयोगात्मक है।', 'निर्णय के लिए नहीं।'])
+    expect(noticeSentences('یہ تجرباتی ہے۔ فیصلوں کے لیے نہیں۔')).toEqual(['یہ تجرباتی ہے۔', 'فیصلوں کے لیے نہیں۔'])
   })
 })
 

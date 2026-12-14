@@ -240,14 +240,17 @@ export function chatNoticesHtml(msgId: string, groups: readonly ChatNoticeGroup[
  * the reply's spoken-form projection, which rewrites markdown and
  * acronyms and would rewrite the operator's words with them. Broken
  * after a full stop, question or exclamation mark and the space after
- * it, after the Chinese and Japanese ones, which take no space, and at
- * line breaks; a sentence at a time, because a voice handed a long
- * paragraph whole can stop part way through (Chrome's does).
+ * it (the Arabic question mark, the Urdu full stop and the Devanagari
+ * danda among them), after the Chinese and Japanese ones, which take no
+ * space, and at line breaks; a sentence at a time, because a voice
+ * handed a long paragraph whole can stop part way through (Chrome's
+ * does). A full stop inside an abbreviation ("U.S. Government") breaks
+ * there too, which only shortens a piece.
  */
 export function noticeSentences(text: string): string[] {
   return text
-    .replace(/([.!?\u061F])\s+/g, '$1\n')
-    .replace(/([\u3002\uFF01\uFF1F])\s*/g, '$1\n')
+    .replace(/([.!?\u061F\u06D4\u0964\u0965])\s+/g, '$1\n')
+    .replace(/([\u3002\uFF01\uFF0E\uFF1F])\s*/g, '$1\n')
     .split(/\n+/)
     .map(sentence => sentence.trim())
     .filter(Boolean)
@@ -256,8 +259,11 @@ export function noticeSentences(text: string): string[] {
 /** A reply's groups as they are now, for a pressed line. */
 type GroupsFor = (msgId: string) => readonly ChatNoticeGroup[]
 
-/** Told of each line a press opens or closes, after it has. */
-type OnToggle = (group: ChatNoticeGroup, open: boolean) => void
+/** Told of each line a press opens or closes, after it has. `line`
+ *  names the pressed line (its reply and wording), the same on every
+ *  press of it, so a listener can tell two replies' lines for one
+ *  notice apart. */
+type OnToggle = (group: ChatNoticeGroup, open: boolean, line: string) => void
 
 /**
  * Opens and closes the lines in `container` by one listener on the
@@ -287,7 +293,7 @@ export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor, on
     if (action) action.textContent = open ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
     const text = button.closest('.chat-notice')?.querySelector<HTMLElement>('.chat-notice-text')
     if (text) text.hidden = !open
-    onToggle?.(group, open)
+    onToggle?.(group, open, key)
   })
 }
 
