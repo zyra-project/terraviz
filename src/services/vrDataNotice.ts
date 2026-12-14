@@ -60,10 +60,13 @@ export interface VrNoticeEntry {
   /** The wording's short key (`noticeWordingKey`), for the memory of
    *  wordings already met in VR. */
   wordingKey: string
-  /** Whether a panel shows this wording for the dataset it holds, not
-   *  only for a picture still up while another loads: only such a
-   *  wording opens the panel on its first sight, as only such a one
-   *  opens the 2D strip. */
+  /** Whether a panel shows this wording for its own dataset, not only
+   *  for a picture still up while another loads: only such a wording
+   *  opens the panel on its first sight, as only such a one opens the
+   *  2D strip. A panel's own dataset is the one asked for, from the
+   *  request on, before its pixels arrive, so mid-session this can
+   *  hold while the previous picture still shows, or for a load that
+   *  then fails: the strip's rule too. */
   fresh: boolean
   label: string
   /** Whether the label is the operator's, rather than the app's
@@ -703,11 +706,13 @@ export interface VrDataNoticeHandle {
    * with it). Redraws only what changed; the same array again does
    * nothing.
    *
-   * A wording this browser has not met in VR before, on a globe that
-   * holds its dataset, opens the panel by itself at that notice's first
-   * page, once it can be seen, and is remembered as met (the 2D strip's
-   * first contact, which in VR happens behind the headset). Once per
-   * wording: after that the bar's "Read full notice" opens it.
+   * A wording this browser has not met in VR before, on a globe whose
+   * dataset it is (`VrNoticeEntry.fresh`), opens the panel by itself at
+   * that notice's first page, once it can be seen, and is remembered as
+   * met (the 2D strip's first contact, which in VR happens behind the
+   * headset). Every such wording on the globes is marked at once and
+   * the panel opens at the first; the others are on its later pages.
+   * Once per wording: after that the bar's "Read full notice" opens it.
    */
   setEntries(entries: readonly VrNoticeEntry[], dataMissing: boolean, shown?: boolean): void
   /** A press on the bar: opens the panel at its first page, or closes it. */

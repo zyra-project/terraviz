@@ -680,19 +680,24 @@ or differs from [the VR section](#vr-phase-3):
 answers to the questions 3a and 3b left open (2026-12-14), in one
 change:
 - **The VR panel opens on its own, once per wording.** The first time
-  this browser meets a wording in VR, on a globe that holds its
-  dataset, the text panel opens by itself at that notice's first
-  page; after that the bar's "Read full notice" opens it. The memory
+  this browser meets a wording in VR, on a globe whose dataset it is,
+  the text panel opens by itself at that notice's first page; after
+  that the bar's "Read full notice" opens it. The memory
   of wordings met is VR's own (`sos-data-notice-seen-vr`, the strip's
   hashed keys under another name), since a dataset loaded from VR's
   browse panel opens the 2D strip behind the headset and would
   otherwise spend the first sight there. It waits for the HUD to show,
   so the loading scene does not spend it, and for the data: not while
   the HUD says the dataset did not load, and not for a picture still
-  up while another loads, which is the strip's rule too. With several
-  notices it opens at the first one not yet met. It opens during a
-  tour as well, over the lower globe; a tour's own panels draw in
-  their own places.
+  up while another loads, which is the strip's rule too. A dataset
+  counts as the globe's from the moment it is asked for, not when its
+  pixels arrive, again as in the strip: mid-session (a load from VR's
+  browse panel) the panel can open while the previous picture is
+  still showing, and for a load that then fails, since the HUD hears
+  of a failed load only at session start. With several notices new to
+  VR it marks them all as met and opens at the first; the others are
+  on its later pages. It opens during a tour as well, over the lower
+  globe; a tour's own panels draw in their own places.
 - **A notice press is a `notice_tap`.** Presses on the bar and the
   panel are their own `vr_interaction` gesture value, so `hud_tap` is
   back to the HUD's buttons. A new value of an existing field, so no
@@ -707,7 +712,16 @@ change:
   voice read the operator's text, a sentence at a time, as written
   (not through the reply's spoken-form projection). The press asked
   for it, so it stops whatever the voice was saying, as a reply's own
-  speak button does; closing the line stops it. Read to the end, it
+  speak button does; closing that line stops it, and closing another
+  does not. Like an answer, it holds the hands-free microphone and
+  ducks the dataset's audio while it speaks (ORBIT_VOICE_PLAN §9.1),
+  and so does a reply's speak button now, which never did: without
+  it, an open mic heard the notice read and sent it as a question,
+  and a line opened while an answer was speaking left the microphone
+  held and the audio ducked after both had finished (found by the
+  code, accessibility and privacy reviews). Clearing the chat stops a
+  read, so it cannot count as said in the next conversation. Read to
+  the end, it
   counts as said, so the short version is not said again for those
   datasets for ten minutes. It is read in Orbit's voice and language,
   as the short version is, which need not be the notice's. Nothing is
@@ -717,7 +731,10 @@ change:
   short (found by the analytics review, which a first draft got
   wrong). A screen
   reader also reads the opened text from the chat's log, so a visitor
-  running both hears it twice, which predates this.
+  running both hears it twice, out of step. That is new with this
+  change: before it, opening the line put one voice on it (only a
+  reply was read twice, 3a's note). It is owed in the screen-reader
+  check below.
 - **HUD buttons no longer take a press while the HUD is hidden.** A
   raycast ignores `visible`, so under the loading scene a press could
   land on Exit VR, play, mute or browse unseen, and the ray's dot
@@ -737,7 +754,16 @@ change:
   100, 150 and 200 % text in the 340 px panel: before, 200 % broke
   every word of "RESEARCH PURPOSES ONLY" and 150 % broke
   "EXPERIMENTAL"; after, none, with the action on its own line from
-  150 %.
+  150 %. The accessibility review then found three things the change
+  had broken or left, all fixed and re-rendered: a dataset title of
+  one long word ("MERRA2_400.tavg1_2d_aer_Nx") ran out of the panel
+  at 200 %, since `break-word` does not count as a break when an
+  inline block sizes itself (it now breaks inside the panel); a
+  translation of "Read full notice" longer than a line ran out of it
+  (it now wraps inside its own line); and in strip mode, where the
+  panel sizes to its content, the default label "Data notice" pushed
+  the action onto a second line at 100 % (a label shorter than 10 em
+  now asks only for its own width, so it stays on one).
 - **Privacy policy.** `docs/PRIVACY.md` now names presses on the VR
   HUD's buttons and on a data notice among the VR gestures, and the
   memory of notices already seen (in 2D and in VR) among what stays on
@@ -746,7 +772,16 @@ change:
   gave the HUD's place as 1 m away; the session places it from the
   globe every frame, about 1.5 to 1.7 m away.
 - **Still owed on a headset**, as for 3b: whether an unasked panel
-  over the globe reads as help or as clutter.
+  over the globe reads as help or as clutter, and whether visitors
+  can close it. The panel's own close is the cross on its last page,
+  so from an earlier page it takes a press per page, and a grab aimed
+  at the lower globe can land on it; the one-press close is the bar's
+  "Hide full notice", across the HUD. The accessibility review
+  suggests the first press on a panel that opened by itself close it;
+  left for the headset check to decide.
+- **Still owed with a screen reader** (NVDA, JAWS, VoiceOver): opening
+  a line with Speak replies aloud on, where the reader and Orbit read
+  the same text at once (above).
 
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
