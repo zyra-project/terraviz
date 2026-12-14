@@ -43,7 +43,7 @@ order, scope per step, gates, and three questions the order raises.
 | Device timing | iPhone done; Quest 3, desktop Chrome owed | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
 What the iPhone changed: an 8K frame costs 100–155 ms to upload on
-that phone, so an 8K volume plays at 5–7 timesteps a second there,
+that phone, so an 8K volume presents 5–7 frames a second there,
 against 16–20 at 4K. The march itself fits. That bears on the first
 open question below.
 
@@ -76,6 +76,9 @@ contract" (§The wire), in one PR or a short run of them:
   and its asset all parse; the row's `boundingBox` equals the layout's;
   and `playbackFps × framesPerStep` divides 30. Never throw. Omit absent
   optional fields rather than writing `null`. Make the link absolute.
+- **The codec, on the wire.** The `volume` object declares the atlas's
+  codec, so a reader decides from the catalog row alone whether to
+  fall back to the companion, without fetching the manifest.
 - **Schema.** Regenerate the three schemas. The discriminators cross
   as strings, and `version` as a number (decided 3 December 2026). Add
   a CHANGELOG entry, move the snapshot key, and add a feed conformance
@@ -107,9 +110,9 @@ companion and nothing else.
   - the box and the timing rule are checked as the serializer checks
     them, so nothing publishable is withheld on read.
 - **The atlas asset.** One rendition at exactly `frame`, never an ABR
-  ladder, since a different rung moves every tile. The manifest
-  declares its codec so a peer that cannot decode it falls back
-  without fetching. The companion and the atlas share `startTime`,
+  ladder, since a different rung moves every tile. Its codec matches
+  the one the row's `volume` object declares (4a). The companion and
+  the atlas share `startTime`,
   `period` and duration.
 - **Transcode.** The existing data-encoded path (single rung,
   `flags=neighbor`, full-range tags), with the main plan's three
@@ -138,6 +141,11 @@ per level.
 
 Two things on this side of the repo boundary:
 
+- **The command on the allowlist** in
+  `src/types/zyra-workflow-constants.ts`, whose `visualize` stage
+  admits only `heatmap`, `contour`, `animate` and `compose-video`
+  today. `validatePipeline` rejects anything else, at save and again
+  at dispatch, so this lands with the image bump.
 - **A workflow template** in `src/ui/publisher/workflow-templates.ts`
   and a pinned image digest in `zyra-run.yml` once the command ships
   in an image.
@@ -229,8 +237,8 @@ goes live:
    in HEVC at 8192×4096, and HEVC delivery
    (`DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1) is not built. At
    4096×2048 the same 16 slots hold 1024×512 tiles, about 6.5 × 7.2 km,
-   through the H.264 path that ships today, and the iPhone plays it at
-   16–20 timesteps a second against 5–7 at 8K. **Decided 14 December
+   through the H.264 path that ships today, and the iPhone presents it
+   at 16–20 frames a second against 5–7 at 8K. **Decided 14 December
    2026 by the maintainer: 4K first, 8K later.** The first dataset
    ships at 4096×2048 H.264; the planner chooses 8K per dataset once
    HEVC delivery lands. Recorded under the main plan's §Decisions
