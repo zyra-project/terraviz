@@ -435,13 +435,19 @@ void main() {
     // headerReadMs: the header's readPixels on its own, timed after the
     // upload has finished, so it is the readback's round trip and not the
     // upload's; VolumeAtlas does not finish first, so a frame there pays
-    // roughly uploadMs + headerReadMs. maxFramesSinceShown: the longest
-    // run of presented frames with no timestep completed (VolumeAtlas's
-    // framesSinceShown), the number the "not keeping up" threshold is
-    // set from; framesPerTimestep is what one timestep takes at speed.
+    // roughly uploadMs + headerReadMs. copyMs is measured from before the
+    // header read, so on a header layout it already contains it: do not
+    // add the two. maxFramesSinceShown: the longest run of presented
+    // frames with no timestep completed (VolumeAtlas's framesSinceShown),
+    // the number the "not keeping up" threshold is set from. A run here
+    // includes the frame that completes it, so a steady run reads
+    // framesPerTimestep; VolumeAtlas resets on that frame, so its getter
+    // peaks one lower. The run before the first completion (joining a
+    // timestep partway, the decoder starting) is firstRunFrames, kept
+    // out of the maximum.
     const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, skipped: 0, badHeader: 0,
                     uploadMs: [], copyMs: [], headerReadMs: [], seekMs: [],
-                    framesSinceShown: 0, maxFramesSinceShown: 0,
+                    framesSinceShown: 0, maxFramesSinceShown: 0, firstRunFrames: null, playbackMaxRun: null,
                     framesPerTimestep: L.framesPerStep * L.holdCopies }
     result.video = stats
     const F = L.framesPerStep
@@ -488,7 +494,8 @@ void main() {
             if (completed !== null && n) stats.skipped += Math.max(0, (step - completed - 1 + n) % n - droppedSince)
             droppedSince = 0
             completed = step; assembling = null; stats.steps++
-            stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+            if (stats.firstRunFrames === null) stats.firstRunFrames = stats.framesSinceShown
+            else stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
             stats.framesSinceShown = 0
             stats.lastStep = step
             stats.lastStepAt = performance.now()
@@ -502,7 +509,11 @@ void main() {
     }
     // A seek starts assembly afresh, or a seek to the timestep last
     // completed would wait on frames it ignores as copies.
-    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0; stats.framesSinceShown = 0 }
+    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0
+      // A seek that times out never completes: keep its run before it goes.
+      stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+      stats.framesSinceShown = 0
+    }
     v.stopRecording = () => { recording = false; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
@@ -596,10 +607,12 @@ void main() {
     // The run in progress when the seeks begin is playback's; each seek
     // then starts a run of its own, and the longest of those is reported
     // apart, since it includes the decoder's settling after the jump.
-    const playbackMaxRun = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+    // Kept on stats so a report() that fires mid-seek still reports it.
+    stats.playbackMaxRun = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
     stats.maxFramesSinceShown = 0
+    stats.framesSinceShown = 0
     for (const k of [7, 2, 10, 4, 9]) {
-      if (reported) break
+      if (reported) return
       const t0 = performance.now()
       stats.lastStep = null
       v.resetAssembly()
@@ -618,7 +631,8 @@ void main() {
     stats.duringSeeks = Object.fromEntries(Object.entries(before).map(([k, n]) => [k, stats[k] - n]))
     stats.duringSeeks.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
     Object.assign(stats, before)
-    stats.maxFramesSinceShown = playbackMaxRun
+    stats.maxFramesSinceShown = stats.playbackMaxRun
+    stats.playbackMaxRun = null
     stats.framesSinceShown = 0
   }
 }
@@ -646,7 +660,7 @@ async function report() {
                        headerReadMedianMs: at(v.headerReadMs, 0.5), headerReadP95Ms: at(v.headerReadMs, 0.95),
                        headerReadMaxMs: v.headerReadMs.length ? Math.max(...v.headerReadMs) : null,
                        headerReads: v.headerReadMs.length,
-                       maxFramesSinceShown: Math.max(v.maxFramesSinceShown, v.framesSinceShown),
+                       maxFramesSinceShown: v.playbackMaxRun ?? Math.max(v.maxFramesSinceShown, v.framesSinceShown),
                        seekMedianMs: at(v.seekMs, 0.5) })
     v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
   }
