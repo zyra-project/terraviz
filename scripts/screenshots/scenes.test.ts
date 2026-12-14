@@ -21,10 +21,14 @@ describe('screenshot scene manifest', () => {
   // scene opens, and the wording a sphere or a Second Life screen shows.
   // Raised to 49 for the Second Life exhibit's kiosk page
   // (`/output/kiosk`), a page of its own that no other scene opens.
+  // Raised to 50 for Orbit's data-notice line under a reply (Phase 3a):
+  // it appears only after a conversation offers a noticed dataset, a
+  // step no other scene takes, and its wording is what a visitor reads
+  // beside the answer.
   // Raise it again deliberately, not to make room by default.
   it('covers the high-traffic surface within the scene budget', () => {
     expect(scenes.length).toBeGreaterThanOrEqual(15)
-    expect(scenes.length).toBeLessThanOrEqual(49)
+    expect(scenes.length).toBeLessThanOrEqual(50)
   })
 
   it('every scene has a unique name', () => {

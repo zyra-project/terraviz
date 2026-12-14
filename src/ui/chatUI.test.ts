@@ -21,6 +21,7 @@ import {
   yieldToNotice,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
+import type { TtsEngine } from '../services/voiceService'
 import { until } from '../test-utils'
 import { loadConfig } from '../services/docentService'
 import {
@@ -47,6 +48,15 @@ vi.mock('../services/docentService', async (importOriginal) => {
   return {
     ...actual,
     processMessage: vi.fn(),
+  }
+})
+
+// The real resolver unless a test hands Orbit a fake voice.
+vi.mock('../services/voiceService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/voiceService')>()
+  return {
+    ...actual,
+    resolveTtsEngine: vi.fn(actual.resolveTtsEngine),
   }
 })
 
@@ -2472,6 +2482,187 @@ describe('data notice lines under replies (Phase 3)', () => {
     document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
     for (const frame of frames) frame(0)
     expect(container.scrollTop).toBe(0)
+  })
+
+  describe("Orbit's voice", () => {
+    const SPOKEN = 'Please note: RESEARCH PURPOSES ONLY, for HRRR Smoke.'
+    const WHERE = 'For the full text, choose Read full notice on the screen, below my answer.'
+    const VISIBILITY = { id: 'VIS', title: 'HRRR Visibility', dataNotice: NOTICE }
+
+    /** An engine whose every sentence waits for the test to finish it,
+     *  as a real voice takes time to speak; cancel finishes them all, as
+     *  the browser's does. */
+    function slowEngine(spoken: string[]): { engine: TtsEngine; finishAll: () => void } {
+      const pending: Array<() => void> = []
+      const finishAll = (): void => { pending.splice(0).forEach(done => done()) }
+      return {
+        engine: {
+          provider: 'browser',
+          supportsLanguage: () => true,
+          isAvailable: () => true,
+          speak: (text) => new Promise<void>((resolve) => { spoken.push(text); pending.push(resolve) }),
+          cancel: finishAll,
+        },
+        finishAll,
+      }
+    }
+
+    async function withVoice(run: (spoken: string[]) => Promise<void>, engine?: (spoken: string[]) => TtsEngine): Promise<void> {
+      const voice = await import('../services/voiceService')
+      const actual = await vi.importActual<typeof import('../services/voiceService')>('../services/voiceService')
+      const spoken: string[] = []
+      vi.mocked(voice.resolveTtsEngine).mockImplementation(() => engine?.(spoken) ?? voice.createFakeTtsEngine({ spoken }))
+      localStorage.setItem('sos-docent-config', JSON.stringify({ voiceAutoSpeak: true }))
+      // The Stop control, which the shared page leaves out.
+      const stop = document.createElement('button')
+      stop.id = 'chat-stop-speaking'
+      document.getElementById('chat-panel')!.append(stop)
+      try {
+        await run(spoken)
+      } finally {
+        vi.mocked(voice.resolveTtsEngine).mockImplementation(actual.resolveTtsEngine)
+      }
+    }
+
+    /** The voice has finished everything queued: Stop hides at the end. */
+    const quiet = (): boolean => document.getElementById('chat-stop-speaking')!.style.display === 'none'
+
+    it("says the notice's short version after the reply, once, and where the full text is", async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        // After the reply's own words, and followed by where to read more.
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+        expect(spoken.join(' ')).not.toContain(NOTICE.text)
+
+        // Offered again: the line shows again, but the voice has said it.
+        await reply([...OFFER], 'and again?')
+        await finished(cb, 2)
+        await until(() => spoken.filter(s => s === 'Try this one.').length === 2 && quiet(), 'the second reply spoken')
+        expect(spoken.filter(s => s === SPOKEN)).toHaveLength(1)
+        expect(document.querySelectorAll('.chat-notice-toggle')).toHaveLength(2)
+
+        // A cleared chat is a new conversation.
+        clearChat()
+        await reply([...OFFER], 'once more')
+        await finished(cb, 3)
+        await until(() => spoken.filter(s => s === SPOKEN).length === 2, 'the notice spoken again')
+      })
+    })
+
+    it('says a notice cut off by Stop the next time', async () => {
+      // One engine for the test: the chat resolves an engine more than once.
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes('Try this one.'), 'the reply being spoken')
+        voice!.finishAll()
+        // The reply has ended and the notice is being said when Stop comes.
+        await until(() => spoken.includes(SPOKEN), 'the notice being spoken')
+        document.getElementById('chat-stop-speaking')!.click()
+
+        await reply([...OFFER], 'and again?')
+        await finished(cb, 2)
+        await until(() => { voice!.finishAll(); return spoken.filter(s => s === SPOKEN).length === 2 }, 'the notice said again')
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    it('names a second dataset under a notice it has said', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        cb.getDatasets.mockReturnValue([SMOKE, SST, VISIBILITY])
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the first notice spoken')
+        await reply([
+          { type: 'delta', text: 'Or this.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'VIS', datasetTitle: 'HRRR Visibility' } },
+          { type: 'done', fallback: false },
+        ], 'and visibility?')
+        await finished(cb, 2)
+        await until(() => spoken.filter(s => s === WHERE).length === 2, 'the second notice spoken')
+        // Only the dataset not yet named.
+        expect(spoken.slice(spoken.indexOf('Or this.'))).toEqual([
+          'Or this.',
+          'Please note: RESEARCH PURPOSES ONLY, for HRRR Visibility.',
+          WHERE,
+        ])
+      })
+    })
+
+    it('says a notice again once ten minutes have passed, as for the next visitor at an exhibit', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        const realNow = Date.now.bind(Date)
+        const later = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10 * 60 * 1000 + 1)
+        try {
+          await reply([...OFFER], 'and smoke?')
+          await finished(cb, 2)
+          await until(() => spoken.filter(s => s === SPOKEN).length === 2, 'the notice said again')
+        } finally {
+          later.mockRestore()
+        }
+      })
+    })
+
+    it('says nothing for a reply whose datasets carry no notice', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply([
+          { type: 'delta', text: 'Try this one.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SST', datasetTitle: 'Sea Surface Temperature' } },
+          { type: 'done', fallback: false },
+        ])
+        await finished(cb)
+        await until(() => spoken.includes('Try this one.') && quiet(), 'the reply spoken')
+        expect(spoken).toEqual(['Try this one.'])
+      })
+    })
+
+    it('reads the notice with a reply asked for again', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        spoken.length = 0
+        document.querySelector<HTMLButtonElement>('.chat-msg-docent .chat-speak-btn')!.click()
+        await until(() => spoken.includes(WHERE), 'the notice spoken on replay')
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+      })
+    })
+
+    it('gives the voice to a reply asked for again while another streams', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the first reply spoken')
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        await reply([
+          { type: 'delta', text: 'Second answer. More words.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+          { type: 'done', fallback: false },
+        ], 'and again?', gate)
+        await until(() => spoken.includes('Second answer.'), 'the second reply speaking')
+        spoken.length = 0
+        document.querySelector<HTMLButtonElement>('.chat-msg-docent .chat-speak-btn')!.click()
+        release()
+        await finished(cb, 2)
+        await until(() => spoken.includes(WHERE) && quiet(), 'the replay spoken')
+        // The streaming reply's rest is not queued after the replay.
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+      })
+    })
   })
 
   it('opens the text on a press, renaming the button, and keeps it open and focused through the next reply', async () => {

@@ -537,10 +537,12 @@ Orbit and 3b VR. Where the code settled something, or differs from
   defect the review found in the first draft of the chat line, which
   wraps by word and lets its action move to the next line instead.
   The strip is Phase 1b's and unchanged here.
-- **No screenshot scene.** The scene budget stands at 49, its
-  ceiling (`scripts/screenshots/scenes.test.ts`); a scene for the
-  chat line needs the maintainer to raise it to 50. Unit tests cover
-  the line in the chat's real rendering path.
+- **Screenshot budget 49 to 50** (the maintainer, 2026-12-14) for
+  `data-notice-orbit`: Orbit's reply offering the noticed fixture
+  dataset, with its line opened to the operator's text. Orbit's
+  search and the model's reply are stubbed (`orbitNoticeFixtures`),
+  because the catalog fixtures' trailing passthrough would otherwise
+  send both through the dev server's proxy to the live node.
 - **Hardening left for later.** `docentService` removes named fields
   from a result before it goes to the model. Listing the fields the
   model may see, rather than those it may not, would keep a field
@@ -548,12 +550,39 @@ Orbit and 3b VR. Where the code settled something, or differs from
   it is wider than this phase.
 - **The prompt is unchanged**, so the Communications Clearance route
   for a prompt change does not fire, and no new LLM call is made.
-- **Not covered: spoken replies.** Orbit's text-to-speech reads the
-  reply's text, and the line is not in it, so a visitor using
-  hands-free voice on an exhibit hears the answer without the caveat.
-  Speaking it means a sentence for the voice path and a decision on
-  when to say it (every reply, or the first per wording). Left for the
-  maintainer.
+- **Spoken replies say the short version** (the maintainer,
+  2026-12-14: "read the short version and indicate somehow more
+  information is available"). When Orbit's voice reads a reply as it
+  arrives (Speak replies aloud, which a hands-free exhibit runs with),
+  it then says "Please note:" and each notice's label and datasets,
+  the words the line's button is named with
+  (`dataNotice.spokenInChat`), and once after them where the full
+  text is, naming the button by its visible words: "For the full
+  text, choose Read full notice on the screen, below my answer."
+  (`dataNotice.spokenWhere`). "Please note" keeps the label from being
+  heard as more of Orbit's answer; naming the button keeps the
+  pointer from resting on position alone (WCAG 1.3.3), and lets a
+  voice-control user say it.
+  - **When.** Once per notice and dataset, so a second dataset under a
+    wording already said is named too, since silence would read as
+    "no notice". Again after ten minutes, because an exhibit's
+    conversation is not cleared between visitors, and once a
+    conversation would warn only the first. A notice counts as said
+    when its sentence finishes, so one cut off by Stop or a new
+    question is said the next time. A reply's own speak button reads
+    its notices every time, since pressing it asks to hear that reply
+    whole.
+  - **Not read: the operator's full text.** It can run to several
+    sentences, and a voice saying it after every first answer would
+    be talked over or switched off. A blind visitor at an exhibit
+    without a screen reader therefore cannot reach it; speaking it
+    when a visitor opens the line, or on a spoken request, is left as
+    a follow-up.
+  - **Language.** The label is said by Orbit's voice, in the voice's
+    language, which need not be the label's.
+  - **Owed on real voices**: how all-capital labels and acronyms
+    (HRRR) are pronounced, and how auto-speak sits beside a screen
+    reader reading the chat's log (two voices, which predates this).
 
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that

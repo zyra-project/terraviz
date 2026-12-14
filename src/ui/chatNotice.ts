@@ -138,9 +138,38 @@ function openKey(msgId: string, key: string): string {
  * does not reach it; the visible label and the opened text keep it.
  */
 function buttonName(group: ChatNoticeGroup, open: boolean): string {
-  const lead = `${noticeLabel(group.notice)}${t('dataNotice.listSeparator')}${forDatasetText(group.titles)}`
   const action = open ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
-  return `${lead}${t('dataNotice.nameSeparator')}${action}`
+  return `${shortNotice(group)}${t('dataNotice.nameSeparator')}${action}`
+}
+
+/** The notice's short version: its label and the datasets it is for,
+ *  "RESEARCH PURPOSES ONLY, for HRRR Smoke". */
+function shortNotice(group: ChatNoticeGroup): string {
+  return `${noticeLabel(group.notice)}${t('dataNotice.listSeparator')}${forDatasetText(group.titles)}`
+}
+
+/**
+ * What Orbit's voice says for a line: its short version, marked as a
+ * notice so it is not heard as more of the answer ("Please note:
+ * RESEARCH PURPOSES ONLY, for HRRR Smoke."). The operator's full text
+ * is not read: a voice reading a paragraph of conditions after every
+ * answer would be talked over or switched off, and the line holds it
+ * for anyone who wants it. Spoken as written, not through the reply's
+ * spoken-form projection, which rewrites markdown and acronyms and
+ * would rewrite the operator's label with them.
+ */
+export function spokenNotice(group: ChatNoticeGroup): string {
+  return t('dataNotice.spokenInChat', { notice: shortNotice(group) })
+}
+
+/**
+ * Said once after a reply's spoken notices: where the full text is,
+ * naming the line's button by its visible words, so a listener who
+ * was not looking knows what to look for, and a voice-control user
+ * what to say.
+ */
+export function spokenNoticeWhere(): string {
+  return t('dataNotice.spokenWhere', { action: t('dataNotice.toggle.show') })
 }
 
 /**
