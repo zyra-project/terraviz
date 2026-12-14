@@ -1,6 +1,6 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
-**Status: draft for review.** Nothing in this document is built. It
+**Status: draft for review; open question 1 decided.** Nothing in this document is built. It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
@@ -115,8 +115,8 @@ companion and nothing else.
   `flags=neighbor`, full-range tags), with the main plan's three
   additions: frame size, an input rate of `playback_fps × F`, and
   keyframes on frame 0 of each timestep when `F > 1`. **CRF 12**
-  (decided). At 4096×2048 this is H.264 and needs nothing new; 8K waits
-  on HEVC delivery (open question 1).
+  (decided). The first dataset is 4096×2048 H.264 (decided, open
+  question 1), which needs nothing new; 8K waits on HEVC delivery.
 - **Portal.** The dataset form shows a volume's plan (frame, slots,
   `F`, texel size) the way it already previews a sidecar, and the
   readiness checklist names the volume's own checks.
@@ -230,10 +230,11 @@ goes live:
    (`DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1) is not built. At
    4096×2048 the same 16 slots hold 1024×512 tiles, about 6.5 × 7.2 km,
    through the H.264 path that ships today, and the iPhone plays it at
-   16–20 timesteps a second against 5–7 at 8K. **Recommended:** first
-   dataset at 4096×2048, with the planner able to choose 8K per
-   dataset once HEVC delivery lands. This changes a recorded decision,
-   so it is the maintainer's.
+   16–20 timesteps a second against 5–7 at 8K. **Decided 14 December
+   2026 by the maintainer: 4K first, 8K later.** The first dataset
+   ships at 4096×2048 H.264; the planner chooses 8K per dataset once
+   HEVC delivery lands. Recorded under the main plan's §Decisions
+   taken.
 2. **Where the packer lives while the zyra command is pending.** The
    main plan puts it in zyra, which is upstream and on its own review
    clock. A stopgap in this repo (a CLI step in `zyra-run.yml` after

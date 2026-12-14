@@ -135,6 +135,13 @@ re-encode.
   native costs about a fifth more bitrate at equal error; the device
   cost of its second frame is still owed
   ([§Phase 0 results](#phase-0-results)).
+  **Superseded for the first dataset, 14 December 2026:** the maintainer
+  chose to ship it at 4096×2048 H.264 (1024×512 tiles, about
+  6.5 × 7.2 km) rather than wait for HEVC delivery, after the iPhone run
+  measured 8K playing at 5–7 fps against 16–20 at 4K. Near-native at 8K
+  follows per dataset once HEVC delivery lands
+  ([`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md), open
+  question 1).
 - **Vertical exaggeration is live and client-side.** A uniform, not a
   publish setting.
 
@@ -448,8 +455,8 @@ Two things fall out. **Native resolution over CONUS is only
 reachable in HEVC.** On H.264 at 4096×2048 one native tile barely fits
 a frame. And **near-native at one frame is within about 25% of native
 everywhere in the box** (worst at the southern edge, finer than native
-in the north). The first dataset takes near-native (§Decisions
-taken). Whether that last 25% is worth a second frame per timestep is
+in the north). The first dataset was to take near-native, and now
+ships at 4096×2048 instead (§Decisions taken, 14 December 2026). Whether that last 25% is worth a second frame per timestep is
 what Phase 0's `F = 2` measurements decide: about 1.2× the bitrate at
 equal error offline, with the device half owed
 ([§Phase 0 results](#phase-0-results)).
