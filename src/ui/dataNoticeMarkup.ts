@@ -152,14 +152,23 @@ function rtlLetterPattern(): RegExp {
 }
 
 /**
- * What `dir="auto"` does, for a surface that has none (a 2D canvas, as
- * in the VR HUD's notice bar): the direction of the first letter, or
- * null for words with none.
+ * Close to what `dir="auto"` does, for a surface that has none (a 2D
+ * canvas, as in the VR HUD's notice bar): the direction of the first
+ * letter or directional mark, or null for words with neither. The marks
+ * count, as they do for `dir="auto"`, and the notice's validation lets
+ * an operator use them: LRM is left to right, RLM and ALM right to
+ * left, so an RLM before a Latin acronym in an Arabic notice keeps it
+ * right to left. Close, not exact: a regular expression has no bidi
+ * class, so strong characters that are not letters (Arabic "؟", Hebrew
+ * punctuation) are passed over, which real notice text does not lead
+ * with.
  */
 export function firstStrongDirection(text: string): 'rtl' | 'ltr' | null {
-  const letter = /\p{L}/u.exec(text)?.[0]
-  if (!letter) return null
-  return rtlLetterPattern().test(letter) ? 'rtl' : 'ltr'
+  const strong = /[\p{L}\u200E\u200F\u061C]/u.exec(text)?.[0]
+  if (!strong) return null
+  if (strong === '\u200E') return 'ltr'
+  if (strong === '\u200F' || strong === '\u061C') return 'rtl'
+  return rtlLetterPattern().test(strong) ? 'rtl' : 'ltr'
 }
 
 /** The operator's words, as written: `textContent`, the notice's own

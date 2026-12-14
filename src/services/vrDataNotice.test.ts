@@ -78,7 +78,9 @@ describe('vrNoticeEntries', () => {
     const [own] = vrNoticeEntries([at(0, 'A', 'A', { ...RESEARCH, lang: 'ar' })], 1, 0, 'A')
     const [fallback] = vrNoticeEntries([at(0, 'B', 'B', { ...PROVISIONAL, lang: 'ar' })], 1, 0, 'B')
     expect(own.labelLang).toBe('ar')
+    expect(own.operatorLabel).toBe(true)
     expect(fallback.labelLang).toBeNull()
+    expect(fallback.operatorLabel).toBe(false)
     expect(fallback.lang).toBe('ar')
   })
 
@@ -141,6 +143,15 @@ describe('wrapNoticeText', () => {
     expect(wrapNoticeText(ctx, 'ab cd, ef', 50)).toEqual(['ab', 'cd,', 'ef'])
     expect(wrapNoticeText(ctx, 'ab cd، ef', 50, 'ar')).toEqual(['ab', 'cd،', 'ef'])
     expect(wrapNoticeText(ctx, 'ab cd) . ef', 50)).toEqual(['ab', 'cd) .', 'ef'])
+  })
+
+  it('treats a directional mark the segmenter joins to a mark or a space as part of it', () => {
+    const { ctx } = recorder()
+    ctx.font = '20px sans-serif'
+    // ",\u200F" is one token: still closing, so it never starts a line.
+    expect(wrapNoticeText(ctx, 'ab cd,\u200F ef', 50)).toEqual(['ab', 'cd,\u200F', 'ef'])
+    // " \u200F" is one token: still a space, so no line starts blank.
+    expect(wrapNoticeText(ctx, 'ab cd \u200Fef', 50)).toEqual(['ab cd', 'ef'])
   })
 
   it('takes the character before a closing mark down with it in a run broken by character', () => {
@@ -250,8 +261,74 @@ describe('drawing', () => {
     } finally {
       document.documentElement.dir = ''
     }
-    // English words in a right-to-left app still run left to right.
+    // English words in a right-to-left app still run left to right,
+    // while the app's own default label runs the app's way.
     expect(texts.find(t => t.text === 'Values may change.')?.direction).toBe('ltr')
+    expect(texts.find(t => t.text === 'Data notice')?.direction).toBe('rtl')
+  })
+
+  it('reads an operator label saved without a language by its first letter', () => {
+    const { ctx, texts } = recorder()
+    drawNoticeBar(ctx, entries([at(0, 'A', 'A', { ...RESEARCH, label: 'للأغراض البحثية فقط', lang: null })], 1, 'A'), false)
+    expect(texts.find(t => t.text === 'للأغراض البحثية فقط')?.direction).toBe('rtl')
+  })
+
+  it('isolates an operator label in its own direction inside a multi-globe header', () => {
+    const { ctx, texts } = recorder()
+    const latinFirst = { ...RESEARCH, label: 'HRRR-Smoke تجريبي', lang: 'ar' }
+    drawNoticeBar(ctx, entries([at(0, 'A', 'A', latinFirst), at(1, 'A', 'A', latinFirst)], 2, 'A'), false)
+    // Right to left, as the strip's dir="rtl" keeps it, not the
+    // left-to-right guess a first-strong isolate makes from "HRRR".
+    expect(texts.find(t => t.text.includes('HRRR-Smoke'))?.text.startsWith('\u2067HRRR-Smoke تجريبي\u2069')).toBe(true)
+  })
+
+  it('counts the directional marks an operator may use as strong, as dir="auto" does', () => {
+    expect(firstStrongDirection('\u200FHRRR نتائج تجريبية')).toBe('rtl')
+    expect(firstStrongDirection('\u061CHRRR نتائج تجريبية')).toBe('rtl')
+    expect(firstStrongDirection('2024 \u200Eنتائج')).toBe('ltr')
+  })
+
+  // Four panels sharing a notice, each with a long title. The recorder
+  // measures a character at half the font's size, so these stand in
+  // for titles a real canvas measures wider (Chinese, at a full em).
+  const longTitles = (length: number) => [0, 1, 2, 3].map(slot =>
+    at(slot, `D${slot}`, `Title ${slot} ${'long words '.repeat(length / 11)}`.trim(), RESEARCH))
+
+  it('keeps the label and its action on the bar when the datasets alone would outrun it', () => {
+    const { ctx, texts } = recorder()
+    drawNoticeBar(ctx, entries(longTitles(260), 4, 'Elsewhere'), false)
+    for (const text of texts) expect(text.y + text.px * 1.3).toBeLessThanOrEqual(768)
+    expect(drawnText(texts)).toContain(RESEARCH.label)
+    expect(texts.at(-1)?.text).toBe('Read full notice')
+    // The datasets are left to the panel.
+    expect(drawnText(texts)).not.toContain('Title 0')
+  })
+
+  it('cuts a label longer than the bar can hold, keeping its action on it', () => {
+    const { ctx, texts } = recorder()
+    const huge = { ...RESEARCH, label: 'VERY LONG LABEL '.repeat(60).trim() }
+    drawNoticeBar(ctx, entries([at(0, 'A', 'A', huge)], 1, 'A'), false)
+    for (const text of texts) expect(text.y + text.px * 1.3).toBeLessThanOrEqual(768)
+    expect(texts.at(-1)?.text).toBe('Read full notice')
+    expect(drawnText(texts)).toContain('\u2026')
+  })
+
+  it('carries the datasets of a notice over the panel\'s pages with its text, the label on each', () => {
+    const list = entries(longTitles(200), 4, 'Elsewhere')
+    const count = drawNoticePanel(recorder().ctx, list, 0)
+    expect(count).toBeGreaterThan(1)
+    const drawn: string[] = []
+    for (let page = 0; page < count; page++) {
+      const { ctx, texts } = recorder()
+      drawNoticePanel(ctx, list, page)
+      expect(texts[0].text).toContain(RESEARCH.label)
+      for (const line of texts.slice(0, -1)) expect(line.y + line.px * 1.3).toBeLessThanOrEqual(700 - 40 - 48)
+      drawn.push(...texts.slice(1, -1).map(t => t.text))
+    }
+    const all = drawn.join(' ')
+    for (let slot = 0; slot < 4; slot++) expect(all.match(new RegExp(`Title ${slot}`, 'g'))).toHaveLength(1)
+    // The text whole, after the datasets.
+    expect(all.endsWith(RESEARCH.text)).toBe(true)
   })
 
   it('puts each notice on a page of its own, every word in its own direction', () => {

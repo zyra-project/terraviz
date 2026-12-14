@@ -617,9 +617,11 @@ or differs from [the VR section](#vr-phase-3):
   there is more than one page. A notice a page, at the largest of 34,
   32 and 30 px at which each fits; a notice too long for a page at
   30 px carries on to more pages, its label repeated on each, rather
-  than going smaller. It stays above the AR Place button, and draws
-  over the browse panel, so a press where the two overlap is the
-  panel's. It is the tour overlays' pattern (a `CanvasTexture` on a
+  than going smaller; the datasets it names flow with its text rather
+  than repeating. It stays above the AR Place button, and draws over
+  the browse panel, so a press where the two overlap is the panel's.
+  The bar draws over the browse panel too and takes a press there,
+  giving way only to a tour strip button. It is the tour overlays' pattern (a `CanvasTexture` on a
   plane), drawn by its own module (`vrDataNotice.ts`), since the
   overlays' word wrap cuts a word wider than the panel, which is every
   line of a Chinese or Japanese notice.

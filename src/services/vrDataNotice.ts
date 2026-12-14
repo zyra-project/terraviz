@@ -55,8 +55,12 @@ export interface VrNoticeEntry {
   /** Changes whenever anything drawn for this entry does. */
   key: string
   label: string
+  /** Whether the label is the operator's, rather than the app's
+   *  default label in the app's own language and direction. */
+  operatorLabel: boolean
   /** The label's language: the notice's when the label is the
-   *  operator's, null when it is the app's default label. */
+   *  operator's (null when the notice names none), null when it is the
+   *  app's default label. */
   labelLang: string | null
   icon: DataNoticeIcon
   /** "panel 2", or null in a single-globe layout. */
@@ -101,6 +105,7 @@ export function vrNoticeEntries(
     return {
       key: [wordingIdentity(notice), notice.icon, label, panels ?? '', datasets ?? ''].join('\u0001'),
       label,
+      operatorLabel: notice.label !== null,
       labelLang: notice.label !== null ? notice.lang : null,
       icon: notice.icon,
       panels,
@@ -153,14 +158,20 @@ const PANEL_SIZES = [34, 32, 30] as const
 
 type Dir = 'rtl' | 'ltr'
 
+/** `text` bidi-isolated in a direction already known (RLI or LRI,
+ *  closed by PDI), where a first-strong isolate would guess it. */
+function isolateAs(text: string, dir: Dir): string {
+  return `${dir === 'rtl' ? '\u2067' : '\u2066'}${text}\u2069`
+}
+
 /** The direction the app's own words and layout run. */
 function uiDirection(doc: Document): Dir {
   return doc.documentElement.dir === 'rtl' ? 'rtl' : 'ltr'
 }
 
 /** The direction to draw the operator's words in: their language's
- *  where it is written right to left, else their first letter's, as
- *  the strip's `dir="auto"` reads it, else the app's. */
+ *  where it is written right to left, else their first strong
+ *  character's (`firstStrongDirection`), else the app's. */
 function operatorDirection(text: string, lang: string | null, ui: Dir): Dir {
   if (noticeDirection(lang) === 'rtl') return 'rtl'
   return firstStrongDirection(text) ?? ui
@@ -207,10 +218,16 @@ function segmenter(lang: string | null, granularity: 'word' | 'grapheme'): Segme
 /** Punctuation and marks a line may not start with (Japanese kinsoku
  *  shori's line-start set, with the Latin, Arabic and quotation
  *  equivalents): closing brackets and quotes, stops, commas, small
- *  kana, the long-vowel mark and the iteration mark. */
-const CLOSING_ONLY = /^[、。，．！？：；」』）〕】》〉］｝・ー々ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ,.!?;:)\]}”’»…‼⁇،؛؟]+$/u
+ *  kana, the long-vowel mark and the iteration mark. The segmenter
+ *  joins a directional mark (LRM, RLM, ALM) to the token before it,
+ *  so ")" followed by an RLM is still closing. */
+const CLOSING_ONLY = /^[、。，．！？：；」』）〕】》〉］｝・ー々ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ,.!?;:)\]}”’»…‼⁇،؛؟\u200E\u200F\u061C]+$/u
 
-const isSpace = (token: string) => /^\s+$/.test(token)
+/** A space, with any directional mark the segmenter joined to it. A
+ *  wrapped line's start drops it with its mark: each line is drawn in
+ *  its paragraph's direction, set explicitly, so the mark is not what
+ *  keeps that line's direction. */
+const isSpace = (token: string) => /^[\s\u200E\u200F\u061C]+$/u.test(token) && /\s/.test(token)
 
 /**
  * Lines of `text` no wider than `maxWidth`, broken where the language
@@ -302,20 +319,34 @@ interface Line {
   icon?: DataNoticeIcon
   /** Drawn at the layout's end edge rather than where its words start. */
   atEnd?: boolean
+  /** Space between blocks, with no words. */
+  gap?: boolean
 }
 
-const spacer = (height: number): Line => ({ text: '', font: '', color: '', dir: 'ltr', lang: null, height, indent: false })
+const spacer = (height: number): Line => ({ text: '', font: '', color: '', dir: 'ltr', lang: null, height, indent: false, gap: true })
 
 /** An entry's header and datasets lines: the label, with its panels
  *  in a multi-globe layout, and the datasets it covers. */
 function entryHeadLines(ctx: CanvasRenderingContext2D, entry: VrNoticeEntry, size: number, secondSize: number, width: number, layout: Dir): Line[] {
+  return [...entryLabelLines(ctx, entry, size, width, layout), ...entryDatasetLines(ctx, entry, size, secondSize, width, layout)]
+}
+
+/** An entry's header: its icon and label, with its panels in a
+ *  multi-globe layout. */
+function entryLabelLines(ctx: CanvasRenderingContext2D, entry: VrNoticeEntry, size: number, width: number, layout: Dir): Line[] {
   const lines: Line[] = []
   const iconRoom = size + 14
   // With panels named, the header is a phrase in the app's language
   // with the operator's label isolated inside it, so an Arabic label in
-  // an English app stays first ("للأغراض البحثية فقط · panel 3").
-  const header = entry.panels ? `${isolate(entry.label)} · ${entry.panels}` : entry.label
-  const headerDir = entry.panels || entry.labelLang === null ? layout : operatorDirection(entry.label, entry.labelLang, layout)
+  // an English app stays first ("للأغراض البحثية فقط · panel 3"). The
+  // app's default label is the app's words; the operator's, with or
+  // without a language, takes its own direction, inside the isolate
+  // too: an Arabic notice's "HRRR-Smoke تجريبي" stays right to left,
+  // as the strip's `dir="rtl"` keeps it, where a first-strong isolate
+  // would read it left to right from its Latin start.
+  const labelDir = entry.operatorLabel ? operatorDirection(entry.label, entry.labelLang, layout) : layout
+  const header = entry.panels ? `${entry.operatorLabel ? isolateAs(entry.label, labelDir) : isolate(entry.label)} · ${entry.panels}` : entry.label
+  const headerDir = entry.panels ? layout : labelDir
   const headerLang = entry.panels ? null : entry.labelLang
   const headerFont = `700 ${size}px ${FONT_FAMILY}`
   ctx.font = headerFont
@@ -331,7 +362,15 @@ function entryHeadLines(ctx: CanvasRenderingContext2D, entry: VrNoticeEntry, siz
       ...(i === 0 ? { icon: entry.icon } : {}),
     })
   })
+  return lines
+}
+
+/** The datasets an entry covers, under its header, when the HUD's
+ *  title does not name them. */
+function entryDatasetLines(ctx: CanvasRenderingContext2D, entry: VrNoticeEntry, size: number, secondSize: number, width: number, layout: Dir): Line[] {
+  const lines: Line[] = []
   if (entry.datasets) {
+    const iconRoom = size + 14
     const font = `400 ${secondSize}px ${FONT_FAMILY}`
     ctx.font = font
     for (const text of wrapNoticeText(ctx, entry.datasets, width - iconRoom)) {
@@ -403,14 +442,30 @@ export function drawNoticeBar(ctx: CanvasRenderingContext2D, entries: readonly V
   const lines: Line[] = []
   let height = padY * 2
   let listed = 0
+  const linesHeight = (of: readonly Line[]): number => of.reduce((sum, line) => sum + line.height, 0)
+  // Room kept for the action line.
+  const fits = (more: readonly Line[]): boolean => height + linesHeight(more) + BAR_SECOND_PX * 1.3 <= BAR_CANVAS_H
   for (const entry of entries) {
     if (listed === BAR_MAX_ENTRIES) break
-    const entryLines = [...(listed > 0 ? [spacer(10)] : []), ...entryHeadLines(ctx, entry, BAR_LABEL_PX, BAR_SECOND_PX, width, layout)]
-    const entryHeight = entryLines.reduce((sum, line) => sum + line.height, 0)
-    // Room kept for the action line.
-    if (listed > 0 && height + entryHeight + BAR_SECOND_PX * 1.3 > BAR_CANVAS_H) break
+    let entryLines = [...(listed > 0 ? [spacer(10)] : []), ...entryHeadLines(ctx, entry, BAR_LABEL_PX, BAR_SECOND_PX, width, layout)]
+    if (!fits(entryLines)) {
+      if (listed > 0) break
+      // A first notice whose datasets alone outrun the bar (four long
+      // titles, say) keeps its label and leaves them to the panel, so
+      // "Read full notice", the bar's only way to the panel, is never
+      // drawn off the canvas. The portal holds a label to 40
+      // characters, but a reader takes a longer one (a peer's), so a
+      // label that still does not fit is cut, marked, with the panel
+      // holding it whole.
+      entryLines = entryLabelLines(ctx, entry, BAR_LABEL_PX, width, layout)
+      if (!fits(entryLines)) {
+        while (entryLines.length > 1 && !fits(entryLines)) entryLines.pop()
+        const cut = entryLines[entryLines.length - 1]!
+        entryLines[entryLines.length - 1] = { ...cut, text: `${cut.text}\u2026` }
+      }
+    }
     lines.push(...entryLines)
-    height += entryHeight
+    height += linesHeight(entryLines)
     listed++
   }
 
@@ -453,28 +508,42 @@ export function drawNoticeBar(ctx: CanvasRenderingContext2D, entries: readonly V
 }
 
 /** The panel's pages: a notice a page, a long one over several, each
- *  continuing page starting with the notice's label again. */
+ *  continuing page starting with the notice's label again. The
+ *  datasets it covers flow with its text rather than repeating, so
+ *  four long titles cannot fill a page before the text starts. */
 function panelPages(ctx: CanvasRenderingContext2D, entries: readonly VrNoticeEntry[], size: number, width: number, room: number, layout: Dir): Line[][] {
   const pages: Line[][] = []
   for (const entry of entries) {
-    const head = [...entryHeadLines(ctx, entry, size, size, width, layout), spacer(size * 0.3)]
+    const head = [...entryLabelLines(ctx, entry, size, width, layout), spacer(size * 0.3)]
     const headHeight = head.reduce((sum, line) => sum + line.height, 0)
+    const datasets = entryDatasetLines(ctx, entry, size, size, width, layout)
     const bodyFont = `400 ${size}px ${FONT_FAMILY}`
     ctx.font = bodyFont
     const dir = operatorDirection(entry.text, entry.lang, layout)
     const body: Line[] = wrapNoticeText(ctx, entry.text, width, entry.lang).map(text => ({
       text, font: bodyFont, color: TEXT, dir, lang: entry.lang, height: size * 1.3, indent: false,
     }))
-    let page: Line[] = [...head]
-    let used = headHeight
-    for (const line of body) {
-      if (used + line.height > room && page.length > head.length) {
+    // The first page keeps the datasets right under the label, as
+    // before; the gap after them only where the text follows on the
+    // same page.
+    const head0 = head.slice(0, -1)
+    const flow: Line[] = datasets.length > 0 ? [...datasets, spacer(size * 0.3), ...body] : body
+    let page: Line[] = datasets.length > 0 ? [...head0] : [...head]
+    let used = page.reduce((sum, line) => sum + line.height, 0)
+    let fresh = true
+    for (const line of flow) {
+      const isGap = line.gap === true
+      if (used + line.height > room && !fresh) {
         pages.push(page)
         page = [...head]
         used = headHeight
+        fresh = true
+        // A gap that would open the page is already there.
+        if (isGap) continue
       }
       page.push(line)
       used += line.height
+      if (!isGap) fresh = false
     }
     pages.push(page)
   }

@@ -15,8 +15,8 @@ import type { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRContro
 import { createVrInteraction, type VrInteractionContext, type VrInteractionHandle } from './vrInteraction'
 import { createVrBrowse, type VrBrowseAction, type VrBrowseHandle } from './vrBrowse'
 import type { VrDatasetEntry } from './vrSession'
-import type { VrHudHandle } from './vrHud'
-import type { VrTourControlsHandle } from './vrTourControls'
+import type { VrHudAction, VrHudHandle } from './vrHud'
+import type { VrTourControlsAction, VrTourControlsHandle } from './vrTourControls'
 import type { VrTourOverlayHandle } from './vrTourOverlay'
 
 /** Panel geometry, mirrored from vrBrowse.ts (0.8 × 0.6 m, 800 × 600 canvas). */
@@ -79,6 +79,9 @@ interface Harness {
   browse: VrBrowseHandle
   controller: THREE.Group
   actions: VrBrowseAction[]
+  /** Presses the HUD took, the data notice bar's included. */
+  hudActions: VrHudAction[]
+  tourActions: VrTourControlsAction[]
   /** Point the controller at canvas (x, y), plus an optional upward pitch in degrees. */
   aim(canvasX: number, canvasY: number, pitchDeg?: number): void
   press(): void
@@ -91,6 +94,10 @@ interface Harness {
 function createHarness(
   targetRayMode: XRTargetRayMode,
   datasetCount: number,
+  /** A data notice bar, placed by the test. */
+  noticeBar?: THREE.Mesh,
+  /** A tour strip, placed by the test, and its action at a point. */
+  tourStrip?: { mesh: THREE.Mesh; hitTest: (uv: { x: number; y: number }) => VrTourControlsAction | null },
 ): Harness {
   const controllers = [new THREE.Group(), new THREE.Group()]
   const renderer = {
@@ -113,22 +120,31 @@ function createHarness(
   hudMesh.position.set(0, 50, 0)
   hudMesh.updateMatrixWorld()
   const actions: VrBrowseAction[] = []
+  const hudActions: VrHudAction[] = []
+  const tourActions: VrTourControlsAction[] = []
   const ctx: VrInteractionContext = {
     scene: new THREE.Scene(),
     globe: new THREE.Mesh(),
     getAllGlobes: () => [],
-    hud: { mesh: hudMesh, hitTest: () => null, noticeTargets: () => [], hitTestNotice: () => null } as unknown as VrHudHandle,
+    hud: {
+      mesh: hudMesh,
+      hitTest: () => null,
+      noticeTargets: () => (noticeBar ? [noticeBar] : []),
+      hitTestNotice: (object: THREE.Object3D) => (object === noticeBar ? 'notice' : null),
+    } as unknown as VrHudHandle,
     browse,
-    tourControls: { isVisible: () => false, mesh: new THREE.Mesh() } as unknown as VrTourControlsHandle,
+    tourControls: (tourStrip
+      ? { isVisible: () => true, mesh: tourStrip.mesh, hitTest: tourStrip.hitTest }
+      : { isVisible: () => false, mesh: new THREE.Mesh() }) as unknown as VrTourControlsHandle,
     tourOverlay: {
       getInteractiveMeshes: () => [],
       getDraggableMeshes: () => [],
     } as unknown as VrTourOverlayHandle,
     placement: null,
     renderer,
-    onHudAction: () => {},
+    onHudAction: (action) => { hudActions.push(action) },
     onBrowseAction: (action) => { actions.push(action) },
-    onTourAction: () => {},
+    onTourAction: (action) => { tourActions.push(action) },
     onPlaceButton: () => {},
     onPlaceConfirm: () => {},
     onExit: () => {},
@@ -155,6 +171,8 @@ function createHarness(
     browse,
     controller,
     actions,
+    hudActions,
+    tourActions,
     aim(canvasX, canvasY, pitchDeg = 0) {
       target.set(
         (canvasX / CANVAS_W) * PANEL_W - PANEL_W / 2,
@@ -227,6 +245,49 @@ describe('browse panel — controller input', () => {
     }
     h.release()
     expect(h.cardAt(CARD_X, 300)).toBe(before)
+  })
+})
+
+describe('the data notice bar over the browse panel', () => {
+  it('takes a press where it draws over the panel, and selects no card under it', () => {
+    // The bar draws over browse (render order 10 against 9, neither
+    // depth tested), so a press where they overlap is the bar's. Placed
+    // behind the panel here, so a nearest-hit rule would give it browse.
+    const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.1))
+    bar.position.set(0, 0.15, -PANEL_DISTANCE - 0.05)
+    bar.updateMatrixWorld()
+    const h = createHarness('tracked-pointer', 40, bar)
+    const y = cardCenterY(0)
+    h.aim(CARD_X, y)
+    h.press()
+    h.frame()
+    h.release()
+    expect(h.hudActions).toEqual(['notice'])
+    expect(selected(h)).toEqual([])
+  })
+
+  it('gives way to a tour strip button over it, but not to a gap between the buttons', () => {
+    const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.1))
+    bar.position.set(0, 0.15, -PANEL_DISTANCE - 0.05)
+    bar.updateMatrixWorld()
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.1))
+    strip.position.set(0, 0.15, -PANEL_DISTANCE - 0.1)
+    strip.updateMatrixWorld()
+    let onButton = true
+    const h = createHarness('tracked-pointer', 40, bar, { mesh: strip, hitTest: () => (onButton ? 'tour-next' : null) })
+    h.aim(CARD_X, cardCenterY(0))
+    h.press()
+    h.frame()
+    h.release()
+    expect(h.tourActions).toEqual(['tour-next'])
+    expect(h.hudActions).toEqual([])
+
+    onButton = false
+    h.press()
+    h.frame()
+    h.release()
+    expect(h.hudActions).toEqual(['notice'])
+    expect(selected(h)).toEqual([])
   })
 })
 
