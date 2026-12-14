@@ -250,7 +250,7 @@ describe('the chip', () => {
 
     syncVolumeLegendOverflow(group)
     expect(group.classList.contains('panel-volume--scrolls')).toBe(false)
-    expect(group.hasAttribute('tabindex')).toBe(false)
+    expect(group.tabIndex).toBe(-1)
     expect(group.getAttribute('role')).toBeNull()
 
     size.scroll = 300
@@ -263,7 +263,7 @@ describe('the chip', () => {
     size.scroll = 100
     syncVolumeLegendOverflow(group)
     expect(group.classList.contains('panel-volume--scrolls')).toBe(false)
-    expect(group.hasAttribute('tabindex')).toBe(false)
+    expect(group.tabIndex).toBe(-1)
     expect(group.hasAttribute('aria-label')).toBe(false)
   })
 
@@ -439,6 +439,20 @@ describe('the controls', () => {
     c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: tools }))
     expect(isVolumeControlsOpen()).toBe(false)
     expect(document.activeElement).toBe(tools)
+  })
+
+  it('stay open when a click on a fitting legend\'s caption moves focus to the legend', () => {
+    // A caption takes no focus; the stack does (tabindex -1), so the
+    // click lands focus inside `.panel-volume` rather than on the page.
+    const group = renderVolumeLegend({ view: view(), baseDensityPerKm: BASE, heights: HEIGHTS, colorbar: null })
+    document.body.append(group)
+    syncVolumeLegendOverflow(group)
+    const c = open()
+    group.focus()
+    expect(document.activeElement).toBe(group)
+    c.exaggeration.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: group }))
+    expect(isVolumeControlsOpen()).toBe(true)
+    group.remove()
   })
 
   it('close and hand focus to the chip when Tab passes either end, as they sit at the end of the page', () => {

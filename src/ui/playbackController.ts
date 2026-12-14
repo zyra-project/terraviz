@@ -181,11 +181,13 @@ const SPACE_OWNERS = [ARROW_OWNERS, 'button, a[href], summary', byRole(SPACE_OWN
 /** Places whose keys are their own: a dialog, the open browse panel,
  *  whose catalog views (graph, map, timeline) take the arrows, the
  *  first-launch privacy banner, which scrolls from its buttons when its
- *  height cap is reached, and a dataset's data notice, whose text
- *  scrolls the same way. Without them, with a video loaded (a first
- *  visit through a shared `/dataset/…` link), Home, End and the arrows
- *  on "Got it", or in a notice being read, drove the dataset instead. */
-const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden), #disclosure-banner, #data-notice'
+ *  height cap is reached, a dataset's data notice, whose text scrolls
+ *  the same way, and a 3D layer's legend while it scrolls (at a large
+ *  text size; `syncVolumeLegendOverflow`). Without them, with a video
+ *  loaded (a first visit through a shared `/dataset/…` link), Home, End
+ *  and the arrows on "Got it", or in a notice or legend being read,
+ *  drove the dataset instead. */
+const KEY_OWNING_REGIONS = 'dialog, [role="dialog"], [role="alertdialog"], #browse-overlay:not(.hidden), #disclosure-banner, #data-notice, .panel-volume--scrolls'
 
 /** The parts of a `KeyboardEvent` the decision reads. */
 export type ShortcutKeyEvent = Pick<
@@ -210,7 +212,8 @@ export type ShortcutKeyEvent = Pick<
  *     globe: MapLibre takes the arrows on a focused map to pan it, so
  *     there they move the view and step nothing;
  *   - focus is inside a dialog, the open browse panel, the
- *     first-launch privacy banner or a data notice;
+ *     first-launch privacy banner, a data notice or a scrolling 3D
+ *     legend;
  *   - for Space, focus is on something it acts on or belongs to;
  *   - for the others, focus is in a field, a media player or a widget
  *     that moves by arrow (a list, a menu, a tab list, a slider).

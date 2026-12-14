@@ -449,7 +449,8 @@ export function renderVolumeLegend(options: VolumeLegendOptions): HTMLElement {
  * text size. Only then does it scroll, and only then is it a stop for
  * Tab, named as a region: its captions hold nothing focusable, so with
  * the chip as the only control a keyboard could not otherwise reach the
- * text below it. Only then does it take the pointer too (the
+ * text below it (a stack that fits is focusable by pointer only). Only
+ * then does it take the pointer too (the
  * `panel-volume--scrolls` class), so its scrollbar can be dragged, while
  * a stack that fits leaves the globe beside its narrower cards alone.
  */
@@ -461,7 +462,10 @@ export function syncVolumeLegendOverflow(group: HTMLElement): void {
     group.setAttribute('role', 'region')
     group.setAttribute('aria-label', t('volume.legend.region'))
   } else {
-    group.removeAttribute('tabindex')
+    // Focusable by pointer but not by Tab, so a click on a caption keeps
+    // focus on the stack, where the open 3D controls stay open
+    // (`keepsOpen`), rather than dropping it to the page.
+    group.tabIndex = -1
     group.removeAttribute('role')
     group.removeAttribute('aria-label')
   }
