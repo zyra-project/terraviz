@@ -45,8 +45,9 @@ import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights, type VolumeTerrain } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeChipLabel, volumeHeights, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
+import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import {
   initAnalyzeUI,
@@ -120,6 +121,7 @@ import {
 import { initVrButton } from './ui/vrButton'
 import { flyToOnGlobe, isVrActive } from './services/vrSession'
 import type { VrDatasetTexture } from './services/vrScene'
+import type { VrPanelVolume } from './services/vrSession'
 import { overlayOptionsFromDataset } from './services/datasetOverlayOptions'
 import { publishGlobeState } from './services/multiOutput/globeStateEvents'
 import {
@@ -235,6 +237,11 @@ interface PanelVolume {
   /** The view it opened at, which Reset returns to and opacity is measured from. */
   initialView: VolumeView
   view: VolumeView
+  /** Its one frame, for a volume that does not play (the dev fixture's),
+   *  kept for a VR session, which assembles its own atlas on its own
+   *  context (`vrVolume.ts`). A playing volume's frames come from its
+   *  video, which Phase 4d wires. */
+  still: VolumeFrameSource | null
 }
 
 interface PanelState {
@@ -1026,9 +1033,8 @@ class InteractiveSphere {
             this.viewports.getPrimaryIndex(),
             { layout: fixture.layout, scale: fixture.scale },
             'Synthetic smoke (dev fixture)', // i18n-exempt: dev-server-only fixture
-            { frame: !limb },
+            { frame: !limb, still: fixture.plane },
           )
-          renderer?.addVolumeFrame(fixture.plane)
           // As a dataset load does, so the volume's corner is in view.
           collapseBrowseUI()
           if (limb) renderer?.getMap()?.jumpTo({ center: [-100, -45], zoom: 0.8, pitch: 0 })
@@ -1048,15 +1054,17 @@ class InteractiveSphere {
     slot: number,
     spec: VolumeSpec,
     title: string,
-    options: { frame?: boolean } = {},
+    options: { frame?: boolean; still?: VolumeFrameSource } = {},
   ): MapRenderer | null {
     const renderer = this.viewports.getRendererAt(slot)
     if (!renderer) return null
     const initialView = volumeViewFor(spec.layout)
     const showing = [...this.panelVolumes.entries()].find(([s]) => s !== slot)?.[1]
     const view = showing ? { ...showing.view } : { ...initialView }
-    this.panelVolumes.set(slot, { spec, title, initialView, view })
+    const still = options.still ?? null
+    this.panelVolumes.set(slot, { spec, title, initialView, view, still })
     renderer.setVolume(spec, view)
+    if (still) renderer.addVolumeFrame(still)
     // Disclosure first, so the chip never depends on the camera.
     this.refreshPanelLegends()
     if (options.frame !== false) renderer.frameVolume(spec.layout.box)
@@ -2921,6 +2929,31 @@ class InteractiveSphere {
       return spec
     }
 
+    // The 3D volume on a panel, for VR: memoised on the panel's volume,
+    // its view and its frame, which are replaced rather than changed in
+    // place, since the session polls it every XR frame.
+    const volumeCache: Array<{ from: PanelVolume; view: VolumeView; still: VolumeFrameSource | null; out: VrPanelVolume } | undefined> = []
+    const getPanelVolume = (slot: number): VrPanelVolume | null => {
+      const v = this.panelVolumes.get(slot)
+      if (!v) {
+        // Let go of a removed volume's frame, which can be megabytes.
+        volumeCache[slot] = undefined
+        return null
+      }
+      const cached = volumeCache[slot]
+      if (cached && cached.from === v && cached.view === v.view && cached.still === v.still) return cached.out
+      const out: VrPanelVolume = {
+        spec: v.spec,
+        view: v.view,
+        still: v.still,
+        title: v.title,
+        // The chip with no terrain: the VR globe draws none.
+        label: volumeChipLabel(v.view, v.initialView.densityPerKm, volumeHeights(v.spec.layout)),
+      }
+      volumeCache[slot] = { from: v, view: v.view, still: v.still, out }
+      return out
+    }
+
     await initVrButton({
       // Primary-focused convenience getters — equivalent to calling
       // the panel-slot version with the current primary index.
@@ -3001,6 +3034,7 @@ class InteractiveSphere {
       getPanelTexture,
       getPanelTitle: (slot: number) =>
         this.panelStates[slot]?.dataset?.title ?? null,
+      getPanelVolume,
 
       // --- Phase 3 in-VR browse ---
       getDatasets: () => {

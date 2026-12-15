@@ -18,6 +18,7 @@
 
 import type * as THREE from 'three'
 import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
+import { createVrVolumeStrip } from './vrVolumeStrip'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
 const HUD_WIDTH = 0.6
@@ -39,6 +40,9 @@ const HUD_HEIGHT = 0.15
  * missed it entirely. Kept here as a note for future re-tuning.
  */
 const HUD_POSITION = { x: 0, y: 1.0, z: -1.0 }
+
+/** Between the volume strip's top and the notice's text panel. */
+const STRIP_PANEL_GAP = 0.008
 
 /** Canvas resolution. 4:1 ratio matches the 0.6 × 0.15 m plane. */
 const CANVAS_WIDTH = 1024
@@ -120,6 +124,12 @@ export interface VrHudState {
    * the full text above it. Empty or absent draws no bar.
    */
   dataNotices?: readonly VrNoticeEntry[]
+  /**
+   * The primary globe's 3D volume disclosure, the flat globe's chip
+   * ("Heights ×50 · 0–12 km"), drawn on a strip just above the HUD
+   * (`vrVolumeStrip.ts`). Absent or null while no volume shows.
+   */
+  volumeLabel?: string | null
 }
 
 export interface VrHudHandle {
@@ -151,8 +161,14 @@ export interface VrHudHandle {
   /** How far below the HUD's bottom edge the notice bar reaches, with a
    *  margin: move what sits under the HUD down by this. 0 with no bar. */
   noticeBarDrop(): number
+  /** How far the volume strip rises above the HUD's top edge, with its
+   *  gap: 0 while it is hidden. What the session puts above the HUD (the
+   *  AR Place button) moves up by as much. */
+  stripRise(): number
   /** Keeps the text panel's bottom edge at least `y` metres above the
-   *  HUD's centre, clear of the AR Place button. */
+   *  HUD's centre, clear of the AR Place button, measured with no volume
+   *  strip: while the strip shows, the floor rises with it, as the
+   *  button does (`stripRise`). */
   setNoticePanelFloor(y: number): void
   dispose(): void
 }
@@ -409,6 +425,20 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
   // wherever the session places it and face the visitor with it.
   const dataNotice = createVrDataNotice(THREE_, HUD_HEIGHT)
   mesh.add(dataNotice.bar, dataNotice.panel)
+  // The volume's disclosure rides on the HUD's top edge. The notice's
+  // text panel, which opens over the HUD, starts above it.
+  const volumeStrip = createVrVolumeStrip(THREE_, HUD_HEIGHT)
+  mesh.add(volumeStrip.mesh)
+  /** The floor the session asked for (`setNoticePanelFloor`), before the
+   *  strip raises it. */
+  let askedPanelFloor = 0
+  const placeNoticePanel = () => {
+    const strip = volumeStrip.heightAboveHud()
+    // Above the strip, and above whatever the session keeps above the
+    // HUD, which rises with the strip.
+    const overStrip = strip > 0 ? HUD_HEIGHT / 2 + strip + STRIP_PANEL_GAP : 0
+    dataNotice.setPanelFloor(Math.max(askedPanelFloor > 0 ? askedPanelFloor + strip : 0, overStrip))
+  }
 
   // Mutable state; the canvas redraw is idempotent, so tracking the
   // current state here means setState() can skip redraws when nothing
@@ -438,6 +468,9 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       // Before the HUD's own check: the bar keeps its own, and has to
       // follow the data-missing warning even when nothing else changed.
       dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice))
+      const stripWas = volumeStrip.heightAboveHud()
+      volumeStrip.setLabel(state.volumeLabel ?? null)
+      if (volumeStrip.heightAboveHud() !== stripWas) placeNoticePanel()
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
         state.isPlaying !== currentState.isPlaying ||
@@ -497,12 +530,16 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
 
     noticeBarDrop: () => (mesh.visible ? dataNotice.dropBelowHud() : 0),
 
+    stripRise: () => volumeStrip.heightAboveHud(),
+
     setNoticePanelFloor(y) {
-      dataNotice.setPanelFloor(y)
+      askedPanelFloor = y
+      placeNoticePanel()
     },
 
     dispose() {
       dataNotice.dispose()
+      volumeStrip.dispose()
       texture.dispose()
       material.dispose()
       geometry.dispose()

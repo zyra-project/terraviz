@@ -10,7 +10,7 @@ const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'ut
   version: string
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Vite's `root` is `./src`, but contributors expect `.env.local`
   // at the repo root (the standard convention everywhere else). The
   // `envDir` override + an explicit loadEnv() lets us read the
@@ -19,6 +19,24 @@ export default defineConfig(({ mode }) => {
   // know about the src/ root quirk.
   const envDir = path.resolve(__dirname)
   const env = loadEnv(mode, envDir, 'VITE_')
+  // A headset opens the dev server only over HTTPS (WebXR needs a
+  // secure page), and the dev-only fixtures (`?volumeFixture`) are not
+  // in a build. Set both to the paths of a key and a certificate
+  // (self-signed, with the machine's LAN address in its subject
+  // alternative names) to serve HTTPS; with VITE_HOST=0.0.0.0 the
+  // headset can reach it. Neither set keeps plain HTTP. Not VITE_
+  // names, which Vite hands to the page as `import.meta.env`. Read only
+  // to serve (`vite`, `vite preview`), so a build or a test run never
+  // opens the files.
+  const devEnv = command === 'serve' ? loadEnv(mode, envDir, 'DEV_HTTPS_') : {}
+  const httpsKey = command === 'serve' ? process.env.DEV_HTTPS_KEY ?? devEnv.DEV_HTTPS_KEY : undefined
+  const httpsCert = command === 'serve' ? process.env.DEV_HTTPS_CERT ?? devEnv.DEV_HTTPS_CERT : undefined
+  if (!httpsKey !== !httpsCert) {
+    throw new Error('vite.config: set both DEV_HTTPS_KEY and DEV_HTTPS_CERT, or neither')
+  }
+  const https = httpsKey && httpsCert
+    ? { key: readFileSync(httpsKey), cert: readFileSync(httpsCert) }
+    : undefined
 
   return {
     define: {
@@ -73,6 +91,7 @@ export default defineConfig(({ mode }) => {
       // forwarded port (set `VITE_HMR_CLIENT_PORT` to match the host
       // port if your dev container forwards to a different number).
       host: process.env.VITE_HOST ?? env.VITE_HOST ?? 'localhost',
+      https,
       open: true,
       strictPort: false,
       watch: {

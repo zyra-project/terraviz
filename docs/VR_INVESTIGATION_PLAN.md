@@ -1338,6 +1338,11 @@ amazing soon."
 - **On-device**: `npm run build && npm run preview`, expose the host
   over the LAN, open the URL in the Quest browser (needs HTTPS or
   `localhost` — the Quest browser accepts self-signed certs with a
-  warning). WebXR requires a secure context.
+  warning). WebXR requires a secure context. For what only the dev
+  server serves (the volume fixture, `?vrStats`), run `npm run dev`
+  with `DEV_HTTPS_KEY` and `DEV_HTTPS_CERT` naming a self-signed key
+  and certificate (the machine's LAN address in its subject
+  alternative names) and `VITE_HOST=0.0.0.0`
+  (`docs/VOLUMETRIC_DATA_PLAN.md` Part 5).
 - **CI**: no automated VR tests yet. `vrCapability` is unit-testable
   against a mocked `navigator.xr`.
