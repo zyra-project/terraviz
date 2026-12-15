@@ -525,26 +525,33 @@ void main() {
     const onFrame = (now, meta) => {
       // Once the results are posted the page stops counting.
       if (!recording) return
-      // A frame from before a seek, delivered while it is under way, says
-      // nothing about the seek's target.
       lastCallbackAt = performance.now()
       handle(meta)
       v.requestVideoFrameCallback(onFrame)
     }
     // A browser may stop frame callbacks while an immersive session has
     // the display (they ride the page's own frame clock), so in a headset
-    // the session's frame loop polls the element: a new currentTime with
-    // no callback for 100 ms is handled as a frame, and counted apart.
-    let lastCallbackAt = 0, lastPolledTime = null, polledSeq = 0
+    // the session's frame loop polls the element: a new 30 fps frame index
+    // with no callback for 100 ms is handled as a frame, and counted apart.
+    // currentTime moves smoothly between frames, so the index, not the
+    // time, says whether there is a new one. A polled frame has no
+    // presentation count, so droppedByMetadata means nothing for it.
+    let lastCallbackAt = 0, lastPolledSeq = null
     v.pollFrame = () => {
       if (!recording || v.seeking || performance.now() - lastCallbackAt < 100) return
-      if (v.currentTime === lastPolledTime || v.readyState < 2) return
-      lastPolledTime = v.currentTime
+      // A browser that pauses a hidden page's video would leave nothing
+      // to poll; say so, and ask it to go on.
+      if (v.paused) { stats.pausedPolls = (stats.pausedPolls || 0) + 1; v.play().catch(() => {}); return }
+      const seq = Math.round(v.currentTime * 30)
+      if (seq === lastPolledSeq || v.readyState < 2) return
+      lastPolledSeq = seq
       stats.polledFrames = (stats.polledFrames || 0) + 1
-      handle({ mediaTime: v.currentTime, presentedFrames: lastPresented === null ? ++polledSeq : lastPresented + 1 })
+      handle({ mediaTime: v.currentTime, presentedFrames: null })
     }
     const handle = meta => {
-      if (v.seeking) { lastPresented = meta.presentedFrames; return }
+      // A frame from before a seek, delivered while it is under way, says
+      // nothing about the seek's target.
+      if (v.seeking) { if (meta.presentedFrames !== null) lastPresented = meta.presentedFrames; return }
       const t0 = performance.now()
       upload(v)
       gl.finish()
@@ -590,8 +597,10 @@ void main() {
         }
       }
       stats.presented++
-      if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
-      lastPresented = meta.presentedFrames
+      if (meta.presentedFrames !== null) {
+        if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
+        lastPresented = meta.presentedFrames
+      }
     }
     // A seek starts assembly afresh, or a seek to the timestep last
     // completed would wait on frames it ignores as copies.
@@ -601,7 +610,7 @@ void main() {
       if (stats.framesSinceShown) stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, performance.now() - stats.runStartedAt)
       stats.framesSinceShown = 0
     }
-    v.stopRecording = () => { recording = false; v.pause() }
+    v.stopRecording = () => { recording = false; stats.pausedAtEnd = v.paused; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
     // rate < 1 slows playback for a decoder that cannot keep up (headless
@@ -633,9 +642,11 @@ void main() {
         azimuth += 0.5
         let q = null
         if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
+        // In a headset the poll uploads and assembles inside the session's
+        // frame; it stays outside the timed draw, as the 2D callback does.
+        if (XR && activeVideo) activeVideo.pollFrame()
         const t0 = performance.now()
         if (XR) {
-          if (activeVideo) activeVideo.pollFrame()
           const pose = xrFrame.getViewerPose(xrRef)
           gl.bindFramebuffer(gl.FRAMEBUFFER, xrLayer.framebuffer)
           if (pose) {
@@ -758,11 +769,13 @@ async function report() {
   if (reported) return
   reported = true
   if (activeVideo) activeVideo.stopRecording()
-  if (xrSession) { const sess = xrSession; xrSession = null; await sess.end().catch(() => {}) }
   // In a headset the page may count as hidden while the session has the
   // display; there the session's own visibility is what says the run
-  // was interrupted.
-  if (XR && result.xr && result.xr.visibility.some(e => e.state !== 'visible')) {
+  // was interrupted. Read before the session ends, since ending it
+  // changes its visibility too.
+  const xrInterrupted = XR && result.xr && result.xr.visibility.some(e => e.state !== 'visible')
+  if (xrSession) { const sess = xrSession; xrSession = null; await sess.end().catch(() => {}) }
+  if (xrInterrupted) {
     result.errors.push('the VR session was not visible for part of the run (a system menu or the headset removed); its timings are not reliable')
   } else if (!XR && result.visibility.some(e => e.state === 'hidden')) {
     result.errors.push('the page was hidden during the run (screen lock, app switch or headset removed); its timings are not reliable')
@@ -786,6 +799,7 @@ async function report() {
                          v.framesSinceShown ? performance.now() - v.runStartedAt : 0)),
                        seekMedianMs: at(v.seekMs, 0.5) })
     v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
+    if (v.polledFrames) v.droppedByMetadata = null
   }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result

@@ -210,7 +210,7 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(folder: Path, port: int = 8792) -> None:
+def serve(folder: Path, port: int = 8792, cert: str | None = None, key: str | None = None) -> None:
     folder = folder.resolve()
 
     class Bound(Handler):
@@ -222,8 +222,21 @@ def serve(folder: Path, port: int = 8792) -> None:
             super().__init__(*a, directory=str(folder), **k)
 
     server = Server(('0.0.0.0', port), Bound)
+    # WebXR exists only in a secure context, which plain HTTP on a LAN
+    # address is not, so the VR runs need HTTPS. A self-signed pair is
+    # enough: the headset warns once and lets you go on. Make one with
+    #   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=march
+    #     -keyout key.pem -out cert.pem -addext subjectAltName=IP:<this machine's LAN address>
+    # and keep it outside the served folder.
+    scheme = 'http'
+    if cert:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = 'https'
     print(f'\nOn each device (same network as this machine), open\n\n'
-          f'  http://{lan_ip()}:{port}/\n\n'
+          f'  {scheme}://{lan_ip()}:{port}/\n\n'
           f'name the device and press "Run all". Results land in {folder / "results"}\n'
           f'and are summarised here as they arrive. Ctrl+C to stop.\n', flush=True)
     try:
@@ -233,4 +246,12 @@ def serve(folder: Path, port: int = 8792) -> None:
 
 
 if __name__ == '__main__':
-    serve(Path(__file__).resolve().parent, int(sys.argv[1]) if len(sys.argv) > 1 else 8792)
+    import argparse
+    ap = argparse.ArgumentParser(description='Serve the volume march device runs on this network.')
+    ap.add_argument('port', nargs='?', type=int, default=8792)
+    ap.add_argument('--cert', help='a PEM certificate, to serve HTTPS (needed for the VR runs)')
+    ap.add_argument('--key', help="the certificate's PEM private key")
+    a = ap.parse_args()
+    if bool(a.cert) != bool(a.key):
+        ap.error('--cert and --key go together')
+    serve(Path(__file__).resolve().parent, a.port, a.cert, a.key)
