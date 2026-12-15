@@ -2305,7 +2305,10 @@ steps, 19 at 48, 24–25 at 64, 44–47 at 128.
 - **Count the gap in milliseconds, not frames.** The page's frame
   callback handled about half the frames the phone presented, so the
   frame count reads low (3 against a timestep's 10). The "not keeping
-  up" threshold should be set in time.
+  up" threshold should be set in time. (These runs timed each gap from
+  the first frame after a completion, not from the completion itself,
+  so every millisecond figure here and below reads up to a frame
+  interval short; the page now times from the completion.)
 
 ### Quest 3, 2D browser window (14 December 2026)
 
