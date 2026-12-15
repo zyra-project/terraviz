@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect } from 'vitest'
 import {
   buildMap,
@@ -64,6 +67,18 @@ describe('crossesAntimeridian', () => {
 
   it('treats w == e as non-crossing (degenerate single-meridian box)', () => {
     expect(crossesAntimeridian({ e: 0, w: 0 })).toBe(false)
+  })
+})
+
+describe('buildMap — data notice', () => {
+  it("carries a dataset's data notice for the tooltip, and nothing for one without", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    const map = buildMap([
+      makeDataset({ id: 'smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst' }),
+    ], {}, '', { now: NOW_MS })
+    expect(map.bboxes.find(b => b.datasetId === 'smoke')?.dataNotice).toEqual(notice)
+    expect(map.bboxes.find(b => b.datasetId === 'sst')).not.toHaveProperty('dataNotice')
   })
 })
 

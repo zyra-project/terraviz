@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for zipDownloadService — §8.2 web-only zip downloader.
  *
@@ -9,6 +12,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import JSZip from 'jszip'
 import {
+  NOTICE_FILENAME,
   ZIP_HARD_CAP_BYTES,
   ZIP_WARNING_BYTES,
   buildZip,
@@ -20,7 +24,7 @@ import {
 import type { Dataset } from '../types'
 import type { ResolvedAsset } from './downloadService'
 
-const { buildManifestNotes, sanitizeFilenameStem } = __test__
+const { buildManifestNotes, buildNoticeFile, sanitizeFilenameStem } = __test__
 
 function makeAsset(overrides: Partial<ResolvedAsset> = {}): ResolvedAsset {
   return {
@@ -344,6 +348,105 @@ describe('buildZip — happy path', () => {
     expect(phases).toContain('fetching')
     expect(phases).toContain('packaging')
     expect(phases[phases.length - 1]).toBe('done')
+  })
+})
+
+describe('buildZip — data notice', () => {
+  const notice = {
+    label: 'RESEARCH PURPOSES ONLY',
+    text: 'This product is experimental and may not be used for decisions about the safety of life and property.',
+    lang: 'en',
+    icon: 'research' as const,
+  }
+
+  async function zipFor(dataset: Dataset): Promise<JSZip> {
+    const result = await buildZip(
+      dataset,
+      [makeAsset({ kind: 'primary', filename: 'video.mp4' })],
+      { fetchImpl: mockFetchOk('PRIMARY DATA') },
+    )
+    return JSZip.loadAsync(await result.blob.arrayBuffer())
+  }
+
+  it('puts NOTICE.txt at the root, beside the data', async () => {
+    const zip = await zipFor(makeDataset({ slug: 'hrrr-smoke', dataNotice: notice }))
+    expect(Object.keys(zip.files).sort()).toEqual([NOTICE_FILENAME, 'manifest.json', 'video.mp4'])
+  })
+
+  it('writes the label, the text, when it was shown and where to check it', async () => {
+    const zip = await zipFor(makeDataset({ slug: 'hrrr-smoke', title: 'HRRR-Smoke', dataNotice: notice }))
+    const bytes = await zip.file(NOTICE_FILENAME)!.async('uint8array')
+    // UTF-8 with a byte order mark, so older Notepad does not read it
+    // in the ANSI code page.
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf])
+    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+    // Dated from the manifest's own timestamp, so the two files agree.
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+    const date = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'long', day: 'numeric' })
+      .format(new Date(manifest.downloadedAt))
+    expect(text).toBe(
+      '\uFEFF'
+      + 'RESEARCH PURPOSES ONLY\r\n'
+      + '\r\n'
+      + `${notice.text}\r\n`
+      + '\r\n'
+      + `This notice was shown with the dataset “HRRR-Smoke” when it was downloaded on ${date}. `
+      + 'To see whether the notice has changed since, visit the dataset\'s page:\r\n'
+      + `${window.location.origin}/dataset/hrrr-smoke\r\n`,
+    )
+  })
+
+  it('spells the month out, so 03/04 cannot be read either way', () => {
+    const text = buildNoticeFile(notice, 'T', 'https://node.example/dataset/x', new Date(2026, 2, 4, 12))
+    expect(text).toContain('downloaded on March 4, 2026.')
+  })
+
+  it('records the notice in manifest.json for a script reading the archive', async () => {
+    const zip = await zipFor(makeDataset({ dataNotice: notice }))
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+    expect(manifest.dataNotice).toEqual({ label: notice.label, text: notice.text, lang: 'en' })
+  })
+
+  it('adds neither for a dataset without a notice', async () => {
+    const zip = await zipFor(makeDataset())
+    expect(zip.file(NOTICE_FILENAME)).toBeNull()
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+    expect('dataNotice' in manifest).toBe(false)
+  })
+
+  it('heads a notice without a label with the page\'s "Data notice"', () => {
+    const text = buildNoticeFile({ ...notice, label: null }, 'HRRR-Smoke', 'https://node.example/dataset/x', new Date())
+    expect(text.split('\r\n')[0]).toBe('\uFEFFData notice')
+    expect(text).toContain(notice.text)
+  })
+
+  it('keeps the operator\'s words whole: no hard wrap, nothing cut', () => {
+    // A hard wrap would break words in scripts that do not separate
+    // them with spaces; an editor wraps the paragraph instead.
+    const long = { ...notice, label: 'ملاحظة', text: 'نص '.repeat(400).trim(), lang: 'ar' }
+    const lines = buildNoticeFile(long, 'T', 'https://node.example/dataset/x', new Date()).split('\r\n')
+    expect(lines[0]).toBe('\uFEFFملاحظة')
+    expect(lines[2]).toBe(long.text)
+  })
+
+  it('is not counted as data: an archive with only a notice is still refused', async () => {
+    // Like the manifest, the notice describes data; every data asset
+    // failing must not produce an archive that holds only the notice.
+    const fetchImpl = mockFetchSequence([new Response('nope', { status: 404 })])
+    await expect(buildZip(
+      makeDataset({ dataNotice: notice }),
+      [makeAsset({ kind: 'legend', filename: 'legend.png' })],
+      { fetchImpl },
+    )).rejects.toThrow(/no data/)
+  })
+
+  it('leaves bytesWritten measuring the data alone', async () => {
+    const result = await buildZip(
+      makeDataset({ dataNotice: notice }),
+      [makeAsset({ kind: 'primary', filename: 'video.mp4' })],
+      { fetchImpl: mockFetchOk('PRIMARY DATA') },
+    )
+    expect(result.bytesWritten).toBe('PRIMARY DATA'.length)
   })
 })
 

@@ -138,12 +138,46 @@ the four server-stamped blobs. Order is alphabetical by field name
 | `blob13` | `screen_class` |
 | `blob14` | `viewport_class` |
 | `blob15` | `vr_capable` |
+| `blob16` | `window_context` — `top` / `top-embed` / `framed` / `framed-embed` |
 | `double1` | `client_offset_ms` |
 
 > The `resumed` slot is optional — when absent, fields shift up by
-> one. In practice `resumed` only appears on re-starts after the
-> user toggles telemetry back on; for production analytics filter
-> on its presence rather than its position.
+> one. No client sets it today (`initSession` runs once per page),
+> so every row so far has `window_context` at `blob15`; filter on
+> its presence rather than its position.
+> `resumed`'s own slot reads `'true'`/`'false'` only when it is
+> there, so a query can tell the two layouts apart. The Product
+> Health panel keeps to comparisons in `WHERE` and leaves rows that
+> carry `resumed` out (none exist):
+>
+> ```sql
+> SELECT blob15 AS window_context, count(DISTINCT index1) AS sessions
+> FROM terraviz_events
+> WHERE blob1 = 'session_start'
+>   AND blob11 != 'true' AND blob11 != 'false' AND blob15 != ''
+> GROUP BY window_context
+> ```
+>
+> A query that must count those rows too reads `blob16` for them,
+> e.g. `if(blob11 = 'true', blob16, if(blob11 = 'false', blob16,
+> blob15))`; check it on the AE SQL API first, since no panel here
+> uses `if()` as a grouping key yet.
+>
+> `window_context` was appended on 2026-11-06 and sorts after every
+> other field, so no existing position moved. Rows from older
+> clients have it empty: count it over sessions that report it, not
+> over all sessions. The first half says whether the app had its
+> own window (`top`) or sat in another page's frame (`framed`); the
+> second whether the address carried `?embed=1`. It never names the
+> framing page. Read it with three caveats (`PRIVACY_ANALYSIS.md` §9l):
+> `framed` also counts the project's own poster, same-origin frames and
+> `file:` kiosk pages; in a framed session `viewport_class` and
+> `aspect_class` describe the frame, not the visitor's window; and a
+> framed session's `session_end` times measure how long the *host* page
+> was open, since visibility follows the host page's tab. A page that
+> opts out (`telemetry=0`, or Global Privacy Control, on any page)
+> sends no `session_start` at all, so every count here is a floor, and
+> a share computed from them can be off in either direction.
 
 ### `session_end` (Tier A)
 
@@ -162,7 +196,7 @@ the four server-stamped blobs. Order is alphabetical by field name
 | `blob5` | `layer_id` |
 | `blob6` | `layer_source` (`network` / `cache` / `hls` / `image`) |
 | `blob7` | `slot_index` |
-| `blob8` | `trigger` (`browse` / `orbit` / `tour` / `url` / `default`) |
+| `blob8` | `trigger` (`browse` / `orbit` / `tour` / `url` / `default` / `output`, the last a dataset an output page's address named, on a globe in web mode, reported only in that page's first minute; a globe sends no `session_start`, so count its visitors as `count(DISTINCT index1)` over these rows) |
 | `double1` | `client_offset_ms` |
 | `double2` | `load_ms` |
 
@@ -196,7 +230,62 @@ auto-rotate sweeps the centre longitude on a timer, and emitting
 those completions would paint a spurious latitude-wide band across
 the spatial heatmap, so `mapRenderer` skips the emit while
 auto-rotate is driving the camera (it stops on user interaction, so
-genuine settles still emit).
+genuine settles still emit). Interaction means a press, a touch, and
+from December 2026 a keyboard or wheel move, whose settles were
+dropped before then while auto-rotate was on. Also from December
+2026, `mercator` rows (the catalog's Map view, which can no longer be
+turned or tilted) always carry `bearing` and `pitch` 0. **Until
+December 2026 the exclusion held only in a single-globe layout**;
+see below.
+
+"December 2026" here means when each node deployed the change, and on
+desktop the first release carrying it: `app_version` on
+`session_start` separates desktop builds, while web rows can only be
+split by the node's deploy date.
+
+**From December 2026: one row per settle, in every layout.** Three
+kinds of row stop:
+
+- **Multi-globe layouts: the moves that keep panels in step.** The
+  panels follow the moving one by `jumpTo` on every frame of its
+  motion, and each `jumpTo` ended with a `moveend`. Moving one of N
+  globes emitted N−1 rows per animation frame, from the other
+  panels' `slot_index` values, and auto-rotate's sweep was emitted
+  from every panel it reached by sync, for as long as it ran (the
+  Tools toggle, or a tour's `setGlobeRotationRate`): exactly the
+  latitude band the exclusion above exists to keep out. The client's
+  budget let 30 a minute through, so that much reached Analytics
+  Engine, and the moved panel's own settle was often among what it
+  dropped. Now only the panel moved reports.
+- **Every layout: the ease a press cuts off.** A press on a spinning
+  globe cancels auto-rotate's ease, which ends with a `moveend` where
+  the spin was, not where anyone looked. That row stops, so a press
+  that stops the spin and moves nothing reports no settle; the
+  camera's next settle does. A press that is a click still sends
+  `map_click`.
+- **Every layout, single globe included: a move that changed
+  nothing** since the camera last rested. The largest source is a
+  resize: MapLibre ends every `resize()` with a `moveend` at the same
+  camera, and the page resizes a globe whenever its box changes, so
+  each frame of a window being resized, devtools opening, a phone
+  turning, and every panel on a layout change sent a row. Smaller
+  ones: `+` at the zoom limit (MapLibre still runs it, and ends it as
+  an ease), and a tour step or reset flight that lands where the
+  camera already is, so counts per tour step can drop. A return to
+  an earlier position still reports.
+
+**Reading rows from before the change.** `slot_index` alone cannot
+separate the synced rows: slot `'0'` rows were emitted too whenever
+another panel moved, including the auto-rotate band. Drop whole
+sessions instead, by `index1`: those with a `layout_changed` to a
+multi-panel layout, or any `camera_settled` row whose `slot_index`
+is not `'0'` (which catches a session opened in a multi-panel layout
+by address). The other two kinds cannot be told apart from a real
+settle after the fact. A cut-off ease is one row per press. A move
+that changed nothing is a row per no-op key, but resizes come in
+bursts, one row a frame while a window is dragged, up to the 30-a-
+minute budget: a run of rows from one session at one camera within a
+few seconds is most likely a resize, not attention held there.
 
 ### `map_click` (Tier A)
 
@@ -413,6 +502,96 @@ PCVR session and buckets as `pcvr`).
 `error_detail` adds a `stack` blob at `blob9` (sanitized stack
 frame list).
 
+`category = 'output'` is the output page in web mode, kept apart from
+`hls` so a globe's visitors do not count against the app's stream
+health. Its `code` is bounded: `not_found` / `not_playable` /
+`bad_response` / `http` / `network` / `media` for a dataset that would
+not show, and `stream` for every fatal stream error the player
+reports: hls.js's, recovered or not, and a native-HLS stream or single
+file that dies after it loaded (its `message_class` is hls.js's own
+error names, or `native: nativeHlsError` / `progressive:
+mp4ErrorAfterLoad`). An hls.js stream that will not load appears
+under both, its `stream` rows and then one `media` row; a native-HLS
+or single-file one appears only as the `media` row, since those paths
+report a stream only once it has loaded, so a query pairing the two
+reads Safari globes as clean streams. The app's own `category = 'hls'`
+rows carry the same `message_class` values. `native: nativeHlsError` is
+new there in October 2026, on Safari and iOS, and `progressive:
+mp4ErrorAfterLoad` dropped at the same time, since disposing a stream
+can fire its element's `error` listener and that no longer reports.
+Only globes whose address says `telemetry=1`
+report at all, and only in the first minute after the page loads,
+with nothing sent after about 66 s. Their errors carry no stack, so no `error_detail` follows.
+Desktop output windows never emit an
+`error`: a stream that dies there arrives as `output_failure` with
+`kind = 'hls-stalled'`, below.
+
+### `output_added` / `output_removed` / `output_failure` (Tier A)
+
+Multi-monitor output windows
+(`docs/MULTI_MONITOR_PLAN.md` §3, rung 13). All three fire from the
+**control window** — an output window emits nothing, ever, because §3.6
+keeps it capture-clean. Categorical fields only: no free text to hash,
+no coordinates to round, no device string. The one field that could
+identify hardware is `monitor_index`, an index into the enumeration,
+never the OS-reported display name.
+
+| Position | Field (output_added) | Field (output_removed) | Field (output_failure) |
+|---|---|---|---|
+| `blob5` | `framebuffer_bucket` (`1k` / `2k` / `4k` / `8k` / `native`) | `mode` | `kind` |
+| `blob6` | `mode` (`sos-equirect` / `projector-warp`) | `reason` | `recovered` (`true` / `false`) |
+| `double1` | `client_offset_ms` | `client_offset_ms` | `client_offset_ms` |
+| `double2` | `monitor_index` | — | `retries` |
+
+`framebuffer_bucket` is `native` for a `projector-warp` output
+(rung 16): that window draws projector rasters rather than an
+equirect frame, so no rung on the ladder describes it, and bucketing
+its stored width would name a 2:1 frame it does not draw. Its real,
+spanned display size is deliberately not reported — that would
+fingerprint a rig.
+
+`output_removed.reason` is one of `operator-close`, `crash`,
+`monitor-gone`, `gpu-loss-timeout`, `rejected-by-storm-guard`.
+`operator-close` covers both halves of a deliberate close (the Outputs
+panel's Remove and the window's own close button) — the manager keeps
+those apart internally, but the interesting split for a dashboard is
+deliberate-versus-not. `rejected-by-storm-guard` is a **configured**
+output that never came back, so it has no paired `output_added`.
+
+`output_failure.kind` is one of `crash`, `hls-stalled`, `ipc-silence`,
+`gpu-loss`, `monitor-unplug`. A crash emits **both** an
+`output_removed` (reason `crash`) and an `output_failure` (kind
+`crash`) — the first answers "how many outputs stopped and why", the
+second "how healthy is this installation".
+
+> **Landed so far:** four `kind`s have detectors — `crash`,
+> `ipc-silence` (case 6's boot scan; `recovered` says whether the
+> orphan answered the poke), `gpu-loss` (case 5) and `hls-stalled`: an
+> output's stream would not load while still the dataset asked for, or
+> died after loading once hls.js had spent its retries. At most one row
+> per output per published dataset, with `retries: 0` (the app's attempts; hls.js's
+> own inside the output are not counted) and `recovered: false`, since
+> nothing rebuilds the stream yet (case 2's rebuild). `monitor-unplug` arrives with case 4. Of the `reason`s, only
+> `gpu-loss-timeout` is still without a detector — `monitor-gone` got
+> one with case 6. The enums were complete from the start, so a
+> dashboard pinned to them has not had to change as these landed.
+>
+> **`gpu-loss` is the one kind that emits a pair**, and a query that
+> counts incidents needs to know it: the loss emits
+> `retries=0, recovered=false` and a recovery emits
+> `retries=1, recovered=true`. So **incidents = the `recovered=false`
+> rows** and recoveries are the rest; an incident that never comes back
+> has only its opening row. One row per incident was the first shape
+> and was wrong — `recovered` is defined as whether the output carried
+> on afterwards, and a never-updated `false` reported every recovered
+> installation as unrecovered. The `retries=1` credits the browser and
+> Three's `initGLContext()`, which is the only thing that retries;
+> nothing in this repo does.
+
+A framebuffer width that is not a rung on the ladder reports the rung
+**below** it, matching what `outputScene` actually renders — so a
+`4k` bucket never means a window running 8K.
+
 ### Tier B catalog (research mode only)
 
 Tier B events (`dwell`, `orbit_*`, `browse_search`, `vr_interaction`,
@@ -431,7 +610,7 @@ alphabetical layout. Per-event positions:
 
 | Position | Field |
 |---|---|
-| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`) |
+| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`). `hud_tap` counts presses on the HUD's buttons and, from 2026-12-13 (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b), on its data notice bar and the notice's text panel alike: a rise in `hud_tap` after that date can be notice presses, not more use of the buttons. It records no action, so the two can't be told apart, and they share the gesture's 30-a-minute throttle |
 | `double1` | `client_offset_ms` |
 | `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap) |
 
@@ -465,7 +644,7 @@ alphabetical layout. Per-event positions:
 
 | Position | Field |
 |---|---|
-| `blob5` | `finish_reason` (`stop` / `length` / `tool_calls` / `error`) |
+| `blob5` | `finish_reason` (`stop` / `length` / `tool_calls` / `error`). `error` means the turn did not complete on the client: an exception, or Orbit withdrawn mid-turn because the node turned it off |
 | `blob6` | `model` |
 | `blob7` | `reading_level` |
 | `blob8` | `turn_role` (`user` / `assistant`) |
@@ -475,7 +654,7 @@ alphabetical layout. Per-event positions:
 | `double4` | `input_tokens` (when present) |
 | `double5` | `output_tokens` (when present) |
 | `double6` | `turn_index` |
-| `double7` | `turn_rounds` (1 = direct reply, ≥2 = tool-calling turn; Phase 1d/Y) |
+| `double7` | `turn_rounds` (1 = direct reply, ≥2 = tool-calling turn; Phase 1d/Y). 0 on the user-side turn, on a turn the local engine answered, one that ended in a client exception, one cut off by an Orbit withdrawal, and from pre-1d/Y clients |
 
 #### `orbit_tool_call`
 
@@ -948,6 +1127,12 @@ ORDER BY occurrences DESC
 > `duration_ms` carries `0` on `orbit_interaction` rows that have
 > no measurable timing (e.g. synchronous `action_executed`).
 > Filter `double2 > 0` so the average doesn't include those.
+> `blob7 = 'stop'` keeps it to replies that completed: an `error`
+> response stopped early — an exception, or Orbit withdrawn
+> mid-turn — and its duration measures that, not the model.
+> Local-engine fallback answers are still `stop` and still counted,
+> under the configured model, with any failed LLM attempt in their
+> duration; `orbit_interaction` has no field to separate them.
 
 ```sql
 SELECT
@@ -958,6 +1143,7 @@ SELECT
 FROM terraviz_events
 WHERE blob1 = 'orbit_interaction'
   AND blob5 = 'response_complete'
+  AND blob7 = 'stop'
   AND blob2 = 'production'
   AND double2 > 0
 GROUP BY model

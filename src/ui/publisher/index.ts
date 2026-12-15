@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Publisher portal entry point.
  *
@@ -296,8 +299,11 @@ function featuredHeroPage(mount: HTMLElement): RouteHandler {
   return () => void renderFeaturedHeroPage(mount)
 }
 
-function nodeProfilePage(mount: HTMLElement): RouteHandler {
-  return () => void renderNodeProfilePage(mount)
+function nodeProfilePage(mount: HTMLElement, router: () => PublisherRouter): RouteHandler {
+  return () =>
+    void renderNodeProfilePage(mount, {
+      routerNavigate: path => void router().navigate(path),
+    })
 }
 
 function blogPage(mount: HTMLElement, getRouter: () => { navigate: (p: string) => void }): RouteHandler {
@@ -366,8 +372,14 @@ async function resolvePortalChrome(): Promise<PortalChrome> {
   }
   let eventsBadge = 0
   if (isAdmin && features.events) {
-    const ev = await publisherGet<{ events: unknown[] }>('/api/v1/publish/events?status=proposed')
-    if (ev.ok && Array.isArray(ev.data.events)) eventsBadge = ev.data.events.length
+    // One row and the bucket's `total`: the badge needs a count, not the
+    // queue, and the list's length stopped at the server's page size.
+    const ev = await publisherGet<{ events: unknown[]; total?: number }>(
+      '/api/v1/publish/events?status=proposed&limit=1',
+    )
+    if (ev.ok && Array.isArray(ev.data.events)) {
+      eventsBadge = typeof ev.data.total === 'number' ? ev.data.total : ev.data.events.length
+    }
   }
   return { isAdmin, identity, eventsBadge, features }
 }
@@ -419,7 +431,7 @@ export async function bootPublisherPortal(): Promise<void> {
       },
       { pattern: '/publish/workflows/:id', handler: workflowDetailPage(content, getRouter) },
       { pattern: '/publish/featured-hero', handler: featuredHeroPage(content) },
-      { pattern: '/publish/node-profile', handler: nodeProfilePage(content) },
+      { pattern: '/publish/node-profile', handler: nodeProfilePage(content, getRouter) },
       { pattern: '/publish/blog/new', handler: blogEditPage(content, getRouter) },
       { pattern: '/publish/blog/:id/edit', handler: blogEditPage(content, getRouter) },
       { pattern: '/publish/blog', handler: blogPage(content, getRouter) },

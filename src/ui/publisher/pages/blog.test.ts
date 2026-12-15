@@ -1,10 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the blog authoring list — the public "View post" link on
  * published rows (and its absence on drafts).
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { renderBlogPage } from './blog'
+import { primeFeatures } from '../test-helpers'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const LIST = {
   posts: [

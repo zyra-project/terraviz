@@ -22,6 +22,13 @@ that's a bug in this document — please file it.
 
 Two companion reads:
 
+- Enabling STAC publication: follow the
+  [Phase 2 rollout](metadata/PHASE2_IMPLEMENTATION.md). Routes default off.
+  Review, replace or clear existing `node_identity.description` before setting
+  `STAC_ENABLED=true`; that text will become publicly readable. Verify the
+  extension schema deployment before enabling discovery. This does not publish
+  private mission/about profile prose.
+
 - [`CATALOG_BACKEND_DEVELOPMENT.md`](CATALOG_BACKEND_DEVELOPMENT.md)
   — contributor setup for hacking on the backend, not deploying it.
 - [`ANALYTICS_CONTRIBUTING.md`](ANALYTICS_CONTRIBUTING.md) — if
@@ -47,6 +54,39 @@ exactly that reason.
 > already on Cloudflare DNS.** Budget a working afternoon for a
 > first Tier 2 run. The bulk of the wall-clock is waiting on
 > deploys and DNS, not typing.
+
+### What each capability needs
+
+A tier says what a node gets. It does not say what each part needs.
+And the line that matters most is not the tier at all: it is
+**whether you can run GitHub Actions in a repository you control**. Video uploads,
+Zyra pipelines, the feeds, the analytics history and desktop builds
+all run as workflows in your copy of the repository (§0.2). A node
+deployed from a clone of upstream with Direct Upload gets the
+publisher portal and none of those. Video uploads and Zyra's Run
+now then answer 503; the feeds and the analytics export fail
+silently, since there is nothing to start them.
+
+| If you want to… | It needs | Without GitHub Actions |
+|---|---|---|
+| Show the globe, the SOS catalog and Orbit | A deployed node: Phases 0–5, the Tier 1 bindings in 8, the checks in 10, then 13. `npm run setup -- --interactive --only=pages,resources,wrangler-toml,migrations,bindings` runs the automated part and skips Access and the node keys | Works |
+| Publish your own datasets, tours and blog posts | The publisher backend (Phases 2–11) | Works |
+| Upload images and other files | + an R2 public domain and S3 token (8.5) | Works |
+| Upload videos and image sequences | + R2, and `transcode-hls.yml` (8.6) | Finishing an upload answers 503 |
+| Run scheduled data pipelines with Zyra | + R2, and `zyra-run.yml`, the scheduled `zyra-scheduler.yml`, and `transcode-hls.yml`, which turns each run's output into HLS even with no uploads (8.6) | Runs never start |
+| Keep current events and video suggestions coming in | The scheduled `import-events.yml` and `refresh-video-sources.yml` | Nothing refreshes; on `/publish/feeds`, press **Run all enabled feeds now** and **Index now** by hand |
+| Keep visitor analytics history in the portal | An analytics bucket (14.2), and the scheduled `analytics-export.yml` | The analytics tab stays empty |
+| Ship a branded desktop app | Signing keys and `release.yml` (Phase 15) | No installers, no update feed |
+
+A fork starts with Actions off, and its **scheduled** workflows stay
+off until you turn each one on in the Actions tab. Reference B lists
+the secrets each workflow reads.
+
+`/setup` asks these questions before anything else and prints the
+plan they add up to, including the `npm run setup -- --with=` command
+for your choices. The same list drives `npm run setup`: `--with=`
+takes `r2`, `transcode`, `zyra`, `feeds` and `analytics`, and the run
+ends by naming the workflows to turn on and what it left out.
 
 ---
 
@@ -203,6 +243,13 @@ report. So `--with=r2 --only=r2` both asks you for the public asset
 origin and then configures it; `--with=transcode` adds no step at
 all, it just includes the transcode secrets in the handoff.
 
+`--with=` takes `r2`, `transcode`, `zyra`, `feeds` and `analytics`
+([What each capability needs](#what-each-capability-needs)). Every one
+but `r2` runs GitHub Actions in your repository, so the handoff names
+the workflows to turn on for each. `transcode` and `zyra` bring `r2`
+with them, since both publish into the bucket. A run also ends by
+listing the features it left out.
+
 `r2` and `waf` are opt-in via `--only=r2` / `--only=waf`, not part of
 a default run. The rulesets API replaces a zone's whole custom-rule
 list rather than appending to it. Rewriting your zone security config
@@ -228,6 +275,7 @@ so it cannot provision a deploy that
 |---|---|
 | **0** | Cloudflare account, Workers Paid, nameservers — billing and registrar actions. |
 | **5** (part) | *Connecting* the project to a Git remote. That handshake is an OAuth flow between Cloudflare and GitHub with no API — a token cannot grant Cloudflare access to your repos on your behalf. The tool creates the project; you either click Connect, or deploy from CI with `wrangler pages deploy dist/`. |
+| **5.4** (part) | The custom domain's DNS record. The API attach does not create it, and creating it needs Zone → DNS → Edit on a token already at Cloudflare's ten-permission limit. Setup prints the record to add. |
 | **6.1** | Zero Trust onboarding + choosing an identity provider. One-time, per account. |
 | **7** (half) | The node keypair — `npm run gen:node-key` owns it, because it also writes `node-public-key.txt` that Phase 9 reads and stamps your local D1. One command. |
 | **11** | The first single sign-on (SSO) sign-in, which is what makes you admin. |
@@ -294,6 +342,15 @@ These two are needed only for the step named beside each:
 Each step names the permission it is missing rather than failing
 with a bare `10000: Authentication error`.
 
+> **That is ten permissions, and ten is all one token can hold.** The
+> dashboard makes each row a separate policy on the token, and
+> Cloudflare refuses an eleventh with `policies must have a length
+> lower than or equal to 10`. A publisher node that runs both
+> optional steps has no room left. When you need more access,
+> usually read access to WAF rules or zone analytics while
+> troubleshooting, mint a second, read-only token rather than
+> widening this one.
+
 > **The two Zone rows are the ones people cannot find.** Each
 > permission row has three dropdowns, and the first one — the
 > scope — starts on **Account**. Zone permissions are not in the
@@ -337,6 +394,23 @@ Write your account ID (`W1`), your intended hostname (`W2`), and
 your Git remote (`W3`) on the worksheet now. The account ID is in
 the Cloudflare dashboard sidebar and in every dashboard URL.
 
+> **`W2` must be a hostname of its own, not a path.** The node is
+> served from `/`. The app calls `/api/…` and routes `/publish` and
+> `/dataset/…` from the root of its host, and the Access
+> destinations, `public/_headers` and `/.well-known/terraviz.json`
+> assume the same. A path under another site (`your-org.org/terraviz`)
+> is not supported. A base-path build alone does not get you there;
+> the only route is a proxy Worker rewriting paths on that site's
+> zone. Pick a subdomain (`terraviz.your-org.org`) instead.
+>
+> If your organisation's Cloudflare account restricts which
+> hostnames may serve traffic, ask for two allow-list entries before
+> you start: `W2`, **and** `W19`, the R2 assets hostname (e.g.
+> `assets.<W2>`). An account-level WAF ruleset is the usual way such
+> a list is kept.
+> [Reference D](#403-block-page-on-a-new-hostname) explains why this
+> one is hard to find after the fact.
+
 > **Can I skip Workers Paid?** More than you might expect. D1, KV,
 > R2, Vectorize, Analytics Engine and Workers AI all have free
 > allocations, so a free-plan node provisions and runs. What you give
@@ -349,10 +423,23 @@ the Cloudflare dashboard sidebar and in every dashboard URL.
 
 Everything after this assumes you are working from **your own copy**
 of `zyra-project/terraviz`, not from upstream. Phase 3 rewrites
-`wrangler.toml` with your resource IDs, Phase 5 points Cloudflare
-Pages at your remote, and Phase 8.6 runs the transcode workflow in
-your repo. None of that is possible against a repo you cannot push
-to.
+`wrangler.toml` with your resource IDs, and Phase 5 points Cloudflare
+Pages at your remote. Every GitHub Actions workflow a node uses runs
+in your repo too: video transcode, Zyra, the feeds, the analytics
+export and desktop releases. None of that is possible against a repo
+you cannot push to.
+
+> **A clone of `zyra-project/terraviz` is not your own copy.** It
+> builds and deploys, and nothing complains, because Direct Upload
+> needs no remote. But its workflows run for upstream, never for your
+> node, so the capabilities that need GitHub Actions are off
+> ([What each capability needs](#what-each-capability-needs)). If you
+> deployed from a clone, you can add them later. Fork, point your
+> checkout at the fork (`git remote set-url origin
+> https://github.com/<W3>.git`) and push, so Phase 3's `wrangler.toml`
+> lives there. Then set the workflow secrets and the Pages variables
+> (8.6), turn the workflows on, and redeploy the same `dist/`: no
+> `VITE_*` value changes, so nothing needs rebuilding.
 
 **Record the result as `W3`** — `owner/repo`. It is the value the
 `/setup` console reads to retarget its documentation links at your
@@ -530,16 +617,55 @@ provisions the whole stack and serves real traffic.
 | **Vectorize** (semantic search) | 30M queried + 5M stored vector dimensions/month | At 768 dimensions that is ~6,500 stored datasets |
 | **D1** (catalog) | 5 GB total | A hard cap on Free, not an overage — writes start failing. Paid includes the same 5 GB, then $0.75/GB-month |
 | **R2** (assets) | 10 GB-month | Billed at $0.015/GB-month past it, on either plan |
+| **Workers requests** (Pages Functions) | 100,000 requests/day for the whole account, shared with any Workers on it, reset at midnight UTC | Depends on the project's fail mode; see below. Paid has no daily limit |
 | **KV**, **Pages** | Ample for a single node | — |
 
 The practical reading: Orbit is the reason to pay $5. Roughly 200
 conversations a day exhausts the Neuron allocation, and a kiosk in a
-museum lobby will pass that before lunch. Everything else on this
-list either has room to spare at node scale, or is billed the same
-whichever plan you are on.
+museum lobby will pass that before lunch. Workers requests are the
+one other ceiling worth watching. Everything else on this list either
+has room to spare at node scale, or is billed the same whichever plan
+you are on.
 
-> **Checked against Cloudflare's published pricing on 2026-08-03.**
-> These allocations move, so re-read the
+**Workers requests.** Every request that reaches a Pages Function
+counts, and on a Terraviz node that is most of them:
+
+- Every API call counts, including Orbit, search and the portal.
+- Every map tile counts, because tiles are proxied through
+  `/api/tile/`.
+- Every page a visitor opens counts. The root middleware that
+  enforces the embedding setting (Phase 13) runs on each one. That
+  is true on every node, including one left on **Any site can
+  embed**, and it includes bots and scanners.
+
+Scripts, styles, images under `/assets/` and the other build output
+are static, and free. A first visit to the globe can spend a hundred
+or more requests on tiles, so a busy free-plan node can reach the
+limit.
+
+What happens then depends on the project's fail mode, under
+**Workers & Pages → your project → Settings → Runtime → Fail open /
+closed**. Pages projects have defaulted to fail open; check yours.
+
+- **Fail open** skips Functions until midnight UTC. The site still
+  loads, but the API and map tiles stop working. Expect a globe
+  without its base imagery, an empty catalog, Orbit on its local
+  engine, and a portal that cannot save. Any embedding restriction
+  lifts too.
+- **Fail closed** shows Cloudflare's error 1027 instead. Every page
+  load is a Functions request, so that takes the whole public app
+  down, not just the API.
+
+Neither is good. The fix is the $5 plan, which has no daily limit.
+If one free account holds both a staging and a production node, they
+share the one allowance.
+
+> **Checked against Cloudflare's published pricing on 2026-08-03**,
+> and the Workers-requests row on 2026-10-15, against the
+> [Pages Functions pricing](https://developers.cloudflare.com/pages/functions/pricing/),
+> [routing](https://developers.cloudflare.com/pages/functions/routing/)
+> and [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+> pages. These allocations move, so re-read the
 > [Workers pricing page](https://developers.cloudflare.com/workers/platform/pricing/)
 > before you rely on them.
 >
@@ -740,6 +866,23 @@ Resource *names* (`sphere-feedback`, `terraviz-assets`,
 do, keep the dashboard bindings and the `CATALOG_R2_BUCKET` /
 `ANALYTICS_AE_DATASET` overrides in sync.
 
+> **A renamed bucket needs `CATALOG_R2_BUCKET` everywhere it is
+> addressed.** The `CATALOG_R2` binding names the bucket for the
+> Worker's own R2 calls. Everything else reaches it through the S3
+> API, by the name in `CATALOG_R2_BUCKET`: presigned uploads, signed
+> URLs, the `upload` and `migrate-r2-*` CLIs, and the transcode and
+> Zyra runners (`transcode-hls.yml`, `zyra-run.yml`). Unset, they
+> fall back to `terraviz-assets`. Unset, uploads fail
+> (`AccessDenied` with a bucket-scoped token, `NoSuchBucket` without
+> one) or, if your account also has a bucket by that name, land in
+> it. `npm run setup` writes the Pages variable with the binding, and
+> refuses to if your shell exports a `CATALOG_R2_BUCKET` that names a
+> different bucket. Its handoff lists the other two places: the shell
+> you run the CLI from, and the runners' GitHub secrets.
+> `npm run check:pages-bindings` fails when the binding and the
+> variable disagree. It checks Pages only; the shell and the GitHub
+> secrets are yours to keep in step.
+
 > **Your `wrangler.toml` now diverges from upstream, permanently.**
 > That is the intended end state, not drift to be tidied up. Expect a
 > conflict on this file every time you merge upstream — keep your IDs
@@ -934,8 +1077,17 @@ for a repo you control, and worth narrowing for one you share.
 ## 5.4 Custom domain
 
 Pages → your project → **Custom domains → Set up a custom domain**
-→ enter `W2`. Cloudflare creates the CNAME automatically when the
-zone is on its DNS.
+→ enter `W2`. When the zone is on Cloudflare DNS, this dashboard
+flow creates the CNAME for you.
+
+`npm run setup` attaches the domain through the API instead, and
+the API does **not** create the record: the domain stays `pending`
+with "CNAME record not set" until it exists. Setup prints the record
+to add: `W2` as a proxied CNAME to the project's `*.pages.dev`
+hostname. That is usually `<W10>.pages.dev`, but Cloudflare adds a
+suffix when the name is taken, so copy it from setup's output or the
+project's overview page rather than typing it. A domain attached by
+hand in the dashboard and then adopted by setup needs nothing more.
 
 **Gate:** `https://<W2>` serves the app over TLS.
 
@@ -965,10 +1117,16 @@ middleware fails closed: without `ACCESS_TEAM_DOMAIN` and
 > flow you have to do yourself. Once it is done,
 > `npm run setup -- --apply --only=access` does 6.2 and 6.3. It
 > discovers your team domain, creates the application with all six
-> destinations, creates both policies, mints the service token, and
-> attaches it. It records the AUD and prints the token pair once. The
-> click-by-click below is the reference for what it builds, and the
-> path to take if you would rather do it by hand.
+> destinations and its login cookie set as 6.2 describes, creates both
+> policies, mints the service token, and attaches it. It records the
+> AUD and prints the token pair once. If an application named
+> `Terraviz Publisher` (or the name in `TERRAVIZ_ACCESS_APP_NAME`)
+> already exists, the run adopts it. It leaves that application's
+> settings alone, adding only a `Staff` or `Automation` policy if one
+> by that name is missing. If its cookie settings fall short, the run
+> says so, and you change them by hand. The click-by-click below is
+> the reference for what it builds, and the path to take if you would
+> rather do it by hand.
 
 ## 6.1 Set up Zero Trust
 
@@ -983,7 +1141,10 @@ setup; Google/Okta/Entra are better for a real team.
 ## 6.2 Create the publisher application
 
 This is the application whose audience tag becomes `ACCESS_AUD`.
-One application covers both the API and the browser portal.
+This guide uses one application for both the API and the browser
+portal, and that is what `npm run setup` builds. To run two, see
+[Two applications instead of one](#two-applications-instead-of-one)
+below.
 
 Zero Trust → **Access → Applications → Add an application →
 Self-hosted**:
@@ -1010,13 +1171,158 @@ Self-hosted**:
   2. **`Automation`** — Action **Service Auth**, Include →
      **Service Token** → *(the token from 6.3; come back and add it)*.
 
+- **Cookie settings** — among the application's advanced settings.
+  On an application that already exists: **Configure → Advanced
+  settings → Cookie settings**.
+  - **HTTP Only:** on.
+  - **Same Site Attribute:** **Lax**.
+  - **Enforce cookie path attribute:** leave off.
+- **App Launcher** — make sure **Show application in App Launcher**
+  is off.
+
 > ⚠️ Use **"Emails ending in"**, not **"Emails"**. The latter is an
 > exact match against one address and is the single most common
 > Access misconfiguration.
 
-After saving, open the application's **Overview** tab and copy the
-**Application Audience (AUD) Tag** — a 64-char hex string.
-**Record it as `W13`.**
+After saving, copy the application's **Application Audience (AUD)
+Tag**, a 64-character hex string. The current dashboard shows it under
+the application's **Additional settings**; older ones showed it on the
+**Overview** tab. **Record it as `W13`.**
+
+**Why the cookie settings.** Access keeps a publisher signed in with
+a `CF_Authorization` cookie, and that cookie is what authorises every
+write under `/api/v1/publish`. Cloudflare's SameSite default is None,
+which lets a browser send the cookie on a form POST that another
+website starts. Lax sends it only on requests from your own site and
+on links into it. That's all the portal needs: the portal and the API
+share a host, and Access's sign-in returns to your site through an
+ordinary redirect. HTTP Only stops scripts on the page from reading
+the token. The app never reads it from JavaScript; the server gets it
+from the request. Neither setting affects the `terraviz` CLI or the
+workflows, which authenticate with the service token's headers.
+
+"Your own site" is wider than one host. A browser counts every host
+under your registrable domain as the same site, so requests from a
+page on another host under `your-org.org` still carry the cookie. On
+a large organisation's domain, that is every host the organisation
+runs. Each `pages.dev` project is a site of its own, but a branch
+preview such as `<branch>.<W10>.pages.dev` shares a site with
+`<W10>.pages.dev`. Lax closes the door to other websites, not to your
+own hosts. So the publish routes also check where a request came
+from, using headers the browser sets and a page cannot. They refuse
+a change that a page on any other origin started, including one on
+another host under your domain or on a branch preview. They also
+refuse a read such a page starts, unless it is a visit to the page.
+If a legitimate client is refused, see
+[Publisher API returns 403 `cross_origin_request` or `origin_required`](#publisher-api-returns-403-cross_origin_request-or-origin_required).
+
+Verified on the project's own node (`terraviz.zyra-project.org`) on
+2026-10-30. Before the change, its cookie went out with SameSite None
+and without HTTP Only. With HTTP Only and Lax on both of its
+applications, the portal signs in and loads its data.
+The node's other cookie settings are **Enable Binding Cookie** off and
+**Eager redirect cookie** on. Strict is stricter, but untested here.
+
+**Why the App Launcher stays off.** The launcher tile is only a
+shortcut, and nothing here needs one. If you turn it on, choose
+**Default (first domain listed)**, or pick a URL from the list.
+**Use custom domain** with no URL selected makes the whole save fail,
+cookie changes in the same edit included. An application that covers
+only `/api/v1/publish` (see the two-application layout below) may
+offer no URL to pick, so choose **Default** there.
+
+### Checking the cookie
+
+`npm run setup` sets the cookie only on an application it creates.
+An application created by hand, or by an earlier version of
+`npm run setup`, keeps the settings it was created with. Check a new
+node too: the setup script's request has not yet been run against a
+live account.
+
+To check:
+1. Sign in at `https://<W2>/publish` and open the **Datasets** page.
+2. In the browser's developer tools, open **Application → Cookies →
+   `https://<W2>`** (Firefox: **Storage → Cookies**) and find
+   `CF_Authorization`.
+3. **HttpOnly** should be ticked and **SameSite** should read **Lax**.
+
+If either is wrong, change the cookie settings above. Then delete
+`CF_Authorization` in the same developer-tools panel, or open a
+private window, and sign in again before you check. Signing out is not
+enough: it ends the Access session, but the cookie on your host can
+outlive it. Re-running `npm run setup -- --apply --only=access` also
+reports any gap in the application it manages.
+
+### Two applications instead of one
+
+One application is simpler, and it's what `npm run setup` builds.
+The project's own node runs two:
+
+| Application | Destinations, on `<W2>` and `<W10>.pages.dev` |
+|---|---|
+| Portal | `/publish`, `/publish/*` |
+| API | `/api/v1/publish` |
+
+It was split when an application was thought to hold only five
+destinations (`functions/api/v1/publish/redirect-back.ts` records
+why). Cloudflare's
+[published limit](https://developers.cloudflare.com/cloudflare-one/account-limits/)
+is now 50 domains per application, so a new node has no reason to
+split.
+
+If you run two, four rules keep them working:
+
+1. **`ACCESS_AUD` (`W13`) is the API application's AUD.** The publish
+   middleware accepts a token from exactly one application, and
+   `/api/v1/publish` is the API application's path. On the project's
+   node, `ACCESS_AUD` holds the API application's AUD, and the portal
+   loads its data.
+2. **Every Access application on the host needs the same cookie
+   settings**, 6.4's included. With **Enforce cookie path attribute**
+   off, each one writes a cookie named `CF_Authorization` for the whole
+   host. Whichever application signed you in last decides its
+   attributes, so hardening one alone can be undone by another.
+3. **The Automation policy belongs on the API application.** The CLI,
+   the transcode runner and the analytics export use the service token
+   only on `/api/v1/publish`. Both applications need the Staff policy.
+   The exception is the live visual report
+   ([Reference B](#reference-b--cicd-workflow-matrix)), which
+   loads portal pages with the same token. If you use it, give the
+   portal application an Automation policy too.
+4. **Tell `npm run setup` which application to manage.** Set
+   `TERRAVIZ_ACCESS_APP_NAME` to the API application's exact name
+   before you run the access step. Otherwise the step looks for an
+   application named `Terraviz Publisher`:
+   - If that is your portal application, the step adopts it and
+     records the portal's AUD. Every request under `/api/v1/publish`
+     then fails with 401.
+   - If neither application has that name, it tries to create a third,
+     with the same six destinations.
+
+   If the step succeeds, the next bindings step writes the wrong
+   `ACCESS_AUD` to both environments. Exporting `ACCESS_AUD` yourself
+   does not prevent this, because the access step overwrites it.
+
+   The step also matches policies and the token by name. If your
+   policies are not named `Staff` and `Automation`, it adds new ones:
+   if `TERRAVIZ_STAFF_EMAIL_DOMAIN` is set, that includes an Allow
+   policy for everyone at that domain. If your token is not named
+   `terraviz-cli`, it mints a second one, unless
+   `TERRAVIZ_SERVICE_TOKEN_NAME` names yours. Rename your policies, or
+   leave the access step out on a node you built by hand. There is no
+   flag to skip a step: list the others with `--only=`, and export
+   `ACCESS_AUD` yourself so the bindings step has it. The portal
+   application is yours to maintain by hand either way.
+
+The project's node runs with **Enforce cookie path attribute** off.
+After a fresh sign-in, the portal's data pages load without the
+"Your session has expired" card. When a data request finds no cookie
+the API application accepts, the portal recovers by navigating once
+through `/api/v1/publish/redirect-back`, which you see as a brief
+reload. Turning the attribute on would give each application a cookie
+scoped to its own paths. That is Cloudflare's design for two
+applications on one host, but it's untested here. If you try it, sign
+in again and check that the portal still loads its data.
 
 ## 6.3 Mint the service token
 
@@ -1045,12 +1351,52 @@ never for user management.
 
 ## 6.4 The other two Access applications (optional)
 
-Independent of the publisher app, and both genuinely optional:
+Independent of the publisher app, and both genuinely optional. Give
+each the cookie settings from 6.2. With the path attribute off, every
+Access application on the host writes the same `CF_Authorization`
+cookie, so one left at Cloudflare's defaults can undo the others.
 
 **Admin dashboard.** One app, name `Terraviz Admin`, destination
 `api/feedback-admin` on both hostnames, one Allow policy on your
-email domain. Without it, those endpoints fall back to a
-`FEEDBACK_ADMIN_TOKEN` bearer.
+email domain. The portal's **Export** buttons use that path, so a
+browser can export only through an app covering it. Without one, the
+buttons don't work, because a link can't carry a bearer. Exports then
+go through a script that sends the `FEEDBACK_ADMIN_TOKEN` bearer.
+
+Then set the plaintext variable `ACCESS_FEEDBACK_AUD` in both
+Production and Preview, and redeploy. `npm run setup` writes it only
+if you export it, and then rewrites that value on every later run. To
+change it, export the new value rather than editing the dashboard.
+- **With this app:** its AUD, from the same place as `W13` (6.2).
+- **If your publisher app covers this path instead:** `W13`.
+- **With no app on this path:** `none`. The routes then refuse every
+  Access token and take only the bearer.
+
+The feedback admin routes check that an Access token was signed by
+your team, which needs `ACCESS_TEAM_DOMAIN`. Without that variable,
+they refuse every Access header and take only the bearer, so a node
+that does not publish but fronts these routes with Access must set it
+too. Once `ACCESS_FEEDBACK_AUD` is set, the token must be for that app.
+
+Until it is set, a token for any of your team's applications is
+accepted. Anyone any of those apps admits can then read feedback by
+sending their own sign-in cookie as the header. A later release
+will refuse such tokens, so set the variable now.
+
+On these routes the Access policy decides who reads feedback, not
+the portal's Users tab. With `W13`, a publisher you suspend there
+keeps their Access sign-in, and with it these routes. That is why
+`none`, not `W13`, is the value for a node with no app on this path.
+
+The older direct routes, such as `/api/feedback-export`, stay
+outside the app. They take the bearer, or an Access token that a
+caller sends itself.
+
+To confirm it, `terraviz verify-deploy` runs a `feedback-guarded`
+check: it sends a forged Access header to the feedback export and
+fails if it reads data. Point `--server` at each deployment's own
+`*.pages.dev` hostname as well, since those are not covered by an
+app listing only your node's hostnames.
 
 **Telemetry staff-tagging.** Lets dashboards filter staff dogfood
 out of metrics. Destinations `<W2>/api/ingest` and
@@ -1146,7 +1492,9 @@ Everything referenced below now exists. Pages → your project →
 |---|---|---|
 | `ACCESS_TEAM_DOMAIN` | `W12` — team domain only, no `https://` | |
 | `ACCESS_AUD` | `W13` | |
+| `ACCESS_FEEDBACK_AUD` | 6.4's admin app AUD, `W13`, or `none` (see 6.4) | |
 | `TRUSTED_PUBLISHER_DOMAINS` | `your-org.org` (comma-separated, optional) | |
+| `CATALOG_R2_BUCKET` | `W7` — the same bucket the `CATALOG_R2` binding names. Optional only while the bucket keeps its default name (Phase 3) | |
 
 ## 8.3 Secrets (encrypted)
 
@@ -1208,7 +1556,7 @@ Secrets:
 | `R2_S3_ENDPOINT` | 8.5 | `W21` — `https://<acct>.r2.cloudflarestorage.com` | The `migrate-r2-hls` / `-assets` / `-tours` CLIs (and their rollbacks) fail at credential validation. The operator's shell needs the same value |
 | `R2_ACCESS_KEY_ID` | 8.5 | `W20` | As above |
 | `R2_SECRET_ACCESS_KEY` | 8.5 | `W20b` — shown once, when the token is minted | As above |
-| `GITHUB_DISPATCH_TOKEN` | 8.6 | `W22` — fine-grained personal access token (PAT) with Contents: write, or a classic PAT with `repo` | Video-upload finalisation 503s with `github_dispatch_unconfigured` |
+| `GITHUB_DISPATCH_TOKEN` | 8.6 | `W22` — fine-grained personal access token (PAT) on that repository only, Contents: read and write. A classic `repo` PAT works but reaches every repository you can push to; either can push code ([`SECURITY.md`](../SECURITY.md#for-node-operators)) | Video-upload finalisation 503s with `github_dispatch_unconfigured` |
 
 ## 8.5 Asset storage — R2 public origin, CORS, and the S3 token
 
@@ -1281,11 +1629,13 @@ the content. Without the three bindings below, finalising a video
 upload returns 503 `github_dispatch_unconfigured` and rolls the
 dataset's transcoding state back. It does not degrade; it fails.
 
-Skip it for a node that publishes only images, tours or metadata.
-Skip it too for data-encoded video built by a Zyra pipeline, and for
-a mirror of the upstream catalog — those rows carry `vimeo:` refs
-and never touch this. As with 8.5 you can come back later, at the
-cost of another redeploy.
+Skip it for a node that publishes only single images, tours or
+metadata, and for a mirror of the upstream catalog, whose rows carry
+`vimeo:` refs and never touch this. Image sequences go through
+`transcode-hls.yml` too. A node running Zyra needs both halves even
+with no video uploads: Zyra runs are started by the same dispatch,
+and `zyra-run.yml` reads the same seven secrets. As with 8.5 you can
+come back later, at the cost of another redeploy.
 
 Publisher video uploads hand off to a GitHub Actions workflow that
 runs the ffmpeg 4K/1080p/720p 2:1 spherical HLS ladder, via
@@ -1300,13 +1650,13 @@ engine's `frameRate` task assumes 30).
 |---|---|
 | `GITHUB_OWNER` | your fork's owner |
 | `GITHUB_REPO` | your fork's name |
-| `GITHUB_DISPATCH_TOKEN` | **Secret** — PAT with `repo` scope (or fine-grained Contents:write) on that repo. `W22`. |
+| `GITHUB_DISPATCH_TOKEN` | **Secret** — a fine-grained token on that repository only, Contents: read and write. A classic `repo` token works but reaches every repository you can push to. `W22`. |
 
 **GitHub side** (repo Settings → Secrets and variables → Actions):
 `R2_S3_ENDPOINT` (`W21`), `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`
 (`W20`), `TERRAVIZ_SERVER` (`https://<W2>`), `CF_ACCESS_CLIENT_ID`
-(`W14`), `CF_ACCESS_CLIENT_SECRET` (`W15`), and optionally
-`CATALOG_R2_BUCKET`.
+(`W14`), `CF_ACCESS_CLIENT_SECRET` (`W15`), and `CATALOG_R2_BUCKET`
+(`W7`), which is required if you renamed the bucket (Phase 3).
 
 `npm run setup -- --github-secrets` prints the exact `gh secret set`
 commands for all of them, annotated with what each is for and which
@@ -1429,7 +1779,8 @@ your localhost.
 
 Routing Workers AI through an AI Gateway is a **code change** — the
 `AI.run()` call accepts a `gateway` option but the current code
-doesn't pass one. A gateway URL in config does nothing on its own.
+doesn't pass one. For chat, a gateway URL in config does nothing on
+its own. (Realtime voice does use a gateway; see 14.5.)
 
 ## 8.8 Redeploy
 
@@ -1467,6 +1818,7 @@ npm run terraviz -- init-node \
   --client-secret "$CF_ACCESS_CLIENT_SECRET" \
   --display-name "Terraviz — Your Org" \
   --base-url "https://<W2>" \
+  --description "Public environmental datasets from Your Org." \
   --contact ops@your-org.org
 ```
 
@@ -1474,8 +1826,31 @@ It reads `node-public-key.txt` (`W17`) automatically, and writes
 through the publisher API — so it needs only the service token from
 Phase 6.3, no `wrangler` or direct D1 access. It's idempotent:
 re-running updates the row in place, preserving `node_id` so
-existing `origin_node` references stay valid, and keeping the
-existing key unless you pass `--public-key`.
+existing `origin_node` references stay valid. It keeps the existing
+key when no key flag or default key file supplies a replacement.
+
+**The node description is intended public metadata**, not private authoring
+context. Use a short public-facing sentence (at most 2048 characters); do not
+put secrets, internal notes, or unpublished plans in it. This release stores
+the field and returns it through the authenticated publisher API, but does
+not expose it in the anonymous well-known document or a STAC route. The
+planned STAC release will use it directly as the root Catalog description,
+without a profile-approval step. This is separate from the private
+`node_profile.mission` and `about_md` publication policy.
+
+**Update semantics:** re-running `init-node` without `--description` or
+`--contact` preserves the stored values. Use `--clear-description` or
+`--clear-contact` to store `null` explicitly. Empty string values remain
+explicit replacements. An omitted public key is preserved only when no default key file is found — if
+`node-public-key.txt` exists, it is read and sent again. Check that it is the
+correct key before updating an existing node.
+
+**Compatibility:** deploy the updated server before using this CLI's omission
+semantics. Older servers clear omitted description/contact fields, and older
+CLIs explicitly send null for omitted flags even against the updated server.
+Upgrade both together; during mixed-version operation, pass the values you
+intend to preserve explicitly. API callers must now send explicit `null` to
+clear either field; omission preserves it atomically without a read/merge/write.
 
 **Gate:**
 
@@ -1486,6 +1861,9 @@ curl -s https://<W2>/.well-known/terraviz.json | head -c 200
 
 <details>
 <summary>Fallback: write the row directly with wrangler</summary>
+
+The description literal below has the same intended-public meaning and
+upgrade-review requirement as `--description`; SQL provisioning is not exempt.
 
 ```bash
 wrangler d1 execute sphere-feedback --remote --config wrangler.toml \
@@ -1507,6 +1885,42 @@ D1 too — `init-node … --public-key ed25519:…`. `gen:node-key` only
 updates your local copy.
 </details>
 
+## 9.1 Existing nodes: review descriptions before STAC publication
+
+**Upgrade notice:** earlier versions did not explain that this field was
+intended to become public. Before deploying the first release that serves
+STAC, review every node's stored description, including values entered through
+the fallback SQL. Replace internal prose with a public summary or clear it.
+This preparation release does **not** publish existing values; the STAC
+publishing release must repeat this notice in its upgrade instructions.
+
+1. Inspect the stored identity through the existing authenticated endpoint
+  using the service token from Phase 6.3 (or a signed-in publisher session).
+  Review the response locally; do not paste internal prose into a public
+  issue or a shared log. The anonymous well-known endpoint does not show it.
+
+  ```bash
+  curl --fail --silent --show-error \
+    -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+    -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+    "$TERRAVIZ_SERVER/api/v1/publish/node-identity"
+  ```
+
+2. To replace the description, repeat the `init-node` command above with a
+  public `--description`. Use the **current** display name, base URL, and
+  contact from the read, not the example placeholders. A write requires an
+  admin or service token. Check the default key file as noted above so this
+  update does not accidentally rotate the node key.
+3. To clear the description, run that same command with **`--clear-description`**
+  instead of `--description`; it stores `null`. Omit `--contact` to preserve
+  the email, or pass `--clear-contact` to clear it too. A bare `--description`
+  is an error, not a clear request;
+  `--description=` stores an empty string instead of `null`.
+4. Repeat the authenticated read to verify the saved text or `null` and the
+  unchanged node ID/public key. A cleared description will use the generic
+  STAC fallback, not private mission/about text. This does not require a
+  profile snapshot or a change to the well-known wire format.
+
 ---
 
 # Phase 10 — Verify
@@ -1527,11 +1941,11 @@ TERRAVIZ_ACCESS_CLIENT_SECRET=<W15> \
 npm run terraviz -- verify-deploy --server https://<W2>
 ```
 
-`verify-deploy` runs six checks: node identity advertised, catalog
-reachable, catalog populated, search responsive, Access service
-token round-trips, publisher list reads cleanly. Without a service
-token the last two SKIP rather than fail, so it's useful before
-Phase 6 too.
+`verify-deploy` runs seven checks: node identity advertised, catalog
+reachable, catalog populated, search responsive, the feedback export
+refuses a forged Access header, Access service token round-trips,
+publisher list reads cleanly. Without a service token the last two
+SKIP rather than fail, so it's useful before Phase 6 too.
 
 **Expected results at this point:**
 
@@ -1541,6 +1955,7 @@ Phase 6 too.
 | `catalog-reachable` | PASS |
 | `catalog-populated` | **FAIL** until Phase 12 — the catalog is genuinely empty |
 | `search-reachable` | PASS |
+| `feedback-guarded` | PASS once the node has an Access team domain; see §6.4 |
 | `access-me` | PASS |
 | `publisher-list` | PASS |
 
@@ -1566,7 +1981,13 @@ your email.
 bootstrapped to `role='admin', status='active'` automatically.**
 Service tokens are excluded — a machine credential never
 self-elevates. So on a fresh node, you become the admin by signing
-in. No SQL required.
+in. No SQL required. **Do it as soon as the redeploy in 8.8 is
+live.** Until someone has, the first person your Access policy admits
+who opens `/publish` becomes admin, and 6.2's `Staff` policy admits
+everyone at your domain. If `/publish/me` shows you as `reviewer`,
+someone got there first: run the SQL below for your own address, then
+demote them in **/publish/users**. [`SECURITY.md`](../SECURITY.md) has
+the rest of an operator's security checklist.
 
 Everyone after you lands at `reviewer`/`pending` (or
 `reviewer`/`active` if their domain is in
@@ -1583,9 +2004,10 @@ the sidebar shows the Users tab.
 <details>
 <summary>If you somehow have no admin</summary>
 
-Only reachable if a service token was the first identity *and* a
-human signed in during a window where the bootstrap didn't fire.
-One-shot fix from the dashboard D1 console:
+Two things lead here. A service token was the first identity, and a
+human signed in during a window where the bootstrap didn't fire. Or
+someone else signed in before you did. One-shot fix from the
+dashboard D1 console:
 
 ```sql
 UPDATE publishers
@@ -1593,6 +2015,34 @@ SET role = 'admin', is_admin = 1, status = 'active'
 WHERE email = 'you@your-org.org';
 ```
 </details>
+
+## 11.1 Name the node
+
+Open `https://<W2>/publish/node-profile` (**Settings → Node
+profile** in the sidebar). Fill in **Organization name** and,
+optionally, **Loading screen tagline**: the short line under the
+Terraviz title while the app loads, such as your organization's
+name. You can also fill in **Dataset browser subtitle**: the
+sentence under the same title in the panel the **Browse** button
+opens. It shows in that panel's card view on screens wider than a
+phone. Then
+**Save profile**, and upload an **Organization logo**, which needs
+a saved profile first. The name and logo head the public blog.
+
+Left empty, the tagline reads "Science On a Sphere" and the
+subtitle "Browse environmental datasets from NOAA Science On a
+Sphere", both translated into each visitor's language. The default
+subtitle says your datasets come from NOAA Science On a Sphere, so
+set your own if they do not. A line you set is shown as written in
+every language. A change reaches visitors the next time the app
+loads, within a few minutes of saving, with no redeploy. A page
+left open, such as a kiosk, keeps the old lines until it reloads.
+
+On a node upgraded from an earlier release, the tagline is stored
+by catalog migration 0060 and the subtitle by 0061. Until the
+migration for a line is applied, saving with that line filled in is
+refused and saves nothing; empty the field and save again to keep
+the rest. See §14.3.
 
 ---
 
@@ -1632,7 +2082,7 @@ published. Takes a few minutes; embedding jobs backfill Vectorize
 asynchronously over the following ~10 minutes.
 
 **Gate:** re-run `verify-deploy`. `catalog-populated` now PASSes,
-and all six checks are green. **That's a complete Tier 2 node.**
+and all seven checks are green. **That's a complete Tier 2 node.**
 
 ---
 
@@ -1648,26 +2098,180 @@ It sits ahead of the optional phase deliberately. Everything from
 here to Phase 13 is work every node does; Phase 14 is the first
 thing you may genuinely skip.
 
-**The repo ships no CSP.** `src/index.html` has no `<meta>` policy,
-and `public/_headers` sets `X-Content-Type-Options`,
-`Referrer-Policy` and `Permissions-Policy` but no CSP. Upstream's
-production deploy enforces a strict `connect-src` policy **at the
-Cloudflare edge** via Transform Rules — which a fork does **not**
-inherit. Your node works without one; you should still add your
+**The repo ships no CSP for the app.** `src/index.html` has no
+`<meta>` policy, and `public/_headers` sets `X-Content-Type-Options`,
+`Referrer-Policy` and `Permissions-Policy` everywhere.
+`Permissions-Policy` turns off the camera and location, and lets only
+this site's own pages ask for the microphone, which Orbit's voice
+input needs (to turn voice off, see 14.5). The file's only CSP is
+`frame-ancestors 'self'` on `/publish`, so no other site can frame
+the publisher portal. Keep that rule if you edit the file.
+Upstream's production deploy enforces a strict `connect-src` policy
+**at the Cloudflare edge** via Transform Rules — which a fork does
+**not** inherit. Your node works without one; you should still add your
 own, as an edge rule or a `Content-Security-Policy` line in
 `public/_headers`:
 
 - `connect-src`: `'self'`, `gibs.earthdata.nasa.gov`,
-  `s3.dualstack.us-east-1.amazonaws.com` (SOS snapshot), your video
-  and caption proxies, and `W19`.
-- `img-src` / `media-src`: `'self' data: blob:`, the SOS/CloudFront
-  asset hosts, and `W19`. The Earth basemap textures need no entry —
+  `tiles.openfreemap.org`, `s3.dualstack.us-east-1.amazonaws.com`,
+  `s3.amazonaws.com`, your video and caption proxies, and `W19`.
+- `img-src` / `media-src`: `'self' data: blob:`,
+  `s3.dualstack.us-east-1.amazonaws.com`, the SOS/CloudFront asset
+  hosts, and `W19`. The Earth basemap textures need no entry —
   they are served from your own origin, so `'self'` already covers
   them. Add a host here only if you set `VITE_EARTH_ASSET_BASE`.
+
+Three of those hosts are needed on **every** node, not only one
+that mirrored the SOS catalog, and none can be changed by
+configuration (Reference C):
+
+- `tiles.openfreemap.org` serves the vector source and fonts behind
+  labels, borders and coastlines. The map asks it for the source
+  description as soon as it loads, whichever layers are on.
+- `s3.dualstack.us-east-1.amazonaws.com` serves the cloud texture
+  (`clouds_4096.jpg` / `clouds_8192.jpg`) as well as the SOS
+  snapshot. The globe loads the clouds as an image and the output
+  page refreshes them with `fetch`, so the host belongs in both
+  lists.
+- `s3.amazonaws.com` serves the terrain elevation tiles, fetched
+  whenever terrain is switched on.
+
+Apply the policy as `Content-Security-Policy-Report-Only` first, with
+the console open. Load the globe, a dataset and a tour. Switch on
+terrain, labels and borders, since a host behind a toggle that is
+off never shows up. If you use the output page, open that too
+(`/output/output`).
+Each violation names a host the policy is missing, and nothing is
+blocked while you collect them.
 
 The app uses `blob:` for preview tours and screenshots — omitting
 it reproduces the "may not load data from blob:" failure. Test
 playback, VR and a tour before locking it down.
+
+If you add the policy with an edge Transform Rule, use **Add**, not
+**Set**. A Set replaces the header the node sent, which strips the
+portal's `frame-ancestors 'self'`. If your replacement has no
+`frame-ancestors`, the portal's `X-Frame-Options` still protects it.
+If it has one, browsers ignore `X-Frame-Options`, so any site that
+policy names can frame the portal. If you must use Set, give
+`/publish` and `/publish/*` a rule of their own that includes
+`frame-ancestors 'self'`. Do not add it to a rule for every path:
+that stops every other site embedding the public app. A Set rule
+also replaces the policy the Embedding setting below sends.
+
+## If other sites embed the node
+
+The Terraviz WordPress plugin, and anything else that embeds a node,
+loads a URL such as `https://<W2>/?dataset=…&embed=1` in an iframe on
+another site. By default any site may do that. The public app sends
+no `frame-ancestors` and no `X-Frame-Options`.
+
+**To limit it, use the portal.** Sign in as an admin, open
+`https://<W2>/publish/node-profile` (**Settings → Node profile** in
+the sidebar, the page from §11.1), and find the **Embedding** card:
+
+- **Any site can embed** is the default, and how every node starts.
+- **Only sites I list** allows this node and the sites you name.
+- **No other site** allows only the node's own pages.
+
+The change reaches visitors within a few minutes, with no redeploy.
+
+**Which sites to list.** List the origin of each page that will show
+the embed: `https://` and the host from its address bar, with no
+path. For `https://www.example.org/2026/10/post/`, list
+`https://www.example.org`.
+
+- `www.example.org` and `example.org` are different sites, so list
+  both if your pages use both.
+- `https://*.example.org` covers subdomains, but not `example.org`
+  itself.
+- If anything wraps the page in a frame of its own, list that origin
+  too. A page builder's preview is the usual case, when its editor
+  runs on a different host.
+- The card refuses `http://` sites, single-word hosts such as
+  `localhost`, IP addresses, and wildcards over services where anyone
+  can make a site, such as `*.wordpress.com`. Test a local WordPress
+  against a node left on **Any site can embed**.
+- A page opened from a file, such as a standalone HTML page on a
+  kiosk, has an address starting `file://` and no host to list. List
+  `file:` on its own row for it, not `file://` or a path. Any page
+  opened from a file can then embed the node, not only yours. A
+  stranger's file can do that only if a visitor downloads and opens
+  it, so this is still narrower than **Any site can embed**. Chrome,
+  Edge and other Chromium browsers honour it. Firefox and Safari have
+  not been tested, so try the kiosk's browser before you rely on it.
+
+**The card checks what the node sends.** Its **What this node sends
+now** readout shows the headers a visitor gets on `/`. It warns about
+a `frame-ancestors` the setting did not send, and about an
+`X-Frame-Options` header that browsers will follow. When the node also
+sends `frame-ancestors`, current browsers ignore `X-Frame-Options`, so
+the readout shows it as a note instead. It cannot see Cloudflare
+Access, rules that cover other paths only, or the custom domain's rules
+if you opened the portal on `*.pages.dev`. If it says the node "doesn't
+match the saved setting yet", that should clear within a few minutes.
+If it stays past ten, look for an edge rule that *Sets* a
+Content-Security-Policy: that replaces the node's own.
+
+Three things can block an embed the setting allows:
+
+- **An `X-Frame-Options` header.** Cloudflare's **Add security
+  headers** managed transform sends `SAMEORIGIN`. With **Any site can
+  embed**, it blocks every other site and every page opened from a
+  file. With a list, current browsers
+  ignore it, but older ones still block. Turn it off under **Rules →
+  Settings → Managed Transforms** if other sites need to embed the
+  node. `public/_headers` already sends the other headers it adds.
+  If the transform has to stay on, for example because the zone serves
+  other sites, choose **Only sites I list** rather than **Any site can
+  embed**. Current browsers then ignore the header. You will need to
+  name every site that embeds the node.
+- **A `frame-ancestors` you set elsewhere.** Browsers enforce every
+  policy they receive, so the stricter one wins.
+- **Cloudflare Access.** An embed cannot load a page Access
+  protects, so keep Access off the public app.
+
+**If an embed still fails**, open the browser console on the page
+showing it. The message names the cause:
+
+- "Refused to display … X-Frame-Options" is an `X-Frame-Options`
+  header.
+- "… violates the following Content Security Policy directive:
+  frame-ancestors …" is a `frame-ancestors` policy, and it quotes
+  the policy.
+- A sign-in page inside the frame is Access.
+
+From a terminal, this shows the headers an embed gets:
+
+```bash
+curl -sI 'https://<W2>/?embed=1' | grep -iE 'content-security-policy|x-frame-options'
+```
+
+**Static config still works.** Put `frame-ancestors` in an edge
+Transform Rule instead, and leave the setting on **Any site can
+embed**. The readout will then always say another policy applies,
+which is expected. Use **Add**, or skip `/publish` and `/publish/*`,
+so the portal keeps its own `frame-ancestors 'self'`. You can put it
+in `public/_headers` instead, but a test pins the repo's default
+there (`scripts/pages-headers.test.ts`). Change that test too, or CI
+will not deploy.
+
+**How it works.** A small root middleware (`functions/_middleware.ts`)
+adds the header to every page the app serves. `public/_routes.json`
+keeps it off static files, and `public/_headers` locks the folders it
+skips. Each page a visitor opens is therefore a Functions request;
+§0.6 says what that costs. If storage fails, the middleware keeps the
+last policy it read, or sends none if it has none yet. So a storage
+outage can lift a restriction on some servers while it lasts, but
+never blanks every embed.
+Running out of the free plan's daily Functions requests lifts it
+until midnight UTC (§0.6).
+
+**If the card is missing after an upgrade**, apply the pending
+catalog migrations (§14.3, or `wrangler d1 migrations apply`). The
+setting is stored by migration 0057, and the card stays hidden until
+it is applied. Preview deployments without a catalog database always
+behave as **Any site can embed**.
 
 ---
 
@@ -1765,7 +2369,7 @@ through yesterday". Idempotent.
 
 ```bash
 # verify
-wrangler r2 object get terraviz-analytics/events/v1/2026/03/15.ndjson.gz --pipe | gunzip | head -3
+wrangler r2 object get terraviz-analytics/events/v1/2026/03/15.ndjson.gz --remote --pipe | gunzip | head -3
 wrangler d1 execute sphere-feedback --remote --config wrangler.toml \
   --command "SELECT day, COUNT(*) FROM analytics_daily GROUP BY day ORDER BY day"
 ```
@@ -1809,11 +2413,64 @@ with `root_selector: "data"`.
 
 | Feature | Variables | Notes |
 |---|---|---|
-| Orbit voice (batch speech-to-text and text-to-speech) | none | Runs on the `AI` binding. `KILL_VOICE=1` is the kill switch. |
-| Realtime streaming STT | `CF_ACCOUNT_ID`, `CF_AI_GATEWAY`, `CF_AIG_TOKEN` (**secret**), optional `VOICE_STREAM_MODEL` | Opt-in. Absent any of them, `/api/voice/stream` sends a JSON error frame and the client falls back to batch Whisper. See [`ORBIT_VOICE_PLAN.md`](ORBIT_VOICE_PLAN.md) §3. |
+| Orbit voice (batch speech-to-text and text-to-speech) | none | Runs on the `AI` binding. `KILL_VOICE=1` stops these and the realtime route, but not the browser's own speech engine; see **Turning voice off** below. |
+| Realtime streaming STT | `CF_ACCOUNT_ID`, `CF_AI_GATEWAY`, `CF_AIG_TOKEN` (**secret**), optional `VOICE_STREAM_MODEL`; `VITE_VOICE_WS_STREAMING=true` (build-time) | Opt-in. Without the three server variables, `/api/voice/stream` sends a JSON error frame and the client falls back to batch Whisper. Set up the gateway as described under this table first. See [`ORBIT_VOICE_PLAN.md`](ORBIT_VOICE_PLAN.md) §3. |
 | Wake word | `VITE_VOICE_WAKEWORD_MODEL_URL` (build-time) | [`ORBIT_WAKEWORD.md`](ORBIT_WAKEWORD.md) |
 | YouTube media suggestions | `YOUTUBE_API_KEY` (**secret**) | Absent = source stays off, nothing errors. [`YOUTUBE_API_KEY.md`](YOUTUBE_API_KEY.md) |
-| Current events / blog | none beyond Phase 8 | Feeds console at `/publish/feeds`. [`CURRENT_EVENTS_PLAN.md`](CURRENT_EVENTS_PLAN.md) |
+| Current events / blog | The blog: none beyond Phase 8. The events feed: the scheduled `import-events.yml` and `refresh-video-sources.yml` (Reference B), or a refresh by hand on `/publish/feeds` | Feeds console at `/publish/feeds`. [`CURRENT_EVENTS_PLAN.md`](CURRENT_EVENTS_PLAN.md) |
+
+**The realtime gateway must not keep logs.** Visitors' microphone
+audio and its transcripts pass through it, and an AI Gateway logs
+by default.
+
+- Create a new gateway for this alone, and set `CF_AI_GATEWAY` to
+  its name. Logs is one switch for the whole gateway. On a shared
+  one, turning logs back on for other traffic starts storing
+  visitors' audio too.
+- On the dashboard's **AI Gateway** page, open that gateway's
+  **Settings** and turn **Logs** off.
+- The proxy also sends `cf-aig-collect-log: false`. Cloudflare does
+  not say whether that header covers a WebSocket, so do not rely on
+  it.
+- **Gate:** after one spoken turn, the gateway's Logs page is
+  empty.
+
+The route does not check how the site was built. Once the three
+server variables are set, it answers any client that sends this
+site's `Origin` header, and a script can send one. So set them only
+on a build with `VITE_VOICE_WS_STREAMING=true`. Each stream closes
+after 60 seconds, or 60 seconds of audio, whichever comes first.
+That also limits how long an open stream outlasts `KILL_VOICE=1`.
+Visitors reach the route only with Orbit's **Voice engine** set to
+**Cloud (Cloudflare)** and **Hands-free** set to anything but
+**Off**.
+
+**Exhibits and kiosks.** The first time a browser uses voice, Orbit
+says where the audio will go and listens only after **Start
+listening**. It asks again for each voice engine, and for each of
+open mic and wake word; push to talk asks at its first press. A kiosk
+set up before this notice existed shows it on its next load and stays
+silent until someone answers it. If a visitor chooses **Not now**,
+Hands-free is set to Off on that kiosk. So answer it yourself while
+setting up, with the voice engine and Hands-free mode the exhibit will
+use, and tell exhibit operators before you deploy this.
+
+Once you have pressed Start listening, visitors at that kiosk never
+see the notice. Post a sign saying the microphone is on: it is how
+they are told. Pin **Cloud (Cloudflare)** there too, so visitors'
+voices do not go to a browser maker. The desktop app has no Cloud
+engine.
+
+**Turning voice off.** `KILL_VOICE=1` stops only the Cloud engine.
+The default engine is the visitor's browser, which sends audio to the
+browser's maker rather than to your node. To block more, change
+`microphone=(self)` to `microphone=()` in `public/_headers`. Chrome
+and Edge then refuse the microphone to the Cloud engine and every
+hands-free mode. Whether they also refuse their own speech
+recognition, which the default engine uses, has not been tested.
+Either way the microphone button still shows, and fails when pressed.
+Other browsers may ignore the header. Turning Orbit off on the
+**Features** card removes voice along with the rest of Orbit.
 
 # Phase 15 — Desktop app fork (Tier 3)
 
@@ -1845,12 +2502,41 @@ Gatekeeper "damaged" warning.
 
 **15.3 `VITE_API_ORIGIN`.** Desktop webviews are served from
 `tauri://localhost`, so relative `/api/` paths don't resolve.
-`src/services/catalogSource.ts` rewrites them to an absolute
-origin, defaulting to `https://terraviz.zyra-project.org`. Set
+`src/config/endpoints.ts` resolves an absolute origin for them,
+defaulting to `https://terraviz.zyra-project.org`. Set
 `VITE_API_ORIGIN=https://<W2>` at build time so your app talks to
 *your* backend. The same value drives deep-link host recognition,
 so setting it also makes your node accept its own `/dataset/<id>`
 links.
+
+> **It also decides where your desktop app's telemetry goes.**
+> `/api/ingest` resolves through the same origin — one rule, so a
+> node's catalog and its analytics cannot disagree about where
+> "here" is. Two consequences are worth reading twice.
+>
+> **Leave it unset and your desktop builds report to upstream.**
+> Their users' telemetry lands in *upstream's* Analytics Engine,
+> indistinguishable from upstream's own. That is the same default
+> every other `/api/` call already has. But this is data leaving
+> your users rather than content arriving, so decide it
+> deliberately rather than by shrug.
+>
+> **Verify the origin check rather than assume it — on your node
+> and ours alike.** `functions/api/ingest.ts` rejects any request
+> whose `Origin` header it does not recognise. It answers **403**,
+> and the client drops that without retrying. `tauri://localhost`
+> and its Windows variants are already in `ALLOWED_ORIGINS`, so a
+> desktop request is accepted *if* it carries that header. The
+> catch: the desktop path goes through the Tauri HTTP plugin,
+> which issues from Rust rather than from the webview. Whether it
+> forwards an `Origin` at all has not been confirmed against a
+> live deploy. If desktop rows never appear, look there first —
+> the fix is one entry in `ALLOWED_ORIGINS`, not a client change.
+>
+> **On the web this variable is irrelevant.** The endpoint stays
+> relative, and the Pages Function that answers it is part of the
+> deploy that served the page. A web fork already reports to
+> itself with no configuration.
 
 **15.4 Weblate.** `sync-weblate.yml` targets upstream's Weblate
 project and needs `WEBLATE_TOKEN`. Disable the workflow unless you
@@ -1966,6 +2652,10 @@ there at that path.
 - **New manual steps.** `npm run setup -- --manual` reprints the
   current pre-flight sheet, including any step added since you
   installed. Turning on Analytics Engine arrived this way.
+- **Security notes.** Read [`CHANGELOG.md`](../CHANGELOG.md) for every
+  release since yours. The feedback admin entry asks you to set
+  `ACCESS_FEEDBACK_AUD`, and to protect or delete old deployments,
+  which keep running the code they were built with.
 
 ---
 
@@ -1986,6 +2676,7 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `CATALOG_VECTORIZE` | Vectorize | 8 | Semantic search |
 | `ACCESS_TEAM_DOMAIN` | plaintext | 8 | Publisher API |
 | `ACCESS_AUD` | plaintext | 8 | Publisher API |
+| `ACCESS_FEEDBACK_AUD` | plaintext | 6.4 | Feedback admin routes' Access check |
 | `TRUSTED_PUBLISHER_DOMAINS` | plaintext | 8 | Skip approval queue (→ `reviewer`, read-only) |
 | `NODE_ID_PRIVATE_KEY_PEM` | secret | 8 | Federation signing |
 | `PREVIEW_SIGNING_KEY` | secret | 8 | `terraviz preview` |
@@ -1999,15 +2690,16 @@ is [`scripts/lib/expected-bindings.ts`](../scripts/lib/expected-bindings.ts).
 | `ANALYTICS_R2` | R2 | 14.2 | Analytics archive |
 | `CF_ACCOUNT_ID` | plaintext | 14.2 / 14.5 | AE SQL API, voice gateway |
 | `ANALYTICS_SQL_TOKEN` | secret | 14.2 | AE SQL API |
-| `ANALYTICS_AE_DATASET` | plaintext | 14.2 | Renamed AE dataset |
-| `CF_AI_GATEWAY` | plaintext | 14.5 | Realtime STT |
+| `ANALYTICS_AE_DATASET` | plaintext | 14.2 | AE dataset the export queries; must match `ANALYTICS` (setup writes both) |
+| `CF_AI_GATEWAY` | plaintext | 14.5 | Realtime STT: a gateway of its own, Logs off |
 | `CF_AIG_TOKEN` | secret | 14.5 | Realtime STT |
 | `VOICE_STREAM_MODEL` | plaintext | 14.5 | STT model override |
 | `YOUTUBE_API_KEY` | secret | 14.5 | YouTube suggestions |
-| `KILL_VOICE` | plaintext | — | Voice kill switch |
-| `KILL_TELEMETRY` | plaintext | — | Telemetry kill switch (410) |
+| `KILL_VOICE` | plaintext | 14.5 | Stops the Cloud voice engine, not the browser's |
+| `LEGEND_PROXY_HOSTS` | plaintext | — | Extra hosts `/api/legend` may fetch legends from: comma-separated exact hostnames, HTTPS only. Needed only for legends hosted outside the SOS CDN and your R2 public base; without it, Orbit doesn't describe those legends. List only hosts you control: a shared host admits everyone's files on it |
 | `FEEDBACK_ADMIN_TOKEN` | secret | 6.4 | Bearer fallback for legacy admin routes |
-| `CATALOG_R2_BUCKET` | plaintext | — | Bucket-name override |
+| `CATALOG_R2_BUCKET` | plaintext | 8.2 | Bucket name for the S3-API paths; must match `CATALOG_R2` |
+| `VIDEO_PROXY_BASE` | plaintext | Ref. C | Server-side resolution of legacy `vimeo:` refs |
 
 **Build-time (`VITE_*`, Pages → Environment variables):**
 `VITE_BUILD_CHANNEL`, `VITE_TELEMETRY_ENABLED`,
@@ -2028,7 +2720,10 @@ not just a redeploy.
 # Reference B — CI/CD workflow matrix
 
 Workflows travel with the fork; the secrets that make them run do
-not.
+not, and neither does their switch. A fork starts with Actions off,
+and each *scheduled* workflow stays off until you turn it on in the
+Actions tab. One left off never runs, and nothing on the node says
+so.
 
 | Workflow | Needs | Drop it if… |
 |---|---|---|
@@ -2037,7 +2732,11 @@ not.
 | `poster.yml` | same, plus `terraviz-poster` rename; envs `poster-*` | no poster sub-site |
 | `visual-report.yml` | smoke/report/diff: nothing. Optional report deploy: the two Cloudflare secrets + a `terraviz-visual` project; optional `vars.VISUAL_DEPLOY_URL` | **keep** the gating jobs; drop only the deploy step |
 | `transcode-hls.yml` | the seven Phase 8.6 GitHub secrets | no publisher video uploads |
-| `analytics-export.yml` / `analytics-backfill.yml` | `TERRAVIZ_SERVER`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | you skipped 14.2 |
+| `zyra-run.yml` | the same seven secrets as `transcode-hls.yml` | no Zyra workflows |
+| `zyra-scheduler.yml` *(scheduled, every 15 min)* | `TERRAVIZ_SERVER`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | no Zyra workflows on a schedule |
+| `import-events.yml` *(scheduled, every 6 h)* | `TERRAVIZ_SERVER`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | you refresh events by hand (**Run all enabled feeds now** on `/publish/feeds`, or `npm run terraviz -- import-events --server=https://<W2>` from a scheduler of your own), or not at all |
+| `refresh-video-sources.yml` *(scheduled, every 12 h)* | `TERRAVIZ_SERVER`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | no video sources in `/publish/feeds`, or you index them by hand (**Index now**) |
+| `analytics-export.yml` *(scheduled, daily)* / `analytics-backfill.yml` | `TERRAVIZ_SERVER`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | you skipped 14.2 |
 | `release.yml` / `desktop.yml` | `TAURI_SIGNING_PRIVATE_KEY` + `_PASSWORD`, 6× `APPLE_*` | web-only node |
 | `sync-weblate.yml` | `WEBLATE_TOKEN` | no translation pipeline of your own |
 | `codeql.yml`, `mobile.yml` | nothing | **keep** — fork-safe |
@@ -2052,9 +2751,10 @@ live site with the a11y scan on. If `/publish/**` is behind Access,
 the headless capture hits the SSO wall. It already reuses
 `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET`, so there's nothing
 new to set — as long as that token's Service Auth policy covers the
-publisher app. Headers go only to first-party origins, never to
-tile CDNs. The deploy step is `continue-on-error`, so skipping all
-of it breaks nothing. The regression baseline is a GitHub Actions
+publisher app. On a node with two applications, that means the
+portal application too (6.2, rule 3). Headers go only to first-party
+origins, never to tile CDNs. The deploy step is
+`continue-on-error`, so skipping all of it breaks nothing. The regression baseline is a GitHub Actions
 artifact, not a Cloudflare resource; the first `main` run
 bootstraps it.
 
@@ -2071,13 +2771,20 @@ quietly dependent on upstream infrastructure.
 |---|---|---|---|
 | `VITE_EARTH_ASSET_BASE` | *(unset — served from your own origin)* | Earth basemap textures (diffuse / night lights / normal / borders) for the photoreal Earth and 2D overlays — loaded by **every** node. | **Nothing to do.** The eleven files are committed under `public/assets/basemaps/`, so your clone has them and your build serves them itself — no install-time fetch, and it works air-gapped. Set this only to move them to a CDN. |
 | `VITE_VIDEO_PROXY_BASE` | `https://video-proxy.zyra-project.org/video` | Resolves **legacy SOS** `vimeo:` data refs into HLS/MP4. | Only if you ran `import-snapshot` and want video independent of upstream. The proxy worker isn't in this repo. |
+| `VIDEO_PROXY_BASE` | `https://video-proxy.zyra-project.org/video` | The same proxy, read by the **server**: `/api/v1/datasets/:id/manifest` resolves `vimeo:` refs through it, and the exhibit reads ask it for a video's length. A Pages variable, set at runtime, not a build variable. | Together with `VITE_VIDEO_PROXY_BASE`. Setting only the build variable moves the browser's lookups and leaves every manifest the node serves on upstream's proxy. `migrate-r2-hls` takes `--proxy-base` for the same reason. |
 | `VITE_CAPTION_PROXY_BASE` | `https://video-proxy.zyra-project.org/captions` | CORS shim for legacy `sos.noaa.gov` `.srt` captions. | Same. |
 | `VITE_SAMPLE_TOURS` | *(unset — the two bundled tours are shown)* | "Climate Connections" and "Climate Futures", the sample tours committed under `public/assets/`. They are injected into the catalog **client-side**, after `/api/v1/catalog` returns, so they appear even on a node that has published nothing — and they load SOS handles (`INTERNAL_SOS_25_VIDEO`, `INTERNAL_SOS_SSP_GA_19`, …) that only exist upstream. On your node the cards open a tour that can load nothing, and Orbit recommends them to newcomers besides. | **Set it to `false`** unless you ran `import-snapshot` and hold those datasets. It drops those two rows only — your own published tours are unaffected (that is the `tours` node-feature toggle, which is broader). If CI builds, it is a **GitHub Variable** (Settings → Secrets and variables → Actions → Variables, or the `production` Environment); `ci.yml` already passes it through. If Cloudflare builds, set it in Pages → Settings → Environment variables. |
 | `TERRAVIZ_DOCS_URL` | `https://github.com/zyra-project/terraviz/blob/main/docs/SELF_HOSTING.md` | Base for the 19 links the `/setup` console makes into this guide (17 anchored per phase). Read at **build** time by `npm run build:setup-page`. | Once your fork's copy of this guide diverges from upstream's. Set it to your own blob URL — including the branch, if yours isn't `main` — and rebuild. |
 
 Content you publish through the portal is transcoded to your own
 R2 (`r2:` data refs) and never touches either proxy — the proxies
-only matter for mirrored SOS rows.
+only matter for mirrored SOS rows. The proxy worker is not in this
+repo, so changing these only helps if you run a compatible proxy of
+your own. The other way to drop the dependency is to move those rows
+onto your own R2 with `migrate-r2-hls`, which rewrites each `vimeo:`
+ref as `r2:`. It skips the real-time rows by default, because NOAA
+re-uploads those daily and a one-off copy goes stale within a day.
+Those stay on the proxy.
 
 > `TERRAVIZ_DOCS_URL` only matters for people reading your node's
 > `/setup` without filling anything in. The console also retargets
@@ -2085,9 +2792,12 @@ only matter for mirrored SOS rows.
 > actually working through the install gets your fork's guide as soon
 > as they enter it, whether or not you set the variable.
 
-The SOS metadata snapshot, the cloud-texture bucket, and NASA GIBS
-tiles are third-party **public data sources** shared by all nodes,
-not upstream infrastructure. Leave them pointed at NOAA/NASA.
+Some hosts are third-party **public data sources** shared by all
+nodes, not upstream infrastructure. They are the SOS metadata
+snapshot, the cloud-texture bucket, NASA GIBS tiles, OpenFreeMap's
+vector tiles and fonts, and the terrain elevation tiles (AWS Open
+Data). There is nothing to repoint, and no setting to do it
+with, so your CSP (Phase 13) has to allow their hosts.
 
 Cosmetic, change at leisure: `src/ui/creditsPanel.ts` and
 `docs/PRIVACY.md` link to `github.com/zyra-project/terraviz` (after
@@ -2178,6 +2888,25 @@ traffic. Check both Production and Preview.
 `functions/api/ingest.ts` reads `context.env.ANALYTICS` and
 silently skips the write when undefined.
 
+### 403 block page on a new hostname
+DNS resolves and the Pages domain is active, yet every request to
+`W2` gets a Cloudflare block page, and so does the R2 assets
+hostname. It happens in a browser and from `curl`, from any network. Your node never saw
+the request: a WAF rule refused it at the edge.
+
+If the zone's own **Security → WAF → Custom rules** list nothing
+that matches, look at the **account** level. On Enterprise plans an
+account can deploy custom rulesets that run on every zone it owns.
+An organisation often uses one as a hostname allow-list, blocking
+any subdomain not on it. Those rules are not shown
+among the zone's own, so a zone-level search finds nothing, and the
+token this guide prescribes cannot read them. Ask whoever runs the
+account to check the account-level rulesets and add both hostnames,
+or mint a separate read-only token that can see them. The setup
+token is already full (Shortcut, "Token scope"). Send them the Ray
+ID printed at the bottom of the block page: it identifies the
+request in their security events, and with it the rule that fired.
+
 ### `/api/ingest` returns 403
 The cross-origin (CORS) gate rejected it, for one of two reasons.
 
@@ -2185,6 +2914,41 @@ The cross-origin (CORS) gate rejected it, for one of two reasons.
    doesn't, unless you pass `-H "Origin: …"`.
 2. The origin isn't in the allowlist, doesn't match the request URL,
    and doesn't end with `.pages.dev`.
+
+### Publisher API returns 403 `cross_origin_request` or `origin_required`
+The publisher API refuses a request that a page on another origin
+started, and the message names the header and value it refused. Likely
+causes:
+- A script or proxy that sets or forwards an `Origin` header. Send your
+  node's own origin (`https://` + `W2`, no path), or no `Origin` at all.
+- A reverse proxy in front of the node that rewrites the host, seen by a
+  browser that sends no `Sec-Fetch-Site` (Safari before 16.4).
+- A browser extension that sends `Sec-Fetch-Site: none` with its requests.
+- `origin_required`: a signed-in user's change arrived with neither
+  `Sec-Fetch-Site` nor `Origin`. That happens with an old browser, or a
+  client using a copied cookie. Send the node's `Origin`.
+
+### Feedback exports return 401 "Unauthorized"
+The feedback admin routes refused the Access token, and no
+`FEEDBACK_ADMIN_TOKEN` bearer matched. Check, in order:
+
+1. **An Access app covers `/api/feedback-admin`** (6.4). The portal's
+   Export buttons use that path. Without such an app, a browser sends
+   no token, and only the bearer works.
+2. **`ACCESS_TEAM_DOMAIN` is set** in the same environment. Without
+   it, every Access header is refused. A node that does not publish,
+   but puts Access on these routes, must set it too — it is the team
+   subdomain, and setting it does not turn on publishing.
+3. **`ACCESS_FEEDBACK_AUD` is that app's AUD**, or `W13` if your
+   publisher app covers the path. Once it is set, a token for any
+   other app is refused, and `none` refuses every token.
+4. **You redeployed** after changing either variable.
+
+Until `ACCESS_FEEDBACK_AUD` is set, a token for another of your
+team's apps is let in. Each one logs "feedback admin: accepted an
+Access token for an application this node does not name", with its
+audience. `wrangler pages deployment tail` shows these lines. Set the
+variable to refuse such tokens.
 
 ### Publisher API returns 503 `access_unconfigured`
 `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is missing — most often set on
@@ -2196,9 +2960,11 @@ Production but not Preview. Confirm with
 Access signs every request with a JSON Web Token (JWT), and the `aud`
 claim inside it names the application. `ACCESS_AUD` has to be that
 same audience tag.
-Re-copy `W13` from the application's Overview tab. A token minted
+Re-copy `W13` from the application's Additional settings (or its
+Overview tab, on an older dashboard). A token minted
 for a *different* application of the same team is rejected by
-design.
+design. On a node with two applications, `W13` is the API
+application's AUD (6.2, rule 1).
 
 ### `/.well-known/terraviz.json` 503s, or publishing fails on `origin_node`
 Remote `node_identity` is empty — Phase 9 wasn't run. The local
@@ -2290,8 +3056,12 @@ Expected before Phase 6.2's application covers `/publish/*`.
 Cloudflare answers unauthenticated requests with a cross-origin 302
 the portal can't follow — it's fetched with `redirect: 'manual'` so
 it can *detect* the redirect, but it can't complete the sign-in.
-The Refresh button is the escape hatch: refreshing triggers Access
-at top-level navigation, you sign in, and the next fetch succeeds.
+The card's **Sign in** button is the escape hatch: it signs you in
+through a top-level navigation, and the next fetch succeeds.
+
+On a node with two applications, also check that the API application
+has the Staff policy (6.2, rule 3), and whether **Enforce cookie path
+attribute** was turned on.
 
 ### Console fills with CORS errors on `/api/tile/`, but the globe still renders
 Your Access application covers the whole hostname instead of the six
@@ -2328,11 +3098,17 @@ Two fixes, and you want the first:
    That is the staging-node case: nobody outside the org should reach
    it, and anonymous visitors get nothing either way.
 
-Do not reach for `credentials: 'include'` inside `sw.js`. It would
-apply to the cross-origin rules too, and both of those origins answer
-with `Access-Control-Allow-Origin: *`, which a browser rejects
-outright on a credentialed request. One of them is the SOS catalog,
-so it trades some missing tiles for an empty dataset list.
+Do not reach for `credentials: 'include'` inside `sw.js`:
+
+- On a same-origin request it changes nothing. `same-origin` already
+  sends the `CF_Authorization` cookie, and fix 2 sets it at each call
+  site.
+- It changes only the worker's cross-origin requests, and there it can
+  only break them. GIBS answers with `Access-Control-Allow-Origin: *`,
+  which a browser rejects outright on a credentialed request.
+- Nothing breaks at once, because the app fetches its tiles through
+  `/api/tile/` today. The next cross-origin rule added to the worker is
+  what breaks, far from the change that caused it.
 
 ### Publisher portal shows `role: service` for a real user
 A pre-3pa middleware bug — the classifier read `claims.type ===
@@ -2345,7 +3121,7 @@ it from the Users tab, or by SQL if no admin exists.
 No service token configured. Re-run with
 `TERRAVIZ_ACCESS_CLIENT_ID` / `TERRAVIZ_ACCESS_CLIENT_SECRET`
 (`W14`/`W15`), and confirm the token is attached to a Service Auth
-policy on the publisher app.
+policy on the publisher app (the API application, if you run two).
 
 ### `terraviz import-snapshot` 409s on the second run
 Working as designed — the `legacy_id` idempotency check skips rows
@@ -2403,6 +3179,12 @@ zip-download dialog on a CloudFront-served dataset.
 `--namespace-id` wants the raw 32-char hex ID, not the title.
 `wrangler kv namespace list` to confirm.
 
+### `wrangler kv key put` or `wrangler r2 object get` acts on nothing
+Wrangler 4 points `kv key` and `r2 object` commands at local storage
+by default and says so (`Resource location: local`): a write changes
+a file on your machine and a read reports a missing key. Add
+`--remote` to reach the deployed namespace or bucket.
+
 ### Grafana shows "Leanne Graham, Devops Engineer"
 The Infinity plugin is on its bundled demo URL because the
 datasource isn't configured. Panel targets use a relative `/sql`;
@@ -2424,10 +3206,26 @@ Tools → Privacy.
 
 ## After a successful launch
 
-- **Kill switches.** You have two: `wrangler kv key put
-  telemetry_enabled disabled --namespace-id=<W5>` (clients get 410
-  + `Retry-After: 300`; `wrangler kv key delete` to resume), and
-  the `KILL_TELEMETRY=1` env var. Document who can flip them.
+- **The telemetry kill switch.** There is one, and you should
+  document who can flip it.
+  - **Turn it on:** `wrangler kv key put telemetry_enabled disabled
+    --namespace-id=<W5> --remote`. `/api/ingest` then answers 410 with
+    `Retry-After: 300`, and clients stop sending for the rest of their
+    session.
+  - **Turn it off:** `wrangler kv key delete telemetry_enabled
+    --namespace-id=<W5> --remote`. This reaches new sessions only. A
+    client that got a 410 stays silent until it reloads or relaunches.
+  - **Keep `--remote`.** Without it, Wrangler 4 writes to local
+    storage and prints `Resource location: local`, and production
+    keeps ingesting.
+  - **Check that it took.** KV takes up to about a minute to reach
+    every location. While the switch is on, `curl -si -X POST -H
+    'Origin: https://<your-node>' https://<your-node>/api/ingest`
+    answers `410`. Anything else means the write didn't land, or the
+    Pages project has no `TELEMETRY_KILL_SWITCH` binding (Settings →
+    Bindings). Without the binding, the switch fails open.
+  - **No variable.** If you set a `KILL_TELEMETRY` variable earlier,
+    delete it. Nothing ever read it.
 - **Token expiry.** If `W11` or `ANALYTICS_SQL_TOKEN` has an expiry (a TTL),
   put the date in a calendar. A silently expired token is a
   silently broken dashboard.

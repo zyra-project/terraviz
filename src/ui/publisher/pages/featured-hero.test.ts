@@ -1,5 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderFeaturedHeroPage } from './featured-hero'
+import { primeFeatures } from '../test-helpers'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const DS = 'DS000' + 'A'.repeat(21)
 
@@ -51,7 +59,7 @@ describe('renderFeaturedHeroPage', () => {
     // The view-only notice + empty state render.
     expect(mount.querySelector('.publisher-hero-intro')?.textContent).toContain('view-only')
     expect(mount.querySelector('.publisher-hero-readonly-meta')?.textContent).toContain(
-      'No dataset is currently featured',
+      'Nothing is pinned here',
     )
   })
 

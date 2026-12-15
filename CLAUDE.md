@@ -85,6 +85,106 @@ stays silent until something crosses a threshold. A fresh date is
 necessary but not sufficient: the "Revisit when" triggers are
 prose and still need judgement.
 
+### Review agents
+
+`.claude/agents/` holds a review team: the repo's own
+`analytics-reviewer`, plus 23 agents installed from the
+[agency-agents catalog](https://github.com/Hackshaven/agency-agents/blob/hackshaven/strategy/runbooks/scenario-terraviz.md)
+by its TerraViz runbook, which carries the reasoning behind each
+row below. `GOVERNANCE.md` §Review of AI-assisted changes calls AI
+review a partial measure. This team is that measure, not a
+substitute for a reviewer outside the loop that wrote the change.
+
+**When to run them.** Before reporting a change done or opening a
+PR, route it by the paths it touches and run each matching reviewer
+through the Agent tool, with `subagent_type` set to the name in the
+table exactly as written. Not after every edit: one run rereads the
+diff and every doc it cites, which is a large share of a session.
+Every code change gets at least one reviewer: the specialist for
+each row it matches, or the `Code Reviewer` when no row matches.
+Rows overlap (`src/types/color-scale.ts` and
+`src/services/llmProvider.ts` each sit in two), and a change that
+matches several runs every one of them rather than picking a
+winner; few need more than two. A change only to plan docs needs
+none, unless a row names the doc. When the maintainer names an
+agent, run that one.
+
+- **High-scrutiny paths get two.** The five areas `GOVERNANCE.md`
+  names (`functions/api/v1/publish/**`, the analytics ingest path,
+  authentication and Access configuration, D1 migrations, and
+  federation identity and signing) get their specialist plus the
+  `Code Reviewer`, and the PR says whether a human outside the
+  original loop has reviewed it.
+- **Reviewers report; they don't edit.** Each returns findings with
+  `file:line`. You fix, and the maintainer decides what stands.
+- **The repo wins.** Where a doc here sets a rule (this file,
+  `CONTRIBUTING.md`, `GOVERNANCE.md`, `docs/ANALYTICS_CONTRIBUTING.md`,
+  `docs/protocol/`), it beats an agent's general advice. Where a doc
+  describes the code and the code disagrees, the code wins and the
+  mismatch is a finding.
+- **Don't hand-edit the catalog agents.** The Agency Agents app
+  recognises each installed file by its exact content, and its next
+  Update backs up an edited file and puts the catalog's copy back.
+  Change them in the catalog. `analytics-reviewer` is the repo's
+  own: edit it here.
+
+| If the change touches… | Run |
+|---|---|
+| Telemetry: `src/analytics/**`, `functions/api/ingest.ts`, the `TelemetryEvent` union, any `emit()` call site, `grafana/dashboards/**`, and the output page's own telemetry and its switch (`src/output/webTelemetry.ts`, `telemetry` in `src/output/webMode.ts`, the `report` gate in `src/output/webOutput.ts`) | `analytics-reviewer`, before any other reviewer |
+| `functions/api/v1/_lib/dataset-serializer.ts` and the types it reaches (`src/types/color-scale.ts`), the inbound copies in `src/services/dataService.ts`, `src/output/webDataset.ts` and `src/output/kioskModel.ts`, `functions/api/v1/catalog.ts`, `functions/api/v1/_lib/catalog-store.ts`, `functions/.well-known/**`, `public/schema/v1/**`, `docs/protocol/**`, `docs/CATALOG_FEDERATION_PROTOCOL.md`, `scripts/build-protocol-schemas.ts`, node identity (`scripts/gen-node-key.ts`, `functions/api/v1/publish/node-identity.ts`, `cli/init-node.ts`), `functions/api/v1/federation/**` (metadata Phase 5), a migration on `datasets`, `node_identity` or a federation table, `docs/EMBED_URL_GRAMMAR.md` and its readers (`src/utils/{embedMode,catalogMode,posterDeepLinks}.ts`, `src/services/deepLinkService.ts`, the output page's `src/output/{webMode,webClock,webCamera,webOutput}.ts`) | `TerraViz Federation Reviewer` |
+| `src/types/color-scale.ts`, `src/services/colorScaleDisplay.ts`, `src/ui/colorbarUI.ts`, `src/ui/analyzeCharts.ts`, palette handling in `cli/zyra-publish-from-dispatch.ts` and `src/ui/publisher/workflow-templates.ts`, `poster/**` figures | `Scientific Visualization Reviewer` |
+| Dataset text (`src/ui/publisher/components/dataset-form.ts`), tours (`src/ui/tourAuthoring/`), Orbit's prompt (`src/services/docentContext.ts`), `locales/en.json`, `poster/**` text | `Science Communicator` |
+| `src/ui/**`, `src/styles/**`, `tokens/**`, `STYLE_GUIDE.md` | `Section 508 Accessibility Specialist` |
+| `src/services/hlsService.ts`, `cli/transcode-from-dispatch.ts`, `src/output/datasetMirror.ts`, `.github/workflows/transcode-hls.yml` | `Video Streaming Engineer`. For data-encoded video, pair it with the `terraviz-data-video` skill and `npm run check:luma-range`: it knows delivery, not what lossy encoding does to luma |
+| `src/services/mapRenderer.ts`, `src/services/earthTileLayer.ts`, `src/services/tilePreloader.ts`, `src/services/photorealEarth.ts` | `Web GIS Developer` |
+| `src/i18n/`, non-English `locales/`, CSS that could break RTL | `Internationalization Engineer` |
+| `functions/api/v1/publish/**`, `src/types/publisher-roles.ts`, `functions/api/v1/_lib/{access-auth,preview-token}.ts`, `functions/api/_feedback-auth.ts` (the feedback admin routes' Access check), `wrangler.toml`, `public/_headers`, `public/_routes.json`, `functions/_middleware.ts`, `src/types/node-embedding.ts` (its origin validator writes a response header), `.github/workflows/**` not routed elsewhere | `Application Security Engineer` |
+| `functions/api/chat/**`, `functions/api/models.ts`, `functions/api/_lib/workers-ai-*.ts`, `functions/api/v1/_lib/{blog-generate,events-enrich,event-tour}.ts`, `src/services/{llmProvider,docentService,docentEngine,docentAnalysisTools,appleIntelligenceProvider}.ts`, any new `import.meta.env.VITE_*` | `AI-Generated Code Security Auditor` |
+| `src-tauri/**`, `src/services/multiOutput/**`, `src/services/windowChrome.ts`, `.github/workflows/{release,desktop}.yml` | `Desktop App Engineer` |
+| `src/output/projectorWarp.ts`, `src/services/multiOutput/{warpImport,storedZip,warpStorage}.ts`, `src/ui/outputWarpUI.ts` | `Code Reviewer`, and check sphere-sim's `sphere-sim/projector-layout@1`: no agent reviews projector optics |
+| `src/services/{voiceCloudEngines,voiceWsStreaming,llmProvider}.ts`, `functions/api/voice/`, `functions/api/feedback*.ts`, `functions/api/general-feedback*.ts`, `functions/api/_feedback-helpers.ts`, `functions/api/_standalone-feedback.ts`, `functions/api/v1/publish/{feedback,analytics,analytics-export}.ts`, `src/ui/publisher/pages/users.ts`, `docs/PRIVACY.md` | `Privacy Engineer` |
+| `functions/api/v1/publish/**` request or response shapes, `src/ui/orbitPostMessageBridge.ts`, `functions/api/v1/stac/**`, `functions/schema/stac/**`, the exhibit reads (`functions/api/exhibit/**`, `functions/api/v1/_lib/exhibit-{reads,text}.ts`), whose shapes scripts already rezzed in Second Life depend on | `API Platform Engineer` |
+| `migrations/**`, `schema/catalog-schema.sql` | `Code Reviewer`, migration first: CI applies migrations to the remote D1 on every push to `main` |
+| `.github/workflows/zyra-run.yml` (the image digest), `src/types/zyra-workflow-constants.ts`, `src/types/zyra-pipeline-args.ts`, `functions/api/v1/_lib/workflow-validators.ts`, `src/ui/publisher/workflow-templates.ts`, `docs/DATASET_SOURCE_PRESETS_DRAFT.md`, `.claude/skills/terraviz-data-video/assets/**` | `Zyra Workflow Author`, then the `Code Reviewer` for code |
+| `docs/metadata/**`, `functions/api/v1/_lib/metadata-{policy,readiness}.ts`, `functions/api/v1/publish/stac-{lineage,report}.ts`, `cli/metadata-audit.ts`, `scripts/audit-stac.ts`, `CITATION.cff` | `Scientific Data Steward` |
+| `docs/SELF_HOSTING.md`, `docs/MULTI_MONITOR_OPERATIONS.md`, `docs/MACOS_INSTALL.md`, `CONTRIBUTING-TRANSLATIONS.md` | `Technical Writer` |
+| Any other code or config under `src/`, `functions/`, `cli/`, `src-tauri/`, `scripts/`, `public/`, `tokens/`, or `schema/` | `Code Reviewer` |
+
+Paths are as of October 2026. When a row names a path that has
+moved, route by what the code does and fix the row. A change to
+`functions/api/v1/publish/**` shapes, `docs/EMBED_URL_GRAMMAR.md`
+or `public/schema/v1/**` also needs a check in the WordPress
+plugin: its `src/Api/PublishClient.php`, its `src/Embed/UrlBuilder.php`,
+and a regeneration of its `src/Contract/*`.
+
+**Some routes follow the content, not the path.**
+
+| When… | Run |
+|---|---|
+| A blog post or event pairing is about to go live, or Orbit's system prompt changes | `Communications Clearance Officer`: on a NOAA node, each one speaks for the agency |
+| A post, event pairing, dataset description, or tour narration makes a **weather** claim (an active hazard, a forecast, what happened on a date) | `Meteorologist`, then the `Communications Clearance Officer` for anything public |
+| The same surfaces make a **climate** claim (a trend, an anomaly or its baseline, a record, a projection, or a link between an event and climate change), including the description or palette of an anomaly or projection dataset and any pairing that puts one beside an event | `Climatologist`, then the `Communications Clearance Officer` for anything public |
+| Hosting moves onto federal infrastructure | `FedRAMP & RMF Compliance Engineer`, before the move |
+
+**When a person decides.** The domain agents check science claims;
+none of them owns one. Stop and go to a person (the node's named
+science reviewer, the dataset's producer, or the clearance
+official) when a draft attributes an event to climate change
+without a published study that covers it, states something more
+certainly than an agent rated it, when two agents disagree on a
+science question, or when the node derives a value its producer
+never published (an anomaly against a baseline the node chose, a
+unit change that alters values). A hazard post makes no claim that
+needs a scientist: it points to the official warning and shows the
+dataset. Record who decided, on what exact text, and when. A
+relayed "the scientist said it's fine" is a claim, not a sign-off.
+
+**Not per change.** The `Codebase Onboarding Engineer` (guides for
+the candidate maintainer areas in `MAINTAINERS.md`) and the
+`Codebase Archaeologist` (drift between plan docs, skills, and
+code) run quarterly. The `WordPress Performance Engineer` is for
+the plugin repo; no path here routes to it.
+
 ---
 
 ## Codebase Overview
@@ -105,6 +205,7 @@ TypeScript SPA built with Vite and MapLibre GL JS. Deployed on Cloudflare Pages 
 npm run dev          # dev server (localhost:5173)
 npm run build        # tokens + tsc + vite build
 npm run type-check   # tsc --noEmit (must pass before committing)
+npm run check:license -- --fix   # insert the SPDX header into new files
 npm run test         # vitest run
 npm run tokens       # regenerate src/styles/tokens.css from tokens/*.json
 npm run setup        # provision a self-hosted node (plan by default)
@@ -112,7 +213,7 @@ npm run setup -- --interactive   # guided, with instructions + validation
 npm run setup -- --manual        # the prerequisites no API can do for you
 
 npm run dev:desktop  # Tauri dev mode (requires Rust)
-npm run build:desktop # tsc + vite build + tauri build
+npm run build:desktop # codegen + tsc + tauri build (tauri's beforeBuildCommand runs vite)
 
 # Visual testing & reporting (run against a dev server on :4173)
 npm run screenshots:report  # capture every scene × viewport → report-out/index.html
@@ -137,209 +238,40 @@ npm run screenshots:smoke   # gating interaction tests (search, Orbit, nav)
 
 ### Module map
 
-| File | Responsibility |
-|---|---|
-| `src/main.ts` | App entry — boots MapLibre renderer, orchestrates dataset loading |
-| `src/types/index.ts` | All shared types (`Dataset`, `ChatMessage`, `AppState`, `DocentConfig`…) |
-| `src/services/mapRenderer.ts` | MapLibre GL JS globe — GIBS tiles, navigation, markers, terrain |
-| `src/services/viewportManager.ts` | Multi-globe orchestrator — 1/2/4 synchronised MapRenderer instances in a CSS grid, camera lockstep, panel promotion |
-| `src/services/earthTileLayer.ts` | CustomLayerInterface — day/night blend, clouds, specular, sun, skybox |
-| `src/services/dataService.ts` | Fetches SOS catalog, merges enriched metadata, 1-hour cache |
-| `src/services/datasetLoader.ts` | Loads a dataset onto the globe (HLS or image); manages info panel |
-| `src/services/hlsService.ts` | HLS.js wrapper — adaptive bitrate streaming via Vimeo proxy |
-| `src/services/docentService.ts` | Orbit orchestrator — hybrid LLM + local engine |
-| `src/services/docentContext.ts` | LLM system prompt builder, history compression, tool definition |
-| `src/services/docentEngine.ts` | Local keyword-based fallback engine |
-| `src/services/docentAnalysisTools.ts` | The executors behind Orbit's answers about values (`docs/DATA_ANALYSIS_PLAN.md` §A6) — `probe_value` / `summarize_region` / `find_extremum` over the displayed frame, via a registered `DocentAnalysisSource`. Synchronous and local: no network, no endpoint. `isAnalysisAvailable()` is the gate the tool array is built from — it asks the source for a frame, which is false for a picture dataset, a browser without WebGL2, or a dataset mid-load, so absent either the tools are never offered and Orbit is unchanged. Every result carries a quantisation note, and low coverage carries a prose caveat |
-| `src/services/llmProvider.ts` | OpenAI-compatible SSE streaming client + `/models` fetch |
-| `src/services/downloadService.ts` | Offline dataset download manager (desktop only, Tauri commands) |
-| `src/services/tilePreloader.ts` | Eagerly fetches low-zoom GIBS tiles into cache on startup |
-| `src/services/catalogSource.ts` | Build-time switch for where `dataService` / `datasetLoader` source catalog data (SOS snapshot vs node catalog), plus `sampleToursEnabled()` — the `VITE_SAMPLE_TOURS=false` opt-out that stops the two bundled sample tours being injected into the catalog on a node that never held the SOS datasets they drive |
-| `src/services/relatedDatasets.ts` | Algorithmic (lexical) related-dataset recommendations — the offline fallback |
-| `src/services/relatedDatasetsService.ts` | Client for the semantic "more like this" endpoint (`GET /api/v1/datasets/:id/related`); the info panel renders the lexical list, then progressively enhances it with this. Degrades to `null` (keep lexical) on any failure |
-| `src/services/visitMemory.ts` | Local-only log of which datasets the user has opened (localStorage) |
-| `src/services/qaService.ts` | Loads / queries the preprocessed Q&A knowledge base (local docent path) |
-| `src/services/deepLinkService.ts` | Deep-link handler — `zyra://` URLs and `/dataset/…` links |
-| `src/services/shareService.ts` | Share datasets via the Web Share API or clipboard |
-| `src/services/screenshotService.ts` | Captures the globe canvas (+ optional UI) as a compressed JPEG data URL |
-| `src/services/globeThumbnail.ts` | Renders a 2:1 equirectangular data frame onto a sphere (lazy Three.js, in-browser) and captures a square globe thumbnail — the publisher-portal generator for `thumbnail_ref` |
-| `src/services/zipDownloadService.ts` | Web-only "package a dataset as a `.zip`" entry point |
-| `src/services/heroService.ts` | Picks the single "Right now" hero candidate for the catalog landing surface |
-| `src/services/generalFeedbackService.ts` | Posts app-level feedback (bug / feature / other) to `/api/general-feedback` |
-| `src/services/playlistService.ts` | CRUD over user-curated dataset sequences (localStorage) |
-| `src/services/playlistPlayback.ts` | "Active playlist" state machine |
-| `src/services/datasetFilter.ts` | Catalog filter predicate engine — shared by the chip rail and the Graph / Map / Timeline views |
-| `src/services/catalogGraph.ts` | Catalog **Graph** view — pure transform from a filtered catalog to a cytoscape node/edge graph (facet/keyword co-occurrence) |
-| `src/services/catalogMap.ts` | Catalog **Map** view — pure transform to one bbox overlay per dataset (geographic coverage) |
-| `src/services/catalogTimeline.ts` | Catalog **Timeline** view — pure transform to one row per dataset on a shared time axis |
-| `src/services/catalogEvents.ts` | Catalog **events overlay** — pure transform from public approved events + the visible dataset set to event overlays for the Map/Timeline views (`docs/CURRENT_EVENTS_PLAN.md` §6.3) |
-| `src/services/eventsService.ts` | Client for the public approved-events reads — the catalog list (`GET /api/v1/events`) and the per-dataset "In the news" list (`fetchEventsForDataset` → `GET /api/v1/datasets/:id/events`); shared fetch + sanitize (http(s) source-url guard) + 60s cache |
-| `src/services/datasetProbe.ts` | Hover value readout for data-encoded datasets — pure lat/lon → texel UV (mirrors the shader maths, image-space V), the `LumaSampler` seam, and the mapping from luma back to a physical value (`docs/DATA_ENCODED_VIDEO_PLAN.md` §Part 4) |
-| `src/services/glLumaSampler.ts` | The shipped `LumaSampler` — reads one texel through a WebGL2 context (`texImage2D` → 1×1 draw → `readPixels`), the configuration `scripts/luma-range-check` measured correct on every browser. Replaces a 1×1 `drawImage` into a 2D canvas, which Safari (macOS + iOS) colour-transforms; no 2D fallback, deliberately. One page-shared instance via `getSharedLumaSampler()` — per-renderer instances put a 4-globe layout at eight contexts. Also `snapshot()` → `LumaSnapshot`, the whole frame's luma plane read once into a `Uint8Array` through a lazily-built R8 framebuffer (RGBA fallback when the driver won't read RED back), cached per frame — the user-initiated read the statistics reducers consume, never a pointer path (`docs/DATA_ANALYSIS_PLAN.md` §A2) |
-| `src/services/datasetStats.ts` | Pure statistics over a `LumaSnapshot` — area-weighted 256-bin histogram (the bins *are* the source values), region summary (min/max/mean/median/p10/p90/σ/coverage/km²), area-above-threshold, extremum location, great-circle transect sampling, zonal-mean profile, and the lat/lon-box → texel-window mapping. Weights by true spherical cell area and excludes the no-data band; no DOM, no GL, no fetch (`docs/DATA_ANALYSIS_PLAN.md` §A2) |
-| `src/services/datasetContours.ts` | Pure isolines over a `LumaSnapshot` — marching squares at a *set* of physical levels (one cell walk, every level tested inside it, since the shipped frames are ~8.4M texels and per-level passes would stall) → lat/lon polylines → a GeoJSON `FeatureCollection` carrying each level's value and colour, so MapLibre paints every line from its own level. A cell touching absent data emits nothing (tracing the no-data footprint is the `vmin` mistake in another form), values come from a 256-entry table built *through* `lumaToValue` rather than an inverse of it, saddles resolve by the cell mean, and a line that jumps the antimeridian is cut rather than drawn across the globe (`docs/DATA_ANALYSIS_PLAN.md` §A5) |
-| `src/services/datasetOverlayOptions.ts` | Pure helpers for the dataset-overlay rendering path (Phase 3e) |
-| `src/services/playbackSettle.ts` | The playback→panel seam — when has the playhead stopped moving? A pure `PlaybackSettleDetector` (paused, not seeking, and still for `quietMs` → one signal per settled position) plus `createPlaybackSettleWatcher`, which returns a `tick` to ride `playbackController`'s existing rAF loop rather than starting a second one. Lets a surface that describes *one* frame recompute when the viewer pauses or finishes a scrub, instead of only dropping its result. Deliberately silent during playback at **any** rate: `currentTime` is a clock rather than a frame counter, so it never holds still and no epsilon separates slow playback from normal — tracking a slowly-playing video is a periodic-recompute mechanism, not this one. Mirrors `voiceVad`'s pure-machine-plus-thin-composition shape; no DOM, no rAF, no timers |
-| `src/services/colorScaleDisplay.ts` | Pure display transforms over a data-encoded palette — palette swap (viridis / magma / turbo / grayscale), contrast stretch, value threshold — all expressed as a rebuilt 256×1 LUT via `buildDisplayLut`, plus colorbar ticks at round numbers and CSS gradient stops sampled from that same LUT. Alpha always comes from the dataset's own ramp, and **a display transform never changes a reported value** (`docs/DATA_ANALYSIS_PLAN.md` §A1) |
-| `src/services/markdownRenderer.ts` | Markdown → safe HTML renderer (Orbit messages, doc content) |
-| `src/services/docentDegradedState.ts` | Session-scoped degraded-mode state for the docent |
-| `src/services/appleIntelligenceProvider.ts` | On-device LLM Orbit backend via Apple's Foundation Models framework (macOS) |
-| `src/services/voiceService.ts` | Orbit voice foundation — STT/TTS capability detection, provider registry + resolver (`auto` = on-device → browser; `cloud` opt-in only) incl. the Phase 3 realtime streaming-STT registry/resolver, per-locale capability matrix, recognition-language options, spoken-form projection + sentence chunking (`docs/ORBIT_VOICE_PLAN.md`) |
-| `src/services/voiceBrowserEngines.ts` | Browser Web Speech engines registered against `voiceService`'s resolver — Phase 1 push-to-talk `SpeechRecognition` STT + `speechSynthesis` TTS, plus the Phase 3 **continuous** streaming STT engine (zero-dependency hands-free path) |
-| `src/services/voiceCloudEngines.ts` | Cloudflare-edge voice engines — push-to-talk STT + Phase 3 **streaming** STT (`/api/voice/transcribe`, Whisper, one VAD-bounded utterance per turn; or the realtime WS engine when `VITE_VOICE_WS_STREAMING` is on) + TTS (`/api/voice/synthesize`, MeloTTS/Aura); opt-in `cloud` provider, web-only, honours the `KILL_VOICE` cooldown |
-| `src/services/voicePcm.ts` | Pure PCM helpers for the realtime WS STT path — downsample to 16 kHz, pack linear16 (little-endian), parse Deepgram `{channel.alternatives[].transcript, is_final}` messages (`docs/ORBIT_VOICE_PLAN.md` §10.1) |
-| `src/services/voiceWsStreaming.ts` | Phase 3 realtime **WebSocket** streaming STT engine — live interim transcripts over the `/api/voice/stream` proxy → Cloudflare Deepgram Nova-3/Flux; streams linear16 PCM, emits `onPartial`/`onTurn`; injectable socket + Web Audio capture seams |
-| `src/services/voiceVad.ts` | Phase 3 local voice-activity detection — pure `EnergyVad` energy-threshold state machine (attack/release hysteresis) + thin `startMicVad` Web Audio capture loop; gates mic audio locally before any realtime streaming (`docs/ORBIT_VOICE_PLAN.md` §9.1) |
-| `src/services/voiceWakeWord.ts` | Phase 3.5 wake-word — pure `WakeWordDetector` score→wake state machine (threshold / debounce / cooldown) + `startWakeWord` composition over a `WakeWordScorer` seam; selects the ONNX backend when `modelBaseUrl` is set (`docs/ORBIT_VOICE_PLAN.md` §8 decision 5) |
-| `src/services/voiceWakeWordOnnx.ts` | Phase 3.5 openWakeWord ONNX scorer — on-device melspectrogram → embedding → wake-model pipeline producing per-frame scores; lazy-imports onnxruntime-web from a configurable CDN (no npm dep), models loaded from `modelBaseUrl` (`docs/ORBIT_WAKEWORD.md`) |
-| `src/services/voiceRealtimeSession.ts` | Phase 3 hands-free session controller — composes the streaming STT engine + local VAD gate into one turn cycle; drives both the `open-mic` (VAD-gated) and `push-to-talk` (caller-driven) interaction models; mic/VAD seams injectable for tests (`docs/ORBIT_VOICE_PLAN.md` §9.1) |
-| `src/services/uiScaleService.ts` | Runtime side of the `--ui-scale` token (§7.1) |
-| `src/services/shaderSettingsService.ts` | Runtime side of the globe-shader uniforms (§7.2) |
-| `src/services/atmosphereConstants.ts` | Atmospheric-scattering constants + GLSL snippets shared by `earthTileLayer` and the VR/Orbit Earth |
-| `src/services/atmosphereLut.ts` | Transmittance look-up table (LUT) for atmospheric scattering |
-| `src/services/vrBorders.ts` | VR country / coastline borders overlay — thin transparent shell outside the globe surface |
-| `src/services/vrBrowse.ts` | In-VR dataset browse panel (CanvasTexture) — switch datasets without exiting immersive mode |
-| `src/services/vrTimeLabel.ts` | In-VR dataset time label — billboarded floating panel above the globe |
-| `src/services/vrTourControls.ts` | In-VR tour control strip — prev / play-pause / next / stop + step counter |
-| `src/services/vrTourOverlay.ts` | In-VR tour overlay manager — CanvasTexture + VideoTexture panels replacing the 2D `tourUI` surface |
-| `src/ui/chatUI.ts` | Orbit chat panel — rendering, settings, trigger positioning; the §A6 `show-analysis` chip that opens Analyze on a region Orbit just measured (display-only, never deferred, and absent unless the host wires `onShowAnalysis`) |
-| `src/ui/voiceHandsFree.ts` | Phase 3 hands-free wiring — `HandsFreeController` bridges `RealtimeVoiceSession` to the chat input/send path (partials→input, turn→send, suspend during think/speak), drives open-mic mute, push-to-talk press, and the **wake-word** model (an on-device wake phrase — built-in default "Hey Jarvis" — arms a single turn via `startWakeWord`; `isWakeWordConfigured()` gates it on `VITE_VOICE_WAKEWORD_MODEL_URL`); inert until opted in and a streaming engine resolves (`docs/ORBIT_VOICE_PLAN.md` §9.1, `docs/ORBIT_WAKEWORD.md`) |
-| `src/ui/analyzeUI.ts` | The Analyze panel (Tools → Analyze) — region picker (whole dataset / current view / a named region via `resolveRegion`), area-weighted statistics over one snapshot of the displayed frame, the palette-coloured histogram, coverage, the quantisation-step caveat, and CSV export (`docs/DATA_ANALYSIS_PLAN.md` §A3); plus the **transect** section (§A4) — two-point pick through the injected `TransectPicker` seam, a profile re-sampled live as an endpoint drags, and its own CSV — the **zonal profile** (§A8's spatial half) — the field's shape against latitude over the same window the statistics cover, shown unprompted because the axis it reduces along is chosen by the region rather than by the user, with the peak band and its own CSV — and the **region outline** through the injected `RegionOutline` seam, which draws the picked box on the globe (outline only, never a fill: a wash would tint the values being measured). Reads through an injected `AnalyzeSource` rather than a renderer singleton; one frame is held per refresh so a drag never triggers a second readback |
-| `src/ui/analyzeCharts.ts` | Hand-rolled SVG for the Analyze panel — the histogram painted from the same display LUT the shader samples (square-root height scale, because these fields are far too skewed for a linear one) plus the stat tile. Bars aggregate `HISTOGRAM_BUCKET` luma codes over the exact 256-bin model: the untagged limited-range round trip leaves ~1 code in 7 unreachable, so one bar per code draws the transport's lattice as a comb (`docs/DATA_ANALYSIS_PLAN.md` §The transport lattice). Also `renderTransectChart` — the value profile along a line, stroked per segment from the same LUT over a colour strip of what the line crosses, scaled to the transect's own range and deliberately **not** filled (a baseline that isn't zero makes an area that encodes nothing); gaps break both the stroke and the strip. And `renderZonalChart` — the same treatment turned ninety degrees, latitude descending the vertical axis so the profile lines up with the globe beside it, positioned by each row's own latitude rather than by its index. Mirrors `publisher/analytics-charts.ts` without importing across the portal boundary |
-| `src/ui/analyzeExport.ts` | CSV serialisation for the Analyze panel — pure `buildCsvText` (header block naming dataset / region / units / quantisation step, the summary, then the full occupied distribution at full precision) and `buildTransectCsvText` (the same header plus length / sample spacing, then one row per sample — gaps kept as valueless rows so the file cannot close a hole the chart broke) and `buildZonalCsvText` (one row per latitude band, carrying the per-band texel count because a mean over four texels does not deserve the weight of one over four thousand), plus the browser download trigger |
-| `src/ui/colorbarUI.ts` | The floating colorbar drawn from a dataset's `ColorScale` (replacing the uploaded legend image for data-encoded rows) and the palette / range / threshold controls it opens; every control writes through immediately, since the whole point is that a transform costs one LUT upload |
-| `src/ui/browseUI.ts` | Dataset browse/search overlay |
-| `src/ui/downloadUI.ts` | Download manager panel — view/delete cached datasets (desktop only) |
-| `src/ui/mapControlsUI.ts` | Map controls positioning helper — keeps the Tools bar above the playback transport |
-| `src/ui/playbackController.ts` | Playback transport controls + portrait-mobile positioning |
-| `src/ui/toolsMenuUI.ts` | Tools popover — Browse button, view toggles (labels, borders, terrain, auto-rotate, info, legend), layout picker, Orbit settings entry point, Meet Orbit link (web only) |
-| `src/ui/vrButton.ts` | Enter AR / Enter VR button — feature-gated (hidden on non-WebXR browsers), lazy-loads Three.js on tap |
-| `src/ui/vrZoomOverlay.ts` | DOM zoom slider mounted on screen-tap AR sessions (phone via ARCore Chrome). Drives `globe.scale` through a callback; log-mapped so each unit of slider travel is a constant multiplicative zoom. Lives under `src/ui/` so the i18n string lint covers it. |
-| `src/services/vrSession.ts` | WebXR session lifecycle — requests `immersive-ar` or `immersive-vr`, wires renderer.xr, drives the per-frame loop, handles anchor persistence, falls back to `local` reference space if `local-floor` is unsupported |
-| `src/services/vrScene.ts` | VR scene framing — background (space blue vs transparent passthrough) + globe placement; delegates the Earth stack to `photorealEarth.ts` |
-| `src/services/photorealEarth.ts` | Reusable photoreal Earth factory — diffuse / night lights / specular / atmosphere / clouds / sun / ground shadow with day/night shading; shared by VR view and Orbit character page |
-| `src/services/vrInteraction.ts` | Controller input — surface-pinned drag, two-hand pinch+rotate, thumbstick zoom, flick-to-spin inertia, raycast hit routing |
-| `src/services/vrHud.ts` | In-VR floating HUD — dataset title + play/pause + exit-VR as a CanvasTexture panel with UV hit regions |
-| `src/services/vrPlacement.ts` | AR spatial placement — reticle + Place button; WebXR hit-test to anchor the globe on a real surface |
-| `src/services/vrLoading.ts` | 3D loading scene — orbiting rings, progress bar, status text; fades out when dataset is ready |
-| `src/utils/vrCapability.ts` | Feature detection — `navigator.xr`, `immersive-vr`, `immersive-ar` support — plus `getInputArchetype()` (controller / screen / transient) and `classifyXrDevice(ua, mode)` (UA-based bucket for `vr_session_started.device_class`) |
-| `src/utils/vrPersistence.ts` | WebXR anchor persistent-handle save/load (localStorage) for cross-session placement stability |
-| `src/utils/viewPreferences.ts` | Persists Dataset info + Legend toggle state to localStorage |
-| `src/analytics/index.ts` | Telemetry public surface — call sites import `emit()` / `flush()` only from this barrel |
-| `src/analytics/emitter.ts` | Telemetry queue + tier gate + batched dispatch + pagehide beacon flush |
-| `src/analytics/transport.ts` | `fetch()` + `sendBeacon()` transport with response classification (ok/retry/permanent) |
-| `src/analytics/config.ts` | `TelemetryTier` persistence (`sos-telemetry-config`); compile-time `TELEMETRY_BUILD_ENABLED` / `TELEMETRY_CONSOLE_MODE` flags |
-| `src/analytics/session.ts` | `session_start` / `session_end` — platform / OS / viewport / aspect / screen / build channel detection |
-| `src/analytics/dwell.ts` | Multi-handle dwell tracker — visibility-paused, pagehide-flushed; called by chat / browse / info / tools UI |
-| `src/analytics/camera.ts` | Shared `emitCameraSettled` with per-minute throttle; called by 2D map renderer + VR/AR session |
-| `src/analytics/perfSampler.ts` | 60s rAF FPS sampler — `perf_sample` event with WebGL renderer hash, p50/p95 frame time, JS heap |
-| `src/analytics/errorCapture.ts` | `window.onerror` + `unhandledrejection` + Tauri `native_panic` listener; sanitizes messages and (Tier B) stacks |
-| `src/analytics/hash.ts` | 12-hex SHA-256 helper for free-text fields (search queries, error stack signatures) |
-| `src/ui/privacyUI.ts` | Tools → Privacy panel — tier picker (off / essential / research), session-id display, what-we-collect explainer |
-| `src/ui/disclosureBanner.ts` | First-launch privacy disclosure banner — shown once per install, dismisses to default Essential tier |
-| `src/orbitMain.ts` | Entry point for the Orbit standalone character page (`/orbit`) |
-| `src/config/endpoints.ts` | Externally-hosted endpoint configuration (catalog / proxy / NOAA / NASA base URLs) |
-| `src/types/image-sequence-constants.ts` | Constants shared by the publisher API (`functions/`), the GHA runner (`cli/`), and the portal (`src/`) for the image-sequence upload pipeline |
-| `src/types/zyra-workflow-constants.ts` | Constants shared by the publisher API (`functions/`), the GHA runner (`cli/`), and the portal (`src/`) for the Zyra workflow pipeline — stage/command allowlist, template fields, run statuses (`docs/ZYRA_INTEGRATION_PLAN.md`) |
-| `src/types/zyra-pipeline-args.ts` | Pipeline-arg placeholder contract shared by the validator (`functions/`) and the runner (`cli/`) — `{{run_date}}` / `{{run_id}}` / `{{cycle_date:INTERVAL:LAG}}` / `{{cycle_hour:INTERVAL:LAG}}` parsing, validation, and cycle-floored rendering; unresolved pipeline placeholders hard-fail the run (`docs/ZYRA_INTEGRATION_PLAN.md` §Pipeline arg placeholders) |
-| `src/types/color-scale.ts` | Data-encoded video sidecar shared by the publisher API (`functions/`), the SPA renderers, and the portal — `ColorScale` / `RenderEncoding`, fail-closed `parseColorScale`, `buildColorScaleLut` (the 256×1 RGBA LUT the shaders sample), and `lumaToValue` / `isTransparentLuma` for the hover readout (`docs/DATA_ENCODED_VIDEO_PLAN.md`) |
-| `src/types/node-features.ts` | Per-node feature-toggle constants shared by the publisher API (`functions/`) and the portal + public SPA — `FEATURE_KEYS` / `FeatureMap`, all-on defaults, fail-open normalization (missing/unknown keys resolve to enabled) |
-| `src/types/publisher-roles.ts` | Publisher role → capability matrix shared by the publisher API (`functions/`) and the portal — `CAPABILITIES` / `ROLES` / `ROLE_CAPABILITIES`, `roleCan` / `capabilitiesForRole`, legacy-string `normalizeRole` (fail-closed to `reviewer`). The single source of truth for authorization (`docs/PUBLISHER_ROLES_PLAN.md`) |
-| `src/data/regions.ts` | Common region bounding boxes for name-based region resolution |
-| `src/services/orbitCharacter/index.ts` | `OrbitController` — public API for the Orbit character (owns the Three.js scene, rAF loop, state machine) |
-| `src/services/orbitCharacter/orbitScene.ts` | Three.js scene + per-frame update for the Orbit character |
-| `src/services/orbitCharacter/orbitMaterials.ts` | Materials + shaders for the Orbit character |
-| `src/services/orbitCharacter/orbitStates.ts` | Persistent-state vocabulary (STATES table) for the Orbit character |
-| `src/services/orbitCharacter/orbitGestures.ts` | Transient gesture overlays that play over the active state, then yield control back |
-| `src/services/orbitCharacter/orbitFlight.ts` | Flight system + scale presets for the Orbit character |
-| `src/services/orbitCharacter/orbitTrails.ts` | Sub-sphere distance-based sparkle-wake trails |
-| `src/services/orbitCharacter/orbitTypes.ts` | Shared types for the Orbit character |
-| `src/ui/catalogTabsUI.ts` | Catalog ↔ Sphere segmented control |
-| `src/ui/catalogGraphUI.ts` | Catalog Graph view — UI mount + cytoscape.js wiring (consumes `catalogGraph.ts`) |
-| `src/ui/catalogMapUI.ts` | Catalog Map view — UI mount + MapLibre wiring (consumes `catalogMap.ts`) |
-| `src/ui/catalogTimelineUI.ts` | Catalog Timeline view — UI mount + SVG wiring (consumes `catalogTimeline.ts`) |
-| `src/ui/playlistUI.ts` | Playlist manager panel + the "Add to playlist" popover from browse cards / info panel |
-| `src/ui/tourUI.ts` | 2D tour control bar + overlay types (VR equivalent is `vrTourOverlay.ts`) |
-| `src/ui/helpUI.ts` | Help panel — Guide tab + Feedback form |
-| `src/ui/creditsPanel.ts` | Credits panel (Tools → Credits) |
-| `src/ui/heroPanelUI.ts` | "Right now" hero panel UI (Phase 7 §9.1 of `docs/WEB_CATALOG_FEATURES_PLAN.md`) |
-| `src/ui/downloadDialogUI.ts` | Web-only zip-download panel (§8.2) |
-| `src/ui/shaderTunerUI.ts` | Dev-only shader-tuner floating panel (§7.2) |
-| `src/ui/orbitDebugPanel.ts` | Debug panel for the Orbit standalone page |
-| `src/ui/orbitPerfHud.ts` | Perf HUD for the Orbit standalone page |
-| `src/ui/orbitPostMessageBridge.ts` | postMessage bridge between the host SPA and the embedded Orbit page |
-| `src/ui/domUtils.ts` | Small DOM helpers shared across UI modules |
-| `src/ui/sanitizeHtml.ts` | Allowlist-based HTML sanitizer for untrusted input |
-| `src/ui/blog/index.ts` | Public blog surface — lazy-booted on `/blog` + `/blog/:slug` (same chunk gate as the portal): published-post cards, the sanitized-markdown post page, per-dataset `/dataset/:id` deep links, and the approved-event source citation (`docs/CURRENT_EVENTS_PLAN.md` §7) |
-| `src/ui/publisher/index.ts` | Publisher portal entry point — lazy-loaded on `/publish/*`; mounts the History-API router + pages |
-| `src/ui/publisher/router.ts` | Tiny History-API router for the publisher portal |
-| `src/ui/publisher/api.ts` | Shared HTTP client for the publisher portal |
-| `src/ui/publisher/features.ts` | Portal-side feature-toggle helpers — module-cached `fetchFeatures()` over the authed no-store `publish/node-settings` read (fresh after every save; fail-open to all-enabled) + the org-name read off the public node-profile payload + the shared "feature turned off" card gated pages render instead of their content |
-| `src/ui/publisher/types.ts` | Wire types for portal-bound publisher API responses |
-| `src/ui/publisher/analytics-charts.ts` | Hand-rolled SVG chart helpers (bar series with Y-axis, mix bars, stat tiles) + CSV export helpers for the analytics tab — no charting library |
-| `src/ui/publisher/components/dataset-form.ts` | Shared dataset create / edit form |
-| `src/ui/publisher/components/asset-uploader.ts` | Asset uploader component (Phase 3pd image-sequence pipeline) |
-| `src/ui/publisher/components/mp4-frame-rate.ts` | Reads a video's frame rate out of its MP4 container — `moov → trak(vide) → mdia/mdhd` for the timescale and `.../stbl/stts` for the sample deltas — without decoding it. Exists because publishing a data-encoded video *as uploaded* skips the transcode that normally forces 30 fps, which `tourEngine`'s `requestedFps / 30` assumes. Walks top-level boxes by header so a multi-gigabyte `mdat` before the `moov` costs a few tiny reads rather than a full load; pure `frameRateFromMoov` carries the logic, and every failure path returns `null` because the caller's warning is advisory |
-| `src/ui/publisher/components/chip-input.ts` | Chip-input control — entries become removable chips as the user types |
-| `src/ui/publisher/components/markdown-toolbar.ts` | GitHub-issue-style markdown toolbar over a `<textarea>` |
-| `src/ui/publisher/components/sidebar.ts` | Glass-surface left sidebar — grouped section nav (Catalog / Newsroom / Insights / Settings) with a standalone Overview entry, an Events count badge, and a user-identity footer (signed-in user's avatar + name + role + Sign out) |
-| `src/ui/publisher/components/error-card.ts` | Shared error-card renderer used by every portal page |
-| `src/ui/publisher/components/events/match-badge.ts` | Events-tab **Match Badge** primitive — Topic/Time/Geo facet tags + composite %, threshold-toned (`docs/events-tab-handoff/EVENTS_TAB_IMPLEMENTATION_BRIEF.md` §5) |
-| `src/ui/publisher/components/events/events-model.ts` | Events-tab wire types + pure helpers (`AUTO_PAIR_THRESHOLD`, `autoPairTargets`, `compositePercent`, `locatorPoint`, `primaryCategory`) shared by the queue/detail components |
-| `src/ui/publisher/components/events/dataset-search.ts` | Shared catalog-search helpers for the Events-tab pairing UIs (`loadPublishedDatasets` paginated fetch + `filterDatasetsByTitle`) — used by the new-event drawer's pair pane and the detail pane's "+ Add dataset" control |
-| `src/ui/publisher/components/events/event-queue.ts` | Events-tab Direction A **left master list** — one row per event (status dot + title + `source · N datasets to review`), selection-highlighted |
-| `src/ui/publisher/components/events/media-suggest.ts` | Events-tab **media suggestions** — image-candidate builders for imageless events: the pure NASA Worldview Snapshots source (keyless, public-domain satellite imagery for the event's bbox + date) and the fetched Wikimedia Commons nearby-photos source (geosearch, kept only when public-domain/CC0 — the stored `image_url` carries no attribution field), and the hazard-gated USGS ShakeMap (fdsnws two-step, earthquake events) + NHC forecast-cone (CurrentStorms via the same-origin proxy, storm-name match) sources + the agency-YouTube VIDEO source (via the key-gated `youtube-search` proxy → curator-picked nocookie embed stored on `video_embed_url`, framed by the generated tour); the detail pane's "Use as event image" writes the pick through the review endpoint's `edits.imageUrl` |
-| `src/ui/publisher/components/events/event-detail.ts` | Events-tab Direction A **right detail pane** — two-level approval (heavy event Approve/Reject + light per-dataset ✓/✕ + Approve-all-≥90%), meta strip, Match Badge rows, locator slot |
-| `src/ui/publisher/components/events/event-locator-map.ts` | Events-tab detail **locator** — lazy MapLibre mini-map (GIBS Blue Marble raster + accent marker) centred on the event; web-only, disposed on detail swap |
-| `src/ui/publisher/components/events/new-event-drawer.ts` | Events-tab Direction D **"+ New event" slide-in drawer** — compose-the-event fields (left) + search/pair published datasets (right); posts the compose body plus hand-picked `datasetIds` to the create endpoint (seeded as proposed links); focus-trapped, Escape/backdrop close |
-| `src/ui/publisher/pages/overview.ts` | `/publish` + `/publish/overview` — command-center landing: Needs-you attention cards, At-a-glance 7-day stats, newsroom pipeline, recent activity + latest feedback; composes per-feature reads client-side (no overview endpoint), degrades for non-privileged callers |
-| `src/ui/publisher/pages/datasets.ts` | `/publish/datasets` — dataset list visible to the caller |
-| `src/ui/publisher/pages/dataset-detail.ts` | `/publish/datasets/:id` — read-only dataset detail |
-| `src/ui/publisher/pages/dataset-edit.ts` | `/publish/datasets/:id/edit` — edit an existing draft |
-| `src/ui/publisher/pages/dataset-new.ts` | `/publish/datasets/new` — wrapper around the shared dataset form |
-| `src/ui/publisher/pages/import.ts` | `/publish/import` — bulk manifest import: method chooser (manifest / remote node / CLI), drag-drop CSV/JSON upload with real client-side parsing + per-row validation preview (ready/warning/error), default-visibility + attach-workflow controls. Submit is disabled pending the server-side bulk-import endpoint; parsing/validation helpers are pure and unit-tested |
-| `src/ui/publisher/pages/tours.ts` | `/publish/tours` — tour-creator landing page |
-| `src/ui/publisher/workflows-api.ts` | Typed API wrappers for the Zyra workflow surface (Phase Z2 of `docs/ZYRA_INTEGRATION_PLAN.md`) |
-| `src/ui/publisher/workflow-templates.ts` | Curated workflow templates + insert-stage snippets for guided authoring (Phase Z3) |
-| `src/ui/publisher/feed-presets.ts` | Curated feed-preset catalog for the feeds console — reputable suggested feeds grouped by category (hazards / science news / general news), one-click addable (`docs/CURRENT_EVENTS_PLAN.md` §9) |
-| `src/ui/publisher/pages/workflows.ts` | `/publish/workflows` — Zyra workflow list |
-| `src/ui/publisher/pages/workflow-detail.ts` | `/publish/workflows/:id` — workflow summary + run history + Run now |
-| `src/ui/publisher/pages/workflow-edit.ts` | `/publish/workflows/new` + `…/:id/edit` — workflow form (YAML→JSON client-side, server-side Validate) |
-| `src/ui/publisher/pages/featured-hero.ts` | `/publish/featured-hero` — set the "Right now" hero override (`hero.manage`: editors / admins); callers without it get a read-only view of the current pin (`docs/HERO_ADMIN_SCOPING.md`) |
-| `src/ui/publisher/pages/node-profile.ts` | `/publish/node-profile` — edit the node / host-organization profile (org name, mission, about, region focus, tone, links) — the "about the host" context Phase 3d AI drafts ground themselves in |
-| `src/ui/publisher/pages/blog.ts` | `/publish/blog` — blog authoring list (drafts + published, status badges, New post) |
-| `src/ui/publisher/pages/blog-edit.ts` | `/publish/blog/new` + `…/:id/edit` — tabbed blog editor (Content / Sources / Media / AI draft): dataset/event grounding pickers, the **Media** tab (reuses the Events-tab `media-suggest` engine — Worldview / Commons / ShakeMap / NHC / agency YouTube + the cited event's story image — to insert imagery into the body or set the post's cover image), the AI Generate panel (tone/length/companion-tour → `POST /publish/blog/generate`), markdown body with the shared toolbar + sanitized Preview, Save/Publish/Unpublish |
-| `src/ui/publisher/pages/feeds.ts` | `/publish/feeds` — the current-events feed console: registered connectors (pause/resume/remove, Run now, last-run status), the curated preset gallery, and the bring-your-own RSS/Atom form (`docs/CURRENT_EVENTS_PLAN.md` §9) |
-| `src/ui/publisher/pages/events.ts` | `/publish/events` — current-events review queue: curator approve/reject of proposed events + their dataset links (`docs/CURRENT_EVENTS_PLAN.md` §5) |
-| `src/ui/publisher/pages/analytics.ts` | `/publish/analytics` — read-only analytics dashboard over the D1 rollups (open to any active publisher), incl. the MapLibre spatial-attention heatmap (Phase B of `docs/ANALYTICS_STORAGE_AND_ADMIN_PLAN.md`) |
-| `src/ui/publisher/pages/feedback.ts` | `/publish/feedback` — read-only feedback review (AI thumbs + bug/feature reports; open to any active publisher) over the D1 feedback tables; replaces the feedback-admin HTML dashboard (Phase C of `docs/ANALYTICS_STORAGE_AND_ADMIN_PLAN.md`) |
-| `src/ui/publisher/pages/me.ts` | `/publish/me` — current-user identity + role display |
-| `src/ui/publisher/pages/users.ts` | `/publish/users` — admin-only Users tab: approve / reject / suspend / reactivate publishers and change roles (admin / publisher / readonly) |
-| `src/ui/tourAuthoring/index.ts` | Tour-authoring public surface — detects `?tourEdit=` and mounts the dock |
-| `src/ui/tourAuthoring/dock.ts` | Floating tour-authoring dock — attaches to SPA chrome on `/?tourEdit=<id>` (or `=new`) |
-| `src/ui/tourAuthoring/state.ts` | In-memory tour-authoring state — dock reads/writes here; `autosave.ts` flushes it |
-| `src/ui/tourAuthoring/autosave.ts` | Debounced autosave for the tour-authoring dock |
-| `src/ui/tourAuthoring/mediaCapture.ts` | Pure capture helpers for the dock's Media group — positionless `showImage`/`showVideo` builders (→ the player's responsive media rail), `media{N}` ID minting, and the hide-latest pairing walk |
-| `src/ui/tourAuthoring/api.ts` | Publisher-side API client for the tour-authoring dock |
-| `src/utils/logger.ts` | Log-level gating so production builds stay silent |
-| `src/utils/debounce.ts` | Debounced-function wrapper |
-| `src/utils/time.ts` | Time parsing / formatting utilities |
-| `src/utils/frames.ts` | Frame-query resolution shared by Orbit (marker parsing) + the dataset loader |
-| `src/utils/deviceCapability.ts` | Device-capability detection for adaptive performance tuning |
-| `src/utils/fetchProgress.ts` | Fetch a URL as a Blob with byte-level progress reporting |
-| `src/utils/captionProxy.ts` | Caption-URL proxying helper |
-| `src/utils/catalogFilters.ts` | URL round-trip for catalog filter state |
-| `src/utils/catalogMode.ts` | Catalog mode — `?catalog=true` URL routing |
-| `src/utils/embedMode.ts` | Embed mode — `?embed=1` minimal-chrome URL routing for iframe hosting (`docs/EMBED_URL_GRAMMAR.md`) |
-| `src/utils/posterDeepLinks.ts` | Poster deep-link handlers |
-| `src/utils/datasetUrl.ts` | Dataset URL grammar — the canonical `/dataset/<slug>` path form, the slug/ULID/legacy-id reference resolution `dataService.getDatasetById` delegates to, and the builders that swap a dataset in or out of the address bar while preserving `?catalog=`/`?embed=`/`?layout=` |
-| `functions/api/ingest.ts` | Cloudflare Pages Function — receives telemetry batches, stamps `event_type` / `environment` / `country` / `internal` server-side, writes to Workers Analytics Engine |
+The per-module map for `src/` lives in
+[`docs/SPA_MODULES.md`](docs/SPA_MODULES.md): one row per module,
+saying what it owns and, for many, which of its decisions are easy
+to get wrong. Read the rows for the files you are about to change before
+changing them, and add a row there in the same PR as a new module
+(`npm run check:doc-coverage` enforces it; see _Module-map
+coverage_ below).
 
-> **Note:** the table above is the **SPA** module map. It is
-> linted for completeness by `npm run check:doc-coverage` (see
-> _Module-map coverage_ below): every module under `src/` and
-> `src-tauri/src/` must appear here. When you add a module, add its
-> row in the same PR.
+**Keep per-module detail out of this file.** The map moved out
+because of its size: about 300 KB, four fifths of what this file
+was.
+Every Claude Code session loads this file whole, and Copilot code
+review reads it as custom instructions and refuses to review a pull
+request once they pass its limit, which it did for #553. What
+describes one module belongs in that module's row.
+
+Where things are:
+
+| Path | What lives there |
+|---|---|
+| `src/main.ts` | The app's entry: boot, dataset loading, the multi-output publish side |
+| `src/orbitMain.ts` | Entry for the standalone Orbit character page (`/orbit`); its panels are `src/ui/orbit*.ts` |
+| `src/services/` | Rendering (MapLibre globe, Earth layer, volumes), data loading, Orbit, voice, VR / AR, analysis, tours (`tourEngine.ts`), the catalog's Graph / Map / Timeline transforms and filters, playlists, events |
+| `src/services/multiOutput/` | The control window's side of the multi-monitor outputs (manager, protocol, persistence) |
+| `src/services/orbitCharacter/` | The Orbit character's Three.js scene |
+| `src/output/` | The output window's own bundle (equirect pass, layer stack, link, web mode) |
+| `src/ui/` | Panels and controls of the public app |
+| `src/ui/publisher/` | The publisher portal (`/publish/*`) |
+| `src/ui/tourAuthoring/`, `src/ui/blog/` | Tour authoring dock; public blog |
+| `src/analytics/` | Telemetry emitter, transport, consent tiers |
+| `src/i18n/` | Translation runtime (`messages*.ts` is generated) |
+| `src/types/` | Shared types, including contracts shared with `functions/` and `cli/` |
+| `src/utils/`, `src/config/`, `src/data/` | Small helpers, endpoint configuration, region boxes |
+| `src/styles/` | CSS; `check:css-logical` holds it to logical inline-axis properties |
 
 ### Backend subsystems (`functions/` + `cli/`)
 
@@ -359,18 +291,20 @@ orientation:
 ### Module-map coverage
 
 `npm run check:doc-coverage` (in the `type-check` chain) fails CI
-if any module under `src/` (SPA map) or `src-tauri/src/` (Rust map)
-is missing from CLAUDE.md. When you add a module, add its row in
-the same PR. For one that genuinely warrants no row (throwaway
-shim, obvious from a documented sibling), add `// doc-exempt:
-<reason>` to its source — the reason is mandatory, same convention
+if any module under `src/` is missing from
+[`docs/SPA_MODULES.md`](docs/SPA_MODULES.md), or any under
+`src-tauri/src/` from the Rust map in this file. When you add a
+module, add its row in the same PR. For one that genuinely warrants
+no row (throwaway shim, obvious from a documented sibling), add
+`// doc-exempt: <reason>` to its source — the reason is mandatory, same convention
 as `i18n-exempt:`.
 
 **Scope** (an explicit manifest in `scripts/check-doc-coverage.ts`):
 
-- **Covered:** all of `src/` and `src-tauri/src/` against this file,
-  recursively; all of `functions/` and `cli/` against
-  [`docs/BACKEND_MODULES.md`](docs/BACKEND_MODULES.md) (the backend
+- **Covered:** all of `src/` against
+  [`docs/SPA_MODULES.md`](docs/SPA_MODULES.md) and all of
+  `src-tauri/src/` against this file, recursively; all of
+  `functions/` and `cli/` against [`docs/BACKEND_MODULES.md`](docs/BACKEND_MODULES.md) (the backend
   map — helper-dense and route-shaped, kept out of CLAUDE.md and
   next to the `docs/CATALOG_*` plan docs); `scripts/lib/` against
   [`docs/SCRIPTS_MODULES.md`](docs/SCRIPTS_MODULES.md) (the shared
@@ -386,6 +320,58 @@ as `i18n-exempt:`.
 - Matching is on the **full repo-relative path**, because the
   backend's route layout repeats basenames across directories
   (multiple `[id].ts`, `manifest.ts`, `publish.ts`).
+
+### Licence headers
+
+Every source file opens with a two-line SPDX header, below any line
+that must come first:
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+```
+
+`npm run check:license` (in the `type-check` chain) fails CI on a file
+without one. **Never hand-write these across a batch of files** —
+`npm run check:license -- --fix` writes the header in the right comment
+syntax for each kind (`//`, `/* */`, `#`, `<!-- -->`, `--`) and places
+it below a shebang, a doctype, an XML declaration, a PEP 263 coding
+line, or Package.swift's `// swift-tools-version:`. Re-running is safe:
+it repairs a wrong header in place rather than stacking a second one.
+
+Three properties are load-bearing and easy to break by "simplifying"
+the tool:
+
+- **Position, not search.** The two lines are matched at the exact index
+  a prologue leaves free. A check that merely scans the top of a file
+  for the strings passes any file that *talks* about them — which is
+  exactly `scripts/check-license-headers.ts` and its test, the two files
+  a lost header would be least visible in.
+- **The year moves, the holder does not.** `2026-2027` passes; a
+  different holder fails. Loosening the holder makes the check useless
+  for the only drift worth catching.
+- **Untracked files are scanned.** `git ls-files` alone would let a file
+  you have written but not `git add`ed pass locally and fail in CI.
+
+Coverage is every text source kind with a comment syntax. `.json` (no
+comments), `.md` (prose) and `.yml`/`.toml` (configuration — their
+`license` field is checked instead) are out by decision; the reasoning
+is in the tool's header comment, which is the place to read before
+widening or narrowing the set.
+
+The `COPYRIGHT` constant in `scripts/check-license-headers.ts` is the
+single source of truth. The same check verifies `LICENSE`, `NOTICE`,
+`package.json`, `CITATION.cff` and both Cargo manifests still name it,
+so changing the holder is one edit plus a `--fix` rather than a sweep
+nothing verifies. Three generated-and-committed files
+(`public/privacy.html`, `public/setup.html`,
+`schema/catalog-schema.sql`) import `headerFor()` so their generators
+emit the same constant — a literal copy in a generator would re-emit
+the stale header on every run.
+
+Copyright holder and citation credit are separate fields: `CITATION.cff`
+credits the author, `NOTICE` and the headers record the holder. Don't
+collapse them.
 
 ### Architecture graph (`/graphify`)
 
@@ -601,7 +587,9 @@ matters for correctness:
 3. Build renderer + camera, request session, `setSession`
 4. AR: set up hit-test source + restore persistent anchor
 5. Build `scene`, `hud`, `loading`; hide globe + HUD; show loading
-6. `setTexture` → fires `onReady` → schedules 250 ms → fade-out
+6. `setTexture` → fires `onReady` (synchronously for image / none /
+   decoded video) → `vrLoadingHandover` schedules 250 ms → fade-out;
+   otherwise arms the 10 s fallback
 7. Build `interaction`, assign `active`, start animation loop
 
 ### Per-frame ordering in the render loop
@@ -654,20 +642,11 @@ label in `src/ui/` or `src/services/docent*.ts`.
 
 ### i18n runtime modules
 
-The `src/i18n/` layer (these are the runtime modules; the
-`src/i18n/messages*.ts` files are generated codegen output and are
-not individually documented):
-
-| File | Responsibility |
-|---|---|
-| `src/i18n/index.ts` | Public runtime API — `t()`, `plural()`, `interpolate()`, locale switching, `<html dir>` wiring |
-| `src/i18n/bootstrap.ts` | Shared i18n bootstrap for entry points (`main.ts`, `orbitMain.ts`, future entries) |
-| `src/i18n/detect.ts` | Initial-locale detection (query param → storage → `navigator.languages`) |
-| `src/i18n/persistence.ts` | Locale-preference persistence — mirrors `src/utils/viewPreferences.ts` |
-| `src/i18n/format.ts` | Locale-aware formatting helpers (numbers, dates, lists) |
-| `src/i18n/applyI18nAttributes.ts` | DOM walker that translates static markup carrying `data-i18n` attributes |
-| `src/i18n/rtl.ts` | RTL locale set + `<html dir>` resolution |
-| `src/i18n/screenshotTrace.ts` | Build-flag-gated (`VITE_I18N_TRACE`) recorder — `t()` mirrors every resolved key onto `window.__i18nTrace` for the Weblate screenshot-capture pipeline (`docs/WEBLATE_SCREENSHOT_SYNC_PLAN.md`); tree-shakes out of normal builds |
+The `src/i18n/` layer's runtime modules are mapped in
+[`docs/SPA_MODULES.md`](docs/SPA_MODULES.md#i18n-runtime-modules):
+the public `t()` API in `src/i18n/index.ts`, locale detection,
+persistence, formatting, the `data-i18n` walker and RTL resolution.
+The `src/i18n/messages*.ts` files are generated codegen output.
 
 ### When you add a new UI string
 
@@ -684,6 +663,11 @@ not individually documented):
    [`locales/_explanations.json`](locales/_explanations.json).
    It auto-syncs to Weblate's per-string Explanation field via
    the `sync-weblate.yml` workflow.
+
+Changing the placeholders of an existing `en.json` string breaks
+every translation of it, and `check:locales` fails. Give the
+changed string a new key, so Weblate offers it to translators
+again, or fix the translations in the same PR.
 
 For a string that genuinely shouldn't be translated (debug
 HUD, technical identifier, machine-only output), add
@@ -732,7 +716,7 @@ from SPA CI.
 | Command | What it does |
 |---|---|
 | `npm run locales` | Regenerates the TS message modules + canonicalizes the locale JSON. Idempotent. |
-| `npm run check:locales` | Drift-check (CI). Fails if generated TS or canonicalized JSON differs from a fresh render. |
+| `npm run check:locales` | Fails if generated TS or canonicalized JSON differs from a fresh render, or if a translation's `{placeholders}` or `{{tokens}}` differ from `en.json`'s (plural-form rules in the script's header). The `type-check` chain runs it right after `npm run locales` has rewritten those files, so there, and in CI, only the placeholder half can fail. `npm run locales` prints a count of mismatches and never fails. |
 | `npm run check:i18n-strings` | Scans `src/ui/` + `src/services/docent*.ts` for hard-coded user-visible strings. Runs in the `type-check` chain. |
 | `npm run sync:weblate` | Pushes `locales/_explanations.json` to Weblate's per-string Explanation field. Token via `WEBLATE_TOKEN` env var. Auto-runs in CI on push to main. |
 
@@ -791,7 +775,10 @@ guards the diff in CI).
 | `essential` (Tier A) | on | `session_*`, `layer_*`, `camera_settled`, `map_click`, `playback_action`, `tour_*`, `vr_session_*`, `perf_sample`, `error`, `feedback` |
 | `research` (Tier B) | opt-in | `dwell`, `orbit_*`, `browse_search` (hashed), `vr_interaction` (per gesture, throttled), `error_detail` (sanitized stacks), `tour_question_answered` |
 
-User-controlled in **Tools → Privacy** (`src/ui/privacyUI.ts`).
+User-controlled in **Tools → Privacy** (`src/ui/privacyUI.ts`), and
+capped at Off for one page load by `telemetry=` in the address (any
+value but `1`/`true`) or by Global Privacy Control, on any page
+(`src/analytics/pageOptOut.ts`).
 First-launch banner in `src/ui/disclosureBanner.ts`. The
 `TIER_B_EVENT_TYPES` tuple in `src/types/index.ts` is the runtime
 gate; adding an event there is the single point that promotes it to
@@ -836,13 +823,23 @@ or missing hashing/sanitization of free-text fields.
   `src/analytics/camera.ts` before emit.
 - Session id is in-memory only — rotates every launch, never
   persisted.
-- Server-side `KILL_TELEMETRY=1` env returns 410 → client cools
-  down for the rest of the session.
+- Server-side kill switch: the key `telemetry_enabled` set to
+  `disabled` (or `false` / `off` / `0`) in the `TELEMETRY_KILL_SWITCH`
+  KV namespace makes `/api/ingest` return 410, and the client cools
+  down for the rest of the session. Set it with `wrangler kv key put
+  telemetry_enabled disabled --namespace-id=<id> --remote`: Wrangler 4
+  writes to local storage without `--remote`. There is no
+  `KILL_TELEMETRY` variable.
 
 ### Local dev
 
-- `VITE_TELEMETRY_CONSOLE=true` — log batches to console instead
-  of POSTing.
+- Console mode is **on by default under the dev server**
+  (`npm run dev`, `npm run dev:desktop`): batches are logged to the
+  console, not POSTed, because the dev proxy would otherwise send them
+  to the production node as real visitors (#531). Set
+  `VITE_TELEMETRY_CONSOLE=false` to exercise the real transport, and
+  those sessions report `build_channel=internal`. A built bundle sends
+  unless `VITE_TELEMETRY_CONSOLE=true`.
 - `VITE_TELEMETRY_ENABLED=false` — compile out the emitter
   entirely (call sites tree-shake).
 
@@ -865,6 +862,337 @@ Tauri v2. Three CI/CD workflows:
 
 The desktop app shares 100% of the TypeScript source. Desktop-only behaviour is gated at runtime via `window.__TAURI__`. The `src-tauri/` directory contains the Rust backend.
 
+> **In progress — multi-monitor / LED-sphere output.** A second Tauri
+> webview rendering a projection-correct equirectangular view of the
+> live globe state, for Science On a Sphere installations, domes and
+> projector arrays. Design doc:
+> [`docs/MULTI_MONITOR_PLAN.md`](docs/MULTI_MONITOR_PLAN.md); the
+> delivery ladder there is the map of what exists.
+>
+> **Rungs 1-12 have landed, and so has the link between them** — the
+> protocol, the equirect RTT pass, the output bundle and its layer
+> stack, both capability files, the manager and state aggregator, the
+> publish seam, the boot wiring, the Tools → Outputs panel,
+> persistence, rung 11's three controls (render-config channel and
+> debug HUD, framebuffer picker, decoder budget), and rung 12's window
+> chrome (fullscreen paired with decorations, F11 on every window, the
+> idle cursor, and the `--kiosk` launch flag). The ladder never assigned the output's *receive* side —
+> rungs 3-4 say "no IPC" and 5-15 never wire it — so until
+> `outputLink` / `datasetMirror` / `outputSync` landed, every broadcast
+> the manager made went to nobody: no output emitted `output_ready`,
+> `readyRecords()` was empty on every real launch, and an operator who
+> added an output got a window showing a static Earth. The output now
+> announces itself, folds snapshots and diffs, loads the mirrored
+> dataset's media, steers its playhead, and **composites it onto the
+> sphere** through `layerStack`'s unrolled overlay slots. So the path is
+> now end to end in code: an operator loading a dataset on the control
+> window should see it on the output, at the right longitude, in the
+> right palette, in step. **It has now run on a second monitor once** —
+> a Windows pass of rung 9's smoke checklist on 2026-09-11, logged in
+> `docs/MULTI_MONITOR_PLAN.md` Appendix B under "Results: first pass".
+> Twenty-eight steps passed and five failed; all five are fixed in code
+> and **none of the fixes is confirmed on hardware**. That pass is
+> **step 46 parity, not the qualification** — Appendix B gates on a
+> dual-monitor Linux workstation and that run has not happened, so the
+> gate is still open. So the multi-monitor modules mapped in `docs/SPA_MODULES.md` are description,
+> not intent, and the feature is reachable: on desktop an operator can
+> add an output on a chosen monitor, toggle its camera tracking and
+> sphere split, pick its framebuffer resolution, put a debug HUD on it,
+> set the machine's decoder budget, remove it, and have the set come
+> back next launch — and bring the whole app up fullscreen and
+> decorationless, by toggle, by F11, or straight from a `.desktop`
+> autostart entry.
+>
+> Boot still does not call `manager.start()`. Two things do, both only
+> once there is an output to talk to: `outputUI` on the operator's first
+> Add, and `restoreOutputs()` when a previous launch left outputs
+> configured **and** the operator opted in. So an install that never
+> enabled outputs still opens no IPC link and enumerates no monitor —
+> the property to preserve, and why neither call sits in boot.
+>
+> Rung 12c has since landed too: an output now carries the **Earth
+> decoration** the equirect path can — day/night terminator, night
+> lights, clouds — plus the atmosphere's **disc tint**, which the plan
+> first ruled out and later found crosses. The effects that genuinely
+> do not cross (specular, atmosphere *shells* as a mesh with a limb,
+> ground shadow, sun sprite) are **not** deferred: they depend on a
+> viewer or a silhouette, an unwrap has neither, and baking one in
+> paints a fixed glare spot or limb ring onto a physical sphere in a
+> place correct from exactly one vantage point. Don't add them.
+>
+> The atmosphere is the one row that table got half right, and the
+> distinction is worth keeping straight: the *shell* is a mesh whose
+> whole point is its silhouette, and an unwrap has no silhouette — but
+> that shell covers the visible **disc**, and pinned to nadir its
+> integral collapses to a function of sun angle alone, meaningful at
+> every point of an unwrap. That disc tint is `atmosphereNadir.ts`, and
+> it is why the output's ocean is not black. Removing it on the
+> strength of the "atmosphere → meaningless" row would reintroduce the
+> bug it was written to fix.
+>
+> What rungs 9-12 deliberately leave for later, so don't read their
+> absence as oversight: per-output **rename** (unassigned — the persisted
+> schema has no name field and `OutputRecord` no name, so it is a
+> schema change, not a UI one), enforcing the decoder budget at
+> **layout change** as well as at spawn (a control window growing from
+> 1 globe to 4 while outputs are up can still cross it; that needs
+> `viewportManager` to consult the manager, which is cross-cutting and
+> its own commit), calibration (14), and the rest of rung 13 — the
+> monitor-unplug poll, the single HLS rebuild, and case 5's 30 s
+> no-restore timeout with the `gpu-loss-timeout` removal it triggers
+> (that one auto-closes a window on a projector, and should not be
+> written before a forced `WEBGL_lose_context` on hardware has said
+> whether a restore actually arrives).
+> Rung 13's other slices *have* landed. The manager notices a window
+> that went away and tells a crash from a hand-close (13a), and it
+> reports `output_added` / `output_removed` / `output_failure` as Tier A
+> telemetry (13b) — so each remaining failure-recovery case adds one
+> `emit()` rather than re-opening the analytics reviewer checklist, a
+> claim **case 6 then cashed**: its reporters reuse `output_removed`'s
+> `monitor-gone` and `crash` and `output_failure`'s `ipc-silence` with
+> no schema change at all. **Case 3** followed: an output notices its
+> control window going quiet (`linkWatchdog`), and the panel badges it
+> and announces the transition. **Case 6** after that: a manager whose
+> page reloaded now *adopts* the `output-*` windows that outlived it,
+> instead of leaving them rendering a frame nobody is driving. **Case
+> 5's detection and reporting** landed last, and turned out to be a
+> fraction of what the plan sized: Three's `WebGLRenderer` already
+> registers both listeners in its constructor, already calls the
+> `preventDefault()` the plan prescribes, already makes `render()` a
+> no-op while lost, and already rebuilds its GL state on restore via
+> `initGLContext()` — and the output's scene holds no raw GL handles
+> for that to miss, which is exactly what `earthTileLayer` is not. So
+> what landed is observation, not repair: `gpuState()` on the scene,
+> `output_gpu_lost` / `output_gpu_recovered` on the wire, a **Display
+> lost** badge, and the `gpu-loss` Tier A kind rung 13b had already
+> declared. It also found a live bug — the render loop was ticking the
+> fps meter and clearing `dirty` around a `render()` that drew nothing,
+> so the HUD reported a healthy 30 fps over a black projector. Case 6
+> also corrects the plan — it is a control-window **reload** that
+> leaves orphans, never a crash, because every window lives in the one
+> Tauri process, so killing it takes the outputs with it and smoke step
+> 35's `kill -9` could not have reproduced what it described. The
+> plan's toast is still missing, and still for the same reason: the app
+> has no toast primitive. **Two hardware passes have
+> happened and the Linux gate is still open** — see the Appendix B
+> results log. The debug HUD (rung 11) is what made both answerable,
+> and it earned itself twice: step 12b's `-1 ms to -30 ms at
+> 30 fps, buffer 4096x2048` is the baseline the next pass compares
+> against, the *absence* of a reason beside a dashed sync field is
+> what left "sync just shows a dash" ambiguous for a week — which is
+> why the field now names why it has no number — and the **gpu** field
+> then ruled out the risk it was added for, reading a discrete 4090
+> rather than the iGPU. The second pass confirmed one thing and
+> refuted one: an output **closes** on hardware through `close_self`,
+> which is the question `acl_tests` structurally cannot answer; and
+> dropping the framebuffer 8192→4096 left fps at ~17 either way, so
+> the seek-recovery on a data-encoded video is **not** fill rate. What
+> holds that loop at ~53 ms a frame is unestablished, and the RGB
+> comparison splits the problem in two. **fps is general to video on
+> an output** — an ordinary RGB dataset reads 18.8 against the
+> data-encoded 16.9 — so it is a per-drawn-frame cost independent of
+> content, and the per-frame `VideoTexture` upload (4096x2048
+> YUV→RGB through ANGLE/D3D11) is the candidate, since the loop only
+> needs each frame under ~16.7 ms to hold 30. **sync is
+> data-encoded-only**: RGB holds −24 ms, comfortably inside the
+> 150 ms threshold, on the same window and framebuffer that cannot
+> hold sync on data-encoded video — which points at decode, plausibly
+> entropy, since a data-encoded frame is a noise-like gradient field
+> while an SOS animation is a static basemap with smooth motion. The
+> sync field **cycles** dash ↔ thousands of ms there rather than
+> holding a number, so the seek loop is not closed — and cannot be
+> closed in `outputSync`, since an output that plays slower than the
+> primary regenerates the drift whichever way the threshold falls.
+> `DATA_ENCODED_RENDITIONS` (a single rung at 4096x2048, because an
+> ABR ladder is incoherent when luma *is* the measurement) explains
+> why such a dataset can never drop *below* full resolution, not why
+> RGB is equally slow — `selectRendition` likely picks the top rung
+> for both on a fast link. Do not re-run the framebuffer experiment,
+> and do not re-run the drag either: it came back at ~30 fps, and that
+> number is **confounded** — `bindOperatorCamera` fires once per
+> rendered frame of the *primary*, so a drag paces the output at the
+> control window's render rate and the reading is `min(capacity,
+> publish rate)`. It bounds the idle path at ≤ ~33 ms a frame and
+> isolates nothing. Every frame number the HUD carried was a *pacing*
+> measurement for the same class of reason, which is why it now also
+> carries **draw** — mean ms inside `scene.render()` — and the reading came back
+> **under a millisecond**, on a data-encoded video and on an idle
+> globe alike — so the render is not CPU-bound, and nothing else on
+> the per-callback path can absorb the missing ~35 ms either. That
+> retracts a third hypothesis rather than settling the question:
+> `render()` *submits* and the GPU executes afterwards, so an
+> overrunning GPU blocks at buffer swap — between rAF callbacks,
+> where nothing in this code times it — and reads under a millisecond
+> here exactly like a fast one. The HUD therefore now carries **raf**
+> beside fps, the offered callback rate against the taken one, which
+> was the fork, and it **closed the fps question**: hardware read
+> `raf` **30.0 flat** in all three states with `fps` ~22 on both video
+> kinds and 1.0 idle. The loop was being offered 30 callbacks a second
+> and taking 22, because `VIDEO_FRAME_MS` is 33.33 ms and so is a
+> 30 Hz display's callback interval — a plain `>=` came down to jitter
+> in the last decimal, and every callback that fell short waited a
+> whole further one. Arithmetic between two constants, with no content
+> term, which is why RGB and data-encoded read the same 22 every time
+> they were compared and why fill rate, the rendition ladder and the
+> texture upload were each proposed and each wrong. Fixed by making
+> `shouldRenderFrame` a nearest-deadline test — and then again in
+> review, when a sweep found that test correct only at exact multiples
+> of 30 and wrong at 48, 50, 75, 144 and 165, because it measured from
+> the last *draw* and so discarded the phase. The deadline is now
+> carried; see the `outputScene` row in `docs/SPA_MODULES.md`. **`raf` 30.0 is a
+> second, separate finding and not ours**: rAF rides the compositor's
+> frame clock, so a flat 30 independent of load is the *display*
+> saying 30 — usually 4K over HDMI 1.4 — which caps that output at
+> 30 fps and leaves it **zero headroom** now that every callback
+> draws. Check the output monitor's refresh rate before blaming the
+> app; it belongs in rung 15's runbook beside the GPU-selection check.
+> **Sync then came back into the healthy regime** at 60 Hz —
+> consistently under 50 ms on both content kinds, comfortably inside
+> the 150 ms hard-seek threshold, so the correction converges on rate
+> trim and never seeks. That ends the seek loop three entries chased.
+> It also corrects a claim made one entry earlier: *draw* rate and
+> drift are independent, but **callback** rate is not, and two paths
+> carry it — `steer()` runs per rAF callback on the output, and
+> `publishPlaybackMirror` rides the primary's own rAF loop on the
+> control window, so a 60 Hz control window publishes a playhead half
+> as stale. Both windows moved 30→60 at once, so the two mechanisms
+> are not separated — and no longer need to be, because **the HUD
+> then confirmed it on the glass**: at `raf` 60, idle reads `fps` 1.0
+> (the static floor), a data-encoded video reads **30.0 with
+> `sync +0 ms`**, and an RGB video reads 29.0 with **−9 ms**, `draw`
+> 0.2–0.4 ms throughout. That is the gate drawing on every other
+> callback by arithmetic rather than by jitter, and it closes the
+> seek loop on **both** content kinds — the same asset that cycled
+> dash ↔ several thousand ms two passes earlier, and which the
+> seek-settle window, the seek-cost floor and `syncByRatio` were each
+> built to chase. None of those was the cause; a frame gate aliasing
+> against a 30 Hz display was, with a control window publishing the
+> playhead at 30 Hz into it. `gpu` also settles the **render**
+> adapter: `ANGLE (NVIDIA, NVIDIA GeForce RTX 4090 Laptop GPU …
+> Direct3D11)`, so §Risks' iGPU hazard did not fire here even though
+> Windows names Intel UHD for the *display* — two adapters, both
+> true, the dock in between. Still unsettled: the **Linux gate**, and
+> what an hour of continuous playback does, since this is one sitting
+> rather than a soak. **And the Linux gate now has a named first
+> step.** A WSL2/WSLg build boots and renders the control window
+> correctly, but **adding an output aborts the process** on an Xlib
+> threading assertion (`xcb_xlib_threads_sequence_lost`, "XInitThreads
+> has not been called"), with the output window white before the
+> abort. Three unseparated candidates — WSLg's XWayland, Tauri/GTK
+> multi-window on X11 generally, or `setFullscreen` under RAIL — and
+> the middle one would mean the feature does not work on Linux at all.
+> **No fix belongs in the tree yet**: `XInitThreads()` in `lib.rs`
+> would add an X11 dependency to work around an unattributed crash in
+> an environment that qualifies nothing. What it changes is ordering —
+> on the dual-monitor Linux box, **add one output before anything
+> else**, ahead of the smoke checklist and any frame-rate reading. See
+> Appendix B's "second-window abort" entry for the outcome table. A
+> **VM with two virtual displays** is the cheaper intermediate target
+> WSL should have been: real window manager, real monitor enumeration
+> and placement, no useful performance numbers. **The Wayland backend
+> then answered it**: the output spawned with no abort, so Tauri/GTK
+> multi-window is *not* broken on Linux and the X11 path is what
+> needs separating. Two further Linux gaps came out of the same
+> sitting, and **neither is a WSL artifact**. The HUD's **gpu** field
+> reads `Apple GPU` — WebKit sanitises `WEBGL_debug_renderer_info`,
+> so on WebKitGTK the one mitigation for the iGPU risk names nothing,
+> on the platform SOS installations run; the Linux check has to move
+> outside the app (`glxinfo`, `nvidia-smi`). And **HLS did not play
+> at all**: `Hls.isSupported()` was false, because WebKitGTK answers
+> `isTypeSupported` through GStreamer and a default Ubuntu lacks the
+> H.264 plugin sets (`gstreamer1.0-libav`, `-plugins-bad`,
+> `-plugins-ugly`). Installing them **settled the large half**: MSE
+> is on in that build, so the escalation case — every HLS dataset
+> unplayable on Linux, outputs included — does not hold, and the
+> codec set is a documented prerequisite for any Linux deploy. It
+> did not settle the small half, and the small half turned out to be
+> **ours**. The failure moved to `datasetLoader`'s 20 s `canplay`
+> timeout with `readyState 1`, `error null` and 88 s buffered — and
+> `play()` by hand put it at `readyState 4` decoding frames.
+> WebKitGTK does not preroll a pipeline until something plays it,
+> and `loadVideoDataset` waited for `canplay` *before* the
+> `video.play()` a few lines below, so on that one engine each
+> waited for the other. Chrome, Firefox and Safari preroll on
+> append, which is why three engines were fine and one deadlocked,
+> and why an ordering bug presented as a connection failure. Fixed
+> by `waitForDecodableFrame`, which **nudges** — muted playback
+> started and left running, since the caller plays the element
+> immediately afterwards anyway — and short-circuits on
+> `readyState >= 3` so a warm element is never played. Two things
+> that reading did *not* settle, both open on the Linux box: the
+> six-second hole at the head of `buffered` (the browser's
+> intersection across source buffers, so a misaligned audio track
+> is the first suspect), and **4096x2048**, since ABR served
+> `2160x1080` and `isTypeSupported` answers for Baseline 3.0
+> whatever the stream is — the case with no fallback, because
+> `DATA_ENCODED_RENDITIONS` is a single rung by design. **The
+> HUD then read the whole picture on Linux**, with the frame-gate
+> fix in: `fps == raf` in all four states, so the gate is correct
+> on a second engine rather than assumed fixed; and `draw` is ~0
+> whenever no new video frame exists (idle — which still draws the
+> *full* Earth decoration — or seeking) and large only when one
+> advances, scaling with the **source** resolution (302 ms at
+> 4096x2048, 57.5 ms at 2160x1080). So the expensive thing is the
+> per-frame texture upload, not the ray-march. That also corrected
+> what the `debugOverlay` row in `docs/SPA_MODULES.md` then said of
+> `draw`: "a GPU-bound output reads under a
+> millisecond" is **ANGLE-specific**, and on WebKitGTK the path is
+> synchronous and the cost sits inside the call. And `glxinfo`
+> caught what the app cannot: `D3D12 (Intel(R) UHD Graphics)` —
+> §Risks' **iGPU hazard firing silently**, on a machine with a
+> 4090, with the one in-app mitigation reading `Apple GPU` and
+> naming nothing. Selecting the discrete card
+> (`MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`) works for `glxinfo`
+> and **crashes this app** with a heap abort, so the 302 ms cannot
+> be decomposed into adapter versus transport here. Three WSL
+> configurations, none both stable and representative — X11 aborts
+> on the second window, Wayland+iGPU runs on the wrong GPU with no
+> second display, Wayland+discrete heap-corrupts. **WSL is done**;
+> the remaining Linux questions need a VM with two virtual
+> displays or the real box. All of it is in Appendix B.
+> **Rung 15 has since landed** —
+> [`docs/MULTI_MONITOR_OPERATIONS.md`](docs/MULTI_MONITOR_OPERATIONS.md),
+> the operator runbook, which is where every finding above stops
+> being an Appendix B addendum and becomes something the person
+> provisioning a sphere will actually read. Its organising idea is
+> that almost everything that went wrong on hardware was
+> **invisible** — a correct-looking picture at a fraction of the
+> provisioned capacity, a monitor silently at half its refresh
+> rate, a transport bar of empty boxes — so it is mostly a list of
+> things to *look at*, ordered so the §1 checks change what you
+> conclude from everything after them. It is the one doc to update
+> when a hardware pass finds something an operator would need; the
+> plan's Appendix B remains the evidence log, and the two are not
+> the same audience. The 60 Hz mode costs desktop
+> resolution and **nothing on the sphere**: the framebuffer is the
+> picker's, not the window's. The whole path runs through a **Dell
+> dock over USB-C**, which is why Windows names Intel UHD as the
+> display's adapter while the HUD reads a 4090 — the 4090 renders,
+> the iGPU scans out, and a cross-adapter copy sits per-frame in the
+> region `draw` cannot see. A dock is also a shared DisplayPort budget
+> that renegotiates modes when another monitor appears, which is how a
+> 4K panel lands at 30 Hz silently. Runbook item beside the
+> GPU-selection check: an output monitor wants a direct cable from the
+> discrete GPU, not a dock. The drag also found the fps field
+> reading `0.0` for a correctly idling output, since a 1 Hz draw
+> against a ~500 ms window leaves half the windows empty — the reading
+> a black projector gives, now fixed by measuring between frames. Rung 12's kiosk flag has a narrower gap:
+> it **compiles** — `desktop.yml` builds `src-tauri/` on macOS, Windows
+> and Ubuntu on every PR, and CodeQL analyses the Rust — and its
+> argument and environment *parsing* is unit-tested, but `apply_kiosk`'s
+> calls into the window API have never run. So `--kiosk` is untested end
+> to end, which is a launch to try rather than code to re-read.
+>
+> Two things bind on work you might do first. The window and webview
+> grants the manager needs **are** now in `default.json`, and
+> `output.json` scopes the `output-*` windows — read §6 before adding
+> any window or webview permission, since the ACL is checked against the
+> *calling* window, not the target, which is why the manager's grants
+> live in `default.json` rather than with the outputs they act on. And
+> §3 delegates playback sync to `computeSiblingSyncCorrection` and the
+> sibling constants in `src/utils/time.ts` rather than restating them,
+> so changing those changes the plan.
+
 ### Rust module map
 
 | File | Responsibility |
@@ -874,14 +1202,15 @@ The desktop app shares 100% of the TypeScript source. Desktop-only behaviour is 
 | `src-tauri/src/keychain.rs` | OS keychain read/write for LLM API key |
 | `src-tauri/src/download_manager.rs` | Dataset download with progress events, cancellation, JSON index |
 | `src-tauri/src/download_commands.rs` | Tauri commands exposing download operations to the frontend |
-| `src-tauri/src/lib.rs` | Shared app entry (`run()`) for desktop **and** mobile — module wiring, plugin/builder setup, `native_panic` hook; `main.rs` calls it on desktop, the `mobile_entry_point` macro on iOS/Android |
+| `src-tauri/src/lib.rs` | Shared app entry (`run()`) for desktop **and** mobile — module wiring, plugin/builder setup, `native_panic` hook; `main.rs` calls it on desktop, the `mobile_entry_point` macro on iOS/Android. Also the **kiosk launch** flag (`docs/MULTI_MONITOR_PLAN.md` §3.6, rung 12b): `--kiosk` or `TERRAVIZ_KIOSK=1` applies fullscreen + decorationless to the main window in `setup()`. Two paths because they serve different launchers — a `.desktop` autostart entry or systemd unit sets an environment variable naturally, a wrapper script passes a flag — and neither can drive a runtime keystroke, which is why this is read at startup rather than left to F11. **A set variable is not a true one:** `TERRAVIZ_KIOSK=0` and an empty value both mean off, because a deployment templating one unit file across several machines sets it explicitly to disable kiosk, and a presence test would hand those a decorationless fullscreen window; the value is matched against an allowlist. `kiosk_requested` takes its inputs rather than reading the process, so the rules are unit-tested without spawning a binary. Decorations are dropped only *after* fullscreen succeeds — the same ordering rule `windowChrome.ts` follows, since the reverse leaves an undecorated windowed app the operator cannot move or close — and every failure is logged and swallowed, because an unattended installation that refuses to boot is worse than one with a title bar. All of it `#[cfg(desktop)]`-gated: this file compiles into the iOS/Android cdylib too, where argv flags mean nothing. Also `quit_app`, the command behind `windowChrome`'s Ctrl+Q: a command rather than `tauri-plugin-process` because that plugin would be pulled in for this one call, and rather than a menu accelerator because a window with no menu bar — which is what kiosk mode is — does not reliably fire one. It is **not** `close()` on the control window: Tauri exits when the *last* window closes, so with outputs up that would leave the app running with its operator surface gone. Who may call it is **not** settled by the capability split, which is a correction of what this row used to say: Tauri's ACL gates *plugin* commands, and app-defined ones only when the app ships its own permission manifest — this one ships none, so `output.json`'s missing `core:default` withholds nothing here and an output can reach `quit_app`, the keychain and the download commands today. Pre-existing, and narrowing it (a permission manifest plus an explicit grant per command) is an open item in `docs/MULTI_MONITOR_PLAN.md` §6. Also `close_self`, which **depends** on that same property: it destroys the calling window and takes no label, so an output can only ever close itself, and it exists so `core:window:allow-destroy` — which is scoped to the caller, not the target — can stay out of `output.json`. `acl_tests` puts both through the real capability files |
 
 ### Key configuration files
 
 | File | Purpose |
 |---|---|
 | `src-tauri/tauri.conf.json` | Window config, updater (pubkey + endpoint), asset protocol scope, bundle targets |
-| `src-tauri/capabilities/default.json` | Permission policies — HTTP allowlist (localhost, Ollama/LM Studio/llama.cpp ports, HTTPS), updater, window controls |
+| `src-tauri/capabilities/default.json` | Permission policies for the main window, which is also the multi-output manager — HTTP allowlist (localhost, Ollama/LM Studio/llama.cpp ports, HTTPS), updater, window controls, and the webview/window grants that let it spawn, place, reveal and tear down `output-*` windows |
+| `src-tauri/capabilities/output.json` | Narrow capability scoped to the `output-*` window glob — IPC listen/emit, the window getters and setters an output drives **on itself**, and HTTPS fetch with localhost explicitly denied. `allow-destroy` is deliberately **absent**, and arriving there took two tries. Tauri's `onCloseRequested` completes the close from JS by calling `destroy()` on the window itself when the handler does not `preventDefault()`, and that call is ACL-checked against the *output* — so granting `close` alone made every output unclosable (the manager's Remove, the operator's Alt+F4, everything), because the denial happens inside Tauri's own listener callback where nothing in this repo can see it, while `handle.close()` resolves normally on the manager side and `discard()` goes on to drop the record. Row gone, window alive, task manager the only way out; found on hardware. Granting `destroy` fixed that and gave away more than it fixed: neither `close` nor `destroy` is scoped to the *calling* window, so a compromised output could tear down the control window or a sibling — and `destroy` skips that sibling's own `onCloseRequested`, which is exactly what makes `classifyDeparture` read the departure as a **crash**, three of which blocklist a working monitor for the session. The output now `preventDefault()`s and invokes `close_self`, which takes no label because Tauri supplies the calling window and can therefore only ever destroy itself (`lib.rs`). That works because of something this row used to claim the opposite of: **withholding `core:default` does not stop an output invoking app commands**. Tauri gates *plugin* commands, and app-defined ones only when the app ships its own permission manifest — this one ships none (bare `build.rs`, no `src-tauri/permissions/`), so `quit_app`, the keychain and the download commands are reachable from an output today. That is pre-existing, is what `close_self` rests on, and narrowing it is an open item in `docs/MULTI_MONITOR_PLAN.md` §6. Both halves are pinned by `acl_tests` in `lib.rs`, which puts a real `InvokeRequest` through the real capability files. It is defence in depth against a compromised output, **not** a restraint on the manager: Tauri checks window commands against the *calling* window, so putting the manager's grants here instead would deny every manager-initiated operation on an output |
 | `src-tauri/Cargo.toml` | Rust dependencies — tauri, reqwest, keyring, tauri-plugin-http, tauri-plugin-updater |
 
 ### Tauri patterns used in the frontend

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * The colorbar, and the controls behind it.
  *
@@ -12,10 +15,11 @@
  * enlarge" affordance — except that here the tap opens palette, range
  * and threshold controls rather than a zoom.
  *
- * All colour comes from `displayGradientStops`, which samples the same
- * LUT the shader receives, so the bar and the globe cannot disagree —
- * including about where a threshold hides values, which shows up as a
- * transparent band in the bar and reads exactly right.
+ * The bar's colour comes from `displayRampStops`, which samples the LUT
+ * the shader receives and draws a hard edge exactly where the LUT turns
+ * hidden or shown, so a threshold shows up as a transparent band in the
+ * bar ending at the code it ends at on the globe. The palette swatches
+ * use `displayGradientStops`, for their colours alone.
  */
 
 import {
@@ -24,6 +28,7 @@ import {
   colorbarTicks,
   dataQuantileOfLuma,
   displayGradientStops,
+  displayRampStops,
   fractionKept,
   isDefaultDisplay,
   lumaAtDataQuantile,
@@ -62,6 +67,14 @@ export interface ColorbarOptions {
   title?: string
   /** Opens the controls. Omit to render a non-interactive bar. */
   onOpen?: () => void
+  /**
+   * Draw every colour the palette shows at full opacity, leaving only
+   * its hidden band clear. For a volume whose opacity follows its value,
+   * where the palette's alpha only gates: drawn as translucency, a ramp
+   * that is solid from a fifth of the way up would say everything above
+   * that is equally solid, which the volume no longer draws.
+   */
+  opaque?: boolean
 }
 
 /**
@@ -73,14 +86,14 @@ export interface ColorbarOptions {
  * drift apart.
  */
 export function renderColorbar(options: ColorbarOptions): HTMLElement {
-  const { scale, display, title, onOpen } = options
+  const { scale, display, title, onOpen, opaque } = options
   const el = document.createElement(onOpen ? 'button' : 'div')
   el.className = 'panel-colorbar'
   if (el instanceof HTMLButtonElement) el.type = 'button'
 
   const gradient = document.createElement('div')
   gradient.className = 'panel-colorbar-gradient'
-  const stops = displayGradientStops(scale, display, 32)
+  const stops = displayRampStops(scale, display, 32, { opaque })
     .map((s) => `${css(s.rgba)} ${(s.position * 100).toFixed(1)}%`)
     .join(', ')
   // Only the ramp is supplied here; the stylesheet composes it over the
@@ -91,8 +104,14 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
   // exists for, and the reason this indirection is worth having.
   gradient.style.setProperty('--colorbar-ramp', `linear-gradient(to right, ${stops})`)
 
+  // The axis runs the way the ramp does, left to right in every language:
+  // its ticks are placed from its inline start, and under a right-to-left
+  // page that start is the right, which put the high value over the low
+  // colour (found in review of the exhibit kiosk, the first page to show
+  // the bar under `?lang=ar`).
   const axis = document.createElement('div')
   axis.className = 'panel-colorbar-axis'
+  axis.dir = 'ltr'
   for (const tick of colorbarTicks(scale, display, 4)) {
     const mark = document.createElement('span')
     mark.className = 'panel-colorbar-tick'
@@ -119,6 +138,10 @@ export function renderColorbar(options: ColorbarOptions): HTMLElement {
     ? t('colorbar.ariaWithTitle', { title, min: lo, max: hi })
     : t('colorbar.aria', { min: lo, max: hi })
   el.setAttribute('aria-label', onOpen ? t('colorbar.ariaAdjust', { name }) : name)
+  // A bare <div> is generic, and ARIA forbids naming one: screen readers
+  // drop the label and read the ticks as a run of digits. As an image the
+  // name is the bar's text alternative.
+  if (!onOpen) el.setAttribute('role', 'img')
   if (onOpen) {
     el.title = t('colorbar.tapToAdjust')
     el.addEventListener('click', (ev) => {

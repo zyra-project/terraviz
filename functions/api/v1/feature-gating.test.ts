@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * The off-behavior matrix for per-node feature toggles — one place
  * that pins down what every gated surface serves while its feature
@@ -315,6 +318,8 @@ describe('public feedback writes soft-accept and drop while feedback is off', ()
       },
       text: async () => bodyText,
       json: async () => JSON.parse(bodyText),
+      // The feedback routes read the body as a stream, counting it.
+      body: new Response(bodyText).body,
     }
     return {
       request: request as unknown as Request,

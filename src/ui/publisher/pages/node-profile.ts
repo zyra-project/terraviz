@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * /publish/node-profile — edit the node / host-organization profile
  * (Phase 3d; the "about the host" context AI-generated drafts ground
@@ -6,9 +9,13 @@
  *
  * Privileged-only (admin / service) — the API enforces 403 on writes;
  * gating here avoids a fill-then-reject round-trip. Renders a single
- * form (org name, mission, about markdown, region focus, default
- * tone, outbound links) backed by `GET`/`PUT
- * /api/v1/publish/node-profile`. Mirrors `featured-hero.ts`.
+ * form (org name, loading-screen tagline, dataset-browser subtitle,
+ * mission, about markdown, region
+ * focus, default tone, outbound links) backed by `GET`/`PUT
+ * /api/v1/publish/node-profile`. Mirrors `featured-hero.ts`. Below it,
+ * two node-settings cards with their own Saves: Features (admins
+ * only) and Embedding (`components/embedding-card.ts`, read-only for
+ * a caller who is not an admin).
  */
 
 import { t } from '../../../i18n'
@@ -17,7 +24,13 @@ import { publisherGet, publisherSend, handleSessionError } from '../api'
 import { buildErrorCard } from '../components/error-card'
 import { attachToolbar, renderMarkdownToolbar } from '../components/markdown-toolbar'
 import { FEATURES_CHANGE_EVENT, featureLabel, resetFeaturesCache } from '../features'
+import { buildEmbeddingCard, embedPolicyFromSettings, embedProblemFromSettings } from '../components/embedding-card'
+import { buildDataNoticeCard } from '../components/data-notice-card'
+import { fetchDataNoticeLibrary, type DataNoticeLibrary } from '../data-notice-library'
+import type { EmbedPolicyProblem, NodeSettingsResponse } from '../types'
+import type { EmbedPolicy } from '../../../types/node-embedding'
 import { renderMarkdown } from '../../../services/markdownRenderer'
+import { BROWSE_SUBTITLE_MAX_LEN, TAGLINE_MAX_LEN, cleanDisplayLineInput } from '../../../types/node-profile-lines'
 
 /** Keep in sync with the backend store bounds
  *  (`functions/api/v1/_lib/node-profile-store.ts`). The API is the
@@ -48,6 +61,10 @@ interface ProfileResponse {
     defaultTone: string | null
     links: ProfileLink[]
     logoUrl: string | null
+    /** Absent from an older deploy's response. */
+    tagline?: string | null
+    /** Absent from an older deploy's response. */
+    browseSubtitle?: string | null
   } | null
 }
 
@@ -65,6 +82,18 @@ const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 export interface NodeProfilePageOptions {
   fetchFn?: typeof fetch
   navigate?: (url: string) => void
+  /** Fetch for the data notice library card's reads and writes. Not
+   *  `fetchFn`: left out, the card uses the library module's own
+   *  (`fetchDataNoticeLibrary`'s test override, else the global fetch),
+   *  so tests stub the library without touching the profile's own
+   *  requests. */
+  noticeFetchFn?: typeof fetch
+  /** In-portal navigation for the card's count links (SPA routing,
+   *  not a full page load). */
+  routerNavigate?: (path: string) => void
+  /** Confirmation before deleting a notice. Defaults to
+   *  `window.confirm`; tests inject an answer. */
+  confirm?: (message: string) => boolean
 }
 
 function clientIsPrivileged(me: MeResponse): boolean {
@@ -89,12 +118,17 @@ export async function renderNodeProfilePage(
   const fetchFn = options.fetchFn
   mount.replaceChildren(shell(el('p', { className: 'publisher-loading', textContent: t('publisher.nodeProfile.loading') })))
 
-  const [meRes, profileRes, settingsRes] = await Promise.all([
+  const [meRes, profileRes, settingsRes, noticeLibrary] = await Promise.all([
     publisherGet<MeResponse>(ME_ENDPOINT, { fetchFn }),
     publisherGet<ProfileResponse>(PROFILE_ENDPOINT, { fetchFn }),
     // Best-effort — an older deploy without the route (404) just
-    // hides the Features card rather than failing the page.
-    publisherGet<{ features: unknown }>(SETTINGS_ENDPOINT, { fetchFn }),
+    // hides the Features and Embedding cards rather than failing the
+    // page.
+    publisherGet<NodeSettingsResponse>(SETTINGS_ENDPOINT, { fetchFn }),
+    // Best-effort too: null (no 0062, an older deploy) hides the
+    // Data notices card. On its own seam, so the page's call-count
+    // assertions never see it.
+    fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
   ])
 
   for (const res of [meRes, profileRes]) {
@@ -122,17 +156,25 @@ export async function renderNodeProfilePage(
     return
   }
 
+  const isAdmin = meRes.data.is_admin === true || meRes.data.role === 'admin'
   renderForm(mount, {
     profile: profileRes.data.profile,
     // Toggle writes are admin-only (stricter than this page's
     // privileged gate) — a service caller sees the profile form but
     // not the Features card.
-    features:
-      settingsRes.ok && (meRes.data.is_admin === true || meRes.data.role === 'admin')
-        ? normalizeFeatures(settingsRes.data.features)
-        : null,
+    features: settingsRes.ok && isAdmin ? normalizeFeatures(settingsRes.data.features) : null,
+    // The embedding policy is shown to every caller who reaches this
+    // page, editable only by an admin (the API enforces the same).
+    // Hidden when the response carries no policy: an older deploy.
+    embedding: settingsRes.ok ? embedPolicyFromSettings(settingsRes.data) : null,
+    embeddingProblem: settingsRes.ok ? embedProblemFromSettings(settingsRes.data) : undefined,
+    canEditEmbedding: isAdmin,
+    noticeLibrary,
     fetchFn,
+    noticeFetchFn: options.noticeFetchFn,
     navigate: options.navigate,
+    routerNavigate: options.routerNavigate,
+    confirm: options.confirm,
   })
 }
 
@@ -147,8 +189,19 @@ interface FormState {
   /** Current toggle set, or null to hide the Features card (older
    *  deploy, or a non-admin caller). */
   features: FeatureMap | null
+  /** Current embedding policy, or null to hide the Embedding card
+   *  (an older deploy). */
+  embedding: EmbedPolicy | null
+  embeddingProblem?: EmbedPolicyProblem
+  canEditEmbedding: boolean
+  /** The data-notice library, or null to hide its card. Admins edit,
+   *  every other caller of this page sees it read-only. */
+  noticeLibrary: DataNoticeLibrary | null
   fetchFn?: typeof fetch
+  noticeFetchFn?: typeof fetch
   navigate?: (url: string) => void
+  routerNavigate?: (path: string) => void
+  confirm?: (message: string) => boolean
 }
 
 function renderForm(mount: HTMLElement, state: FormState): void {
@@ -160,6 +213,26 @@ function renderForm(mount: HTMLElement, state: FormState): void {
     id: 'nodeprofile-org',
     maxLength: ORG_NAME_MAX_LEN,
     value: profile?.orgName ?? '',
+  })
+  // The public app's two display lines: the loading screen's
+  // (`src/ui/splashTagline.ts`) and the dataset browser's
+  // (`src/ui/browseSubtitle.ts`). Their character rules are shared with
+  // the API (`src/types/node-profile-lines.ts`); Save cleans what was
+  // pasted so a tab or an invisible character cannot draw an error
+  // nobody can see.
+  const tagline = el('input', {
+    type: 'text',
+    className: 'publisher-nodeprofile-input',
+    id: 'nodeprofile-tagline',
+    maxLength: TAGLINE_MAX_LEN,
+    value: profile?.tagline ?? '',
+  })
+  const browseSubtitle = el('input', {
+    type: 'text',
+    className: 'publisher-nodeprofile-input',
+    id: 'nodeprofile-browse-subtitle',
+    maxLength: BROWSE_SUBTITLE_MAX_LEN,
+    value: profile?.browseSubtitle ?? '',
   })
   const mission = el('textarea', {
     className: 'publisher-nodeprofile-textarea',
@@ -284,8 +357,13 @@ function renderForm(mount: HTMLElement, state: FormState): void {
       status.classList.add('publisher-nodeprofile-status-error')
       return
     }
+    // Shown back in the fields, so what they read is what is stored.
+    tagline.value = cleanDisplayLineInput(tagline.value)
+    browseSubtitle.value = cleanDisplayLineInput(browseSubtitle.value)
     const body = {
       orgName: name,
+      tagline: tagline.value || null,
+      browseSubtitle: browseSubtitle.value || null,
       mission: mission.value.trim() || null,
       aboutMd: about.value.trim() || null,
       regionFocus: region.value.trim() || null,
@@ -303,7 +381,11 @@ function renderForm(mount: HTMLElement, state: FormState): void {
           if (handleSessionError({ navigate: state.navigate }) === 'navigating') return
           status.textContent = t('publisher.nodeProfile.error.session')
         } else if (res.kind === 'validation' && res.errors && res.errors.length > 0) {
-          status.textContent = res.errors[0].message
+          // Every refusal at once: a node missing both display-line
+          // migrations refuses both lines, and showing only the first
+          // would make the operator clear one, save, and only then
+          // hear about the other.
+          status.textContent = res.errors.map(e => e.message).join(' ')
         } else {
           status.textContent = t('publisher.nodeProfile.error.generic')
         }
@@ -334,6 +416,19 @@ function renderForm(mount: HTMLElement, state: FormState): void {
     buildLogo(state),
     labelled(t('publisher.nodeProfile.orgName'), orgName),
     labelledWithHint(
+      t('publisher.nodeProfile.tagline'),
+      tagline,
+      t('publisher.nodeProfile.tagline.hint', { max: TAGLINE_MAX_LEN, default: t('loading.subtitle') }),
+    ),
+    labelledWithHint(
+      t('publisher.nodeProfile.browseSubtitle'),
+      browseSubtitle,
+      t('publisher.nodeProfile.browseSubtitle.hint', {
+        max: BROWSE_SUBTITLE_MAX_LEN,
+        default: t('browse.subtitle'),
+      }),
+    ),
+    labelledWithHint(
       t('publisher.nodeProfile.regionFocus'),
       region,
       t('publisher.nodeProfile.regionFocus.hint'),
@@ -356,6 +451,31 @@ function renderForm(mount: HTMLElement, state: FormState): void {
 
   const sections: HTMLElement[] = [header, callout, organization, missionAbout, links, actions]
   if (state.features) sections.push(buildFeaturesCard(state.features, state))
+  if (state.embedding) {
+    sections.push(
+      buildEmbeddingCard({
+        policy: state.embedding,
+        problem: state.embeddingProblem,
+        canEdit: state.canEditEmbedding,
+        fetchFn: state.fetchFn,
+        navigate: state.navigate,
+      }),
+    )
+  }
+  if (state.noticeLibrary) {
+    sections.push(
+      buildDataNoticeCard({
+        library: state.noticeLibrary,
+        canEdit: state.canEditEmbedding,
+        // The library's own seam, as its first read was: the profile's
+        // fetchFn answers the profile routes only.
+        fetchFn: state.noticeFetchFn,
+        navigate: state.navigate,
+        routerNavigate: state.routerNavigate,
+        confirm: state.confirm,
+      }),
+    )
+  }
   mount.replaceChildren(shell(...sections))
 }
 
@@ -447,6 +567,8 @@ function featureDescription(key: FeatureKey): string {
       return t('publisher.nodeProfile.features.desc.feedback')
     case 'datasets':
       return t('publisher.nodeProfile.features.desc.datasets')
+    case 'orbit':
+      return t('publisher.nodeProfile.features.desc.orbit')
   }
 }
 
@@ -610,12 +732,20 @@ function labelled(label: string, control: HTMLElement): HTMLElement {
   return wrap
 }
 
-/** `labelled` plus a muted help line under the control (deck fields
- *  like "Geographic focus" carry a one-line hint). */
+/** A label, the control, and a muted help line under it (deck fields
+ *  like "Geographic focus" carry a one-line hint). The hint sits
+ *  outside the `<label>` and is tied to the control by
+ *  `aria-describedby`: inside, it became part of the field's
+ *  accessible name, read in full on every focus and in forms lists.
+ *  The control needs an `id`. */
 function labelledWithHint(label: string, control: HTMLElement, hint: string): HTMLElement {
-  const wrap = labelled(label, control)
-  wrap.append(el('span', { className: 'publisher-nodeprofile-hint', textContent: hint }))
-  return wrap
+  const hintId = `${control.id}-hint`
+  control.setAttribute('aria-describedby', hintId)
+  return el('div', { className: 'publisher-nodeprofile-field' }, [
+    el('label', { className: 'publisher-field-label', htmlFor: control.id, textContent: label }),
+    control,
+    el('span', { className: 'publisher-nodeprofile-hint', id: hintId, textContent: hint }),
+  ])
 }
 
 /** The About field: label + Edit/Preview toggle on one row, then the

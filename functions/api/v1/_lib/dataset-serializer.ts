@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Maps `DatasetRow` + `DecorationRows` to the wire `Dataset` shape
  * that frontend consumers expect.
@@ -17,6 +20,7 @@
  * follow the manifest link.
  */
 
+import { toServableLink } from './r2-public-url'
 import {
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
@@ -24,6 +28,7 @@ import {
   type RenderEncoding,
 } from '../../../../src/types/color-scale'
 import type { DatasetRow, DecorationRows, NodeIdentityRow } from './catalog-store'
+import { parseDataNotice } from '../../../../src/types/data-notice'
 
 /**
  * The wire `Dataset` shape — additive superset of the existing
@@ -42,10 +47,11 @@ export interface WireDataset {
   thumbnailLink?: string
   legendLink?: string
   closedCaptionLink?: string
-  /** Color-ramp image used by interactive probing — populated
-   * verbatim from the catalog's `color_table_ref`. Distinct from
-   * `legendLink` in ~2 of 14 overlap cases. Optional; omitted when
-   * the row carries no value. */
+  /** Color-ramp image used by interactive probing, resolved from the
+   * catalog's `color_table_ref`. Distinct from `legendLink` in ~2 of
+   * 14 overlap cases. Optional; omitted when the row carries no value
+   * or it does not resolve to a servable http(s) URL (`httpLink`),
+   * like the other three auxiliary links. */
   colorTableLink?: string
   websiteLink?: string
   startTime?: string
@@ -61,7 +67,9 @@ export interface WireDataset {
     keywords?: string[]
     relatedDatasets?: Array<{ title: string; url: string }>
     datasetDeveloper?: { name: string; affiliationUrl?: string }
+    datasetDevelopers?: Array<{ name: string; affiliationUrl?: string }>
     visDeveloper?: { name: string; affiliationUrl?: string }
+    visDevelopers?: Array<{ name: string; affiliationUrl?: string }>
   }
   // Phase-1a additive fields (always present).
   originNode: string
@@ -94,6 +102,8 @@ export interface WireDataset {
   /** Probing metadata recovered from the SOS snapshot — pixel
    * coords on the color table image mapped to data values. Wire
    * type is the parsed JSON object (not the raw string D1 stores).
+   * Absent when the row has none, or when what it stores cannot be
+   * signed: a non-finite number, or nesting deeper than 60 levels.
    * Phase 3b. */
   probingInfo?: unknown
   /** Geographic bounding box (NSWE in degrees) for the dataset's
@@ -119,6 +129,12 @@ export interface WireDataset {
   lonOrigin?: number
   /** Image Y-axis flip flag. Omitted when false. */
   isFlippedInY?: boolean
+  /** How many source frames this dataset advances per second. The
+   * rate is already baked into the file, so nothing applies it on
+   * load; it is served because the tour `frameRate` task must divide
+   * a requested rate by what the dataset already does. Omitted means
+   * 30. */
+  playbackFps?: number
   /** How the frames encode their pixels. Omitted means a picture,
    * which is every dataset published before this field existed.
    * `'data-luma'` means luma carries the normalised value and
@@ -168,6 +184,45 @@ export interface WireDataset {
    * the same rule locally without an extra round-trip.
    */
   frames?: WireDatasetFrames
+  /**
+   * The operator's data notice for this dataset (a disclaimer such as
+   * "RESEARCH PURPOSES ONLY" and its paragraph): the notice the origin
+   * node resolved for it, shown verbatim as plain text. Omitted when
+   * the origin attached none, which claims nothing about the data's
+   * fitness for any use. `docs/DATA_DISCLAIMER_PLAN.md`.
+   *
+   * **Last in the record, and it stays last.** Second Life scripts
+   * already rezzed in-world read a record by byte position, and a
+   * 600-character notice anywhere earlier would push the fields they
+   * read out of their byte budgets. Any field added later goes before
+   * this one.
+   */
+  dataNotice?: WireDataNotice
+}
+
+/**
+ * A dataset's data notice on the wire. Optional members are omitted
+ * rather than null, the serializer's convention.
+ *
+ * The bounds a producer applies (label 40, text 600, in
+ * `src/types/data-notice.ts`) are deliberately not part of the wire
+ * contract: a reader validating against a later, wider bound would
+ * refuse records it can show.
+ */
+export interface WireDataNotice {
+  /** The full notice: one paragraph of plain text, never markup. */
+  text: string
+  /** A short label for a collapsed display. Absent: show a generic one. */
+  label?: string
+  /** BCP 47 tag for `text`. */
+  lang?: string
+  /**
+   * Which icon to draw: `research`, `notice` or `info` today. A plain
+   * string rather than a closed set, so a new icon is not a version
+   * bump; a reader ignores a value it does not know as if absent and
+   * still shows the notice.
+   */
+  icon?: string
 }
 
 /**
@@ -201,11 +256,13 @@ export type DataRefResolver = (dataRef: string) => string | null
  * rows on NOAA CloudFront still serialize correctly.
  *
  * The callback shape lets the serializer stay env-agnostic — the
- * route handler binds it once via `resolveAssetRef` from
- * `r2-public-url.ts`. When omitted, the serializer falls back
- * to verbatim passthrough (useful in tests that don't care
- * about R2 resolution); production routes must always pass one
- * or the SPA receives unrenderable `r2:` strings.
+ * route handler binds it once via `resolveAssetRefStrict` from
+ * `r2-public-url.ts`. When omitted, the serializer passes refs
+ * through verbatim (useful in tests that don't care about R2
+ * resolution), but the four auxiliary links are still served only
+ * as http(s) URLs (`httpLink`), so an unresolved `r2:` ref is
+ * omitted. Production routes always pass one. `runTourOnLoad` is
+ * not a link a client renders and stays verbatim.
  */
 export type AssetRefResolver = (ref: string | null | undefined) => string | null
 
@@ -249,6 +306,14 @@ function nonBlank(v: string | null | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed
 }
 
+/** An auxiliary link as served: a servable http(s) URL or nothing. A
+ * stored ref the resolver passes through (anything not `r2:`) reaches
+ * every consumer of the catalog, and the write validator only gates
+ * new writes, so a value stored before it existed is dropped here. */
+function httpLink(url: string | undefined): string | undefined {
+  return toServableLink(url) ?? undefined
+}
+
 /** Apply an optional asset-ref resolver, falling back to
  * verbatim passthrough when none is provided. */
 function resolveAsset(
@@ -264,13 +329,23 @@ function resolveAsset(
  * Parse a JSON-stringified text column into its object form for
  * the wire. Empty / null / unparseable values become `undefined`
  * so the field is omitted from the serialized row. Used for
- * Phase 3b's `probing_info` — validated on write, so a parse
- * failure here only happens if the row was edited out-of-band.
+ * Phase 3b's `probing_info`. A value is also omitted when it holds a
+ * non-finite number (`1e999` parses to `Infinity`) or nests deeper
+ * than 60 levels, which the signed feed cannot carry. The write
+ * validator accepts both today, so this is not only out-of-band edits.
  */
 function parseJsonField(v: string | null | undefined): unknown {
   if (v == null || v.length === 0) return undefined
   try {
-    return JSON.parse(v) as unknown
+    const parsed: unknown = JSON.parse(v)
+    const valid = (value: unknown, depth: number): boolean => {
+      if (depth > 60) return false
+      if (typeof value === 'number') return Number.isFinite(value)
+      if (Array.isArray(value)) return value.every(member => valid(member, depth + 1))
+      if (value && typeof value === 'object') return Object.values(value).every(member => valid(member, depth + 1))
+      return true
+    }
+    return valid(parsed, 0) ? parsed : undefined
   } catch {
     return undefined
   }
@@ -328,17 +403,27 @@ function manifestLink(baseUrl: string, datasetId: string): string {
 /**
  * Group categories by facet. Frontend expects `categories` keyed
  * by facet name (e.g. "Theme") with arrays of values.
+ *
+ * Grouped in a `Map`, never by indexing an object literal: a facet
+ * name is publisher text, and on `{}` a name like `toString`,
+ * `valueOf` or `__proto__` reads an inherited member rather than
+ * `undefined`. The old `out[facet] ?? []` then called `push` on what
+ * it found and threw, so one author's dataset took down
+ * `/api/v1/catalog` for every visitor. `Object.fromEntries` writes
+ * each facet as an own property, `__proto__` included, so every name
+ * the validator accepts comes back out unchanged. Shared with the
+ * event store, whose category rows have the same shape.
  */
-function groupCategories(
-  rows: Array<{ facet: string; value: string }>,
+export function groupCategories(
+  rows: ReadonlyArray<{ facet: string; value: string }>,
 ): Record<string, string[]> {
-  const out: Record<string, string[]> = {}
+  const out = new Map<string, string[]>()
   for (const r of rows) {
-    const arr = out[r.facet] ?? []
-    arr.push(r.value)
-    out[r.facet] = arr
+    const arr = out.get(r.facet)
+    if (arr) arr.push(r.value)
+    else out.set(r.facet, [r.value])
   }
-  return out
+  return Object.fromEntries(out)
 }
 
 export function serializeDataset(
@@ -367,10 +452,10 @@ export function serializeDataset(
     dataLink: manifestLink(identity.base_url, row.id),
     organization: nonNull(row.organization),
     abstractTxt: nonNull(row.abstract),
-    thumbnailLink: resolveAsset(row.thumbnail_ref, resolveAssetRef),
-    legendLink: resolveAsset(row.legend_ref, resolveAssetRef),
-    closedCaptionLink: resolveAsset(row.caption_ref, resolveAssetRef),
-    colorTableLink: resolveAsset(row.color_table_ref, resolveAssetRef),
+    thumbnailLink: httpLink(resolveAsset(row.thumbnail_ref, resolveAssetRef)),
+    legendLink: httpLink(resolveAsset(row.legend_ref, resolveAssetRef)),
+    closedCaptionLink: httpLink(resolveAsset(row.caption_ref, resolveAssetRef)),
+    colorTableLink: httpLink(resolveAsset(row.color_table_ref, resolveAssetRef)),
     websiteLink: nonNull(row.website_link),
     startTime: nonNull(row.start_time),
     endTime: nonNull(row.end_time),
@@ -422,6 +507,14 @@ export function serializeDataset(
     radiusMi: row.radius_mi != null ? row.radius_mi : undefined,
     lonOrigin: row.lon_origin != null ? row.lon_origin : undefined,
     isFlippedInY: row.is_flipped_in_y === 1 ? true : undefined,
+    // The rate the dataset advances, in source frames per second.
+    // Served because the tour `frameRate` task cannot convert a
+    // requested rate into a `playbackRate` without it: the file is
+    // already playing at this rate, so the divisor is this rather
+    // than the container's 30. NULL stays undefined and the consumer
+    // falls back to 30, which is what every row that never set it
+    // means.
+    playbackFps: row.playback_fps != null ? row.playback_fps : undefined,
     // Data-encoded video. Both surface only as a validated pair —
     // a row carrying one without the other is served as a plain
     // picture, so a half-written row degrades to raw grayscale
@@ -497,9 +590,38 @@ export function serializeDataset(
       name: dev.name,
       affiliationUrl: dev.affiliation_url ?? undefined,
     }
+    const listTarget = dev.role === 'data' ? 'datasetDevelopers' : 'visDevelopers'
+    ;(enriched[listTarget] ??= []).push(enriched[target]!)
   }
   if (Object.keys(enriched).length) wire.enriched = enriched
 
+  // Last, after every other field (see `WireDataset.dataNotice`).
+  const dataNotice = serializeDataNotice(row)
+  if (dataNotice) wire.dataNotice = dataNotice
+
+  return wire
+}
+
+/**
+ * The row's resolved notice, from the columns the readers join in
+ * (`catalog-store.ts` `DATA_NOTICE_JOIN`), re-checked by the shared
+ * parse: a stored value that no longer passes is no notice rather than
+ * a partial one. Only these four values go out; the row's
+ * `data_notice_id` and the decision columns never do.
+ */
+export function serializeDataNotice(row: DatasetRow): WireDataNotice | undefined {
+  if (row.notice_text == null) return undefined
+  const notice = parseDataNotice({
+    text: row.notice_text,
+    label: row.notice_label,
+    lang: row.notice_lang,
+    icon: row.notice_icon,
+  })
+  if (!notice) return undefined
+  const wire: WireDataNotice = { text: notice.text }
+  if (notice.label !== null) wire.label = notice.label
+  if (notice.lang !== null) wire.lang = notice.lang
+  wire.icon = notice.icon
   return wire
 }
 

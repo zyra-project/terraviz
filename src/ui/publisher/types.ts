@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Wire types for portal-bound publisher API responses.
  *
@@ -59,6 +62,26 @@ export interface PublisherDataset {
    *  editor/admin-any). Distinct from `can_edit`: a contributor edits
    *  its own draft but can't publish it. Absent → treated as allowed. */
   can_publish?: boolean
+  /** The data notice the dataset is assigned (a library entry's id),
+   *  or null. Null means either *No notice* or undecided:
+   *  `data_notice_decided_at` tells them apart. Absent on a node
+   *  without migration 0062 (`docs/DATA_DISCLAIMER_PLAN.md`). */
+  data_notice_id?: string | null
+  /** When someone last chose this dataset's notice, or null while
+   *  nobody has (undecided). */
+  data_notice_decided_at?: string | null
+  /** The publisher id that made that choice. */
+  data_notice_decided_by?: string | null
+}
+
+/** A dataset's data-notice choice, as the portal reads it from the
+ *  columns: an entry's id, `none` for *No notice*, `undecided` when
+ *  nobody has chosen, or null on a node without 0062. The same rule
+ *  as the server's `dataNoticeChoice` (`catalog-store.ts`). */
+export function dataNoticeChoiceOf(d: PublisherDataset): string | null {
+  if (d.data_notice_id === undefined && d.data_notice_decided_at === undefined) return null
+  if (d.data_notice_id) return d.data_notice_id
+  return d.data_notice_decided_at ? 'none' : 'undecided'
 }
 
 /**
@@ -189,4 +212,69 @@ export interface UpdatePublisherPayload {
   status?: 'active' | 'suspended'
   display_name?: string
   affiliation?: string | null
+}
+
+/** Why the embedding policy a node enforces differs from what was
+ *  saved (`functions/api/v1/publish/node-settings.ts`). */
+export type EmbedPolicyProblem = 'unreadable' | 'refused'
+
+/** GET / PUT `/api/v1/publish/node-settings`. `embedding` is absent on
+ *  a node whose database predates migration 0057, and on a deploy from
+ *  before the setting existed; the portal hides the Embedding card
+ *  then. `updatedBy` / `updatedAt` describe whichever section was
+ *  saved last. */
+export interface NodeSettingsResponse {
+  features: Record<string, boolean>
+  embedding?: { mode: 'any' | 'list' | 'self'; origins: string[] }
+  embeddingProblem?: EmbedPolicyProblem
+  /** Absent on a database without migration 0062. */
+  dataNotices?: DataNoticeOptions
+  updatedBy: string | null
+  updatedAt: string | null
+}
+
+/** A data-notice library entry as `GET /api/v1/publish/data-notices`
+ *  returns it (`functions/api/v1/_lib/data-notice-store.ts`). `icon` is
+ *  a string, not `DataNoticeIcon`: a later build's icon reads as
+ *  `problem: 'unknown-icon'` and is drawn with the default. */
+export interface DataNoticeEntry {
+  id: string
+  label: string
+  text: string
+  lang: string
+  icon: string
+  isDefault: boolean
+  /** Datasets assigned this entry, drafts included. Blocks a delete. */
+  usage: number
+  createdBy: string
+  createdAt: string
+  updatedBy: string
+  updatedAt: string
+  /** `unreadable` (shows visitors nothing; may not be assigned),
+   *  `unknown-icon` (drawn with the default icon), or a value this
+   *  build does not know, which the portal shows as a warning. */
+  problem?: string
+}
+
+export interface DataNoticesResponse {
+  notices: DataNoticeEntry[]
+  /** Datasets nobody has decided a notice for. */
+  undecidedDatasets: number
+}
+
+/** The body of `POST /data-notices` and `PUT /data-notices/:id`. */
+export interface DataNoticeInput {
+  label: string
+  text: string
+  lang?: string
+  icon?: string
+  isDefault?: boolean
+}
+
+/** The node's data-notice options (`node-settings.ts`): what an
+ *  undecided dataset shows, and whether the output page shows a
+ *  dataset that carries a notice (read from 1d). */
+export interface DataNoticeOptions {
+  undecided: 'none' | 'default'
+  output: 'allow' | 'refuse'
 }

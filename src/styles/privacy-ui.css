@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
 /**
  * Privacy UI styles — the Tools → Privacy settings dialog and the
  * first-launch disclosure banner. Both surfaces use the same token
@@ -76,6 +79,23 @@
 .privacy-ui-desc {
     margin: 0 0 calc(0.85rem * var(--ui-scale));
     color: var(--color-text-secondary);
+    font-size: calc(0.8rem * var(--ui-scale));
+}
+
+/* This page sends no telemetry, because its address or the browser's
+ * Global Privacy Control said so.
+ * Body-colour text rather than a warning colour: it is a fact about
+ * the page, and nothing is wrong. The accent bar on the start edge is
+ * what keeps it from reading as a fourth option card above the three
+ * tier cards, which share its surface and border. */
+.privacy-ui-pageoptout {
+    margin: 0 0 calc(0.85rem * var(--ui-scale));
+    padding: calc(0.5rem * var(--ui-scale)) calc(0.7rem * var(--ui-scale));
+    color: var(--color-text);
+    background: var(--color-surface-alt);
+    border: 1px solid var(--color-surface-border-subtle);
+    border-inline-start: 3px solid var(--accent-o70);
+    border-radius: var(--radius-md);
     font-size: calc(0.8rem * var(--ui-scale));
 }
 
@@ -272,12 +292,53 @@
 
 /* --- Disclosure banner --- */
 
+/* The banner's top edge, shared with the catalog, which makes room
+   below the banner while it is up (`browse.css`). It sits below the
+   catalog's Catalog/Sphere tabs while they are on screen (#133): both
+   are pinned top-centre, and this banner, the higher layer, used to
+   hide them completely on a catalog-mode first launch.
+   `catalogTabsUI.ts` publishes the tabs' measured bottom edge as
+   --catalog-tabs-bottom, absent when they aren't shown, so outside
+   catalog mode this is the banner's old position (the safe area plus
+   0.5rem). The tabs never move for the banner. */
+:root {
+    --disclosure-banner-top: calc(max(var(--catalog-tabs-bottom, 0px), var(--safe-top)) + calc(0.5rem * var(--ui-scale)));
+}
+
+/* Below every modal dialog (Help at 640/650, the privacy panel at
+   900) and above the browse overlay (500) and the panels and buttons
+   pinned over it at 600: a non-modal notice must not float over a
+   dialog that has taken the page. A tour's transport bar (700) also
+   draws over it, at the bottom of the window, which they share only
+   when the banner fills a short one. Its height is capped to the
+   space below its top edge (in the empty catalog, to half the window:
+   `browse.css`), so a large text size on a short window scrolls the
+   banner rather than pushing "Got it" off the screen.
+   `disclosureBanner.ts` publishes its height as
+   --disclosure-banner-height for the catalog's room. */
 .disclosure-banner {
     position: fixed;
-    top: calc(calc(0.5rem * var(--ui-scale)) + var(--safe-top));
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: min(calc(640px * var(--ui-scale)), calc(100vw - calc(1rem * var(--ui-scale))));
+    top: var(--disclosure-banner-top);
+    max-height: calc(100vh - var(--disclosure-banner-top) - calc(0.5rem * var(--ui-scale)));
+    max-height: calc(100dvh - var(--disclosure-banner-top) - calc(0.5rem * var(--ui-scale)));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Centred by its margins, not by `left: 50%` and a transform.
+       Transformed, it took no keyboard scrolling at some sizes once
+       its height cap made it scroll (Chromium, headed and headless,
+       700–1024 px wide at a 32 px font): from "Got it", Home, the
+       arrows and End did nothing, and the start of the text was out
+       of reach. The untransformed banner, here and on phones,
+       scrolled at every size tried. A fixed box at `left: 50%` also
+       sized itself to the right half of the window, and the `50vw`
+       keeps that footprint: wider, the banner covers the Help button
+       at 601–700 px and the browse panel's close button at 800 px.
+       The empty catalog, which makes room for it, lets it take its
+       full width (`browse.css`). */
+    inset-inline: 0;
+    margin-inline: auto;
+    width: fit-content;
+    max-width: min(calc(640px * var(--ui-scale)), calc(100vw - calc(1rem * var(--ui-scale))), 50vw);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -292,7 +353,7 @@
     color: var(--color-text);
     font-size: calc(0.8rem * var(--ui-scale));
     line-height: 1.45;
-    z-index: 850;
+    z-index: 630;
 }
 
 .disclosure-banner-text {
@@ -360,7 +421,8 @@
     .disclosure-banner {
         inset-inline-start: calc(0.5rem * var(--ui-scale));
         inset-inline-end: calc(0.5rem * var(--ui-scale));
-        transform: none;
+        margin-inline: 0;
+        width: auto;
         max-width: none;
     }
     .disclosure-banner-actions {
@@ -392,7 +454,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 850;
+    /* The banner's layer, for the banner's reason. */
+    z-index: 630;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
     transition: transform 0.15s, background 0.15s;
 }

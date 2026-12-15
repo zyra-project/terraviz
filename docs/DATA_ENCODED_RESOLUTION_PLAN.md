@@ -1440,6 +1440,21 @@ demanded ~160 Mbps and is not representative. Before picking a number,
 encode one real 8K reflectivity or aerosol frame set and see what it
 actually wants.
 
+**Measured since on real data, with a cost that is not bits**
+([`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) §Phase 0
+results, December 2026). Twelve hours of HRRR wildfire smoke packed
+into 8192×4096 HEVC at CRF 18 wanted 4–9 Mbps at three timesteps a
+second and 33 Mbps in the hardest case tried (fifteen a second, a
+keyframe on every one); a 100 Mbps cap never bound. The cap still
+changes the stream: with the buffer at twice it, anything above
+30 Mbps overflows level 6.0 Main tier's 60 Mb buffer and x265 signals
+**High tier** (`hvc1.1.6.H180.90`), whatever the content actually uses.
+§The matrix's 8K HEVC variant was uncapped and signals Main tier; the
+77 Mbps 7200×3600 clip of §Phase 0b signals High tier, and Windows
+Chrome, iOS Safari and the Quest 3 played it. So an HEVC rung's cap
+also chooses its tier, and the probe should record the codec string
+it serves.
+
 ## Phase 2 — pinned two-rung ladder (superseded 2026-08-16)
 
 **Do not build this as a capability fallback. Phase 0b removed its

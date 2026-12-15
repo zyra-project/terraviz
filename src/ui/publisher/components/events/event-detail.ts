@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Direction A — the **right detail pane** of the Events triage queue
  * (`docs/events-tab-handoff/EVENTS_TAB_IMPLEMENTATION_BRIEF.md` §6 A).
@@ -6,7 +9,8 @@
  *   - **Event level** (the heavy decision): "Surface this event?" with a
  *     primary **Approve** + danger **Reject** — the most prominent block.
  *   - **Dataset level** (lighter): per-pairing ✓ / ✕ icon buttons, plus a
- *     **"Approve all ≥90%"** bulk action over the auto-pair set.
+ *     **bulk approve** action over the auto-pair set (the label
+ *     carries the live {@link AUTO_PAIR_THRESHOLD}).
  *
  * Both post to `POST /api/v1/publish/events/:id` (`{ event }` /
  * `{ links: [...] }`). A live MapLibre locator mounts into the
@@ -16,6 +20,7 @@
 
 import { t } from '../../../../i18n'
 import { getRegionNames } from '../../../../data/regions'
+import { httpUrlOrNull } from '../../../domUtils'
 import { publisherSend, handleSessionError } from '../../api'
 import { fetchFeatures } from '../../features'
 import { renderMatchBadge, toDisplayScore } from './match-badge'
@@ -23,6 +28,7 @@ import { loadPublishedDatasets, filterDatasetsByTitle } from './dataset-search'
 import type { PublisherDataset } from '../../types'
 import {
   autoPairTargets,
+  AUTO_PAIR_THRESHOLD,
   locatorPoint,
   type EventStatus,
   type LinkStatus,
@@ -755,14 +761,23 @@ export function renderEventDetail(event: ReviewEvent, cb: EventDetailCallbacks):
   if (suggest) pane.append(suggest)
 
   // --- Meta strip: source / first observed / detail ---
-  const sourceLink = document.createElement('a')
-  sourceLink.className = 'publisher-events-source-link'
-  sourceLink.href = event.source.url
-  sourceLink.target = '_blank'
-  sourceLink.rel = 'noopener noreferrer'
-  sourceLink.textContent = `${event.source.name} ↗`
+  // The source URL comes from a feed. Ingest holds it to http(s); it is
+  // checked here too, and one that is not stays a name with no link.
+  // With no link, the name is an ordinary meta value, styled as its
+  // neighbours are rather than as a link.
+  const sourceHref = httpUrlOrNull(event.source.url)
+  let source: HTMLElement | string = event.source.name
+  if (sourceHref) {
+    const link = document.createElement('a')
+    link.className = 'publisher-events-source-link'
+    link.href = sourceHref
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.textContent = `${event.source.name} ↗`
+    source = link
+  }
   const meta = el('div', 'publisher-events-meta')
-  meta.append(metaField(t('publisher.events.source'), sourceLink))
+  meta.append(metaField(t('publisher.events.source'), source))
   if (event.source.publishedAt ?? event.occurredStart) {
     meta.append(metaField(t('publisher.events.occurred'), event.occurredStart ?? event.source.publishedAt ?? ''))
   }
@@ -820,10 +835,13 @@ export function renderEventDetail(event: ReviewEvent, cb: EventDetailCallbacks):
     const bulkBtn = document.createElement('button')
     bulkBtn.type = 'button'
     bulkBtn.className = 'publisher-button publisher-button-small publisher-events-bulk-btn'
-    bulkBtn.textContent = t('publisher.events.bulkApprove', { count: String(targets.length) })
+    bulkBtn.textContent = t('publisher.events.bulkApprove', {
+      threshold: String(AUTO_PAIR_THRESHOLD),
+      count: String(targets.length),
+    })
     bulkBtn.addEventListener('click', () => {
       // Recompute against the live link statuses: a curator may have
-      // rejected a ≥90% link since render, and that decision must win.
+      // rejected an auto-pairable link since render, and that decision must win.
       const current = autoPairTargets(event)
       if (current.length === 0) {
         bulkBtn.remove()

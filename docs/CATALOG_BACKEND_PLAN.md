@@ -271,6 +271,14 @@ the same origin.
 
 ### STAC alignment
 
+> **Decision update (2026-09-04).** The
+> [metadata and STAC audit](metadata/README.md#relationship-to-earlier-decisions)
+> supersedes the native-wire design below. `WireDataset`, `/api/v1/catalog`,
+> and signed federation feeds remain native. A separate D1-backed STAC Core
+> 1.1.0 projection publishes explicit Collections and eligible Items; STAC API
+> 1.0.0 conformance remains a later, separately tested phase. The previous
+> design is retained below as decision history, not implementation guidance.
+
 A catalog protocol that ignores the existing scientific-data
 ecosystem will be siloed by default. The relevant standards:
 
@@ -284,10 +292,9 @@ ecosystem will be siloed by default. The relevant standards:
 - **schema.org/Dataset** — what Google Dataset Search consumes.
   Trivial to emit as JSON-LD on dataset pages; ~30 lines.
 
-**Decision: Terraviz's wire `Dataset` is a STAC Item profile.** Not
-strict STAC (we keep our existing fields users already depend on)
-but a valid STAC Item when projected through a small mapping.
-Concretely:
+**Previous decision (superseded): Terraviz's wire `Dataset` is a STAC Item
+profile.** Not strict STAC (we keep our existing fields users already depend
+on) but a valid STAC Item when projected through a small mapping. Concretely:
 
 - Required STAC fields are populated or computed:
   - `type: "Feature"`, `stac_version: "1.0.0"`
@@ -349,7 +356,9 @@ either reads from these tables or adds rows to them.
   timestamp type and we need to be JSON-friendly anyway.
 - Every catalog-bearing table has a `schema_version INTEGER` column.
   The `/api/v1/catalog` response stamps the highest schema_version
-  in the payload so consumers can refuse what they can't parse.
+  in the payload, so a reader sees at once whether anything inside
+  is newer than it reads; it skips those records and keeps the rest
+  ([`docs/protocol/README.md`](protocol/README.md) §Versioning).
 - `origin_node` is denormalized onto every catalog row — even rows
   this node owns — so a federated mirror table can be the same
   schema with a different `origin_node` value.
@@ -648,8 +657,16 @@ Stream on day one.
 ## API surface
 
 All routes live under `functions/api/v1/**`. The `/v1/` prefix is
-load-bearing: the federation protocol pins it, and we will add `/v2/`
-side-by-side rather than mutate `/v1/` once peers start consuming it.
+load-bearing: the federation protocol pins it. A change to routes or
+envelopes adds `/v2/` side-by-side rather than mutate `/v1/`; a
+change to content is versioned inside the data under `/v1/`
+(§Versioning & deprecation).
+One exception, by design: the exhibit reads in the table below live
+under `functions/api/exhibit/v1/`, versioned on their own, so the
+protocol's eventual 410 on `/api/v1/` never reaches a script in Second
+Life that can't be updated. Their shared code stays in
+`functions/api/v1/_lib/`, which a `/v1/` retirement must therefore
+keep.
 
 ### Public read API (anonymous)
 
@@ -664,6 +681,7 @@ side-by-side rather than mutate `/v1/` once peers start consuming it.
 | `GET /api/v1/tours/{id}/assets/{key}` | Tour overlay assets (images, audio) — proxied/signed from R2. |
 | `GET /api/v1/search?q=...` | Public full-text search against title / abstract / keywords. Phase 1a uses D1 LIKE; Phase 1b swaps in Vectorize semantic search behind the same URL once the embedding pipeline lands (see "Docent integration"). The docent's `search_datasets` LLM tool is a separate, server-internal call site against the same Vectorize index — not exposed under this URL. |
 | `GET /.well-known/terraviz.json` | Service discovery. Returns node identity, public key, supported `/v1/` endpoints, federation policy. |
+| `GET /api/exhibit/v1/datasets/{id}`, `GET /api/exhibit/v1/datasets`, `GET /api/exhibit/v1/tags` | The exhibit reads: a dataset's card, a page of a menu, and the categories, each inside a byte budget it states (2,048, 1,024 and 2,048 bytes), for callers that can afford little, of which the Second Life exhibit globe is the first. Convenience reads of nodes running this codebase, not part of the federation protocol, with their own contract for scripts already rezzed: additive only, no field changes meaning, a breaking change gets a new path (`/api/exhibit/v2/`) and `/api/exhibit/v1/` stays. Versioned outside `/api/v1/` so the protocol's eventual 410 on that prefix never reaches a script that can't be updated. Design in [`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §9 Phase 2, rules in `functions/api/v1/_lib/exhibit-reads.ts`. |
 
 `Dataset` on the wire is the existing TypeScript shape plus a small
 additive set:
@@ -718,7 +736,7 @@ milestone in which each endpoint becomes available.
 | Method & path | Phase | Purpose |
 |---|---|---|
 | `GET    /api/v1/publish/me` | 1a | Returns the calling publisher's profile + role. |
-| `GET    /api/v1/publish/datasets` | 1a | List drafts + published datasets visible to the caller (own datasets for community publishers; org-scoped for staff). Supports `?status=draft|published|retracted` and pagination. |
+| `GET    /api/v1/publish/datasets` | 1a | List drafts + published datasets. Every authenticated publisher sees the whole node catalog; each row's `can_edit` marks the ones the caller may change. Supports `?status=draft|published|retracted`, `?notice=<id>|none|undecided` (data notices, `DATA_DISCLAIMER_PLAN.md` §1c) and cursor pagination. |
 | `GET    /api/v1/publish/datasets/{id}` | 1a | Single dataset full body (draft or published). The CLI's `terraviz get` reads from here. |
 | `POST   /api/v1/publish/datasets` | 1a | Create dataset. Body validated against the JSON schema in `CATALOG_PUBLISHING_TOOLS.md` → "Validation rules"; returns `{ id, slug, upload_targets }`. |
 | `PUT    /api/v1/publish/datasets/{id}` | 1a | Edit metadata. Idempotent. |
@@ -756,13 +774,20 @@ keeping them straight matters because they answer different
 questions and bump on different schedules:
 
 - **URL prefix** (`/api/v1/`, `/api/v2/`) — the *shape* of the
-  request/response envelope. Bumped only for breaking changes
-  that can't be expressed additively.
-- **Payload `schema_version`** — the *content* shape inside an
-  envelope (e.g., what fields a `Dataset` carries). Bumped when
-  fields are added with required semantics, when existing fields
-  change meaning, or when a field is removed; **not bumped** for
-  purely additive optional fields older clients can ignore.
+  request/response envelope. Bumped only for a change to routes or
+  envelopes that a client pinned to the old prefix could not be
+  served at all; a change to the content inside is a version bump
+  under the same prefix, never a new one.
+- **Content version** — each record's `schemaVersion` (the version a
+  reader needs to read it correctly) and each envelope's
+  `schema_version` (the highest record version it carries), which
+  move together. Bumped for a change a reader ignoring it would
+  misread: a field renamed, retyped, removed or changed in meaning,
+  a field that changes how another is read, or a value added to a
+  closed `enum`; **not bumped** for anything a reader ignoring it
+  misreads nothing by, which is published as an optional field so a
+  newer reader still accepts an older node's records. The rule is
+  [`docs/protocol/README.md`](protocol/README.md) §Versioning.
 
 The federation protocol layers on a third axis,
 `protocol_version`, which is documented in
@@ -802,36 +827,42 @@ deliberately rare. The expected sequence:
 
 `/v2/` exists side-by-side with `/v1/` from the moment the
 breakage is real; we never reuse a `/v1/` URL with a different
-shape, and we never delete `/v1/` while peers we know about
+envelope or route shape (content shapes move by version under the
+same URL), and we never delete `/v1/` while peers we know about
 still depend on it.
 
 #### Schema-version bump within a URL version
 
-A `schema_version` bump is the lightweight everyday move. Three
-flavours exist:
+A version bump is the lightweight everyday move. Two cases:
 
-- **Additive (no bump).** New optional field added; older
-  clients ignore it; serialiser emits the field; no version
+- **Additive (no bump).** A change a reader ignoring it misreads
+  nothing by: a new optional field that changes how no other is
+  read, or a new value for an open string field whose readers
+  refuse what they do not know. Serialiser emits it; no version
   change.
-- **Additive-but-meaningful (bump in the federation feed,
-  not in the public read).** New required field that older
-  *federation* subscribers can't safely ignore. The federation
-  feed bumps `schema_version` so old subscribers refuse the
-  payload (per the failure-modes table in
-  [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md));
-  the public read API stays compatible by serving older
-  clients a default for the new field.
-- **Breaking.** A field changes meaning or disappears. This is
-  what triggers a URL bump above; we do not change shape
-  silently within a URL version.
+- **Breaking.** A change a reader ignoring it would misread: a
+  field changes meaning, is retyped or disappears, a field changes
+  how another is read, or a closed `enum` gains a value. The
+  records it touches get the new version and a new `updated_at`;
+  the rest keep theirs; envelopes carry the highest. That
+  version's JSON Schemas are published at `/schema/vN/` beside the
+  earlier ones, with a migration note in
+  `docs/protocol/CHANGELOG.md`. It does not bump the URL prefix.
+  Readers skip a record above the version they know and keep the
+  rest, so a client built for the rule loses only the touched
+  records until it updates. No client in use today is, so the
+  first bump waits until one is.
+  This is the maintainer's rule of 3 December 2026, stated the
+  same way in [`docs/protocol/README.md`](protocol/README.md)
+  §Versioning and
+  [`CATALOG_FEDERATION_PROTOCOL.md`](CATALOG_FEDERATION_PROTOCOL.md)
+  §Protocol versioning. We never change a shape silently.
 
-The well-known document advertises the highest supported
-`schema_version` for each role
-(`schema_versions_supported_public: [1, 2]`,
-`schema_versions_supported_federation: [1, 2]`,
-`schema_versions_supported_publish: [1]`). Each axis can move
-independently — the public read can be ahead of the publisher
-API or vice versa.
+One record shape is published per version, so the public read,
+the federation feed and the publisher API move together: there is
+no per-role version. The well-known document advertises one
+`schema_versions_supported` list, the record versions the node
+reads and may serve (`functions/.well-known/terraviz.json.ts`).
 
 #### CLI compatibility behaviour
 
@@ -847,10 +878,12 @@ subsequent request that returns:
 - `410 Gone` — the CLI errors out with exit code 6 and a
   message pointing at the upgrade path. Scripts and CI runners
   branch on the exit code; humans get the friendly message.
-- An unknown `schema_version` in a response — the CLI errors
-  out with exit code 2 (validation error envelope) and points
-  at the well-known doc's supported-versions list, suggesting
-  a CLI upgrade.
+- A record with an unknown `schemaVersion` — the CLI skips it
+  with a warning naming the version and suggesting an upgrade.
+  A record it was asked for by id is an error, exit code 2
+  (validation error envelope), pointing at the well-known doc's
+  supported-versions list. Not built yet: nothing under `cli/`
+  checks the version.
 
 The CLI itself also advertises its supported version range to
 the server via a `Terraviz-Client-Version` header so
@@ -917,6 +950,40 @@ and an optional MP4 fallback. `datasetLoader.ts` swaps its current
 `fetch('/api/v1/datasets/{id}/manifest')`. Same JSON shape minus
 `dash` (we don't use it) and minus `files[]` for restricted videos
 where signed-URL semantics make a long-lived MP4 link a leak.
+
+A video manifest's `duration` is the clip's length in seconds, as a
+number that is never negative and often has a fraction. **0 means
+unknown**, and a reader must treat it that way. A reader has to
+expect 0 from:
+- a `stream:` asset or a single file;
+- a `vimeo:` asset the proxy gave no usable length for;
+- an `r2:` bundle whose playlists can't state one (a live playlist, or
+  one the node can't parse);
+- an older node;
+- a node whose bucket could not be read just then, which makes the 0
+  temporary. That manifest is served with a 15-second cache
+  (`max-age=15`) instead of the usual five minutes. The header is the
+  only way to tell, so a reader that needs the length should ask
+  again later after any 0.
+
+For a bundle the node hosts itself (`r2:` HLS) it is the bundle's own
+playlists' `#EXTINF`s summed, to the microsecond
+(`functions/api/v1/_lib/hls-duration.ts`). That is the period a web
+output's copies loop on (`src/output/webClock.ts`), which is the
+playlist's total rather than the element's `duration`: once a stream
+has buffered to its end, `duration` is the latest end of every track,
+and measured in Chromium that ran 21 to 40 ms past the sum on the
+bundles carrying AAC. For `vimeo:` it is Vimeo's
+figure, which is whole seconds and so can be up to a second off the
+length a player reads from the stream itself (12 for a clip that plays
+12.1). A reader that loops the clip and needs the two to agree should
+not trust it for a `vimeo:` asset; the exhibit's card does the
+summing for it (`exactDuration`, `readVimeoDuration`), reading the
+Vimeo stream's own playlists. Browsers ignore it, since a player
+reads the length from the playlist. Second Life info scripts from
+before the exhibit's card used it to turn a clip position
+into a date ([`SECOND_LIFE_COMPAT.md`](SECOND_LIFE_COMPAT.md) §7
+item 4).
 
 #### Cutover bridge
 
@@ -1979,8 +2046,10 @@ services.
 **Mitigations:** every server-side fetch passes through a single
 `safeFetch()` helper that:
 - Resolves the hostname before the request and rejects RFC-1918,
-  loopback, link-local, and `0.0.0.0/8` ranges (the existing
-  `/api/legend` does this; codify it).
+  loopback, link-local, and `0.0.0.0/8` ranges. (`/api/legend` no
+  longer relies on this: it fetches only from an allow-list of legend
+  hosts, refuses redirects, and serves raster types only. See
+  `functions/api/legend.ts`.)
 - Rejects redirects to such ranges (re-resolve on each hop).
 - Caps response size and timeout.
 - Has no access to D1/KV/R2 bindings — runs in a subworker or via
@@ -2545,7 +2614,8 @@ specific to backend telemetry:
 Backend telemetry is **always-on operational metric**, not Tier
 A or Tier B. It's never gated by user consent because it
 doesn't observe users — it observes the node itself. The
-existing `KILL_TELEMETRY=1` server-side env still suppresses
+existing server-side kill switch (the `telemetry_enabled` key in
+the `TELEMETRY_KILL_SWITCH` KV namespace) still suppresses
 backend events alongside product events for kill-switch
 parity; the client-side tier setting has no effect on backend
 telemetry because clients don't see it.
@@ -2966,10 +3036,10 @@ becomes a tracking issue.
 | Phase 1b scope is materially larger than the original Phase 1 was. | The internal 1a / 1b split exists specifically to give the team an early-checkpoint demo at the end of 1a (catalog backbone + minimal CLI), so a delay or surprise in 1b's Stream / asset / docent-search work never blocks shipping the more conservative milestone. The 1a exit criterion is independently demoable. |
 | Self-hoster on the free plan hits an unexpected paywall partway through implementation. | The "Free-tier viability" section enumerates every paid-only service and quota the plan touches, with mitigations per phase. Phase 1 is fully free; later phases force Workers Paid ($5/mo) at known points. |
 | D1 catalog query latency at full SOS scale (~600 datasets) | Hot path served from KV snapshot; D1 only on cache miss. KV invalidation on publish. Benchmarked in Phase 1 with the seeded catalog. |
-| Federation cursor drift between peers running different versions | `schema_version` field on every payload; subscribers refuse unknown versions; well-known doc advertises supported range. |
+| Federation cursor drift between peers running different versions | A version on every record and envelope; subscribers skip rows above the version they read, keeping their copies, rather than refusing the page; the well-known doc lists the versions a node reads and serves (`docs/protocol/README.md` §Versioning). |
 | A pending peer DOS-es the handshake endpoint | Bootstrap secret is one-time and short-lived; per-IP rate limit on handshake; pending state doesn't grant feed access. |
 | Restricted-asset signed URLs leak via referrer or browser caching | `Cache-Control: private, no-store` on manifest responses; Stream/R2 URLs themselves are short-lived. |
-| Schema migration across 100s of deployed nodes | All migrations are additive in v1. Breaking changes ship at `/api/v2/`; v1 endpoints stay live during overlap. |
+| Schema migration across 100s of deployed nodes | Most migrations are additive. A change a reader cannot take bumps the version of the records it touches under the same `/api/v1/`; readers skip records above their version and keep the rest (`docs/protocol/README.md` §Versioning). |
 | Tauri offline cache becomes stale relative to the live catalog | Existing download manager already tracks per-dataset state; the new manifest's `updated_at` field lets the desktop app surface "newer version available" cues. |
 | Publisher portal is a security boundary; getting it wrong leaks restricted data | Access enforces the staff perimeter; in Phase 6, OIDC adds a community perimeter with explicit moderation. Audit log is mandatory, not optional. |
 
@@ -3007,9 +3077,10 @@ anyone who wants to see the path the decisions took.
   Default in this draft is "yes, anonymous can see federated
   public datasets," because hiding them defeats the point. Open
   for debate.
-- Whether to ship `/api/v2/` or amend `/api/v1/` for the first
-  schema break. Default: fresh prefix, but the call is held until
-  the break is concrete.
+- ~~Whether to ship `/api/v2/` or amend `/api/v1/` for the first
+  schema break.~~ **Decided 3 December 2026:** content breaks stay
+  at `/api/v1/` with a version bump; a new prefix is for routes and
+  envelopes only (`docs/protocol/README.md` §Versioning).
 
 ---
 

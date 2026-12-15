@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Catalog API fixtures for the smoke tests.
  *
@@ -50,6 +53,8 @@ interface WireDatasetFixture {
     units?: string
     transparentRange?: number
   }
+  /** An operator's data notice (`docs/DATA_DISCLAIMER_PLAN.md`). */
+  dataNotice?: { label: string | null; text: string; lang: string | null; icon: string }
 }
 
 const WORLDWIDE = { n: 90, s: -90, w: -180, e: 180 }
@@ -122,11 +127,144 @@ const DATASETS: WireDatasetFixture[] = [
   },
 ]
 
+/** A dataset carrying GSL's data notice, and a tour that loads it. */
+export const NOTICE_DATASET_ID = 'INTERNAL_NOTICE_SMOKE'
+export const NOTICE_TOUR_ID = 'INTERNAL_NOTICE_TOUR'
+const NOTICE_TOUR_URL = '/api/fixtures/notice-tour.json'
+
+const NOTICE_DATASETS: WireDatasetFixture[] = [
+  {
+    id: NOTICE_DATASET_ID,
+    title: 'Experimental Smoke Forecast',
+    format: 'image/png',
+    dataLink: '/assets/equirect-sample.png',
+    organization: 'NOAA GSL',
+    abstractTxt: 'Near-surface smoke from an experimental research forecast.',
+    tags: ['Atmosphere'],
+    boundingBox: { n: 55, s: 20, w: -130, e: -60 },
+    dataNotice: {
+      label: 'RESEARCH PURPOSES ONLY',
+      text:
+        'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+        'related to the safety of life and property. There is NO GUARANTEE that the data will be updated or ' +
+        'that this product will continue to be available.',
+      lang: 'en',
+      icon: 'research',
+    },
+  },
+  {
+    id: NOTICE_TOUR_ID,
+    title: 'Experimental Smoke Tour',
+    format: 'tour/json',
+    dataLink: NOTICE_TOUR_URL,
+    organization: 'NOAA GSL',
+    abstractTxt: 'A tour that loads the experimental smoke forecast.',
+    tags: ['Tours'],
+  },
+]
+
+/**
+ * The catalog with a noticed dataset and a tour that loads it, ahead of
+ * `base`. Rules match first to last, so the catalog rule here wins for
+ * the data notice's scenes and checks, and every other scene keeps its
+ * catalog, and its baseline, unchanged.
+ */
+export function dataNoticeFixtures(base: FixtureRule[]): FixtureRule[] {
+  return [
+    { url: '/api/v1/catalog', json: { datasets: [...DATASETS, ...NOTICE_DATASETS] } },
+    {
+      url: NOTICE_TOUR_URL,
+      // A tour that does what a real one would to the notice: opens the
+      // info body (`showLegend`, which a desktop-width tour honours) and
+      // lays a wide caption across the bottom of the screen, where the
+      // panel sits.
+      json: {
+        tourTasks: [
+          { loadDataset: { id: NOTICE_DATASET_ID, showLegend: true } },
+          {
+            showRect: {
+              rectID: 'notice-caption',
+              caption: 'Smoke from western wildfires drifts east across the continent.',
+              xPct: 40,
+              yPct: 85,
+              widthPct: 80,
+              heightPct: 30,
+            },
+          },
+          { pauseForInput: '' },
+        ],
+      },
+    },
+    ...base,
+  ]
+}
+
+/**
+ * The output page (`/output/output?dataset=…`) showing the noticed
+ * dataset: its record, its manifest, and a node that allows noticed
+ * datasets there. The page reads the record and the manifest by id
+ * rather than through the catalog, and the manifest's rule comes first
+ * because the record's address is a prefix of it.
+ */
+export function outputNoticeFixtures(): FixtureRule[] {
+  const record = `/api/v1/datasets/${NOTICE_DATASET_ID}`
+  return [
+    {
+      url: `${record}/manifest`,
+      json: { kind: 'image', variants: [], fallback: '/assets/equirect-sample.png' },
+    },
+    { url: record, json: NOTICE_DATASETS[0] },
+    { url: '/api/v1/node-profile', json: { profile: null, features: {}, dataNotices: { output: 'allow' } } },
+  ]
+}
+
+/**
+ * Orbit answering with the noticed dataset, ahead of the notice
+ * catalog. The catalog fixtures' trailing passthrough would otherwise
+ * send both of the turn's reads through the dev server's proxy to the
+ * live node: the search Orbit runs before asking the model (a degraded
+ * answer there skips the model for the local engine, and live titles
+ * can add Load buttons), and the model, whose answer changes from run
+ * to run and may not offer the dataset at all. So the search finds the
+ * noticed dataset, and the model's reply is a canned stream in the
+ * OpenAI-compatible shape `/api/chat/completions` serves. Its words are
+ * a model's, never a translated string; the line under them is what the
+ * scene is for.
+ */
+export function orbitNoticeFixtures(): FixtureRule[] {
+  const chunk = (delta: Record<string, string>, finish: string | null = null): string =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  const body =
+    chunk({ role: 'assistant', content: 'The Experimental Smoke Forecast shows near-surface smoke ' }) +
+    chunk({ content: `from a research forecast over North America. <<LOAD:${NOTICE_DATASET_ID}>>` }) +
+    chunk({}, 'stop') +
+    'data: [DONE]\n\n'
+  const hit = {
+    id: NOTICE_DATASET_ID,
+    title: NOTICE_DATASETS[0]!.title,
+    abstract_snippet: NOTICE_DATASETS[0]!.abstractTxt ?? '',
+    categories: ['Atmosphere'],
+    peer_id: 'local',
+    score: 0.9,
+  }
+  return [
+    { url: '/api/v1/search', json: { datasets: [hit] } },
+    { url: '/api/chat/completions', method: 'POST', contentType: 'text/event-stream', body },
+    ...dataNoticeFixtures(catalogReportFixtures()),
+  ]
+}
+
 /** Route-stub rules for the catalog + tours endpoints. */
 export function catalogFixtures(): FixtureRule[] {
   return [
     { url: '/api/v1/catalog', json: { datasets: DATASETS } },
     { url: '/api/v1/tours', json: { tours: [] } },
+    // Boot reads the node's feature toggles to decide whether Orbit is
+    // offered. Pinned all-enabled (`features: {}` normalizes to every
+    // feature on) so the live node's toggle — reached through the dev
+    // server's `/api` proxy — cannot change what a scene or smoke test
+    // sees. The `orbit-disabled` scene overrides it.
+    { url: '/api/v1/node-profile', json: { profile: null, features: {} } },
   ]
 }
 

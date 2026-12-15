@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tools Menu UI — single wrench-icon button plus a collapsible popover
  * that hosts every map-related toggle, the viewport layout picker,
@@ -37,12 +40,15 @@
  */
 
 import type { ViewportManager, ViewLayout } from '../services/viewportManager'
-import { updateMapControlsPosition } from './mapControlsUI'
+import type { MapRenderer } from '../services/mapRenderer'
+import { updateMapControlsPosition, watchInfoPanelForMapControls } from './mapControlsUI'
 import { openPrivacyUI } from './privacyUI'
 import { openAnalyzeUI } from './analyzeUI'
 import { openPlaylistManager } from './playlistUI'
 import { emit } from '../analytics'
 import { setBordersVisible } from '../utils/viewPreferences'
+import { maxVideoPanels } from '../utils/deviceCapability'
+import type { FullscreenController } from '../services/windowChrome'
 import {
   loadUiScale,
   nearestPreset,
@@ -68,6 +74,7 @@ import {
 } from '../i18n'
 import { saveLocalePref } from '../i18n/persistence'
 import { escapeAttr, escapeHtml } from './domUtils'
+import type { DataNotice } from '../types/data-notice'
 
 /** Fire a `settings_changed` event for a toggle/action in the Tools
  * popover. `key` is the logical name (labels / borders / etc.) and
@@ -83,8 +90,23 @@ function emitSetting(key: string, valueClass: string): void {
  *  test environments leave as `undefined` rather than `null`) so
  *  the rest of the file doesn't have to repeat the falsy check. */
 function isFullscreen(): boolean {
-  return Boolean(document.fullscreenElement)
+  // The controller first, because on desktop it is the only one that
+  // knows: a *native* fullscreen window leaves `document.fullscreenElement`
+  // null, so reading the DOM alone would leave the button showing
+  // "enter fullscreen" over an already-fullscreen window.
+  return controller ? controller.isFullscreen() : Boolean(document.fullscreenElement)
 }
+
+/**
+ * The window-chrome controller, once a host has wired one.
+ *
+ * Module-scoped rather than threaded through, because
+ * `syncFullscreenButton` is called from a `fullscreenchange` listener
+ * registered once for the life of the document — it has no closure to
+ * read from, and giving it one would mean re-registering that listener
+ * on every re-init.
+ */
+let controller: FullscreenController | null = null
 
 /** Toggle the document into / out of fullscreen via the standard
  *  Fullscreen API. Errors (autoplay-policy denial, browser
@@ -92,6 +114,12 @@ function isFullscreen(): boolean {
  *  its current state and the `fullscreenchange` event never fires,
  *  so `syncFullscreenButton` doesn't have anything to do. */
 async function toggleFullscreen(): Promise<void> {
+  // The controller already absorbs a refusal and reports what the
+  // window actually is, so there is nothing to catch around it.
+  if (controller) {
+    await controller.toggle()
+    return
+  }
   try {
     if (isFullscreen()) {
       await document.exitFullscreen()
@@ -148,6 +176,20 @@ export interface ToolsMenuCallbacks {
   onToggleDatasetInfo?: (visible: boolean) => void
   /** User toggled legend visibility. */
   onToggleLegend?: (visible: boolean) => void
+  /**
+   * The window's fullscreen state (`docs/MULTI_MONITOR_PLAN.md` §3.6).
+   *
+   * The toolbar button below predates this and drove
+   * `document.requestFullscreen` directly. That covers a browser and is
+   * half the answer in a packaged app: it makes the *webview*
+   * fullscreen while leaving the native title bar and border in place,
+   * both of which land in the signal when an operator captures the
+   * control display. When a controller is supplied it owns the toggle
+   * instead, pairing fullscreen with `setDecorations` and persisting
+   * the choice; without one the old path stands, which is what the web
+   * build still uses.
+   */
+  fullscreen?: FullscreenController
   /** User clicked Credits — open the credits / attribution
    *  dialog. The Tools menu hands its always-visible toggle
    *  button as `trigger` so the credits panel can restore focus
@@ -155,12 +197,26 @@ export interface ToolsMenuCallbacks {
    *  closePopover() before the dialog opens, so it isn't a
    *  reliable focus target). */
   onOpenCredits?: (trigger: HTMLElement) => void
+  /**
+   * User clicked Outputs — open the multi-monitor Outputs panel
+   * (`docs/MULTI_MONITOR_PLAN.md` rung 9).
+   *
+   * Absent renders no entry at all, which is how the web build stays
+   * unchanged: outputs are desktop-only, and `main.ts` supplies this
+   * only when the boot handle reports itself available. Same shape as
+   * `onOpenCredits` — the callback's presence *is* the feature gate, so
+   * there is no second place for the two to disagree.
+   */
+  onOpenOutputs?: (trigger: HTMLElement) => void
   /** Announce something for screen readers. */
   announce?: (message: string) => void
   /** Get the currently loaded dataset (used by the Share action).
    *  `slug` is what makes the copied link read as
-   *  `/dataset/north-america-smoke` rather than a bare ULID. */
-  getCurrentDataset: () => { id: string; title: string; slug?: string } | null
+   *  `/dataset/north-america-smoke` rather than a bare ULID, and
+   *  `dataNotice` puts the notice's label in the message
+   *  (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4c): named here so a host
+   *  that narrows the object it returns cannot drop it unseen. */
+  getCurrentDataset: () => { id: string; title: string; slug?: string; dataNotice?: DataNotice | null } | null
 }
 
 /** Open/close state for the popover. Tracked here because DOM tests
@@ -174,6 +230,10 @@ export function initToolsMenu(
   viewports: ViewportManager,
   callbacks: ToolsMenuCallbacks = { getCurrentDataset: () => null },
 ): void {
+  // The terrain button's markup starts off, so the choice does too.
+  // Before the early return, so a rebuild with no host cannot keep a
+  // choice from an earlier one.
+  terrainChoice = false
   const container = document.getElementById('map-controls')
   if (!container) return
 
@@ -185,8 +245,12 @@ export function initToolsMenu(
 
   const gateMeetOrbit = isTauri()
 
-  const { onSetLayout, onOpenBrowse, onOpenOrbitSettings, onToggleDatasetInfo, onToggleLegend, onOpenCredits, announce } = callbacks
+  const { onSetLayout, onOpenBrowse, onOpenOrbitSettings, onToggleDatasetInfo, onToggleLegend, onOpenCredits, onOpenOutputs, announce } = callbacks
   const currentLayout = viewports.getLayout()
+  // A phone cannot hold four video decoders — the third crashes the tab
+  // while still loading (terraviz#230) — so the option is turned off
+  // rather than offered and then quietly reduced under the user.
+  const fourGlobeAllowed = maxVideoPanels() >= 4
 
   // Resolve the current UI scale (precedence: localStorage → env →
   // 1.0) so the radio's initial active button matches what's
@@ -269,10 +333,11 @@ export function initToolsMenu(
           <span class="tools-menu-item-label">${tHtml('tools.toggles.autoRotate')}</span>
         </button>
         <div class="tools-menu-subsep" aria-hidden="true"></div>
-        <button type="button" class="tools-menu-item active" id="tools-menu-info" aria-pressed="true">
+        <button type="button" class="tools-menu-item active" id="tools-menu-info" aria-pressed="true" title="${tAttr('tools.toggles.datasetInfo.hint')}" aria-describedby="tools-menu-info-hint">
           <span class="tools-menu-item-check" aria-hidden="true"></span>
           <span class="tools-menu-item-label">${tHtml('tools.toggles.datasetInfo')}</span>
         </button>
+        <span id="tools-menu-info-hint" hidden>${tHtml('tools.toggles.datasetInfo.hint')}</span>
         <button type="button" class="tools-menu-item active" id="tools-menu-legend" aria-pressed="true">
           <span class="tools-menu-item-check" aria-hidden="true"></span>
           <span class="tools-menu-item-label">${tHtml('tools.toggles.legend')}</span>
@@ -309,7 +374,7 @@ export function initToolsMenu(
           <button type="button" class="tools-menu-layout-btn${currentLayout === '1' ? ' active' : ''}" id="tools-menu-layout-1" aria-pressed="${currentLayout === '1'}" title="${tAttr('tools.layout.single')}">1</button>
           <button type="button" class="tools-menu-layout-btn${currentLayout === '2h' ? ' active' : ''}" id="tools-menu-layout-2h" aria-pressed="${currentLayout === '2h'}" title="${tAttr('tools.layout.twoHorizontal')}">2&#x2194;</button>
           <button type="button" class="tools-menu-layout-btn${currentLayout === '2v' ? ' active' : ''}" id="tools-menu-layout-2v" aria-pressed="${currentLayout === '2v'}" title="${tAttr('tools.layout.twoVertical')}">2&#x2195;</button>
-          <button type="button" class="tools-menu-layout-btn${currentLayout === '4' ? ' active' : ''}" id="tools-menu-layout-4" aria-pressed="${currentLayout === '4'}" title="${tAttr('tools.layout.four')}">4</button>
+          <button type="button" class="tools-menu-layout-btn${currentLayout === '4' ? ' active' : ''}" id="tools-menu-layout-4" aria-pressed="${currentLayout === '4'}"${fourGlobeAllowed ? '' : ' aria-disabled="true"'} title="${tAttr(fourGlobeAllowed ? 'tools.layout.four' : 'tools.layout.four.unavailable')}" aria-label="${tAttr(fourGlobeAllowed ? 'tools.layout.four' : 'tools.layout.four.unavailable')}">4</button>
         </div>
       </section>
       <section class="tools-menu-section" aria-label="${tAttr('tools.section.actions.aria')}">
@@ -330,7 +395,15 @@ export function initToolsMenu(
           <span class="tools-menu-item-label">${tHtml('tools.actions.playlists')}</span>
         </button>
       </section>
-      <section class="tools-menu-section" aria-label="${tAttr('tools.section.orbit.aria')}">
+      ${onOpenOutputs ? `
+      <section class="tools-menu-section" aria-label="${tAttr('tools.section.outputs.aria')}">
+        <h4 class="tools-menu-section-title">${tHtml('tools.section.outputs')}</h4>
+        <button type="button" class="tools-menu-item" id="tools-menu-outputs">
+          <span class="tools-menu-item-check" aria-hidden="true"></span>
+          <span class="tools-menu-item-label">${tHtml('tools.actions.outputs')}</span>
+        </button>
+      </section>` : ''}
+      <section class="tools-menu-section tools-menu-section-orbit" aria-label="${tAttr('tools.section.orbit.aria')}">
         <h4 class="tools-menu-section-title">${tHtml('tools.section.orbit')}</h4>
         <button type="button" class="tools-menu-item" id="tools-menu-orbit-settings">
           <span class="tools-menu-item-check" aria-hidden="true"></span>
@@ -399,6 +472,14 @@ export function initToolsMenu(
     closePopover()
     void toggleFullscreen()
   })
+  // Adopted before the first sync, so the button's initial label
+  // reflects a window the kiosk flag or a restored preference may
+  // already have made fullscreen.
+  controller = callbacks.fullscreen ?? null
+  // Through the controller when there is one: F11 and the kiosk flag
+  // change the *native* window without firing `fullscreenchange`, so
+  // the DOM event alone would leave the button stale after either.
+  controller?.onChange(syncFullscreenButton)
   if (!document.body.dataset.toolsMenuFullscreenWired) {
     document.body.dataset.toolsMenuFullscreenWired = 'true'
     document.addEventListener('fullscreenchange', syncFullscreenButton)
@@ -431,8 +512,10 @@ export function initToolsMenu(
       }
     })
     // Keep the Tools bar positioned above the playback transport
-    // on window resize / orientation change.
+    // on window resize / orientation change, and above a data notice
+    // as the info panel changes.
     window.addEventListener('resize', updateMapControlsPosition)
+    watchInfoPanelForMapControls()
   }
 
   // --- View toggles ---
@@ -539,15 +622,38 @@ export function initToolsMenu(
   })
 
   terrainBtn.addEventListener('click', () => {
+    // The button, the announcement and the setting report what the
+    // primary globe drew, never what was asked for: `toggleTerrain`
+    // refuses until the map's style has parsed, and the button once
+    // turned on regardless, over a flat globe.
+    //
+    // `next` comes from the button, what the person last heard, rather
+    // than from `terrainChoice`. They differ only after a promoted
+    // primary could not take the choice; then the press either is
+    // refused again or applies and tells the person what it drew.
     const next = !terrainBtn.classList.contains('active')
-    for (const r of viewports.getAll()) {
-      // toggleTerrain is not on the GlobeRenderer interface yet — cast
-      // through the underlying MapRenderer which implements it.
-      ;(r as unknown as { toggleTerrain?: (v: boolean) => void }).toggleTerrain?.(next)
+    const primary = viewports.getPrimary()
+    const drawn = primary?.toggleTerrain(next) ?? false
+    setButtonState(terrainBtn, drawn)
+    if (drawn !== next) {
+      // Nothing changed, so nothing is reported as changed, and the
+      // siblings stay as they are, in step with the primary. A globe
+      // whose graphics were reset will not recover without a reload,
+      // so it gets its panel's notice rather than "try again".
+      announce?.(primary?.hasLostGraphics()
+        ? panelNotice(viewports.getAll(), primary, t('viewport.panel.displayLost'))
+        : t('tools.announce.terrain.notReady'))
+      return
     }
-    setButtonState(terrainBtn, next)
-    emitSetting('terrain', next ? 'on' : 'off')
-    announce?.(t(next ? 'tools.announce.terrain.on' : 'tools.announce.terrain.off'))
+    terrainChoice = next
+    // A sibling whose style has not parsed yet refuses too. It is a
+    // panel still being built, and it reads the choice when its style
+    // parses (`seedPanelTerrain`), so it catches up.
+    for (const r of viewports.getAll()) {
+      if (r !== primary) r.toggleTerrain(next)
+    }
+    emitSetting('terrain', drawn ? 'on' : 'off')
+    announce?.(t(drawn ? 'tools.announce.terrain.on' : 'tools.announce.terrain.off'))
   })
 
   autoRotateBtn.addEventListener('click', () => {
@@ -593,10 +699,10 @@ export function initToolsMenu(
       announce?.(t('tools.announce.noDatasetToShare'))
       return
     }
-    const { shareDataset, buildDatasetShareUrl } = await import('../services/shareService')
+    const { shareDataset, buildDatasetShareText, buildDatasetShareUrl } = await import('../services/shareService')
     const shared = await shareDataset({
       title: dataset.title,
-      text: t('tools.share.text', { title: dataset.title }),
+      text: buildDatasetShareText(dataset),
       url: buildDatasetShareUrl(dataset),
     })
     if (shared) announce?.(t('tools.announce.shared'))
@@ -630,6 +736,18 @@ export function initToolsMenu(
     })
   }
 
+  if (onOpenOutputs) {
+    const outputsBtn = document.getElementById('tools-menu-outputs') as HTMLButtonElement | null
+    outputsBtn?.addEventListener('click', () => {
+      closePopover()
+      // The always-visible toggle button, not the menu item: closePopover
+      // has just hidden the item, so it cannot take focus back when the
+      // panel closes. Same reasoning as Credits above.
+      onOpenOutputs(toggleBtn)
+      announce?.(t('tools.announce.outputsOpened'))
+    })
+  }
+
   const analyzeBtn = document.getElementById('tools-menu-analyze') as HTMLButtonElement | null
   analyzeBtn?.addEventListener('click', () => {
     closePopover()
@@ -655,6 +773,11 @@ export function initToolsMenu(
     }
     for (const [layout, btn] of layoutBtns) {
       btn.addEventListener('click', () => {
+        // `aria-disabled` keeps the control focusable so its reason is
+        // reachable, which means the click still arrives and has to be
+        // refused here. Silently: the label already says why, and
+        // announcing a refusal on every press would nag.
+        if (btn.getAttribute('aria-disabled') === 'true') return
         onSetLayout(layout)
         for (const [l, b] of layoutBtns) {
           const active = l === layout
@@ -731,16 +854,106 @@ function setButtonState(btn: HTMLElement, active: boolean): void {
   btn.setAttribute('aria-pressed', String(active))
 }
 
+// --- Terrain beyond the button's own click ---
+//
+// The terrain button reports what the primary globe draws. These keep
+// that true where something other than a click changes the panels:
+// a panel added by a layout change, a panel promoted to primary, and
+// Home. They live here rather than in main.ts so the button's rule is
+// written once, and so they can be tested (main.ts exports nothing).
+
+/**
+ * Whether the visitor wants terrain, kept apart from the button, which
+ * reports what the primary draws. The two differ only while the primary
+ * cannot draw terrain, and that panel must not decide for the others.
+ * Set by an applied press and by Home, never from an assumption: there
+ * is deliberately no `terrain` in `syncToolsMenuState`.
+ */
+let terrainChoice = false
+
+/** A panel's notice as the panel itself speaks it (`viewportManager`'s
+ *  `speakNotice`): named by number when there are several globes, so a
+ *  notice about one is not heard as being about them all. */
+function panelNotice(all: readonly MapRenderer[], panel: MapRenderer, notice: string): string {
+  return all.length > 1
+    ? t('viewport.panel.notice', { index: all.indexOf(panel) + 1, notice })
+    : notice
+}
+
+function terrainButton(): HTMLElement | null {
+  return document.getElementById('tools-menu-terrain')
+}
+
+/**
+ * Give a panel just built by a layout change the visitor's terrain
+ * choice once its style has parsed, which is all terrain needs and
+ * comes a frame after the map is made (`MapRenderer.toggleTerrain`).
+ * The choice is read then rather than now, so a press in between, which
+ * this panel refused, reaches it, whichever way the press went. Not on
+ * `load`, which waits for every source and never comes when the
+ * basemap host hangs, leaving the panel flat beside panels that are not.
+ *
+ * Only for a panel built in the same task: one whose style has already
+ * parsed would never see the event.
+ */
+export function seedPanelTerrain(renderer: MapRenderer, viewports: ViewportManager): void {
+  renderer.getMap()?.once('style.load', () => {
+    const drawn = renderer.toggleTerrain(terrainChoice)
+    // Promoted before its style parsed, it is the primary now, and the
+    // button reports the primary.
+    const btn = terrainButton()
+    if (btn && viewports.getPrimary() === renderer) setButtonState(btn, drawn)
+  })
+}
+
+/**
+ * A panel just promoted to primary is given the visitor's choice, and
+ * the button then shows what it draws, silently: the change is not one
+ * the person made, and a panel that cannot draw terrain (its graphics
+ * were reset) has already said so. The choice is kept, so promoting a
+ * healthy panel afterwards gives it terrain again rather than taking
+ * the refusing panel's "off" to every globe; meanwhile the other panels
+ * keep drawing what they drew.
+ */
+export function syncTerrainToPrimary(viewports: ViewportManager): void {
+  const btn = terrainButton()
+  const primary = viewports.getPrimary()
+  if (!btn || !primary) return
+  setButtonState(btn, primary.toggleTerrain(terrainChoice))
+}
+
+/** Set the button from what the primary globe draws now, silently:
+ *  for a change the person did not make, such as the primary losing
+ *  its graphics. The visitor's choice is kept, as on promotion. */
+export function syncTerrainButton(viewports: ViewportManager): void {
+  const btn = terrainButton()
+  if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
+}
+
+/** Home: terrain off on every panel, and the button set from what the
+ *  primary then draws rather than assuming the reset took. Silent, as
+ *  the rest of Home's reset of the view toggles is. */
+export function resetTerrain(viewports: ViewportManager): void {
+  terrainChoice = false
+  for (const r of viewports.getAll()) r.toggleTerrain(false)
+  const btn = terrainButton()
+  if (btn) setButtonState(btn, viewports.getPrimary()?.isTerrainEnabled() ?? false)
+}
+
 /**
  * Sync the toolbar button states to explicit values. Called by
- * main.ts after tours, goHome, layout changes, or when loading
+ * main.ts after goHome, when auto-rotate stops, and when loading
  * persisted view preferences so the toolbar reflects the actual
  * renderer + preferences state.
+ *
+ * Not terrain: its button reports what the primary globe draws, which
+ * a caller's value could only assume. `resetTerrain`,
+ * `syncTerrainToPrimary` and the button's own press set it from what
+ * the globe did.
  */
 export function syncToolsMenuState(state: {
   labels?: boolean
   borders?: boolean
-  terrain?: boolean
   autoRotate?: boolean
   datasetInfo?: boolean
   legend?: boolean
@@ -752,10 +965,6 @@ export function syncToolsMenuState(state: {
   if (state.borders !== undefined) {
     const btn = document.getElementById('tools-menu-borders')
     if (btn) setButtonState(btn, state.borders)
-  }
-  if (state.terrain !== undefined) {
-    const btn = document.getElementById('tools-menu-terrain')
-    if (btn) setButtonState(btn, state.terrain)
   }
   if (state.autoRotate !== undefined) {
     const btn = document.getElementById('tools-menu-autorotate')

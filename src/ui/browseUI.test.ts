@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { escapeHtml, escapeAttr, showBrowseUI, hideBrowseUI, notifyBrowseOpened, refreshBrowseNewSinceBadge, type BrowseCallbacks } from './browseUI'
 import { recordVisit, resetVisitsForTests, LAST_SESSION_STORAGE_KEY } from '../services/visitMemory'
@@ -5,6 +8,26 @@ import type { Dataset } from '../types'
 import { resetForTests, __peek } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { hashQuery } from '../analytics/hash'
+import { fetchApprovedEvents, resetEventsCacheForTests } from '../services/eventsService'
+
+// showBrowseUI fetches the approved current events, fire-and-forget, and
+// the client caches the answer for 60 s. Fill that cache before every
+// test, from a stub, so the read never leaves the test or outlives one.
+// Per test, not per file: 60 s is wall-clock time (or a fake clock a
+// test advances), and a cache that expired mid-file would send the read
+// again from whichever test was running.
+beforeEach(async () => {
+  resetEventsCacheForTests()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ events: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  )
+  await fetchApprovedEvents()
+  expect(fetchSpy).toHaveBeenCalledOnce()
+  fetchSpy.mockRestore()
+})
 
 // Mock dataService — used only for isVideoDataset check in card rendering
 vi.mock('../services/dataService', () => ({
@@ -258,6 +281,44 @@ describe('showBrowseUI', () => {
     expect(card).not.toBeNull()
     expect(card.dataset.id).toBe('ds-123')
     expect(card.getAttribute('aria-label')).toBe('Ocean Temp')
+  })
+
+  it('writes a card thumbnail with `&` escaped, and drops one that is not http(s)', () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const thumb = 'https://example.com/t.png?a=1&amp;b=2'
+    showBrowseUI([
+      makeDataset({ id: 'ds-a', title: 'A', thumbnailLink: thumb }),
+      // eslint-disable-next-line no-script-url
+      makeDataset({ id: 'ds-b', title: 'B', thumbnailLink: 'javascript:alert(1)' }),
+    ], makeCallbacks())
+
+    const cardA = document.querySelector('.browse-card[data-id="ds-a"]')!
+    const cardB = document.querySelector('.browse-card[data-id="ds-b"]')!
+    expect(cardA.querySelector('.browse-card-thumb')?.getAttribute('src')).toBe(thumb)
+    expect(cardB).not.toBeNull()
+    expect(cardB.querySelector('.browse-card-thumb')).toBeNull()
+  })
+
+  it("shows a data notice's label on the card and its full text in the details", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    showBrowseUI([
+      makeDataset({ id: 'smoke', title: 'HRRR Smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst', title: 'Ocean Temp' }),
+    ], makeCallbacks())
+
+    const smoke = document.querySelector<HTMLElement>('.browse-card[data-id="smoke"]')!
+    expect(smoke.getAttribute('aria-label')).toBe('HRRR Smoke, notice: RESEARCH PURPOSES ONLY')
+    const marker = smoke.querySelector('.browse-card-notice')!
+    // On the card itself, not inside the details a collapsed card hides.
+    expect(marker.closest('.browse-card-details')).toBeNull()
+    expect(marker.textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(smoke.querySelector('.browse-card-details .browse-card-notice-text')?.textContent)
+      .toBe('For research purposes only.')
+
+    const sst = document.querySelector<HTMLElement>('.browse-card[data-id="sst"]')!
+    expect(sst.getAttribute('aria-label')).toBe('Ocean Temp')
+    expect(sst.querySelector('.data-notice-marker, .data-notice-card-text')).toBeNull()
   })
 
   it('renders multi-select category chips from the tags field (no "All" sentinel)', () => {

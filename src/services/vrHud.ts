@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Floating in-VR HUD — a small panel with dataset title, play/pause
  * button, and exit-VR button. Rendered as a `CanvasTexture` on a
@@ -14,6 +17,7 @@
  */
 
 import type * as THREE from 'three'
+import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
 const HUD_WIDTH = 0.6
@@ -63,7 +67,11 @@ const BUTTON_LAYOUT = {
   // 0.28-0.64 is the dataset title — non-interactive.
 } as const
 
-export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr'
+/** `notice` is a press on the data notice bar (`vrDataNotice.ts`),
+ *  which opens or closes the full text; `notice-next` a press on the
+ *  open text panel, which turns to its next page or, on the last,
+ *  closes it. */
+export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next'
 
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
@@ -97,6 +105,21 @@ export interface VrHudState {
    * which case the title keeps the full width it has today.
    */
   probeReadout?: string | null
+  /**
+   * Short warning under the title — set while the globe shows the
+   * placeholder Earth because the dataset failed to load or the
+   * loading scene gave up waiting, so the grey globe isn't mistaken
+   * for the data. The readout takes the slot when both are set.
+   * While it is set, the data notice bar is hidden: a placeholder globe
+   * is not the data the notice describes.
+   */
+  notice?: string | null
+  /**
+   * The operators' data notices on the globes (`vrNoticeEntries`), the
+   * primary's first: drawn on a bar under the HUD whose press opens
+   * the full text above it. Empty or absent draws no bar.
+   */
+  dataNotices?: readonly VrNoticeEntry[]
 }
 
 export interface VrHudHandle {
@@ -111,6 +134,26 @@ export interface VrHudHandle {
    * `Raycaster.intersectObject(mesh)` result.
    */
   hitTest(uv: { x: number; y: number }): VrHudAction | null
+  /**
+   * The data notice bar while it shows, and its text panel while open,
+   * none while the HUD itself is hidden (the loading scene). Children
+   * of `mesh`, so they follow it; raycast them as well as `mesh`, and
+   * map a hit with `hitTestNotice`.
+   */
+  noticeTargets(): THREE.Mesh[]
+  /** The action for a press on one of `noticeTargets`: `notice` for the
+   *  bar, `notice-next` for the panel. */
+  hitTestNotice(object: THREE.Object3D): VrHudAction | null
+  /** Opens or closes the data notice's text panel. */
+  toggleNotice(): void
+  /** Turns the open text panel to its next page, or closes it. */
+  advanceNotice(): void
+  /** How far below the HUD's bottom edge the notice bar reaches, with a
+   *  margin: move what sits under the HUD down by this. 0 with no bar. */
+  noticeBarDrop(): number
+  /** Keeps the text panel's bottom edge at least `y` metres above the
+   *  HUD's centre, clear of the AR Place button. */
+  setNoticePanelFloor(y: number): void
   dispose(): void
 }
 
@@ -247,7 +290,8 @@ function drawCanvas(
   // supplies one, so every existing dataset keeps the centred
   // full-height title it has today.
   const readout = state.probeReadout
-  ctx.fillText(title, titleCenterX, readout ? h / 2 - 26 : h / 2)
+  const notice = readout ? null : state.notice
+  ctx.fillText(title, titleCenterX, readout || notice ? h / 2 - 26 : h / 2)
   if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
@@ -256,6 +300,16 @@ function drawCanvas(
       value = value.slice(0, -2) + '…'
     }
     ctx.fillText(value, titleCenterX, h / 2 + 30)
+  } else if (notice) {
+    // Same slot as the readout, in the warning colour and the title's
+    // proportional face — it's prose, not a number.
+    ctx.fillStyle = '#e0a23c' // --color-warning fallback
+    ctx.font = '500 38px system-ui, -apple-system, sans-serif'
+    let text = notice
+    while (ctx.measureText(text).width > titleMaxWidth && text.length > 4) {
+      text = text.slice(0, -2) + '…'
+    }
+    ctx.fillText(text, titleCenterX, h / 2 + 30)
   }
 
   // --- Browse button (three horizontal bars, "list" glyph) ---
@@ -351,6 +405,11 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
   mesh.position.set(HUD_POSITION.x, HUD_POSITION.y, HUD_POSITION.z)
   mesh.renderOrder = 10
 
+  // The data notice's bar and panel ride on the HUD, so they follow it
+  // wherever the session places it and face the visitor with it.
+  const dataNotice = createVrDataNotice(THREE_, HUD_HEIGHT)
+  mesh.add(dataNotice.bar, dataNotice.panel)
+
   // Mutable state; the canvas redraw is idempotent, so tracking the
   // current state here means setState() can skip redraws when nothing
   // changed (cheap but a nice win during typical playback).
@@ -376,6 +435,9 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
     mesh,
 
     setState(state) {
+      // Before the HUD's own check: the bar keeps its own, and has to
+      // follow the data-missing warning even when nothing else changed.
+      dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice))
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
         state.isPlaying !== currentState.isPlaying ||
@@ -383,7 +445,9 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
         state.isMuted !== currentState.isMuted ||
         state.panelCount !== currentState.panelCount ||
         state.primaryIndex !== currentState.primaryIndex ||
-        state.browseOpen !== currentState.browseOpen
+        state.browseOpen !== currentState.browseOpen ||
+        (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
+        (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state
       redraw()
@@ -415,7 +479,30 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       return null
     },
 
+    noticeTargets: () => (mesh.visible ? dataNotice.targets() : []),
+
+    hitTestNotice(object) {
+      if (object === dataNotice.bar) return 'notice'
+      if (object === dataNotice.panel) return 'notice-next'
+      return null
+    },
+
+    toggleNotice() {
+      dataNotice.toggle()
+    },
+
+    advanceNotice() {
+      dataNotice.advance()
+    },
+
+    noticeBarDrop: () => (mesh.visible ? dataNotice.dropBelowHud() : 0),
+
+    setNoticePanelFloor(y) {
+      dataNotice.setPanelFloor(y)
+    },
+
     dispose() {
+      dataNotice.dispose()
       texture.dispose()
       material.dispose()
       geometry.dispose()

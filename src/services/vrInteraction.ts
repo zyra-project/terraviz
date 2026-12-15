@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * VR controller interaction layer.
  *
@@ -459,6 +462,39 @@ export function createVrInteraction(
   const dragScratchPos = new THREE_.Vector3()
   const dragScratchQuat = new THREE_.Quaternion()
   const dragScratchOffset = new THREE_.Vector3()
+
+  /**
+   * Touch drag-scroll state for the browse panel. Phones have no
+   * thumbstick, so the list is scrolled by pressing on it and
+   * dragging. Three phases:
+   *
+   *   - `idle` — no drag.
+   *   - `pending` — a touch selectstart landed on the list viewport
+   *     of a list that can scroll (`browse.canDragScrollAt`); we wait
+   *     to see if it becomes a drag (movement past the threshold) or
+   *     a clean tap. Pending lets a tap still select a dataset.
+   *   - `scroll` — movement exceeded the threshold; the gesture is a
+   *     drag-scroll. Any armed card select is cancelled so dragging
+   *     on a card scrolls instead of selecting.
+   *
+   * Only inputs without a thumbstick open a pending drag (see
+   * `isTouchInput`). A Quest trigger pull routinely rotates the
+   * controller by ~1°, which at arm's length crosses the threshold,
+   * so letting controllers in would turn ordinary clicks into
+   * zero-length scrolls. Controllers keep thumbstick scroll + click.
+   */
+  type BrowseDragState =
+    | { kind: 'idle' }
+    | { kind: 'pending'; controllerIndex: 0 | 1; startUv: THREE.Vector2 }
+    | { kind: 'scroll'; controllerIndex: 0 | 1 }
+  let browseDrag: BrowseDragState = { kind: 'idle' }
+  /**
+   * Movement (in panel-UV units) before a press is treated as a drag
+   * rather than a tap. ~0.02 ≈ 12 px on a 600-px-tall canvas — small
+   * enough that an intentional drag registers immediately, large
+   * enough that a slightly jittery tap still selects.
+   */
+  const BROWSE_DRAG_THRESHOLD = 0.02
   /** Per-controller "ray is currently on the browse panel" — drives thumbstick scroll. */
   const rayOnBrowse: boolean[] = [false, false]
   /**
@@ -536,10 +572,29 @@ export function createVrInteraction(
     return true
   }
 
+  /** The tour strip's action under a ray hit on it, or null on a gap
+   *  between its buttons. */
+  function tourStripAction(hit: THREE.Intersection | undefined): VrTourControlsAction | null {
+    if (!hit?.uv) return null
+    return ctx.tourControls.hitTest({ x: hit.uv.x, y: hit.uv.y })
+  }
+
+  /**
+   * Tour controls — checked before place button so the strip is
+   * tappable even if the place reticle happens to overlap it in the
+   * user's view. Gated by `isVisible()` so non-tour sessions skip the
+   * extra raycast entirely. Reads the raycaster `pickHit` has aimed.
+   */
+  function tourControlHit(): { kind: 'tour-control'; action: VrTourControlsAction } | null {
+    if (!ctx.tourControls.isVisible()) return null
+    const action = tourStripAction(raycaster.intersectObject(ctx.tourControls.mesh, false)[0])
+    return action ? { kind: 'tour-control', action } : null
+  }
+
   function pickHit(controller: THREE.XRTargetRaySpace):
     | { kind: 'hud'; action: VrHudAction }
-    | { kind: 'browse'; action: VrBrowseAction }
-    | { kind: 'browse-scroll' }
+    | { kind: 'browse'; action: VrBrowseAction; uv: THREE.Vector2 }
+    | { kind: 'browse-scroll'; uv: THREE.Vector2 }
     | { kind: 'tour-control'; action: VrTourControlsAction }
     | { kind: 'tour-overlay'; action: VrTourInteractiveAction }
     | { kind: 'overlay-drag'; overlayId: string; mesh: THREE.Mesh }
@@ -554,36 +609,39 @@ export function createVrInteraction(
       if (action) return { kind: 'hud', action }
     }
 
+    // The data notice (`vrDataNotice.ts`), taken before browse because
+    // both its meshes draw over the browse panel and neither is depth
+    // tested, so a press where they overlap is what the eye sees there:
+    // the open text panel (render order 11) over everything, the bar
+    // (10, against browse's 9) after only the tour strip, which the
+    // session keeps below the bar and which keeps a press the two could
+    // share. So the order is circular where all three meet (bar over
+    // browse, strip over bar, browse over strip), which the session's
+    // placement keeps from arising.
+    const noticeTargets = ctx.hud.noticeTargets()
+    const noticeHit = noticeTargets.length > 0 ? raycaster.intersectObjects(noticeTargets, false)[0] : undefined
+    const noticeAction = noticeHit ? ctx.hud.hitTestNotice(noticeHit.object) : null
+    if (noticeAction === 'notice-next') return { kind: 'hud', action: noticeAction }
+    if (noticeAction) return tourControlHit() ?? { kind: 'hud', action: noticeAction }
+
     // Browse panel — checked before globe so the user can interact
     // with the panel even when it overlaps the globe from their angle.
     if (ctx.browse.isVisible()) {
       const browseHits = raycaster.intersectObject(ctx.browse.mesh, false)
-      if (browseHits.length > 0 && browseHits[0].uv) {
-        const action = ctx.browse.hitTest({
-          x: browseHits[0].uv.x,
-          y: browseHits[0].uv.y,
-        })
-        if (action) return { kind: 'browse', action }
+      const uv = browseHits[0]?.uv
+      if (uv) {
+        // UV goes back to the caller, like the globe hit below, so a
+        // touch press can open a drag-scroll without re-raycasting.
+        const action = ctx.browse.hitTest(uv)
+        if (action) return { kind: 'browse', action, uv }
         // Ray hit the panel but not a button/card — still counts as
         // a browse hit for scroll purposes.
-        return { kind: 'browse-scroll' }
+        return { kind: 'browse-scroll', uv }
       }
     }
 
-    // Tour controls — checked before place button so the strip is
-    // tappable even if the place reticle happens to overlap it in
-    // the user's view. Gated by `isVisible()` so non-tour sessions
-    // skip the extra raycast entirely.
-    if (ctx.tourControls.isVisible()) {
-      const tourHits = raycaster.intersectObject(ctx.tourControls.mesh, false)
-      if (tourHits.length > 0 && tourHits[0].uv) {
-        const action = ctx.tourControls.hitTest({
-          x: tourHits[0].uv.x,
-          y: tourHits[0].uv.y,
-        })
-        if (action) return { kind: 'tour-control', action }
-      }
-    }
+    const tourHit = tourControlHit()
+    if (tourHit) return tourHit
 
     // Tour overlay interactive surfaces — currently question panels
     // with answer / Continue regions. Checked after tourControls so
@@ -848,6 +906,27 @@ export function createVrInteraction(
     }
   }
 
+  /**
+   * Whether this controller slot is an input with no thumbstick: a
+   * phone's screen touch (`'screen'`) or a transient pointer such as
+   * gaze-and-pinch (`'transient-pointer'`). Only these open a browse
+   * drag-scroll; tracked controllers scroll with the thumbstick.
+   */
+  function isTouchInput(index: 0 | 1): boolean {
+    const mode = inputSources[index]?.targetRayMode
+    return mode === 'screen' || mode === 'transient-pointer'
+  }
+
+  /**
+   * UV under this controller's ray on the browse panel alone, or null
+   * on a miss. Used while a drag-scroll is live, so the gesture keeps
+   * tracking the panel even if the HUD slides in front of it.
+   */
+  function browsePanelUv(index: 0 | 1): THREE.Vector2 | null {
+    setRaycasterFromController(controllers[index])
+    return raycaster.intersectObject(ctx.browse.mesh, false)[0]?.uv ?? null
+  }
+
   function onSelectStart(index: 0 | 1): void {
     const controller = controllers[index]
 
@@ -868,13 +947,18 @@ export function createVrInteraction(
       return
     }
 
-    if (hit.kind === 'browse') {
-      browseArmed[index] = hit.action
-      return
-    }
-
-    if (hit.kind === 'browse-scroll') {
-      // Ray hit the panel body (not a button/card) — no action to arm.
+    if (hit.kind === 'browse' || hit.kind === 'browse-scroll') {
+      // Card / chip / close presses arm here and fire on release. A
+      // hit on the panel body (browse-scroll) has nothing to arm.
+      if (hit.kind === 'browse') browseArmed[index] = hit.action
+      // A touch press on a list that can scroll may turn into a
+      // drag-scroll (phones have no thumbstick). Open a pending drag:
+      // if the pointer moves past the threshold before release, the
+      // gesture becomes a scroll and the armed card select is
+      // cancelled. Controllers never open one — see BrowseDragState.
+      if (isTouchInput(index) && ctx.browse.canDragScrollAt(hit.uv)) {
+        browseDrag = { kind: 'pending', controllerIndex: index, startUv: hit.uv }
+      }
       return
     }
 
@@ -945,6 +1029,24 @@ export function createVrInteraction(
         emitVrInteraction('hud_tap', 1)
       }
       hudArmed[index] = null
+    }
+    // Browse drag-scroll end. update() promotes a pending press at
+    // most once per frame, so a quick flick can start and end between
+    // two frames. Check the release point before the click handling
+    // below: past the threshold, apply the whole movement as a scroll
+    // and drop the armed select. A pending press still under the
+    // threshold was a tap and falls through to the click; a 'scroll'
+    // drag already cancelled its select on promotion.
+    if (browseDrag.kind !== 'idle' && browseDrag.controllerIndex === index) {
+      if (browseDrag.kind === 'pending') {
+        const uv = browsePanelUv(index)
+        if (uv && Math.abs(uv.y - browseDrag.startUv.y) >= BROWSE_DRAG_THRESHOLD) {
+          browseArmed[index] = null
+          ctx.browse.beginDrag(browseDrag.startUv)
+          ctx.browse.dragTo(uv)
+        }
+      }
+      browseDrag = { kind: 'idle' }
     }
     // Browse panel: same click semantics — fire only if still pointing
     // at the same action on release.
@@ -1299,6 +1401,8 @@ export function createVrInteraction(
     const allGlobes = ctx.getAllGlobes()
     for (let i = 0; i < allGlobes.length; i++) rayTargets.push(allGlobes[i])
     rayTargets.push(ctx.hud.mesh)
+    const noticeTargets = ctx.hud.noticeTargets()
+    for (let i = 0; i < noticeTargets.length; i++) rayTargets.push(noticeTargets[i])
     if (ctx.browse.isVisible()) {
       rayTargets.push(ctx.browse.mesh)
     }
@@ -1331,12 +1435,32 @@ export function createVrInteraction(
       // Closest hit across all interactive surfaces wins for the
       // ray-dot position + line length.
       const hits = raycaster.intersectObjects(rayTargets, false)
-      if (hits.length > 0 && hits[0].point) {
-        const distance = hits[0].distance
+      // Except the data notice, as `pickHit` orders it: its open text
+      // panel draws over every other panel, and its bar over all but
+      // the tour strip, so a ray through one ends on it.
+      let shown = hits[0]
+      let onNotice = false
+      let panelAt = -1
+      let barAt = -1
+      let onStrip = false
+      for (let h = 0; h < hits.length; h++) {
+        const notice = ctx.hud.hitTestNotice(hits[h].object)
+        if (notice === 'notice-next' && panelAt < 0) panelAt = h
+        else if (notice === 'notice' && barAt < 0) barAt = h
+        // The strip keeps the press only on a button, as in `pickHit`.
+        else if (hits[h].object === ctx.tourControls.mesh && tourStripAction(hits[h])) onStrip = true
+      }
+      const noticeAt = panelAt >= 0 ? panelAt : barAt >= 0 && !onStrip ? barAt : -1
+      if (noticeAt >= 0) {
+        shown = hits[noticeAt]
+        onNotice = true
+      }
+      if (shown?.point) {
+        const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
         // avoids a degenerate zero-length scale on extreme close-up.
         rayLines[i].scale.z = Math.max(0.001, distance / RAY_LENGTH)
-        dots[i].position.copy(hits[0].point)
+        dots[i].position.copy(shown.point)
         dots[i].visible = true
       } else {
         rayLines[i].scale.z = 1
@@ -1350,9 +1474,11 @@ export function createVrInteraction(
       // panel and a globe behind it would scroll-route incorrectly
       // (closest hit is globe → rayOnBrowse false → zoom instead of
       // scroll, mismatching the click-route above).
+      // The notice over the browse panel takes the thumbstick too, so
+      // it does not scroll a list hidden under the notice.
       const browseMesh = ctx.browse.mesh
       let onBrowse = false
-      for (let h = 0; h < hits.length; h++) {
+      for (let h = 0; h < hits.length && !onNotice; h++) {
         if (hits[h].object === browseMesh) { onBrowse = true; break }
       }
       rayOnBrowse[i] = onBrowse
@@ -1482,6 +1608,32 @@ export function createVrInteraction(
         // the globe if it moves in AR placement.
         dragScratchOffset.sub(ctx.globe.position)
         ctx.tourOverlay.setOverlayCustomOffset(overlayDrag.overlayId, dragScratchOffset)
+      }
+
+      // Browse panel touch drag-scroll. Pending → scroll transitions
+      // when the pointer moves past the threshold; once scrolling,
+      // feed the live UV to the panel each frame. A touch tap (no
+      // movement) stays pending and resolves as a select on release.
+      // Phones have no thumbstick, so this is their only way to
+      // scroll the list.
+      if (browseDrag.kind !== 'idle') {
+        const uv = browsePanelUv(browseDrag.controllerIndex)
+        if (uv) {
+          if (browseDrag.kind === 'pending') {
+            if (Math.abs(uv.y - browseDrag.startUv.y) >= BROWSE_DRAG_THRESHOLD) {
+              // Promote to a scroll and cancel the armed card select
+              // so dragging on a card scrolls rather than selecting.
+              // The baseline is the pointer now, not the press point,
+              // so the list doesn't jump by the threshold distance.
+              const idx = browseDrag.controllerIndex
+              browseArmed[idx] = null
+              ctx.browse.beginDrag(uv)
+              browseDrag = { kind: 'scroll', controllerIndex: idx }
+            }
+          } else {
+            ctx.browse.dragTo(uv)
+          }
+        }
       }
 
       // Velocity tracker only runs during user-driven rotation;

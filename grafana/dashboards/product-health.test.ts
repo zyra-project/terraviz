@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Structural validation for the Product Health dashboard's
  * migration row (Phase 3 commit G).
@@ -228,7 +231,10 @@ describe('product-health dashboard — Phase 3b asset migration row', () => {
     // and see the new content:
     //   - 3c/F: version 9 (tour migration row)
     //   - 3pa/F: version 10 (publisher portal row)
-    expect(dashboard.version).toBe(10)
+    //   - multi-monitor rung 13: version 11 (output row)
+    //   - Second Life phase 1: version 12 (globe row)
+    //   - session_start.window_context: version 13 (embedded views)
+    expect(dashboard.version).toBe(13)
   })
 })
 
@@ -348,5 +354,149 @@ describe('product-health dashboard — Phase 3pa publisher row', () => {
         }
       }
     }
+  })
+})
+
+
+describe('product-health dashboard — multi-monitor output row (rung 13)', () => {
+  const dashboard = load()
+  const outputPanels = dashboard.panels.filter(p =>
+    p.title.startsWith('Multi-monitor outputs'),
+  )
+
+  it('exposes the three output panels', () => {
+    expect(outputPanels).toHaveLength(3)
+    const titles = outputPanels.map(p => p.title).sort()
+    expect(titles).toEqual([
+      'Multi-monitor outputs — failures by kind',
+      'Multi-monitor outputs — removals by reason',
+      'Multi-monitor outputs — windows opened per day by framebuffer bucket',
+    ])
+  })
+
+  it('places the row below the publisher row rather than on top of it', () => {
+    const ys = new Set(outputPanels.map(p => p.gridPos.y))
+    expect(ys.size).toBe(1)
+    // The publisher-portal row sits at y=58 and is 8 tall.
+    expect([...ys][0]).toBe(66)
+  })
+
+  it('pins one output event type per panel', () => {
+    const pinned = outputPanels.map(p => {
+      const sql = p.targets[0].url_options?.data ?? ''
+      return /blob1 = '(output_[a-z]+)'/.exec(sql)?.[1]
+    })
+    expect(pinned.sort()).toEqual(['output_added', 'output_failure', 'output_removed'])
+  })
+
+  it('reads each field at its alphabetical position', () => {
+    // Walking each event's own fields alphabetically, after the four
+    // server-stamped blobs and excluding `event_type`. A field added
+    // ahead of one of these shifts it and fails here rather than
+    // silently re-labelling a dashboard column.
+    //
+    //   output_added:   client_offset_ms → double1
+    //                   framebuffer_bucket → blob5
+    //                   mode → blob6
+    //                   monitor_index → double2
+    //   output_removed: client_offset_ms → double1
+    //                   mode → blob5, reason → blob6
+    //   output_failure: client_offset_ms → double1
+    //                   kind → blob5, recovered → blob6, retries → double2
+    const byEvent = (type: string) =>
+      outputPanels.find(p => (p.targets[0].url_options?.data ?? '').includes(`'${type}'`))!
+        .targets[0].url_options!.data!
+
+    expect(byEvent('output_added')).toMatch(/blob5\s+AS\s+framebuffer_bucket/)
+    expect(byEvent('output_removed')).toMatch(/blob6\s+AS\s+reason/)
+    expect(byEvent('output_failure')).toMatch(/blob5\s+AS\s+kind/)
+    expect(byEvent('output_failure')).toMatch(/blob6\s+AS\s+recovered/)
+    expect(byEvent('output_failure')).toMatch(/double2\)\s+AS\s+max_retries/)
+  })
+
+  it('never reads a blob position these events do not fill', () => {
+    // Each carries two own-string fields, so blob7 and beyond hold
+    // whatever the last truncation left. Reading one would render a
+    // column of another event's data with a confident heading.
+    for (const panel of outputPanels) {
+      for (const target of panel.targets) {
+        const sql = target.url_options?.data ?? ''
+        expect(sql).not.toMatch(/blob([7-9]|1\d)\b/)
+      }
+    }
+  })
+})
+
+describe('product-health dashboard — globe (web output) row', () => {
+  const dashboard = load()
+  const globePanels = dashboard.panels.filter(p => p.title.startsWith('Globes (web output)'))
+  const sql = (title: string) => globePanels.find(p => p.title.endsWith(title))!.targets[0].url_options!.data!
+
+  it('exposes the two globe panels on their own row, below the output row', () => {
+    expect(globePanels.map(p => p.title).sort()).toEqual([
+      'Globes (web output) — datasets shown',
+      'Globes (web output) — errors by code',
+    ])
+    const ys = new Set(globePanels.map(p => p.gridPos.y))
+    expect([...ys]).toEqual([74])
+  })
+
+  it('reads layer_loaded at its alphabetical positions, filtered to the output trigger', () => {
+    // layer_loaded: layer_id → blob5, layer_source → blob6,
+    // slot_index → blob7, trigger → blob8, load_ms → double2.
+    const shown = sql('datasets shown')
+    expect(shown).toMatch(/blob1 = 'layer_loaded'/)
+    expect(shown).toMatch(/blob8 = 'output'/)
+    expect(shown).toMatch(/blob5\s+AS\s+dataset/)
+    expect(shown).toMatch(/blob6\s+AS\s+source/)
+    expect(shown).toMatch(/\(double2\)\s+AS\s+median_load_ms/)
+  })
+
+  it('reads error at its alphabetical positions, filtered to the output category', () => {
+    // error: category → blob5, code → blob6, message_class → blob7.
+    const errors = sql('errors by code')
+    expect(errors).toMatch(/blob1 = 'error'/)
+    expect(errors).toMatch(/blob5 = 'output'/)
+    expect(errors).toMatch(/blob6\s+AS\s+code/)
+    expect(errors).toMatch(/blob7\s+AS\s+message_class/)
+  })
+
+  it("keeps a globe's traffic out of the app's panels", () => {
+    // layer_loaded: trigger → blob8. error: category → blob5. A busy
+    // region would otherwise move the app's load times, load-source mix
+    // and error rate. Globes send no session_start, so the session
+    // panels need no filter.
+    const sqlOf = (title: string) =>
+      dashboard.panels.find(p => p.title.startsWith(title))!.targets[0].url_options!.data!
+    for (const title of ['Layer load p95', 'Load source mix']) {
+      expect(sqlOf(title)).toMatch(/blob1 = 'layer_loaded' AND blob8 != 'output'/)
+    }
+    expect(sqlOf('Errors by category')).toMatch(/blob1 = 'error' AND blob5 != 'output'/)
+    expect(sqlOf('Errors per session')).toMatch(/blob1 = 'error' AND blob5 != 'output'/)
+  })
+})
+
+describe('product-health dashboard — embedded views panel', () => {
+  const dashboard = load()
+  const panel = dashboard.panels.find(p => p.id === 28)
+
+  it('exists on its own grid row', () => {
+    expect(panel?.title).toMatch(/window context/)
+    const others = dashboard.panels.filter(p => p.id !== 28 && p.gridPos.y === panel?.gridPos.y)
+    expect(others).toHaveLength(0)
+  })
+
+  it('reads window_context from blob15, leaving out rows that carry resumed', () => {
+    // session_start sorts window_context after vr_capable (blob15);
+    // the optional resumed field at blob11 would move it to blob16.
+    // No client sends resumed, so the panel keeps to forms other
+    // panels already run on AE (plain comparisons in WHERE) and leaves
+    // those rows out, by the export decoder's own test: resumed reads
+    // 'true'/'false' only when it is there.
+    const sql = panel?.targets[0].url_options?.data ?? ''
+    expect(sql).toMatch(/blob1\s*=\s*'session_start'/)
+    expect(sql).toMatch(/blob15 AS window_context/)
+    expect(sql).toContain("blob11 != 'true' AND blob11 != 'false'")
+    expect(sql).toContain("blob15 != ''")
   })
 })

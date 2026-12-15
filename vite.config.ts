@@ -1,19 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { defineConfig, loadEnv } from 'vite'
 import path from 'path'
 import { readFileSync } from 'fs'
+import { resolveBuildChannel } from './scripts/lib/build-channel'
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')) as {
   version: string
-}
-
-/** Validate and normalize the build-channel env var so a typo
- * doesn't leak a bespoke string into `session_start.build_channel`.
- * Reads from the merged env object so .env.local + shell env
- * follow the same precedence as every other VITE_* knob. */
-function resolveBuildChannel(env: Record<string, string>): 'public' | 'internal' | 'canary' {
-  const raw = process.env.VITE_BUILD_CHANNEL ?? env.VITE_BUILD_CHANNEL
-  if (raw === 'internal' || raw === 'canary') return raw
-  return 'public'
 }
 
 export default defineConfig(({ mode }) => {
@@ -28,12 +22,19 @@ export default defineConfig(({ mode }) => {
 
   return {
     define: {
+      // `mode !== 'production'` on purpose. The telemetry defaults
+      // (here and in `src/analytics/config.ts`) key on
+      // `mode === 'development'` instead: the client reads
+      // `import.meta.env.MODE`, which is `test` under vitest, and
+      // tests must not be treated as the dev server.
       __BUNDLED_DEV__: JSON.stringify(mode !== 'production'),
       __APP_VERSION__: JSON.stringify(pkg.version),
       // Baked in at build time. Internal / canary bundles are tagged
-      // so dashboards can filter them out of public-user rollups
-      // without needing IP-based allowlists. Default `'public'`.
-      __BUILD_CHANNEL__: JSON.stringify(resolveBuildChannel(env)),
+      // so a query can filter them out of public-user rollups
+      // without needing IP-based allowlists. Default `'public'` for a
+      // build, `'internal'` under the dev server; the rule lives in
+      // `scripts/lib/build-channel.ts`.
+      __BUILD_CHANNEL__: JSON.stringify(resolveBuildChannel(env, mode)),
     },
     root: './src',
     publicDir: '../public',
@@ -44,11 +45,23 @@ export default defineConfig(({ mode }) => {
       sourcemap: true,
       minify: true,
       rollupOptions: {
+        // ADD entries here; never rewrite this object. Authoring a
+        // fresh `input` silently drops the others — see
+        // `docs/MULTI_MONITOR_PLAN.md` §7, and the test in
+        // `src/output/outputScene.test.ts` that pins all four.
         input: {
           main: path.resolve(__dirname, 'src/index.html'),
           orbit: path.resolve(__dirname, 'src/orbit.html'),
+          output: path.resolve(__dirname, 'src/output/output.html'),
+          kiosk: path.resolve(__dirname, 'src/output/kiosk.html'),
         },
       },
+    },
+    // MapLibre's worker is bundled through `?worker&url` (see
+    // `src/utils/maplibre.ts`), and MapLibre starts it as a module worker,
+    // so emit it as an ES module rather than Vite's default IIFE.
+    worker: {
+      format: 'es',
     },
     server: {
       port: process.env.PORT ? parseInt(process.env.PORT) : 5173,

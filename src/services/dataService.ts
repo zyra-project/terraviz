@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Data service - fetches and manages SOS dataset metadata
  */
@@ -18,6 +21,8 @@ import {
   type ColorScale,
   type RenderEncoding,
 } from '../types/color-scale'
+import { type DataNotice, parseDataNoticeForReader } from '../types/data-notice'
+import { toDisplayUnits } from '../types/unit-scale'
 import { isLiveCadence, parseISO8601Duration, safePeriodMs } from '../utils/time'
 import { resolveDatasetRef } from '../utils/datasetUrl'
 import { logger } from '../utils/logger'
@@ -310,6 +315,12 @@ interface WireDataset {
   /** Image Y-axis flip flag for datasets with inverted Y conventions.
    *  Omitted == false. */
   isFlippedInY?: boolean
+  /** How many source frames this dataset advances per second. The
+   * rate is already baked into the file, so nothing applies it on
+   * load; it is served because the tour `frameRate` task must divide
+   * a requested rate by what the dataset already does. Omitted means
+   * 30. */
+  playbackFps?: number
   /**
    * Set by the node-catalog serializer for tour rows: the resolved
    * URL the tour engine fetches the tour document from. Bypasses
@@ -328,6 +339,9 @@ interface WireDataset {
     urlTemplate: string
     framesDigest?: string
   }
+  /** The operator's data notice, last in the record. Typed `unknown`
+   *  because it is re-parsed on the way in rather than trusted. */
+  dataNotice?: unknown
 }
 
 /**
@@ -398,6 +412,7 @@ function wireToDataset(d: WireDataset): Dataset {
     celestialBody: d.celestialBody,
     lonOrigin: d.lonOrigin,
     isFlippedInY: d.isFlippedInY,
+    playbackFps: d.playbackFps,
     // Data-encoded video. Re-validated rather than trusted: the
     // catalog can be served from a static snapshot that never went
     // through the write-side validator, and a malformed sidecar
@@ -407,18 +422,42 @@ function wireToDataset(d: WireDataset): Dataset {
     ...dataEncodingFromWire(d),
     tourJsonUrl: d.tourJsonUrl,
     frames: d.frames,
+    // Re-parsed with the reader's lenient parse, never the producer's
+    // strict one: a static snapshot or a later build may send a notice
+    // past today's bounds, and dropping it would hide a notice its
+    // producer is required to show (`docs/DATA_DISCLAIMER_PLAN.md`).
+    ...dataNoticeFromWire(d.dataNotice),
   }
 }
 
-/** Accept the `renderEncoding` / `colorScale` pair only when both
- *  halves are present and the sidecar parses. */
+/** `{ dataNotice }` when the record carries one a reader can show, else
+ *  nothing, so a dataset without one has no `dataNotice` key at all. */
+function dataNoticeFromWire(value: unknown): { dataNotice?: DataNotice } {
+  if (value === undefined) return {}
+  const notice = parseDataNoticeForReader(value)
+  return notice ? { dataNotice: notice } : {}
+}
+
+/**
+ * Accept the `renderEncoding` / `colorScale` pair only when both
+ * halves are present and the sidecar parses.
+ *
+ * This is also the one seam where a scale is restated in readable
+ * units. Everything downstream — colorbar, hover readout, Analyze,
+ * contours, CSV, Orbit's measurement tools, the VR label — derives its
+ * numbers through `lumaToValue` and labels them with `scale.units`, so
+ * rewriting the pair here is the whole of the change for all of them.
+ * Doing it per-surface instead would be the same arithmetic written a
+ * dozen times, and the first one anybody forgot would be a globe
+ * reporting `µg m-3` beside a CSV reporting `kg m-3`.
+ */
 function dataEncodingFromWire(
   d: WireDataset,
 ): { renderEncoding?: RenderEncoding; colorScale?: ColorScale } {
   if (d.renderEncoding !== RENDER_ENCODING_DATA_LUMA) return {}
   const colorScale = parseColorScale(d.colorScale)
   if (!colorScale) return {}
-  return { renderEncoding: RENDER_ENCODING_DATA_LUMA, colorScale }
+  return { renderEncoding: RENDER_ENCODING_DATA_LUMA, colorScale: toDisplayUnits(colorScale) }
 }
 
 /**

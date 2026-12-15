@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Dataset loading — fetching, displaying info, and wiring up image/video datasets.
  *
@@ -12,7 +15,9 @@ import type { Dataset, AppState, GlobeRenderer, VideoTextureHandle } from '../ty
 import { overlayOptionsFromDataset } from './datasetOverlayOptions'
 import { formatDate, isSubDailyPeriod, inferDisplayInterval } from '../utils/time'
 import { logger } from '../utils/logger'
-import { escapeHtml, escapeAttr } from '../ui/domUtils'
+import { waitForDecodableFrame, playableStart } from '../utils/mediaReadiness'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from '../ui/domUtils'
+import { buildDatasetPath, type DatasetUrlRef } from '../utils/datasetUrl'
 import { closeChat } from '../ui/chatUI'
 import type { PlaybackState } from '../ui/playbackController'
 import { updatePlayButton, loadCaptions } from '../ui/playbackController'
@@ -73,7 +78,6 @@ async function localFileUrl(path: string): Promise<string> {
 // --- Dataset loader constants ---
 const DESCRIPTION_MAX_LENGTH = 600
 const DESCRIPTION_MIN_CUT = 200
-const VIDEO_LOAD_TIMEOUT_MS = 20000
 const FIRST_FRAME_FALLBACK_MS = 150
 const SCRUBBER_MAX = '1000'
 
@@ -231,7 +235,6 @@ function tryLoadImage(urls: string[]): Promise<HTMLImageElement> {
 
 // --- Video loading ---
 
-/** Load a video dataset via HLS streaming, set up the video texture, and configure playback controls. */
 /**
  * Choose a directly-playable file from a manifest's `files[]`.
  *
@@ -252,6 +255,7 @@ export function pickDirectFile(files: VideoProxyFile[]): VideoProxyFile | undefi
     ?? files.find(f => f.link)
 }
 
+/** Load a video dataset via HLS streaming, set up the video texture, and configure playback controls. */
 export async function loadVideoDataset(
   dataset: Dataset,
   renderer: GlobeRenderer,
@@ -265,157 +269,156 @@ export async function loadVideoDataset(
   const hlsService = new HLSService()
   const video = hlsService.createVideo()
 
-  // Check for offline-cached version first
-  const dl = await getDownload(dataset.id)
-  const localVideoPath = dl ? await getDownloadPath(dataset.id, dl.primary_file) : null
-
-  if (localVideoPath) {
-    logger.info(`[App] Loading video from offline cache: ${localVideoPath}`)
-    await hlsService.loadDirect(await localFileUrl(localVideoPath), video)
-  } else {
-    let manifest: VideoProxyResponse
-    if (isManifestUrl(dataset.dataLink)) {
-      // Node-mode: fetch the manifest envelope directly. The backend
-      // (`functions/api/v1/datasets/[id]/manifest.ts`) returns a
-      // shape that's structurally identical to `VideoProxyResponse`
-      // for the fields the HLS path actually consumes (`hls`,
-      // `files[]`, `duration`, `title`, `id`) MINUS `dash` and
-      // PLUS a `kind: 'video' | 'image'` discriminator. Validate
-      // `kind` first so an image dataset routed to the video loader
-      // fails fast with a clear error rather than throwing at
-      // `manifest.files.find(...)` later.
-      const res = await apiFetch(dataset.dataLink, { headers: { Accept: 'application/json' } })
-      if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`)
-      const envelope = (await res.json()) as Omit<VideoProxyResponse, 'dash'> & {
-        kind: 'video' | 'image'
-      }
-      if (envelope.kind !== 'video') {
-        throw new Error(`Expected a video manifest; got kind=${envelope.kind}.`)
-      }
-      // Backfill `dash` so the type matches downstream consumers
-      // that only read it via index-access; HLS.js never looks at
-      // it, the desktop offline path doesn't either.
-      manifest = { ...envelope, dash: '' }
-    } else {
-      const vimeoId = dataService.extractVimeoId(dataset.dataLink)
-      if (!vimeoId) throw new Error(`Could not extract Vimeo ID from: ${dataset.dataLink}`)
-      manifest = await hlsService.fetchManifest(vimeoId)
-    }
-    logger.info('[App] Video manifest received:', { duration: manifest.duration, qualities: manifest.files.length })
-
-    // An empty `hls` is a *choice*, not a failure. The manifest route
-    // emits one for a single-file MP4 reference — `url:<href>` and a
-    // non-`.m3u8` `r2:<key>` both land in `externalVideoManifest` — and
-    // its comment says the frontend "picks up `files[0].link`" instead.
-    // That contract was never honoured here: progressive was reachable
-    // only by throwing through the HLS path, which cost three separate
-    // things. hls.js treats an empty source as a fatal network error and
-    // the handler below *retries* it before rejecting, so a designed
-    // path burned retries and called `reportError('hls', …)` on every
-    // load. Worse, Safari answers `canPlayType('…mpegurl')` truthy, so
-    // an empty URL took the native branch as `video.src = ''`, which is
-    // not guaranteed to fire `error` — a load that may never settle
-    // either way, on the platform that most needs this path.
-    if (!manifest.hls) {
-      const direct = pickDirectFile(manifest.files)
-      if (!direct) throw new Error('Manifest declared no HLS stream and no playable file')
-      logger.info('[App] Manifest is single-file; loading progressive MP4 directly')
-      await hlsService.loadDirect(direct.link, video)
-    } else {
-      try {
-        await hlsService.loadStream(manifest.hls, video, isMobile)
-      } catch (hlsError) {
-        logger.warn('[App] HLS failed, falling back to direct MP4:', hlsError)
-        const mp4File = pickDirectFile(manifest.files)
-        if (!mp4File) throw new Error('No playable video source found')
-        await hlsService.loadDirect(mp4File.link, video)
-      }
-    }
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const onCanPlay = () => {
-      video.removeEventListener('canplay', onCanPlay)
-      resolve()
-    }
-    if (video.readyState >= 3) {
-      resolve()
-    } else {
-      video.addEventListener('canplay', onCanPlay)
-      setTimeout(() => {
-        video.removeEventListener('canplay', onCanPlay)
-        reject(new Error('Video took too long to load — check your connection and try again'))
-      }, VIDEO_LOAD_TIMEOUT_MS)
-    }
-  })
-
-  // Infer display interval from time range + video duration.
-  // Only the primary panel's load drives the shared playback state.
-  // Pass `period` and `frames.count` so the cadence matches the
-  // imagery rather than the ms-per-frame estimate — fixes the
-  // climate-dataset label-crawl bug (Plan §5.1).
-  if (isPrimary) {
-    if (dataset.startTime && dataset.endTime) {
-      const start = new Date(dataset.startTime)
-      const end = new Date(dataset.endTime)
-      playbackState.displayInterval = inferDisplayInterval(start, end, video.duration, {
-        period: dataset.period,
-        frameCount: dataset.frames?.count,
-      })
-      logger.info('[App] Inferred display interval:', playbackState.displayInterval)
-    } else {
-      playbackState.displayInterval = null
-    }
-  }
-
-  // Force first frame decode before attaching to the sphere
+  // Everything below is inside a `try` because `hlsService` reaches
+  // the caller only on success — so every throw between here and the
+  // return leaks it, with no handle left anywhere to destroy it. That
+  // was survivable while the element merely sat idle. It is not now:
+  // `waitForDecodableFrame` nudges the pipeline with `play()`, so a
+  // load that then times out leaves a *playing* element holding a
+  // decoder slot and a network fetch for the life of the window,
+  // after the operator has been told the load failed.
   try {
-    await video.play()
-    await new Promise<void>((resolve) => {
-      if ('requestVideoFrameCallback' in video) {
-        (video as any).requestVideoFrameCallback(() => resolve())
+    // Check for offline-cached version first
+    const dl = await getDownload(dataset.id)
+    const localVideoPath = dl ? await getDownloadPath(dataset.id, dl.primary_file) : null
+
+    if (localVideoPath) {
+      logger.info(`[App] Loading video from offline cache: ${localVideoPath}`)
+      await hlsService.loadDirect(await localFileUrl(localVideoPath), video)
+    } else {
+      let manifest: VideoProxyResponse
+      if (isManifestUrl(dataset.dataLink)) {
+        // Node-mode: fetch the manifest envelope directly. The backend
+        // (`functions/api/v1/datasets/[id]/manifest.ts`) returns a
+        // shape that's structurally identical to `VideoProxyResponse`
+        // for the fields the HLS path actually consumes (`hls`,
+        // `files[]`, `duration`, `title`, `id`) MINUS `dash` and
+        // PLUS a `kind: 'video' | 'image'` discriminator. Validate
+        // `kind` first so an image dataset routed to the video loader
+        // fails fast with a clear error rather than throwing at
+        // `manifest.files.find(...)` later.
+        const res = await apiFetch(dataset.dataLink, { headers: { Accept: 'application/json' } })
+        if (!res.ok) throw new Error(`Manifest fetch failed: ${res.status} ${res.statusText}`)
+        const envelope = (await res.json()) as Omit<VideoProxyResponse, 'dash'> & {
+          kind: 'video' | 'image'
+        }
+        if (envelope.kind !== 'video') {
+          throw new Error(`Expected a video manifest; got kind=${envelope.kind}.`)
+        }
+        // Backfill `dash` so the type matches downstream consumers
+        // that only read it via index-access; HLS.js never looks at
+        // it, the desktop offline path doesn't either.
+        manifest = { ...envelope, dash: '' }
       } else {
-        setTimeout(resolve, FIRST_FRAME_FALLBACK_MS)
+        const vimeoId = dataService.extractVimeoId(dataset.dataLink)
+        if (!vimeoId) throw new Error(`Could not extract Vimeo ID from: ${dataset.dataLink}`)
+        manifest = await hlsService.fetchManifest(vimeoId)
       }
-    })
-    video.pause()
-    video.currentTime = 0
-  } catch {
-    // Autoplay blocked — texture will update when user presses play
-  }
+      logger.info('[App] Video manifest received:', { duration: manifest.duration, qualities: manifest.files.length })
 
-  // Show mute button only when the stream has audio. Only the primary
-  // drives the singular mute button visibility — non-primary videos
-  // share the same mute control, so skip if we're not primary.
-  // (The primary's hls service always wins the button.)
-  if (isPrimary) {
-    const muteBtn = document.getElementById('mute-btn') as HTMLElement | null
-    if (muteBtn) {
-      muteBtn.style.display = hlsService.hasAudio ? '' : 'none'
+      // An empty `hls` is a *choice*, not a failure. The manifest route
+      // emits one for a single-file MP4 reference — `url:<href>` and a
+      // non-`.m3u8` `r2:<key>` both land in `externalVideoManifest` — and
+      // its comment says the frontend "picks up `files[0].link`" instead.
+      // That contract was never honoured here: progressive was reachable
+      // only by throwing through the HLS path, which cost three separate
+      // things. hls.js treats an empty source as a fatal network error and
+      // the handler below *retries* it before rejecting, so a designed
+      // path burned retries and called `reportError('hls', …)` on every
+      // load. Worse, Safari answers `canPlayType('…mpegurl')` truthy, so
+      // an empty URL took the native branch as `video.src = ''`, which is
+      // not guaranteed to fire `error` — a load that may never settle
+      // either way, on the platform that most needs this path.
+      if (!manifest.hls) {
+        const direct = pickDirectFile(manifest.files)
+        if (!direct) throw new Error('Manifest declared no HLS stream and no playable file')
+        logger.info('[App] Manifest is single-file; loading progressive MP4 directly')
+        await hlsService.loadDirect(direct.link, video)
+      } else {
+        try {
+          await hlsService.loadStream(manifest.hls, video, isMobile)
+        } catch (hlsError) {
+          logger.warn('[App] HLS failed, falling back to direct MP4:', hlsError)
+          const mp4File = pickDirectFile(manifest.files)
+          if (!mp4File) throw new Error('No playable video source found')
+          await hlsService.loadDirect(mp4File.link, video)
+        }
+      }
     }
-  }
 
-  const videoTexture = renderer.setVideoTexture(video, overlayOptionsFromDataset(dataset))
-  videoTexture.needsUpdate = true
+    await waitForDecodableFrame(video)
 
-  // Scrubber + playback transport are singular — primary only.
-  if (isPrimary) {
-    const scrubber = document.getElementById('scrubber') as HTMLInputElement
-    if (scrubber) {
-      scrubber.max = SCRUBBER_MAX
-      scrubber.value = '0'
+    // Infer display interval from time range + video duration.
+    // Only the primary panel's load drives the shared playback state.
+    // Pass `period` and `frames.count` so the cadence matches the
+    // imagery rather than the ms-per-frame estimate — fixes the
+    // climate-dataset label-crawl bug (Plan §5.1).
+    if (isPrimary) {
+      if (dataset.startTime && dataset.endTime) {
+        const start = new Date(dataset.startTime)
+        const end = new Date(dataset.endTime)
+        playbackState.displayInterval = inferDisplayInterval(start, end, video.duration, {
+          period: dataset.period,
+          frameCount: dataset.frames?.count,
+        })
+        logger.info('[App] Inferred display interval:', playbackState.displayInterval)
+      } else {
+        playbackState.displayInterval = null
+      }
     }
 
-    callbacks.showPlaybackControls(true)
-    updatePlayButton(true)
-
-    if (dataset.closedCaptionLink) {
-      loadCaptions(video, dataset.closedCaptionLink, playbackState)
+    // Force first frame decode before attaching to the sphere
+    try {
+      await video.play()
+      await new Promise<void>((resolve) => {
+        if ('requestVideoFrameCallback' in video) {
+          (video as any).requestVideoFrameCallback(() => resolve())
+        } else {
+          setTimeout(resolve, FIRST_FRAME_FALLBACK_MS)
+        }
+      })
+      video.pause()
+      video.currentTime = playableStart(video.buffered)
+    } catch {
+      // Autoplay blocked — texture will update when user presses play
     }
-  }
 
-  logger.info('[App] Video dataset loaded, duration:', video.duration, 's')
-  return { hlsService, videoTexture }
+    // Show mute button only when the stream has audio. Only the primary
+    // drives the singular mute button visibility — non-primary videos
+    // share the same mute control, so skip if we're not primary.
+    // (The primary's hls service always wins the button.)
+    if (isPrimary) {
+      const muteBtn = document.getElementById('mute-btn') as HTMLElement | null
+      if (muteBtn) {
+        muteBtn.style.display = hlsService.hasAudio ? '' : 'none'
+      }
+    }
+
+    const videoTexture = renderer.setVideoTexture(video, overlayOptionsFromDataset(dataset))
+    videoTexture.needsUpdate = true
+
+    // Scrubber + playback transport are singular — primary only.
+    if (isPrimary) {
+      const scrubber = document.getElementById('scrubber') as HTMLInputElement
+      if (scrubber) {
+        scrubber.max = SCRUBBER_MAX
+        scrubber.value = '0'
+      }
+
+      callbacks.showPlaybackControls(true)
+      updatePlayButton(true)
+
+      if (dataset.closedCaptionLink) {
+        loadCaptions(video, dataset.closedCaptionLink, playbackState)
+      }
+    }
+
+    logger.info('[App] Video dataset loaded, duration:', video.duration, 's')
+    return { hlsService, videoTexture }
+  } catch (err) {
+    hlsService.destroy()
+    throw err
+  }
 }
 
 // --- Dataset info panel ---
@@ -439,8 +442,9 @@ function truncateDescription(text: string): string {
  * catalog itself does the same.
  */
 function renderCreditRow(label: string, value: string, affiliationUrl?: string): string {
-  const valueHtml = affiliationUrl
-    ? `<a href="${escapeAttr(affiliationUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
+  const href = httpUrlOrNull(affiliationUrl)
+  const valueHtml = href
+    ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`
     : escapeHtml(value)
   return `<div class="info-credit-row">`
     + `<dt class="info-credit-label">${escapeHtml(label)}</dt>`
@@ -476,11 +480,17 @@ function renderRelatedDatasetsHtml(
   algorithmicOverride: Dataset[] | null = null,
 ): string {
   const manual = target.enriched?.relatedDatasets ?? []
-  const manualLinks: Array<{ label: string; match: Dataset | null }> = manual.map((rd) => {
-    const wanted = normalizeRelatedTitle(rd.title)
-    const match = datasets.find((d) => normalizeRelatedTitle(d.title) === wanted) ?? null
-    return { label: rd.title, match }
-  })
+  const manualLinks: Array<{ label: string; match: Dataset | null }> = manual
+    .map((rd) => {
+      const wanted = normalizeRelatedTitle(rd.title)
+      const match = datasets.find((d) => normalizeRelatedTitle(d.title) === wanted) ?? null
+      return { label: rd.title, match }
+    })
+    // A curated entry naming the dataset itself is dropped, as the
+    // algorithmic and semantic lists already exclude it: a link to the
+    // page you are on adds nothing, and during a draft preview its click
+    // would push the address without the token while the draft stays.
+    .filter((entry) => entry.match?.id !== target.id)
 
   const manualIds = new Set<string>()
   const manualTitles = new Set<string>()
@@ -510,37 +520,98 @@ function renderRelatedDatasetsHtml(
   html += `<ul class="info-related">`
   for (const entry of manualLinks) {
     if (entry.match) {
-      html += `<li><a href="?dataset=${encodeURIComponent(entry.match.id)}" data-dataset-id="${escapeAttr(entry.match.id)}">${escapeHtml(entry.label)}</a></li>`
+      html += `<li>${relatedLinkHtml(entry.match, entry.label)}</li>`
     } else {
       html += `<li><span class="info-related-offcatalog">${escapeHtml(entry.label)}</span></li>`
     }
   }
   for (const candidate of algorithmic) {
-    html += `<li><a href="?dataset=${encodeURIComponent(candidate.id)}" data-dataset-id="${escapeAttr(candidate.id)}">${escapeHtml(candidate.title)}</a></li>`
+    html += `<li>${relatedLinkHtml(candidate, candidate.title)}</li>`
   }
   html += `</ul></div>`
   return html
 }
 
 /**
- * Wire related-dataset links within `scope` to load in-place. The URL
- * update preserves any existing `?catalog=true` flag (Phase 1 §3.2) so
- * a related-link click while in catalog mode keeps the catalog↔sphere
- * tab control visible — same contract as `selectDatasetFromBrowse` in
- * main.ts. Extracted so the async semantic enhancement can re-wire its
- * freshly-rendered links.
+ * Query keys a related link leaves out of its `href`, the address a new
+ * tab or a copied link opens. `tourEdit` names the draft this tab's
+ * authoring dock owns, and a second tab on it would autosave over the
+ * first. `tour` is a one-shot boot selector, and a tab opened on
+ * `/dataset/<slug>?tour=…` would play that tour over the dataset, since
+ * the poster deep-link guard reads only `?dataset=`. A click keeps both,
+ * since it stays in this tab and boots nothing.
+ */
+const NEW_TAB_DROPPED_KEYS = ['tourEdit', 'tour'] as const
+
+/**
+ * The address a click on a related link pushes: the dataset's own, with
+ * the rest of the query and the part after `#` as they are at the
+ * moment of the click, not when the panel rendered, since the catalog
+ * tabs, the browse filters and the tour dock all rewrite the address
+ * without re-rendering it. A draft-preview token is dropped, as on
+ * every other dataset change (`buildDatasetPath`).
+ */
+function relatedAddress(ref: DatasetUrlRef, search: string = window.location.search): string {
+  return buildDatasetPath(ref, search, window.location.hash)
+}
+
+/**
+ * A related link's `href`: the same address, less
+ * `NEW_TAB_DROPPED_KEYS`. It has to be the real destination, because a
+ * middle click, a modified click or "Open link in new tab" never
+ * reaches the click handler, and a bare `?dataset=` would drop a host's
+ * `telemetry=0` there (`src/analytics/pageOptOut.ts`). Rebuilt as the
+ * visitor reaches for the link (`wireRelatedLinks`), for the same reason
+ * the click reads the address afresh.
+ */
+function relatedHref(ref: DatasetUrlRef): string {
+  const params = new URLSearchParams(window.location.search)
+  for (const key of NEW_TAB_DROPPED_KEYS) params.delete(key)
+  const query = params.toString()
+  return relatedAddress(ref, query ? `?${query}` : '')
+}
+
+/** One related link. The `href` goes through `escapeHtml`, which
+ *  escapes `&`, so a query key such as `not-x` cannot be read back as
+ *  the `&not` entity. */
+function relatedLinkHtml(dataset: DatasetUrlRef, label: string): string {
+  // escapeHtml, not escapeAttr: an `&` left unescaped could decode into
+  // a different slug than the one the href was built from.
+  const slug = dataset.slug ? ` data-dataset-slug="${escapeHtml(dataset.slug)}"` : ''
+  return `<a href="${escapeHtml(relatedHref(dataset))}" data-dataset-id="${escapeAttr(dataset.id)}"${slug}>${escapeHtml(label)}</a>`
+}
+
+/**
+ * Wire related-dataset links within `scope` to load in-place. The click
+ * pushes `relatedAddress`, which keeps any existing `?catalog=true` flag
+ * (Phase 1 §3.2), so a related-link click while in catalog mode keeps
+ * the catalog↔sphere tab control visible — the same contract as
+ * `selectDatasetFromBrowse` in main.ts — and pushes nothing when the
+ * address would not change. A modified click or another button is left
+ * to the browser, which opens the link's freshly built `href` in a new
+ * tab or window. Extracted so the async semantic enhancement can
+ * re-wire its freshly-rendered links.
  */
 function wireRelatedLinks(scope: ParentNode, onLoadDataset: (id: string) => void): void {
-  scope.querySelectorAll('a[data-dataset-id]').forEach(link => {
+  scope.querySelectorAll<HTMLAnchorElement>('a[data-dataset-id]').forEach(link => {
+    const id = link.dataset.datasetId
+    if (!id) return
+    const ref: DatasetUrlRef = { id, slug: link.dataset.datasetSlug }
+    const refresh = (): void => link.setAttribute('href', relatedHref(ref))
+    link.addEventListener('pointerdown', refresh)
+    link.addEventListener('focus', refresh)
+    link.addEventListener('contextmenu', refresh)
     link.addEventListener('click', (ev) => {
-      ev.preventDefault()
-      const id = (link as HTMLElement).dataset.datasetId
-      if (id) {
-        const params = new URLSearchParams(window.location.search)
-        params.set('dataset', id)
-        window.history.pushState({}, '', `?${params.toString()}`)
-        onLoadDataset(id)
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) {
+        refresh()
+        return
       }
+      ev.preventDefault()
+      const next = relatedAddress(ref)
+      if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+        window.history.pushState({}, '', next)
+      }
+      onLoadDataset(id)
     })
   })
 }
@@ -584,12 +655,16 @@ function eventHasNavTarget(ev: PublicEvent): boolean {
 function renderNewsItemHtml(ev: PublicEvent): string {
   const when = ev.occurredStart ?? ev.source.publishedAt
   const dateLabel = when ? escapeHtml(when.slice(0, 10)) : ''
-  // `ev.source.url` is guaranteed http(s) by `sanitizePublicEvent`.
+  // `sanitizePublicEvent` already holds `ev.source.url` to http(s); it is
+  // parsed and escaped here too, as every link this panel writes is.
+  const sourceHref = httpUrlOrNull(ev.source.url)
   let html = `<li class="info-news-item">`
   html += `<p class="info-news-title">${escapeHtml(ev.title)}</p>`
   html += `<p class="info-news-meta">`
-  html += `<a href="${escapeAttr(ev.source.url)}" target="_blank" rel="noopener noreferrer" class="info-news-source">`
-    + `${escapeHtml(ev.source.name)} ↗</a>`
+  html += sourceHref
+    ? `<a href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer" class="info-news-source">`
+      + `${escapeHtml(ev.source.name)} ↗</a>`
+    : `<span class="info-news-source">${escapeHtml(ev.source.name)}</span>`
   if (dateLabel) html += `<span class="info-news-date"> · ${dateLabel}</span>`
   html += `</p>`
   if (eventHasNavTarget(ev)) {
@@ -704,6 +779,76 @@ async function enhanceRelatedDatasets(
   wireRelatedLinks(fresh, onLoadDataset)
 }
 
+/** Where focus goes when the legend modal closes: the control that last
+ * opened it. Module state, not a closure over that control, because the
+ * overlay is created once and kept on `<body>` while the controls that
+ * open it (the info panel's thumbnail, the floating panel legends) are
+ * rebuilt on render — a closure kept the control of whichever render
+ * created the overlay, detached by the next one. */
+let legendModalOpener: HTMLElement | null = null
+
+/**
+ * Open the full-size legend modal. The one implementation for every
+ * legend control: the info panel's thumbnail and the floating panel
+ * legends in `main.ts`. They used to carry a copy each, and since the
+ * overlay is shared, whichever copy created it owned its close handlers
+ * for the rest of the session.
+ *
+ * `opener` is where focus returns on close: the control itself, passed
+ * in rather than read from `document.activeElement`, because a mouse
+ * click does not focus a button in Safari or in Firefox on macOS.
+ */
+export function openLegendModal(src: string, title: string, opener: HTMLElement): void {
+  let overlay = document.getElementById('legend-modal-overlay')
+  if (!overlay) {
+    overlay = document.createElement('div')
+    overlay.id = 'legend-modal-overlay'
+    overlay.className = 'legend-modal-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
+    overlay.setAttribute('aria-label', 'Legend')
+    overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
+    const closeModal = () => {
+      overlay!.classList.add('hidden')
+      const target = legendModalOpener
+      legendModalOpener = null
+      // If a render replaced or hid the opener while the modal was open,
+      // focus() does nothing and focus falls to <body>. Not handled here.
+      target?.focus()
+    }
+    overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
+      e.stopPropagation()
+      closeModal()
+    })
+    overlay.addEventListener('click', closeModal)
+    // Opening moves focus to the close button, so a key held on the
+    // opener repeats onto it. A native button clicks on each repeated
+    // Enter, and each click closes the modal and returns focus to the
+    // opener; an opener that is itself a native button would open it
+    // again on its next repeat, a full-screen overlay flashing ~15 times
+    // a second. A held Space (the info thumbnail opens on keydown) never
+    // clicks on a repeat, but its repeats make the close button active,
+    // so letting go of the key would close the modal it had just opened.
+    // Cancelling the repeats keeps it open until a key is pressed afresh.
+    overlay.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
+    })
+    document.body.appendChild(overlay)
+  }
+  legendModalOpener = opener
+  const img = overlay.querySelector('img')!
+  img.src = src
+  img.alt = `${title} legend`
+  overlay.setAttribute('aria-label', `${title} legend`)
+  overlay.classList.remove('hidden')
+  // Move focus into the modal
+  const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement | null
+  closeBtn?.focus()
+}
+
 /** Populate and display the dataset info panel with metadata, legend, related datasets, and event wiring. */
 export function displayDatasetInfo(
   dataset: Dataset,
@@ -785,8 +930,13 @@ export function displayDatasetInfo(
     }
   }
 
-  if (dataset.legendLink) {
-    html += `<img src="${dataset.legendLink}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
+  // `legendLink` and `thumbnailLink` come from catalog data a publisher
+  // wrote. Each is parsed into an absolute http(s) URL (`httpUrlOrNull`)
+  // and written with `escapeHtml`, which also escapes `&`, so neither
+  // an attribute breakout nor an entity-spelled `javascript:` survives.
+  const legendLink = httpUrlOrNull(dataset.legendLink)
+  if (legendLink) {
+    html += `<img src="${escapeHtml(legendLink)}" alt="${escapeAttr(dataset.title)} legend" class="info-legend-thumb" tabindex="0" role="button" aria-label="Enlarge ${escapeAttr(dataset.title)} legend">`
   }
 
   if (e?.categories) {
@@ -856,13 +1006,14 @@ export function displayDatasetInfo(
   // Only when a separate thumbnail asset exists. The download link
   // is a plain `<a download>` — works on web today; the Tauri
   // download service path layers on in Phase 6 (§4.5 risk).
-  if (dataset.thumbnailLink) {
-    html += `<a href="${escapeAttr(dataset.thumbnailLink)}"`
+  const thumbnailLink = httpUrlOrNull(dataset.thumbnailLink)
+  if (thumbnailLink) {
+    html += `<a href="${escapeHtml(thumbnailLink)}"`
       + ` download`
       + ` target="_blank" rel="noopener noreferrer"`
       + ` class="info-thumbnail-download"`
       + ` aria-label="${tAttr('infoPanel.thumbnail.download')}">`
-    html += `<img src="${escapeAttr(dataset.thumbnailLink)}"`
+    html += `<img src="${escapeHtml(thumbnailLink)}"`
       + ` alt="${escapeAttr(t('infoPanel.thumbnail.alt', { title: dataset.title }))}"`
       + ` class="info-thumbnail">`
     html += `<span class="info-thumbnail-download-label">${escapeHtml(t('infoPanel.thumbnail.download'))}</span>`
@@ -870,9 +1021,10 @@ export function displayDatasetInfo(
   }
 
   // --- External catalog link --------------------------------------
-  if (e?.catalogUrl) {
+  const catalogUrl = httpUrlOrNull(e?.catalogUrl)
+  if (catalogUrl) {
     html += `<p class="info-section-label">${escapeHtml(t('infoPanel.section.links'))}</p>`
-    html += `<a href="${escapeAttr(e.catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
+    html += `<a href="${escapeHtml(catalogUrl)}" target="_blank" rel="noopener noreferrer" class="info-catalog-link">${escapeHtml(t('infoPanel.catalogLink'))}</a>`
   }
 
   infoBody.innerHTML = html
@@ -904,43 +1056,15 @@ export function displayDatasetInfo(
 
   // Wire up legend thumbnail to open modal
   const legendThumb = infoBody.querySelector('.info-legend-thumb') as HTMLElement | null
-  if (legendThumb && dataset.legendLink) {
-    const openLegendModal = () => {
-      let overlay = document.getElementById('legend-modal-overlay')
-      if (!overlay) {
-        overlay = document.createElement('div')
-        overlay.id = 'legend-modal-overlay'
-        overlay.className = 'legend-modal-overlay'
-        overlay.setAttribute('role', 'dialog')
-        overlay.setAttribute('aria-modal', 'true')
-        overlay.setAttribute('aria-label', 'Legend')
-        overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-        const closeModal = () => {
-          overlay!.classList.add('hidden')
-          legendThumb.focus()
-        }
-        overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-          e.stopPropagation()
-          closeModal()
-        })
-        overlay.addEventListener('click', closeModal)
-        document.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-        })
-        document.body.appendChild(overlay)
-      }
-      const img = overlay.querySelector('img')!
-      img.src = dataset.legendLink!
-      img.alt = `${dataset.title} legend`
-      overlay.setAttribute('aria-label', `${dataset.title} legend`)
-      overlay.classList.remove('hidden')
-      // Move focus into the modal
-      const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
-      if (closeBtn) closeBtn.focus()
-    }
-    legendThumb.addEventListener('click', openLegendModal)
+  if (legendThumb && legendLink) {
+    const open = () => openLegendModal(legendLink, dataset.title, legendThumb)
+    legendThumb.addEventListener('click', open)
     legendThumb.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLegendModal() }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        if (e.repeat) return // one open per press, as on #info-header
+        open()
+      }
     })
   }
 
@@ -1001,11 +1125,21 @@ export function displayDatasetInfo(
       commitInfoPanelDwell()
     }
   }
+  // Assigned as properties, not added with addEventListener:
+  // `#info-header` is persistent and this function runs on every
+  // info-panel render, so a listener added here would stack one per
+  // render — two of them toggled the panel open and shut on a single
+  // Enter — and each would hold the dataset it was created for,
+  // committing dwell for a stale one. A property assignment replaces
+  // the previous render's handler instead.
   infoHeader.onclick = toggleInfoPanel
-  infoHeader.addEventListener('keydown', (e) => {
+  infoHeader.onkeydown = (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
+      e.preventDefault() // Space would otherwise scroll the page, held or not
+      // A held key auto-repeats. Toggle once per press: toggling per
+      // repeat flickers the panel and commits a dwell on every collapse.
+      if (e.repeat) return
       toggleInfoPanel()
     }
-  })
+  }
 }

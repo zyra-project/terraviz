@@ -47,6 +47,24 @@ authoritative list of which events require Research mode; the runtime
 gate in `src/analytics/emitter.ts:tierGate()` reads it as a Set and
 short-circuits before queueing.
 
+**A page load can cap the tier at Off** (`src/analytics/pageOptOut.ts`),
+for an embedded view, which has no notice and no Privacy panel, and
+whose stored setting a browser partitions per site. `telemetry=` in
+the address with any value but `1`/`true` does it on any page (the
+switch a host's embed code carries, `docs/EMBED_URL_GRAMMAR.md`), and
+Global Privacy Control does it on every page. `main.ts` latches it
+into the emitter (`optOutForPage`) at module evaluation; from then the
+emitter drops every event ahead of `tierGate`, sends nothing on flush
+or unload, and does not hydrate a persisted queue. Nothing is stored,
+so the stored tier is untouched (`docs/PRIVACY_ANALYSIS.md` §9l). An
+opted-out page sends no events at all, `session_start` included, so
+every count is a floor. Shares and mixes computed from those counts are
+not bounded in either direction: GPC applies on every page, and some
+browsers and extensions send it by default, so the pages left out are
+not a random sample, and the OS, locale, viewport and performance
+mixes lean away from those browsers' users. Session counts step down
+on the day a node deploys this, which is not lost traffic.
+
 ## Where the data goes
 
 ```
@@ -130,9 +148,28 @@ or both:
 - **Session id is in-memory only.** Generated at boot, rotated every
   app launch, never persisted. Tier-A telemetry consent does not
   imply persistent identification.
-- **Kill switch.** `/api/ingest` honours a `KILL_TELEMETRY=1` env
-  var; the function returns 410 and the client cools down for the
-  rest of the session.
+- **Kill switch.** `/api/ingest` reads the key `telemetry_enabled`
+  in the `TELEMETRY_KILL_SWITCH` KV namespace on every request. Set
+  to `disabled`, `false`, `off` or `0`, the function returns 410 with
+  `Retry-After: 300` and the client cools down for the rest of the
+  session; clearing the key reaches only new sessions, since a client
+  that got a 410 stays silent until it reloads. Turn it on with `wrangler kv key put telemetry_enabled
+  disabled --namespace-id=<id> --remote` and off with `wrangler kv
+  key delete telemetry_enabled --namespace-id=<id> --remote`; Wrangler
+  4 writes to local storage unless told `--remote`. It takes up to
+  about a minute to reach every location (`SELF_HOSTING.md` has a
+  check). If the binding is missing or the read fails, ingestion
+  carries on (fails open). There
+  is no `KILL_TELEMETRY` environment variable; nothing reads one.
+- **Where a batch goes.** Relative `/api/ingest` on the web — the
+  Pages Function answering it belongs to the deploy that served
+  the page, so a fork reports to its own node with no
+  configuration. On **desktop** the webview origin is
+  `tauri://localhost`, so the path is resolved against
+  `getApiOrigin()` (`src/config/endpoints.ts`), the same origin
+  `/api/v1/*` uses, overridable with `VITE_API_ORIGIN`. An
+  un-configured fork's desktop build therefore reports upstream;
+  `docs/SELF_HOSTING.md` §15.3 is where that is spelled out.
 
 `PRIVACY.md` is the user-facing version of this list. If anything in
 this doc drifts from `PRIVACY.md`, **`PRIVACY.md` wins** and this doc
@@ -142,8 +179,8 @@ must be corrected.
 
 | Event | Tier | Where it fires |
 |---|---|---|
-| `session_start` / `session_end` | A | `src/analytics/session.ts` |
-| `layer_loaded` / `layer_unloaded` | A | `src/services/datasetLoader.ts` |
+| `session_start` / `session_end` | A | `src/analytics/session.ts`. The output page in web mode (a globe's texture, such as a Second Life prim) sends **neither**: a session start would put a visitor's locale, OS and screen beside the moment they arrived, which a land owner's log of avatar arrivals could be matched against, and a session's length on a globe is how long a passer-by stood near it. A globe's visitors are counted instead as the distinct session ids on its `layer_loaded` rows (the maintainer's decision, 24 October 2026). `session_start.window_context` says whether the app had its own window or sat in another page's frame, and whether the address carried `?embed=1` — how embedded views (a StoryMap, a Hub page, a WordPress post) are counted. It never names the framing page: neither `document.referrer` nor `location.ancestorOrigins` is read. |
+| `layer_loaded` / `layer_unloaded` | A | `src/services/datasetLoader.ts`. The output page in web mode emits `layer_loaded` alone, with `trigger: 'output'`, when its address's dataset reaches the glass (`src/output/webTelemetry.ts`). It reports **only in the first minute after the page loads** (page time, so a late `#telemetry=1` reports nothing), at most 30 times, and sends nothing after about 66 s even on a retry, with no leave-time beacon, and only when the globe's address says `telemetry=1` and the browser does not set Global Privacy Control: later events would show how long a visitor stood near the globe, and who stood there together. It sends no `layer_unloaded` |
 | `camera_settled` | A | `src/services/mapRenderer.ts` (2D) + `src/services/vrInteraction.ts` (VR/AR) |
 | `map_click` | A | `src/services/mapRenderer.ts` |
 | `viewport_focus` / `layout_changed` | A | `src/services/viewportManager.ts` |
@@ -153,7 +190,7 @@ must be corrected.
 | `tour_started` / `tour_task_fired` / `tour_paused` / `tour_resumed` / `tour_ended` | A | `src/services/tourEngine.ts` |
 | `vr_session_started` / `vr_session_ended` / `vr_placement` | A | `src/services/vrSession.ts`, `src/services/vrPlacement.ts` |
 | `perf_sample` | A | `src/analytics/perfSampler.ts` |
-| `error` | A | `src/analytics/errorCapture.ts` |
+| `error` | A | `src/analytics/errorCapture.ts`. The output page in web mode reports under `category: 'output'` (`src/output/webTelemetry.ts`), in the same first minute and under the same switch as its `layer_loaded`, with `code` one of `not_found` / `not_playable` / `bad_response` / `http` / `network` / `media` for a dataset that would not show (its first failure, not each retry) and `stream` for every fatal stream error the player reports: hls.js's, recovered or not, and a native-HLS stream or single file that dies after it loaded. The message is fixed per code, or for `stream` the player's own error name (hls.js's `type: details`, `native: nativeHlsError` or `progressive: mp4ErrorAfterLoad`), so the address's text never reaches the wire, and the stack is dropped, so no `error_detail` follows. An hls.js stream that will not load reports both, its `stream` rows and then one `media` row; a native-HLS or single-file one reports only the `media` row, since those report a stream only once it has loaded |
 | `feedback` | A | `src/ui/helpUI.ts` (in-app form) + `src/ui/chatUI.ts` (Orbit thumbs) |
 | `dwell` | **B** | `src/analytics/dwell.ts` (panel + dataset dwell, called by chat / browse / info / tools UI) |
 | `orbit_interaction` / `orbit_turn` / `orbit_tool_call` / `orbit_load_followed` / `orbit_correction` | **B** | `src/ui/chatUI.ts`, `src/services/docentService.ts`, `src/services/datasetLoader.ts` |
@@ -164,6 +201,7 @@ must be corrected.
 | `vr_interaction` | **B** | `src/services/vrInteraction.ts` (per-gesture, throttled) |
 | `error_detail` | **B** | `src/analytics/errorCapture.ts` (adds sanitized stack) |
 | `tour_question_answered` | **B** | `src/services/tourEngine.ts` |
+| `output_added` / `output_removed` / `output_failure` | A | `src/services/multiOutput/manager.ts` via `src/services/multiOutput/outputTelemetry.ts` — the multi-monitor control window. The **desktop output windows emit nothing**: §3.6 of `MULTI_MONITOR_PLAN.md` keeps them capture-clean, and the two failures an output could report about itself (a crash, an IPC silence) are the two it cannot. One they can, a stream that died, they tell the control window over IPC (`output_dataset_stalled`), which reports `output_failure` with `kind: 'hls-stalled'`. The output page in **web mode** has no control window and reports for itself (the three rows above). Categorical fields only — the framebuffer is a rung name (or `native` for a `projector-warp` output, which draws projector rasters rather than an equirect frame, so no rung describes it) and the monitor an enumeration index, never a display name |
 | `voice_interaction` | **B** | `src/ui/chatUI.ts` (Orbit voice STT/TTS — no transcript or audio, only provider / lang / duration / success; hands-free turns carry `trigger` = `open-mic`/`push-to-talk`/`wake-word`, a `wake-word` turn with `success:false` is a false fire, and a TTS barge-in sets `interrupted` — the §10.4 exhibit-tuning numbers) |
 
 Per-event field documentation lives in the type definitions
@@ -247,10 +285,24 @@ shifts every later position. Rules to keep dashboards stable:
 
 ## Local development
 
-- **Console mode.** Set `VITE_TELEMETRY_CONSOLE=true` (or pass the
-  same to `npm run dev`). Events are logged to the browser console
-  instead of POSTed; useful for verifying call-site behaviour
-  without standing up Cloudflare.
+- **Console mode.** On by default under the dev server (`npm run
+  dev`, `npm run dev:desktop`), off in a build. Events are logged to
+  the browser console (`console.debug`, so the Verbose level) instead
+  of POSTed; useful for verifying call-site behaviour without
+  standing up Cloudflare. The default matters because the dev server
+  proxies `/api` to the production node, which accepts `localhost`
+  origins and would store a contributor's session as a real visitor
+  (#531). `VITE_TELEMETRY_CONSOLE=false` sends from the dev server to
+  test the transport. Those sessions report `build_channel=internal`,
+  the dev server's default, but only on `session_start`: separating
+  their other events takes a join on the session id (`index1`), the
+  D1 rollups drop the field, and the dashboards and rollups filter
+  only on the server's `internal` stamp, which a dev session doesn't
+  get. So `/publish/analytics` counts an opted-in dev session as a
+  visitor. `VITE_TELEMETRY_CONSOLE=true` turns console mode on in a
+  build. Both defaults key on Vite's mode, so a dev server started
+  with a custom one (`vite --mode staging`) counts as a build. It
+  sends, and reports `public`, unless you set both variables.
 - **Disabled mode.** Set `VITE_TELEMETRY_ENABLED=false` to compile
   out the entire emitter (`TELEMETRY_BUILD_ENABLED` becomes a
   const `false` and the call sites tree-shake).

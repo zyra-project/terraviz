@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * D1 reader functions for the catalog tables.
  *
@@ -17,6 +20,7 @@
  */
 
 import { newUlid } from './ulid'
+import type { BboxProvenance, ResourceKind, TemporalSemantics } from './validators'
 
 export interface DatasetRow {
   id: string
@@ -72,7 +76,8 @@ export interface DatasetRow {
   /** Geographic bounding box (NSWE in degrees) for the dataset's
    * spatial extent. Phase 3d promoted these from the legacy
    * `bounding_variables` JSON column to typed REALs; consumers
-   * MUST read the typed fields. NULL on rows with global extent.
+  * MUST read the typed fields. NULL means unknown extent, NOT
+  * measured or declared global coverage.
    * Validation: n/s in [-90, 90], w/e in [-180, 180], n >= s.
    * The SPA's regional projection feature (Phase 3e) wraps the
    * dataset texture to this bbox; rows with all four NULL get
@@ -81,6 +86,13 @@ export interface DatasetRow {
   bbox_s: number | null
   bbox_w: number | null
   bbox_e: number | null
+  /** Internal annotations, also readable through the authenticated publisher
+   * detail's dataset row. Never added to native WireDataset. */
+  bbox_provenance: BboxProvenance
+  bbox_evidence: string | null
+  temporal_semantics: TemporalSemantics
+  temporal_evidence: string | null
+  resource_kind: ResourceKind
   /** Celestial body the dataset visualises. NULL means Earth (the
    * common case). Non-Earth values surface as a SPA hint to swap
    * the base globe texture (Phase 3e). Verbatim SOS strings —
@@ -176,6 +188,26 @@ export interface DatasetRow {
    * can re-verify before encoding. NULL on rows that never went
    * through the source-upload flow. */
   source_digest: string | null
+  /** The data notice assigned to the row (0062): a `data_notices.id`,
+   *  or NULL for none. With `data_notice_decided_at` NULL as well, the
+   *  row is undecided. Optional because a database without 0062 has
+   *  none of the three. None of them ever reaches the wire; only the
+   *  resolved notice below does. */
+  data_notice_id?: string | null
+  data_notice_decided_at?: string | null
+  data_notice_decided_by?: string | null
+  /** The notice the row resolves to, joined in by the public readers
+   *  ({@link DATA_NOTICE_JOIN}): the assigned entry, or the library's
+   *  default on an undecided row when the node shows it. Absent on a
+   *  database without 0062 and on readers that do not join it; all
+   *  four NULL when the row resolves to no notice. Aliased because
+   *  `data_notices` shares `id`, `created_at` and `updated_at` with
+   *  `datasets`, and an unaliased notice column would replace the
+   *  dataset's. */
+  notice_label?: string | null
+  notice_text?: string | null
+  notice_lang?: string | null
+  notice_icon?: string | null
 }
 
 export interface DecorationRows {
@@ -274,16 +306,20 @@ export async function upsertNodeIdentity(
     await db
       .prepare(
         `UPDATE node_identity
-           SET display_name = ?, base_url = ?, description = ?,
-               contact_email = ?, public_key = ?
+           SET display_name = ?, base_url = ?,
+             description = CASE WHEN ? THEN ? ELSE description END,
+             contact_email = CASE WHEN ? THEN ? ELSE contact_email END,
+             public_key = COALESCE(?, public_key)
          WHERE node_id = ?`,
       )
       .bind(
         input.display_name,
         input.base_url,
+        input.description !== undefined ? 1 : 0,
         input.description ?? null,
+        input.contact_email !== undefined ? 1 : 0,
         input.contact_email ?? null,
-        input.public_key ?? existing.public_key,
+        input.public_key ?? null,
         existing.node_id,
       )
       .run()
@@ -338,6 +374,98 @@ export async function upsertNodeIdentity(
  * is in place so federation subscribers (Phase 4) and CLI sync
  * jobs can rely on it.
  */
+export const PUBLIC_DATASET_PREDICATE = "visibility = 'public' AND is_hidden = 0 AND retracted_at IS NULL AND published_at IS NOT NULL"
+
+/**
+ * The columns and join that resolve each dataset's data notice (0062,
+ * `docs/DATA_DISCLAIMER_PLAN.md` §Resolution): the assigned library
+ * entry; for an undecided row (no notice and no decision), the
+ * library's default entry when `node_settings.data_notice_undecided`
+ * is `'default'`; otherwise none. One join on one resolved id, so the
+ * four columns always come from the same entry. Both subqueries are
+ * uncorrelated, so SQLite evaluates each once per statement.
+ *
+ * In the same statement as the row, so a notice cannot fail to load
+ * while its dataset loads. A query using it selects `datasets.*` and
+ * qualifies `id`, `created_at` and `updated_at`, which the two tables
+ * share.
+ */
+export const DATA_NOTICE_COLUMNS =
+  'dn.label AS notice_label, dn.text AS notice_text, dn.lang AS notice_lang, dn.icon AS notice_icon'
+
+/** The id of the notice an undecided dataset shows, or NULL for none:
+ *  the default entry while the node's option is `default`. Part of
+ *  {@link RESOLVED_DATA_NOTICE_ID_SQL}, and read on its own by a write
+ *  judging a choice (`readNoticeChoiceState`) and by the create that
+ *  holds what it read (`dataset-mutations.ts`), since a new dataset is
+ *  undecided until its insert lands. Uncorrelated: it names no row. */
+export const UNDECIDED_DATA_NOTICE_ID_SQL = `(CASE WHEN (SELECT data_notice_undecided FROM node_settings WHERE id = 1) = 'default'
+           THEN (SELECT id FROM data_notices WHERE is_default = 1)
+      END)`
+
+/** The id of the notice a `datasets` row resolves to, or NULL for none:
+ *  the rule at {@link DATA_NOTICE_COLUMNS} as one expression. Shared by the join, the bulk
+ *  assignment's touch (`data-notice-store.ts`) and the dataset write's
+ *  change guard (`dataset-mutations.ts`). The library and option
+ *  writes restate the rule for the one case each can change, and tests
+ *  hold those restatements to this. */
+export const RESOLVED_DATA_NOTICE_ID_SQL = `COALESCE(
+      datasets.data_notice_id,
+      CASE WHEN datasets.data_notice_decided_at IS NULL
+           THEN ${UNDECIDED_DATA_NOTICE_ID_SQL}
+      END)`
+export const DATA_NOTICE_JOIN = `LEFT JOIN data_notices AS dn ON dn.id = ${RESOLVED_DATA_NOTICE_ID_SQL}`
+
+/** {@link dataNoticeChoice} as SQL over a `datasets` row, for the
+ *  `notice` every dataset audit row records, read in its write's own
+ *  batch (`audit-store.ts`). Tests hold the two to the same answers. */
+export const DATA_NOTICE_CHOICE_SQL = `(CASE WHEN datasets.data_notice_id IS NOT NULL THEN datasets.data_notice_id
+           WHEN datasets.data_notice_decided_at IS NOT NULL THEN 'none'
+           ELSE 'undecided' END)`
+
+/** A row's data-notice choice as the audit records it: the notice id,
+ *  `none` for an explicit "No notice", or `undecided`. Null is a row
+ *  that does not exist yet (a create's "before"). Tests on null, as
+ *  {@link DATA_NOTICE_CHOICE_SQL} does, so the `dataNotice` change a
+ *  write records and the `notice` its audit row reads in SQL agree on
+ *  every row. */
+export function dataNoticeChoice(
+  row: Pick<DatasetRow, 'data_notice_id' | 'data_notice_decided_at'> | null,
+): string {
+  if (row?.data_notice_id != null) return row.data_notice_id
+  return row?.data_notice_decided_at != null ? 'none' : 'undecided'
+}
+
+/** `SELECT datasets.*[, notice columns][, extra] FROM datasets[ JOIN …]`,
+ *  with the notice joined in or not. `extra` is further select-list
+ *  items, such as the feed's `feed_visible`. */
+export function selectDatasetsSql(withNotices: boolean, extra?: string): string {
+  const columns = ['datasets.*', ...(withNotices ? [DATA_NOTICE_COLUMNS] : []), ...(extra ? [extra] : [])]
+  return `SELECT ${columns.join(', ')} FROM datasets${withNotices ? ` ${DATA_NOTICE_JOIN}` : ''}`
+}
+
+/** True for the error a database without 0062 gives a query that names
+ *  its table or columns: `no such table: data_notices`, or `no such
+ *  column: …data_notice…`. Nothing broader, so a one-off failure is
+ *  never mistaken for "this node has no notices". */
+export function isMissingDataNoticeSchema(err: unknown): boolean {
+  return err instanceof Error && /no such (?:table|column):?[^\n]*data_notice/i.test(err.message)
+}
+
+/**
+ * Run a read with the notice joined in, and again without it only if
+ * the database has not run 0062, so a fork that deploys before
+ * migrating keeps its catalog.
+ */
+export async function withDataNotices<T>(run: (withNotices: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await run(true)
+  } catch (err) {
+    if (isMissingDataNoticeSchema(err)) return run(false)
+    throw err
+  }
+}
+
 export async function listPublicDatasets(
   db: D1Database,
   options: { since?: string } = {},
@@ -353,34 +481,32 @@ export async function listPublicDatasets(
   // `visibility` column defaults to 'public', so a draft created
   // with no explicit visibility setting still has visibility='public'
   // and would leak into the public catalog until publish/retract.
-  // Both the public snapshot endpoint (`/api/v1/catalog`) and
-  // the federation feed (Phase 4) key off this function, so the
-  // fix is applied here once. The publisher portal's drafts tab
+  // The public snapshot endpoint (`/api/v1/catalog`) keys off this
+  // function, so the fix is applied here once. (The federation feed
+  // composes its own visibility predicate — public plus federated —
+  // in `federation-feed-d1.ts`, and no longer keys off this one.)
+  // The publisher portal's drafts tab
   // is a separate path: it queries the publisher-scoped
   // `listDatasetsForPublisher` in `dataset-mutations.ts`, which
   // has its own visibility model (drafts + published owned by
   // the caller). Found during a production smoke test where a
   // draft "Test 1" appeared alongside published datasets in the
   // SPA's browse panel.
-  const where = [
-    'visibility = ?',
-    'is_hidden = 0',
-    'retracted_at IS NULL',
-    'published_at IS NOT NULL',
-  ]
-  const binds: unknown[] = ['public']
+  const where = [PUBLIC_DATASET_PREDICATE]
+  const binds: unknown[] = []
   if (since) {
-    where.push('updated_at > ?')
+    where.push('datasets.updated_at > ?')
     binds.push(since)
   }
-  const sql = `
-    SELECT * FROM datasets
-    WHERE ${where.join(' AND ')}
-    ORDER BY weight DESC, id ASC
-  `
-  const stmt = db.prepare(sql).bind(...binds)
-  const result = await stmt.all<DatasetRow>()
-  return result.results ?? []
+  return withDataNotices(async withNotices => {
+    const sql = `
+      ${selectDatasetsSql(withNotices)}
+      WHERE ${where.join(' AND ')}
+      ORDER BY weight DESC, datasets.id ASC
+    `
+    const result = await db.prepare(sql).bind(...binds).all<DatasetRow>()
+    return result.results ?? []
+  })
 }
 
 /** Single dataset by id. Honors the same visibility filter as the list. */
@@ -388,16 +514,33 @@ export async function getPublicDataset(
   db: D1Database,
   id: string,
 ): Promise<DatasetRow | null> {
-  return db
-    .prepare(
-      `SELECT * FROM datasets
-       WHERE id = ? AND visibility = 'public'
-         AND is_hidden = 0 AND retracted_at IS NULL
-         AND published_at IS NOT NULL
-       LIMIT 1`,
-    )
-    .bind(id)
-    .first<DatasetRow>()
+  return withDataNotices(withNotices =>
+    db
+      .prepare(
+        `${selectDatasetsSql(withNotices)}
+         WHERE datasets.id = ? AND ${PUBLIC_DATASET_PREDICATE}
+         LIMIT 1`,
+      )
+      .bind(id)
+      .first<DatasetRow>(),
+  )
+}
+
+/**
+ * Any dataset by id, published or not, with its notice: the preview
+ * route's read, which serves drafts to a holder of a preview token and
+ * so must show the notice a visitor will see once it is published.
+ */
+export async function getDatasetWithNotice(
+  db: D1Database,
+  id: string,
+): Promise<DatasetRow | null> {
+  return withDataNotices(withNotices =>
+    db
+      .prepare(`${selectDatasetsSql(withNotices)} WHERE datasets.id = ? LIMIT 1`)
+      .bind(id)
+      .first<DatasetRow>(),
+  )
 }
 
 /**
@@ -409,7 +552,7 @@ export async function getPublicDataset(
  * real workload that crossed the limit; pre-1d nobody had enough
  * published rows to surface the cliff.
  */
-const D1_BIND_BATCH = 80
+export const D1_BIND_BATCH = 80
 
 /**
  * Fetch every decoration row for a set of dataset ids in batch
@@ -453,8 +596,15 @@ export async function getDecorations(
       name: string
       affiliation_url: string | null
     }>(
+      // Ordered explicitly because the order is on the wire: the
+      // `datasetDevelopers` / `visDevelopers` arrays list producers by
+      // name, and the singular fields keep the last of them. The table
+      // stores no credit order to sort by. Without this the order was
+      // the query plan's: primary-key order with no planner statistics,
+      // insertion order once `ANALYZE` had run and the plan became a
+      // scan. This pins the first.
       ph =>
-        `SELECT dataset_id, role, name, affiliation_url FROM dataset_developers WHERE dataset_id IN (${ph})`,
+        `SELECT dataset_id, role, name, affiliation_url FROM dataset_developers WHERE dataset_id IN (${ph}) ORDER BY dataset_id, role, name`,
     ),
     chunkedSelect<{ dataset_id: string; related_title: string; related_url: string }>(
       ph =>

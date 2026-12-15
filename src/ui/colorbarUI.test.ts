@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the colorbar surface.
  *
@@ -49,6 +52,46 @@ describe('renderColorbar', () => {
     expect(gradient.style.backgroundImage).toBe('')
   })
 
+  it('draws an opaque bar solid wherever the palette shows a colour, and its hidden band clear', () => {
+    const ramp = (opaque: boolean) =>
+      (renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY, opaque }).querySelector('.panel-colorbar-gradient') as HTMLElement)
+        .style.getPropertyValue('--colorbar-ramp')
+    const alphas = (text: string) => [...text.matchAll(/rgba\([^)]*, ([0-9.]+)\)/g)].map(m => Number(m[1]))
+    const translucent = alphas(ramp(false))
+    const solid = alphas(ramp(true))
+    expect(translucent.some(a => a > 0 && a < 1)).toBe(true)
+    expect(solid.every(a => a === 0 || a === 1)).toBe(true)
+    // The transparent band stays clear, and the rest is solid.
+    expect(solid[0]).toBe(0)
+    expect(solid[solid.length - 1]).toBe(1)
+    expect(solid.filter(a => a === 0).length).toBe(translucent.filter(a => a === 0).length)
+  })
+
+  it('turns hidden or shown at one place, so no part of the bar is half shown', () => {
+    // CSS ramps alpha between two stops at different places; an edge
+    // drawn that way is a translucent band colouring values the globe
+    // hides. The volume's own bar (the identity display, opaque), whose
+    // one edge is its transparent band's top, and a threshold band.
+    for (const [d, expected, opaque] of [
+      [DEFAULT_DISPLAY, 1, true],
+      [display({ threshold: { min: 0.0001, max: 0.0003 } }), 2, false],
+      [display({ threshold: { min: 0.0001, max: 0.0003 } }), 2, true],
+    ] as const) {
+      const text = (renderColorbar({
+        scale: SCALE, display: d, opaque,
+      }).querySelector('.panel-colorbar-gradient') as HTMLElement).style.getPropertyValue('--colorbar-ramp')
+      const stops = [...text.matchAll(/rgba\([^)]*, ([0-9.]+)\) ([0-9.]+)%/g)]
+        .map(m => ({ shown: Number(m[1]) > 0, at: Number(m[2]) }))
+      let edges = 0
+      for (let i = 1; i < stops.length; i++) {
+        if (stops[i].shown === stops[i - 1].shown) continue
+        expect(stops[i].at).toBe(stops[i - 1].at)
+        edges++
+      }
+      expect(edges).toBe(expected)
+    }
+  })
+
   it('renders as a button only when it can be opened', () => {
     expect(renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY }).tagName).toBe('DIV')
     const interactive = renderColorbar({
@@ -71,6 +114,29 @@ describe('renderColorbar', () => {
     const label = el.getAttribute('aria-label') ?? ''
     expect(label).toContain('Smoke')
     expect(label).toContain('kg m-2')
+  })
+
+  it('keeps its ticks on the ramp\'s ends in a right-to-left page', () => {
+    // The ramp is drawn left to right in every language, so the axis
+    // under it must run the same way: placed from the inline start of a
+    // right-to-left axis, the high value sat over the low colour.
+    document.documentElement.dir = 'rtl'
+    try {
+      const el = renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY })
+      const axis = el.querySelector('.panel-colorbar-axis') as HTMLElement
+      expect(axis.dir).toBe('ltr')
+      expect(el.querySelector('.panel-colorbar-gradient')?.getAttribute('style')).toContain('linear-gradient(to right,')
+    } finally {
+      document.documentElement.dir = ''
+    }
+  })
+
+  it('names a bar that is only to be read as an image, and a control as a button', () => {
+    // An unnamed role, as a bare div's is, can't carry a label.
+    const shown = renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY, title: 'Smoke' })
+    expect(shown.getAttribute('role')).toBe('img')
+    const control = renderColorbar({ scale: SCALE, display: DEFAULT_DISPLAY, onOpen: () => {} })
+    expect(control.hasAttribute('role')).toBe(false)
   })
 
   it('shows the units once, outside the ticks', () => {

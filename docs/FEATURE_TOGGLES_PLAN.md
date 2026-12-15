@@ -8,6 +8,29 @@
 > design rationale, the resolved decisions, and the phase breakdown
 > match what landed. For current behaviour, the code and its module
 > maps are the source of truth.
+>
+> **Since then:** a ninth key, `orbit` (2026-10), turns off Orbit, the
+> generative-AI docent. Unlike the eight below, it is read by the
+> public SPA at boot so Orbit can be *hidden* rather than degraded, and
+> it gates `/api/chat/completions`, `/api/models` and `/api/voice/*`,
+> which the "Never gated" list below predates. See the `orbit` entry in
+> `src/types/node-features.ts` and `functions/api/_lib/orbit-gate.ts`.
+>
+> **Since then, too:** `feedback` off now also **hides** the public
+> app's feedback surfaces — the Help panel's Feedback tab and Orbit's
+> reply ratings — read from the node profile at boot as `hero` is
+> (`helpUI.setFeedbackEnabled`, `chatUI.setRatingsEnabled`). The
+> soft-accept-and-drop below stays, as the backstop for a page that
+> missed the switch, but it is no longer what visitors see: a form
+> that answered "Thanks! Your feedback was received." for a report
+> the node discarded was the failure, not the safe default.
+>
+> **Since then, too:** `node-settings` carries the node's embedding
+> policy (migration 0057). GET adds `embedding: { mode, origins }`;
+> a PUT may send `features`, `embedding` or both. Each section sent is
+> replaced whole and one left out is untouched, so a `features` map
+> must be complete: an omitted key is written as `true`. See
+> `src/types/node-embedding.ts` and `docs/SELF_HOSTING.md` Phase 13.
 
 
 ## Context
@@ -115,7 +138,8 @@ Gated response: `403 { error: 'feature_disabled', feature: '<key>', message: ...
 ### Public SPA
 
 - **Blog** (`src/ui/blog/index.ts`): boot already fetches `/api/v1/node-profile`; when `features.blog === false` render the existing not-found/empty state for both `/blog` and `/blog/:slug` (server 404 is the backstop).
-- Hero panel, events overlays, "In the news", docent events: no changes — `null`/empty responses already hide/degrade them.
+- Events overlays, "In the news", docent events: no changes — `null`/empty responses already hide/degrade them.
+- Hero panel: **corrected 2026-11-09.** The line above once covered it too, and was wrong for it: a `{ hero: null }` read only removed the portal pin, and the client went on to `featured-now.json`, the approved event (gated by `events`) and the automatic real-time pick, so turning `hero` off left the panel up. The maintainer decided off hides the panel entirely, picked up on the next page load. `main.ts` passes `features.hero` from the node-profile read it already makes for `orbit` to `heroPanelUI.setHeroEnabled`, and the panel then fetches nothing.
 
 ## Files (summary)
 

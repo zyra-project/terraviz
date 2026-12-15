@@ -1,16 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
-import { renderHeroPanel, destroyHeroPanel, resetHeroPanelForTests } from './heroPanelUI'
+import { renderHeroPanel, destroyHeroPanel, resetHeroPanelForTests, setHeroEnabled } from './heroPanelUI'
 import { resetHeroCacheForTests, REAL_TIME_TAG } from '../services/heroService'
 import type { Dataset } from '../types'
+import { until } from '../test-utils'
 
-function ds(id: string, opts: { tags?: string[]; endTime?: string; title?: string } = {}): Dataset {
+function ds(id: string, opts: { tags?: string[]; endTime?: string; title?: string; thumbnailLink?: string } = {}): Dataset {
   return {
     id,
     title: opts.title ?? id,
     dataLink: '',
     tags: opts.tags,
     endTime: opts.endTime,
+    thumbnailLink: opts.thumbnailLink,
   } as unknown as Dataset
 }
 
@@ -46,6 +51,17 @@ describe('renderHeroPanel', () => {
     expect(host.classList.contains('hidden')).toBe(false)
     expect(host.querySelector('.hero-panel-card')?.getAttribute('data-id')).toBe('rt')
     expect(host.querySelector('.hero-panel-title')?.textContent).toBe('Live Storm')
+  })
+
+  it("marks a hero carrying a data notice, and names the card with its label", async () => {
+    const noticed = {
+      ...realtime,
+      dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' },
+    } as Dataset
+    await renderHeroPanel({ datasets: [noticed], onSelect: vi.fn(), isCatalogMode: true })
+    const card = document.querySelector('.hero-panel-card')!
+    expect(card.querySelector('.hero-panel-notice')?.textContent).toBe('RESEARCH PURPOSES ONLY')
+    expect(card.getAttribute('aria-label')).toBe('Load Live Storm. Notice: RESEARCH PURPOSES ONLY')
   })
 
   it('stays hidden outside catalog mode', async () => {
@@ -126,5 +142,80 @@ describe('renderHeroPanel', () => {
     const link = host.querySelector('.hero-panel-source-link') as HTMLAnchorElement | null
     expect(link?.textContent).toBe('NOAA')
     expect(link?.getAttribute('href')).toBe('https://example.gov/storm')
+  })
+
+  it('writes links from data with `&` escaped, so an entity in them stays literal', async () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const source = 'https://example.gov/storm?a=1&amp;b=2'
+    const thumb = 'https://example.gov/t.png?a=1&amp;b=2'
+    vi.stubGlobal('fetch', vi.fn((url: unknown) => Promise.resolve({
+      ok: true,
+      json: async () => String(url).includes('featured-event')
+        ? { event: { title: 'Hurricane Lena', datasetId: 'feat', source: { name: 'NOAA', url: source } } }
+        : {},
+    })))
+    await renderHeroPanel({ datasets: [ds('feat', { title: 'Live Storm', thumbnailLink: thumb })], onSelect: vi.fn(), isCatalogMode: true })
+    const host = document.getElementById('hero-panel')!
+    expect(host.querySelector('.hero-panel-source-link')?.getAttribute('href')).toBe(source)
+    expect(host.querySelector('.hero-panel-thumb')?.getAttribute('src')).toBe(thumb)
+  })
+
+  it('shows no thumbnail for a link that is not http(s)', async () => {
+    await renderHeroPanel({
+      datasets: [{ ...realtime, thumbnailLink: 'javascript:alert(1)' }],
+      onSelect: vi.fn(),
+      isCatalogMode: true,
+    })
+    expect(document.querySelector('.hero-panel-card')).not.toBeNull()
+    expect(document.querySelector('.hero-panel-thumb')).toBeNull()
+  })
+})
+
+// The node's `hero` switch hides the whole panel, not only a portal
+// pin (maintainer's decision, 2026-11-09). `realtime` qualifies on the
+// automatic path, so each "hidden" below is the switch, not a missing
+// candidate; the first test proves that baseline.
+describe('setHeroEnabled', () => {
+  it('shows the automatic pick while the switch is on (the baseline)', async () => {
+    setHeroEnabled(true)
+    await renderHeroPanel({ datasets: [realtime], onSelect: vi.fn(), isCatalogMode: true })
+    expect(document.getElementById('hero-panel')!.classList.contains('hidden')).toBe(false)
+  })
+
+  it('off: stays hidden and asks for no candidate at all', async () => {
+    setHeroEnabled(false)
+    await renderHeroPanel({ datasets: [realtime], onSelect: vi.fn(), isCatalogMode: true })
+    expect(document.getElementById('hero-panel')!.classList.contains('hidden')).toBe(true)
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled()
+  })
+
+  it('off after a render hides the panel already showing', async () => {
+    await renderHeroPanel({ datasets: [realtime], onSelect: vi.fn(), isCatalogMode: true })
+    const host = document.getElementById('hero-panel')!
+    expect(host.classList.contains('hidden')).toBe(false)
+    setHeroEnabled(false)
+    expect(host.classList.contains('hidden')).toBe(true)
+    expect(host.getAttribute('aria-hidden')).toBe('true')
+    expect(host.innerHTML).toBe('')
+  })
+
+  it('off while a candidate is resolving drops the late result', async () => {
+    // Fetches hang until released and ignore the abort, so the
+    // resolution completes with a qualifying candidate after the
+    // switch went off: only the panel's own guard can drop it.
+    const empty = { ok: true, json: async () => ({}) }
+    const waiting: Array<(v: unknown) => void> = []
+    let released = false
+    vi.stubGlobal('fetch', vi.fn(() =>
+      released ? Promise.resolve(empty) : new Promise(r => { waiting.push(r) }),
+    ))
+    const pending = renderHeroPanel({ datasets: [realtime], onSelect: vi.fn(), isCatalogMode: true })
+    await until(() => waiting.length > 0, 'the first candidate fetch')
+    setHeroEnabled(false)
+    released = true
+    for (const r of waiting) r(empty)
+    await pending
+    expect(document.getElementById('hero-panel')!.classList.contains('hidden')).toBe(true)
   })
 })

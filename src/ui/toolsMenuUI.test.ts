@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 /**
@@ -9,7 +12,18 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
  * ViewportManager that the menu talks to (getAll, getPrimary).
  */
 
-import { initToolsMenu, syncToolsMenuState, isToolsMenuOpen, pulseBrowseButton } from './toolsMenuUI'
+import {
+  initToolsMenu,
+  syncToolsMenuState,
+  isToolsMenuOpen,
+  pulseBrowseButton,
+  seedPanelTerrain,
+  syncTerrainToPrimary,
+  syncTerrainButton,
+  resetTerrain,
+} from './toolsMenuUI'
+import { createFullscreenController } from '../services/windowChrome'
+import { until } from '../test-utils'
 
 // ---------------------------------------------------------------------------
 // Minimal ViewportManager stand-in
@@ -19,6 +33,7 @@ interface FakeRenderer {
   toggleLabels: ReturnType<typeof vi.fn>
   toggleBoundaries: ReturnType<typeof vi.fn>
   toggleTerrain: ReturnType<typeof vi.fn>
+  hasLostGraphics: ReturnType<typeof vi.fn>
   toggleAutoRotate: ReturnType<typeof vi.fn>
   clearMarkers: ReturnType<typeof vi.fn>
   clearHighlights: ReturnType<typeof vi.fn>
@@ -28,7 +43,10 @@ function makeRenderer(): FakeRenderer {
   return {
     toggleLabels: vi.fn(),
     toggleBoundaries: vi.fn(),
-    toggleTerrain: vi.fn(),
+    // Applies what it is asked, as a renderer whose style has parsed
+    // does; the refusal tests override it.
+    toggleTerrain: vi.fn((v: boolean) => v),
+    hasLostGraphics: vi.fn(() => false),
     toggleAutoRotate: vi.fn().mockReturnValue(true),
     clearMarkers: vi.fn(),
     clearHighlights: vi.fn(),
@@ -114,6 +132,68 @@ describe('initToolsMenu', () => {
     // tooltip and screen-reader name agree.
     expect(fullscreenBtn.getAttribute('title')).toBe('Enter fullscreen')
     expect(fullscreenBtn.getAttribute('aria-label')).toBe('Enter fullscreen')
+  })
+
+  it('toggles through the window-chrome controller when one is wired', async () => {
+    const calls: string[] = []
+    const fullscreen = createFullscreenController({
+      host: {
+        setFullscreen: async next => {
+          calls.push(`fullscreen:${next}`)
+        },
+        setDecorations: async shown => {
+          calls.push(`decorations:${shown}`)
+        },
+        isFullscreen: () => null,
+      },
+      target: null,
+    })
+    const requestFullscreen = vi.fn(async () => {})
+    document.documentElement.requestFullscreen = requestFullscreen
+
+    initToolsMenu(makeViewports(1) as any, { fullscreen, getCurrentDataset: () => null })
+    document.getElementById('tools-menu-fullscreen')!.click()
+
+    await until(() => calls.length === 2, 'the chrome change')
+    // The controller pairs fullscreen with the decorations; the raw DOM
+    // path leaves a native title bar in the captured signal.
+    expect(calls).toEqual(['fullscreen:true', 'decorations:false'])
+    expect(requestFullscreen).not.toHaveBeenCalled()
+  })
+
+  it('reads the button label off the controller, not the document', async () => {
+    const fullscreen = createFullscreenController({
+      host: {
+        setFullscreen: async () => {},
+        setDecorations: async () => {},
+        isFullscreen: () => null,
+      },
+      target: null,
+    })
+    initToolsMenu(makeViewports(1) as any, { fullscreen, getCurrentDataset: () => null })
+
+    await fullscreen.set(true)
+
+    // The case that matters on desktop: a *native* fullscreen window
+    // leaves `document.fullscreenElement` null, so a button reading the
+    // DOM would still offer "Enter fullscreen" over a window already in
+    // it — and F11 changes the state without `fullscreenchange` firing
+    // at all.
+    const btn = document.getElementById('tools-menu-fullscreen')!
+    expect(btn.getAttribute('aria-pressed')).toBe('true')
+    expect(btn.getAttribute('title')).toBe('Exit fullscreen')
+  })
+
+  it('keeps the plain Fullscreen API path when no controller is wired', async () => {
+    const requestFullscreen = vi.fn(async () => {})
+    document.documentElement.requestFullscreen = requestFullscreen
+
+    initToolsMenu(makeViewports(1) as any)
+    document.getElementById('tools-menu-fullscreen')!.click()
+
+    // The web build has no Tauri window to decorate, and this is the
+    // path it keeps.
+    await until(() => requestFullscreen.mock.calls.length === 1, 'the fullscreen request')
   })
 
   it('updates the fullscreen button label on fullscreenchange', () => {
@@ -220,11 +300,42 @@ describe('Meet Orbit link', () => {
     expect(isToolsMenuOpen()).toBe(true)
 
     const link = document.getElementById('tools-menu-meet-orbit') as HTMLAnchorElement
-    // jsdom doesn't navigate on anchor click; the handler still runs.
+    // happy-dom opens the `target="_blank"` page but loads nothing —
+    // vitest.config.ts turns off child-page navigation, which would
+    // otherwise GET /orbit for real. The handler still runs.
     link.click()
 
     expect(isToolsMenuOpen()).toBe(false)
     expect(announce).toHaveBeenCalledWith('Opening Orbit character page in new tab')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Share
+// ---------------------------------------------------------------------------
+
+describe('Tools menu Share', () => {
+  afterEach(() => {
+    Object.defineProperty(navigator, 'share', { value: undefined, writable: true, configurable: true })
+  })
+
+  it('shares a noticed dataset with its notice label in the message', async () => {
+    const share = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'share', { value: share, writable: true, configurable: true })
+    const announce = vi.fn()
+    initToolsMenu(makeViewports(1) as any, {
+      announce,
+      getCurrentDataset: () => ({
+        id: 'DS01', slug: 'hrrr-smoke', title: 'HRRR-Smoke',
+        dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
+      }),
+    })
+    ;(document.getElementById('tools-menu-share') as HTMLButtonElement).click()
+    await until(() => announce.mock.calls.length > 0, 'the share to finish')
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'HRRR-Smoke',
+      text: 'Check out "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY',
+    }))
   })
 })
 
@@ -530,6 +641,34 @@ describe('Tools menu callbacks', () => {
     expect(onOpenCredits.mock.calls[0][0]).toBe(document.getElementById('tools-menu-toggle'))
     expect(isToolsMenuOpen()).toBe(false)
   })
+
+  it('renders no Outputs section without onOpenOutputs — the web build sees nothing', () => {
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any, { getCurrentDataset: () => null })
+
+    // The callback's presence *is* the desktop gate, so its absence has
+    // to take the whole section with it, not just leave a dead item.
+    expect(document.getElementById('tools-menu-outputs')).toBeNull()
+    expect(document.body.textContent).not.toContain('Outputs')
+  })
+
+  it('renders the Outputs button and invokes onOpenOutputs with the Tools toggle as trigger', () => {
+    const vm = makeViewports(1)
+    const onOpenOutputs = vi.fn()
+    initToolsMenu(vm as any, { onOpenOutputs, getCurrentDataset: () => null })
+
+    const outputsBtn = document.getElementById('tools-menu-outputs') as HTMLButtonElement | null
+    expect(outputsBtn).not.toBeNull()
+
+    ;(document.getElementById('tools-menu-toggle') as HTMLButtonElement).click()
+    outputsBtn!.click()
+
+    expect(onOpenOutputs).toHaveBeenCalledTimes(1)
+    // The toggle, not the menu item: closePopover has already hidden the
+    // item, so it cannot receive focus back when the panel closes.
+    expect(onOpenOutputs.mock.calls[0][0]).toBe(document.getElementById('tools-menu-toggle'))
+    expect(isToolsMenuOpen()).toBe(false)
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -629,12 +768,13 @@ describe('syncToolsMenuState', () => {
     const vm = makeViewports(1)
     initToolsMenu(vm as any)
 
-    syncToolsMenuState({ labels: true, borders: true, terrain: true, autoRotate: true })
+    syncToolsMenuState({ labels: true, borders: true, autoRotate: true })
 
     expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
-    expect(document.getElementById('tools-menu-terrain')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-autorotate')!.classList.contains('active')).toBe(true)
+    // Terrain is not settable this way: its button reports the globe.
+    expect(document.getElementById('tools-menu-terrain')!.classList.contains('active')).toBe(false)
   })
 
   it('only updates explicitly-provided fields', () => {
@@ -646,6 +786,353 @@ describe('syncToolsMenuState', () => {
     syncToolsMenuState({ borders: true })
     expect(document.getElementById('tools-menu-labels')!.classList.contains('active')).toBe(true)
     expect(document.getElementById('tools-menu-borders')!.classList.contains('active')).toBe(true)
+  })
+})
+
+describe('toolsMenuUI — terrain reports what is drawn', () => {
+  // `MapRenderer.toggleTerrain` returns whether terrain is drawn after
+  // the call, which is the unchanged state when MapLibre refused (the
+  // style had not parsed). The button, its announcement and the setting
+  // must follow that, not the press.
+  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+
+  it('turns on, and off again, when the primary applies it', () => {
+    const vm = makeViewports(1)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(terrainBtn().classList.contains('active')).toBe(true)
+    expect(announce).toHaveBeenLastCalledWith('3D terrain on')
+
+    terrainBtn().click()
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenLastCalledWith('3D terrain off')
+  })
+
+  it('stays off, and says so, when the primary refuses', () => {
+    const vm = makeViewports(2)
+    // Refused: terrain is still not drawn.
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenCalledWith(true)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(terrainBtn().classList.contains('active')).toBe(false)
+    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain on')
+    // The sibling is left in step with the primary, flat.
+    expect(vm.renderers[1].toggleTerrain).not.toHaveBeenCalled()
+  })
+
+  it('names the reset graphics, not "try again", when the primary lost its context', () => {
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    vm.renderers[0].hasLostGraphics.mockReturnValue(true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('Graphics reset. Reload to restore.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+  })
+
+  it('names the panel whose graphics were reset when there are several', () => {
+    const vm = makeViewports(2)
+    vm.getPrimary.mockReturnValue(vm.renderers[1])
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    vm.renderers[1].hasLostGraphics.mockReturnValue(true)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(announce).toHaveBeenCalledWith('Panel 2: Graphics reset. Reload to restore.')
+  })
+
+  it('stays on when the primary refuses to turn it off', () => {
+    const vm = makeViewports(1)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+    terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+
+    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
+    terrainBtn().click()
+
+    expect(vm.renderers[0].toggleTerrain).toHaveBeenLastCalledWith(false)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenLastCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(announce).not.toHaveBeenCalledWith('3D terrain off')
+  })
+
+  it('follows the primary when a sibling refuses', () => {
+    // A panel still being built refuses until its style parses; it
+    // catches up from this button when its map loads (main.ts).
+    const vm = makeViewports(2)
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(vm.renderers[1].toggleTerrain).toHaveBeenCalledWith(true)
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(announce).toHaveBeenCalledWith('3D terrain on')
+  })
+
+  it('takes the primary as the truth when it is not the first panel', () => {
+    const vm = makeViewports(2)
+    vm.getPrimary.mockReturnValue(vm.renderers[1])
+    vm.renderers[1].toggleTerrain.mockImplementation(() => false)
+    const announce = vi.fn()
+    initToolsMenu(vm as any, { announce, getCurrentDataset: () => null })
+
+    terrainBtn().click()
+
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(announce).toHaveBeenCalledWith('3D terrain is not ready yet. Try again in a moment.')
+    expect(vm.renderers[0].toggleTerrain).not.toHaveBeenCalled()
+  })
+
+  it('emits settings_changed only for a change that was applied', async () => {
+    const emitterMod = await import('../analytics/emitter')
+    const { setTier } = await import('../analytics/config')
+    localStorage.clear()
+    emitterMod.resetForTests()
+    setTier('essential')
+
+    const vm = makeViewports(1)
+    vm.renderers[0].toggleTerrain.mockImplementation(() => false)
+    initToolsMenu(vm as any)
+
+    const terrainEvents = () => emitterMod.__peek().filter(
+      (e) => e.event_type === 'settings_changed' && e.key === 'terrain',
+    )
+
+    terrainBtn().click() // refused
+    expect(terrainEvents()).toHaveLength(0)
+
+    vm.renderers[0].toggleTerrain.mockImplementation((v: boolean) => v)
+    terrainBtn().click() // applied, which also shows the emit path is live
+    expect(terrainEvents()).toHaveLength(1)
+    const [only] = terrainEvents()
+    if (only.event_type !== 'settings_changed') throw new Error('unreachable')
+    expect(only.value_class).toBe('on')
+
+    // A refused turn-off sends nothing either.
+    vm.renderers[0].toggleTerrain.mockImplementation(() => true)
+    terrainBtn().click()
+    expect(terrainEvents()).toHaveLength(1)
+  })
+})
+
+describe('toolsMenuUI — terrain outside the click', () => {
+  /** A panel that draws terrain once its style has parsed, as
+   *  `MapRenderer.toggleTerrain` does, with a `style.load` to fire. */
+  function panel(parsed = true) {
+    const listeners: Array<() => void> = []
+    const state = { parsed, drawn: false }
+    return {
+      state,
+      toggleTerrain: vi.fn((v: boolean) => {
+        if (state.parsed) state.drawn = v
+        return state.drawn
+      }),
+      isTerrainEnabled: vi.fn(() => state.drawn),
+      // Records only `style.load`: seeding on `load` instead, which
+      // never comes when the basemap host hangs, must fail these tests.
+      getMap: () => ({ once: (type: string, fn: () => void) => { if (type === 'style.load') listeners.push(fn) } }),
+      parse() {
+        state.parsed = true
+        for (const fn of listeners.splice(0)) fn()
+      },
+      listeners,
+    }
+  }
+  type Panel = ReturnType<typeof panel>
+  const terrainBtn = () => document.getElementById('tools-menu-terrain') as HTMLButtonElement
+  /** The viewports a helper sees: these panels, the first the primary
+   *  unless another is named. */
+  const viewportsOf = (panels: Panel[], primary: Panel = panels[0]) =>
+    ({ getAll: () => panels, getPrimary: () => primary }) as any
+
+  /** Set the visitor's choice the only way it is set: a press the
+   *  primary applies (here, the menu's own fake primary). */
+  function choose(on: boolean): void {
+    if (terrainBtn().classList.contains('active') !== on) terrainBtn().click()
+    expect(terrainBtn().getAttribute('aria-pressed')).toBe(String(on))
+  }
+
+  beforeEach(() => {
+    initToolsMenu(makeViewports(1) as any)
+  })
+
+  describe('seedPanelTerrain', () => {
+    it('waits for the style to parse, then applies the choice', () => {
+      choose(true)
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      expect(p.toggleTerrain).not.toHaveBeenCalled()
+      expect(p.listeners).toHaveLength(1)
+
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+
+    it('honours a press off made while the style was parsing', () => {
+      choose(true)
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      choose(false)
+      p.parse()
+      expect(p.toggleTerrain).toHaveBeenLastCalledWith(false)
+      expect(p.state.drawn).toBe(false)
+    })
+
+    it('honours a press on made while the style was parsing, with terrain off at seed time', () => {
+      // The press reaches the primary; this panel, unparsed, refused it.
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      choose(true)
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+
+    it('follows the choice, not the button, when the two differ', () => {
+      // A promoted panel that could not draw terrain turned the button
+      // off; the visitor still wants terrain on the panels that can.
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+
+    it('sets the button from what it drew when its panel became the primary meanwhile', () => {
+      choose(true)
+      const p = panel(false)
+      // Promoted before parsing: it refused, and the button went off.
+      syncTerrainToPrimary(viewportsOf([p]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      seedPanelTerrain(p as any, viewportsOf([p]))
+
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+
+    it('leaves the button alone for a panel that is not the primary', () => {
+      choose(true)
+      const primary = panel()
+      const p = panel(false)
+      // This sibling ends up flat, which the button must not report:
+      // the button reports the primary.
+      p.toggleTerrain.mockImplementation(() => false)
+      seedPanelTerrain(p as any, viewportsOf([primary, p]))
+      p.parse()
+      expect(p.toggleTerrain).toHaveBeenCalledWith(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+  })
+
+  describe('syncTerrainToPrimary', () => {
+    it('makes a promoted panel draw the choice', () => {
+      choose(true)
+      const p = panel()
+      syncTerrainToPrimary(viewportsOf([p]))
+      expect(p.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+
+    it('turns the button off when the promoted panel cannot draw it', () => {
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+      expect(terrainBtn().classList.contains('active')).toBe(false)
+    })
+
+    it('keeps the choice through a panel that cannot draw it', () => {
+      // A refusing panel must not take its "off" to the others: promoting
+      // a healthy one afterwards gives it terrain and the button back.
+      choose(true)
+      syncTerrainToPrimary(viewportsOf([panel(false)]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      const healthy = panel()
+      syncTerrainToPrimary(viewportsOf([healthy]))
+      expect(healthy.state.drawn).toBe(true)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+  })
+
+  describe('syncTerrainButton', () => {
+    it('turns the button off when the primary stops drawing terrain, and keeps the choice', () => {
+      // The primary lost its graphics: it reports terrain off, though
+      // nobody pressed anything.
+      choose(true)
+      const lost = panel()
+      syncTerrainButton(viewportsOf([lost]))
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+
+      // A healthy panel promoted afterwards still gets the choice.
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(true)
+    })
+  })
+
+  describe('resetTerrain', () => {
+    it('turns terrain off on every panel and the button with it', () => {
+      choose(true)
+      const panels = [panel(), panel()]
+      for (const p of panels) p.state.drawn = true
+      resetTerrain(viewportsOf(panels))
+
+      for (const p of panels) expect(p.state.drawn).toBe(false)
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('false')
+    })
+
+    it('clears the choice, so a panel built after Home stays flat', () => {
+      choose(true)
+      resetTerrain(viewportsOf([panel()]))
+
+      const p = panel(false)
+      seedPanelTerrain(p as any, viewportsOf([panel()]))
+      p.parse()
+      expect(p.state.drawn).toBe(false)
+    })
+
+    it('leaves the button on when the primary could not turn terrain off', () => {
+      const p = panel()
+      p.state.drawn = true
+      p.state.parsed = false
+      resetTerrain(viewportsOf([p]))
+
+      expect(terrainBtn().getAttribute('aria-pressed')).toBe('true')
+    })
+  })
+
+  it('a rebuilt menu starts with no choice, even with no host to build into', () => {
+    choose(true)
+    document.body.innerHTML = ''
+    initToolsMenu(makeViewports(1) as any)
+
+    const p = panel(false)
+    seedPanelTerrain(p as any, viewportsOf([panel()]))
+    p.parse()
+    expect(p.state.drawn).toBe(false)
   })
 })
 
@@ -915,5 +1402,88 @@ describe('Tools menu specular preset radio', () => {
     const last = settings[0]
     if (last.event_type !== 'settings_changed') throw new Error('unreachable')
     expect(last.value_class).toBe('comfortable')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The four-globe button on a phone (terraviz#230)
+//
+// The pure cap in `deviceCapability` is tested there. What these cover
+// is the wiring: that the picker actually asks for the budget, and that
+// the resulting control is both unavailable *and* still reachable. Every
+// other test in this file runs at the default desktop size, where the
+// gate is invisible — so without these, disconnecting it would leave the
+// suite green while the crash path reopened.
+// ---------------------------------------------------------------------------
+
+describe('tools menu four-globe gate', () => {
+  const spies: Array<{ mockRestore(): void }> = []
+
+  function stubViewport(width: number, height: number): void {
+    spies.push(vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width))
+    spies.push(vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height))
+  }
+
+  afterEach(() => {
+    for (const s of spies.splice(0)) s.mockRestore()
+  })
+
+  it('marks the button unavailable on a portrait phone', () => {
+    stubViewport(393, 852)
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any, { getCurrentDataset: () => null })
+
+    const btn = document.getElementById('tools-menu-layout-4')!
+    expect(btn.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('marks it unavailable on that phone rotated', () => {
+    // Landscape is the case a width-only gate missed: 852px reads as a
+    // desktop, and the button would offer the layout that crashes it.
+    stubViewport(852, 393)
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any, { getCurrentDataset: () => null })
+
+    expect(document.getElementById('tools-menu-layout-4')!.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('keeps the unavailable button focusable and labelled with the reason', () => {
+    // `aria-disabled` rather than `disabled` precisely so this holds: a
+    // native disabled button leaves the tab order, taking the only
+    // explanation of why four globes are missing with it.
+    stubViewport(393, 852)
+    const vm = makeViewports(1)
+    initToolsMenu(vm as any, { getCurrentDataset: () => null })
+
+    const btn = document.getElementById('tools-menu-layout-4') as HTMLButtonElement
+    expect(btn.hasAttribute('disabled')).toBe(false)
+    const label = btn.getAttribute('aria-label')
+    expect(label).toBeTruthy()
+    expect(label).not.toBe(document.getElementById('tools-menu-layout-1')!.getAttribute('title'))
+  })
+
+  it('refuses the click instead of requesting four panels', () => {
+    stubViewport(393, 852)
+    const vm = makeViewports(1)
+    const onSetLayout = vi.fn()
+    initToolsMenu(vm as any, { onSetLayout, getCurrentDataset: () => null })
+
+    const btn = document.getElementById('tools-menu-layout-4') as HTMLButtonElement
+    btn.click()
+
+    expect(onSetLayout).not.toHaveBeenCalled()
+    expect(btn.classList.contains('active')).toBe(false)
+  })
+
+  it('leaves the button available on a desktop', () => {
+    stubViewport(1440, 900)
+    const vm = makeViewports(1)
+    const onSetLayout = vi.fn()
+    initToolsMenu(vm as any, { onSetLayout, getCurrentDataset: () => null })
+
+    const btn = document.getElementById('tools-menu-layout-4') as HTMLButtonElement
+    expect(btn.hasAttribute('aria-disabled')).toBe(false)
+    btn.click()
+    expect(onSetLayout).toHaveBeenCalledWith('4')
   })
 })

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for POST /api/v1/publish/blog/generate — the AI blog-draft
  * endpoint (Phase 3d).
@@ -260,6 +263,8 @@ describe('buildBlogPrompt / parseDraftReply', () => {
         default_tone: null,
         links_json: JSON.stringify([{ label: 'TerraViz', url: 'https://terraviz.zyra-project.org/' }]),
         logo_ref: null,
+        tagline: null,
+        browse_subtitle: null,
         updated_by: 'P1',
         updated_at: '2026-07-01T00:00:00.000Z',
       },

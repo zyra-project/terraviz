@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Cloudflare Pages Function — POST /api/voice/transcribe
  *
@@ -9,7 +12,9 @@
  * See docs/ORBIT_VOICE_PLAN.md §3 (models), §7 (Phase 2).
  */
 
+import { isOrbitEnabled, orbitDisabledResponse } from '../_lib/orbit-gate'
 import { isWorkersAiQuotaError } from '../_lib/workers-ai-error'
+import { readBounded } from '../_lib/read-bounded'
 import {
   type VoiceEnv,
   STT_MODEL,
@@ -22,7 +27,7 @@ import {
   arrayBufferToBase64,
 } from './_voice-lib'
 
-const isRateLimited = makeRateLimiter(30) // 30 transcriptions / min / IP
+const isRateLimited = makeRateLimiter(30) // 30 transcriptions / min / caller (IPv4, or IPv6 /64)
 
 export const onRequestOptions: PagesFunction<VoiceEnv> = async (context) => {
   const origin = context.request.headers.get('Origin')
@@ -40,6 +45,8 @@ export const onRequestPost: PagesFunction<VoiceEnv> = async (context) => {
   if (isVoiceKilled(env)) {
     return voiceError('voice disabled', 503, { ...cors, 'Retry-After': '300' }, 'voice_disabled')
   }
+  // Orbit turned off for this node — voice only exists to talk to it.
+  if (!(await isOrbitEnabled(env))) return orbitDisabledResponse(cors)
   // No binding (local dev) — client falls back to the browser engine.
   if (!env.AI) return voiceError('voice unavailable', 503, cors, 'voice_unavailable')
 
@@ -48,20 +55,21 @@ export const onRequestPost: PagesFunction<VoiceEnv> = async (context) => {
     return voiceError('rate limit', 429, { ...cors, 'Retry-After': '30' }, 'rate_limited')
   }
 
-  // Size guard before reading.
+  // Size guard before reading, then counted while reading: a body with
+  // no `Content-Length` (a chunked upload) is otherwise read whole first.
   const contentLength = request.headers.get('Content-Length')
   if (contentLength && Number(contentLength) > MAX_AUDIO_BYTES) {
     return voiceError('audio too large', 413, cors, 'too_large')
   }
 
-  let audio: ArrayBuffer
+  let audio: Uint8Array<ArrayBuffer> | null
   try {
-    audio = await request.arrayBuffer()
+    audio = await readBounded(request.body, MAX_AUDIO_BYTES)
   } catch {
     return voiceError('read error', 400, cors)
   }
+  if (!audio) return voiceError('audio too large', 413, cors, 'too_large')
   if (audio.byteLength === 0) return voiceError('empty audio', 400, cors)
-  if (audio.byteLength > MAX_AUDIO_BYTES) return voiceError('audio too large', 413, cors, 'too_large')
 
   try {
     const result = (await env.AI.run(STT_MODEL, {

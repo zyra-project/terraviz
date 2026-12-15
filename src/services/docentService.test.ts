@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Dataset, ChatMessage, DocentConfig } from '../types'
 import { processMessage, loadConfig, saveConfig, getDefaultConfig, validateAndCleanText, captureViewContext, readCurrentTime, executeSearchDatasets, executeListFeaturedDatasets, executeSearchEvents, clearPreSearchCache } from './docentService'
@@ -36,8 +39,41 @@ const disabledConfig: DocentConfig = {
   visionEnabled: false,
 }
 
+/** The test-setup network guard, captured before any test spies on it. */
+const networkGuard = globalThis.fetch
+
+/**
+ * Answers for the reads the LLM path makes on its own, before and
+ * beside the model round: the catalog pre-search (`search_datasets`),
+ * the approved-events list, and the Q&A index. Each is empty, which is
+ * what the code already fell back to when the guard refused the read —
+ * but without the refusal, and without `search_datasets` logging it.
+ * Anything else still goes to the guard, so a new unstubbed read is not
+ * hidden here.
+ */
+const DEFAULT_READS: Record<string, unknown> = {
+  '/api/v1/search': { datasets: [] },
+  '/api/v1/events': { events: [] },
+  '/assets/sos_qa_pairs.json': {},
+}
+
 beforeEach(() => {
   vi.restoreAllMocks()
+  // A test that needs a particular answer spies on `fetch` itself; that
+  // reuses this spy and replaces its implementation. Do it before the
+  // first `processMessage`: the empty search answer here is a success,
+  // which the pre-search cache keeps (a refusal was not cached), so a
+  // later re-spy for the same query would not be asked — and the reused
+  // spy's `mock.calls` would include the calls made before it.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const body = DEFAULT_READS[new URL(url, 'http://localhost').pathname]
+    if (body === undefined) return networkGuard(input, init)
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  })
   // Clear localStorage
   try { localStorage.clear() } catch { /* ok */ }
   // Drop the per-session pre-search LRU so cache hits from one
@@ -333,6 +369,121 @@ describe('processMessage — LLM path', () => {
     // Should end with done, not fallback
     const doneChunk = chunks.find(c => c.type === 'done') as { type: 'done'; fallback: boolean } | undefined
     expect(doneChunk?.fallback).toBe(false)
+  })
+})
+
+describe('processMessage — the node turned Orbit off mid-session', () => {
+  // The chat endpoint refuses with `feature_disabled` once the
+  // operator turns Orbit off. The docent must neither retry nor answer
+  // from the local engine — that keyword-only docent is what the toggle
+  // exists to remove — but withdraw Orbit from the page.
+  const config: DocentConfig = {
+    apiUrl: '/api',
+    apiKey: '',
+    model: 'test',
+    enabled: true,
+    readingLevel: 'general',
+    visionEnabled: false,
+  }
+
+  it('withdraws Orbit instead of retrying or answering from keywords', async () => {
+    const { resetOrbitAvailabilityForTests, isOrbitWithdrawn } = await import('./orbitAvailability')
+    resetOrbitAvailabilityForTests()
+    const { streamChat } = await import('./llmProvider')
+    const mockedStream = vi.mocked(streamChat)
+    mockedStream.mockImplementation(async function* () {
+      yield { type: 'error' as const, message: 'API error 403: feature_disabled', code: 'feature_disabled' as const }
+    })
+    mockedStream.mockClear()
+
+    const chunks: DocentStreamChunk[] = []
+    for await (const chunk of processMessage('hello', [], datasets, null, config)) chunks.push(chunk)
+
+    expect(mockedStream).toHaveBeenCalledTimes(1)
+    expect(isOrbitWithdrawn()).toBe(true)
+    expect(chunks.some(c => c.type === 'delta')).toBe(false)
+    resetOrbitAvailabilityForTests()
+  })
+})
+
+describe('processMessage — quota-exhausted LLM errors', () => {
+  // A spent Workers AI budget comes back as an error chunk with
+  // `code: 'quota_exhausted'`. It is not transient, so the retry that
+  // covers empty streams and network blips must not fire for it: that
+  // was another round trip to hear the same 503 before the local
+  // engine answered anyway.
+  const config: DocentConfig = {
+    apiUrl: 'http://localhost:11434/v1',
+    apiKey: '',
+    model: 'test',
+    enabled: true,
+    readingLevel: 'general',
+    visionEnabled: false,
+  }
+
+  async function run(input: string): Promise<DocentStreamChunk[]> {
+    const chunks: DocentStreamChunk[] = []
+    for await (const chunk of processMessage(input, [], datasets, null, config)) {
+      chunks.push(chunk)
+    }
+    return chunks
+  }
+
+  it('does not retry a quota error, and falls back to the local engine', async () => {
+    const { streamChat } = await import('./llmProvider')
+    const mockedStream = vi.mocked(streamChat)
+    mockedStream.mockImplementation(async function* () {
+      yield { type: 'error' as const, message: 'API error 503: 4006: neurons exhausted', code: 'quota_exhausted' as const }
+    })
+    mockedStream.mockClear()
+
+    const chunks = await run('hello')
+
+    expect(mockedStream).toHaveBeenCalledTimes(1)
+    expect(getDegradedReason()).toBe('quota_exhausted')
+    const done = chunks.find(c => c.type === 'done') as { type: 'done'; fallback: boolean }
+    expect(done.fallback).toBe(true)
+  })
+
+  it('does not retry a quota error that arrives on a tool round', async () => {
+    // The same signal from the tool path: round 1 asks for a catalog
+    // search, round 2 is refused for quota. One attempt, two rounds.
+    const { streamChat } = await import('./llmProvider')
+    const mockedStream = vi.mocked(streamChat)
+    let callCount = 0
+    mockedStream.mockImplementation(async function* () {
+      callCount++
+      if (callCount % 2 === 1) {
+        yield {
+          type: 'tool_call' as const,
+          call: { id: 'call_search_1', name: 'search_catalog', arguments: { query: 'ocean temperature' } },
+        }
+        yield { type: 'done' as const }
+      } else {
+        yield { type: 'error' as const, message: 'API error 503: quota exhausted', code: 'quota_exhausted' as const }
+      }
+    })
+
+    const chunks = await run('ocean temperature')
+
+    expect(callCount).toBe(2)
+    expect(getDegradedReason()).toBe('quota_exhausted')
+    const done = chunks.find(c => c.type === 'done') as { type: 'done'; fallback: boolean }
+    expect(done.fallback).toBe(true)
+  })
+
+  it('still retries an error that is not quota', async () => {
+    const { streamChat } = await import('./llmProvider')
+    const mockedStream = vi.mocked(streamChat)
+    mockedStream.mockImplementation(async function* () {
+      yield { type: 'error' as const, message: 'API error 502: Workers AI returned an empty stream' }
+    })
+    mockedStream.mockClear()
+
+    await run('hello')
+
+    expect(mockedStream).toHaveBeenCalledTimes(2)
+    expect(getDegradedReason()).toBeNull()
   })
 })
 
@@ -2794,6 +2945,27 @@ describe('processMessage — §A6 value tools', () => {
     expect(payload.region).toBe('Alaska')
   })
 
+  it('puts the frame\'s dataset id on the measurement card and keeps it out of the model\'s payload', async () => {
+    // The id is for the app's data-notice caveat under the reply
+    // (`chatNotice.ts`); an internal id in the model's input invites
+    // the model to print it.
+    const { registerAnalysisSource } = await import('./docentAnalysisTools')
+    registerAnalysisSource(frameSource({
+      frame: () => ({
+        snapshot: { data: new Uint8Array(64).fill(200), width: 8, height: 8 },
+        scale: SCALE,
+        options: { ...OPTIONS, datasetId: 'INTERNAL_SMOKE_COLUMN', datasetTitle: 'Wildfire Smoke Overhead' },
+      }),
+    }))
+    const { chunks, round2 } = await runToolCall('find_extremum', { kind: 'max' })
+    const payload = JSON.parse(round2!.find((m: any) => m.role === 'tool').content)
+    expect(payload.dataset).toBe('Wildfire Smoke Overhead')
+    expect(payload.datasetId).toBeUndefined()
+    expect(JSON.stringify(round2)).not.toContain('INTERNAL_SMOKE_COLUMN')
+    const card = chunks.find(c => c.type === 'action' && c.action.type === 'measurement')
+    expect(card && card.type === 'action' && card.action.type === 'measurement' && card.action.datasetId).toBe('INTERNAL_SMOKE_COLUMN')
+  })
+
   it('sends an extremum as a place and a written value, nothing looser', async () => {
     const { registerAnalysisSource } = await import('./docentAnalysisTools')
     registerAnalysisSource(frameSource())
@@ -3151,5 +3323,16 @@ describe('processMessage — §A6 find_extremum moves the globe itself', () => {
       'what is the average here',
     )
     expect(actions(chunks, 'fly-to')).toHaveLength(0)
+  })
+})
+
+describe('isImageDataUrl', () => {
+  it('accepts a raster base64 data URL and refuses what the chat route would', async () => {
+    const { isImageDataUrl } = await import('./docentService')
+    expect(isImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true)
+    expect(isImageDataUrl('data:image/png;base64,iVBORw0K')).toBe(true)
+    for (const url of ['data:,', 'data:image/png;base64,', 'data:image/PNG;base64,iVBORw0K', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.org/a.png', '', null, undefined]) {
+      expect(isImageDataUrl(url), String(url)).toBe(false)
+    }
   })
 })

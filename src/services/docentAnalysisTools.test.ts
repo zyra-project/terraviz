@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the executors behind Orbit's value answers.
  *
@@ -462,6 +465,24 @@ describe('a value is attributed to the dataset it was measured from', () => {
     expect(r.units).toBe('kg m-2')
     expect(r.valueText).toContain('kg m-2')
     expect(r.valueText).not.toContain('m-3')
+  })
+
+  it('carries the frame\'s dataset id for the app\'s notice caveat', () => {
+    registerAnalysisSource(makeSource({
+      frame: () => ({ snapshot: snap(4, 4, () => 128), scale: COLUMN, options: COLUMN_OPTS }),
+    }))
+    expect(executeProbeValue({ lat: 45, lon: -100 }).datasetId).toBe('INTERNAL_SMOKE_COLUMN')
+    expect(executeSummarizeRegion({}).datasetId).toBe('INTERNAL_SMOKE_COLUMN')
+    expect(executeFindExtremum({}).datasetId).toBe('INTERNAL_SMOKE_COLUMN')
+  })
+
+  it('carries no dataset id for a frame with no stamp, rather than app state\'s', () => {
+    // App state is the guess the stamp exists to replace; a caveat for
+    // the wrong dataset is worse than none on a reply the strip covers.
+    registerAnalysisSource(makeSource())
+    const r = executeProbeValue({ lat: 45, lon: -100 })
+    expect(r.ok).toBe(true)
+    expect(r.datasetId).toBeUndefined()
   })
 
   it('falls back to app state for a frame with no stamp', () => {

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
 /**
  * base styles — extracted from index.html <style> block.
  * See docs/CSS_ARCHITECTURE_PLAN.md Step 3.
@@ -88,11 +91,31 @@ canvas {
 }
 /* A panel whose dataset doesn't cover the primary's current
    real-world date. The panel still renders the nearest frame
-   (first or last, whichever is closer) but dims the content
-   and shows a "No data for current time" ribbon so the user
-   knows the frozen frame isn't in sync. */
-.map-viewport.out-of-range::after {
-    content: "No data for current time";
+   (first or last, whichever is closer) but dims the globe. Its
+   "No data for current time" ribbon is the panel notice below
+   (`viewportManager.renderPanelNotice`), translated, where it was
+   once English generated content here. The dim is on the canvas's
+   container, which holds the globe and its markers and not the
+   notice: the panel itself is MapLibre's `.maplibregl-map`, so the
+   child selector this rule once used matched nothing and no panel
+   was ever dimmed. */
+.map-viewport.out-of-range > .maplibregl-canvas-container {
+    opacity: 0.55;
+    transition: opacity 0.2s;
+}
+
+/* A panel that is verifiably NOT on the date the shared time label
+   claims — the read-back that `verifySiblingTime` performs whenever
+   the transport settles while paused. Distinct from .out-of-range:
+   there the dataset simply doesn't cover the time and the frozen
+   boundary frame is expected; here the panel was told to go somewhere
+   and didn't, so the label is speaking for a frame it doesn't
+   describe. The two are mutually exclusive by construction (an
+   uncovered panel never reaches this state), so they share the ribbon
+   position rather than needing to stack. The panel is NOT dimmed —
+   the frame it shows is real data at a real time, just not the
+   labelled one, and dimming would suggest otherwise. */
+.map-viewport .panel-time-notice {
     position: absolute;
     top: calc(0.5rem * var(--ui-scale));
     left: 50%;
@@ -111,9 +134,8 @@ canvas {
     white-space: nowrap;
     pointer-events: none;
 }
-.map-viewport.out-of-range > .maplibregl-map {
-    opacity: 0.55;
-    transition: opacity 0.2s;
+.map-viewport .panel-time-notice.hidden {
+    display: none;
 }
 
 /* Floating dataset legend anchored to the bottom-right of
@@ -272,3 +294,23 @@ canvas {
     font-size: calc(0.8rem * var(--ui-scale));
 }
 
+
+/*
+ * Idle cursor while the control window is fullscreen
+ * (`docs/MULTI_MONITOR_PLAN.md` §3.6, rung 12).
+ *
+ * The class is added by `windowChrome.createIdleCursor` and only ever
+ * while fullscreen — a windowed app the operator is still driving keeps
+ * its pointer.
+ *
+ * The `*` and the `!important` are both load-bearing, not shotgun. A
+ * `cursor: none` on `:root` alone is overridden by every button's own
+ * `cursor: pointer`, and the chrome is mostly buttons — so the rule
+ * would clear the pointer over the globe and leave it over exactly the
+ * panels an operator is capturing. This is the one selector where that
+ * breadth is the intent.
+ */
+:root.cursor-idle,
+:root.cursor-idle * {
+    cursor: none !important;
+}
