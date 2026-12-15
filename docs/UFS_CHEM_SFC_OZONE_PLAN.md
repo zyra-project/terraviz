@@ -911,18 +911,20 @@ on the globe than a frozen historical window. The retro collection is the
 better *first* target only if the daily one turns out to lack a surface field
 (§2.1) — or as a way to prove the pipeline while B1 is being resolved.
 
-### 4.2 Two entry shapes, chosen by container format
+### 4.2 Entry shape: the OPeNDAP mirror
 
-The `.das` probe in §2 decides this:
+The `.das` probe in §2 found NetCDF, and §3.6 found that Zyra has no stage
+that reads it: `process extract-variable` is GRIB2-only, and `convert-format`
+cannot turn these NetCDF files into GeoTIFF. So the field does not enter
+through `acquire` → `extract-variable` → `convert-format` → `reproject` at all.
 
-- **NetCDF** (most likely for UFS history output) — `process extract-variable`
-  pulls the ozone field out, then `convert-format` writes GeoTIFF. If NCSS is
-  available, it has already done the extraction and `extract-variable` can be
-  dropped.
-- **GRIB2** — `convert-format --pattern '<idx regex>'` selects one record
-  directly, the same shape the GEFS-Aerosols template uses.
+What is built instead is `scripts/mirror-ufs-ozone.py` (§3.1c). It reads the
+surface ozone over OPeNDAP, regrids it to the target grid, and writes one
+GeoTIFF per frame. The two routes meet at `heatmap`: the mirror has already
+done the regrid, so there is no `reproject` stage after it.
 
-Everything from `reproject` onward is identical.
+If a future source posts GRIB2 instead, the GEFS-Aerosols shape applies:
+`convert-format --pattern '<idx regex>'` selects one record, then `reproject`.
 
 ### 4.3 Calibration — ozone is not an aerosol
 
