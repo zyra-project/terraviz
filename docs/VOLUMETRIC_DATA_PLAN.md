@@ -2400,6 +2400,7 @@ about seven times the 2D window); half was 840×880.
 | March, full resolution | 11.9 (15.3) | 16.5 (23.4) | 21.8 (24.5) | 40.7 (46.4) |
 | March, half resolution | 11.1 | 11.1 | 11.1 (11.5) | 16.2 (18.1) |
 | Full resolution, native 8K stream playing | 15.0 | 19.4 | 24.8 | 44.7 |
+| Half resolution, native 8K stream playing | 11.3 (14.2) | 11.4 (16.1) | 14.0 (19.2) | 22.8 (33.6) |
 
 A 90 Hz frame is 11.1 ms, a 72 Hz one 13.9 ms.
 
@@ -2409,21 +2410,28 @@ A 90 Hz frame is 11.1 ms, a 72 Hz one 13.9 ms.
   cost scales with pixels times steps, about 0.055 ms per step per
   megapixel at full resolution. Phase 3 should build the half-resolution
   pass the budget bullet above named as a fallback.
-- **Under that load assembly drops timesteps**: 3 of 37 with the native
-  stream at full resolution, against none in the 2D window, and the
-  longest gap was 566 ms (1.7 timesteps). Upload plus header read was
-  about 6.6 ms median, 21 ms p95.
-- **Frame callbacks keep firing inside the session**: only 4 of 246
-  frames needed the page's fallback poll, so a volume's assembly can
+- **A playing volume costs about 3 ms a frame more**, which at half
+  resolution leaves 48 steps at 90 Hz and puts 64 steps on the 72 Hz
+  line (14.0 ms against 13.9). So a playing volume in VR wants half
+  resolution and either 48 steps at 90 Hz or 64 with the headset at
+  72 Hz.
+- **Under stereo load assembly drops a timestep now and then**: 3 of 37
+  at full resolution and 2 of 38 at half, against none in the 2D
+  window. The longest gap was 566 and 506 ms (1.5–1.7 timesteps).
+  Upload plus header read was about 6.6 ms median at full resolution
+  (21 ms p95) and 5.1 at half (14 ms p95). One run of each, so the drop
+  counts are indicative.
+- **Frame callbacks keep firing inside the session**: 4 of 246 frames
+  at full resolution and 1 at half needed the page's fallback poll, so a volume's assembly can
   rely on `requestVideoFrameCallback` in VR.
 
-Not measured: half resolution with the stream playing, and the 72 Hz
-mode. Seeks stay with the 2D runs.
+Not measured: the 72 Hz mode itself, and the other streams in stereo.
+Seeks stay with the 2D runs.
 
 ### Still owed on devices
 
 The iPhone's `native8k_g8_key` run with the new page, which never
-posted, and the half-resolution stereo run with the stream playing.
+posted.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
