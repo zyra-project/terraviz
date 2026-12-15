@@ -2285,8 +2285,8 @@ The page gained the two measurements the gate below asks for: the
 header readback timed on its own (`headerReadMs`) and the longest run
 with no timestep completed, in frames and in milliseconds
 (`maxFramesSinceShown`, `maxMsSinceShown`). Six of the seven runs
-reported; `native8k_g8_key` never posted (the phone most likely locked
-or backgrounded the tab). The march matched 12 December: 17 ms at 32
+reported at first; `native8k_g8_key` stalled once and was rerun
+cleanly the next evening. The march matched 12 December: 17 ms at 32
 steps, 19 at 48, 24–25 at 64, 44–47 at 128.
 
 | Stream | Upload | Header read | Longest gap (frames / ms) | Dropped | Seek |
@@ -2294,6 +2294,7 @@ steps, 19 at 48, 24–25 at 64, 44–47 at 128.
 | `ctrl4k_g8` | 24 ms | — | 7 / 429 | 0 of 41 | 510 ms |
 | `near8k_g8` | 118 ms | — | 3 / 494 | 0 of 40 | 1,043 ms |
 | `native8k_g8` | 103 ms | 18 ms (p95 19) | 3 / 467 | 2 of 38 | 1,196 ms |
+| `native8k_g8_key` | 99 ms | 17 ms (max 20) | 3 / 666 | 1 of 39 | 634 ms (613–648) |
 
 - **The header read costs the phone 18 ms a frame** on top of its
   ~103 ms upload. The first run's 18 ms array copy (in its raw
@@ -2430,8 +2431,8 @@ Seeks stay with the 2D runs.
 
 ### Still owed on devices
 
-The iPhone's `native8k_g8_key` run with the new page, which never
-posted.
+Nothing for Phase 0. Phase 3 times its half-resolution pass in the real
+VR scene; the 72 Hz mode and the other streams in stereo were not run.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
