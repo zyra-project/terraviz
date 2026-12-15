@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Zyra Project
+
 """Probe a UFS-Chem OPeNDAP endpoint for the surface-ozone calibration inputs.
 
 Companion to `inventory-thredds.py`. That one reads a catalog cheaply over

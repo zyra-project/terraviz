@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Zyra Project
+
 """Inventory a THREDDS catalog without downloading the data.
 
 Written for the NOAA GSL UFS-Chem surface-ozone retro catalog, but the

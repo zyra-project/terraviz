@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Zyra Project
+
 """Mirror UFS-Chem surface ozone out of GSL THREDDS as small globe-ready frames.
 
 This is the NOAA-side half of the architecture in
