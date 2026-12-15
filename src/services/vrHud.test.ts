@@ -16,6 +16,7 @@ import { __peek, resetForTests } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { createVrHud, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
 import { vrNoticeEntries } from './vrDataNotice'
+import { layoutVolumeStrip, type VrVolumeControl, type VrVolumeStripState } from './vrVolumeStrip'
 import type { VrBrowseHandle } from './vrBrowse'
 import type { VrTourControlsHandle } from './vrTourControls'
 import type { VrTourOverlayHandle } from './vrTourOverlay'
@@ -65,11 +66,13 @@ const BASE: VrHudState = {
 
 function harness(options: { browseOverPanel?: boolean } = {}) {
   const controllers = [new THREE.Group(), new THREE.Group()]
+  // The thumbstick, as a Quest controller reports it: axes 2 and 3.
+  const axes = [0, 0, 0, 0]
   const renderer = {
     xr: {
       getController: (i: number) => controllers[i],
       getControllerGrip: () => new THREE.Group(),
-      getSession: () => null,
+      getSession: () => ({}),
     },
   } as unknown as THREE.WebGLRenderer
 
@@ -110,15 +113,27 @@ function harness(options: { browseOverPanel?: boolean } = {}) {
     onPlaceConfirm: () => {},
     onExit: () => {},
   }
-  createVrInteraction(THREE, StubControllerModelFactory as unknown as typeof XRControllerModelFactory, ctx)
+  const interaction = createVrInteraction(THREE, StubControllerModelFactory as unknown as typeof XRControllerModelFactory, ctx)
   const controller = controllers[0]
-  controller.dispatchEvent({ type: 'connected', data: { targetRayMode: 'tracked-pointer' } as XRInputSource } as never)
+  controller.dispatchEvent({ type: 'connected', data: { targetRayMode: 'tracked-pointer', gamepad: { axes } } as unknown as XRInputSource } as never)
 
   const forward = new THREE.Vector3(0, 0, -1)
   const target = new THREE.Vector3()
+  const aimAt = (point: THREE.Vector3) => {
+    controller.quaternion.setFromUnitVectors(forward, target.copy(point).normalize())
+    controller.updateMatrixWorld()
+  }
   return {
     hud,
     actions,
+    axes,
+    interaction,
+    aimAt,
+    /** Press and release where the controller aims. */
+    press() {
+      controller.dispatchEvent({ type: 'selectstart' } as never)
+      controller.dispatchEvent({ type: 'selectend' } as never)
+    },
     /** Aim just off a mesh's centre and press and release there. Off
      *  it, because a plane's centre lies on the edge its two triangles
      *  share, where a ray can pass between them. */
@@ -235,7 +250,8 @@ describe('VR HUD data notice', () => {
 })
 
 describe('VR HUD volume strip', () => {
-  const LABEL = 'Heights ×50 · 0–12 km'
+  const ALL_ON = { 'heights-down': true, 'heights-up': true, 'opacity-down': true, 'opacity-up': true }
+  const LABEL: VrVolumeStripState = { heights: 'Heights ×50 · 0–12 km', opacity: 'Opacity ×1', enabled: ALL_ON }
   const strip = (hud: VrHudHandle) => hud.mesh.getObjectByName('vr-volume-strip')!
   /** The bottom edge of the notice's open text panel, in HUD space. */
   function panelBottom(hud: VrHudHandle): number {
@@ -251,21 +267,21 @@ describe('VR HUD volume strip', () => {
   it('shows the disclosure above the HUD while a volume shows, and hides it after', () => {
     const hud = createVrHud(THREE)
     expect(strip(hud).visible).toBe(false)
-    hud.setState({ ...BASE, volumeLabel: LABEL })
+    hud.setState({ ...BASE, volume: LABEL })
     expect(strip(hud).visible).toBe(true)
     expect(stripTop(hud)).toBeGreaterThan(0.15 / 2)
-    hud.setState({ ...BASE, volumeLabel: null })
+    hud.setState({ ...BASE, volume: null })
     expect(strip(hud).visible).toBe(false)
   })
 
   it('redraws the strip only when its words change', () => {
     const hud = createVrHud(THREE)
-    hud.setState({ ...BASE, volumeLabel: LABEL })
+    hud.setState({ ...BASE, volume: LABEL })
     const before = clears
-    hud.setState({ ...BASE, volumeLabel: LABEL, probeReadout: '3 kg m-2' })
+    hud.setState({ ...BASE, volume: LABEL, probeReadout: '3 kg m-2' })
     // The HUD redrew for the readout; the strip did not.
     expect(clears).toBe(before + 1)
-    hud.setState({ ...BASE, volumeLabel: 'Heights ×10 · 0–12 km', probeReadout: '3 kg m-2' })
+    hud.setState({ ...BASE, volume: { ...LABEL, heights: 'Heights ×10 · 0–12 km' }, probeReadout: '3 kg m-2' })
     expect(clears).toBe(before + 2)
   })
 
@@ -274,11 +290,11 @@ describe('VR HUD volume strip', () => {
     h.hud.setState({ ...BASE, dataNotices: NOTICES })
     h.hud.toggleNotice()
     const without = panelBottom(h.hud)
-    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volume: LABEL })
     expect(panelBottom(h.hud)).toBeGreaterThan(stripTop(h.hud))
     expect(panelBottom(h.hud)).toBeGreaterThan(without)
     // And back down when the volume goes.
-    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: null })
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volume: null })
     expect(panelBottom(h.hud)).toBeCloseTo(without, 9)
   })
 
@@ -289,7 +305,7 @@ describe('VR HUD volume strip', () => {
     expect(h.hud.stripRise()).toBe(0)
     h.hud.setNoticePanelFloor(0.2)
     expect(panelBottom(h.hud)).toBeCloseTo(0.2, 9)
-    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volume: LABEL })
     const rise = h.hud.stripRise()
     expect(rise).toBeGreaterThan(0)
     expect(stripTop(h.hud)).toBeCloseTo(0.15 / 2 + rise, 9)
@@ -300,3 +316,84 @@ describe('VR HUD volume strip', () => {
     expect(panelBottom(h.hud)).toBeLessThan(0.2 + rise)
   })
 })
+
+describe('VR HUD volume strip controls', () => {
+  const ALL_ON = { 'heights-down': true, 'heights-up': true, 'opacity-down': true, 'opacity-up': true }
+  const STATE: VrVolumeStripState = { heights: 'Heights ×50 · 0–12 km', opacity: 'Opacity ×1', enabled: ALL_ON }
+  /** A button's centre in world space, as the strip lays it out with
+   *  the stub canvas's measure (40 px for any text). */
+  function buttonPoint(hud: VrHudHandle, control: VrVolumeControl, state = STATE): THREE.Vector3 {
+    const mesh = hud.mesh.getObjectByName('vr-volume-strip') as THREE.Mesh
+    const { width, height } = (mesh.geometry as THREE.PlaneGeometry).parameters
+    const r = layoutVolumeStrip(() => 40, state).buttons[control]
+    const u = (r.x + r.w / 2) / 1024
+    const v = 1 - (r.y + r.h / 2) / 72
+    mesh.updateMatrixWorld(true)
+    return mesh.localToWorld(new THREE.Vector3((u - 0.5) * width, (v - 0.5) * height, 0))
+  }
+  /** One XR frame: the thumbstick polls, then the ray updates. */
+  const frame = (h: ReturnType<typeof harness>) => h.interaction.update(1 / 72)
+
+  it('steps the heights on a press on its + button', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(buttonPoint(h.hud, 'heights-up'))
+    h.press()
+    h.aimAt(buttonPoint(h.hud, 'opacity-down'))
+    h.press()
+    expect(h.actions).toEqual(['volume-heights-up', 'volume-opacity-down'])
+  })
+
+  it('keeps a press on the strip where it draws over the browse panel, and a press on a dimmed button does nothing', () => {
+    const h = harness({ browseOverPanel: true })
+    const state = { ...STATE, enabled: { ...ALL_ON, 'heights-up': false } }
+    h.hud.setState({ ...BASE, volume: state })
+    h.aimAt(buttonPoint(h.hud, 'heights-down', state))
+    h.press()
+    // A dimmed button takes the press: it reaches neither the volume
+    // nor the browse panel behind it.
+    h.aimAt(buttonPoint(h.hud, 'heights-up', state))
+    h.press()
+    expect(h.actions).toEqual(['volume-heights-down'])
+  })
+
+  it('steps the half the ray is on with the thumbstick, once a push and again while held', () => {
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(buttonPoint(h.hud, 'opacity-down'))
+    frame(h)
+    // A light push, within the threshold, steps nothing.
+    h.axes[3] = -0.4
+    frame(h)
+    expect(h.actions).toEqual([])
+    // Forward steps up, once.
+    h.axes[3] = -1
+    frame(h)
+    frame(h)
+    expect(h.actions).toEqual(['volume-opacity-up'])
+    // Held, it repeats.
+    now += 500
+    frame(h)
+    expect(h.actions).toEqual(['volume-opacity-up', 'volume-opacity-up'])
+    // Back to rest and pulled: down at once.
+    h.axes[3] = 0
+    frame(h)
+    h.axes[3] = 1
+    frame(h)
+    expect(h.actions).toEqual(['volume-opacity-up', 'volume-opacity-up', 'volume-opacity-down'])
+  })
+
+  it('leaves the thumbstick to zoom when the ray is off the strip', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(new THREE.Vector3(0, -2, -1))
+    frame(h)
+    h.axes[3] = -1
+    frame(h)
+    frame(h)
+    expect(h.actions).toEqual([])
+  })
+})
+

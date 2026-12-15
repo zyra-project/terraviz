@@ -1,7 +1,8 @@
 # Volumetric data: packed vertical levels, raymarched on the globe
 
 **Status: draft for review; Phase 1 built, Phase 2 built to 2f,
-Phase 3a built (the volume in a headset, not yet timed on one).** A
+Phases 3a and 3b built (the volume in a headset, and its Heights and
+Opacity buttons there; not yet timed on one).** A
 volume draws on the globe, flat or in VR, only over a synthetic fixture
 behind the dev server; no volume dataset can be published yet. This plan proposes
 carrying a 3D gridded field (smoke first) as a stack of vertical
@@ -1731,7 +1732,7 @@ request each (the maintainer added 3d on 15 December 2026):
 | Sub-phase | What | Gate |
 |---|---|---|
 | **3a — the volume in the headset** | The half-resolution pass per eye and its composite, the disclosure strip above the HUD, a dev frame-time readout (`?vrStats`), and HTTPS on the dev server so a headset can open the fixture | The Quest's frame time in the real scene, against Phase 0's 11.1 ms at 64 steps |
-| **3b — controls** | Heights and opacity as stepped buttons on the HUD, and the thumbstick when the pointer is over the volume | 508 on the buttons; a press changes the strip's words |
+| **3b — controls** | Heights and opacity as stepped buttons on the HUD, and the thumbstick when the pointer is over the volume (built over the strip instead: [§As built (3b)](#as-built-3b)) | 508 on the buttons; a press changes the strip's words |
 | **3c — finding it** | Fly-to-region on load (needs a zoom limit above today's 2.5×), and what the near plane does with your head in the smoke | Seen on the Quest |
 | **3d — reading it** | The value under the controller's ray, as the flat globe's readout (Part 6) gives it under the pointer: the ray through `pickVolumeRay`, on the HUD's readout line | The flat readout's own tests, from a ray rather than a pixel |
 
@@ -1821,6 +1822,43 @@ should not matter there; on desktop Chrome driving a
 PC headset, a flat globe that repaints (auto-rotate, a playing volume)
 marches at full resolution on the same GPU as the headset's frames.
 
+### As built (3b)
+
+- **Stepped buttons on the strip**, a − and a + either side of each
+  half: "− Heights ×50 · 0–12 km +   − Opacity ×1 +". A ray cannot
+  hold a slider steady, so a press moves to the next of a few round
+  factors, 1-2-5 steps (heights 1, 2, 5, 10, 20, 50, 100 and 200×;
+  opacity 0.1, 0.2, 0.5, 1, 2, 5 and 10×), whose ends are the flat
+  sliders' ends, so the headset reaches what the sliders reach and
+  the strip prints its factor exactly. A factor set between stops on
+  the flat screen goes to the nearer stop in the direction pressed,
+  never past one. Opacity is a gain on the extinction the volume
+  opened with, read to two figures as the chip reads it. The opacity
+  is said at 1× too, since it has buttons beside it.
+- **The flat controls' rules.** A step changes every panel's volume,
+  as the flat controls do (`setVolumeView` in `main.ts`, shared with
+  them), and closes the flat controls if they were open, since they
+  hold a copy of the view and their next change would put it back.
+- **A button at the end of its range is dimmed** and does nothing.
+  The strip is solid to the controller: a press anywhere on it stays
+  on it, so a dimmed button or the words never grab the globe or open
+  a browse card behind them, which the strip draws over.
+- **The thumbstick over the strip, not over the volume.** The plan
+  asked for it "when the pointer is over the volume", but over the
+  globe the thumbstick zooms, and a volume covers most of a regional
+  globe once 3c flies to it, so zoom would be lost exactly where it is
+  wanted. With the ray on the strip, the stick steps the half the ray
+  is on: forward up, back down, past 0.6 of its travel (a stick drifting
+  off rest does not step), once per push and every 450 ms while held,
+  as the browse panel takes the stick to scroll when the ray is on it.
+- **Sizes.** Buttons 56 px on the strip's 1024 px canvas, about 3.3 cm
+  at 0.6 m wide; the words 34 px, shrinking to 26 px, then the heights
+  cut with an ellipsis. Right to left, the halves swap and each − stays
+  left of its +, as on a number line.
+- **Seen so far only in unit tests**, through the real raycasts: a
+  press on each button, the dimmed button over the browse panel, the
+  stick's threshold, repeat and re-arm.
+
 ### The plan's notes, and where they went
 
 - **A child of the globe.** The atmosphere shell is deliberately *not*
@@ -1842,7 +1880,8 @@ marches at full resolution on the same GPU as the headset's frames.
   later, it lifts the floor the same way the 2D path does.
 - **Controls.** Exaggeration and opacity on the VR HUD (`vrHud.ts`)
   as stepped buttons, plus the thumbstick when the pointer is over the
-  volume. *Phase 3b.*
+  volume. *Built (3b)*, with the thumbstick over the strip rather than
+  the volume, so it still zooms the globe.
 - **Budget.** Quest 3, stereo, 72–90 Hz: step cap, early exit, bbox
   clip, foveation. **Measured 14 December 2026: that is not enough.**
   At the headset's full resolution 64 steps take 21.8 ms a frame
@@ -2067,7 +2106,7 @@ once the readout exists.
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits. **Device half reported 12–14 December 2026** (iPhone 16 Pro Max, Quest 3 in its 2D window, desktop Chrome): every device meets its step budget in a flat window, assembly drops nothing outside the phone's jitter, a keyframe per timestep cuts seeks 2–4×. In stereo the Quest holds 90 Hz at 64 steps only at half resolution per eye |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts. The floor follows the globe's terrain (2e, 4 December 2026; Part 4): the surface tile is a layer of the array, the march stops at it, and the readout reads it first; a volume with no surface tile is drawn unlifted under terrain, and its chip says its heights start at sea level (open question 15, decided 12 December 2026) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
-| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region, split into 3a–3d (Part 5). **3a built 15 December 2026**: the flat globe's pass at half resolution per eye on the primary VR globe, composited and depth-tested at the shell, its chip on a strip above the HUD, a dev frame-time readout and HTTPS on the dev server ([§As built (3a)](#as-built-3a)). 3b (HUD controls), 3c (fly-to-region, head in the smoke) and 3d (the readout under the controller's ray) to follow | Quest frame time measured in the real scene (3a); seen only in headless Chromium so far |
+| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region, split into 3a–3d (Part 5). **3a built 15 December 2026**: the flat globe's pass at half resolution per eye on the primary VR globe, composited and depth-tested at the shell, its chip on a strip above the HUD, a dev frame-time readout and HTTPS on the dev server ([§As built (3a)](#as-built-3a)). **3b built 15 December 2026**: stepped Heights and Opacity buttons on that strip, and the thumbstick on it ([§As built (3b)](#as-built-3b)). 3c (fly-to-region, head in the smoke) and 3d (the readout under the controller's ray) to follow | Quest frame time measured in the real scene (3a); seen only in headless Chromium so far |
 | **4 — pipeline and wire** | Sequenced into sub-phases 4a–4f in [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md). zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there. And the publish check refuses a volume without a surface tile (open question 15; the layout admits only heights above ground, so this is every volume), since zyra has the model's surface height; the chip's sea-level wording then covers only federated volumes and a surface block the parser drops. The readout's own list (Part 6, "Not yet"): a keyboard way to read a volume, a readback that does not stall playback, the strip's room, what Orbit is told, saturation and the transparent band in words, the held near-surface level, and the chip's hedge | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
 | **5 — analysis** | Vertical profile, curtain, volume stats. CPU picking moved to 2f | |
 | **6 — performance and looks** | Occupancy skipping and half-res if Phase 0 needs them; the "natural" lit mode | |

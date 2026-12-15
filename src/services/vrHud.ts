@@ -18,7 +18,7 @@
 
 import type * as THREE from 'three'
 import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
-import { createVrVolumeStrip } from './vrVolumeStrip'
+import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeStripState } from './vrVolumeStrip'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
 const HUD_WIDTH = 0.6
@@ -75,7 +75,7 @@ const BUTTON_LAYOUT = {
  *  which opens or closes the full text; `notice-next` a press on the
  *  open text panel, which turns to its next page or, on the last,
  *  closes it. */
-export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next'
+export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next' | `volume-${VrVolumeControl}`
 
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
@@ -125,11 +125,12 @@ export interface VrHudState {
    */
   dataNotices?: readonly VrNoticeEntry[]
   /**
-   * The primary globe's 3D volume disclosure, the flat globe's chip
-   * ("Heights ×50 · 0–12 km"), drawn on a strip just above the HUD
-   * (`vrVolumeStrip.ts`). Absent or null while no volume shows.
+   * The primary globe's 3D volume: its disclosure, the flat globe's
+   * chip ("Heights ×50 · 0–12 km"), and its stepped Heights and Opacity
+   * buttons, on a strip just above the HUD (`vrVolumeStrip.ts`). Absent
+   * or null while no volume shows.
    */
-  volumeLabel?: string | null
+  volume?: VrVolumeStripState | null
 }
 
 export interface VrHudHandle {
@@ -154,6 +155,16 @@ export interface VrHudHandle {
   /** The action for a press on one of `noticeTargets`: `notice` for the
    *  bar, `notice-next` for the panel. */
   hitTestNotice(object: THREE.Object3D): VrHudAction | null
+  /** The volume strip while it shows, none while the HUD itself is
+   *  hidden. A child of `mesh`; raycast it and map a hit with
+   *  `hitTestVolume`. */
+  volumeTargets(): THREE.Mesh[]
+  /** The action for a point (UV) of the volume strip: a step of the
+   *  heights or opacity, or null off a button or on a dimmed one. */
+  hitTestVolume(uv: { x: number; y: number }): VrHudAction | null
+  /** The half of the volume strip under a point (UV), which the
+   *  thumbstick steps while the ray is on it. */
+  volumeGroupAt(uv: { x: number; y: number }): VrVolumeControlGroup | null
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -469,7 +480,7 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       // follow the data-missing warning even when nothing else changed.
       dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice))
       const stripWas = volumeStrip.heightAboveHud()
-      volumeStrip.setLabel(state.volumeLabel ?? null)
+      volumeStrip.setState(state.volume ?? null)
       if (volumeStrip.heightAboveHud() !== stripWas) placeNoticePanel()
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
@@ -519,6 +530,15 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       if (object === dataNotice.panel) return 'notice-next'
       return null
     },
+
+    volumeTargets: () => (mesh.visible && volumeStrip.mesh.visible ? [volumeStrip.mesh] : []),
+
+    hitTestVolume(uv) {
+      const control = volumeStrip.hitTest(uv)
+      return control ? `volume-${control}` : null
+    },
+
+    volumeGroupAt: (uv) => volumeStrip.groupAt(uv),
 
     toggleNotice() {
       dataNotice.toggle()
