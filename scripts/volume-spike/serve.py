@@ -209,6 +209,20 @@ class Server(http.server.ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def finish_request(self, request, client_address):
+        # Over HTTPS the handshake happens here, on the connection's own
+        # thread and with a limit, not in accept() on the listening one: a
+        # browser opens spare connections and leaves them silent, and one
+        # silent handshake on the listening thread stalls every request.
+        if hasattr(request, 'do_handshake'):
+            request.settimeout(15)
+            try:
+                request.do_handshake()
+            except (OSError, ValueError):  # a refused certificate, a timeout, a reset
+                return
+            request.settimeout(None)
+        super().finish_request(request, client_address)
+
 
 def serve(folder: Path, port: int = 8792, cert: str | None = None, key: str | None = None) -> None:
     folder = folder.resolve()
@@ -233,7 +247,7 @@ def serve(folder: Path, port: int = 8792, cert: str | None = None, key: str | No
         import ssl
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         scheme = 'https'
     print(f'\nOn each device (same network as this machine), open\n\n'
           f'  {scheme}://{lan_ip()}:{port}/\n\n'
