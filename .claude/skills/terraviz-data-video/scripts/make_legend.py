@@ -81,13 +81,24 @@ def main():
     # imply integer ticks. vmax 50000 scales to 0/1.67/3.33/5 and rounded to
     # "0 2 3 5", printing "2" a fifth of the bar away from where 2 falls.
     span = scaled[-1] - scaled[0]
-    # Keep widening until both rules hold. A fixed cap of 3 ran out silently on
-    # a narrow range far from zero (1000..1000.001) and printed duplicates.
-    for decimals in range(12):
+    # Keep widening until both rules hold. A fixed cap ran out silently on a
+    # narrow range far from zero (1000..1000.001) and printed duplicates, so
+    # the limit comes from the span: rounding to d decimals moves a label by
+    # at most 0.5 * 10**-d, which is within 2% of the bar once
+    # 10**-d <= 0.04 * span, and that also keeps ticks a third of the span
+    # apart distinct. Two extra digits cover float noise at the boundary.
+    max_decimals = max(0, int(np.ceil(-np.log10(0.04 * span)))) + 2
+    for decimals in range(max_decimals + 1):
         rounded = np.round(scaled, decimals)
         if (len(set(rounded)) == len(rounded)
                 and np.abs(rounded - scaled).max() <= 0.02 * span):
             break
+    else:
+        ap.error(
+            f"cannot label {a.vmin!r}..{a.vmax!r} with distinct ticks "
+            f"(tried up to {max_decimals} decimals); the range is too narrow "
+            "for its magnitude"
+        )
 
     fig = plt.figure(figsize=(9.0, 2.2), dpi=150)
     fig.patch.set_facecolor("white")
