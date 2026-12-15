@@ -162,9 +162,12 @@ export interface VrHudHandle {
   /** The action for a point (UV) of the volume strip: a step of the
    *  heights or opacity, or null off a button or on a dimmed one. */
   hitTestVolume(uv: { x: number; y: number }): VrHudAction | null
-  /** The half of the volume strip under a point (UV), which the
+  /** The half of the volume strip nearer a point (UV), which the
    *  thumbstick steps while the ray is on it. */
   volumeGroupAt(uv: { x: number; y: number }): VrVolumeControlGroup | null
+  /** Highlight the volume strip's button under a point (UV), the ray's,
+   *  or none. */
+  hoverVolume(uv: { x: number; y: number } | null): void
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -439,6 +442,7 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
   // The volume's disclosure rides on the HUD's top edge. The notice's
   // text panel, which opens over the HUD, starts above it.
   const volumeStrip = createVrVolumeStrip(THREE_, HUD_HEIGHT)
+  const volumeTargetList: THREE.Mesh[] = []
   mesh.add(volumeStrip.mesh)
   /** The floor the session asked for (`setNoticePanelFloor`), before the
    *  strip raises it. */
@@ -531,7 +535,12 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
       return null
     },
 
-    volumeTargets: () => (mesh.visible && volumeStrip.mesh.visible ? [volumeStrip.mesh] : []),
+    volumeTargets() {
+      // One array, refilled: the ray reads this every XR frame.
+      volumeTargetList.length = 0
+      if (mesh.visible && volumeStrip.mesh.visible) volumeTargetList.push(volumeStrip.mesh)
+      return volumeTargetList
+    },
 
     hitTestVolume(uv) {
       const control = volumeStrip.hitTest(uv)
@@ -539,6 +548,8 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
     },
 
     volumeGroupAt: (uv) => volumeStrip.groupAt(uv),
+
+    hoverVolume: (uv) => volumeStrip.setHover(uv),
 
     toggleNotice() {
       dataNotice.toggle()

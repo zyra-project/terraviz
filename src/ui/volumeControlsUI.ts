@@ -217,7 +217,7 @@ export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heig
 /** The exaggeration and the span it applies to, alone: the VR strip's
  *  disclosure, which draws no terrain (`vrVolumeStrip.ts`). */
 export function volumeHeightsLabel(view: VolumeView, heights: VolumeHeights): string {
-  return t('volume.chip.heights', { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) })
+  return chipParts(view, view.densityPerKm, heights, undefined, false).heights
 }
 
 /** The opacity gain in the chip's words, 1× included: the VR strip

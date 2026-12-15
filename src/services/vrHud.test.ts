@@ -128,6 +128,7 @@ function harness(options: { browseOverPanel?: boolean } = {}) {
     actions,
     axes,
     interaction,
+    globe: ctx.globe,
     aimAt,
     /** Press and release where the controller aims. */
     press() {
@@ -325,23 +326,25 @@ describe('VR HUD volume strip controls', () => {
   function buttonPoint(hud: VrHudHandle, control: VrVolumeControl, state = STATE): THREE.Vector3 {
     const mesh = hud.mesh.getObjectByName('vr-volume-strip') as THREE.Mesh
     const { width, height } = (mesh.geometry as THREE.PlaneGeometry).parameters
-    const r = layoutVolumeStrip(() => 40, state).buttons[control]
+    const l = layoutVolumeStrip(() => 40, state)
+    const r = l.buttons[control]
     const u = (r.x + r.w / 2) / 1024
-    const v = 1 - (r.y + r.h / 2) / 72
+    const v = 1 - (r.y + r.h / 2) / l.groups.heights.h
     mesh.updateMatrixWorld(true)
     return mesh.localToWorld(new THREE.Vector3((u - 0.5) * width, (v - 0.5) * height, 0))
   }
   /** One XR frame: the thumbstick polls, then the ray updates. */
   const frame = (h: ReturnType<typeof harness>) => h.interaction.update(1 / 72)
 
-  it('steps the heights on a press on its + button', () => {
+  it('steps each half on a press on its buttons', () => {
     const h = harness()
     h.hud.setState({ ...BASE, volume: STATE })
-    h.aimAt(buttonPoint(h.hud, 'heights-up'))
-    h.press()
-    h.aimAt(buttonPoint(h.hud, 'opacity-down'))
-    h.press()
-    expect(h.actions).toEqual(['volume-heights-up', 'volume-opacity-down'])
+    const controls: VrVolumeControl[] = ['heights-down', 'heights-up', 'opacity-down', 'opacity-up']
+    for (const c of controls) {
+      h.aimAt(buttonPoint(h.hud, c))
+      h.press()
+    }
+    expect(h.actions).toEqual(controls.map(c => `volume-${c}`))
   })
 
   it('keeps a press on the strip where it draws over the browse panel, and a press on a dimmed button does nothing', () => {
@@ -394,6 +397,44 @@ describe('VR HUD volume strip controls', () => {
     frame(h)
     frame(h)
     expect(h.actions).toEqual([])
+    expect(h.globe.scale.x).toBeGreaterThan(1)
+  })
+
+  it('keeps zooming, and steps nothing, when a held zoom drifts onto the strip', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(new THREE.Vector3(0, -2, -1))
+    frame(h)
+    h.axes[3] = -1
+    frame(h)
+    const zoomed = h.globe.scale.x
+    expect(zoomed).toBeGreaterThan(1)
+    h.aimAt(buttonPoint(h.hud, 'heights-up'))
+    frame(h)
+    frame(h)
+    expect(h.actions).toEqual([])
+    expect(h.globe.scale.x).toBeGreaterThan(zoomed)
+    // Released and pushed again on the strip, it steps.
+    h.axes[3] = 0
+    frame(h)
+    h.axes[3] = -1
+    frame(h)
+    expect(h.actions).toEqual(['volume-heights-up'])
+  })
+
+  it('does not zoom when a held step slips off the strip', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(buttonPoint(h.hud, 'heights-up'))
+    frame(h)
+    h.axes[3] = -1
+    frame(h)
+    expect(h.actions).toEqual(['volume-heights-up'])
+    h.aimAt(new THREE.Vector3(0, -2, -1))
+    frame(h)
+    frame(h)
+    expect(h.globe.scale.x).toBe(1)
+    expect(h.actions).toEqual(['volume-heights-up'])
   })
 })
 

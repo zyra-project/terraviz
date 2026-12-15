@@ -1839,25 +1839,47 @@ marches at full resolution on the same GPU as the headset's frames.
   as the flat controls do (`setVolumeView` in `main.ts`, shared with
   them), and closes the flat controls if they were open, since they
   hold a copy of the view and their next change would put it back.
-- **A button at the end of its range is dimmed** and does nothing.
-  The strip is solid to the controller: a press anywhere on it stays
-  on it, so a dimmed button or the words never grab the globe or open
-  a browse card behind them, which the strip draws over.
+- **A button at the end of its range is dimmed** and does nothing:
+  no box and a hollow glyph, a shape apart from a live button's as
+  well as a colour. The strip is solid to the controller: a press
+  anywhere on it stays on it, so a dimmed button or the words never
+  grab the globe or open a browse card behind them, which the strip
+  draws over.
 - **The thumbstick over the strip, not over the volume.** The plan
   asked for it "when the pointer is over the volume", but over the
   globe the thumbstick zooms, and a volume covers most of a regional
   globe once 3c flies to it, so zoom would be lost exactly where it is
-  wanted. With the ray on the strip, the stick steps the half the ray
-  is on: forward up, back down, past 0.6 of its travel (a stick drifting
-  off rest does not step), once per push and every 450 ms while held,
-  as the browse panel takes the stick to scroll when the ray is on it.
-- **Sizes.** Buttons 56 px on the strip's 1024 px canvas, about 3.3 cm
-  at 0.6 m wide; the words 34 px, shrinking to 26 px, then the heights
-  cut with an ellipsis. Right to left, the halves swap and each − stays
-  left of its +, as on a number line.
+  wanted. A push that starts with the ray on the strip steps the half
+  the ray is on: forward up, back down, past 0.6 of its travel (a stick
+  drifting off rest does not step), once per push and every 450 ms
+  while held, as the browse panel takes the stick to scroll when the
+  ray is on it. What a push is for is decided when the stick leaves
+  rest and kept until it returns: a ray that drifts onto the strip
+  mid-zoom steps nothing, and one that slips off it mid-step does not
+  zoom.
+- **Sizes**, after the Section 508 review held the first ones (3.3 cm
+  buttons in a 4.2 cm strip, about half Meta's minimum for a ray) to
+  Meta's guidance of 2.5 to 3 degrees and 12 mm apart: the strip is
+  7 cm tall and its whole height takes a press, and each button's
+  collider reaches past its drawn 4.2 cm box into its words and the gap
+  between the halves, about 7.4 cm wide, 2.7 by 2.8 degrees at 1.5 m,
+  with 1.2 cm between the halves. Since a collider wider than its box
+  needs to show what a press will hit, the button under the ray is
+  lit, which the HUD's own buttons are not yet. The words are 34 px on
+  the 1024 px canvas, shrink to 30 px, then wrap where the language
+  allows rather than lose any of the disclosure to an ellipsis. Right
+  to left, the halves swap and each − stays left of its +, as on a
+  number line.
 - **Seen so far only in unit tests**, through the real raycasts: a
   press on each button, the dimmed button over the browse panel, the
-  stick's threshold, repeat and re-arm.
+  stick's threshold, repeat and re-arm, and a held stick that crosses
+  onto or off the strip. Owed on the Quest, with the data notice's
+  legibility pass: each button pressed by controller and by hand
+  tracking, seated and standing, and the glyphs against passthrough in
+  a bright room, where a live glyph's contrast falls to about 3.5:1.
+- **Not in 3b:** no Reset in the headset (a factor set between stops
+  on the flat screen cannot be had back in VR), no haptic pulse on a
+  step or at the end of a range, and no hover on the HUD's own buttons.
 
 ### The plan's notes, and where they went
 

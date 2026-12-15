@@ -132,6 +132,7 @@ function createHarness(
       noticeTargets: () => (noticeBar ? [noticeBar] : []),
       hitTestNotice: (object: THREE.Object3D) => (object === noticeBar ? 'notice' : null),
       volumeTargets: () => [],
+      hoverVolume: () => {},
     } as unknown as VrHudHandle,
     browse,
     tourControls: (tourStrip

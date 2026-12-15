@@ -514,6 +514,12 @@ export function createVrInteraction(
    *  a stick back at rest re-arms at once. */
   const volumeStepAt: number[] = [-Infinity, -Infinity]
   const volumeStepDir: number[] = [0, 0]
+  /** Per-controller: what its thumbstick's push is for, decided when the
+   *  stick leaves rest and kept until it returns: a half of the volume
+   *  strip, or `'off'` for the zoom or scroll it did before. A ray that
+   *  drifts onto the strip mid-zoom must not step the volume, nor one
+   *  that slips off it mid-step zoom the globe; null at rest. */
+  const stickPush: Array<VrVolumeControlGroup | 'off' | null> = [null, null]
   /**
    * Per-controller reference to the globe mesh that was grabbed on
    * selectstart. Passed to captureSingleMode so the surface-pinned
@@ -1462,6 +1468,8 @@ export function createVrInteraction(
     if (ctx.placement && ctx.placement.placeButtonMesh.visible) {
       rayTargets.push(ctx.placement.placeButtonMesh)
     }
+    /** The point on the volume strip under a ray, for its hover. */
+    let volumeHover: THREE.Vector2 | undefined
     for (let i = 0; i < 2; i++) {
       const controller = controllers[i]
       setRaycasterFromController(controller)
@@ -1524,7 +1532,11 @@ export function createVrInteraction(
       // The volume strip takes the thumbstick for the half the ray is on.
       const volumeUv = onVolume?.uv
       rayOnVolume[i] = volumeUv ? ctx.hud.volumeGroupAt({ x: volumeUv.x, y: volumeUv.y }) : null
+      volumeHover ??= volumeUv
     }
+    // The button a press would hit, lit: either ray's, the first's when
+    // both are on the strip.
+    ctx.hud.hoverVolume(volumeHover ? { x: volumeHover.x, y: volumeHover.y } : null)
   }
 
   /** Poll thumbstick Y across controllers and scale globe accordingly. */
@@ -1549,16 +1561,20 @@ export function createVrInteraction(
       if (!gp) continue
       const y = gp.axes[3] ?? gp.axes[1] ?? 0
       if (Math.abs(y) <= THUMBSTICK_DEADZONE) {
-        // Back at rest: the next push steps the volume at once.
+        // Back at rest: the next push decides afresh, and steps the
+        // volume at once.
         volumeStepDir[i] = 0
+        stickPush[i] = null
         continue
       }
-      // When this controller's ray is on the volume strip, step the
-      // half it is on, once per push and again every
-      // `VOLUME_STEP_REPEAT_MS` while held, instead of zooming.
-      const group = rayOnVolume[i]
-      if (group) {
-        if (Math.abs(y) < VOLUME_STEP_THRESHOLD) continue
+      // A push that starts with the ray on the volume strip steps the
+      // half it is on, once and again every `VOLUME_STEP_REPEAT_MS`
+      // while held, instead of zooming, and only while the ray stays
+      // on that half; off it, the push does nothing until the stick is
+      // back at rest.
+      const group = (stickPush[i] ??= rayOnVolume[i] ?? 'off')
+      if (group !== 'off') {
+        if (rayOnVolume[i] !== group || Math.abs(y) < VOLUME_STEP_THRESHOLD) continue
         const dir = y < 0 ? 1 : -1
         const now = performance.now()
         if (dir !== volumeStepDir[i] || now - volumeStepAt[i] >= VOLUME_STEP_REPEAT_MS) {

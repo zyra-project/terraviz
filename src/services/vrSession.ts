@@ -42,7 +42,7 @@ import { createVrZoomOverlay, type VrZoomOverlayHandle } from '../ui/vrZoomOverl
 import { GLOBE_RADIUS, MAX_GLOBE_SCALE, MIN_GLOBE_SCALE } from './vrScene'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
-import { steppedVolumeView, type VrVolumeControl, type VrVolumeStripState } from './vrVolumeStrip'
+import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
 import type { VolumeView } from './volumeView'
 import { createVrPlacement, liftedPlacementPosition, type VrPlacementHandle } from './vrPlacement'
 import {
@@ -1166,8 +1166,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
         // next round factor, for every panel's volume, as the flat
         // controls change them all. A button at the end of its range is
         // dimmed and sends nothing; a thumbstick push there does nothing.
+        const control = action.slice('volume-'.length)
         const v = ctx.getPanelVolume(ctx.getPrimaryIndex())
-        const next = v ? steppedVolumeView(v.view, v.baseDensityPerKm, action.slice('volume-'.length) as VrVolumeControl) : null
+        const next = v && isVolumeControl(control) ? steppedVolumeView(v.view, v.baseDensityPerKm, control) : null
         if (next) ctx.setVolumeView(next)
       } else if (action === 'exit-vr') {
         // Programmatic exit — fires the 'end' event, which routes

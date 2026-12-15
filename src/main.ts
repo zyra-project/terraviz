@@ -3046,9 +3046,11 @@ class InteractiveSphere {
       getPanelVolume,
       // The strip's buttons (Phase 3b). The flat controls hold a view of
       // their own while open and would put the old one back on their
-      // next change, so they close; nobody can see them in a headset.
+      // next change, so they close. Focus inside them (a PC headset's
+      // monitor, a facilitator at the keyboard) goes back to the chip,
+      // which hands it to its replacement as the legends redraw.
       setVolumeView: (view: VolumeView) => {
-        closeVolumeControls({ restoreFocus: false })
+        closeVolumeControls()
         this.setVolumeView(view)
       },
 
