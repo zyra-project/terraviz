@@ -37,6 +37,9 @@
  *   device=quest3                              a name for the device, carried into the result
  *   auto=0                                     run k of runs.json; go on to the next when done
  *   timeout=180                                seconds before a run that has not finished gives up
+ *   xr=1                                       time the march in an immersive-vr session, both eyes
+ *   xrscale=1                                  (xr) framebuffer scale against the headset's default
+ *   foveation=1                                (xr) fixed foveation, 0 (off) to 1 (most), where offered
  *
  * The page writes its findings to window.__marchResult and the HUD, and
  * POSTs them to `result` on the server that served it (`serve.py`),
@@ -54,7 +57,11 @@ const EXAG = Number(Q.get('exag') || 40)
 const DENSITY = Number(Q.get('density') || 0.02)
 const DEVICE = Q.get('device') || ''
 const AUTO = Q.get('auto')
-const TIMEOUT_S = Number(Q.get('timeout') || 180)
+const XR = Q.get('xr') === '1'
+const XR_SCALE = Number(Q.get('xrscale') || 1)
+const FOVEATION = Number(Q.get('foveation') ?? 1)
+// An immersive run waits for a press of Enter VR, so it gets longer.
+const TIMEOUT_S = Number(Q.get('timeout') || (XR ? 300 : 180))
 const R_KM = 6371
 
 const hud = document.getElementById('hud')
@@ -70,6 +77,11 @@ result.runId = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toS
 // does not. The difference between them, at the end, is the sleep.
 const clock0 = { perf: performance.now(), wall: Date.now() }
 let activeVideo = null
+let xrSession = null
+// The time since the last completion (or the start of a seek), whether or
+// not any frame has arrived since: a decoder stall with no callbacks is
+// exactly the gap the "not keeping up" threshold is about.
+const openMs = st => st.runStartedAt === null ? 0 : performance.now() - st.runStartedAt
 let reported = false
 function log(s) { if (!reported) hud.textContent = s }
 // A device that sleeps or switches app mid-run stops rAF and the video,
@@ -112,6 +124,41 @@ async function main() {
   result.maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)
   result.canvas = [canvas.width, canvas.height]
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+
+  // --- immersive mode -----------------------------------------------------
+  // xr=1 draws the same march once per eye into the headset's own
+  // framebuffer, timed by the session's frame clock, which is the
+  // Quest's stereo frame-time gate. A session needs a press, so the page
+  // waits for one before it loads anything.
+  let xrLayer = null, xrRef = null
+  if (XR) {
+    if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))) throw new Error('immersive-vr is not supported here')
+    await new Promise(resolve => {
+      log('Press Enter VR, then keep the headset on until the run reports (about a minute).')
+      const b = document.createElement('button')
+      b.textContent = 'Enter VR'
+      b.onclick = () => { b.remove(); resolve() }
+      hud.appendChild(b)
+    })
+    xrSession = await navigator.xr.requestSession('immersive-vr')
+    await gl.makeXRCompatible()
+    xrLayer = new XRWebGLLayer(xrSession, gl, { framebufferScaleFactor: XR_SCALE, antialias: false })
+    if ('fixedFoveation' in xrLayer) xrLayer.fixedFoveation = FOVEATION
+    xrSession.updateRenderState({ baseLayer: xrLayer, depthNear: 0.05, depthFar: 100 })
+    xrRef = await xrSession.requestReferenceSpace('local')
+    result.xr = { scale: XR_SCALE, foveationAsked: FOVEATION,
+                  foveation: 'fixedFoveation' in xrLayer ? xrLayer.fixedFoveation : null,
+                  framebuffer: [xrLayer.framebufferWidth, xrLayer.framebufferHeight],
+                  frameRate: xrSession.frameRate ?? null, eyes: null, visibility: [] }
+    xrSession.addEventListener('visibilitychange', () =>
+      result.xr.visibility.push({ state: xrSession.visibilityState, atMs: Math.round(performance.now()) }))
+    xrSession.addEventListener('end', () => {
+      xrSession = null
+      if (reported) return
+      result.errors.push('the VR session ended before the run finished (headset removed or exited)')
+      report()
+    })
+  }
 
   // --- textures -----------------------------------------------------------
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
@@ -362,7 +409,7 @@ void main() {
     const aspect = canvas.width / canvas.height, fov = rad(45), near = 0.01, far = 10
     const k = 1 / Math.tan(fov / 2)
     const proj = [k / aspect, 0, 0, 0, 0, k, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]
-    return { eye, inv: invert(mulMat(proj, view)) }
+    return { eye, view, inv: invert(mulMat(proj, view)) }
   }
   function mulMat(a, b) {
     const o = new Array(16).fill(0)
@@ -391,10 +438,27 @@ void main() {
     return inv.map(v => v / det)
   }
 
+  // In a headset the globe is placed in front of where the head started:
+  // the orbit camera's view, scaled so the globe's radius is XR_GLOBE_M
+  // metres, and each eye's view and projection come from the session.
+  // The globe holds still (a turning world in a headset is unkind); the
+  // head's own movement varies the view.
+  const XR_GLOBE_M = 2
+  const xrGlobeToRef = XR ? mulMat([XR_GLOBE_M, 0, 0, 0, 0, XR_GLOBE_M, 0, 0, 0, 0, XR_GLOBE_M, 0, 0, 0, 0, 1], camera(0).view) : null
+  const xrRefToGlobe = XR ? invert(xrGlobeToRef) : null
+  function drawEye(steps, view) {
+    const vp = mulMat(Array.from(view.projectionMatrix), mulMat(Array.from(view.transform.inverse.matrix), xrGlobeToRef))
+    const p = view.transform.position, m = xrRefToGlobe
+    const eye = [0, 1, 2].map(i => (m[i] * p.x + m[4 + i] * p.y + m[8 + i] * p.z + m[12 + i]) / (m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]))
+    setCamera(steps, invert(vp), eye)
+  }
   function draw(steps, azimuth) {
     const cam = camera(azimuth)
-    gl.uniformMatrix4fv(U('uInvViewProj'), false, cam.inv)
-    gl.uniform3fv(U('uCam'), cam.eye)
+    setCamera(steps, cam.inv, cam.eye)
+  }
+  function setCamera(steps, inv, eye) {
+    gl.uniformMatrix4fv(U('uInvViewProj'), false, inv)
+    gl.uniform3fv(U('uCam'), eye)
     gl.uniform1i(U('uSteps'), steps)
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, arrays[front])
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lutTex)
@@ -432,8 +496,29 @@ void main() {
     // check. uploadMs: every presented frame's upload, which reading the
     // header needs. copyMs: the copy into the array, made only for the
     // first copy of each frame, since held copies are ignored.
+    // headerReadMs: the header's readPixels on its own, timed after the
+    // upload's gl.finish. Not every driver honours that finish (SwiftShader
+    // returns before an 8K upload is done and readPixels absorbs the rest),
+    // so read uploadMs + headerReadMs, the per-frame cost a header layout
+    // pays (VolumeAtlas does not finish first), rather than either part. copyMs is measured from before the
+    // header read, so on a header layout it already contains it: do not
+    // add the two. maxFramesSinceShown: the longest run of frames this
+    // callback handled with no timestep completed (VolumeAtlas's
+    // framesSinceShown, which counts the same offered frames). A device
+    // whose callback misses presented frames reads lower than the decoder
+    // ran, so maxMsSinceShown, the same longest run in milliseconds, is
+    // the number that holds either way.
+    // the number the "not keeping up" threshold is set from. A run here
+    // includes the frame that completes it, so a steady run reads
+    // framesPerTimestep; VolumeAtlas resets on that frame, so its getter
+    // peaks one lower. The run before the first completion (joining a
+    // timestep partway, the decoder starting) is firstRunFrames, kept
+    // out of the maximum.
     const stats = { presented: 0, droppedByMetadata: 0, steps: 0, dropped: 0, skipped: 0, badHeader: 0,
-                    uploadMs: [], copyMs: [], seekMs: [] }
+                    uploadMs: [], copyMs: [], headerReadMs: [], seekMs: [],
+                    framesSinceShown: 0, maxFramesSinceShown: 0, firstRunFrames: null, playbackMaxRun: null,
+                    runStartedAt: null, maxMsSinceShown: 0, playbackMaxMs: null,
+                    framesPerTimestep: L.framesPerStep * L.holdCopies }
     result.video = stats
     const F = L.framesPerStep
     const clipSteps = () => Number.isFinite(v.duration) ? Math.round(v.duration * 30 / (F * L.holdCopies)) : 0
@@ -444,9 +529,33 @@ void main() {
     const onFrame = (now, meta) => {
       // Once the results are posted the page stops counting.
       if (!recording) return
+      lastCallbackAt = performance.now()
+      handle(meta)
+      v.requestVideoFrameCallback(onFrame)
+    }
+    // A browser may stop frame callbacks while an immersive session has
+    // the display (they ride the page's own frame clock), so in a headset
+    // the session's frame loop polls the element: a new 30 fps frame index
+    // with no callback for 100 ms is handled as a frame, and counted apart.
+    // currentTime moves smoothly between frames, so the index, not the
+    // time, says whether there is a new one. A polled frame has no
+    // presentation count, so droppedByMetadata means nothing for it.
+    let lastCallbackAt = 0, lastPolledSeq = null
+    v.pollFrame = () => {
+      if (!recording || v.seeking || performance.now() - lastCallbackAt < 100) return
+      // A browser that pauses a hidden page's video would leave nothing
+      // to poll; say so, and ask it to go on.
+      if (v.paused) { stats.pausedPolls = (stats.pausedPolls || 0) + 1; v.play().catch(() => {}); return }
+      const seq = Math.round(v.currentTime * 30)
+      if (seq === lastPolledSeq || v.readyState < 2) return
+      lastPolledSeq = seq
+      stats.polledFrames = (stats.polledFrames || 0) + 1
+      handle({ mediaTime: v.currentTime, presentedFrames: null })
+    }
+    const handle = meta => {
       // A frame from before a seek, delivered while it is under way, says
       // nothing about the seek's target.
-      if (v.seeking) { lastPresented = meta.presentedFrames; v.requestVideoFrameCallback(onFrame); return }
+      if (v.seeking) { if (meta.presentedFrames !== null) lastPresented = meta.presentedFrames; return }
       const t0 = performance.now()
       upload(v)
       gl.finish()
@@ -456,7 +565,13 @@ void main() {
       // one, is what assembly trusts.
       const seq = Math.floor(Math.round(meta.mediaTime * 30) / L.holdCopies)
       let step = Math.floor(seq / F), sub = seq % F, ok = true
-      if (L.header) ({ step, sub, ok } = readHeader())
+      if (stats.runStartedAt === null) stats.runStartedAt = t0
+      stats.framesSinceShown++
+      if (L.header) {
+        const tr = performance.now();
+        ({ step, sub, ok } = readHeader())
+        stats.headerReadMs.push(performance.now() - tr)
+      }
       if (!ok) stats.badHeader++
       else if (step !== completed) {
         if (step !== assembling) {
@@ -474,20 +589,34 @@ void main() {
             if (completed !== null && n) stats.skipped += Math.max(0, (step - completed - 1 + n) % n - droppedSince)
             droppedSince = 0
             completed = step; assembling = null; stats.steps++
+            if (stats.firstRunFrames === null) stats.firstRunFrames = stats.framesSinceShown
+            else {
+              stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+              stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, openMs(stats))
+            }
+            stats.framesSinceShown = 0
+            stats.runStartedAt = performance.now()
             stats.lastStep = step
             stats.lastStepAt = performance.now()
           }
         }
       }
       stats.presented++
-      if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
-      lastPresented = meta.presentedFrames
-      v.requestVideoFrameCallback(onFrame)
+      if (meta.presentedFrames !== null) {
+        if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) stats.droppedByMetadata += meta.presentedFrames - lastPresented - 1
+        lastPresented = meta.presentedFrames
+      }
     }
     // A seek starts assembly afresh, or a seek to the timestep last
     // completed would wait on frames it ignores as copies.
-    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0 }
-    v.stopRecording = () => { recording = false; v.pause() }
+    v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0
+      // A seek that times out never completes: keep its run before it goes.
+      stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+      stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, openMs(stats))
+      stats.framesSinceShown = 0
+      stats.runStartedAt = performance.now()
+    }
+    v.stopRecording = () => { recording = false; stats.pausedAtEnd = v.paused; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
     v.requestVideoFrameCallback(onFrame)
     // rate < 1 slows playback for a decoder that cannot keep up (headless
@@ -504,10 +633,13 @@ void main() {
   const p95 = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length * 0.95)] : null }
   async function timeSteps(steps) {
     const intervals = [], finishMs = [], gpuMs = [], queries = []
-    let last = null, azimuth = 0
+    let last = null, azimuth = 0, noPose = 0
     const until = performance.now() + SECONDS * 1000
+    // Per eye in a headset: the eyes' viewports, recorded once.
+    const raf = XR ? cb => xrSession && xrSession.requestAnimationFrame(cb) : cb => requestAnimationFrame(cb)
     await new Promise(resolve => {
-      const frame = now => {
+      const frame = (now, xrFrame) => {
+        if (XR && !xrSession) { resolve(); return }
         // A run that has reported (timed out, lost its context) stops
         // drawing, so it does not compete with its own POST.
         if (reported) { resolve(); return }
@@ -515,9 +647,28 @@ void main() {
         last = now
         azimuth += 0.5
         let q = null
+        // In a headset the poll uploads and assembles inside the session's
+        // frame; it stays outside the timed draw and the GPU query, as the
+        // 2D callback does.
+        if (XR && activeVideo) activeVideo.pollFrame()
         if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         const t0 = performance.now()
-        draw(steps, azimuth)
+        if (XR) {
+          const pose = xrFrame.getViewerPose(xrRef)
+          gl.bindFramebuffer(gl.FRAMEBUFFER, xrLayer.framebuffer)
+          if (pose) {
+            for (const view of pose.views) {
+              const vp = xrLayer.getViewport(view)
+              gl.viewport(vp.x, vp.y, vp.width, vp.height)
+              drawEye(steps, view)
+            }
+            if (!result.xr.eyes) result.xr.eyes = pose.views.map(view => { const vp = xrLayer.getViewport(view); return [vp.width, vp.height] })
+          } else {
+            noPose++
+          }
+        } else {
+          draw(steps, azimuth)
+        }
         if (timer) { gl.endQuery(timer.TIME_ELAPSED_EXT); queries.push(q) }
         if (intervals.length % 10 === 5) { gl.finish(); finishMs.push(performance.now() - t0) }
         for (let i = queries.length - 1; i >= 0; i--) {
@@ -527,15 +678,18 @@ void main() {
             gl.deleteQuery(qq); queries.splice(i, 1)
           }
         }
-        if (now < until) requestAnimationFrame(frame); else resolve()
+        if (now < until) raf(frame); else resolve()
       }
-      requestAnimationFrame(frame)
+      raf(frame)
     })
     return { steps, frames: intervals.length, intervalMedianMs: median(intervals), intervalP95Ms: p95(intervals),
-             intervalMaxMs: intervals.length ? Math.max(...intervals) : null, finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length }
+             intervalMaxMs: intervals.length ? Math.max(...intervals) : null, finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length,
+             ...(XR ? { framesWithoutPose: noPose } : {}) }
   }
   function render() {
-    const lines = [`plan ${PLAN}  src ${SRC}  canvas ${result.canvas.join('x')}  exag ${EXAG}`,
+    const where = result.xr ? `VR eyes ${(result.xr.eyes || []).map(e => e.join('x')).join(' + ') || '?'} (scale ${XR_SCALE}, foveation ${result.xr.foveation ?? 'n/a'})`
+                            : `canvas ${result.canvas.join('x')}`
+    const lines = [`plan ${PLAN}  src ${SRC}  ${where}  exag ${EXAG}`,
                    `gpu ${result.renderer}`, `MAX_TEXTURE_SIZE ${result.maxTexture}  layers ${result.maxLayers}`]
     for (const s of result.steps) {
       lines.push(`steps ${String(s.steps).padStart(3)}: frame ${s.intervalMedianMs?.toFixed(1)} ms (p95 ${s.intervalP95Ms?.toFixed(1)})`
@@ -546,7 +700,10 @@ void main() {
       lines.push(`video: presented ${v.presented}, timesteps ${v.steps}, dropped timesteps ${v.dropped}, bad headers ${v.badHeader},`
         + ` dropped frames (metadata) ${v.droppedByMetadata},`
         + ` skipped timesteps ${v.skipped}, upload median ${median(v.uploadMs)?.toFixed(1)} ms p95 ${p95(v.uploadMs)?.toFixed(1)} ms,`
-        + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms`)
+        + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms,`
+        + ` header read median ${median(v.headerReadMs)?.toFixed(2) ?? '—'} ms p95 ${p95(v.headerReadMs)?.toFixed(2) ?? '—'} ms,`
+        + ` longest run without a timestep ${Math.max(v.maxFramesSinceShown, v.framesSinceShown)} frames`
+        + ` / ${Math.max(v.maxMsSinceShown, openMs(v)).toFixed(0)} ms (one timestep is ${v.framesPerTimestep})`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
@@ -559,8 +716,10 @@ void main() {
     result.steps.push(await timeSteps(s))
   }
   if (reported) return
-  if (video && Q.get('seek') === '1') await timeSeeks(video, L)
-  draw(STEPS[STEPS.length - 1] || 64, 0)
+  // Seeks are timed by the page's clock, which a headset may stop while
+  // the session has the display; an immersive run leaves them to the 2D runs.
+  if (video && Q.get('seek') === '1' && !XR) await timeSeeks(video, L)
+  if (!XR) draw(STEPS[STEPS.length - 1] || 64, 0)
   render()
   await report()
 
@@ -574,8 +733,18 @@ void main() {
     stats.seekTimeouts = 0
     const keys = ['steps', 'presented', 'dropped', 'skipped', 'badHeader', 'droppedByMetadata']
     const before = Object.fromEntries(keys.map(k => [k, stats[k]]))
+    // The run in progress when the seeks begin is playback's; each seek
+    // then starts a run of its own, and the longest of those is reported
+    // apart, since it includes the decoder's settling after the jump.
+    // Kept on stats so a report() that fires mid-seek still reports it.
+    stats.playbackMaxRun = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+    stats.playbackMaxMs = Math.max(stats.maxMsSinceShown, openMs(stats))
+    stats.maxFramesSinceShown = 0
+    stats.maxMsSinceShown = 0
+    stats.framesSinceShown = 0
+    stats.runStartedAt = null
     for (const k of [7, 2, 10, 4, 9]) {
-      if (reported) break
+      if (reported) return
       const t0 = performance.now()
       stats.lastStep = null
       v.resetAssembly()
@@ -592,7 +761,14 @@ void main() {
       else stats.seekTimeouts++
     }
     stats.duringSeeks = Object.fromEntries(Object.entries(before).map(([k, n]) => [k, stats[k] - n]))
+    stats.duringSeeks.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
+    stats.duringSeeks.maxMsSinceShown = Math.round(Math.max(stats.maxMsSinceShown, openMs(stats)))
     Object.assign(stats, before)
+    stats.maxFramesSinceShown = stats.playbackMaxRun
+    stats.maxMsSinceShown = stats.playbackMaxMs
+    stats.playbackMaxRun = null; stats.playbackMaxMs = null
+    stats.framesSinceShown = 0
+    stats.runStartedAt = performance.now()
   }
 }
 
@@ -602,7 +778,15 @@ async function report() {
   if (reported) return
   reported = true
   if (activeVideo) activeVideo.stopRecording()
-  if (result.visibility.some(e => e.state === 'hidden')) {
+  // In a headset the page may count as hidden while the session has the
+  // display; there the session's own visibility is what says the run
+  // was interrupted. Read before the session ends, since ending it
+  // changes its visibility too.
+  const xrInterrupted = XR && result.xr && result.xr.visibility.some(e => e.state !== 'visible')
+  if (xrSession) { const sess = xrSession; xrSession = null; await sess.end().catch(() => {}) }
+  if (xrInterrupted) {
+    result.errors.push('the VR session was not visible for part of the run (a system menu or the headset removed); its timings are not reliable')
+  } else if (!XR && result.visibility.some(e => e.state === 'hidden')) {
     result.errors.push('the page was hidden during the run (screen lock, app switch or headset removed); its timings are not reliable')
   }
   result.clockDriftMs = Math.round((Date.now() - clock0.wall) - (performance.now() - clock0.perf))
@@ -616,8 +800,14 @@ async function report() {
     Object.assign(v, { uploadMedianMs: at(v.uploadMs, 0.5), uploadP95Ms: at(v.uploadMs, 0.95),
                        copyMedianMs: at(v.copyMs, 0.5), copyP95Ms: at(v.copyMs, 0.95),
                        copyMaxMs: v.copyMs.length ? Math.max(...v.copyMs) : null,
+                       headerReadMedianMs: at(v.headerReadMs, 0.5), headerReadP95Ms: at(v.headerReadMs, 0.95),
+                       headerReadMaxMs: v.headerReadMs.length ? Math.max(...v.headerReadMs) : null,
+                       headerReads: v.headerReadMs.length,
+                       maxFramesSinceShown: v.playbackMaxRun ?? Math.max(v.maxFramesSinceShown, v.framesSinceShown),
+                       maxMsSinceShown: Math.round(v.playbackMaxMs ?? Math.max(v.maxMsSinceShown, openMs(v))),
                        seekMedianMs: at(v.seekMs, 0.5) })
-    v.uploadMs = undefined; v.copyMs = undefined
+    v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
+    if (v.polledFrames) v.droppedByMetadata = null
   }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result
@@ -695,11 +885,14 @@ async function next(k) {
     return
   }
   const dev = `device=${encodeURIComponent(DEVICE)}`
-  const to = k + 1 < runs.length ? `march.html?${runs[k + 1].query}&${dev}&auto=${k + 1}` : `index.html?done=1&${dev}`
+  // A run-all keeps to its own group: the 2D runs, or the VR runs.
+  let n = k + 1
+  while (n < runs.length && Boolean(runs[n].xr) !== XR) n++
+  const to = n < runs.length ? `march.html?${runs[n].query}&${dev}&auto=${n}` : `index.html?done=1&${dev}`
   const line = document.createElement('div')
   hud.appendChild(line)
   for (let s = 5; s > 0; s--) {
-    line.textContent = k + 1 < runs.length ? `Next run (${k + 2} of ${runs.length}) in ${s} s` : `All runs done; back in ${s} s`
+    line.textContent = n < runs.length ? `Next run in ${s} s` : `All runs done; back in ${s} s`
     await new Promise(r => setTimeout(r, 1000))
   }
   location.href = to
