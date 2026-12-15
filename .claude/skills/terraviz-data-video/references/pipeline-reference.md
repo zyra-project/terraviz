@@ -140,6 +140,10 @@ A JSON object; interpolated per run. **Allowed fields only:** `title`,
   {{valid_iso:PT6H:PT9H}}`, `end_time: {{valid_iso:PT6H:PT9H:PTxxH}}` (last
   frame's offset), `period: PT3H`. (`data_*` need `scan-frames`; unresolved
   `data_*` drop with a warning rather than failing.)
+- **With a `scan-frames` stage, prefer `{{data_start}}` / `{{data_end}}`.**
+  `valid_iso` is recomputed from the clock at publish time, not from the cycle
+  the fetch resolved, so a run that crosses a cycle boundary (fetched 11:59Z,
+  published 12:01Z) labels its frames one cycle late.
 - The dates render as ISO timestamps — that's the only date mechanism.
 
 ## 5. Cadence / fps
