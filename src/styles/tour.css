@@ -62,6 +62,18 @@
     box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
 }
 
+/* The caption scrolls inside the box (which clips), so the close
+   button, pinned to the box's corner, stays in view; the text keeps
+   clear of the button's column. */
+.tour-textbox-text {
+    flex: 0 1 auto;
+    min-block-size: 0;
+    overflow-y: auto;
+}
+.tour-textbox:has(> .tour-textbox-close) > .tour-textbox-text {
+    padding-inline-end: calc(1.5rem * var(--ui-scale));
+}
+
 .tour-textbox-close {
     position: absolute;
     top: calc(0.4rem * var(--ui-scale));

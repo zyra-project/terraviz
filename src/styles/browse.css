@@ -1070,6 +1070,14 @@ body.browse-view-map .browse-title {
 .browse-timeline-row:hover .browse-timeline-row-label {
     fill: var(--color-text);
 }
+/* A row's data notice, for screen readers: kept in the accessibility
+   tree (so not `display: none` or `visibility: hidden`) and never
+   drawn or hit (`syncRowNotice` in catalogTimelineUI.ts). */
+.browse-timeline-row-notice {
+    opacity: 0;
+    pointer-events: none;
+    user-select: none;
+}
 .browse-timeline-bar {
     fill: var(--facet-color-category-content);
     fill-opacity: 0.75;

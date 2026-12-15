@@ -190,9 +190,31 @@
     flex-direction: column;
     bottom: var(--notice-panel-bottom);
     /* `vh` first, for an engine without `dvh`, which would otherwise
-       drop the cap altogether. */
+       drop the cap altogether; the plain cap before both, for one
+       without `max()`. The room a caption sheet takes
+       (`--notice-panel-sheet-room`, below) never brings the cap under
+       the notice's button: the measured button, the strip's 1px over
+       it and the panel's two borders. The strip cannot grow a capped
+       panel, which hides its overflow, so the label would be cut
+       rather than the caption giving way (Copilot's review of #592).
+       Nor does it lift the cap above the plain one. */
     max-block-size: calc(100vh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
-    max-block-size: calc(100dvh - var(--notice-panel-bottom) - var(--notice-panel-top-room));
+    max-block-size: max(
+        calc(100vh - var(--notice-panel-bottom) - var(--notice-panel-top-room) - var(--notice-panel-sheet-room, 0px)),
+        min(calc(100vh - var(--notice-panel-bottom) - var(--notice-panel-top-room)), calc(var(--data-notice-button-height, 0px) + 3px))
+    );
+    max-block-size: max(
+        calc(100dvh - var(--notice-panel-bottom) - var(--notice-panel-top-room) - var(--notice-panel-sheet-room, 0px)),
+        min(calc(100dvh - var(--notice-panel-bottom) - var(--notice-panel-top-room)), calc(var(--data-notice-button-height, 0px) + 3px))
+    );
+}
+/* While a tour's caption sheet is up on a phone held upright, which
+   stands above this panel (`tourUI.showTourTextBox`), the panel leaves
+   it about three lines and the gap between them, so its notice text
+   scrolls first rather than the caption shrinking to nothing; but
+   never so much that the notice's button is cut (above). */
+body:has(.tour-textbox--sheet) #info-panel.info-panel--noticed {
+    --notice-panel-sheet-room: 6.5rem;
 }
 #info-panel.info-panel--noticed > * {
     flex: none;

@@ -52,9 +52,62 @@ import { type FilterState } from '../services/datasetFilter'
 import type { Dataset } from '../types'
 import { emit } from '../analytics'
 import { escapeHtml, escapeAttr } from './domUtils'
-import { titleWithNotice } from './dataNoticeUI'
+import { noticeLabel, titleWithNotice, withOperatorRun } from './dataNoticeUI'
+import type { DataNotice } from '../types/data-notice'
 import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
+
+// ---------------------------------------------------------------------------
+// A row's data notice
+// ---------------------------------------------------------------------------
+
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/** Gives every row an id of its own, from which its notice's is made. */
+let rowIdSeq = 0
+
+/**
+ * A row's data notice, as text inside the row: "Notice: " in the
+ * page's language and the label as a run in the notice's own
+ * (`withOperatorRun`), so a screen reader reading the row's contents
+ * says the operator's words in their language's voice (WCAG 3.1.2,
+ * met there only: a name or description is one string, which the
+ * label's language cannot reach). The row's description points at it
+ * (`aria-describedby`), so focus still hears the notice before a
+ * dataset loads, after the row's name and a pause, and it replaces the
+ * row's tooltip as the description, which said the notice a second
+ * time. A notice without a label says the app's default alone ("Data
+ * notice"), in the page's language. Never drawn: sighted visitors meet
+ * the label in the row's hover tooltip, as before.
+ */
+export function syncRowNotice(row: SVGGElement, notice: DataNotice | undefined): void {
+  let text = row.querySelector<SVGTextElement>('text.browse-timeline-row-notice')
+  if (!notice) {
+    text?.remove()
+    row.removeAttribute('aria-describedby')
+    return
+  }
+  const doc = row.ownerDocument
+  if (!text) {
+    text = doc.createElementNS(SVG_NS, 'text') as SVGTextElement
+    text.setAttribute('class', 'browse-timeline-row-notice')
+    text.id = `${row.id}-notice`
+    row.append(text)
+  }
+  const said = notice.label === null
+    ? noticeLabel(notice)
+    : withOperatorRun(t('browse.timeline.row.notice'), 'label', {}, notice.label, notice.lang)
+  text.replaceChildren(
+    ...(typeof said === 'string' ? [said] : said).map((part) => {
+      if (typeof part === 'string') return part
+      const run = doc.createElementNS(SVG_NS, 'tspan')
+      run.setAttribute('lang', part.lang)
+      run.textContent = part.text
+      return run
+    }),
+  )
+  row.setAttribute('aria-describedby', text.id)
+}
 
 // ---------------------------------------------------------------------------
 // Layout constants
@@ -537,6 +590,7 @@ export function createCatalogTimeline(
       .enter()
       .append('g')
       .attr('class', 'browse-timeline-row')
+      .attr('id', () => `browse-timeline-row-${++rowIdSeq}`)
       .attr('role', 'listitem')
       .attr('tabindex', 0)
       .on('click', (_event, d) => {
@@ -574,11 +628,21 @@ export function createCatalogTimeline(
       // throughout either). Rounding 2024.8 → 2025 would announce
       // a year of coverage that doesn't exist.
       t('browse.timeline.row.aria', {
-        title: titleWithNotice(d.title, d.dataNotice),
+        title: d.title,
         start: formatNumber(Math.floor(d.start)),
         end: formatNumber(Math.floor(d.end)),
       }),
     )
+    merged.each(function (d) {
+      syncRowNotice(this, d.dataNotice)
+    })
+    // Placed over the bar's start, inside the row, so a screen reader's
+    // highlight or a finger exploring by touch finds it in its row.
+    merged
+      .select<SVGTextElement>('text.browse-timeline-row-notice')
+      .attr('x', GUTTER_PX + AXIS_HPADDING_PX)
+      .attr('y', rowHeight / 2)
+      .attr('dy', '0.35em')
 
     // Truncate label to fit the gutter — naive char-count truncation
     // works well for body-text glyphs at our font size. Hover
