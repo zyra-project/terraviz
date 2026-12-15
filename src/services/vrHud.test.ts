@@ -16,6 +16,7 @@ import { __peek, resetForTests } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
 import { createVrHud, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
 import { vrNoticeEntries } from './vrDataNotice'
+import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, type SeenMemory } from '../ui/dataNoticeUI'
 import type { VrBrowseHandle } from './vrBrowse'
 import type { VrTourControlsHandle } from './vrTourControls'
 import type { VrTourOverlayHandle } from './vrTourOverlay'
@@ -53,6 +54,9 @@ const NOTICES = vrNoticeEntries(
   'HRRR Smoke',
 )
 
+/** From the HUD's centre to its Exit VR button. */
+const EXIT_DX = 0.25
+
 const BASE: VrHudState = {
   datasetTitle: 'HRRR Smoke',
   isPlaying: false,
@@ -63,7 +67,10 @@ const BASE: VrHudState = {
   browseOpen: false,
 }
 
-function harness(options: { browseOverPanel?: boolean } = {}) {
+/** Every wording already met, so the panel opens only when pressed. */
+const ALL_SEEN: SeenMemory = { has: () => true, mark: () => {} }
+
+function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {}) {
   const controllers = [new THREE.Group(), new THREE.Group()]
   const renderer = {
     xr: {
@@ -73,7 +80,7 @@ function harness(options: { browseOverPanel?: boolean } = {}) {
     },
   } as unknown as THREE.WebGLRenderer
 
-  const hud: VrHudHandle = createVrHud(THREE)
+  const hud: VrHudHandle = createVrHud(THREE, { seenNotices: options.seen ?? ALL_SEEN })
   // Straight ahead of the controller, 1 m away.
   hud.mesh.position.set(0, 0, -1)
   hud.mesh.updateMatrixWorld(true)
@@ -122,9 +129,9 @@ function harness(options: { browseOverPanel?: boolean } = {}) {
     /** Aim just off a mesh's centre and press and release there. Off
      *  it, because a plane's centre lies on the edge its two triangles
      *  share, where a ray can pass between them. */
-    tap(mesh: THREE.Object3D) {
+    tap(mesh: THREE.Object3D, dx = 0) {
       mesh.getWorldPosition(target)
-      target.x += 0.013
+      target.x += 0.013 + dx
       target.y += 0.007
       controller.quaternion.setFromUnitVectors(forward, target.normalize())
       controller.updateMatrixWorld()
@@ -173,7 +180,7 @@ describe('VR HUD data notice', () => {
     expect(h.actions).toEqual(['notice-next'])
   })
 
-  it('counts a notice press as one HUD tap, as any HUD button press is counted', () => {
+  it('counts a notice press as a notice tap, and a HUD button press as a HUD tap', () => {
     localStorage.clear()
     resetForTests()
     __resetVrInteractionThrottleForTests()
@@ -183,9 +190,11 @@ describe('VR HUD data notice', () => {
       h.hud.setState({ ...BASE, dataNotices: NOTICES })
       h.tap(h.hud.noticeTargets()[0])
       h.tap(h.hud.noticeTargets()[1])
-      const taps = __peek().filter(e => e.event_type === 'vr_interaction' && e.gesture === 'hud_tap')
-      expect(h.actions).toEqual(['notice', 'notice-next'])
-      expect(taps).toHaveLength(2)
+      // Exit VR, at the HUD's end: u 0.82 to 1 of its 0.6 m.
+      h.tap(h.hud.mesh, EXIT_DX)
+      const gestures = __peek().flatMap(e => (e.event_type === 'vr_interaction' ? [e.gesture] : []))
+      expect(h.actions).toEqual(['notice', 'notice-next', 'exit-vr'])
+      expect(gestures).toEqual(['notice_tap', 'notice_tap', 'hud_tap'])
     } finally {
       resetForTests()
       __resetVrInteractionThrottleForTests()
@@ -203,7 +212,30 @@ describe('VR HUD data notice', () => {
     expect(h.hud.noticeTargets()).toEqual([])
     expect(h.hud.noticeBarDrop()).toBe(0)
     h.tap(bar)
+    // Nor its own buttons: Exit VR, unseen under the loading scene.
+    h.tap(h.hud.mesh, EXIT_DX)
     expect(h.actions).toEqual([])
+    h.hud.mesh.visible = true
+    h.tap(h.hud.mesh, EXIT_DX)
+    expect(h.actions).toEqual(['exit-vr'])
+  })
+
+  it('opens the notice by itself once the loading scene lifts, the first time it is met in VR', () => {
+    const store = new Map<string, string>()
+    const seen = createSeenMemory({ getItem: key => store.get(key) ?? null, setItem: (key, value) => { store.set(key, value) } }, DATA_NOTICE_VR_SEEN_STORAGE_KEY)
+    const h = harness({ seen })
+    // The session hides the HUD under the loading scene, then sets its state.
+    h.hud.mesh.visible = false
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
+    expect(seen.has(NOTICES[0]!.wordingKey)).toBe(false)
+    h.hud.mesh.visible = true
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
+    const [bar, panel] = h.hud.noticeTargets()
+    expect(panel).toBeDefined()
+    expect(seen.has(NOTICES[0]!.wordingKey)).toBe(true)
+    // A press on it closes it, as on a panel the visitor opened.
+    h.tap(panel)
+    expect(h.hud.noticeTargets()).toEqual([bar])
   })
 
   it('shows no bar while the HUD says the data did not load', () => {

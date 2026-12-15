@@ -239,7 +239,10 @@ If you turn Research mode on, we additionally record:
   your query (so we can see common typos and missing datasets without
   ever storing what you actually typed) plus the length and result
   count
-- In VR / AR: gesture types (drag, pinch, zoom, flick) and magnitudes
+- In VR / AR: gesture types (drag, pinch, zoom, flick, pressing one of
+  the floating control panel's buttons (play, mute, browse, exit),
+  pressing a data notice, a note the site's operator attaches to some
+  datasets, to open it, turn its pages or close it) and magnitudes
 - When you answer a tour quiz question — which numbered option you
   chose, whether it matched the correct answer, and how many
   milliseconds passed between the question being shown and your
@@ -393,11 +396,15 @@ browser until you set **Hands-free** back to Off: each time you open
 Terraviz after that, the microphone turns on as the app loads, whether
 or not the Orbit panel is open. Orbit speaks
 its replies only if you turn on **Speak replies aloud** or tap a
-reply's speaker button.
+reply's speaker button. With **Speak replies aloud** on, it also reads
+a data notice's full text when you open the notice under a reply.
 
 What you say is turned into text, and that text becomes your Orbit
 message, handled like a typed one (see above), except that it is sent
-as soon as Orbit has it, without waiting for you to press Send. In
+as soon as Orbit has it, without waiting for you to press Send. If
+you tap a reply's speaker button or open a data notice while the
+microphone button is listening, listening stops and the text waits in
+the message box instead. In
 open mic, that can include what other people nearby said. **Our
 service does not store recordings of your voice**, and we use audio
 only to produce the text.
@@ -415,15 +422,16 @@ Where your voice goes depends on the **Voice engine** setting:
   policy applies to the audio, and Terraviz's servers never receive
   it. For spoken replies, most browser voices are built into your
   device. Some are produced online, and then the browser maker
-  receives the text of Orbit's reply: in Chrome, the voices named
+  receives the text Orbit speaks (its reply, or a data notice you
+  opened): in Chrome, the voices named
   "Google …", and in Edge, those named "… Online". In the desktop
   app, "your browser" is your operating system's built-in web
   component (Apple's on macOS, Microsoft's on Windows, WebKitGTK on
   Linux), and its maker's handling applies
 - **Cloud (Cloudflare)** sends your audio to our voice service on
   Cloudflare, which has Cloudflare Workers AI turn it into text. For
-  spoken replies, it sends the text of Orbit's reply to Workers AI to
-  make the audio. Cloudflare processes these only to produce the text
+  spoken replies, it sends the text Orbit speaks (its reply, or a data
+  notice you opened) to Workers AI to make the audio. Cloudflare processes these only to produce the text
   or the audio, and does not use them to train models; Cloudflare's
   published policy applies in addition to this one. This engine is not
   available in the desktop app
@@ -553,8 +561,8 @@ Everything we store runs on **Cloudflare**:
   bypass our proxy entirely and go directly to that provider
 - **Orbit voice service** (only with the **Cloud (Cloudflare)** voice
   engine): our Cloudflare Workers endpoints pass your audio to Workers
-  AI to turn it into text, and Orbit's reply text to Workers AI to
-  make spoken audio. Live transcription goes through Cloudflare AI
+  AI to turn it into text, and the text Orbit speaks (its reply, or a
+  data notice you opened) to Workers AI to make spoken audio. Live transcription goes through Cloudflare AI
   Gateway, which our service asks not to log the stream. Our endpoints
   store none of the audio, the text, or the spoken reply. With the
   default voice engine, audio goes to your browser's speech service
@@ -585,6 +593,12 @@ profiling.
 - On desktop, any offline datasets you download (kept in the app's
   local data folder until you delete them)
 - Your telemetry mode preference
+- Which data notices you have already seen, on the page and in VR, so
+  a notice opens by itself only the first time you meet it: up to the
+  200 most recent of each, as a short fingerprint of each notice's
+  wording, which keeps the list small (the notices themselves are
+  public). **Clear visit history** leaves this list; clearing this
+  site's data in your browser removes it
 - **Visit memory** — the datasets you've opened, and roughly how
   long you spent reading each one. This powers the "Continue
   exploring" row and the "new since your last visit" badge in the

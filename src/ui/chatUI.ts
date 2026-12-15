@@ -34,7 +34,7 @@ import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNotice
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
 import { noticeLabel } from './dataNoticeUI'
-import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, noticeSentences, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -142,13 +142,27 @@ let ttsSessionId = 0
  *  it once, after the first spoken reply, and again only once this has
  *  passed: an exhibit's conversation is not cleared between visitors,
  *  so once a conversation alone would leave every visitor after the
- *  first unwarned. */
+ *  first unwarned. Ten minutes is the maintainer's (2026-12-14). */
 const NOTICE_SPEECH_MEMORY_MS = 10 * 60 * 1000
 /** When Orbit's voice last finished saying each notice for each
  *  dataset (`noticeSpeechKey`). Set once it has been heard, never when
  *  queued, so a notice cut off by Stop or a new question is said the
  *  next time. */
 const noticeSpokenAt = new Map<string, number>()
+/** The speaking session reading a notice's full text aloud
+ *  (`readNoticeAloud`), and the line that asked for it, so closing that
+ *  line stops it and closing any other line does not. */
+let noticeReadSession = -1
+let noticeReadLine = ''
+/** The speaking session of speech a visitor asked for (a reply's speak
+ *  button, an opened notice line) while it holds the microphone and the
+ *  dataset's audio (`holdVoiceFor`), or -1. */
+let askedSpeechSession = -1
+/** The turn holding the microphone and the dataset's audio, from its
+ *  send until its spoken reply drains, or 0. Numbered so a stale turn's
+ *  release cannot free a newer turn's hold. */
+let turnHolding = 0
+let turnHoldSeq = 0
 
 /** Globe-control actions deferred until a load-dataset action in the same message completes. */
 let pendingGlobeActions: ChatAction[] = []
@@ -277,6 +291,8 @@ export function setOrbitAvailable(available: boolean): void {
   sttSession?.stop()
   sttSession = null
   stopSpeaking()
+  askedSpeechSession = -1
+  turnHolding = 0
   setVoiceAudioFocus(false)
   setMicListening(false)
   // Only a chat that was running has anyone to tell: boot withdrawing
@@ -675,6 +691,9 @@ export function getMessages(): ChatMessage[] {
  * Clear chat history.
  */
 export function clearChat(): void {
+  // A notice still being read would count as said, on finishing, in
+  // the conversation that follows.
+  stopNoticeRead()
   messages = []
   actionClickMap.clear()
   resetChatNotices()
@@ -836,7 +855,7 @@ function wireEvents(): void {
     wireChatNotices(log, (msgId) => {
       const msg = messages.find(m => m.id === msgId)
       return msg ? noticeGroupsOf(msg) : []
-    })
+    }, readNoticeAloud)
   }
   for (const id of ['chat-trigger', 'browse-chat-btn']) {
     const button = document.getElementById(id)
@@ -879,6 +898,7 @@ function wireEvents(): void {
     // Only a barge-in if speech was actually produced — Stop clicked
     // before the first chunk speaks shouldn't count (§10.4).
     const wasSpeaking = ttsEmitted
+    const asked = askedSpeechSession
     stopSpeaking()
     // Hands-free interrupt: don't just stop Orbit's voice — hand the
     // turn back to the user immediately by resuming the mic and
@@ -889,6 +909,9 @@ function wireEvents(): void {
       handsFree?.setBusy(false)
       setVoiceAudioFocus(false)
     }
+    // Speech the visitor asked for gives the dataset's audio back now in
+    // every mode, not when its cancelled sentence reports.
+    releaseAskedSpeech(asked)
     callbacks?.announce(t('chat.announce.voiceStopped'))
   })
   // Enabling auto-speak is a user gesture — prime iOS TTS here so the
@@ -1362,7 +1385,11 @@ function startListening(): void {
   if (!input || isStreaming || !orbitAvailable) return
   // Barge-in: never capture while Orbit is speaking, or the mic would
   // transcribe its own TTS (echo / self-trigger). (§9.1)
+  const asked = askedSpeechSession
   stopSpeaking()
+  // Speech the visitor asked for gives its hold back now, not when its
+  // cancelled sentence reports, which a browser can leave to a timeout.
+  releaseAskedSpeech(asked)
   const cfg = loadConfig()
   const lang = cfg.voiceLang || getLocale()
   const engine = resolveSttEngine(cfg.voiceProvider ?? 'auto', lang)
@@ -1595,6 +1622,53 @@ function canSpeakReplies(): boolean {
 }
 
 /**
+ * Hold the microphone and duck the dataset's audio for speech a visitor
+ * asked for, as `handleSend` does for an answer (ORBIT_VOICE_PLAN
+ * §9.1): an open mic left listening hears Orbit's voice and sends what
+ * it heard as a question, and a press while an answer is speaking takes
+ * over that answer's session, so the answer's own release, which only
+ * its session may make, never comes. Released by `releaseAskedSpeech`
+ * when the speech ends or is stopped.
+ */
+function holdVoiceFor(session: number): void {
+  askedSpeechSession = session
+  handsFree?.setBusy(true)
+  setVoiceAudioFocus(true)
+  // The microphone button's capture, if still open, would hear the voice
+  // and send what it heard as a question: end it, leaving what it heard
+  // in the input, as a send does.
+  if (sttSession) {
+    sttSuppressAutoSend = true
+    stopListening()
+  }
+}
+
+/** End the hold `holdVoiceFor` took for `session`, if it is still that
+ *  session's, and give the microphone and the dataset's audio back
+ *  unless a turn still holds them. */
+function releaseAskedSpeech(session: number): void {
+  if (session < 0 || askedSpeechSession !== session) return
+  askedSpeechSession = -1
+  releaseVoiceIfIdle()
+}
+
+/** Give the microphone and the dataset's audio back once neither a turn
+ *  nor speech a visitor asked for holds them: whichever ends last
+ *  releases, so neither can leave the other's hold stuck. */
+function releaseVoiceIfIdle(): void {
+  if (turnHolding !== 0 || askedSpeechSession !== -1) return
+  handsFree?.setBusy(false)
+  setVoiceAudioFocus(false)
+}
+
+/** Stop the notice being read aloud (`readNoticeAloud`), if one still is. */
+function stopNoticeRead(): void {
+  if (askedSpeechSession !== noticeReadSession || ttsSessionId !== noticeReadSession) return
+  stopSpeaking()
+  releaseAskedSpeech(noticeReadSession)
+}
+
+/**
  * Speak a specific message on demand. The first chunk is spoken
  * **synchronously** so this works when invoked from a tap — iOS
  * Safari requires speech to originate inside a user gesture, which
@@ -1614,6 +1688,7 @@ function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void
   ttsEngine = engine
   ttsTrigger = 'replay'
   ttsEmitted = false
+  holdVoiceFor(session)
   emitTtsOnce()
   setStopSpeakingVisible(true)
   const lang = cfg.voiceLang || getLocale()
@@ -1626,7 +1701,73 @@ function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void
     chain = chain.then(() => (speakingActive && session === ttsSessionId ? engine.speak(sentence, { lang, rate, voice }) : undefined))
   }
   chain = chainNotices(chain, notices, session, (notice) => engine.speak(notice, { lang, rate, voice }))
-  ttsChain = chain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
+  ttsChain = chain.then(() => {
+    if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false)
+    releaseAskedSpeech(session)
+  })
+}
+
+/**
+ * With Speak replies aloud on, a visitor who opens a notice's line
+ * hears the operator's full text in Orbit's voice (the maintainer,
+ * 2026-12-14), so a visitor at a hands-free exhibit who cannot read the
+ * screen can reach it; after an answer the voice says only the short
+ * version (`spokenNotice`), and names the line. The press asked for it,
+ * so it stops whatever the voice was saying, as a reply's own speak
+ * button does, and its first sentence starts in the press's own task,
+ * which iOS Safari needs. Closing the line while its text is being read
+ * stops it; closing another line does not. Like an answer, it holds the
+ * hands-free microphone and ducks the dataset's audio while it speaks
+ * (`holdVoiceFor`). Once read to the end, the notice counts as said for
+ * its datasets, so the next answer naming them does not say its short
+ * version again within `NOTICE_SPEECH_MEMORY_MS`.
+ *
+ * In Orbit's voice and language, as the short version is, which need
+ * not be the notice's. Not reported as a `voice_interaction`: its
+ * `trigger` names an answer read on its own or a reply's speak button,
+ * and this is neither. Nor is Stop during it a barge-in, which counts
+ * an answer cut short: `ttsEmitted` stays false for this session, the
+ * flag the Stop control reads as "an answer was being spoken".
+ */
+function readNoticeAloud(group: ChatNoticeGroup, open: boolean, line: string): void {
+  if (!open) {
+    if (line === noticeReadLine) stopNoticeRead()
+    return
+  }
+  const cfg = loadConfig()
+  if (!cfg.voiceAutoSpeak) return
+  const engine = resolveTtsEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
+  if (!engine) return
+  const [first, ...rest] = noticeSentences(group.notice.text)
+  if (!first) return
+  primeBrowserTts()
+  stopSpeaking()
+  ttsSessionId++
+  const session = ttsSessionId
+  noticeReadSession = session
+  noticeReadLine = line
+  speakingActive = true
+  ttsEngine = engine
+  // Nothing is reported for this session (above), and Stop reads this
+  // as no answer having been spoken, so it reports no barge-in either.
+  // Nothing in this session can emit: `pumpSpeech` speaks only into
+  // its own turn's session, and a speak button starts a new one.
+  ttsEmitted = false
+  holdVoiceFor(session)
+  setStopSpeakingVisible(true)
+  const live = (): boolean => speakingActive && session === ttsSessionId
+  const opts = { lang: cfg.voiceLang || getLocale(), rate: cfg.voiceRate, voice: cfg.voiceName }
+  let chain = engine.speak(first, opts)
+  for (const sentence of rest) chain = chain.then(() => (live() ? engine.speak(sentence, opts) : undefined))
+  chain = chain.then(() => {
+    if (!live()) return
+    const at = Date.now()
+    for (const title of group.titles) noticeSpokenAt.set(noticeSpeechKey(group, title), at)
+  })
+  ttsChain = chain.then(() => {
+    if (live()) setStopSpeakingVisible(false)
+    releaseAskedSpeech(session)
+  })
 }
 
 function wireSpeakButtons(container: ParentNode): void {
@@ -1891,13 +2032,15 @@ async function handleSend(): Promise<void> {
   }
   // Hands-free: suspend the open mic while Orbit thinks/speaks so it
   // can't transcribe its own reply (§9.1). Resumed once speech drains.
+  const turnHold = ++turnHoldSeq
+  turnHolding = turnHold
   handsFree?.setBusy(true)
   setVoiceAudioFocus(true)
 
   const text = input.value.trim()
   if (!text) {
-    handsFree?.setBusy(false)
-    setVoiceAudioFocus(false)
+    turnHolding = 0
+    releaseVoiceIfIdle()
     return
   }
 
@@ -1947,9 +2090,14 @@ async function handleSend(): Promise<void> {
   showTyping()
   setSendEnabled(false)
   beginSpeaking()
-  // Identify this turn's speaking session so the resume below can't
-  // re-enable the mic if a newer turn has since taken over (a stale
-  // earlier ttsChain settling after the next send began).
+  // That stopped any speech the visitor had asked for, and this turn's
+  // hold covers the microphone now. Its own release would come only when
+  // its cancelled sentence reports, which a browser that drops the
+  // report after a cancel leaves to a timeout of up to a minute.
+  askedSpeechSession = -1
+  // Identify this turn's speaking session so its speech stops once a
+  // newer session (the next send, a speak button, a notice line) has
+  // taken the voice over. The mic's resume goes by `turnHold` instead.
   const turnSpeakId = ttsSessionId
   const turnStartedAt = Date.now()
   let streamFinishReason: 'stop' | 'length' | 'tool_calls' | 'error' = 'stop'
@@ -2180,11 +2328,13 @@ async function handleSend(): Promise<void> {
   // draining (ttsChain), so the open mic doesn't capture Orbit's voice.
   // When auto-speak is off, ttsChain is already resolved → immediate.
   // Restore the ducked dataset audio at the same point. Skip if a newer
-  // turn has since started speaking — it now owns the mic/ducking.
+  // turn has since taken the hold — it now owns the mic/ducking. Speech
+  // the visitor asked for meanwhile (a speak button, a notice line) keeps
+  // its own hold, and whichever of the two ends last releases.
   void ttsChain.finally(() => {
-    if (turnSpeakId !== ttsSessionId) return
-    handsFree?.setBusy(false)
-    setVoiceAudioFocus(false)
+    if (turnHolding !== turnHold) return
+    turnHolding = 0
+    releaseVoiceIfIdle()
   })
 
   // Clean up empty actions array

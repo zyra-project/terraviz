@@ -610,9 +610,9 @@ alphabetical layout. Per-event positions:
 
 | Position | Field |
 |---|---|
-| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap`). `hud_tap` counts presses on the HUD's buttons and, from 2026-12-13 (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b), on its data notice bar and the notice's text panel alike: a rise in `hud_tap` after that date can be notice presses, not more use of the buttons. It records no action, so the two can't be told apart, and they share the gesture's 30-a-minute throttle |
+| `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap` / `notice_tap`). `hud_tap` counts presses on the HUD's buttons. Between the deploys of #587 (merged 2026-12-14 06:25 UTC; `docs/DATA_DISCLAIMER_PLAN.md` Phase 3b) and of #591 (the Phase 3 follow-ups) it also counted presses on the data notice's bar and text panel, and nothing in a row tells the two apart, so a rise in `hud_tap` in that window can be notice presses rather than more use of the buttons; a page or headset session loaded before #591's deploy keeps counting them as `hud_tap` until it reloads. From that deploy a notice press is `notice_tap`, with its own 30-a-minute throttle, as every gesture has. It counts presses, not reads: the panel opens by itself the first time a wording is met in VR, so a first sight usually takes one press fewer. A press on the HUD while the loading scene hides it is no longer taken, so it counts as neither. A new value in the same position: no column moves, and `TELEMETRY_SCHEMA_VERSION` is unchanged (the maintainer, 2026-12-14), so this note is the only way to tell the two meanings of `hud_tap` apart |
 | `double1` | `client_offset_ms` |
-| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap) |
+| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap and notice_tap) |
 
 #### `browse_search`
 
