@@ -161,8 +161,14 @@ export interface VrHudHandle {
   /** How far below the HUD's bottom edge the notice bar reaches, with a
    *  margin: move what sits under the HUD down by this. 0 with no bar. */
   noticeBarDrop(): number
+  /** How far the volume strip rises above the HUD's top edge, with its
+   *  gap: 0 while it is hidden. What the session puts above the HUD (the
+   *  AR Place button) moves up by as much. */
+  stripRise(): number
   /** Keeps the text panel's bottom edge at least `y` metres above the
-   *  HUD's centre, clear of the AR Place button. */
+   *  HUD's centre, clear of the AR Place button, measured with no volume
+   *  strip: while the strip shows, the floor rises with it, as the
+   *  button does (`stripRise`). */
   setNoticePanelFloor(y: number): void
   dispose(): void
 }
@@ -428,7 +434,10 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
   let askedPanelFloor = 0
   const placeNoticePanel = () => {
     const strip = volumeStrip.heightAboveHud()
-    dataNotice.setPanelFloor(Math.max(askedPanelFloor, strip > 0 ? HUD_HEIGHT / 2 + strip + STRIP_PANEL_GAP : 0))
+    // Above the strip, and above whatever the session keeps above the
+    // HUD, which rises with the strip.
+    const overStrip = strip > 0 ? HUD_HEIGHT / 2 + strip + STRIP_PANEL_GAP : 0
+    dataNotice.setPanelFloor(Math.max(askedPanelFloor > 0 ? askedPanelFloor + strip : 0, overStrip))
   }
 
   // Mutable state; the canvas redraw is idempotent, so tracking the
@@ -520,6 +529,8 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
     },
 
     noticeBarDrop: () => (mesh.visible ? dataNotice.dropBelowHud() : 0),
+
+    stripRise: () => volumeStrip.heightAboveHud(),
 
     setNoticePanelFloor(y) {
       askedPanelFloor = y

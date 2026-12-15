@@ -10,7 +10,7 @@ const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'ut
   version: string
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Vite's `root` is `./src`, but contributors expect `.env.local`
   // at the repo root (the standard convention everywhere else). The
   // `envDir` override + an explicit loadEnv() lets us read the
@@ -25,10 +25,12 @@ export default defineConfig(({ mode }) => {
   // (self-signed, with the machine's LAN address in its subject
   // alternative names) to serve HTTPS; with VITE_HOST=0.0.0.0 the
   // headset can reach it. Neither set keeps plain HTTP. Not VITE_
-  // names, which Vite hands to the page as `import.meta.env`.
-  const devEnv = loadEnv(mode, envDir, 'DEV_HTTPS_')
-  const httpsKey = process.env.DEV_HTTPS_KEY ?? devEnv.DEV_HTTPS_KEY
-  const httpsCert = process.env.DEV_HTTPS_CERT ?? devEnv.DEV_HTTPS_CERT
+  // names, which Vite hands to the page as `import.meta.env`. Read only
+  // to serve (`vite`, `vite preview`), so a build or a test run never
+  // opens the files.
+  const devEnv = command === 'serve' ? loadEnv(mode, envDir, 'DEV_HTTPS_') : {}
+  const httpsKey = command === 'serve' ? process.env.DEV_HTTPS_KEY ?? devEnv.DEV_HTTPS_KEY : undefined
+  const httpsCert = command === 'serve' ? process.env.DEV_HTTPS_CERT ?? devEnv.DEV_HTTPS_CERT : undefined
   if (!httpsKey !== !httpsCert) {
     throw new Error('vite.config: set both DEV_HTTPS_KEY and DEV_HTTPS_CERT, or neither')
   }

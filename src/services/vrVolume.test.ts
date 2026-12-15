@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { globeClipMatrix, marchImageLayout, multiply4 } from './vrVolume'
+import { globeClipMatrix, marchImageLayout, multiply4, shellScreenBounds } from './vrVolume'
 import { pixelRays } from './volumePass'
 
 const RADIUS = 0.5
@@ -149,5 +149,58 @@ describe('globeClipMatrix', () => {
     expect(Math.hypot(...cross) / (Math.hypot(...d) * Math.hypot(...to))).toBeLessThan(1e-9)
     // And forward along it, not behind the eye.
     expect(d[0] * to[0] + d[1] * to[1] + d[2] * to[2]).toBeGreaterThan(0)
+  })
+})
+
+describe('shellScreenBounds', () => {
+  const camera = eye()
+  const projection = camera.projectionMatrix.elements
+
+  /** Points over a sphere, as a fibonacci lattice. */
+  function surface(centre: readonly [number, number, number], radius: number, n = 400): THREE.Vector3[] {
+    const out: THREE.Vector3[] = []
+    for (let i = 0; i < n; i++) {
+      const y = 1 - (2 * (i + 0.5)) / n
+      const r = Math.sqrt(1 - y * y)
+      const a = i * Math.PI * (3 - Math.sqrt(5))
+      out.push(new THREE.Vector3(centre[0] + radius * r * Math.cos(a), centre[1] + radius * y, centre[2] + radius * r * Math.sin(a)))
+    }
+    return out
+  }
+
+  it('holds every point of a sphere in front of the eye that lands on screen', () => {
+    const cases: Array<[[number, number, number], number]> = [
+      [[0, 0, -2], 0.5],
+      [[0.6, -0.3, -1.5], 0.3],
+      [[-0.2, 0.4, -0.5], 0.1],
+    ]
+    for (const [centre, radius] of cases) {
+      const [x0, y0, x1, y1] = shellScreenBounds(projection, centre, radius)
+      expect(x0).toBeLessThan(x1)
+      expect(y0).toBeLessThan(y1)
+      for (const p of surface(centre, radius)) {
+        const ndc = p.clone().applyMatrix4(camera.projectionMatrix)
+        if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) continue
+        expect(ndc.x).toBeGreaterThanOrEqual(x0)
+        expect(ndc.x).toBeLessThanOrEqual(x1)
+        expect(ndc.y).toBeGreaterThanOrEqual(y0)
+        expect(ndc.y).toBeLessThanOrEqual(y1)
+      }
+    }
+  })
+
+  it('is smaller than the screen for a small, distant shell', () => {
+    const [x0, y0, x1, y1] = shellScreenBounds(projection, [0, 0, -3], 0.2)
+    expect((x1 - x0) * (y1 - y0)).toBeLessThan(0.2 * 4)
+  })
+
+  it('is the whole screen when the eye is in or behind the shell', () => {
+    expect(shellScreenBounds(projection, [0, 0, -0.1], 0.5)).toEqual([-1, -1, 1, 1])
+    expect(shellScreenBounds(projection, [0, 0, 1], 0.5)).toEqual([-1, -1, 1, 1])
+  })
+
+  it('is empty for a shell off to one side', () => {
+    const [x0, , x1] = shellScreenBounds(projection, [20, 0, -2], 0.5)
+    expect(x0).toBeGreaterThanOrEqual(x1)
   })
 })

@@ -1757,9 +1757,12 @@ request each (the maintainer added 3d on 15 December 2026):
   reads the other. Steps are capped at 64 (`VR_VOLUME_STEPS`); the 48 a
   playing volume needs at 90 Hz comes with Phase 4d, since nothing
   plays a volume yet.
-- **The composite** is a triangle per eye in the scene graph,
-  `renderOrder` 2: after the globe, its atmosphere and borders, before
-  the tour overlays, the browse panel and the HUD. It blends
+- **The composite** is a quad per eye in the scene graph, over the
+  box the shell can cover on that eye's screen (the projected corners
+  of its bounding cube), since a shader that writes its depth gets no
+  early depth test and smoke on a small globe is a small part of the
+  view; `renderOrder` 2: after the globe, its atmosphere and borders,
+  before the tour overlays, the browse panel and the HUD. It blends
   premultiplied as the flat pass does and writes no depth, but it is
   depth-tested at the point each ray enters the shell's outer sphere,
   so a controller in front of the smoke stays in front of it. A hand
@@ -1770,14 +1773,23 @@ request each (the maintainer added 3d on 15 December 2026):
   MapLibre tolerates and three's state cache does not, so the march
   ends with `renderer.resetState()` and binds the frame's render target
   again. It runs just before the frame's `renderer.render`, from the
-  XR camera's eyes as `updateCamera` leaves them.
+  XR camera's eyes as `updateCamera` leaves them, and never throws,
+  since a throw there would leave every later frame unrendered.
+- **The shader compiles in the background.** The march's program is
+  long enough for a driver to stall a frame on it for a good part of a
+  second, which in a headset is a visible hitch. The session starts it
+  on the first frame with a volume (`beginVolumeProgram`) and builds
+  the pass once `KHR_parallel_shader_compile` says it is done; until
+  then the globe shows no smoke and the HUD no strip. Without the
+  extension the first frame waits, as the flat globe does.
 - **The primary globe only.** A multi-globe layout's other globes
   show no volume in 3a.
 - **Disclosure.** The flat globe's chip, in its terrain-off words, on a
   strip just above the HUD (`vrVolumeStrip.ts`); the data notice's text
-  panel opens above it. It shows only while the pass has no `failure`,
-  so in VR the chip never discloses a volume the pass cannot draw,
-  which Phase 4 still owes the flat globe.
+  panel and the AR Place button move up above it. It shows only while
+  the last frame drew the volume, so in VR the chip never discloses a
+  volume that is not on the globe, which Phase 4 still owes the flat
+  globe.
 - **Loaded on first use.** The session imports `vrVolume` on the first
   frame the primary globe has a volume, never at entry.
 - **Seen so far only in headless Chromium** (SwiftShader), on a
@@ -1795,8 +1807,18 @@ names) and `VITE_HOST=0.0.0.0` exposes it. On the headset open
 enter VR: a panel left of the HUD reads the frame interval's median and
 95th percentile over the last two seconds, the frame rate, the march's
 size and steps, and its GPU time where the browser offers a timer
-query. `?vrVolumeScale=` (0 to 1) and `?vrVolumeSteps=` time other
-settings in the same scene.
+query. `?vrVolumeScale=` (0 to 1) and `?vrVolumeSteps=` (the steps
+every ray takes, past the 64 cap too) time other settings in the same
+scene. The first seconds after the smoke appears are not steady state:
+the atlas has just been uploaded, and without parallel compilation the
+shader's compile lands in one of those frames.
+
+Not yet: the flat globe's own pass is not paused while a session runs.
+On the Quest the page is out of sight during an immersive session and
+its animation frames are expected to stop (not yet checked), so it
+should not matter there; on desktop Chrome driving a
+PC headset, a flat globe that repaints (auto-rotate, a playing volume)
+marches at full resolution on the same GPU as the headset's frames.
 
 ### The plan's notes, and where they went
 

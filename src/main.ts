@@ -2935,7 +2935,11 @@ class InteractiveSphere {
     const volumeCache: Array<{ from: PanelVolume; view: VolumeView; still: VolumeFrameSource | null; out: VrPanelVolume } | undefined> = []
     const getPanelVolume = (slot: number): VrPanelVolume | null => {
       const v = this.panelVolumes.get(slot)
-      if (!v) return null
+      if (!v) {
+        // Let go of a removed volume's frame, which can be megabytes.
+        volumeCache[slot] = undefined
+        return null
+      }
       const cached = volumeCache[slot]
       if (cached && cached.from === v && cached.view === v.view && cached.still === v.still) return cached.out
       const out: VrPanelVolume = {

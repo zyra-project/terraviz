@@ -282,14 +282,21 @@ describe('VR HUD volume strip', () => {
     expect(panelBottom(h.hud)).toBeCloseTo(without, 9)
   })
 
-  it("keeps the session's own floor for the text where it is higher", () => {
+  it("raises the session's floor for the text by as much as the strip rises, as the Place button is", () => {
     const h = harness()
-    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
     h.hud.toggleNotice()
-    const overStrip = panelBottom(h.hud)
-    h.hud.setNoticePanelFloor(0.4)
-    expect(panelBottom(h.hud)).toBeCloseTo(0.4, 9)
+    expect(h.hud.stripRise()).toBe(0)
+    h.hud.setNoticePanelFloor(0.2)
+    expect(panelBottom(h.hud)).toBeCloseTo(0.2, 9)
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    const rise = h.hud.stripRise()
+    expect(rise).toBeGreaterThan(0)
+    expect(stripTop(h.hud)).toBeCloseTo(0.15 / 2 + rise, 9)
+    expect(panelBottom(h.hud)).toBeCloseTo(0.2 + rise, 9)
+    // With no floor asked for, the strip's own.
     h.hud.setNoticePanelFloor(0)
-    expect(panelBottom(h.hud)).toBeCloseTo(overStrip, 9)
+    expect(panelBottom(h.hud)).toBeGreaterThan(stripTop(h.hud))
+    expect(panelBottom(h.hud)).toBeLessThan(0.2 + rise)
   })
 })

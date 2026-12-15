@@ -1278,37 +1278,41 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   }
 
   // --- The 3D volume (docs/VOLUMETRIC_DATA_PLAN.md Part 5, Phase 3a) ---
-  // Its module and pass are built on the first frame the primary globe
-  // shows a volume, never at entry: the march's shader is long and most
-  // sessions show none. A module or pass that cannot load is logged once
-  // and the session carries on without the volume, its strip hidden, so
-  // the HUD never discloses a volume that is not drawn.
+  // Its module is loaded on the first frame the primary globe has a
+  // volume, never at entry: the march's shader is long and most sessions
+  // show none, and its program compiles in the background where the
+  // browser allows (`createVrVolume`). A module or pass that cannot load,
+  // or a volume the pass cannot draw, is logged once and the session
+  // carries on without it. The HUD's disclosure strip and the title
+  // fallback follow what the last frame drew (`drawing`), so they never
+  // name a volume that is not on the globe.
   //
   // The dev server's `?vrVolumeScale=` (the march's resolution against an
-  // eye's, 0 to 1) and `?vrVolumeSteps=` time other settings in the real
-  // scene, and `?vrStats` shows the frame-time readout (`vrFrameStats.ts`)
-  // that Phase 3's gate reads.
+  // eye's, 0 to 1) and `?vrVolumeSteps=` (the steps every ray takes) time
+  // other settings in the real scene, and `?vrStats` shows the
+  // frame-time readout (`vrFrameStats.ts`) that Phase 3's gate reads.
   const devParams = import.meta.env.DEV ? new URLSearchParams(window.location.search) : null
   const volumeOptions: VrVolumeOptions = {}
   if (devParams) {
     const scale = Number(devParams.get('vrVolumeScale'))
     if (scale > 0 && scale <= 1) volumeOptions.scale = scale
     const steps = Number(devParams.get('vrVolumeSteps'))
-    if (Number.isInteger(steps) && steps >= 1 && steps <= 512) volumeOptions.maxSteps = steps
+    if (Number.isInteger(steps) && steps >= 1 && steps <= 512) volumeOptions.steps = steps
   }
   let volumeModule: typeof import('./vrVolume') | null = null
   let volumeLoading = false
   let volumeUnavailable = false
   let volume: VrVolumeHandle | null = null
   let volumeFailureLogged: string | null = null
-  /** Show `source` on the primary globe, or none; whether it is shown. */
-  const syncVolume = (source: VrPanelVolume | null): boolean => {
+  /** Ask for `source` on the primary globe, or none. What shows is
+   *  what the next `march` draws. */
+  const syncVolume = (source: VrPanelVolume | null): void => {
     if (!source) {
       volume?.setSource(null)
-      return false
+      return
     }
     if (!volume) {
-      if (volumeUnavailable) return false
+      if (volumeUnavailable) return
       if (!volumeModule) {
         if (!volumeLoading) {
           volumeLoading = true
@@ -1324,14 +1328,14 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
             },
           )
         }
-        return false
+        return
       }
       try {
         volume = volumeModule.createVrVolume(THREE_, renderer, volumeOptions)
       } catch (e) {
         volumeUnavailable = true
         logger.warn('[VR] volume pass unavailable:', e)
-        return false
+        return
       }
       scene.scene.add(volume.mesh)
     }
@@ -1339,7 +1343,6 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     const failure = volume.failure
     if (failure && failure !== volumeFailureLogged) logger.warn('[VR] volume not shown:', failure)
     volumeFailureLogged = failure
-    return failure === null
   }
   let frameStats: VrFrameStatsHandle | null = null
   if (devParams?.has('vrStats')) {
@@ -1408,6 +1411,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   /** How far below the HUD's centre the strip sits with no data
    *  notice bar: the two offsets' difference, 0.15 m. */
   const tourStripBelowHud = hudOffset.y - tourControlsOffset.y
+  /** How far above the HUD's centre the AR Place button sits with no
+   *  volume strip: 0.15 m. */
+  const placeAboveHud = placeOffset.y - hudOffset.y
   /** The HUD's own down axis, reused per frame. */
   const hudDown = new THREE_.Vector3()
   /** Scratch reused per-frame for position math; avoids GC churn. */
@@ -1506,14 +1512,16 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     }
     lastBrowseVisible = browseVisibleNow
 
-    // The primary globe's 3D volume, if any, and its disclosure strip.
+    // The primary globe's 3D volume, if any, and its disclosure strip,
+    // shown while the last frame drew the volume.
     const primaryVolume = ctx.getPanelVolume(ctx.getPrimaryIndex())
-    const volumeShown = syncVolume(primaryVolume)
+    syncVolume(primaryVolume)
+    const volumeShown = primaryVolume !== null && volume !== null && volume.drawing
 
     // HUD reflects the latest app state every frame. setState is
     // internally debounced — it only redraws when a field changes.
     active.hud.setState({
-      datasetTitle: ctx.getDatasetTitle() ?? primaryVolume?.title ?? null,
+      datasetTitle: ctx.getDatasetTitle() ?? (volumeShown ? primaryVolume.title : null),
       isPlaying: ctx.isPlaying(),
       hasVideo: ctx.hasVideoDataset(),
       isMuted: ctx.isMuted(),
@@ -1523,7 +1531,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       probeReadout: readVrProbe(active.interaction, ctx, now),
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
       dataNotices: hudNoticeEntries(ctx, panelCount, now),
-      volumeLabel: volumeShown && primaryVolume ? primaryVolume.label : null,
+      volumeLabel: volumeShown ? primaryVolume.label : null,
     })
 
     // Tour strip mirrors the engine state. Always poll; the strip's
@@ -1648,7 +1656,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       active.tourControls.mesh.lookAt(scratchCamPos)
     }
     if (active.placement) {
-      scratchPos.copy(active.scene.globe.position).add(placeOffset)
+      // Above the HUD along its own up axis, and higher by as much as the
+      // volume strip rises above it (0 while there is none). With no strip
+      // and a level HUD this is the old globe + placeOffset.
+      hudDown.set(0, -1, 0).applyQuaternion(active.hud.mesh.quaternion)
+      scratchPos.copy(active.hud.mesh.position).addScaledVector(hudDown, -(placeAboveHud + active.hud.stripRise()))
       active.placement.placeButtonMesh.position.copy(scratchPos)
       active.placement.placeButtonMesh.lookAt(scratchCamPos)
     }

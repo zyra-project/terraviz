@@ -57,7 +57,7 @@
 
 import type * as THREE from 'three'
 import type { VolumeFrameSource } from './volumeAtlas'
-import { VolumePass, type VolumeSpec } from './volumePass'
+import { beginVolumeProgram, VolumePass, volumeProgramReady, type VolumeProgramCompile, type VolumeSpec } from './volumePass'
 import { shellTopRadius } from './volumeRaymarch'
 import type { VolumeView } from './volumeView'
 
@@ -158,10 +158,57 @@ export function globeClipMatrix(
   return multiply4(projection, multiply4(viewInverse, multiply4(globeWorld, basis)))
 }
 
+/**
+ * Where a sphere can show on an eye's screen, in normalised device
+ * coordinates `[x0, y0, x1, y1]`, clamped to the screen: the box around
+ * its bounding cube's eight corners, projected by the eye's
+ * `projection` (column-major), with the sphere's `centre` in eye space.
+ * The cube holds the sphere and projects to a convex outline that holds
+ * the sphere's, so the box is conservative. A corner at or behind the
+ * eye has no projection, and the box is then the whole screen. A sphere
+ * off screen gives an empty box (`x0 >= x1` or `y0 >= y1`).
+ */
+export function shellScreenBounds(
+  projection: ArrayLike<number>,
+  centre: readonly [number, number, number],
+  radius: number,
+): [number, number, number, number] {
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (let i = 0; i < 8; i++) {
+    const x = centre[0] + (i & 1 ? radius : -radius)
+    const y = centre[1] + (i & 2 ? radius : -radius)
+    const z = centre[2] + (i & 4 ? radius : -radius)
+    const w = projection[3] * x + projection[7] * y + projection[11] * z + projection[15]
+    if (!(w > 1e-6)) return [-1, -1, 1, 1]
+    const nx = (projection[0] * x + projection[4] * y + projection[8] * z + projection[12]) / w
+    const ny = (projection[1] * x + projection[5] * y + projection[9] * z + projection[13]) / w
+    x0 = Math.min(x0, nx)
+    y0 = Math.min(y0, ny)
+    x1 = Math.max(x1, nx)
+    y1 = Math.max(y1, ny)
+  }
+  // A little over, for the float32 copy of the matrix the GPU uses.
+  const pad = 0.01
+  return [
+    Math.max(-1, x0 - pad),
+    Math.max(-1, y0 - pad),
+    Math.min(1, x1 + pad),
+    Math.min(1, y1 + pad),
+  ]
+}
+
+/** A quad over the shell's box on the eye's screen (`shellScreenBounds`)
+ *  rather than the whole eye: the fragment shader writes its depth, so
+ *  no pixel it covers is skipped early, and smoke on a small globe is a
+ *  small part of the view. */
 const COMPOSITE_VERTEX = /* glsl */ `
 in vec3 position;
+uniform vec4 uBounds;
 void main() {
-  gl_Position = vec4(position.xy, 0.0, 1.0);
+  gl_Position = vec4(mix(uBounds.xy, uBounds.zw, position.xy), 0.0, 1.0);
 }`
 
 /**
@@ -208,6 +255,8 @@ interface EyeDraw {
   rect: PixelRect
   /** The shell's outer sphere in the eye's space: centre and radius. */
   shell: [number, number, number, number]
+  /** Where it can show on the eye's screen (`shellScreenBounds`). */
+  bounds: [number, number, number, number]
 }
 
 /** An eye camera as the XR manager hands them over. */
@@ -224,9 +273,12 @@ export interface VrVolumeHandle {
    * texture, from the globe's current world matrix; call it just before
    * the frame's `renderer.render`, with the eyes' world matrices
    * current. Returns whether anything was drawn; the composite shows
-   * only then.
+   * only then. Never throws: what goes wrong is `failure`.
    */
   march(eyes: readonly VrEyeCamera[], globe: THREE.Object3D, globeRadius: number): boolean
+  /** Whether the last `march` drew anything: what the disclosure
+   *  follows, so it never names a volume that is not on the globe. */
+  readonly drawing: boolean
   /** Why the volume is not drawn, when it cannot be. */
   readonly failure: string | null
   /** The march's texture size last frame, for the dev readout. */
@@ -241,12 +293,23 @@ export interface VrVolumeOptions {
   scale?: number
   /** The most steps a ray takes; `VR_VOLUME_STEPS`. */
   maxSteps?: number
+  /** Every ray takes exactly this many steps, whatever the view asks
+   *  (the dev server's `?vrVolumeSteps=`, to time other counts). */
+  steps?: number
 }
 
 /**
- * Build the volume's pass on `renderer`'s context. Throws where
- * `VolumePass` cannot be built (no WebGL2, a lost context, a shader the
- * driver refuses); the caller logs it and shows no volume.
+ * Build the volume's pass on `renderer`'s context. Throws where there is
+ * no WebGL2 context or the program cannot be started; the caller logs
+ * it and shows no volume.
+ *
+ * The march's shader is long, and a driver can take a good part of a
+ * second over it, which inside a headset's frame is a visible stall. So
+ * the program is only started here (`beginVolumeProgram`), and the pass
+ * is built on the first `march` after `KHR_parallel_shader_compile`
+ * says it is done; until then nothing draws and `drawing` is false.
+ * Without the extension the pass is built on the first `march`, and
+ * that frame waits for the driver.
  */
 export function createVrVolume(
   THREE_: typeof THREE,
@@ -255,17 +318,34 @@ export function createVrVolume(
 ): VrVolumeHandle {
   const scale = options.scale ?? VR_VOLUME_SCALE
   const maxSteps = options.maxSteps ?? VR_VOLUME_STEPS
+  const stepsFor = (view: VolumeView) => options.steps ?? Math.min(view.steps, maxSteps)
   const gl = renderer.getContext()
   if (!(typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext)) {
     throw new Error('VR volume: three.js is not on a WebGL2 context')
   }
-  const pass = new VolumePass(gl)
+  let compiling: VolumeProgramCompile | null = beginVolumeProgram(gl)
+  let pass: VolumePass | null = null
 
+  /** What is asked for. */
   let source: VrVolumeSource | null = null
-  let failure: string | null = null
+  /** What the pass was last given, each kept even when giving it failed,
+   *  so a refused view or frame is not offered again every frame. */
+  let appliedSpec: VolumeSpec | null = null
+  let appliedView: VolumeView | null = null
+  let appliedStill: VolumeFrameSource | null = null
+  /** The pass could not be built, or its texture made: the volume is
+   *  done for the session. */
+  let fatal: string | null = null
+  let viewProblem: string | null = null
+  let frameProblem: string | null = null
+  let marchProblem: string | null = null
   let steps = 0
+  let drawing = false
   let image: { texture: WebGLTexture; framebuffer: WebGLFramebuffer; width: number; height: number } | null = null
   const eyes = new Map<THREE.Camera, EyeDraw>()
+
+  const failureNow = () => fatal ?? pass?.failure ?? viewProblem ?? frameProblem ?? marchProblem
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
   const marchTexture = new THREE_.ExternalTexture(null)
   const uniforms = {
@@ -276,6 +356,7 @@ export function createVrVolume(
     uEyeProjection: { value: new THREE_.Matrix4() },
     uEyeProjectionInverse: { value: new THREE_.Matrix4() },
     uShell: { value: new THREE_.Vector4() },
+    uBounds: { value: new THREE_.Vector4() },
   }
   const material = new THREE_.RawShaderMaterial({
     glslVersion: THREE_.GLSL3,
@@ -293,7 +374,8 @@ export function createVrVolume(
     blendDstAlpha: THREE_.OneMinusSrcAlphaFactor,
   })
   const geometry = new THREE_.BufferGeometry()
-  geometry.setAttribute('position', new THREE_.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3))
+  // The unit square, which the vertex shader stretches over `uBounds`.
+  geometry.setAttribute('position', new THREE_.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0], 3))
   const mesh = new THREE_.Mesh(geometry, material)
   mesh.frustumCulled = false
   mesh.renderOrder = 2
@@ -303,6 +385,7 @@ export function createVrVolume(
     const eye = eyes.get(camera)
     if (!eye || !image) {
       uniforms.uEyeRect.value.set(0, 0, 0, 0)
+      uniforms.uBounds.value.set(0, 0, 0, 0)
     } else {
       const vp = (camera as VrEyeCamera).viewport
       uniforms.uEyeRect.value.set(eye.rect.x, eye.rect.y, eye.rect.width, eye.rect.height)
@@ -310,6 +393,7 @@ export function createVrVolume(
       uniforms.uEyeProjection.value.copy(camera.projectionMatrix)
       uniforms.uEyeProjectionInverse.value.copy(camera.projectionMatrixInverse)
       uniforms.uShell.value.set(...eye.shell)
+      uniforms.uBounds.value.set(...eye.bounds)
       uniforms.uMarchSize.value.set(image.width, image.height)
     }
     material.uniformsNeedUpdate = true
@@ -364,88 +448,161 @@ export function createVrVolume(
     return image
   }
 
+  /** Bring the pass up to what is asked, each part on its own so a view
+   *  the pass refuses does not keep a new frame from it. */
+  const apply = () => {
+    if (!pass) return
+    if (!source) {
+      if (appliedSpec) pass.setVolume(null)
+      appliedSpec = null
+      appliedStill = null
+      viewProblem = null
+      frameProblem = null
+      return
+    }
+    if (appliedSpec !== source.spec) {
+      appliedSpec = source.spec
+      appliedStill = null
+      frameProblem = null
+      try {
+        pass.setVolume(source.spec)
+      } catch (e) {
+        fatal = message(e)
+        return
+      }
+    }
+    if (pass.failure) return
+    if (appliedView !== source.view) {
+      appliedView = source.view
+      try {
+        pass.setView({ ...source.view, steps: stepsFor(source.view) })
+        viewProblem = null
+      } catch (e) {
+        viewProblem = message(e)
+      }
+    }
+    if (source.still && appliedStill !== source.still) {
+      appliedStill = source.still
+      try {
+        pass.addFrame(source.still)
+        frameProblem = null
+      } catch (e) {
+        frameProblem = message(e)
+      }
+    }
+  }
+
+  /** The pass, built once its program is ready; null until then. */
+  const passNow = (): VolumePass | null => {
+    if (pass || fatal || !compiling) return pass
+    if (!volumeProgramReady(gl, compiling)) return null
+    const done = compiling
+    compiling = null
+    try {
+      pass = new VolumePass(gl, done)
+    } catch (e) {
+      fatal = message(e)
+      return null
+    }
+    apply()
+    return pass
+  }
+
   const scratchCentre = new THREE_.Vector3()
+
+  const marchEyes = (cameras: readonly VrEyeCamera[], globe: THREE.Object3D, globeRadius: number): boolean => {
+    if (!source || !globe.visible || gl.isContextLost()) return false
+    const p = passNow()
+    if (!p || failureNow()) return false
+    const layout = marchImageLayout(cameras.map(c => {
+      const vp = c.viewport
+      return vp ? { x: vp.x, y: vp.y, width: vp.z, height: vp.w } : { x: 0, y: 0, width: 0, height: 0 }
+    }), scale)
+    if (layout.rects.length === 0) return false
+    let target
+    try {
+      target = imageAt(layout.width, layout.height)
+    } catch (e) {
+      fatal = message(e)
+      return false
+    }
+    globe.updateWorldMatrix(true, false)
+    const world = globe.matrixWorld.elements
+    const worldRadius = globeRadius * globe.getWorldScale(scratchCentre).x
+    const outer = worldRadius * shellTopRadius(source.spec.layout, source.view.exaggeration)
+    const previous = renderer.getRenderTarget()
+    let drew = false
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer)
+      gl.disable(gl.SCISSOR_TEST)
+      gl.colorMask(true, true, true, true)
+      gl.viewport(0, 0, target.width, target.height)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      cameras.forEach((camera, i) => {
+        const rect = layout.rects[i]
+        gl.viewport(rect.x, rect.y, rect.width, rect.height)
+        const m = globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, world, globeRadius)
+        if (!p.draw(m)) return
+        drew = true
+        scratchCentre.setFromMatrixPosition(globe.matrixWorld).applyMatrix4(camera.matrixWorldInverse)
+        const centre = [scratchCentre.x, scratchCentre.y, scratchCentre.z] as const
+        eyes.set(camera, {
+          rect,
+          shell: [centre[0], centre[1], centre[2], outer],
+          bounds: shellScreenBounds(camera.projectionMatrix.elements, centre, outer),
+        })
+      })
+    } finally {
+      // The pass leaves its program, blend, textures and framebuffer
+      // bound; three's cache no longer matches, so reset it and bind
+      // the frame's render target (the headset's) again.
+      renderer.resetState()
+      renderer.setRenderTarget(previous)
+    }
+    steps = drew ? stepsFor(source.view) : 0
+    return drew
+  }
 
   return {
     mesh,
 
     setSource(next) {
-      if (!next) {
-        if (source) pass.setVolume(null)
-        source = null
-        failure = null
-        mesh.visible = false
-        return
-      }
-      const sameVolume = source !== null && source.spec === next.spec
-      const sameFrame = sameVolume && source!.still === next.still
-      try {
-        if (!sameVolume) {
-          pass.setVolume(next.spec)
-          failure = pass.failure
-        }
-        if (source?.view !== next.view) {
-          pass.setView({ ...next.view, steps: Math.min(next.view.steps, maxSteps) })
-        }
-        if (!sameFrame && next.still && !failure) pass.addFrame(next.still)
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e)
-      }
+      if (next === source) return
       source = next
+      marchProblem = null
+      if (!next) {
+        mesh.visible = false
+        drawing = false
+      }
+      apply()
     },
 
     march(cameras, globe, globeRadius) {
       eyes.clear()
       mesh.visible = false
-      if (!source || failure || !globe.visible || gl.isContextLost()) return false
-      const layout = marchImageLayout(cameras.map(c => {
-        const vp = c.viewport
-        return vp ? { x: vp.x, y: vp.y, width: vp.z, height: vp.w } : { x: 0, y: 0, width: 0, height: 0 }
-      }), scale)
-      if (layout.rects.length === 0) return false
-      let target
-      try {
-        target = imageAt(layout.width, layout.height)
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e)
-        return false
-      }
-      globe.updateWorldMatrix(true, false)
-      const world = globe.matrixWorld.elements
-      const worldRadius = globeRadius * globe.getWorldScale(scratchCentre).x
-      const outer = worldRadius * shellTopRadius(source.spec.layout, source.view.exaggeration)
-      const previous = renderer.getRenderTarget()
+      steps = 0
       let drew = false
       try {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer)
-        gl.disable(gl.SCISSOR_TEST)
-        gl.colorMask(true, true, true, true)
-        gl.viewport(0, 0, target.width, target.height)
-        gl.clearColor(0, 0, 0, 0)
-        gl.clear(gl.COLOR_BUFFER_BIT)
-        cameras.forEach((camera, i) => {
-          const rect = layout.rects[i]
-          gl.viewport(rect.x, rect.y, rect.width, rect.height)
-          const m = globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, world, globeRadius)
-          if (!pass.draw(m)) return
-          drew = true
-          scratchCentre.setFromMatrixPosition(globe.matrixWorld).applyMatrix4(camera.matrixWorldInverse)
-          eyes.set(camera, { rect, shell: [scratchCentre.x, scratchCentre.y, scratchCentre.z, outer] })
-        })
-      } finally {
-        // The pass leaves its program, blend, textures and framebuffer
-        // bound; three's cache no longer matches, so reset it and bind
-        // the frame's render target (the headset's) again.
-        renderer.resetState()
-        renderer.setRenderTarget(previous)
+        drew = marchEyes(cameras, globe, globeRadius)
+      } catch (e) {
+        // A throw here would leave the frame unrendered, and every frame
+        // after it: report it and draw the scene without the volume.
+        marchProblem = message(e)
+        eyes.clear()
+        drew = false
       }
-      steps = drew ? Math.min(source.view.steps, maxSteps) : 0
       mesh.visible = drew
+      drawing = drew
       return drew
     },
 
+    get drawing() {
+      return drawing
+    },
+
     get failure() {
-      return failure
+      return failureNow()
     },
 
     get marchSize() {
@@ -460,7 +617,13 @@ export function createVrVolume(
       eyes.clear()
       mesh.removeFromParent()
       releaseImage()
-      pass.dispose()
+      if (compiling) {
+        gl.deleteProgram(compiling.program)
+        for (const s of compiling.shaders) gl.deleteShader(s)
+        compiling = null
+      }
+      pass?.dispose()
+      pass = null
       material.dispose()
       geometry.dispose()
       marchTexture.dispose()

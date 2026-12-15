@@ -365,27 +365,69 @@ void main() {
 /** The texture units the pass samples on; the layer's later passes bind their own. */
 const UNITS = { uVolume: 0, uVolumeLut: 1, uVolumeLevelLut: 2 } as const satisfies Record<keyof typeof VOLUME_SAMPLER_TYPES, number>
 
-function compile(gl: WebGL2RenderingContext): WebGLProgram {
+/** The pass's program, compiling: what `beginVolumeProgram` started. */
+export interface VolumeProgramCompile {
+  readonly program: WebGLProgram
+  readonly shaders: readonly WebGLShader[]
+}
+
+/** `KHR_parallel_shader_compile`'s `COMPLETION_STATUS_KHR`. */
+const COMPLETION_STATUS_KHR = 0x91b1
+
+/**
+ * Start compiling and linking the pass's program without asking how it
+ * went, which is what blocks: with `KHR_parallel_shader_compile` the
+ * driver then works on it off the calling thread, and
+ * `volumeProgramReady` says when it is done. Hand the result to
+ * `VolumePass`'s constructor, which checks it. A headset cannot wait
+ * on a shader this long inside a frame (`vrVolume.ts`); the flat globe
+ * compiles at once.
+ */
+export function beginVolumeProgram(gl: WebGL2RenderingContext): VolumeProgramCompile {
+  gl.getExtension('KHR_parallel_shader_compile')
   const shaders: WebGLShader[] = []
-  const shader = (type: number, src: string) => {
-    const s = gl.createShader(type)
-    if (!s) throw new Error('volume pass: could not create a shader')
-    shaders.push(s)
-    gl.shaderSource(s, src)
-    gl.compileShader(s)
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`volume pass: ${gl.getShaderInfoLog(s) ?? 'compile failed'}`)
-    return s
-  }
   const p = gl.createProgram()
   if (!p) throw new Error('volume pass: could not create a program')
   try {
-    gl.attachShader(p, shader(gl.VERTEX_SHADER, VERTEX))
-    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, FRAGMENT))
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
+      const s = gl.createShader(type)
+      if (!s) throw new Error('volume pass: could not create a shader')
+      shaders.push(s)
+      gl.shaderSource(s, src)
+      gl.compileShader(s)
+      gl.attachShader(p, s)
+    }
     gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`volume pass: ${gl.getProgramInfoLog(p) ?? 'link failed'}`)
-    return p
   } catch (e) {
     gl.deleteProgram(p)
+    for (const s of shaders) gl.deleteShader(s)
+    throw e
+  }
+  return { program: p, shaders }
+}
+
+/** Whether a program `beginVolumeProgram` started can be checked without
+ *  blocking: always, where the browser lacks `KHR_parallel_shader_compile`. */
+export function volumeProgramReady(gl: WebGL2RenderingContext, compile: VolumeProgramCompile): boolean {
+  if (!gl.getExtension('KHR_parallel_shader_compile')) return true
+  return gl.getProgramParameter(compile.program, COMPLETION_STATUS_KHR) !== false
+}
+
+/** Check a program `beginVolumeProgram` started, blocking until it is
+ *  done; the program, or a throw with the driver's log. */
+function finishVolumeProgram(gl: WebGL2RenderingContext, compile: VolumeProgramCompile): WebGLProgram {
+  const { program, shaders } = compile
+  try {
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      // A shader that did not compile says why better than the link does.
+      for (const s of shaders) {
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`volume pass: ${gl.getShaderInfoLog(s) ?? 'compile failed'}`)
+      }
+      throw new Error(`volume pass: ${gl.getProgramInfoLog(program) ?? 'link failed'}`)
+    }
+    return program
+  } catch (e) {
+    gl.deleteProgram(program)
     throw e
   } finally {
     for (const s of shaders) gl.deleteShader(s)
@@ -429,13 +471,15 @@ export class VolumePass {
    *  terrain included, not one set since and not yet drawn. */
   private drawn: { rays: PixelRays; view: VolumeView & { terrainExaggeration: number } } | null = null
 
-  constructor(private readonly gl: WebGL2RenderingContext) {
+  /** Build the pass on `gl`, compiling its program now, or finishing
+   *  one `beginVolumeProgram` started (`compile`). */
+  constructor(private readonly gl: WebGL2RenderingContext, compile?: VolumeProgramCompile) {
     // Reading state back from a lost context returns null for every
     // parameter, which the restore would trip over with a misleading error.
     if (gl.isContextLost()) throw new Error('volume pass: the WebGL context is lost')
     const restore = saveVolumeGlState(gl, true)
     try {
-      this.program = compile(gl)
+      this.program = finishVolumeProgram(gl, compile ?? beginVolumeProgram(gl))
       const vao = gl.createVertexArray()
       if (!vao) {
         gl.deleteProgram(this.program)
