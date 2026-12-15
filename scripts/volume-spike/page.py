@@ -166,6 +166,16 @@ def runs_for(layouts: dict) -> list[dict]:
             for k in RUN_ORDER if k in layouts and k != 'native8k_g8_key']
     runs += [{'label': f'Stream and seeks: {RUN_NAMES[k]}', 'query': f'plan={k}&src=video&seek=1'}
              for k in RUN_ORDER if k in layouts]
+    # In a headset, stereo: the march alone at the headset's own
+    # resolution and at half (the plan's fallback), then with the
+    # native stream playing. Not part of Run all; the start page offers
+    # them on a device that has immersive VR.
+    if 'ctrl4k_g8' in layouts:
+        runs += [{'label': 'In VR, raymarch only: 4K control, full resolution', 'query': 'plan=ctrl4k_g8&src=png&xr=1', 'xr': True},
+                 {'label': 'In VR, raymarch only: 4K control, half resolution', 'query': 'plan=ctrl4k_g8&src=png&xr=1&xrscale=0.5', 'xr': True}]
+    if 'native8k_g8' in layouts:
+        runs.append({'label': f'In VR, with the stream: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1', 'xr': True})
+        runs.append({'label': f'In VR, with the stream, half resolution: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1&xrscale=0.5', 'xr': True})
     return runs
 
 

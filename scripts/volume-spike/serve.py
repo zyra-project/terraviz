@@ -205,12 +205,28 @@ class Server(http.server.ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         # A video element drops range requests it no longer needs (a seek,
         # the page moving on to the next run); that is not a fault.
-        if isinstance(sys.exc_info()[1], ConnectionError):  # reset, aborted (Windows), broken pipe
+        # Over HTTPS the same drop arrives as an SSL EOF, not a ConnectionError.
+        import ssl
+        if isinstance(sys.exc_info()[1], (ConnectionError, ssl.SSLError)):  # reset, aborted (Windows), broken pipe
             return
         super().handle_error(request, client_address)
 
+    def finish_request(self, request, client_address):
+        # Over HTTPS the handshake happens here, on the connection's own
+        # thread and with a limit, not in accept() on the listening one: a
+        # browser opens spare connections and leaves them silent, and one
+        # silent handshake on the listening thread stalls every request.
+        if hasattr(request, 'do_handshake'):
+            request.settimeout(15)
+            try:
+                request.do_handshake()
+            except (OSError, ValueError):  # a refused certificate, a timeout, a reset
+                return
+            request.settimeout(None)
+        super().finish_request(request, client_address)
 
-def serve(folder: Path, port: int = 8792) -> None:
+
+def serve(folder: Path, port: int = 8792, cert: str | None = None, key: str | None = None) -> None:
     folder = folder.resolve()
 
     class Bound(Handler):
@@ -222,8 +238,21 @@ def serve(folder: Path, port: int = 8792) -> None:
             super().__init__(*a, directory=str(folder), **k)
 
     server = Server(('0.0.0.0', port), Bound)
+    # WebXR exists only in a secure context, which plain HTTP on a LAN
+    # address is not, so the VR runs need HTTPS. A self-signed pair is
+    # enough: the headset warns once and lets you go on. Make one with
+    #   openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=march
+    #     -keyout key.pem -out cert.pem -addext subjectAltName=IP:<this machine's LAN address>
+    # and keep it outside the served folder.
+    scheme = 'http'
+    if cert:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        scheme = 'https'
     print(f'\nOn each device (same network as this machine), open\n\n'
-          f'  http://{lan_ip()}:{port}/\n\n'
+          f'  {scheme}://{lan_ip()}:{port}/\n\n'
           f'name the device and press "Run all". Results land in {folder / "results"}\n'
           f'and are summarised here as they arrive. Ctrl+C to stop.\n', flush=True)
     try:
@@ -233,4 +262,12 @@ def serve(folder: Path, port: int = 8792) -> None:
 
 
 if __name__ == '__main__':
-    serve(Path(__file__).resolve().parent, int(sys.argv[1]) if len(sys.argv) > 1 else 8792)
+    import argparse
+    ap = argparse.ArgumentParser(description='Serve the volume march device runs on this network.')
+    ap.add_argument('port', nargs='?', type=int, default=8792)
+    ap.add_argument('--cert', help='a PEM certificate, to serve HTTPS (needed for the VR runs)')
+    ap.add_argument('--key', help="the certificate's PEM private key")
+    a = ap.parse_args()
+    if bool(a.cert) != bool(a.key):
+        ap.error('--cert and --key go together')
+    serve(Path(__file__).resolve().parent, a.port, a.cert, a.key)
