@@ -78,6 +78,10 @@ result.runId = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toS
 const clock0 = { perf: performance.now(), wall: Date.now() }
 let activeVideo = null
 let xrSession = null
+// The time since the last completion (or the start of a seek), whether or
+// not any frame has arrived since: a decoder stall with no callbacks is
+// exactly the gap the "not keeping up" threshold is about.
+const openMs = st => st.runStartedAt === null ? 0 : performance.now() - st.runStartedAt
 let reported = false
 function log(s) { if (!reported) hud.textContent = s }
 // A device that sleeps or switches app mid-run stops rAF and the video,
@@ -561,7 +565,7 @@ void main() {
       // one, is what assembly trusts.
       const seq = Math.floor(Math.round(meta.mediaTime * 30) / L.holdCopies)
       let step = Math.floor(seq / F), sub = seq % F, ok = true
-      if (stats.framesSinceShown === 0) stats.runStartedAt = t0
+      if (stats.runStartedAt === null) stats.runStartedAt = t0
       stats.framesSinceShown++
       if (L.header) {
         const tr = performance.now();
@@ -588,9 +592,10 @@ void main() {
             if (stats.firstRunFrames === null) stats.firstRunFrames = stats.framesSinceShown
             else {
               stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
-              stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, performance.now() - stats.runStartedAt)
+              stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, openMs(stats))
             }
             stats.framesSinceShown = 0
+            stats.runStartedAt = performance.now()
             stats.lastStep = step
             stats.lastStepAt = performance.now()
           }
@@ -607,8 +612,9 @@ void main() {
     v.resetAssembly = () => { completed = null; assembling = null; have = new Set(); droppedSince = 0
       // A seek that times out never completes: keep its run before it goes.
       stats.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
-      if (stats.framesSinceShown) stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, performance.now() - stats.runStartedAt)
+      stats.maxMsSinceShown = Math.max(stats.maxMsSinceShown, openMs(stats))
       stats.framesSinceShown = 0
+      stats.runStartedAt = performance.now()
     }
     v.stopRecording = () => { recording = false; stats.pausedAtEnd = v.paused; v.pause() }
     if (!('requestVideoFrameCallback' in v)) throw new Error('requestVideoFrameCallback unsupported')
@@ -641,10 +647,11 @@ void main() {
         last = now
         azimuth += 0.5
         let q = null
-        if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         // In a headset the poll uploads and assembles inside the session's
-        // frame; it stays outside the timed draw, as the 2D callback does.
+        // frame; it stays outside the timed draw and the GPU query, as the
+        // 2D callback does.
         if (XR && activeVideo) activeVideo.pollFrame()
+        if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         const t0 = performance.now()
         if (XR) {
           const pose = xrFrame.getViewerPose(xrRef)
@@ -696,7 +703,7 @@ void main() {
         + ` array copy median ${median(v.copyMs)?.toFixed(1)} ms p95 ${p95(v.copyMs)?.toFixed(1)} ms,`
         + ` header read median ${median(v.headerReadMs)?.toFixed(2) ?? '—'} ms p95 ${p95(v.headerReadMs)?.toFixed(2) ?? '—'} ms,`
         + ` longest run without a timestep ${Math.max(v.maxFramesSinceShown, v.framesSinceShown)} frames`
-        + ` / ${v.maxMsSinceShown.toFixed(0)} ms (one timestep is ${v.framesPerTimestep})`)
+        + ` / ${Math.max(v.maxMsSinceShown, openMs(v)).toFixed(0)} ms (one timestep is ${v.framesPerTimestep})`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
@@ -731,10 +738,11 @@ void main() {
     // apart, since it includes the decoder's settling after the jump.
     // Kept on stats so a report() that fires mid-seek still reports it.
     stats.playbackMaxRun = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
-    stats.playbackMaxMs = stats.maxMsSinceShown
+    stats.playbackMaxMs = Math.max(stats.maxMsSinceShown, openMs(stats))
     stats.maxFramesSinceShown = 0
     stats.maxMsSinceShown = 0
     stats.framesSinceShown = 0
+    stats.runStartedAt = null
     for (const k of [7, 2, 10, 4, 9]) {
       if (reported) return
       const t0 = performance.now()
@@ -754,12 +762,13 @@ void main() {
     }
     stats.duringSeeks = Object.fromEntries(Object.entries(before).map(([k, n]) => [k, stats[k] - n]))
     stats.duringSeeks.maxFramesSinceShown = Math.max(stats.maxFramesSinceShown, stats.framesSinceShown)
-    stats.duringSeeks.maxMsSinceShown = stats.maxMsSinceShown
+    stats.duringSeeks.maxMsSinceShown = Math.round(Math.max(stats.maxMsSinceShown, openMs(stats)))
     Object.assign(stats, before)
     stats.maxFramesSinceShown = stats.playbackMaxRun
     stats.maxMsSinceShown = stats.playbackMaxMs
     stats.playbackMaxRun = null; stats.playbackMaxMs = null
     stats.framesSinceShown = 0
+    stats.runStartedAt = performance.now()
   }
 }
 
@@ -795,8 +804,7 @@ async function report() {
                        headerReadMaxMs: v.headerReadMs.length ? Math.max(...v.headerReadMs) : null,
                        headerReads: v.headerReadMs.length,
                        maxFramesSinceShown: v.playbackMaxRun ?? Math.max(v.maxFramesSinceShown, v.framesSinceShown),
-                       maxMsSinceShown: Math.round(v.playbackMaxMs ?? Math.max(v.maxMsSinceShown,
-                         v.framesSinceShown ? performance.now() - v.runStartedAt : 0)),
+                       maxMsSinceShown: Math.round(v.playbackMaxMs ?? Math.max(v.maxMsSinceShown, openMs(v))),
                        seekMedianMs: at(v.seekMs, 0.5) })
     v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
     if (v.polledFrames) v.droppedByMetadata = null
