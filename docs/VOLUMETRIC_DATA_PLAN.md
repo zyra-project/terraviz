@@ -22,9 +22,9 @@ retrospective inventory and a GEFS-Aerosols listing read off the open
 buckets; open questions settled the same day; Phase 0's offline
 measurements folded in the same day; Phase 1 built and its review items
 settled the same day).
-**Revisit when:** Phase 0's remaining device run reports (desktop
-Chrome; the iPhone reported 12 December 2026 and the Quest 3, in its 2D
-browser window, 14 December 2026); Phase 3 can time the Quest in stereo; a first 3D source other
+**Revisit when:** Phase 3 can time the Quest 3 in stereo (Phase 0's
+device runs reported: the iPhone 12 and 14 December 2026, the Quest 3's
+2D browser window and desktop Chrome 14 December 2026); a first 3D source other
 than HRRR is chosen, RRFS above all, which is to replace HRRR once its
 3D smoke can be fetched from CI; the HEVC 8192×4096 rung
 ([`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
@@ -1957,7 +1957,7 @@ once the readout exists.
 
 | Phase | What | Gate |
 |---|---|---|
-| **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits; frame time, assembly drops and seeks on devices are owed |
+| **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits. **Device half reported 12–14 December 2026** (iPhone 16 Pro Max, Quest 3 in its 2D window, desktop Chrome): every device meets its step budget in a flat window, assembly drops nothing outside the phone's jitter, a keyframe per timestep cuts seeks 2–4×. The Quest's stereo frame time waits on Phase 3 |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts. The floor follows the globe's terrain (2e, 4 December 2026; Part 4): the surface tile is a layer of the array, the march stops at it, and the readout reads it first; a volume with no surface tile is drawn unlifted under terrain, and its chip says its heights start at sea level (open question 15, decided 12 December 2026) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
 | **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
@@ -1976,8 +1976,9 @@ The encodes, the round trips and the pressure checks ran in a Linux
 container (4 cores, 15 GB, ffmpeg 6.1 with libx264 and libx265). The
 march page that times desktop Chrome, an iPhone and a Quest 3 is built
 and checked in headless Chromium, but a cloud container is not on a
-network those devices can reach, so the gate's frame-time half is still
-open (§Still owed). The spike is
+network those devices can reach, so the devices were run from a PC on
+their Wi-Fi (§iPhone 16 Pro Max onward); only the Quest in stereo is
+still open (§Still owed on devices). The spike is
 [`scripts/volume-spike/`](../scripts/volume-spike/spike.py); every
 number below is in its `out/results.json` and `out/pressure.json`.
 
@@ -2270,8 +2271,7 @@ What it says, so far as one device can:
 - **`F = 2` drops are not a keyframe effect.** They vary from 0 to 8 of
   40 between runs of the same stream, which is jitter in when frame
   callbacks land, not the GOP. The threshold at which a volume says it
-  is not keeping up (above) is still owed, and this is the device it
-  will matter on first.
+  is not keeping up was measured on 14 December (below).
 - **A keyframe per timestep halves seek and steadies it**, as the
   offline encodes predicted, for the ~1.6× bitrate measured above.
 - **Headers survive the device decoder** as they survived the encode.
@@ -2340,16 +2340,51 @@ frame-time gate for the Quest is stereo and still waits on Phase 3.
   up; three timesteps is a starting point with room over everything
   measured.
 
+### Desktop Chrome, RTX 4090 Laptop GPU (14 December 2026)
+
+Chrome on Windows, ANGLE over Direct3D 11, a 1920×1031 canvas at 1×,
+on a 60 Hz display. All seven runs reported, no errors, the page visible
+throughout. (A first attempt with the PC locked throttled the frame
+clock to once a second and was discarded; its GPU timer read about
+three times the figures below, likely the laptop GPU at low clocks.)
+
+| What | Result | Against |
+|---|---|---|
+| Frame time, every step count, every run | 16.7 ms (p95 16.8); worst single frames 33–83 ms | 60 Hz display: holds at 128 |
+| GPU time for the march, 32 / 48 / 64 / 128 steps | 0.5–1.6 / 2.3–3.6 / 3.3–4.6 / 4.4–4.8 ms | 16.7 ms |
+| Same at 128 steps, stream playing | 2.6–3.3 ms | — |
+| Upload per frame, 8K included | 0.2 ms (p95 0.3–0.4) | — |
+| Header read, `F = 2` streams | 7.4 ms (`native8k_g8`) and 19.1 ms (`_key`) median, p95 ~30, one spike each to ~250 ms | — |
+| Timesteps dropped / skipped / bad headers | 0 / 0 / 0 on all four streams, 41 timesteps each | — |
+| Longest gap without a timestep | 10 frames on every stream; 384–467 ms | 333 ms a timestep |
+| Seek, keyframe per timestep | 167 ms (165–237) | — |
+| Seek, production cadence | 479 ms (4K), 616 ms (`near8k_g8`), 732 ms (`native8k_g8`) | — |
+
+- **Desktop's 128-step target is met with room to spare**: under a
+  third of a frame of GPU time. The GPU time barely grows from 64 to
+  128 steps at this size, so the step count is not what bounds it here.
+- **The header read's one ~250 ms spike** on each `F = 2` stream cost
+  no timestep. Chrome rated the keyframe 8K stream not smooth (the
+  other two 8K streams smooth), and it played without a drop, which
+  points at the higher bitrate in its description rather than the
+  decoder.
+
+### The three devices together
+
+| Device | 128-step frame | 8K cost per frame | `F = 2` drops | Keyframe seek |
+|---|---|---|---|---|
+| iPhone 16 Pro Max | 44–47 ms (60 fps only at 32 steps) | 100–155 ms upload + 18 ms header | 0–8 of 40 | ~630 ms |
+| Quest 3, 2D window | ~50 fps (72 Hz through 64 steps) | ~6 ms, ~40 at p95 | 0 | 319 ms |
+| Desktop, RTX 4090 | 60 fps, display-capped | ~8–19 ms | 0 | 167 ms |
+
+A keyframe per timestep cut seek time on every device, by between 2×
+and 4.4×, and the worst gap without a timestep was about 1.6 timesteps
+on any of them.
+
 ### Still owed on devices
 
-The iPhone and the Quest 3's 2D window are done (above). Desktop Chrome
-is owed: a first attempt ran with the PC locked, which throttled the
-frame clock to once a second, and was discarded. Its GPU timer, which
-the throttle does not touch, read 3.5 / 5.2 / 6.7 / 13.2 ms for the
-4K control's march at 32 / 48 / 64 / 128 steps on an RTX 4090 Laptop
-GPU at 1920×1031, so desktop's 128-step budget should fit. The Quest in
-stereo waits on Phase 3. The iPhone's `native8k_g8_key` run with the new
-page is owed too.
+The Quest 3 in stereo, which waits on Phase 3, and the iPhone's
+`native8k_g8_key` run with the new page, which never posted.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
