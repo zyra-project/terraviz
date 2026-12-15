@@ -22,8 +22,9 @@ retrospective inventory and a GEFS-Aerosols listing read off the open
 buckets; open questions settled the same day; Phase 0's offline
 measurements folded in the same day; Phase 1 built and its review items
 settled the same day).
-**Revisit when:** Phase 0's remaining device runs report (desktop
-Chrome and a Quest 3; the iPhone reported 12 December 2026); a first 3D source other
+**Revisit when:** Phase 0's remaining device run reports (desktop
+Chrome; the iPhone reported 12 December 2026 and the Quest 3, in its 2D
+browser window, 14 December 2026); Phase 3 can time the Quest in stereo; a first 3D source other
 than HRRR is chosen, RRFS above all, which is to replace HRRR once its
 3D smoke can be fetched from CI; the HEVC 8192×4096 rung
 ([`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
@@ -2275,9 +2276,80 @@ What it says, so far as one device can:
   offline encodes predicted, for the ~1.6× bitrate measured above.
 - **Headers survive the device decoder** as they survived the encode.
 
+### iPhone 16 Pro Max again, with the two `F > 1` numbers (14 December 2026)
+
+The page gained the two measurements the gate below asks for: the
+header readback timed on its own (`headerReadMs`) and the longest run
+with no timestep completed, in frames and in milliseconds
+(`maxFramesSinceShown`, `maxMsSinceShown`). Six of the seven runs
+reported; `native8k_g8_key` never posted (the phone most likely locked
+or backgrounded the tab). The march matched 12 December: 17 ms at 32
+steps, 19 at 48, 24–25 at 64, 44–47 at 128.
+
+| Stream | Upload | Header read | Longest gap (frames / ms) | Dropped | Seek |
+|---|---|---|---|---|---|
+| `ctrl4k_g8` | 24 ms | — | 7 / 429 | 0 of 41 | 510 ms |
+| `near8k_g8` | 118 ms | — | 3 / 494 | 0 of 40 | 1,043 ms |
+| `native8k_g8` | 103 ms | 18 ms (p95 19) | 3 / 467 | 2 of 38 | 1,196 ms |
+
+- **The header read costs the phone 18 ms a frame** on top of its
+  ~103 ms upload. The first run's 18 ms array copy (in its raw
+  results) was mostly this read, which `copyMs` includes; the copy
+  itself is close to free.
+- **No stall outlasts about 1.5 timesteps.** The longest gap was
+  430–490 ms against 333 ms a timestep, on every stream, 8K included.
+- **Count the gap in milliseconds, not frames.** The page's frame
+  callback handled about half the frames the phone presented, so the
+  frame count reads low (3 against a timestep's 10). The "not keeping
+  up" threshold should be set in time.
+
+### Quest 3, 2D browser window (14 December 2026)
+
+Quest Browser (Chromium 156) on the Adreno 740, `MAX_TEXTURE_SIZE`
+8192, from the same bundle. All seven runs reported, no errors, the
+page visible throughout. **This is the flat browser window, not
+immersive mode**: a 1280×670 canvas at 1× (0.86 megapixels, about a
+quarter of the iPhone's), where stereo draws roughly ten times the
+pixels. It says what the device's decoder and upload path do; the
+frame-time gate for the Quest is stereo and still waits on Phase 3.
+
+| What | Result | Against |
+|---|---|---|
+| Streams that decode | All four; the browser rates the 8K HEVC streams smooth and power-efficient | — |
+| March, 32, 48 and 64 steps | 13.9 ms (p95 14), every plan | 13.9 ms for 72 Hz: holds |
+| March, 128 steps | median 13.9–14, p95 27.8 | about 50 fps |
+| Same, with a stream playing | unchanged through 64 steps; 128-step p95 42–56 ms | — |
+| Upload + header read per frame | ~6 ms typical, ~40 ms p95 (header max 46) | iPhone 100–155 ms |
+| Timesteps dropped / skipped / bad headers | 0 / 0 / 0 on all four streams (39–41 timesteps each, 375–383 header reads on the `F = 2` streams) | — |
+| Longest gap without a timestep | 10 frames on every stream; 375 ms (4K), 477–529 ms (8K) | 333 ms a timestep |
+| Seek, keyframe per timestep (`native8k_g8_key`) | 319 ms (290–326) | — |
+| Seek, production cadence (`native8k_g8`, `near8k_g8`) | 1,138 and 1,090 ms, varying | 4K control: 330 ms |
+
+- **The Quest handles 8K far better than the phone.** Upload alone reads
+  0.4–0.5 ms, which is the driver deferring the work into the header's
+  `readPixels`, as SwiftShader did; the sum is the per-frame cost, and
+  it is a fraction of the iPhone's.
+- **Assembly is not a problem on a loaded Quest**, at least at this
+  render load: nothing dropped across about 160 timesteps, and the page
+  handled about 90% of presented frames on the two-frame streams.
+- **Keyframes per timestep make seeks 3.5× faster and steady** here
+  too.
+- **For the threshold**, the worst gap on any device so far is about
+  1.6 timesteps (529 ms at 333 ms a timestep). A volume that has
+  completed nothing for several timesteps' worth of time is not keeping
+  up; three timesteps is a starting point with room over everything
+  measured.
+
 ### Still owed on devices
 
-The iPhone is done (above). Desktop Chrome and the Quest 3 are owed.
+The iPhone and the Quest 3's 2D window are done (above). Desktop Chrome
+is owed: a first attempt ran with the PC locked, which throttled the
+frame clock to once a second, and was discarded. Its GPU timer, which
+the throttle does not touch, read 3.5 / 5.2 / 6.7 / 13.2 ms for the
+4K control's march at 32 / 48 / 64 / 128 steps on an RTX 4090 Laptop
+GPU at 1920×1031, so desktop's 128-step budget should fit. The Quest in
+stereo waits on Phase 3. The iPhone's `native8k_g8_key` run with the new
+page is owed too.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
