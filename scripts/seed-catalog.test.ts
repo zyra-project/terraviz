@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the catalog migration scaffolding.
  *
@@ -8,7 +11,7 @@
  *      ("Per-PR" CI gates), reduced to a unit test that runs in
  *      milliseconds.
  *   2. The resulting schema matches the checked-in
- *      `migrations/catalog-schema.sql` snapshot. This is the
+ *      `schema/catalog-schema.sql` snapshot. This is the
  *      "schema diff" CI gate from the same section: schema changes
  *      require a regenerated snapshot in the same PR.
  *
@@ -42,6 +45,7 @@ const EXPECTED_TABLES = [
   'audit_events',
   'blog_posts',
   'current_events',
+  'data_notices',
   'dataset_categories',
   'dataset_developers',
   'dataset_keywords',
@@ -53,12 +57,17 @@ const EXPECTED_TABLES = [
   'event_dataset_links',
   'event_keywords',
   'featured_datasets',
+  'federated_datasets',
+  'federation_peers',
   'feed_connectors',
   'hero_override',
   'node_identity',
   'node_profile',
   'node_settings',
   'publishers',
+  'stac_history_items',
+  'stac_history_publications',
+  'stac_source_lineage',
   'tour_dataset_refs',
   'tours',
   'video_index',
@@ -86,6 +95,10 @@ const EXPECTED_INDEXES = [
   'idx_current_events_origin_node',
   'idx_current_events_owner',
   'idx_current_events_status',
+  'idx_data_notices_default',
+  'idx_data_notices_label',
+  'idx_datasets_data_notice',
+  'idx_datasets_federation_feed',
   'idx_datasets_legacy_id',
   'idx_datasets_publisher',
   'idx_datasets_updated_at',
@@ -101,6 +114,8 @@ const EXPECTED_INDEXES = [
   'idx_workflow_runs_active',
   'idx_workflow_runs_workflow',
   'idx_workflows_due',
+  'stac_history_items_publication',
+  'stac_history_publications_dataset',
 ]
 
 describe('catalog migrations', () => {
@@ -135,6 +150,17 @@ describe('catalog migrations', () => {
       .all() as Array<{ name: string }>
     expect(rows.map(r => r.name)).toEqual(EXPECTED_INDEXES)
     db.close()
+  })
+
+  it.each(['now', 'NOW'])('does not introduce nondeterministic date indexes blocking legacy %s writes', value => {
+    const db = freshMigratedDb()
+    try {
+      expect(() => db.prepare(`INSERT INTO datasets (id,slug,origin_node,title,format,data_ref,created_at,updated_at,start_time,end_time)
+        VALUES ('LEGACY','legacy','NODE000','Legacy dates','image/png','url:https://example.test/image.png','2026-01-01','2026-01-01',?,?)`)
+        .run(value, value)).not.toThrow()
+      expect(() => db.prepare('UPDATE datasets SET start_time=?,end_time=? WHERE id=?').run(value, value, 'LEGACY')).not.toThrow()
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND lower(sql) LIKE '%julianday%'").all()).toEqual([])
+    } finally { db.close() }
   })
 
   it('produce a schema that matches the checked-in catalog-schema.sql', () => {

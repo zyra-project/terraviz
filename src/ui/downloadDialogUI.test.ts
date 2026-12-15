@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for downloadDialogUI — §8.2 zip-download dialog.
  *
@@ -15,6 +18,7 @@ import {
   openDownloadDialog,
 } from './downloadDialogUI'
 import { dataService } from '../services/dataService'
+import { until } from '../test-utils'
 import type { Dataset } from '../types'
 
 function makeDataset(overrides: Partial<Dataset> = {}): Dataset {
@@ -106,6 +110,34 @@ describe('downloadDialogUI — mount + open', () => {
     const checkboxes = panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-kind]')
     const kinds = Array.from(checkboxes).map(cb => cb.dataset.kind).sort()
     expect(kinds).toEqual(['legend', 'primary', 'thumbnail'])
+  })
+
+  it('says the archive always carries the notice, and makes it the Start button\'s description', async () => {
+    restoreDataset = stubDataset(makeDataset({
+      dataNotice: { label: 'RESEARCH PURPOSES ONLY', text: 'Not for decisions.', lang: 'en', icon: 'research' },
+    }))
+    await openDownloadDialog('DS01', null)
+    const always = document.getElementById('zip-dl-always')!
+    expect(always.textContent).toBe(
+      'Always included: the notice shown with this dataset (NOTICE.txt), and manifest.json, which lists what the archive holds.')
+    // A sentence, not a disabled checkbox a keyboard user tabs past.
+    expect(always.closest('label, [role="group"]')).toBeNull()
+    // The Start button only renders once the estimate is in; the
+    // description is what everyone who starts a download hears.
+    await until(() => document.getElementById('zip-dl-start')?.hasAttribute('disabled') === false, 'the size estimate')
+    expect(document.getElementById('zip-dl-start')!.getAttribute('aria-describedby')).toBe('zip-dl-always')
+  })
+
+  it('names only manifest.json for a dataset without a notice', async () => {
+    restoreDataset = stubDataset(makeDataset())
+    await openDownloadDialog('DS01', null)
+    // Anchor: the line rendered at all, so the absence below means
+    // something.
+    const always = document.getElementById('zip-dl-always')!
+    expect(always.textContent).toBe('Always included: manifest.json, which lists what the archive holds.')
+    expect(document.getElementById('zip-download-dialog')!.textContent).not.toContain('NOTICE.txt')
+    // And no checkbox pretends to be one.
+    expect(document.querySelectorAll('input[type="checkbox"]:disabled')).toHaveLength(0)
   })
 
   it('defaults every asset checkbox to checked', async () => {

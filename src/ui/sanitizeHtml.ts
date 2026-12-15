@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Allowlist-based HTML sanitizer for untrusted input.
  *
@@ -5,6 +8,9 @@
  *
  * 1. Help-guide section blobs (`help.guide.section.*`) — inline
  *    HTML in locale strings that translators may edit via Weblate.
+ *    One key under that prefix is not a blob:
+ *    `help.guide.section.orbit.ratings` is plain text, escaped by
+ *    `tHtml` and added to the Orbit section's list by `helpUI`.
  *    Without sanitization a translation containing
  *    `<img onerror=...>` or `<script>` would execute when the panel
  *    opens. Defense in depth pairs with `forbiddenPatterns()` in

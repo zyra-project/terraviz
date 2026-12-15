@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
 /**
  * accessibility styles — extracted from index.html <style> block.
  * See docs/CSS_ARCHITECTURE_PLAN.md Step 3.
@@ -39,6 +42,92 @@
     outline: 2px solid var(--accent-o70);
     outline-offset: 2px;
     box-shadow: 0 0 8px var(--accent-o40);
+}
+
+/* A map canvas fills a container that clips its overflow, so the
+   ring above, drawn outside, was cut off entirely and a focused globe
+   showed nothing. Drawn inside instead, and thicker than the active
+   panel's 1px outline so the two cannot be mistaken. */
+.maplibregl-canvas:focus-visible {
+    outline: 3px solid var(--color-accent);
+    outline-offset: -3px;
+    box-shadow: none;
+}
+
+/* Where the browser can find the map from its canvas, the ring moves
+   onto the map's own box and gains a dark band inside it, so it still
+   stands out over cloud, ice or snow, where the accent alone is about
+   2.6:1. On the map's box because an inset shadow is painted under a
+   canvas's pixels and never shows, and because an out-of-range panel
+   dims the canvas's container (base.css), which faded a ring drawn on
+   the canvas. An outline over a border rather than two shadows, which
+   forced colours would remove. */
+@supports selector(:has(*)) {
+    .maplibregl-canvas:focus-visible {
+        outline: none;
+    }
+    .maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border: 5px solid rgb(0 0 0 / 0.6);
+        outline: 3px solid var(--color-accent);
+        outline-offset: -3px;
+        pointer-events: none;
+    }
+    /* Forced colours makes both bands one system colour, which a dark
+       theme draws white and loses over cloud; two contrasting system
+       colours keep one band visible whatever the picture. */
+    @media (forced-colors: active) {
+        .maplibregl-map:has(> .maplibregl-canvas-container > .maplibregl-canvas:focus-visible)::after {
+            border-color: Canvas;
+            outline-color: CanvasText;
+        }
+    }
+}
+
+/* The globe's main region takes focus from the skip link, and is the
+   last place Orbit hands focus to when its panel closes (chatUI's
+   `focusLeavingChat`). Its box is the viewport's, so the ring drawn
+   outside it fell entirely off-screen and a keyboard user saw no focus
+   at all (WCAG 2.4.7). Drawn inside, on a layer of its own as the
+   map's is above, with the same dark band showing inside the accent.
+
+   Dashed, where the map's is solid: in a single-globe layout the map
+   fills the region, so the two rings would sit on the same edges, and
+   Tab from the region to the map would change nothing on screen while
+   the arrow keys changed from stepping playback (the region) to panning
+   (the map).
+
+   Neither the region nor its ancestors make a stacking context, so the
+   layer competes with the whole page. At 800 it is over every panel
+   inside the region and over the edges of the browse panel (500),
+   which lies outside it flush with the viewport's; under the layers at
+   900 and up (privacy, downloads, playlists). Help (650) is under it
+   too, and sits inside the region: its text takes no focus, so a click
+   there moves focus out of that dialog to the region, and a key
+   pressed after the click draws the ring over the dialog. */
+#container:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+#container:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 800;
+    border: 5px solid rgb(0 0 0 / 0.6);
+    outline: 3px dashed var(--color-accent);
+    outline-offset: -3px;
+    pointer-events: none;
+}
+
+@media (forced-colors: active) {
+    #container:focus-visible::after {
+        border-color: Canvas;
+        outline-color: CanvasText;
+    }
 }
 
 .transport-btn:focus-visible {

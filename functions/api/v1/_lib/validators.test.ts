@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the publisher-API field validators.
  *
@@ -12,9 +15,135 @@ import {
   __internal,
   validateDraftCreate,
   validateDraftUpdate,
+  validateMetadataAnnotations,
+  type DatasetDraftBody,
   validateForPublish,
   validateTourDraft,
 } from './validators'
+
+describe('reserved category facets', () => {
+  it.each(['__proto__', 'constructor'])('rejects %s at the writer boundary', facet => {
+    expect(validateDraftUpdate({ categories: { [facet]: ['Ocean'] } }))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ code: 'reserved' })]))
+  })
+})
+
+describe('native timestamp ordering', () => {
+  it.each([
+    ['.0002Z', '.0001Z', true],
+    ['.12Z', '.123Z', false],
+    ['.123Z', '.12Z', true],
+    ['Z', '.000Z', false],
+    ['.000Z', 'Z', false],
+    ['.1000Z', '.1Z', false],
+  ])('orders %s to %s without losing precision', (start, end, reversed) => {
+    const body = { start_time: `2026-09-12T00:00:00${start}`, end_time: `2026-09-12T00:00:00${end}` }
+    for (const errors of [validateDraftUpdate(body), validateDraftCreate({ title: 'Dataset', format: 'image/png', ...body })]) {
+      expect(errors.some(error => error.code === 'before_start')).toBe(reversed)
+    }
+  })
+  it('does not add ordering errors to malformed or missing endpoints', () => {
+    for (const start_time of ['garbage', '', undefined]) {
+      expect(validateDraftUpdate({ start_time, end_time: '2026-09-12T00:00:00Z' }).some(error => error.code === 'before_start')).toBe(false)
+    }
+    expect(validateDraftUpdate({ start_time: '2026-09-12T00:00:00Z', end_time: 'garbage' })).toEqual([
+      expect.objectContaining({ field: 'end_time', code: 'invalid_iso_date' }),
+    ])
+  })
+})
+
+describe('metadata annotations', () => {
+  const draft = { title: 'A dataset', format: 'image/png' }
+  const world = { n: 90, s: -90, w: -180, e: 180 }
+  const regional = { n: 30, s: -20, w: 170, e: -170 }
+  const represented: DatasetDraftBody = {
+    temporal_semantics: 'represented', temporal_evidence: 'Observation timestamps in the source file.',
+    start_time: '2024-02-29T00:00:00Z', end_time: '2024-03-01T00:00:00Z',
+  }
+
+  it('keeps legacy null/global-looking bounds and timestamps valid without inventing claims', () => {
+    expect(validateDraftCreate({ ...draft, bounding_box: null })).toEqual([])
+    expect(validateDraftCreate({ ...draft, bounding_box: world, start_time: '2026-01-01T00:00:00Z' })).toEqual([])
+    expect(validateDraftCreate({ ...draft, bbox_provenance: null, temporal_semantics: null, resource_kind: null })).toEqual([])
+  })
+
+  for (const field of ['bbox_provenance', 'temporal_semantics', 'resource_kind'] as const) {
+    it.each([false, 42, {}, [], '', 'bogus'])(`rejects invalid ${field}: %j`, value => {
+      const body = { ...draft, [field]: value } as DatasetDraftBody
+      for (const validate of [validateDraftCreate, validateDraftUpdate]) {
+        expect(validate(body)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ field, code: typeof value === 'string' ? 'invalid_value' : 'invalid_type' }),
+        ]))
+      }
+    })
+  }
+
+  for (const field of ['bbox_evidence', 'temporal_evidence'] as const) {
+    it(`bounds ${field} and accepts null without coercing nonstrings`, () => {
+      expect(validateDraftCreate({ ...draft, [field]: 'x'.repeat(2048) })).toEqual([])
+      expect(validateDraftCreate({ ...draft, [field]: 'x'.repeat(2049) })).toContainEqual(expect.objectContaining({ field, code: 'too_long' }))
+      for (const value of [1, false, {}, []]) {
+        expect(validateDraftUpdate({ [field]: value } as DatasetDraftBody)).toContainEqual(expect.objectContaining({ field, code: 'invalid_type' }))
+      }
+      expect(validateDraftUpdate({ [field]: null })).toEqual([])
+    })
+  }
+
+  it.each(['measured', 'imported', 'inferred'] as const)('requires complete finite bounds and evidence for %s', bbox_provenance => {
+    const claim = { ...draft, bbox_provenance, bbox_evidence: 'Source inventory', bounding_box: regional }
+    expect(validateDraftCreate(claim)).toEqual([])
+    expect(validateDraftCreate({ ...claim, bounding_box: null })).not.toEqual([])
+    expect(validateDraftCreate({ ...claim, bounding_box: { ...regional, n: NaN } })).not.toEqual([])
+    expect(validateDraftCreate({ ...claim, bbox_evidence: ' \n\t' })).toContainEqual(expect.objectContaining({ field: 'bbox_evidence', code: 'required' }))
+    expect(validateDraftCreate({ ...claim, bbox_evidence: null })).not.toEqual([])
+  })
+
+  it('accepts declared_global only for complete exact world bounds plus evidence', () => {
+    const claim: DatasetDraftBody = { ...draft, bbox_provenance: 'declared_global', bbox_evidence: 'Curator confirmed global domain', bounding_box: world }
+    expect(validateDraftCreate(claim)).toEqual([])
+    for (const bounding_box of [null, regional, { ...world, n: 89.999 }, { ...world, w: 180, e: -180 }, { n: 90 }]) {
+      expect(validateDraftCreate({ ...claim, bounding_box } as DatasetDraftBody)).not.toEqual([])
+    }
+    expect(validateDraftCreate({ ...claim, bbox_evidence: '' })).not.toEqual([])
+  })
+
+  it('accepts represented intervals and equal-endpoint instants, including equivalent fractional formatting', () => {
+    expect(validateDraftCreate({ ...draft, ...represented })).toEqual([])
+    expect(validateDraftCreate({ ...draft, ...represented, end_time: represented.start_time })).toEqual([])
+    expect(validateDraftCreate({ ...draft, ...represented, start_time: '2024-02-29T00:00:00Z', end_time: '2024-02-29T00:00:00.000Z' })).toEqual([])
+  })
+
+  it.each([
+    undefined, null, '', '2023-02-29T00:00:00Z', '2024-02-30T00:00:00Z',
+    '2024-02-29T24:00:00Z', '2024-13-01T00:00:00Z', '2024-02-29',
+    '2024-02-29T00:00:60Z', '2024-02-29T00:00:00+00:00',
+  ])('rejects missing or invalid represented endpoint %j', value => {
+    expect(validateDraftCreate({ ...draft, ...represented, start_time: value })).not.toEqual([])
+    expect(validateDraftCreate({ ...draft, ...represented, end_time: value })).not.toEqual([])
+  })
+
+  it('rejects reversed represented intervals, schedule-only claims, and missing evidence', () => {
+    expect(validateDraftCreate({ ...draft, ...represented, end_time: '2024-02-28T00:00:00Z' })).not.toEqual([])
+    expect(validateDraftCreate({ ...draft, temporal_semantics: 'represented', period: 'P1D', temporal_evidence: 'Daily schedule' })).not.toEqual([])
+    expect(validateDraftCreate({ ...draft, ...represented, temporal_evidence: ' ' })).not.toEqual([])
+    expect(validateDraftCreate({ ...draft, ...represented, start_time: '2024-02-29T00:00:00.0002Z', end_time: '2024-02-29T00:00:00.0001Z' })).not.toEqual([])
+  })
+
+  it.each(['unknown', 'publication', 'schedule'] as const)('does not impose represented-time requirements on %s', temporal_semantics => {
+    expect(validateDraftCreate({ ...draft, temporal_semantics, period: 'P1D' })).toEqual([])
+  })
+
+  it.each(['unknown', 'product', 'presentation'] as const)('accepts explicit resource_kind %s independently of format', resource_kind => {
+    expect(validateDraftCreate({ ...draft, resource_kind })).toEqual([])
+  })
+
+  it('defers PATCH claim dependencies to merged validation', () => {
+    expect(validateDraftUpdate({ bbox_provenance: 'measured' })).toEqual([])
+    expect(validateDraftUpdate({ temporal_semantics: 'represented' })).toEqual([])
+    expect(validateMetadataAnnotations({ bbox_provenance: 'measured' })).not.toEqual([])
+    expect(validateMetadataAnnotations({ temporal_semantics: 'represented' })).not.toEqual([])
+  })
+})
 
 describe('hasControlChars', () => {
   it('allows ordinary text and ws (HT/LF/CR)', () => {
@@ -89,6 +218,21 @@ describe('validateDraftCreate', () => {
     ).toContain('too_long')
   })
 
+  it('bounds a title with the spaces around it, which the 200-character rule does not count', () => {
+    // Stored as sent, so a padded title could reach the size of a row.
+    const padded = 'Smoke' + ' '.repeat(1100)
+    for (const errors of [validateDraftCreate({ title: padded, format: 'video/mp4' }), validateDraftUpdate({ title: padded })]) {
+      expect(errors).toContainEqual(expect.objectContaining({ field: 'title', code: 'too_long' }))
+    }
+    // \v and \f are whitespace to trim() but control characters, refused
+    // wherever they are.
+    expect(validateDraftUpdate({ title: 'Smoke\v' })).toContainEqual(expect.objectContaining({ field: 'title', code: 'invalid_characters' }))
+    expect(validateDraftUpdate({ title: '\fSmoke' })).toContainEqual(expect.objectContaining({ field: 'title', code: 'invalid_characters' }))
+    // A title with a few stray spaces is still fine.
+    expect(validateDraftUpdate({ title: '  Smoke  ' })).toEqual([])
+    expect(validateDraftUpdate({ title: 'Smoke' + ' '.repeat(1019) })).toEqual([])
+  })
+
   it('accepts a valid minimal payload', () => {
     expect(validateDraftCreate({ title: 'Hello world', format: 'video/mp4' })).toEqual([])
   })
@@ -118,6 +262,25 @@ describe('validateDraftCreate', () => {
       abstract: '<script>alert(1)</script>',
     })
     expect(errs.some(e => e.field === 'abstract' && e.code === 'unsafe_html')).toBe(true)
+  })
+
+  it('bounds category facet names and their number', () => {
+    // A facet name too large for D1 failed the decorations write after
+    // the row had changed, so the change landed with no audit row.
+    for (const facet of ['F'.repeat(81), '', 'Theme\u0000']) {
+      expect(validateDraftUpdate({ categories: { [facet]: ['x'] } })).toContainEqual(
+        expect.objectContaining({ field: 'categories', code: 'invalid_facet' }),
+      )
+    }
+    // Refused names are reported once, however many there are.
+    const bad = validateDraftUpdate({ categories: { ['F'.repeat(81)]: [], ['G'.repeat(90)]: [], '': [] } })
+    expect(bad.filter(e => e.code === 'invalid_facet')).toHaveLength(1)
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`Facet ${i}`, []]))
+    expect(validateDraftUpdate({ categories: many })).toEqual([
+      expect.objectContaining({ field: 'categories', code: 'too_many_facets' }),
+    ])
+    expect(validateDraftUpdate({ categories: Object.fromEntries(Object.entries(many).slice(0, 32)) })).toEqual([])
+    expect(validateDraftUpdate({ categories: { ['F'.repeat(80)]: ['x'], Theme: [] } })).toEqual([])
   })
 
   it('caps categories at 6 entries', () => {
@@ -350,6 +513,41 @@ describe('validateDraftCreate', () => {
   })
 })
 
+describe('weight', () => {
+  // `{"weight":1e999}` parses to Infinity, and was stored as is: the
+  // catalog then sorted by a non-number and the signed feed could not
+  // carry the row. `null` hit the NOT NULL column as a 500.
+  const weightErrors = (weight: unknown) =>
+    validateDraftUpdate({ weight } as never).filter(e => e.field === 'weight').map(e => e.code)
+
+  it('accepts whole numbers, including negative ones and the SOS default', () => {
+    expect(weightErrors(10)).toEqual([])
+    expect(weightErrors(0)).toEqual([])
+    expect(weightErrors(-5)).toEqual([])
+    expect(weightErrors(undefined)).toEqual([])
+  })
+
+  it('refuses what is not a whole number', () => {
+    for (const bad of [JSON.parse('1e999'), -Infinity, Number.NaN, 1.5, '10', null]) {
+      expect(weightErrors(bad)).toEqual(['invalid_type'])
+    }
+  })
+
+  it('refuses a weight past the loose bound, either side', () => {
+    expect(weightErrors(1_000_001)).toEqual(['invalid_value'])
+    expect(weightErrors(1_000_000)).toEqual([])
+    expect(weightErrors(-1_000_001)).toEqual(['invalid_value'])
+    expect(weightErrors(-1_000_000)).toEqual([])
+    // A whole number, so out of range rather than the wrong type.
+    expect(weightErrors(1e20)).toEqual(['invalid_value'])
+  })
+
+  it('is checked on create as well as update', () => {
+    const errs = validateDraftCreate({ title: 'Hello world', format: 'video/mp4', weight: JSON.parse('1e999') })
+    expect(errs.some(e => e.field === 'weight' && e.code === 'invalid_type')).toBe(true)
+  })
+})
+
 describe('validateDraftUpdate', () => {
   it('treats every field as optional', () => {
     expect(validateDraftUpdate({})).toEqual([])
@@ -481,6 +679,32 @@ describe('validateRenderEncoding (data-encoded video)', () => {
   it('allows an update to clear the pair back to a picture', () => {
     expect(validateDraftUpdate({ render_encoding: null, color_scale: null })).toEqual([])
   })
+
+  it.each([
+    ['a non-integer dataMinLuma', scale({ dataMinLuma: 11.5 })],
+    ['a dataMinLuma past the 8-bit range', scale({ dataMinLuma: 255 })],
+    ['a dataMinLuma that disagrees with transparentRange',
+      scale({ dataMinLuma: 12, transparentRange: 0.2 })],
+  ])('refuses %s at write time', (_label, color_scale) => {
+    // The band decides what number every texel reports, so a sidecar
+    // that gets it wrong must not reach a viewer to be discovered
+    // there. `parseColorScale` fails closed and this inherits it.
+    expect(
+      validateDraftCreate({ ...base, render_encoding: 'data-luma', color_scale }).some(
+        e => e.field === 'color_scale' && e.code === 'invalid_value',
+      ),
+    ).toBe(true)
+  })
+
+  it('round-trips a well-formed nodata band', () => {
+    expect(
+      validateDraftCreate({
+        ...base,
+        render_encoding: 'data-luma',
+        color_scale: scale({ dataMinLuma: 12, transparentRange: 12 / 256 }),
+      }),
+    ).toEqual([])
+  })
 })
 
 describe('playback_fps', () => {
@@ -518,5 +742,84 @@ describe('playback_fps', () => {
     for (const v of [NaN, Infinity, '2', {}]) {
       expect(fps(v).map(e => e.code), String(v)).toContain('invalid_type')
     }
+  })
+})
+
+describe('auxiliary asset references', () => {
+  const draft = { title: 'Dataset', format: 'image/png' }
+  const FIELDS = ['thumbnail_ref', 'legend_ref', 'caption_ref', 'color_table_ref'] as const
+
+  it('accepts r2: keys and http(s) URLs, and leaves blanks alone', () => {
+    for (const field of FIELDS) {
+      for (const value of [
+        'r2:datasets/01HXYZ/by-digest/sha256/' + 'a'.repeat(64) + '/legend.png',
+        'r2:datasets/01HXYZ/legend.png',
+        'https://d3sik7mbbzunjo.cloudfront.net/land/drought/colorbar-drought.png',
+        'http://example.org/legacy/thumb.jpg',
+        'https://example.org/a.png?v=2&size=large',
+        // ERDDAP legends carry a literal `|`, which `new URL` keeps.
+        // A Wikimedia file name can carry `'`; it is served as %27.
+        "https://upload.wikimedia.org/wikipedia/commons/a/Earth's_City_Lights.jpg",
+        'https://coastwatch.pfeg.noaa.gov/erddap/griddap/x.png?analysed_sst&.vars=longitude|latitude|time&.legend=Only',
+        '',
+        null,
+        undefined,
+      ]) {
+        expect(validateDraftCreate({ ...draft, [field]: value }), `${field}=${value}`).toEqual([])
+        expect(validateDraftUpdate({ [field]: value }), `${field}=${value}`).toEqual([])
+      }
+    }
+  })
+
+  it('refuses anything that would break out of an attribute or run as a URL', () => {
+    for (const field of FIELDS) {
+      for (const value of [
+        'x" onerror="alert(1)',
+        "https://example.org/a.png' onerror='alert(1)",
+        'https://example.org/a.png" onerror="alert(1)',
+        'https://example.org/<script>',
+        'https://example.org/a b.png',
+        'javascript:alert(1)',
+        'data:image/svg+xml,<svg onload=alert(1)>',
+        'r2:../other/legend.png',
+        'r2:datasets//legend.png',
+        'r2:datasets/x/legend.png"',
+        'r2:',
+        // The URL parser repairs these; the served form would drop them.
+        'https:example.org/a.png',
+        'https:/example.org/a.png',
+        '/relative/legend.png',
+        'https://example.org/a.png\u0000',
+      ]) {
+        for (const errors of [validateDraftCreate({ ...draft, [field]: value }), validateDraftUpdate({ [field]: value })]) {
+          expect(errors, `${field}=${value}`).toContainEqual(expect.objectContaining({ field, code: 'invalid_ref' }))
+        }
+      }
+      expect(validateDraftUpdate({ [field]: 'https://example.org/' + 'a'.repeat(1024) })).toContainEqual(
+        expect.objectContaining({ field, code: 'too_long' }),
+      )
+      expect(validateDraftUpdate({ [field]: 42 } as never)).toContainEqual(
+        expect.objectContaining({ field, code: 'invalid_type' }),
+      )
+    }
+  })
+
+  it('holds a stored ref to the rule when the dataset is published', () => {
+    const publishable = {
+      title: 'Dataset', slug: 'a-dataset', format: 'image/png', data_ref: 'r2:datasets/x/a.png',
+      visibility: 'public', license_spdx: 'CC0-1.0', abstract: 'An abstract.',
+    }
+    expect(validateForPublish({ ...publishable, legend_ref: 'r2:datasets/x/legend.png' })
+      .filter(e => e.field.endsWith('_ref'))).toEqual([])
+    expect(validateForPublish({ ...publishable, legend_ref: 'x" onerror="alert(1)' })).toContainEqual(
+      expect.objectContaining({ field: 'legend_ref', code: 'invalid_ref' }),
+    )
+  })
+
+  it('holds a tour thumbnail to the same rule', () => {
+    expect(validateTourDraft({ title: 'Tour', thumbnail_ref: 'r2:tours/01HXYZ/thumbnail.jpg' })).toEqual([])
+    expect(validateTourDraft({ title: 'Tour', thumbnail_ref: 'javascript:alert(1)' })).toContainEqual(
+      expect.objectContaining({ field: 'thumbnail_ref', code: 'invalid_ref' }),
+    )
   })
 })

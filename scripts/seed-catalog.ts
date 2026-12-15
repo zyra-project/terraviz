@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * scripts/seed-catalog.ts — local D1 seed importer.
  *
@@ -264,6 +267,10 @@ function seed(opts: SeedOptions): void {
       DELETE FROM tour_dataset_refs;
       DELETE FROM tours;
       DELETE FROM datasets;
+      -- After datasets (they name a notice) and before publishers (a
+      -- notice names who wrote it): with foreign keys on, either other
+      -- order fails once the node has a notice.
+      DELETE FROM data_notices;
       DELETE FROM publishers;
       DELETE FROM node_identity;
       DELETE FROM audit_events;

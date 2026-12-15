@@ -196,7 +196,7 @@ plan deliberately leaves the door open to non-portal authoring
 
 | Field | Server-side rule | Client-side hint |
 |---|---|---|
-| Title | 3 ≤ length ≤ 200 chars; trim whitespace; reject control characters | Live char counter; warn at 180. |
+| Title | 3 ≤ length ≤ 200 chars, trimmed; ≤ 1024 chars with the whitespace around it (stored as sent); no control characters but tab, LF and CR, checked on the title as sent | Live char counter; warn at 180. |
 | Slug | regex `^[a-z][a-z0-9-]{2,63}$`; unique on `datasets.slug`; not in reserved-slug list (`api`, `publish`, `assets`, `tours`, `well-known`, `admin`) | Auto-derived from title with a debounced collision check; manual edit unlocks the field. |
 | Abstract | length ≤ 8000 chars; markdown allow-list (no raw HTML, no script-equivalent tags) | Char counter; live render preview. |
 | Organization | length ≤ 100 chars | Autocomplete from prior values across this org. |
@@ -205,7 +205,7 @@ plan deliberately leaves the door open to non-portal authoring
 | Thumbnail | image/* with dimensions ≥ 256×256, ≤ 4096×4096; aspect ≈ 16:9 (warn if outside ±10%) | Crop tool offered when uploaded image's aspect is off. |
 | Legend | image/* same dimension caps as thumbnail; aspect free | — |
 | Closed captions | text/vtt only; size ≤ 1 MB; at least one cue parses | VTT parser runs in browser; surfaces line numbers on syntax error. |
-| Categories | each ≤ 80 chars; max 6 per dataset | Chip removal at 6; suggest from existing values. |
+| Categories | each value and each facet name 1-80 chars, facet names with no control characters; max 6 values and 32 facets per dataset | Chip removal at 6; suggest from existing values. |
 | Keywords / tags | each ≤ 40 chars; lowercase normalized; max 20 per dataset | Suggest from existing values; warn on near-duplicate (Levenshtein ≤ 2). |
 | Time range | ISO 8601 strings; `start_time ≤ end_time`; both-or-neither set | Date picker with range linkage. |
 | Period | ISO 8601 duration (`P1D`, `PT1H`, …) | Picker emits the canonical form. |
@@ -214,12 +214,18 @@ plan deliberately leaves the door open to non-portal authoring
 | Developers | each: name ≤ 200 chars, role ∈ (`data` \| `visualization`), affiliation URL well-formed | At least one row required for a non-trivial publish. |
 | Related datasets | URL well-formed; title ≤ 200 chars | — |
 | License | Either `license_spdx` ∈ SPDX list or `license_statement` non-empty | Picker shows common licenses; advanced mode for free-text. |
+| Data notice | `data_notice_id` names a library entry that shows visitors something (an entry marked `unreadable` is refused, 400 `unreadable`, unless the dataset already holds it), or `"none"` for *No notice*; `null` takes an assigned notice off and otherwise changes nothing, since a read gives an undecided dataset `null` too. Stamped with who chose and when. On a node whose library holds a notice, publishing needs a decision unless the node shows a default a reader can draw on undecided datasets (field `data_notice`, code `required`), and a dataset assigned an entry a reader cannot draw is refused at publish (field `data_notice`, code `unreadable`, the message naming the entry); a publish whose notice, default, undecided option or library changed between the server's read and its write is refused with 409 `concurrent_update` on `data_notice`, nothing written. Taking a notice off, or replacing it with another, needs an editor or admin; a service token never may, on create as well as update. Anyone who may edit the dataset may give it a notice where none shows, or keep the one it shows. A write that makes a choice is refused, with nothing written, when what the server judged it against changed between the server's own read and its write in the same request (an update's notice, or on create the default an undecided dataset shows): 403 `forbidden` when the change rule no longer allows it, else 409 `concurrent_update`, and sending the same request again is safe. Every one of these refusals uses the field envelope below ([`DATA_DISCLAIMER_PLAN.md`](DATA_DISCLAIMER_PLAN.md)) | A select in *Licensing & attribution*, the readiness checklist item, and the chosen text previewed (Phase 1c). |
 
 Server enforcement runs in the publisher API handler *before* any
 write to D1 or R2. Validation errors return a 400 with a JSON body
 of `{ errors: [{ field, code, message }] }`; the form binds these
-to the corresponding inputs and surfaces them inline. The same
-shape is consumed by the authoring CLI (see below).
+to the corresponding inputs and surfaces them inline. A refusal tied
+to a field that is not a validation error, such as the data notice's
+403 and 409, uses the same body. A refusal not tied to a field, such
+as a dataset that does not exist, uses `{ error, message }` instead,
+so a client reads `errors[].code` when the body has `errors` and
+`error` otherwise: a 404 or a 409 can come in either. The same shapes
+are consumed by the authoring CLI (see below).
 
 Two cross-cutting policies sit on top of the per-field rules:
 
@@ -539,6 +545,25 @@ The CLI authenticates via Cloudflare Access **service tokens**
    publisher (JIT-provisioned on first call as described in
    "Publisher identity & roles" below).
 
+The publish middleware also refuses requests that a page on another
+origin started, before it reads the caller's identity (Access has
+already checked the token at the edge):
+
+- **Writes** (any method but GET, HEAD and OPTIONS) get 403
+  `cross_origin_request` unless `Sec-Fetch-Site` is exactly
+  `same-origin`. When that header is absent, an `Origin` header must
+  be the node's own origin: scheme, host and any port, no path or
+  trailing slash, such as `https://terraviz.example.org`.
+- **Reads** another site starts get the same 403, unless they are a
+  top-level visit. A read with no `Sec-Fetch-Site` is not checked.
+- **A signed-in user's write with neither header** gets 403
+  `origin_required`. A service token's does not.
+
+The CLI, the workflows and other server-side clients send neither
+header by default and use service tokens, so they are unaffected. A
+client that forwards a browser's headers, or acts as a signed-in user,
+must send the node's `Origin`.
+
 Service tokens have explicit expiry; the CLI checks expiry
 before each call and surfaces a clear error if the token is
 within seven days of expiring. Rotation is the operator's
@@ -771,6 +796,8 @@ columns and the review-queue rows are the Phase 6 target.
 | Issue a read-side `dataset_grant` | ✓ | ✓ if owner | — | — |
 | Manage federation peers | ✓ | — | — | — |
 | Manage user accounts (Users tab) | ✓ | — | — | — |
+| Manage data notices: the library, bulk assignment, the node's undecided and output options | ✓ | — | — | — |
+| Take a dataset's data notice off or replace it (*No notice*, or another entry, where one showed, the default an undecided dataset shows included) | ✓ (never a service token) | — (editor, `content.publish.any`) | — | — |
 | View audit log for a dataset | ✓ | ✓ if owner | ✓ | — |
 | View audit log node-wide | ✓ | — | — | — |
 
@@ -780,6 +807,76 @@ column (`INTEGER NOT NULL DEFAULT 0`) is kept as a synced mirror of
 strict `isAdmin` (`role === 'admin'`, excluding service tokens) and
 write `audit_events` rows with `subject_kind = 'publisher'` and a
 `publisher.{approve,reject,suspend,reactivate,role_change}` action.
+
+Data-notice writes gate on the same strict `isAdmin`, so a service
+token cannot change a notice an operator may be legally required to
+show. Each library write and the bulk assign writes its `audit_events`
+row in the same D1 batch as the change, with `subject_kind =
+'data_notice'`: `data_notice.create` (the wording),
+`data_notice.update` and `data_notice.delete` (the wording as it was,
+read inside the batch), and `data_notice.assign` (the notice, and for
+each dataset named its previous choice and the notice it showed).
+Every `dataset.*` row is written the same way, in its write's own
+batch and under the write's own condition, so it exists exactly when
+the write lands (the node options are still audited after the write,
+best effort, like the rest of the publisher API). Four writes to a
+dataset row write no `dataset.*` row, and none touches its notice: a
+thumbnail, legend, caption or sphere thumbnail applied by `/complete`,
+the stamp that marks a row transcoding and its revert, and the
+background embedding and sphere-thumbnail jobs. A single
+dataset's choice is recorded on its `dataset.create` or
+`dataset.update` row as `dataNotice: { from, to, shownBefore }`
+(each side an id, `none` or `undecided`; `shownBefore` the notice the
+row resolved to before the write, an undecided dataset's default
+included), and the node options on `node_settings.update` as
+`dataNotices: { previous, next }`. Every `dataset.*` row also carries
+`notice: { choice, shown }`, the notice the row resolves to (as a
+create or an update left it, and as the other writes found it, since
+they do not change it), and the values a row keeps only the latest of,
+read from the row inside the batch. A delete records the row it deletes:
+its slug, `legacy_id`, title, `data_ref`, `content_digest` and
+`source_digest`. A create records its title, `legacy_id` and `data_ref`.
+The PUT records `changed`, the slug, title, `data_ref`, `legacy_id`,
+`visibility` and `is_hidden` it changed, each `{ from, to }`, the
+`from` read in its batch as the UPDATE found the row, and `fields`, the draft fields
+the body named (other keys are counted as `ignoredFields`, so a padded
+body cannot make the row too large to write). A data upload applied by
+`/asset/{upload_id}/complete` records a `dataset.update` row
+(`reason: 'asset_complete'`) with every column it writes and the
+digest under the column it went to: `content_digest`, recomputed from
+an R2 object, or `source_digest`, the publisher's claim for a Stream
+upload. The dataset row is written only while the upload is still
+pending, so a duplicate call writes nothing and audits nothing. A
+video's data is audited on `/transcode-complete`, with its
+`source_digest` as claimed at upload (the runner re-hashes the source
+before encoding, a check the route does not see). An update, an upload
+and a transcode record a change of data as
+`changed.data_ref: { from, to }`, and a create or delete records the
+row's `data_ref` as it stood, so an operator following a dataset
+queries both `$.data_ref` and `$.changed.data_ref`. A video or
+image-sequence upload to a draft blanks the draft's `data_ref` when
+its transcode starts and records nothing then, so the transcode's row
+records `from: ''`; a failed dispatch's revert puts back only what that
+stamp took and the row still holds: on a row stamped as a draft, its
+data with its content digest while the data is still the stamp's
+blank, and its frame columns, and nothing of a published row's data.
+A publish refuses a row a
+transcode stamped after its checks, so a draft does not go public
+blank. Neither moves data onto a row from elsewhere, so neither shows
+a dataset without its notice. A digest is the
+same for the same bytes on any row, so that is how data moved onto a
+row whose `data_ref` names the row is matched; it follows the same
+bytes and nothing more, so a move by someone avoiding it (a byte
+changed, an image sequence's files renamed) is followed by the actor
+and the order of the rows instead. Any string an audit
+row records is cut at 1,024 characters and marked, so no row is too
+large to write (the delete's in SQL, by code points; a value holding a
+NUL is recorded up to it and marked with its size in bytes). That is how a dataset moved onto a row without a
+notice is followed, a step the change gate does not refuse
+(`docs/DATA_DISCLAIMER_PLAN.md`, question 19).
+Dataset responses on the publisher API carry the decision columns
+(`data_notice_id`, `data_notice_decided_at`, `data_notice_decided_by`);
+the public wire carries only the resolved `dataNotice`.
 
 ## Cross-publisher collaboration
 
@@ -928,6 +1025,81 @@ deletion event).
 Phase 3 ships the per-dataset panel; Phase 6 adds the node-wide
 feed once there are non-staff actors generating events worth
 filtering across.
+
+## "Right now" hero override
+
+**Status: shipped.** This section replaced
+[`HERO_ADMIN_SCOPING.md`](HERO_ADMIN_SCOPING.md) on 2026-11-08. That
+doc is kept as the original scoping record; where the two differ,
+this section describes the code.
+
+The catalog homepage shows at most one "Right now" dataset. A curator
+pins it at `/publish/featured-hero`
+(`src/ui/publisher/pages/featured-hero.ts`) for a set window, with an
+optional headline. The static `public/featured-now.json` stays as the
+floor for deploys without the backend, and ships empty.
+
+### How the hero is chosen
+
+When the node's `hero` switch is off, there is no panel at all and
+nothing below is fetched (see the Switch row). Otherwise
+`heroService.getHeroCandidate` tries each source in order and takes
+the first that qualifies:
+
+1. A pin set in the portal, read from `GET /api/v1/featured-hero`.
+2. A pin in `public/featured-now.json`.
+3. The dataset linked to the freshest curator-approved current event
+   from the last 14 days, through a link that was also approved
+   (`GET /api/v1/featured-event`;
+   [`CURRENT_EVENTS_PLAN.md`](CURRENT_EVENTS_PLAN.md) §6.1).
+4. A dataset tagged `Real-Time` whose `endTime` is within the last
+   24 hours, the freshest first.
+5. Nothing, and the panel hides.
+
+**A pin counts only if it would show**: inside its window, and
+pointing at a dataset the catalog can show. Otherwise the next source
+is tried, so a lapsed pin nobody cleared does not hide the file, and a
+pin scheduled for later leaves the file showing until it starts. That
+was the maintainer's decision on 2026-11-08; until then a portal pin
+blocked the file whatever its window.
+
+### Decisions as built
+
+| Decision | As built | Where |
+|---|---|---|
+| Store | A single-row D1 table, `hero_override`, held to one row by `CHECK (id = 1)`. Set is an upsert, clear a delete. Deleting the pinned dataset clears the pin (`ON DELETE CASCADE`). | `migrations/catalog/0017_hero_override.sql` |
+| Window | Required at the schema (`NOT NULL`) and on write (both bounds, parseable, start before end). | `functions/api/v1/_lib/hero-override-store.ts` |
+| Who can set it | The `hero.manage` capability: editor, admin and service. Everyone else sees a read-only view of the current pin. The scoping doc proposed `isPrivileged`; the five-role matrix replaced it ([`PUBLISHER_ROLES_PLAN.md`](PUBLISHER_ROLES_PLAN.md) D3). | `functions/api/v1/publish/featured-hero.ts` |
+| Public read | Returns the raw pin. The client decides whether it is live, one rule for both sources. | `functions/api/v1/featured-hero.ts` |
+| Freshness | KV `hero:v1` for 60 s, cleared on every write. In the browser, 60 s in memory for the portal pin and 5 minutes for the file. The read also sends `Cache-Control: public, max-age=60`, which clearing KV cannot reach, so a visitor's change can take up to two minutes. | Both routes; `src/services/heroService.ts` |
+| Errors | `400 { errors }` for a bad field (the scoping doc said 422) and `400 invalid_json` for a body that is not JSON, `404` for an unknown dataset, `403 forbidden_role`. A read failure returns `{ hero: null }`, so visitors fall back cleanly; `503` only when `CATALOG_DB` is unbound. | Both routes |
+| Audit | `hero.set` and `hero.clear` rows in `audit_events`, plus `set_by` and `set_at` on the row. | `functions/api/v1/publish/featured-hero.ts` |
+| Switch | The `hero` toggle on the Features card. Off hides the homepage panel entirely and fetches no candidate: `main.ts` reads the switch from the node profile it already fetches for `orbit` and hands it to `heroPanelUI.setHeroEnabled`. The portal page and write API refuse, and the public read returns `{ hero: null }` uncached. Read once per page load, so a page already open picks up a change on its next load (no periodic re-read, unlike `orbit`), and it fails open like every switch. Until 2026-11-09 off only dropped the portal pin, and a file pin, an approved event or a real-time dataset still showed. | `src/ui/heroPanelUI.ts`, `src/main.ts`, `functions/api/v1/featured-hero.ts` |
+| Headline | Optional, trimmed, at most 120 characters, rendered as text. | Store and page |
+| Preview | A lookalike of the homepage card built with the live `hero-panel.css`, not the `heroPanelUI` module the scoping doc recommended. | `src/ui/publisher/pages/featured-hero.ts` |
+| Scheduling | Falls out of the window's start. Since 2026-11-08 a scheduled pin leaves the file in place until it starts. | `src/services/heroService.ts` |
+
+### Follow-ups
+
+The scoping doc promised three things the page does not do yet. The
+maintainer kept all three as future work on 2026-11-08. A fourth, a
+bug found in review the same day (the switch did not hide the panel),
+was decided on 2026-11-09 and is fixed: see the Switch row.
+
+- **Show who set the pin and when.** The row and the audit log both
+  record it, but the page reads the public endpoint, which leaves it
+  out. It needs an authenticated read, such as a `GET` on
+  `/api/v1/publish/featured-hero`, that returns them with the
+  publisher's display name.
+- **Say whether the pin is live**: "expires in 3 days", "expired",
+  "starts Saturday". Today both views list the dates even after the
+  end has passed. The read-only view labels a lapsed or
+  not-yet-started pin "Currently featured", and the Overview's
+  newsroom pipeline counts it as live, while the homepage shows the
+  next source instead.
+- **Strip invisible control characters from the headline** on write.
+  It is already capped and rendered as text, so this is extra care,
+  not a fix.
 
 ## Other tools that round out the experience
 

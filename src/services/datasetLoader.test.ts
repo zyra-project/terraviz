@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { displayDatasetInfo } from './datasetLoader'
+import { displayDatasetInfo, openLegendModal, pickDirectFile } from './datasetLoader'
 import type { Dataset } from '../types'
+import { until } from '../test-utils'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -44,6 +48,11 @@ describe('displayDatasetInfo', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    // The legend overlay's Escape listener lives on `document` and
+    // outlives the body reset in `setupInfoDOM`. It ignores a hidden
+    // overlay, so hiding it here stops one test's modal answering the
+    // next test's Escape.
+    document.getElementById('legend-modal-overlay')?.classList.add('hidden')
   })
 
   it('shows the info panel and sets the title', () => {
@@ -99,6 +108,45 @@ describe('displayDatasetInfo', () => {
     expect(thumb.src).toContain('legend.png')
     expect(thumb.getAttribute('role')).toBe('button')
     expect(thumb.getAttribute('aria-label')).toBe('Enlarge Sea Surface Temperature legend')
+  })
+
+  it('keeps a legend link that carries markup inside its src attribute', () => {
+    const payload = 'https://example.com/x.png" onerror="window.__pwned=1" data-x="<b>'
+    displayDatasetInfo(makeDataset({ legendLink: payload }), [], vi.fn())
+
+    const imgs = document.querySelectorAll('#info-body img')
+    expect(imgs).toHaveLength(1)
+    const thumb = imgs[0] as HTMLImageElement
+    expect(thumb.hasAttribute('onerror')).toBe(false)
+    expect(thumb.hasAttribute('data-x')).toBe(false)
+    expect(thumb.getAttribute('src')).toMatch(/^https:\/\/example\.com\/x\.png/)
+    expect(document.querySelector('#info-body b')).toBeNull()
+  })
+
+  it('does not let an entity-spelled scheme through as a relative link', () => {
+    for (const payload of ['&#x6a;avascript:alert(1)', 'javascript&colon;alert(1)', 'javascript&#58;alert(1)']) {
+      displayDatasetInfo(makeDataset({ legendLink: payload, thumbnailLink: payload }), [], vi.fn())
+      for (const el of document.querySelectorAll<HTMLElement>('#info-body [href], #info-body [src]')) {
+        const url = el.getAttribute('href') ?? el.getAttribute('src')!
+        expect(url, payload).toMatch(/^https?:\/\//)
+      }
+    }
+  })
+
+  it('drops a legend or thumbnail link that is not http(s)', () => {
+    displayDatasetInfo(makeDataset({
+      legendLink: 'javascript:alert(1)',
+      thumbnailLink: 'JavaScript:alert(2)',
+    }), [], vi.fn())
+
+    expect(document.querySelector('.info-legend-thumb')).toBeNull()
+    expect(document.querySelector('.info-thumbnail-download')).toBeNull()
+    expect(document.querySelector('#info-body [href^="javascript" i]')).toBeNull()
+  })
+
+  it('still renders a relative legend link', () => {
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    expect(document.querySelector('.info-legend-thumb')).not.toBeNull()
   })
 
   it('renders categories from enriched metadata', () => {
@@ -185,9 +233,15 @@ describe('displayDatasetInfo', () => {
     ]
 
     displayDatasetInfo(target, catalog, onLoad)
-    // The lexical list renders synchronously in catalog order (A, B);
-    // drain the async semantic enhancement (fetch → json → re-render).
-    for (let i = 0; i < 6; i++) await new Promise(r => setTimeout(r, 0))
+    // The lexical list renders synchronously in catalog order (A, B).
+    // The semantic enhancement replaces those nodes, so waiting for the
+    // first one to be detached is the re-render signal — deliberately
+    // weaker than the ordering assertion below, which still does the work.
+    const lexicalFirst = document.querySelector('.info-related a[data-dataset-id]')!
+    await until(
+      () => !document.contains(lexicalFirst),
+      'the semantic re-render to replace the lexical list',
+    )
 
     const ids = Array.from(document.querySelectorAll('.info-related a[data-dataset-id]')).map(
       l => l.getAttribute('data-dataset-id'),
@@ -365,9 +419,158 @@ describe('displayDatasetInfo', () => {
     link.click()
 
     expect(onLoad).toHaveBeenCalledWith('related-1')
+    expect(window.location.pathname).toBe('/dataset/related-1')
     const params = new URLSearchParams(window.location.search)
     expect(params.get('catalog')).toBe('true')
-    expect(params.get('dataset')).toBe('related-1')
+  })
+
+  // A host's #telemetry=0 must outlive a click to a related dataset,
+  // or a reload after it reports again (src/analytics/pageOptOut.ts).
+  it('keeps telemetry= and the part after # when a related-dataset link is clicked', () => {
+    const onLoad = vi.fn()
+    const target = makeDataset({
+      id: 'target',
+      enriched: { relatedDatasets: [{ title: 'Wind', url: '' }] },
+    })
+    const related = makeDataset({ id: 'related-1', title: 'Wind' })
+
+    window.history.replaceState({}, '', '/?embed=1&telemetry=0&dataset=target#telemetry=0')
+    displayDatasetInfo(target, [related], onLoad)
+
+    const link = document.querySelector('a[data-dataset-id="related-1"]') as HTMLAnchorElement
+    link.click()
+
+    expect(onLoad).toHaveBeenCalledWith('related-1')
+    expect(window.location.pathname).toBe('/dataset/related-1')
+    const params = new URLSearchParams(window.location.search)
+    expect(params.get('telemetry')).toBe('0')
+    expect(params.get('embed')).toBe('1')
+    expect(window.location.hash).toBe('#telemetry=0')
+  })
+
+  // A middle click or "Open link in new tab" goes to the href and never
+  // reaches the click handler, so the href itself must carry the opt-out.
+  it("puts telemetry= and the part after # in every related link's href, manual and algorithmic", () => {
+    const target = makeDataset({
+      id: 'target',
+      title: 'Sea Surface Temperature',
+      enriched: {
+        categories: { Ocean: ['Temperature'] },
+        keywords: ['sst', 'climate'],
+        relatedDatasets: [{ title: 'Manually Curated', url: '' }],
+      },
+    })
+    const manualMatch = makeDataset({
+      id: 'manual',
+      slug: 'manually-curated',
+      title: 'Manually Curated',
+      enriched: { categories: { Ocean: ['Temperature'] } },
+    })
+    const algorithmicMatch = makeDataset({
+      id: 'algorithmic',
+      title: 'Ocean Currents',
+      enriched: { categories: { Ocean: ['Temperature'] }, keywords: ['climate'] },
+    })
+
+    window.history.replaceState({}, '', '/?embed=1&telemetry=0&preview=tok&dataset=target#telemetry=0')
+    displayDatasetInfo(target, [target, manualMatch, algorithmicMatch], vi.fn())
+
+    const hrefs = Array.from(document.querySelectorAll('.info-related a[data-dataset-id]')).map((l) =>
+      l.getAttribute('href'),
+    )
+    expect(hrefs).toEqual([
+      '/dataset/manually-curated?embed=1&telemetry=0#telemetry=0',
+      '/dataset/algorithmic?embed=1&telemetry=0#telemetry=0',
+    ])
+  })
+
+  function renderRelated(onLoad = vi.fn()): HTMLAnchorElement {
+    const target = makeDataset({
+      id: 'target',
+      enriched: { relatedDatasets: [{ title: 'Wind', url: '' }] },
+    })
+    displayDatasetInfo(target, [makeDataset({ id: 'related-1', title: 'Wind' })], onLoad)
+    return document.querySelector('a[data-dataset-id="related-1"]') as HTMLAnchorElement
+  }
+
+  // The catalog tabs, the browse filters and the tour dock rewrite the
+  // address without re-rendering the panel, so a click built from the
+  // render-time address would undo them.
+  it('builds the click from the address at the moment of the click, not at render', () => {
+    window.history.replaceState({}, '', '/?catalog=true&tourEdit=new&dataset=target')
+    const link = renderRelated()
+    // The visitor switches to the Sphere tab and the dock saves a draft.
+    window.history.replaceState({}, '', '/?tourEdit=01ABC&dataset=target')
+    link.click()
+    expect(window.location.pathname).toBe('/dataset/related-1')
+    const params = new URLSearchParams(window.location.search)
+    expect(params.get('catalog')).toBeNull()
+    expect(params.get('tourEdit')).toBe('01ABC')
+  })
+
+  it('refreshes the href as the visitor reaches for the link, without tourEdit', () => {
+    window.history.replaceState({}, '', '/?catalog=true&tourEdit=new&dataset=target')
+    const link = renderRelated()
+    expect(link.getAttribute('href')).toBe('/dataset/related-1?catalog=true')
+    window.history.replaceState({}, '', '/?telemetry=0&tourEdit=01ABC&tour=poster-1&dataset=target#telemetry=0')
+    link.dispatchEvent(new Event('pointerdown'))
+    // A new tab must not open a second authoring dock on this tab's
+    // draft, nor replay a poster tour over the dataset.
+    expect(link.getAttribute('href')).toBe('/dataset/related-1?telemetry=0#telemetry=0')
+  })
+
+  it('escapes & in the href, so a key such as not-x is not read as an entity', () => {
+    window.history.replaceState({}, '', '/?embed=1&not-x=1&times_x=2&dataset=target')
+    const link = renderRelated()
+    expect(link.getAttribute('href')).toBe('/dataset/related-1?embed=1&not-x=1&times_x=2')
+  })
+
+  it('leaves a modified click to the browser, with a fresh href', () => {
+    window.history.replaceState({}, '', '/?dataset=target')
+    const onLoad = vi.fn()
+    const link = renderRelated(onLoad)
+    window.history.replaceState({}, '', '/?telemetry=0&dataset=target')
+    let prevented: boolean | null = null
+    document.addEventListener(
+      'click',
+      (ev) => {
+        prevented = ev.defaultPrevented
+        ev.preventDefault() // keep the test page from navigating
+      },
+      { once: true },
+    )
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+    expect(prevented).toBe(false)
+    expect(onLoad).not.toHaveBeenCalled()
+    expect(link.getAttribute('href')).toBe('/dataset/related-1?telemetry=0')
+  })
+
+  it('drops a curated related entry that names the dataset itself', () => {
+    const target = makeDataset({
+      id: 'target',
+      title: 'Wind',
+      enriched: { relatedDatasets: [{ title: 'Wind', url: '' }, { title: 'Ocean', url: '' }] },
+    })
+    displayDatasetInfo(target, [target, makeDataset({ id: 'ocean', title: 'Ocean' })], vi.fn())
+    const ids = Array.from(document.querySelectorAll('.info-related a[data-dataset-id]')).map((l) =>
+      l.getAttribute('data-dataset-id'),
+    )
+    expect(ids).toEqual(['ocean'])
+    expect(document.querySelector('.info-related-offcatalog')).toBeNull()
+  })
+
+  it('pushes no history entry when the address would not change', () => {
+    window.history.replaceState({}, '', '/dataset/related-1?embed=1')
+    const onLoad = vi.fn()
+    const link = renderRelated(onLoad)
+    const push = vi.spyOn(window.history, 'pushState')
+    try {
+      link.click()
+      expect(onLoad).toHaveBeenCalledWith('related-1')
+      expect(push).not.toHaveBeenCalled()
+    } finally {
+      push.mockRestore()
+    }
   })
 
   it('toggles expand/collapse when header is clicked', () => {
@@ -387,6 +590,155 @@ describe('displayDatasetInfo', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('toggles once per Enter / Space keypress after the panel has rendered more than once', () => {
+    // `#info-header` is a persistent element and `displayDatasetInfo`
+    // runs on every info-panel render. A keydown handler added per
+    // render stacks: after two renders one Enter opened and shut the
+    // panel in the same keystroke.
+    displayDatasetInfo(makeDataset({ id: 'first' }), [], vi.fn())
+    displayDatasetInfo(makeDataset({ id: 'second' }), [], vi.fn())
+
+    const header = document.getElementById('info-header')!
+    // Count the aria-expanded writes as well as reading the final value.
+    // With two renders the final value alone catches the bug, but with an
+    // odd number of stacked handlers it lands where one handler would, so
+    // the count is what pins "exactly one". Records are taken
+    // synchronously, because the keydown dispatch is synchronous and
+    // there is nothing to wait for.
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      header.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+      header.dispatchEvent(space)
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+      // Space would otherwise scroll the page (the real header in
+      // index.html is a role="button" div, not a native button).
+      expect(space.defaultPrevented).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('toggles once per press when a held key auto-repeats, and still stops a held Space from scrolling', () => {
+    // Holding Enter toggled the panel on every auto-repeat, and every
+    // collapse committed a Tier B dwell.
+    displayDatasetInfo(makeDataset(), [], vi.fn())
+    const header = document.getElementById('info-header')!
+    const key = (init: KeyboardEventInit) => {
+      const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+      header.dispatchEvent(ev)
+      return ev
+    }
+
+    const observer = new MutationObserver(() => {})
+    observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'] })
+    try {
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+
+      key({ key: 'Enter', repeat: true })
+      const heldSpace = key({ key: ' ', repeat: true })
+      expect(observer.takeRecords()).toHaveLength(0)
+      expect(header.getAttribute('aria-expanded')).toBe('true')
+      expect(heldSpace.defaultPrevented).toBe(true)
+
+      // The handler is still live: the next real press toggles again,
+      // which is what gives the zero above its meaning.
+      key({ key: 'Enter' })
+      expect(observer.takeRecords()).toHaveLength(1)
+      expect(header.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('returns focus to the legend thumbnail a re-render rebuilt, not the one it replaced', () => {
+    // `#legend-modal-overlay` is created once and kept on <body>, but the
+    // thumbnail is rebuilt on every render. The overlay's close handlers
+    // used to focus the thumbnail of the render that created them, which
+    // is detached by the next render, so focus fell to <body>.
+    displayDatasetInfo(makeDataset({ id: 'first', legendLink: '/assets/first.png' }), [], vi.fn())
+    const firstThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    firstThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    closeBtn.click()
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(firstThumb)
+
+    displayDatasetInfo(makeDataset({ id: 'second', legendLink: '/assets/second.png' }), [], vi.fn())
+    const secondThumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    expect(secondThumb).not.toBe(firstThumb)
+    secondThumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(document.activeElement).toBe(closeBtn)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(secondThumb)
+  })
+
+  it('shares one legend modal with the floating legends, each returning focus to its own opener', () => {
+    // The floating panel legends (main.ts) open the same overlay. When
+    // each module carried its own copy, whichever created the overlay
+    // first owned its close handlers for the rest of the session.
+    const floatingLegend = document.createElement('button')
+    document.body.appendChild(floatingLegend)
+    openLegendModal('/assets/floating.png', 'Floating', floatingLegend)
+    const overlay = document.getElementById('legend-modal-overlay')!
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    expect(overlay.getAttribute('aria-label')).toBe('Floating legend')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(overlay.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(floatingLegend)
+
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/panel.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(document.getElementById('legend-modal-overlay')).toBe(overlay)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    ;(overlay.querySelector('.legend-modal-close') as HTMLElement).click()
+    expect(document.activeElement).toBe(thumb)
+  })
+
+  it('keeps the legend modal open while Enter or Space is held', () => {
+    // Opening moves focus to the close button, so a held key's repeats
+    // land on it. A native button clicks on each repeated Enter, which
+    // closed the modal, returned focus to the opener, and let the next
+    // repeat open it again: a full-screen overlay flashing ~15 times a
+    // second. happy-dom does not turn Enter into a click, so this checks
+    // the repeat is cancelled, which is what stops the browser doing so.
+    displayDatasetInfo(makeDataset({ legendLink: '/assets/legend.png' }), [], vi.fn())
+    const thumb = document.querySelector('.info-legend-thumb') as HTMLElement
+    const heldOnThumb = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    thumb.dispatchEvent(heldOnThumb)
+    expect(heldOnThumb.defaultPrevented).toBe(true)
+    expect(document.getElementById('legend-modal-overlay')).toBeNull()
+
+    thumb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const overlay = document.getElementById('legend-modal-overlay')!
+    const closeBtn = overlay.querySelector('.legend-modal-close') as HTMLElement
+    expect(document.activeElement).toBe(closeBtn)
+    for (const key of ['Enter', ' ']) {
+      const held = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true })
+      closeBtn.dispatchEvent(held)
+      expect(held.defaultPrevented).toBe(true)
+    }
+    // A fresh press is left alone, so the close button still works.
+    const press = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    closeBtn.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(false)
+    expect(overlay.classList.contains('hidden')).toBe(false)
+    closeBtn.click()
+  })
+
   it('does nothing when DOM elements are missing', () => {
     document.body.innerHTML = ''
     expect(() => displayDatasetInfo(makeDataset(), [], vi.fn())).not.toThrow()
@@ -394,7 +746,15 @@ describe('displayDatasetInfo', () => {
 })
 
 describe('displayDatasetInfo — "In the news"', () => {
-  const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setTimeout(r, 0)) }
+  // `displayDatasetInfo` renders the "In the news" slot synchronously and
+  // empty; `renderInTheNews` then either fills it (events) or removes it
+  // (none). Either outcome ends the wait, which keeps this weaker than
+  // every assertion below — including the removed-placeholder one.
+  const newsSettled = async (): Promise<void> =>
+    until(() => {
+      const slot = document.querySelector('.info-in-the-news-section')
+      return slot === null || slot.innerHTML !== ''
+    }, 'the In the news slot to be filled or removed')
   const NEWS_EVENT = {
     id: 'E1',
     title: 'Marine heatwave off the coast',
@@ -420,7 +780,7 @@ describe('displayDatasetInfo — "In the news"', () => {
   it('renders an "In the news" section when the dataset has approved events', async () => {
     stubFetchWithEvents([NEWS_EVENT])
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn())
-    await flush()
+    await newsSettled()
     const body = document.getElementById('info-body')!
     const section = body.querySelector('.info-in-the-news-section')
     expect(section).not.toBeNull()
@@ -429,17 +789,28 @@ describe('displayDatasetInfo — "In the news"', () => {
     expect(link.href).toContain('example.gov/heatwave')
   })
 
+  it('writes the news source link with `&` escaped, so an entity in it stays literal', async () => {
+    // Written with `escapeAttr`, which leaves `&`, the parser decoded
+    // `&amp;` inside the attribute and the link changed.
+    const url = 'https://example.gov/heatwave?a=1&amp;b=2'
+    stubFetchWithEvents([{ ...NEWS_EVENT, source: { ...NEWS_EVENT.source, url } }])
+    displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn())
+    await newsSettled()
+    const link = document.querySelector('#info-body .info-news-source') as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe(url)
+  })
+
   it('removes the placeholder when the dataset has no events (graceful absence)', async () => {
     stubFetchWithEvents([])
     displayDatasetInfo(makeDataset({ id: 'ds-quiet' }), [], vi.fn())
-    await flush()
+    await newsSettled()
     expect(document.getElementById('info-body')!.querySelector('.info-in-the-news-section')).toBeNull()
   })
 
   it('renders a "View on globe" button when the event has a place/time', async () => {
     stubFetchWithEvents([NEWS_EVENT])
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn(), vi.fn())
-    await flush()
+    await newsSettled()
     const body = document.getElementById('info-body')!
     expect(body.querySelector('.info-news-locate')).not.toBeNull()
     // The out-of-range note ships hidden until a click reports it.
@@ -449,7 +820,7 @@ describe('displayDatasetInfo — "In the news"', () => {
   it('omits the button for an event with neither geometry nor time', async () => {
     stubFetchWithEvents([{ ...NEWS_EVENT, occurredStart: undefined, geometry: {} }])
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn(), vi.fn())
-    await flush()
+    await newsSettled()
     expect(document.getElementById('info-body')!.querySelector('.info-news-locate')).toBeNull()
   })
 
@@ -457,7 +828,7 @@ describe('displayDatasetInfo — "In the news"', () => {
     stubFetchWithEvents([NEWS_EVENT])
     const onNav = vi.fn(() => ({ navigated: true, time: 'seeked' as const }))
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn(), onNav)
-    await flush()
+    await newsSettled()
     ;(document.querySelector('.info-news-locate') as HTMLButtonElement).click()
     expect(onNav).toHaveBeenCalledTimes(1)
     expect(onNav).toHaveBeenCalledWith(expect.objectContaining({ id: 'E1' }))
@@ -467,7 +838,7 @@ describe('displayDatasetInfo — "In the news"', () => {
     stubFetchWithEvents([NEWS_EVENT])
     const onNav = vi.fn(() => ({ navigated: true, time: 'out-of-range' as const }))
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn(), onNav)
-    await flush()
+    await newsSettled()
     const btn = document.querySelector('.info-news-locate') as HTMLButtonElement
     const note = btn.parentElement!.querySelector('.info-news-note') as HTMLElement
     expect(note.hidden).toBe(true)
@@ -479,10 +850,133 @@ describe('displayDatasetInfo — "In the news"', () => {
     stubFetchWithEvents([NEWS_EVENT])
     const onNav = vi.fn(() => ({ navigated: true, time: 'seeked' as const }))
     displayDatasetInfo(makeDataset({ id: 'ds-news' }), [], vi.fn(), onNav)
-    await flush()
+    await newsSettled()
     const btn = document.querySelector('.info-news-locate') as HTMLButtonElement
     btn.click()
     const note = btn.parentElement!.querySelector('.info-news-note') as HTMLElement
     expect(note.hidden).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// pickDirectFile — the single-file manifest seam
+// ---------------------------------------------------------------------------
+
+describe('pickDirectFile', () => {
+  it('finds the single entry a direct-MP4 manifest emits', () => {
+    // Exactly what `externalVideoManifest` in
+    // `functions/api/v1/datasets/[id]/manifest.ts` produces for a
+    // `url:<href>` or non-`.m3u8` `r2:<key>` reference: no `width`, and
+    // a `quality` that is neither of the Vimeo rungs. The previous
+    // selector required `f.width && f.link`, so this matched nothing
+    // and the load threw "No playable video source found" while
+    // holding a working URL.
+    const file = pickDirectFile([
+      { quality: 'source', size: 0, type: 'video/mp4', link: 'https://cdn.example/a.mp4' },
+    ])
+    expect(file?.link).toBe('https://cdn.example/a.mp4')
+  })
+
+  it('still prefers the 1080p rung when a Vimeo-shaped ladder is present', () => {
+    const file = pickDirectFile([
+      { quality: '360p', width: 640, size: 1, type: 'video/mp4', link: 'lo.mp4' },
+      { quality: '1080p', width: 1920, size: 3, type: 'video/mp4', link: 'hi.mp4' },
+      { quality: '720p', width: 1280, size: 2, type: 'video/mp4', link: 'mid.mp4' },
+    ])
+    expect(file?.link).toBe('hi.mp4')
+  })
+
+  it('falls to 720p when there is no 1080p', () => {
+    const file = pickDirectFile([
+      { quality: '360p', width: 640, size: 1, type: 'video/mp4', link: 'lo.mp4' },
+      { quality: '720p', width: 1280, size: 2, type: 'video/mp4', link: 'mid.mp4' },
+    ])
+    expect(file?.link).toBe('mid.mp4')
+  })
+
+  it('skips an entry with no link rather than returning it', () => {
+    // A linkless entry would reach `video.src = undefined` and fail as
+    // a media error, which reads as a device problem rather than a
+    // manifest one.
+    const file = pickDirectFile([
+      { quality: '1080p', width: 1920, size: 3, type: 'video/mp4', link: '' },
+      { quality: 'source', size: 0, type: 'video/mp4', link: 'only-real.mp4' },
+    ])
+    expect(file?.link).toBe('only-real.mp4')
+  })
+
+  it('returns undefined for an empty list so the caller can name the failure', () => {
+    expect(pickDirectFile([])).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// loadVideoDataset — failure cleanup
+// ---------------------------------------------------------------------------
+
+/**
+ * `hlsService` is handed to the caller only on success, so every throw
+ * before the return leaves it unreachable. Since the pipeline nudge, an
+ * unreachable one is also *playing*: it holds a decoder slot and a
+ * network fetch for the life of the window, after the operator has been
+ * shown a load failure.
+ */
+describe('loadVideoDataset — failure cleanup', () => {
+  afterEach(() => {
+    vi.resetModules()
+    vi.doUnmock('./hlsService')
+    vi.doUnmock('./downloadService')
+  })
+
+  async function loadAndCatch(): Promise<{ destroyed: number; err: unknown }> {
+    let destroyed = 0
+    // Before the mocks, not after: the static import at the top of this
+    // file already put the real module in the registry, so a dynamic
+    // import would hand back that copy with its real dependencies.
+    vi.resetModules()
+    vi.doMock('./hlsService', () => ({
+      HLSService: class {
+        hasAudio = false
+        createVideo() {
+          return document.createElement('video')
+        }
+        destroy() {
+          destroyed++
+        }
+      },
+    }))
+    // The earliest awaited call in the function, so the throw lands
+    // before any source exists — the case with the least to clean up
+    // and therefore the one most likely to be left uncleaned.
+    vi.doMock('./downloadService', () => ({
+      getDownload: () => Promise.reject(new Error('index unreadable')),
+      getDownloadPath: () => Promise.resolve(null),
+      isZipDownloadable: () => false,
+    }))
+    const { loadVideoDataset } = await import('./datasetLoader')
+    let err: unknown
+    try {
+      await loadVideoDataset(
+        makeDataset(),
+        {} as never,
+        {} as never,
+        false,
+        {} as never,
+        {} as never,
+      )
+    } catch (e) {
+      err = e
+    }
+    return { destroyed, err }
+  }
+
+  it('destroys the service it created when the load throws', async () => {
+    const { destroyed } = await loadAndCatch()
+    expect(destroyed).toBe(1)
+  })
+
+  it('still reports the failure to the caller', async () => {
+    const { err } = await loadAndCatch()
+    expect((err as Error).message).toBe('index unreadable')
   })
 })

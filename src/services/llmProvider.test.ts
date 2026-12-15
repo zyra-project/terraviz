@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { DocentConfig } from '../types'
 import { streamChat, checkAvailability } from './llmProvider'
@@ -114,6 +117,32 @@ describe('streamChat', () => {
     expect(chunks.some(c => c.type === 'error')).toBe(true)
   })
 
+  it("classifies the node's orbit refusal as feature_disabled", async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: vi.fn().mockResolvedValue(JSON.stringify({
+        error: 'feature_disabled', code: 'feature_disabled', feature: 'orbit', message: 'off',
+      })),
+    }))
+    const chunks: StreamChunk[] = []
+    for await (const chunk of streamChat([{ role: 'user', content: 'hi' }], [], testConfig)) chunks.push(chunk)
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'error', code: 'feature_disabled' }))
+  })
+
+  it('leaves any other 403 unclassified — Orbit may point at another provider', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ error: 'forbidden' })),
+    }))
+    const chunks: StreamChunk[] = []
+    for await (const chunk of streamChat([{ role: 'user', content: 'hi' }], [], testConfig)) chunks.push(chunk)
+    const error = chunks.find(c => c.type === 'error') as { code?: string } | undefined
+    expect(error).toBeTruthy()
+    expect(error?.code).toBeUndefined()
+  })
+
   it('sends Authorization header when API key is set', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -137,6 +166,44 @@ describe('streamChat', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const gen = streamChat([{ role: 'user', content: 'hi' }], [], testConfig)
+    for await (const _ of gen) { /* consume */ }
+
+    const [, opts] = fetchMock.mock.calls[0]
+    expect(opts.headers.Authorization).toBeUndefined()
+  })
+
+  it('trims whitespace off the API key before it becomes a header', async () => {
+    // The key is stored verbatim (localStorage or the OS keychain);
+    // this is the one place it is normalised. A trailing newline
+    // makes fetch reject the header outright, and a trailing space
+    // reaches the provider as a key it does not recognise.
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      body: makeSSEStream(['data: [DONE]']),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const gen = streamChat(
+      [{ role: 'user', content: 'hi' }],
+      [],
+      { ...testConfig, apiKey: '  sk-test-123\n' },
+    )
+    for await (const _ of gen) { /* consume */ }
+
+    const [, opts] = fetchMock.mock.calls[0]
+    expect(opts.headers.Authorization).toBe('Bearer sk-test-123')
+  })
+
+  it('treats a whitespace-only API key as no key', async () => {
+    // Otherwise the request carries a `Bearer ` header with nothing
+    // after it, which a local no-auth provider rejects outright.
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      body: makeSSEStream(['data: [DONE]']),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const gen = streamChat([{ role: 'user', content: 'hi' }], [], { ...testConfig, apiKey: '   ' })
     for await (const _ of gen) { /* consume */ }
 
     const [, opts] = fetchMock.mock.calls[0]

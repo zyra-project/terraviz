@@ -1,19 +1,58 @@
-import { describe, expect, it, vi } from 'vitest'
-import { renderToursPage } from './tours'
-import type { TourListItem } from '../../tourAuthoring/api'
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
 
-/** Minimal `/me` fetch stub returning the given role. */
-function meFetch(role: string) {
-  return vi.fn(async () => ({
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderToursPage, type ToursPageOptions } from './tours'
+import { fetchFeatures, resetFeaturesCache } from '../features'
+import type { TourListItem } from '../../tourAuthoring/api'
+import { until } from '../../../test-utils'
+import { meFetch } from '../test-helpers'
+
+/** A 200 JSON response — as much of `Response` as `publisherGet` reads. */
+function jsonResponse(body: unknown): Response {
+  return {
     ok: true,
     status: 200,
     type: 'basic',
-    json: async () => ({ role }),
-    text: async () => JSON.stringify({ role }),
-  }) as unknown as Response)
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response
 }
 
-const flush = () => new Promise<void>(r => setTimeout(r, 0))
+/**
+ * `renderToursPage` with the `/me` role gate stubbed (as `role`) and
+ * waited for. Every test renders through this so none ends with the
+ * gate's read still in flight. Unstubbed, that read went to happy-dom's
+ * default origin (`http://localhost:3000`), and its failure was logged
+ * after the test had finished — on a loaded machine late enough to race
+ * the worker's teardown (`Closing rpc while "onUserConsoleLog" was
+ * pending`), failing a run whose tests all passed.
+ */
+async function render(
+  content: HTMLElement,
+  // `fetchFn` is the `/me` stub this wrapper owns; pass `role` instead.
+  options: Omit<ToursPageOptions, 'fetchFn'>,
+  role = 'author',
+): Promise<ReturnType<typeof meFetch>> {
+  const me = meFetch(role)
+  await renderToursPage(content, { ...options, fetchFn: me.fetchFn })
+  // `publisherGet` issues its fetch synchronously, so by now the gate
+  // has either started or been skipped — a list error never runs it.
+  if (me.calls() > 0) {
+    await until(me.gateDone, 'the /me role gate to read the role')
+  }
+  return me
+}
+
+// The page reads the node's feature toggles first, through a
+// module-level cache. Prime that cache from a stub (tours on) so the
+// read never leaves the test either.
+beforeEach(async () => {
+  resetFeaturesCache()
+  await fetchFeatures({
+    fetchFn: vi.fn(async () => jsonResponse({ features: { tours: true } })),
+  })
+})
 
 function makeTour(overrides: Partial<TourListItem> = {}): TourListItem {
   return {
@@ -35,7 +74,7 @@ function makeTour(overrides: Partial<TourListItem> = {}): TourListItem {
 describe('renderToursPage (tour/A → /G)', () => {
   it('renders the empty-state shell when the list is empty', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
@@ -46,31 +85,39 @@ describe('renderToursPage (tour/A → /G)', () => {
 
   it('hides the New-tour button for a reviewer (no content.create)', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
-      navigate: () => {},
-      createDraft: vi.fn(),
-      listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
-      fetchFn: meFetch('reviewer'),
-    })
-    await flush()
+    const me = await render(
+      content,
+      {
+        navigate: () => {},
+        createDraft: vi.fn(),
+        listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
+      },
+      'reviewer',
+    )
+    expect(me.calls()).toBe(1)
     expect(content.querySelector('.publisher-tour-new-btn')).toBeNull()
   })
 
   it('keeps the New-tour button for an author (content.create)', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
-      navigate: () => {},
-      createDraft: vi.fn(),
-      listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
-      fetchFn: meFetch('author'),
-    })
-    await flush()
+    const me = await render(
+      content,
+      {
+        navigate: () => {},
+        createDraft: vi.fn(),
+        listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
+      },
+      'author',
+    )
+    // The gate ran and finished (render waited on it), so the button
+    // surviving means the gate kept it, not that it hadn't decided yet.
+    expect(me.calls()).toBe(1)
     expect(content.querySelector('.publisher-tour-new-btn')).not.toBeNull()
   })
 
   it('renders a table of tours when the list has rows', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -95,7 +142,7 @@ describe('renderToursPage (tour/A → /G)', () => {
 
   it('shows per-status filter counts and filters rows in place', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -121,7 +168,7 @@ describe('renderToursPage (tour/A → /G)', () => {
   it('Edit / title link navigates to /?tourEdit=<id>', async () => {
     const content = document.createElement('div')
     const navigate = vi.fn()
-    await renderToursPage(content, {
+    await render(content, {
       navigate,
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -145,7 +192,7 @@ describe('renderToursPage (tour/A → /G)', () => {
         updated_at: '2026-05-21T20:30:00.000Z',
       },
     }))
-    await renderToursPage(content, {
+    await render(content, {
       navigate,
       createDraft,
       listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
@@ -161,7 +208,7 @@ describe('renderToursPage (tour/A → /G)', () => {
 
   it('surfaces a list-fetch error inline', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -184,7 +231,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     sessionStorage.clear()
     const content = document.createElement('div')
     const navigate = vi.fn()
-    await renderToursPage(content, {
+    await render(content, {
       navigate,
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -198,7 +245,7 @@ describe('renderToursPage (tour/A → /G)', () => {
 
   it('marks table headers with scope="col" for screen-reader navigation', async () => {
     const content = document.createElement('div')
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({
@@ -214,7 +261,7 @@ describe('renderToursPage (tour/A → /G)', () => {
   it('clears prior content (idempotent re-render)', async () => {
     const content = document.createElement('div')
     content.innerHTML = '<div class="stale">stale</div>'
-    await renderToursPage(content, {
+    await render(content, {
       navigate: () => {},
       createDraft: vi.fn(),
       listFn: vi.fn(async () => ({ tours: [], next_cursor: null })),
@@ -228,7 +275,7 @@ describe('renderToursPage (tour/A → /G)', () => {
       const content = document.createElement('div')
       const deleteFn = vi.fn(async () => ({ deleted_id: '01HX_T1' }))
       const confirm = vi.fn<(message: string) => boolean>(() => true)
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -254,7 +301,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     it('does not DELETE when the publisher cancels the confirm', async () => {
       const content = document.createElement('div')
       const deleteFn = vi.fn()
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -274,7 +321,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     it('surfaces a server error inline and keeps the row visible', async () => {
       const content = document.createElement('div')
       const deleteFn = vi.fn(async () => ({ error: 'Server error (500)' }))
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -301,7 +348,7 @@ describe('renderToursPage (tour/A → /G)', () => {
   describe('Retract (tour/G follow-up)', () => {
     it('shows a Retract button only on currently-published rows', async () => {
       const content = document.createElement('div')
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -330,7 +377,7 @@ describe('renderToursPage (tour/A → /G)', () => {
 
     it('renders the Retracted status badge for retracted rows', async () => {
       const content = document.createElement('div')
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -362,7 +409,7 @@ describe('renderToursPage (tour/A → /G)', () => {
         },
       }))
       const confirm = vi.fn<(message: string) => boolean>(() => true)
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -399,7 +446,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     it('does not retract when the publisher cancels the confirm', async () => {
       const content = document.createElement('div')
       const retractFn = vi.fn()
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({
@@ -426,7 +473,7 @@ describe('renderToursPage (tour/A → /G)', () => {
     it('surfaces a server error inline and leaves the row published', async () => {
       const content = document.createElement('div')
       const retractFn = vi.fn(async () => ({ error: 'Server error (500)' }))
-      await renderToursPage(content, {
+      await render(content, {
         navigate: () => {},
         createDraft: vi.fn(),
         listFn: vi.fn(async () => ({

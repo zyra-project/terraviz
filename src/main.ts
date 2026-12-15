@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Main application entry point
  *
@@ -5,8 +8,9 @@
  * No dataset param = just the default Earth globe
  */
 
+import { announcePolite, httpUrlOrNull } from './ui/domUtils'
 import { MapRenderer } from './services/mapRenderer'
-import { ViewportManager, type ViewLayout } from './services/viewportManager'
+import { ViewportManager, activePanelAnnouncement, type ViewLayout } from './services/viewportManager'
 
 // CSS entry point — all component styles imported in dependency order.
 // Vite bundles these into a single <link> in the production build.
@@ -14,12 +18,13 @@ import './styles/index.css'
 
 import { HLSService } from './services/hlsService'
 import { dataService, PreviewFetchError } from './services/dataService'
-import { formatDate, videoTimeToDate, dateToVideoTime, computeSiblingSyncCorrection, isSubDailyPeriod, getSunPosition, inferDisplayInterval } from './utils/time'
+import { formatDate, videoTimeToDate, dateToVideoTime, computeSiblingSyncCorrection, SIBLING_MIN_READY_STATE, SIBLING_HARD_SEEK_THRESHOLD_S, SIBLING_SEEK_EPS_S, verifySiblingTime, shownFrameTime, isSubDailyPeriod, getSunPosition, inferDisplayInterval } from './utils/time'
 import { logger } from './utils/logger'
 import type { AppState, VideoTextureHandle, TourFile, Dataset } from './types'
 
 // Extracted modules
 import { showBrowseUI, hideBrowseUI, collapseBrowseUI, notifyBrowseOpened, refreshBrowseNewSinceBadge } from './ui/browseUI'
+import { setHeroEnabled } from './ui/heroPanelUI'
 import { initDownloadUI } from './ui/downloadUI'
 import { initDownloadDialogUI } from './ui/downloadDialogUI'
 import { initPlaylistUI } from './ui/playlistUI'
@@ -30,17 +35,40 @@ import {
   onPlaybackChange as onPlaylistPlaybackChange,
   skipNext as skipNextPlaylistEntry,
 } from './services/playlistPlayback'
-import { updateMapControlsPosition } from './ui/mapControlsUI'
-import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton } from './ui/toolsMenuUI'
+import { initToolsMenu, syncToolsMenuState, syncToolsMenuLayout, pulseBrowseButton, seedPanelTerrain, syncTerrainToPrimary, syncTerrainButton, resetTerrain } from './ui/toolsMenuUI'
+import { closeOutputUI, initOutputUI, openOutputUI } from './ui/outputUI'
 import { openCreditsPanel } from './ui/creditsPanel'
-import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions } from './ui/chatUI'
+import { initChatUI, openChat, openChatSettings, notifyDatasetChanged, showChatTrigger, hideChatTrigger, closeChat, flushPendingGlobeActions, isOrbitAvailable, setOrbitAvailable, setRatingsEnabled, chatWouldCoverNotice, offerChat, yieldToNotice } from './ui/chatUI'
+import { startNodeFeaturesRead, watchForOrbitWithdrawal, type PendingNodeFeatures } from './services/nodeFeatures'
+import { SPLASH_TAGLINE_WAIT_MS, bindSplashTagline } from './ui/splashTagline'
+import { bindBrowseSubtitle } from './ui/browseSubtitle'
+import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
-import { initHelpUI, setActiveDataset as setHelpActiveDataset } from './ui/helpUI'
-import { showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
+import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights, type VolumeTerrain } from './ui/volumeControlsUI'
+import type { VolumeSpec } from './services/volumePass'
+import { volumeViewFor, type VolumeView } from './services/volumeView'
+import {
+  initAnalyzeUI,
+  openAnalyzeUI,
+  closeAnalyzeUI,
+  notifyAnalyzeDatasetChanged,
+  notifyAnalyzePlaybackSettled,
+} from './ui/analyzeUI'
+import { createPlaybackSettleWatcher } from './services/playbackSettle'
+import { registerAnalysisSource } from './services/docentAnalysisTools'
+import { buildHistogram } from './services/datasetStats'
+import { DEFAULT_DISPLAY, type ColorScaleDisplay } from './services/colorScaleDisplay'
+import { RENDER_ENCODING_DATA_LUMA } from './types/color-scale'
+import { initHelpUI, setActiveDataset as setHelpActiveDataset, setFeedbackEnabled as setHelpFeedbackEnabled } from './ui/helpUI'
+import { announceDisclosureBanner, showDisclosureBannerIfNeeded } from './ui/disclosureBanner'
 import {
   createFetchTransport,
   emit,
+  getPageOptOut,
   initSession,
+  optOutForPage,
+  pageOptOutFromBrowser,
   pauseForVrEntry,
   resumeForVrExit,
   setTransport,
@@ -50,22 +78,24 @@ import {
 } from './analytics'
 import {
   createPlaybackState, startPlaybackLoop, stopPlaybackLoop,
-  togglePlayPause, rewind, fastForward, stepFrame, onScrub,
-  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning,
+  togglePlayPause, rewind, fastForward, stepFrame, onScrub, handlePlaybackKey,
+  updatePlayButton, toggleCaptions, resetPlaybackState, initPlaybackPositioning, updatePlaybackPosition,
   seekToDate,
   checkSeekToDate,
   type PlaybackState,
 } from './ui/playbackController'
 import {
-  loadImageDataset, loadVideoDataset, displayDatasetInfo,
+  loadImageDataset, loadVideoDataset, displayDatasetInfo, openLegendModal,
   type EventNavResult,
 } from './services/datasetLoader'
 import { resolveRegion } from './data/regions'
 import type { PublicEvent } from './services/eventsService'
 import { TourEngine, type TourTelemetryMeta } from './services/tourEngine'
-import { showTourControls, hideTourControls, hideAllTourTextBoxes, hideAllTourImages, hideAllTourVideos, hideAllTourPopups, hideAllTourQuestions } from './ui/tourUI'
-import { initLegendForDataset, clearLegendCache, loadConfig } from './services/docentService'
+import { showTourControls, hideTourControls, tourRunning, toggleTourPlayback, hideAllTourTextBoxes, hideAllTourImages, hideAllTourVideos, hideAllTourPopups, hideAllTourQuestions } from './ui/tourUI'
+import { initLegendForDataset, clearLegendCache, loadConfig, readCurrentTime } from './services/docentService'
 import { isMobile, IS_MOBILE_NATIVE, getCloudTextureUrl } from './utils/deviceCapability'
+import { hasWebGL2 } from './utils/webglSupport'
+import { isPublisherPortalPath } from './utils/publisherPath'
 import { initDeepLinks } from './services/deepLinkService'
 import {
   buildDatasetPath,
@@ -91,9 +121,33 @@ import { initVrButton } from './ui/vrButton'
 import { flyToOnGlobe, isVrActive } from './services/vrSession'
 import type { VrDatasetTexture } from './services/vrScene'
 import { overlayOptionsFromDataset } from './services/datasetOverlayOptions'
+import { publishGlobeState } from './services/multiOutput/globeStateEvents'
+import {
+  displayForMirror,
+  operatorCameraFrom,
+  panelMirrorState,
+  playbackFrom,
+  primaryFrom,
+  sharedViewFrom,
+  toMirroredDataset,
+} from './services/multiOutput/mirrorState'
+import {
+  startMultiOutput,
+  type MultiOutputBootHandle,
+} from './services/multiOutput/bootMultiOutput'
+import {
+  createFullscreenController,
+  createIdleCursor,
+  createQuitHotkey,
+  resolveChromeHost,
+  restoreOnLaunch,
+  type FullscreenController,
+  type IdleCursor,
+} from './services/windowChrome'
 import { resolveFrameQuery } from './utils/frames'
 import { initTourAuthoring } from './ui/tourAuthoring'
 import { bootstrapI18n } from './i18n/bootstrap'
+import { t } from './i18n'
 import { formatProbeReading } from './services/datasetProbe'
 import { initUiScale } from './services/uiScaleService'
 import { initShaderSettings } from './services/shaderSettingsService'
@@ -110,6 +164,19 @@ import { maybeInitShaderTuner } from './ui/shaderTunerUI'
 // SSR-safe (the service no-ops when `document` is undefined).
 // See docs/WEB_CATALOG_FEATURES_PLAN.md §7.1.
 initUiScale()
+
+// Whether this page load reports nothing: `telemetry=` in the address
+// (the switch an embed code can carry), or the browser's Global Privacy
+// Control signal (src/analytics/pageOptOut.ts). Latched at module
+// evaluation, like the UI scale above, before any transport exists, so
+// nothing can be sent and anything already queued is dropped; the
+// emitter holds it for the rest of the page's life. The address
+// writers below keep `telemetry=` in both parts of the address anyway,
+// so the key a host set is still there after a reload.
+{
+  const pageOptOut = pageOptOutFromBrowser()
+  if (pageOptOut) optOutForPage(pageOptOut)
+}
 
 // Apply persisted shader settings (§7.2) — currently the specular-
 // strength preset. Contrast / saturation / bump are dev-tuned and
@@ -138,17 +205,14 @@ const LOADING_TEXTURE_RANGE = 70
 const LOADING_HIDE_DELAY_MS = 300
 
 /**
- * Drift (seconds of video time) beyond which `correctSiblingDrift`
- * hard-seeks a sibling instead of easing it back via a rate trim.
- * Smaller drift is corrected smoothly through `playbackRate` (see
- * `computeSiblingSyncCorrection`), so a hard seek — which interrupts
- * decode and flickers the panel (terraviz#229) — fires only for a real
- * desync (re-entry from out-of-range, a stall, or a scrub). The soft
- * rate trim keeps steady-state drift far below this, so on the Climate
- * Futures tour (≈2.8 model years per video second) the panels stay
- * visibly locked without per-frame seeking.
+ * How long to let a requested redraw land before a panel that is showing
+ * the wrong frame is reported as such.
+ *
+ * `needsUpdate` schedules a repaint, so the upload takes a frame or two.
+ * Generous next to that, and short enough to be imperceptible against
+ * the settle delay that precedes it.
  */
-const SIBLING_HARD_SEEK_THRESHOLD_S = 0.5
+const SIBLING_REPAIR_CONFIRM_MS = 120
 
 /**
  * Root application class that boots the WebGL globe, loads datasets,
@@ -164,6 +228,15 @@ const SIBLING_HARD_SEEK_THRESHOLD_S = 0.5
  * Slot 0 is always the first panel; the primary index (which slot
  * drives the playback transport UI) lives inside ViewportManager.
  */
+/** A 3D volume shown on a panel, and how it is drawn. */
+interface PanelVolume {
+  spec: VolumeSpec
+  title: string
+  /** The view it opened at, which Reset returns to and opacity is measured from. */
+  initialView: VolumeView
+  view: VolumeView
+}
+
 interface PanelState {
   dataset: Dataset | null
   hlsService: HLSService | null
@@ -174,10 +247,28 @@ interface PanelState {
    * loading into this panel. Used to compute `layer_unloaded.dwell_ms`.
    * Null when the panel is empty (default Earth). */
   loadedAt: number | null
+  /**
+   * Which dataset the panel's `image` / `hlsService` actually belongs to.
+   *
+   * Not the same question as `dataset`, which is assigned *before* the
+   * load is attempted and stays set when one fails, when one is still in
+   * flight, and for a `tour/json` row that never paints anything. The
+   * two disagreeing is what lets a mirrored frame carry one dataset's
+   * identity over another's pixels, so anything describing what is on
+   * screen must compare them rather than trusting `dataset` alone.
+   */
+  mediaDatasetId: string | null
 }
 
 function createPanelState(): PanelState {
-  return { dataset: null, hlsService: null, videoTexture: null, image: null, loadedAt: null }
+  return {
+    dataset: null,
+    hlsService: null,
+    videoTexture: null,
+    image: null,
+    loadedAt: null,
+    mediaDatasetId: null,
+  }
 }
 
 /** Map a dataset-load trigger to the analytics tour-source enum.
@@ -262,6 +353,21 @@ class InteractiveSphere {
   /** Per-panel dataset state (one entry per active viewport). */
   private panelStates: PanelState[] = []
 
+  /** The data notice strip, the info panel's first child, and the mode
+   *  last asked of the panel (`setInfoPanelMode`), which a change of
+   *  what the panels show applies again. Its announcements are held
+   *  while the loading screen is up, which it is from the first paint,
+   *  and released as the screen fades (`setLoading`). */
+  private readonly noticeStrip = createDataNoticeStrip({
+    held: true,
+    // The visitor opening the notice's text under Orbit closes Orbit,
+    // where Orbit no longer fits above it.
+    onToggle: (expanded) => { if (expanded) yieldToNotice() },
+  })
+  private infoPanelRequested: InfoPanelMode = 'hidden'
+  /** Stops measuring the tour's controls for the strip's dock. */
+  private stopTourDockWatch: (() => void) | null = null
+
   /** Listener attached to the primary video for sibling sync. */
   private primaryVideoSyncListeners: Array<{ event: string; handler: EventListener }> = []
   private primaryVideoSyncTarget: HTMLVideoElement | null = null
@@ -279,6 +385,46 @@ class InteractiveSphere {
    * when autoplay is blocked or a stream is briefly unplayable.
    */
   private siblingOutOfRange: boolean[] = []
+  /**
+   * The primary's true instant behind the shared time label, or `null`
+   * when the label is asserting nothing. Stashed by
+   * `updateVideoTimeLabel` as it formats, so `verifySiblingTimes` checks
+   * panels against the position actually on screen rather than
+   * re-deriving one that could differ. Unsnapped on purpose — see
+   * `verifySiblingTime`.
+   */
+  private assertedLabelDate: Date | null = null
+  /** Per-slot record of which siblings currently carry a time notice,
+   *  so clearing them while playing costs one array scan and no DOM. */
+  private siblingTimeNoticed: boolean[] = []
+  /**
+   * Per-slot abort handle for an armed `seeked`-driven texture upload.
+   *
+   * Non-null means one is already armed, so a second seek in the same
+   * frame does not stack another listener. Aborting both removes the
+   * listener and clears that state in one step, which matters because
+   * the two must never disagree: a slot left marked armed after its
+   * video is gone can never arm again, and would silently lose the
+   * upload-on-seek fix for the rest of the session.
+   */
+  private siblingSeekUploads: Array<AbortController | null> = []
+  /** Pending re-check after a repair attempt — see `verifySiblingTimes`. */
+  private siblingRepairTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * The multi-monitor output link (`docs/MULTI_MONITOR_PLAN.md` §3).
+   *
+   * Desktop-only and inert on web — the gate is inside
+   * `startMultiOutput`, which returns a shared no-op handle there.
+   * Held as a field only so `dispose()` can detach it.
+   */
+  private multiOutput: MultiOutputBootHandle | null = null
+
+  /**
+   * Fullscreen + decorations for this window (§3.6). Held so the Tools
+   * menu can read the state and `dispose()` can detach the F11 handler.
+   */
+  private fullscreen: FullscreenController | null = null
+  private idleCursor: IdleCursor | null = null
 
   /**
    * Convenience getter returning the primary viewport's renderer.
@@ -310,6 +456,28 @@ class InteractiveSphere {
   private viewPrefs: ViewPreferences = loadViewPreferences()
 
   /**
+   * The data-encoded viewing transform, shared by every panel.
+   *
+   * Session-scoped rather than persisted: a palette or threshold is
+   * chosen against the field in front of you, and silently re-applying
+   * last week's threshold to a different dataset would hide data with
+   * no visible cause. It does survive dataset and layout changes within
+   * a session, which is the span over which a viewer is comparing.
+   */
+  private colorScaleDisplay: ColorScaleDisplay = DEFAULT_DISPLAY
+  /** The 3D volume on each panel that shows one, by slot
+   *  (`docs/VOLUMETRIC_DATA_PLAN.md` Part 4). Only the dev fixture sets
+   *  one until a volume dataset can be published (Phase 3). */
+  private panelVolumes = new Map<number, PanelVolume>()
+  /** Each volume panel's chip, the element focus returns to when the
+   *  3D view controls close; rebuilt with the legends. */
+  private volumeChips = new Map<number, HTMLElement>()
+  /** The panel the open 3D view controls belong to: they act on its
+   *  renderer, so they close when it goes. */
+  private volumeControlsSlot: number | null = null
+
+
+  /**
    * Which slot's dataset the info panel currently displays.
    *
    * - `null` → follow the primary. The info panel re-renders whenever
@@ -329,7 +497,15 @@ class InteractiveSphere {
    * catalog, and either load a URL-specified dataset or show the default
    * Earth with the browse panel.
    */
-  async initialize(): Promise<void> {
+  async initialize(nodeFeatures: PendingNodeFeatures = startNodeFeaturesRead()): Promise<void> {
+    // This node's feature toggles, of which boot needs one: whether
+    // Orbit is offered at all. Started before the i18n bootstrap (see
+    // the DOMContentLoaded handler) so it overlaps everything up to
+    // here, and read outside the `try` because both outcomes of it need
+    // the answer: the chat is set up inside, and the deep links after
+    // the `catch` can open the panel even when boot failed. `settle`
+    // never rejects and bounds its own wait (all-enabled past it).
+
     try {
       this.setLoading(true)
       this.setLoadingStatus('Starting up\u2026', 5)
@@ -364,20 +540,57 @@ class InteractiveSphere {
         onLayoutChange: (newCount, oldCount) => this.onViewportLayoutChange(newCount, oldCount),
         onPrimaryChange: (newIdx, oldIdx) => this.onViewportPrimaryChange(newIdx, oldIdx),
         getLayerIdForSlot: (slot) => this.panelStates[slot]?.dataset?.id ?? null,
+        onAutoRotateStopped: () => syncToolsMenuState({ autoRotate: false }),
+        // The volume chip gives the terrain's factor while terrain is on.
+        onTerrainChange: (slot) => this.terrainChanged(slot),
       })
       // Parallel per-panel dataset state, one entry per viewport.
       this.panelStates = Array.from({ length: this.viewports.getPanelCount() }, createPanelState)
       const primary = this.viewports.getPrimary()
       if (!primary) throw new Error('Viewport manager failed to create a primary renderer')
+      // Mirror globe state to any multi-monitor outputs. Returns
+      // synchronously, so the subscription is installed before the
+      // first dataset load below can publish; opening the IPC link and
+      // spawning windows wait for the operator to add an output, so
+      // until then this costs a listener and nothing else.
+      //
+      // Ahead of `initToolsMenu` because the menu decides whether to
+      // render its Outputs entry while it builds its markup, and that
+      // decision reads `available` off this handle.
+      this.multiOutput = startMultiOutput({
+        // The control window's own contribution to the machine's
+        // decoder budget. Every panel is a window that can hold a
+        // video, and `maxVideoPanels()` — which the manager seeds from
+        // — answers per window, so nothing but this can tell it that
+        // four globes and an output are five decoders on one GPU.
+        controlPanels: () => this.viewports.getPanelCount(),
+      })
+      initOutputUI({ manager: () => this.multiOutput?.ready ?? Promise.resolve(null) })
+      // Outputs follow the primary globe's camera (§3, rung 7). After
+      // `startMultiOutput` so the subscription that forwards this is
+      // already installed, and before the first dataset load below.
+      this.bindOperatorCamera()
+      // Window chrome (§3.6). Built before the Tools menu because the
+      // menu reads the fullscreen state while it builds its markup —
+      // the same reason `startMultiOutput` runs first, and why the
+      // desktop host defers its Tauri import rather than being awaited.
+      this.initWindowChrome()
       initToolsMenu(this.viewports, {
         onSetLayout: (layout) => this.viewports.setLayout(layout),
         onOpenBrowse: () => this.openBrowsePanel(),
         onOpenOrbitSettings: () => openChatSettings(),
         onOpenCredits: (trigger) => openCreditsPanel(this.viewports, trigger),
+        // Desktop-only: on web `startMultiOutput` hands back the shared
+        // inert handle, this is `undefined`, and the menu renders no
+        // Outputs section at all.
+        onOpenOutputs: this.multiOutput.available
+          ? (trigger) => { openOutputUI(trigger) }
+          : undefined,
         onToggleDatasetInfo: (visible) => this.setDatasetInfoVisible(visible),
         onToggleLegend: (visible) => this.setLegendVisible(visible),
         announce: (msg) => this.announce(msg),
         getCurrentDataset: () => this.appState.currentDataset ?? null,
+        fullscreen: this.fullscreen ?? undefined,
       })
       // Catalog ↔ sphere tab control — only becomes visible when
       // `?catalog=true` is in the URL (see the show/hide calls in
@@ -401,6 +614,86 @@ class InteractiveSphere {
       // safe on desktop too; the opener affordances are the gate.
       initDownloadDialogUI({ announce: (msg) => this.announce(msg) })
       initHelpUI()
+      // Statistics over the frame on screen (§A3). Reads through the
+      // primary panel, which is the one the info panel, playback and
+      // the value readout all already follow — analysing a globe the
+      // user is not driving would be a different feature.
+      //
+      // The frame, the title and the notice all come from the dataset
+      // whose pixels are on the primary panel (`analysedDataset`), so an
+      // export cannot put one dataset's notice, or none, on another's
+      // numbers: after a failed load the panel still holds the previous
+      // picture under the requested row.
+      initAnalyzeUI({
+        frame: () => (this.analysedDataset() ? this.viewports.getPrimary()?.analysisFrame() ?? null : null),
+        visibleBounds: () => this.viewports.getPrimary()?.visibleBounds() ?? null,
+        display: () => this.colorScaleDisplay,
+        datasetTitle: () => this.analysedDataset()?.title ?? null,
+        dataNotice: () => this.analysedDataset()?.dataNotice ?? null,
+        datasetId: () => this.appState.currentDataset?.id ?? null,
+        // Primary panel only, matching the probe readout: `probeValueAt`
+        // is a MapRenderer method rather than part of the GlobeRenderer
+        // interface, so a transect on a secondary panel would have
+        // nothing to sample. Named as a constraint in
+        // `docs/DATA_ANALYSIS_PLAN.md` rather than worked around here.
+        transect: () => {
+          const primary = this.viewports.getPrimary()
+          if (!primary) return null
+          return {
+            begin: (onChange) => primary.beginTransect(onChange),
+            progress: () => primary.transectProgress(),
+            clear: () => primary.clearTransect(),
+          }
+        },
+        regionOutline: () => {
+          const primary = this.viewports.getPrimary()
+          if (!primary) return null
+          return {
+            show: (bounds) => primary.showRegionOutline(bounds),
+            clear: () => primary.clearRegionOutline(),
+          }
+        },
+        contours: () => {
+          const primary = this.viewports.getPrimary()
+          if (!primary) return null
+          return {
+            show: (levels) => primary.showContours(levels),
+            clear: () => primary.clearContours(),
+          }
+        },
+        // The same label Orbit's tool results are stamped with, so the
+        // panel and an Orbit answer can never name different frames for
+        // the same measurement.
+        frameTime: () => readCurrentTime(),
+        // Identity, not display. `readCurrentTime` reads the *label*,
+        // which is snapped to the display interval and hidden outright
+        // for a dataset without start/end times — useless for telling
+        // whether the frame moved. This is the video playhead, the same
+        // value the luma sampler keys its snapshot cache on.
+        frameId: () => this.viewports.getPrimary()?.currentFrameId() ?? null,
+      })
+      // The same frame, reachable from Orbit's tool executors (§A6).
+      // Registered rather than passed down: `processMessage` already
+      // takes eight positional arguments, and the panel's own seam is
+      // established as a registration too. Reads the primary panel for
+      // the same reason the panel does.
+      registerAnalysisSource({
+        frame: () => this.viewports.getPrimary()?.analysisFrame() ?? null,
+        visibleBounds: () => this.viewports.getPrimary()?.visibleBounds() ?? null,
+        datasetTitle: () => this.appState.currentDataset?.title ?? null,
+        // Deliberately the renderer's own probe rather than a second
+        // read of `analysisFrame()`. The point is to ask a different
+        // path the same question: this is the call the hover readout
+        // makes, with the renderer's probe source and bounding box, so
+        // if it and the snapshot have drifted apart the cross-check
+        // sees it. Reading the frame again here would agree with
+        // itself and prove nothing.
+        probeAt: (lat, lon) => {
+          const reading = this.viewports.getPrimary()?.probeValueAt(lat, lon)
+          if (!reading) return null
+          return { value: reading.value, noData: reading.noData === true }
+        },
+      })
       // Playlists — mount the manager panel host and wire the
       // playback state machine to the regular loadDataset flow.
       // hasTourOnLoad probes dataset metadata so the playback
@@ -430,8 +723,14 @@ class InteractiveSphere {
       // after the user dismisses it. Skipped inside an embed — the
       // host page owns consent, and a privacy banner popping up in a
       // third-party iframe is both wrong and intrusive (§J of
-      // `docs/WORDPRESS_INTEGRATION_PLAN.md`).
-      if (!embedModeActive) showDisclosureBannerIfNeeded()
+      // `docs/WORDPRESS_INTEGRATION_PLAN.md`). The host's means of
+      // exercising it is `telemetry=0` in the embed code, and the
+      // visitor's is Global Privacy Control (pageOptOut.ts). Skipped
+      // too on any page that reports nothing for either reason: the
+      // notice describes what is collected, and here nothing is, so it
+      // would mislead. It shows on the next visit without that reason,
+      // since nothing marks it seen.
+      if (!embedModeActive && !getPageOptOut()) showDisclosureBannerIfNeeded()
       // Telemetry transport — skipped entirely when the compile-time
       // flag is off (telemetry-free builds) and when console mode
       // is on (dev convenience: events log locally, no POSTs).
@@ -440,36 +739,30 @@ class InteractiveSphere {
       }
       logger.info('[App] Using MapLibre renderer (layout: %s)', initialLayout)
 
-      // Wire up lat/lng display (bind to primary; secondary panels don't
-      // update the display — it follows the primary's mousemove)
-      const latlngEl = document.getElementById('latlng-display')
-      if (latlngEl) {
-        primary.setLatLngCallbacks(
-          (lat: number, lng: number) => {
-            const ns = lat >= 0 ? 'N' : 'S'
-            const ew = lng >= 0 ? 'E' : 'W'
-            const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-            // A data-encoded dataset can also say what the value
-            // *is* here. Everything else reports coordinates only,
-            // exactly as before.
-            const reading = primary.probeValueAt(lat, lng)
-            latlngEl.textContent = reading
-              ? `${coords} · ${formatProbeReading(reading)}`
-              : coords
-            latlngEl.classList.remove('hidden')
-          },
-          () => {
-            latlngEl.classList.add('hidden')
-          }
-        )
-      }
+      // The lat/lng display follows the primary panel's pointer, and
+      // moves with promotion (`onViewportPrimaryChange`).
+      this.bindLatLngReadout()
 
       // Fetch datasets, then load from URL if specified
       this.setLoadingStatus('Loading datasets\u2026', 30)
       await this.loadDatasets()
 
-      // Initialize digital docent chat (available on all views)
-      this.initChat()
+      // Initialize digital docent chat (available on all views) —
+      // unless this node turned Orbit off, decided here, before
+      // anything below can show the trigger or open the panel. The
+      // "Right now" hero's switch is applied at the same point, for
+      // the same reason: every path below may show the browse panel,
+      // which renders the hero. So is `feedback`, which takes the
+      // Help panel's Feedback tab and Orbit's reply ratings away:
+      // the server discards both while it is off, and a form that
+      // thanks a visitor for a report nobody will read is worse than
+      // no form. Ratings are switched before the chat is built, so no
+      // reply is ever drawn with them.
+      const features = await nodeFeatures.settle()
+      setHeroEnabled(features.hero)
+      setHelpFeedbackEnabled(features.feedback)
+      setRatingsEnabled(features.feedback)
+      this.initChat(features.orbit)
 
       // Tour-authoring dock — mounts only when the URL carries
       // `?tourEdit=<id>`. Phase 3pt/A. Idempotent; the dock owns
@@ -553,7 +846,7 @@ class InteractiveSphere {
             onSelectDataset: (id) => this.selectDatasetFromBrowse(id),
             announce: (msg) => this.announce(msg),
             isMobile: this.isMobile,
-            onOpenChat: (query) => this.openChatWithQuery(query),
+            onOpenChat: this.browseOpenChat(),
           })
           collapseBrowseUI()
           if (!catalogModeActive) pulseBrowseButton()
@@ -583,7 +876,7 @@ class InteractiveSphere {
           onSelectDataset: (id) => this.selectDatasetFromBrowse(id),
           announce: (msg) => this.announce(msg),
           isMobile: this.isMobile,
-          onOpenChat: (query) => this.openChatWithQuery(query),
+          onOpenChat: this.browseOpenChat(),
         })
         // No collapse, no hide, no pulse \u2014 the browse panel is
         // the visible surface, not an overlay competing with the
@@ -610,8 +903,20 @@ class InteractiveSphere {
             primary.loadDefaultEarthMaterials((f: number) => { earthFraction = f; updateProgress() }),
             primary.loadCloudOverlay(cloudUrl, (f: number) => { cloudFraction = f; updateProgress() })
           ])
-          const sun = getSunPosition(new Date())
-          primary.enableSunLighting(sun.lat, sun.lng)
+          // Only if the globe is still bare. `enableSunLighting` clears
+          // the dataset texture and the probe source by design — that
+          // is how unloading returns to the plain Earth — so firing it
+          // here after a dataset has already been loaded wipes that
+          // dataset off the globe and silently kills its value readout.
+          //
+          // The window is real whenever these two textures are slow or
+          // unreachable: they are large external assets, and the
+          // catalog can be ready long before them. The dataset is the
+          // thing the visitor asked for; the day/night look is not.
+          if (!this.panelStates.some(p => p?.dataset)) {
+            const sun = getSunPosition(new Date())
+            primary.enableSunLighting(sun.lat, sun.lng)
+          }
         } catch (err) {
           logger.warn('[App] Earth material loading failed — continuing without day/night overlay:', err)
         }
@@ -633,7 +938,7 @@ class InteractiveSphere {
           onSelectDataset: (id) => this.selectDatasetFromBrowse(id),
           announce: (msg) => this.announce(msg),
           isMobile: this.isMobile,
-          onOpenChat: (query) => this.openChatWithQuery(query),
+          onOpenChat: this.browseOpenChat(),
         })
         if (this.viewports.getPanelCount() > 1) {
           collapseBrowseUI()
@@ -645,6 +950,21 @@ class InteractiveSphere {
     } catch (error) {
       this.setLoading(false)
       this.setError(error instanceof Error ? error.message : 'Unknown error')
+    }
+
+    // A boot that failed before `initChat` still owes the Orbit, hero
+    // and feedback decisions: the deep links below can open the panel,
+    // show the trigger or reveal the browse panel, and the Help panel
+    // is wired before the catalog load that failed — the moment a
+    // visitor most wants to report a bug is the one a node with
+    // feedback off must not offer a form for. Idempotent when the try
+    // block already applied them.
+    const settledFeatures = await nodeFeatures.settle()
+    setHeroEnabled(settledFeatures.hero)
+    if (!settledFeatures.orbit) setOrbitAvailable(false)
+    if (!settledFeatures.feedback) {
+      setHelpFeedbackEnabled(false)
+      setRatingsEnabled(false)
     }
 
     // Phase 5: listen for deep links unconditionally so the app can
@@ -683,6 +1003,125 @@ class InteractiveSphere {
         this.runUrlLoadUiSync()
       },
       openChatWithQuery: (query) => this.openChatWithQuery(query),
+      chatWouldCoverNotice,
+      // Said after the notice, which the loading screen may still be
+      // holding: the offer is news about Orbit, the notice comes first.
+      offerChatWithQuery: (query) => offerChat(query, (say) => this.noticeStrip.afterRelease(say)),
+    })
+
+    // Dev server only: `?volumeFixture` puts a synthetic smoke volume on
+    // the primary globe through the path a volume dataset will take
+    // (Phase 2 of docs/VOLUMETRIC_DATA_PLAN.md), and `?volumeFixture=limb`
+    // instead parks the camera so its columns rise past the northern
+    // limb, against the stars. Last in boot, so no boot-time camera move
+    // undoes the framing; dead in a production build, which therefore
+    // carries no fixture.
+    if (import.meta.env.DEV) {
+      const fixtureView = new URLSearchParams(window.location.search).get('volumeFixture')
+      if (fixtureView !== null) {
+        void import('./services/volumeFixture').then(({ buildVolumeFixture }) => {
+          const fixture = buildVolumeFixture()
+          const limb = fixtureView === 'limb'
+          const renderer = this.showVolume(
+            this.viewports.getPrimaryIndex(),
+            { layout: fixture.layout, scale: fixture.scale },
+            'Synthetic smoke (dev fixture)', // i18n-exempt: dev-server-only fixture
+            { frame: !limb },
+          )
+          renderer?.addVolumeFrame(fixture.plane)
+          // As a dataset load does, so the volume's corner is in view.
+          collapseBrowseUI()
+          if (limb) renderer?.getMap()?.jumpTo({ center: [-100, -45], zoom: 0.8, pitch: 0 })
+        }, (e) => logger.warn('[main] volume fixture did not load:', e))
+      }
+    }
+  }
+
+  /**
+   * Show a 3D volume on a panel, framed at about 50° pitch unless the
+   * viewer has already tilted (`MapRenderer.frameVolume`). It opens at
+   * its layout's view, or joins at the view on screen when another
+   * panel already shows a volume, since the controls change every
+   * volume at once (`openVolumeControlsFor`).
+   */
+  private showVolume(
+    slot: number,
+    spec: VolumeSpec,
+    title: string,
+    options: { frame?: boolean } = {},
+  ): MapRenderer | null {
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!renderer) return null
+    const initialView = volumeViewFor(spec.layout)
+    const showing = [...this.panelVolumes.entries()].find(([s]) => s !== slot)?.[1]
+    const view = showing ? { ...showing.view } : { ...initialView }
+    this.panelVolumes.set(slot, { spec, title, initialView, view })
+    renderer.setVolume(spec, view)
+    // Disclosure first, so the chip never depends on the camera.
+    this.refreshPanelLegends()
+    if (options.frame !== false) renderer.frameVolume(spec.layout.box)
+    return renderer
+  }
+
+  /**
+   * The 3D view controls for a panel's volume. A change goes to every
+   * panel showing a volume, as the colour controls' does to every
+   * globe: two volumes at different exaggerations side by side mislead.
+   * The tilt moves this panel's camera, which the others follow.
+   */
+  private openVolumeControlsFor(slot: number): void {
+    const volume = this.panelVolumes.get(slot)
+    const renderer = this.viewports.getRendererAt(slot)
+    if (!volume || !renderer) return
+    this.volumeControlsSlot = slot
+    openVolumeControls({
+      view: volume.view,
+      baseDensityPerKm: volume.initialView.densityPerKm,
+      initialView: volume.initialView,
+      tilted: () => renderer.isTilted(),
+      onTiltChange: (listener) => renderer.onTiltChange(listener),
+      onChange: (view) => {
+        for (const [s, v] of this.panelVolumes) {
+          v.view = { ...view }
+          this.viewports.getRendererAt(s)?.setVolumeView(view)
+        }
+        this.refreshPanelLegends({ volumeViewOnly: true })
+      },
+      onTilt: (tilted) => renderer.setTilted(tilted),
+      returnFocus: () => this.volumeChips.get(slot) ?? null,
+      terrain: () => this.volumeTerrain(slot),
+    })
+  }
+
+  /** The 3D terrain under a panel's volume, for its chip and controls:
+   *  the factor the panel's globe draws terrain at (the other half of
+   *  the vertical scale), and whether the volume's floor stands on it,
+   *  which only a volume with a surface tile's does; the chip says
+   *  when one does not (open question 15). */
+  private volumeTerrain(slot: number): VolumeTerrain {
+    return {
+      factor: this.viewports.getRendererAt(slot)?.terrainExaggeration() ?? 0,
+      lifted: !!this.panelVolumes.get(slot)?.spec.layout.surfaceTile,
+    }
+  }
+
+  private terrainRefreshQueued = false
+
+  /** A panel's terrain turned on or off. Only a panel showing a volume
+   *  has a chip that says so, and the Tools menu turns every panel's
+   *  terrain in one loop, so the refresh waits for the loop to end and
+   *  runs once. */
+  private terrainChanged(slot: number): void {
+    // The Tools button reports the primary. A press has already set it,
+    // so this matters for a change nobody pressed for: the primary
+    // losing its graphics, which stops terrain being drawn.
+    if (this.viewports.getPrimaryIndex() === slot) syncTerrainButton(this.viewports)
+    if (!this.panelVolumes.has(slot) || this.terrainRefreshQueued) return
+    this.terrainRefreshQueued = true
+    queueMicrotask(() => {
+      this.terrainRefreshQueued = false
+      this.refreshPanelLegends({ volumeViewOnly: true })
+      refreshVolumeControls()
     })
   }
 
@@ -708,7 +1147,6 @@ class InteractiveSphere {
     showChatTrigger()
     const dataset = this.appState.currentDataset
     if (dataset) {
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -779,8 +1217,9 @@ class InteractiveSphere {
       const previewId = dataService.getDatasetById(previewRef)?.id ?? previewRef
       if (previewId === id) return
     }
-    const next = buildDatasetPath(dataService.getDatasetById(id) ?? { id }, search)
-    if (next === `${window.location.pathname}${search}`) return
+    const hash = window.location.hash
+    const next = buildDatasetPath(dataService.getDatasetById(id) ?? { id }, search, hash)
+    if (next === `${window.location.pathname}${search}${hash}`) return
     if (mode === 'push') {
       window.history.pushState({}, '', next)
     } else {
@@ -789,9 +1228,10 @@ class InteractiveSphere {
   }
 
   /** Reset the address bar to the no-dataset form, keeping whatever
-   *  mode the visitor arrived in (`?catalog=true`, `?embed=1`). */
+   *  mode the visitor arrived in (`?catalog=true`, `?embed=1`) and the
+   *  part after `#`. */
   private clearDatasetUrl(mode: 'push' | 'replace'): void {
-    const next = buildNoDatasetPath(window.location.pathname, window.location.search)
+    const next = buildNoDatasetPath(window.location.pathname, window.location.search, window.location.hash)
     if (mode === 'push') {
       window.history.pushState({}, '', next)
     } else {
@@ -963,7 +1403,7 @@ class InteractiveSphere {
     // the whole async body in try/finally so the overlay always
     // clears on the slot we pinned — even if the load throws and
     // even if the user promotes a different panel mid-flight.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     try {
       if (dataset.format === 'tour/json') {
@@ -983,8 +1423,17 @@ class InteractiveSphere {
         return
       } else if (dataService.isImageDataset(dataset)) {
         const img = await loadImageDataset(dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks)
+        // Recorded before the generation check: the loader paints before
+        // it returns, so this picture is on the panel even when a newer
+        // load has started since, until that one replaces it. Not on a
+        // panel an unload has cleared, though: the unload clears its
+        // dataset at once and wipes the picture after.
+        const panelNow = this.panelStates[targetSlot]
+        if (panelNow?.dataset && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
+          panelNow.image = img
+          this.setPanelMedia(targetSlot, dataset.id)
+        }
         if (gen !== this.loadGeneration) return
-        if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = img
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'image', Date.now() - loadStartWall)
       } else if (dataService.isVideoDataset(dataset)) {
         // Clear any previously-cached image element for this slot —
@@ -1002,7 +1451,7 @@ class InteractiveSphere {
           result.hlsService.destroy()
           return
         }
-        this.storePanelVideoResult(targetSlot, result)
+        this.storePanelVideoResult(targetSlot, result, dataset.id)
         this.attachPrimaryVideoSync()
         this.doStartPlaybackLoop()
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'hls', Date.now() - loadStartWall)
@@ -1018,7 +1467,7 @@ class InteractiveSphere {
     }
 
     // Fetch and cache the legend image; generate a text description for non-vision mode.
-    initLegendForDataset(dataset, loadConfig())
+    this.primeOrbitLegend(dataset)
 
     // Auto-start a tour if the dataset has one associated via runTourOnLoad.
     // Skip if a tour is already running (the tour engine triggered this load).
@@ -1058,6 +1507,35 @@ class InteractiveSphere {
     }
   }
 
+  /**
+   * Tells the Analyze panel when the globe has stopped on a frame.
+   *
+   * Reads the transport rather than subscribing to it, because the
+   * playback loop below already runs every frame and a second
+   * requestAnimationFrame on a page whose performance story is a WebGL
+   * globe would be a poor trade for a signal that only matters when
+   * nothing is moving. `playbackSettle` owns the decision about what
+   * counts as settled; this only supplies the sample.
+   *
+   * A missing video is reported as `paused` with no playhead — an image
+   * dataset has nothing to settle on, and the detector treats that as
+   * "forget where you were" rather than as a still frame.
+   */
+  private readonly playbackSettle = createPlaybackSettleWatcher(
+    () => {
+      const video = this.hlsService?.getVideo() ?? null
+      return video
+        ? { playhead: video.currentTime, paused: video.paused, seeking: video.seeking }
+        : { playhead: null, paused: true }
+    },
+    () => {
+      notifyAnalyzePlaybackSettled()
+      // The transport has stopped on a frame, so every sibling's
+      // position is finally stable enough to be worth reading back.
+      this.verifySiblingTimes()
+    },
+  )
+
   /** Start the requestAnimationFrame playback loop that syncs the scrubber, time label, and auto-loop. */
   private doStartPlaybackLoop(): void {
     startPlaybackLoop(
@@ -1071,7 +1549,22 @@ class InteractiveSphere {
       // master clock; siblings are kept in temporal lockstep here
       // rather than free-running on a once-set playbackRate (which
       // integrates duration-imprecision error into visible drift).
-      () => this.correctSiblingDrift(),
+      () => {
+        this.correctSiblingDrift()
+        // Beside the drift correction, never inside it: that method
+        // returns early while the primary is paused, and a paused
+        // primary is exactly the state an output must be told about.
+        this.publishPlaybackMirror()
+        // Any time notice describes a settled frame; once the playhead
+        // is moving again it describes nothing. correctSiblingDrift has
+        // already returned above unless the primary is playing.
+        if (this.primaryVideoSyncActive) this.clearSiblingTimeNoticesWhileMoving()
+        // Cheap on every frame — a comparison and a subtraction — and it
+        // has to be sampled at frame rate to know when the playhead
+        // stopped. The loop already treats a throw here as something to
+        // log and survive, and the watcher swallows its own.
+        this.playbackSettle.tick(performance.now())
+      },
     )
   }
 
@@ -1139,9 +1632,10 @@ class InteractiveSphere {
     this.renderInfoPanel()
     this.refreshPanelLegends()
 
-    // On small screens, hide the info panel during tours to reduce clutter
+    // On small screens, hide the info panel during tours to reduce
+    // clutter. A data notice stays, as the strip alone.
     if (window.innerWidth <= 768) {
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     // Show playback controls so users can scrub through time-series data
@@ -1152,7 +1646,7 @@ class InteractiveSphere {
 
     // Per-panel loading indicator so the user sees "Loading…" on the
     // target globe instead of a confusing Blue Marble intermediate.
-    this.viewports.setPanelLoading(targetSlot, true, `Loading ${dataset.title}\u2026`)
+    this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
     // The previous dataset in this slot (if any) is about to be
     // superseded by the tour's next step — emit its unload first.
@@ -1163,7 +1657,10 @@ class InteractiveSphere {
         dataset, targetRenderer, this.appState, this.isMobile, tourLoaderCallbacks,
         { isPrimary: isPrimarySlot },
       )
-      if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = img
+      if (this.panelStates[targetSlot]) {
+        this.panelStates[targetSlot].image = img
+        this.setPanelMedia(targetSlot, dataset.id)
+      }
       this.emitLayerLoaded(dataset, targetSlot, 'tour', 'image', Date.now() - tourLoadStartWall)
     } else if (dataService.isVideoDataset(dataset)) {
       // Clear any previously-cached image element for this slot —
@@ -1175,7 +1672,7 @@ class InteractiveSphere {
         dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
         { isPrimary: isPrimarySlot },
       )
-      this.storePanelVideoResult(targetSlot, result)
+      this.storePanelVideoResult(targetSlot, result, dataset.id)
       if (isPrimarySlot) {
         this.attachPrimaryVideoSync()
         this.doStartPlaybackLoop()
@@ -1184,7 +1681,7 @@ class InteractiveSphere {
     }
 
     this.viewports.setPanelLoading(targetSlot, false)
-    initLegendForDataset(dataset, loadConfig())
+    this.primeOrbitLegend(dataset)
     // No runTourOnLoad check — the tour engine is in control
   }
 
@@ -1195,11 +1692,8 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    const infoPanel = document.getElementById('info-panel')
-    if (infoPanel) {
-      infoPanel.classList.add('hidden')
-      infoPanel.classList.remove('expanded')
-    }
+    this.setInfoPanelMode('hidden')
+    document.getElementById('info-panel')?.classList.remove('expanded')
 
     if (this.renderer) {
       await this.renderer.loadDefaultEarthMaterials()
@@ -1273,13 +1767,22 @@ class InteractiveSphere {
       getRenderer: () => this.renderer!,
       getAllRenderers: () => this.viewports.getAll(),
       getPrimarySlot: () => this.viewports.getPrimaryIndex(),
+      // Silent: a `datasetAnimation` task starts or stops the video,
+      // not the visitor. Announced, it said "Playback started" on most
+      // sections, in the same breath as their captions and pause line,
+      // with the dataset transport hidden for the whole tour. The
+      // engine announces what a tour does (`tourEngine`).
       togglePlayPause: () => {
-        togglePlayPause(this.hlsService, this.appState, (m) => this.announce(m))
+        togglePlayPause(this.hlsService, this.appState, () => {})
       },
       isPlaying: () => this.appState.isPlaying,
       setPlaybackRate: (rate) => {
         if (this.hlsService) this.hlsService.playbackRate = rate
       },
+      // What the loaded dataset advances at, so the `frameRate` task
+      // divides by the right thing. The rate is already baked into the
+      // file — this only tells the tour what it is.
+      getPlaybackFps: () => this.appState.currentDataset?.playbackFps,
       // The `setTime` task — same seek the docent's set_time action and
       // the In-the-news jump use. Best-effort: an unseekable dataset or
       // out-of-range time is a quiet no-op mid-tour.
@@ -1312,11 +1815,13 @@ class InteractiveSphere {
     hideBrowseUI()
     closeChat()
     document.body.classList.add('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = watchTourDock()
 
     // On small screens, hide non-essential UI and shift globe up
     if (window.innerWidth <= 768) {
       document.getElementById('map-controls')?.classList.add('hidden')
-      document.getElementById('info-panel')?.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
     }
 
     void this.tourEngine.play()
@@ -1328,10 +1833,14 @@ class InteractiveSphere {
     this.cleanupTourOverlays()
     this.tourEngine = null
     this.tourIsStandalone = false
-    this.announce('Tour ended')
+    this.announce(t('tour.announce.ended'))
 
     if (wasStandalone) {
-      // Standalone tour (tour/json dataset) — return home so user isn't stuck
+      // Standalone tour (tour/json dataset) — return home so user isn't stuck.
+      // The engine is already gone, so goHome's stopTour does nothing:
+      // put the chrome back here, or `tour-active` outlives the tour and
+      // the next noticed dataset is laid out as if one were running.
+      this.clearTourChrome()
       void this.goHome()
     } else {
       // runTourOnLoad tour — stay on the current dataset, restore playback UI
@@ -1363,9 +1872,17 @@ class InteractiveSphere {
         updatePlayButton(this.hlsService.paused)
       }
     }
-    // Restore UI hidden during tour
+    this.clearTourChrome()
+  }
+
+  /** Undo what a tour did to the page's chrome: the hidden map
+   *  controls, `body.tour-active`, and the watch publishing the tour
+   *  controls' edges for the notice strip. */
+  private clearTourChrome(): void {
     document.getElementById('map-controls')?.classList.remove('hidden')
     document.body.classList.remove('tour-active')
+    this.stopTourDockWatch?.()
+    this.stopTourDockWatch = null
   }
 
   /** Remove all tour UI elements. */
@@ -1381,7 +1898,10 @@ class InteractiveSphere {
   /** Map the current video playback time to a real-world date and update the time label. */
   private updateVideoTimeLabel(videoTime: number): void {
     const dataset = this.appState.currentDataset
-    if (!dataset) return
+    if (!dataset) {
+      this.assertedLabelDate = null
+      return
+    }
 
     if (dataset.startTime && dataset.endTime) {
       const start = new Date(dataset.startTime)
@@ -1389,12 +1909,18 @@ class InteractiveSphere {
       const videoDuration = this.hlsService?.duration ?? 1
       const snapMs = this.playback.displayInterval?.intervalMs
       const currentDate = videoTimeToDate(videoTime, videoDuration, start, end, snapMs)
+      // The same playhead without the snap. `verifySiblingTimes` compares
+      // true instants across panels; snapping first would make a
+      // sub-frame difference at a bucket edge look like a full step.
+      const trueDate = videoTimeToDate(videoTime, videoDuration, start, end)
       const showTime = dataset.period
         ? isSubDailyPeriod(dataset.period)
         : (this.playback.displayInterval?.showTime ?? false)
       this.appState.timeLabel = formatDate(currentDate, showTime)
+      this.assertedLabelDate = trueDate
       this.showTimeLabel(true)
     } else {
+      this.assertedLabelDate = null
       this.showTimeLabel(false)
     }
   }
@@ -1423,7 +1949,8 @@ class InteractiveSphere {
     if (controls) {
       controls.classList.toggle('hidden', !show)
     }
-    updateMapControlsPosition()
+    // Places the Tools bar too, once the transport has moved.
+    updatePlaybackPosition()
   }
 
   /**
@@ -1452,18 +1979,85 @@ class InteractiveSphere {
     }
   }
 
-  /** Apply the current infoPanelVisible preference to the DOM. */
+  /** Apply the current infoPanelVisible preference to the DOM. With
+   *  the preference off, a data notice on screen keeps the strip. */
   private applyDatasetInfoVisibility(): void {
-    const panel = document.getElementById('info-panel')
-    if (!panel) return
     const hasDataset = !!this.appState.currentDataset
+    // A tour on a small screen hides the panel while it runs (the
+    // strip stays if a notice is on screen); a re-render during the
+    // tour, a layout change or a dataset swap, must not bring the
+    // whole panel back over the tour.
+    const tourHides = document.body.classList.contains('tour-active') && window.innerWidth <= 768
     // When no dataset is loaded, the info panel is hidden regardless —
     // the preference only matters when there's content to show.
-    if (!hasDataset) {
-      panel.classList.add('hidden')
-      return
-    }
-    panel.classList.toggle('hidden', !this.viewPrefs.infoPanelVisible)
+    this.setInfoPanelMode(hasDataset && this.viewPrefs.infoPanelVisible && !tourHides ? 'full' : 'hidden')
+  }
+
+  /**
+   * The one way to show or hide the info panel
+   * (`docs/DATA_DISCLAIMER_PLAN.md`, "Everything else that hides the
+   * info panel"). A request to hide it shows the data notice strip
+   * alone while any visible panel's dataset carries a notice, so no
+   * tour, preference or layout can take a notice off screen.
+   * `dataNoticeUI.test.ts` fails on any other code that hides it.
+   */
+  private setInfoPanelMode(requested: InfoPanelMode): void {
+    this.infoPanelRequested = requested
+    const panel = document.getElementById('info-panel')
+    if (!panel) return
+    mountDataNoticeStrip(panel, this.noticeStrip)
+    const notices = this.visibleNotices()
+    const mode = effectiveInfoPanelMode(requested, notices)
+    applyInfoPanelMode(panel, mode, notices.length > 0)
+    this.noticeStrip.update({ notices, panelCount: this.panelStates.length, mode })
+  }
+
+  /** Apply the last request again, for a change of what the panels show. */
+  private refreshInfoPanelMode(): void {
+    this.setInfoPanelMode(this.infoPanelRequested)
+  }
+
+  /**
+   * Record whose picture is on a panel (`PanelState.mediaDatasetId`),
+   * and redraw the notices to match: the picture it replaced is gone,
+   * and with it that one's notice. Every load that puts new pixels on a
+   * panel comes through here, so the strip cannot miss one.
+   */
+  private setPanelMedia(slot: number, datasetId: string): void {
+    const panel = this.panelStates[slot]
+    if (!panel) return
+    panel.mediaDatasetId = datasetId
+    this.refreshInfoPanelMode()
+  }
+
+  /**
+   * The dataset the Analyze panel measures: the primary panel's, but
+   * only once its pixels are that dataset's (`panelMirrorState` is
+   * `ready`). While a load is in flight, after one failed, or on a tour
+   * row that paints nothing, the panel holds the *previous* dataset's
+   * picture under the requested row, so measuring it and labelling the
+   * result with the row's title and data notice would export one
+   * dataset's numbers under another's notice, or under none
+   * (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4b; found in review). Null
+   * then, and the panel shows nothing to analyse until the panel
+   * settles, as `publishMirroredDataset` publishes nothing.
+   */
+  private analysedDataset(): Dataset | null {
+    const panel = this.panelStates[this.viewports.getPrimaryIndex()]
+    if (!panel?.dataset) return null
+    return panelMirrorState(panel.dataset.id, panel.mediaDatasetId) === 'ready' ? panel.dataset : null
+  }
+
+  /** Every notice the visible panels answer for: each panel's requested
+   *  dataset's, and the one whose picture is still on it while a load is
+   *  in flight or after one failed (`noticesOnScreen`). */
+  private visibleNotices(): PanelNotice[] {
+    return noticesOnScreen(this.panelStates.map(state => state ? {
+      requested: state.dataset,
+      shown: state.mediaDatasetId && state.mediaDatasetId !== state.dataset?.id
+        ? dataService.getDatasetById(state.mediaDatasetId)
+        : null,
+    } : null))
   }
 
   /**
@@ -1555,8 +2149,9 @@ class InteractiveSphere {
     const dataset = idx >= 0 ? this.panelStates[idx]?.dataset ?? null : null
 
     if (!dataset) {
-      // Nothing to show — hide the whole panel.
-      document.getElementById('info-panel')?.classList.add('hidden')
+      // Nothing to describe: hide the panel, which keeps the notice
+      // strip while another panel's dataset carries a notice.
+      this.setInfoPanelMode('hidden')
       return
     }
 
@@ -1624,6 +2219,24 @@ class InteractiveSphere {
   }
 
   /**
+   * Name every globe for a screen reader by what its panel shows: the
+   * dataset, the 3D layer over it, and which panel it is. Every panel,
+   * not only the primary, since a tour fills the others too.
+   */
+  private refreshGlobeLabels(): void {
+    for (let slot = 0; slot < this.panelStates.length; slot++) {
+      const dataset = this.panelStates[slot]?.dataset
+      this.viewports.setPanelSubject(slot, {
+        surface: dataset?.title ?? null,
+        volume: this.panelVolumes.get(slot)?.title ?? null,
+        notice: dataset?.dataNotice
+          ? { label: noticeLabel(dataset.dataNotice), icon: dataset.dataNotice.icon }
+          : null,
+      })
+    }
+  }
+
+  /**
    * Rebuild the floating per-panel legends from the current
    * panelStates array + view prefs. Called after any change that
    * affects whether legends should be visible or which dataset each
@@ -1635,16 +2248,29 @@ class InteractiveSphere {
    * - Layout changed (panels added/removed)
    * - Primary changed (floating legend vs info-panel thumbnail split)
    */
-  private refreshPanelLegends(): void {
+  private refreshPanelLegends(options: { volumeViewOnly?: boolean } = {}): void {
+    if (!options.volumeViewOnly) {
+      this.refreshGlobeLabels()
+      // A panel's dataset changed, or the layout did: the notices on
+      // screen may have too.
+      this.refreshInfoPanelMode()
+    }
     const legendOn = this.viewPrefs.legendVisible
     const infoOn = this.viewPrefs.infoPanelVisible
     const isMultiView = this.viewports.getPanelCount() > 1
     const primaryIdx = this.viewports.getPrimaryIndex()
+    let anyColorbar = false
+    // Every chip is rebuilt; one that held focus hands it to its
+    // replacement, or it would drop to the page (a terrain change can
+    // land seconds after the person acted, while they sit on a chip).
+    const focusedChip = [...this.volumeChips].find(([, chip]) => chip === document.activeElement)?.[0]
 
     for (let slot = 0; slot < this.panelStates.length; slot++) {
       const panel = this.panelStates[slot]
       const dataset = panel?.dataset ?? null
-      const legendLink = dataset?.legendLink ?? null
+      // Held to http(s) as the info panel's legend is (`httpUrlOrNull`),
+      // so a link one surface drops is not shown by the other.
+      const legendLink = httpUrlOrNull(dataset?.legendLink)
 
       // Decide whether this panel gets a floating legend:
       // - Off entirely if the Legend toggle is off
@@ -1652,50 +2278,168 @@ class InteractiveSphere {
       // - Off for the primary in single-view mode when the info
       //   panel is visible (the info panel holds the legend there)
       // - On otherwise
-      let showFloating = legendOn && !!legendLink
-      if (showFloating && !isMultiView && slot === primaryIdx && infoOn) {
+      // A data-encoded row carries its exact palette, range and units,
+      // so the rendered colorbar supersedes the uploaded legend image —
+      // which for these datasets describes at best the same thing and
+      // at worst a previous encode.
+      const scale = dataset?.renderEncoding === RENDER_ENCODING_DATA_LUMA
+        ? dataset.colorScale ?? null
+        : null
+
+      let showFloating = legendOn && (!!legendLink || !!scale)
+      if (showFloating && !isMultiView && slot === primaryIdx && infoOn && !scale) {
         showFloating = false
       }
+
+      // A volume's chip is disclosure, so it stays whatever the Legend
+      // toggle says; its colorbar, and a surface dataset's under it,
+      // follow the toggle. The volume's bar is never interactive: the
+      // colour controls reach the surface's palette, not the volume's.
+      const volume = this.panelVolumes.get(slot)
+      if (volume) {
+        const bars = document.createElement('div')
+        bars.className = 'panel-volume-bars'
+        if (legendOn) {
+          const extinction = volume.spec.layout.extinction ?? 'value'
+          bars.appendChild(renderVolumeBar(
+            'volume',
+            volume.title,
+            renderColorbar({
+              scale: volume.spec.scale,
+              display: DEFAULT_DISPLAY,
+              title: volume.title,
+              // The palette's alpha is only a gate when opacity follows
+              // the value, so the bar shows its colours solid.
+              opaque: extinction !== 'palette',
+            }),
+            extinction,
+          ))
+          if (scale && dataset) {
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderColorbar({
+                scale,
+                display: this.colorScaleDisplay,
+                title: dataset.title,
+                onOpen: () => this.openColorbarControls(scale),
+              }),
+            ))
+            anyColorbar = true
+          } else if (showFloating && legendLink && dataset) {
+            // A picture dataset's legend joins the stack too: in the
+            // panel's legend corner it would share the stack's anchor.
+            bars.appendChild(renderVolumeBar(
+              'surface',
+              dataset.title,
+              renderLegendImageButton(legendLink, dataset.title, (btn) => openLegendModal(legendLink, dataset.title, btn)),
+            ))
+          }
+        }
+        const legend = renderVolumeLegend({
+          view: volume.view,
+          baseDensityPerKm: volume.initialView.densityPerKm,
+          heights: volumeHeights(volume.spec.layout),
+          terrain: this.volumeTerrain(slot),
+          onOpen: () => this.openVolumeControlsFor(slot),
+          colorbar: bars.childElementCount ? bars : null,
+        })
+        const chip = legend.querySelector<HTMLElement>('.panel-volume-chip')
+        if (chip) this.volumeChips.set(slot, chip)
+        this.viewports.setPanelColorbar(slot, legend)
+        this.viewports.setPanelLegend(slot, null)
+        continue
+      }
+      this.volumeChips.delete(slot)
+
+      if (showFloating && scale && dataset) {
+        this.viewports.setPanelLegend(slot, null)
+        this.viewports.setPanelColorbar(slot, renderColorbar({
+          scale,
+          display: this.colorScaleDisplay,
+          title: dataset.title,
+          onOpen: () => this.openColorbarControls(scale),
+        }))
+        anyColorbar = true
+        continue
+      }
+      this.viewports.setPanelColorbar(slot, null)
 
       if (showFloating && legendLink && dataset) {
         this.viewports.setPanelLegend(slot, legendLink, {
           title: dataset.title,
-          onClick: () => this.openLegendModal(legendLink, dataset.title),
+          onClick: (btn) => openLegendModal(legendLink, dataset.title, btn),
         })
       } else {
         this.viewports.setPanelLegend(slot, null)
       }
     }
+
+    // Nothing on screen carries a palette any more — the dataset was
+    // unloaded or swapped for a picture — so an open controls popover
+    // is adjusting the colours of nothing, and an open Analyze panel is
+    // showing statistics for a frame that is no longer displayed.
+    if (this.volumeControlsSlot !== null && !this.panelVolumes.has(this.volumeControlsSlot)) {
+      this.volumeControlsSlot = null
+      closeVolumeControls()
+    }
+    if (focusedChip !== undefined && !document.activeElement?.closest('.volume-controls')) {
+      this.volumeChips.get(focusedChip)?.focus()
+    }
+    // A 3D setting changes the chips and nothing under them, and an
+    // Analyze panel opened with the legend off would otherwise close on
+    // every tick of a slider.
+    if (options.volumeViewOnly) return
+    if (!anyColorbar) {
+      closeDisplayControls()
+      closeAnalyzeUI()
+    } else {
+      // Still something to colour, but possibly a different dataset —
+      // the Analyze panel's numbers belong to the one it opened on.
+      notifyAnalyzeDatasetChanged(this.appState.currentDataset?.id ?? null)
+    }
   }
 
-  /** Open the full-size legend modal for a dataset. Mirrors the
-   *  legend click handler inside datasetLoader's info panel so the
-   *  floating legends and the info-panel thumbnail use the same UI. */
-  private openLegendModal(src: string, title: string): void {
-    let overlay = document.getElementById('legend-modal-overlay')
-    if (!overlay) {
-      overlay = document.createElement('div')
-      overlay.id = 'legend-modal-overlay'
-      overlay.className = 'legend-modal-overlay'
-      overlay.setAttribute('role', 'dialog')
-      overlay.setAttribute('aria-modal', 'true')
-      overlay.innerHTML = `<img class="legend-modal-img" alt="Legend"><button class="legend-modal-close" aria-label="Close legend">&times;</button>`
-      const closeModal = () => overlay!.classList.add('hidden')
-      overlay.querySelector('.legend-modal-close')!.addEventListener('click', (e) => {
-        e.stopPropagation()
-        closeModal()
-      })
-      overlay.addEventListener('click', closeModal)
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !overlay!.classList.contains('hidden')) closeModal()
-      })
-      document.body.appendChild(overlay)
-    }
-    const img = overlay.querySelector('img') as HTMLImageElement
-    img.src = src
-    img.alt = `${title} legend`
-    overlay.setAttribute('aria-label', `${title} legend`)
-    overlay.classList.remove('hidden')
+  /**
+   * Open the palette / range / threshold controls for a data-encoded
+   * dataset, and fan every change out to all panels.
+   *
+   * The transform goes to every globe rather than the one that was
+   * tapped: in a 2- or 4-globe layout the panels exist to be compared,
+   * and comparing two fields through two different palettes is worse
+   * than not comparing them.
+   */
+  private openColorbarControls(scale: NonNullable<Dataset['colorScale']>): void {
+    // Both open in the same corner.
+    closeVolumeControls()
+    openDisplayControls({
+      scale,
+      display: this.colorScaleDisplay,
+      // Read the frame once, when the controls open, so the sliders
+      // are placed on the data's own distribution rather than on the
+      // palette's nominal range — see `DisplayControlsOptions`.
+      // Null whenever the frame isn't readable, which falls back to
+      // the linear placement rather than failing.
+      distribution: () => {
+        const frame = this.viewports.getPrimary()?.analysisFrame()
+        if (!frame) return null
+        return buildHistogram(frame.snapshot, frame.scale, frame.options).weights
+      },
+      onChange: (next) => {
+        this.colorScaleDisplay = next
+        this.viewports.setColorScaleDisplay(next)
+        // The one place this value changes, so the one place an output
+        // can learn about it. It is deliberately *not* republished on a
+        // dataset load: the transform is app-wide and outlives the
+        // dataset it was set on, exactly as it does on the control
+        // globes, and a picture dataset ignores it anyway because
+        // `paletteTexture` builds no LUT without a `colorScale`.
+        publishGlobeState({ display: displayForMirror(next) })
+        // Rebuild the floating bars so they track the globe. Cheap:
+        // this is DOM, and the LUT upload has already happened.
+        this.refreshPanelLegends()
+      },
+    })
   }
 
   private dismissBrowseAfterLoad(): void {
@@ -1728,7 +2472,7 @@ class InteractiveSphere {
         onSelectDataset: (id) => this.selectDatasetFromBrowse(id),
         announce: (msg) => this.announce(msg),
         isMobile: this.isMobile,
-        onOpenChat: (query) => this.openChatWithQuery(query),
+        onOpenChat: this.browseOpenChat(),
       })
       // Mark as initialized so subsequent opens skip showBrowseUI.
       const el = overlay ?? document.getElementById('browse-overlay')
@@ -1838,20 +2582,24 @@ class InteractiveSphere {
     })
   }
 
-  /** Detect WebGL support. If unavailable, display troubleshooting instructions and return false. */
+  /** Detect WebGL 2 support. If unavailable, display troubleshooting instructions and return false. */
   private checkWebGLSupport(): boolean {
-    const canvas = document.createElement('canvas')
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
-    if (gl) return true
+    // The predicate, and why it is WebGL 2 with no WebGL 1 fallback, lives
+    // in `utils/webglSupport` — reachable from a test, which this method is
+    // not. What stays here is the screen that follows from a `false`.
+    if (hasWebGL2()) return true
 
     const screen = document.getElementById('loading-screen')
     if (screen) {
+      // `role="alert"`: the screen is not a live region, and this
+      // replaces its status line, so without it a screen reader hears
+      // nothing and nothing takes focus. An alert is read as it is added.
       screen.innerHTML = `
-        <div style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
+        <div role="alert" style="max-width:480px;padding:2rem;text-align:center;color:#e0e0e0;font-family:system-ui,sans-serif;">
           <div style="font-size:2.5rem;margin-bottom:0.75rem;" aria-hidden="true">&#x1F30D;</div>
-          <h1 style="font-size:1.1rem;margin:0 0 0.75rem;color:#fff;">WebGL is not available</h1>
+          <h1 style="font-size:1.1rem;margin:0 0 0.75rem;color:#fff;">WebGL 2 is not available</h1>
           <p style="font-size:0.8rem;line-height:1.5;color:#aaa;margin:0 0 1.25rem;">
-            This application requires WebGL to render the interactive globe.
+            This application requires WebGL 2 to render the interactive globe.
             Your browser's GPU acceleration appears to be disabled.
           </p>
           <details style="text-align:start;font-size:0.75rem;color:#999;line-height:1.6;">
@@ -1863,7 +2611,7 @@ class InteractiveSphere {
             </ol>
             <p style="margin:0.75rem 0 0.25rem;color:#888;">Alternatively, launch Chrome from the terminal with:</p>
             <code style="display:block;background:#1a1a2e;padding:0.5rem 0.75rem;border-radius:4px;color:#4da6ff;font-size:0.7rem;overflow-x:auto;">
-              google-chrome --enable-webgl --ignore-gpu-blocklist
+              google-chrome --ignore-gpu-blocklist --enable-unsafe-swiftshader
             </code>
             <p style="margin:0.75rem 0 0;color:#888;">
               If the problem persists, check <strong style="color:#fff;">chrome://gpu</strong>
@@ -1887,18 +2635,41 @@ class InteractiveSphere {
     if (!isLoading) {
       const screen = document.getElementById('loading-screen')
       if (screen) {
-        screen.setAttribute('aria-busy', 'false')
+        // Said through the status line alone (`#loading-status`). The
+        // screen itself is not a live region and is never marked busy:
+        // it was both, and NVDA in Chrome was heard to skip and start
+        // over here, most likely because clearing the flag had the
+        // screen read again just as the catalog's search box took focus.
         this.setLoadingStatus('Ready', 100)
         this.loadingHideTimer = setTimeout(() => {
           this.loadingHideTimer = null
           screen.style.opacity = ''
           screen.classList.add('fade-out')
-          screen.addEventListener('transitionend', () => {
+          // The first-launch privacy notice is said now rather than
+          // while it is built during boot, where the catalog search
+          // box taking focus would cut it off. That focus normally
+          // lands first (200 ms after the browse panel is drawn,
+          // against this timer's 300 ms). Once only; a no-op on every
+          // later hide.
+          announceDisclosureBanner()
+          // A data notice on a dataset loaded under the screen is
+          // said now too, in the same frame, so the two are read in
+          // turn rather than one replacing the other.
+          this.noticeStrip.releaseAnnouncements()
+          // The screen's own fade only: `transitionend` bubbles, and the
+          // progress fill and the tagline transition inside it too, so
+          // one of theirs would otherwise end the fade early.
+          const onFaded = (e: TransitionEvent): void => {
+            if (e.target !== screen) return
+            screen.removeEventListener('transitionend', onFaded)
             if (screen.classList.contains('fade-out')) {
               screen.style.display = 'none'
             }
-          }, { once: true })
+          }
+          screen.addEventListener('transitionend', onFaded)
         }, LOADING_HIDE_DELAY_MS)
+      } else {
+        this.noticeStrip.releaseAnnouncements()
       }
     }
   }
@@ -1906,7 +2677,11 @@ class InteractiveSphere {
   /** Update the loading screen status message and progress bar. */
   private setLoadingStatus(message: string, progress?: number): void {
     const statusEl = document.getElementById('loading-status')
-    if (statusEl) statusEl.textContent = message
+    // The status line is the screen's only live region. A progress
+    // tick repeats the same line many times, and a write replaces the
+    // text node even when the words match, which a screen reader may
+    // read again, so only a new line is written.
+    if (statusEl && statusEl.textContent !== message) statusEl.textContent = message
     if (progress !== undefined) {
       const track = document.querySelector('.loading-progress-track')
       if (track) track.setAttribute('aria-valuenow', String(Math.round(progress)))
@@ -1934,13 +2709,82 @@ class InteractiveSphere {
     logger.error('[App] Error:', error)
   }
 
-  /** Push a message to the ARIA live region for screen reader announcements. */
+  /** Say something through the page's live region, by the shared
+   *  helper, so an announcement made here and one made by a panel in
+   *  the same frame are both read. */
   private announce(message: string): void {
-    const el = document.getElementById('a11y-announcer')
-    if (el) {
-      el.textContent = ''
-      requestAnimationFrame(() => { el.textContent = message })
+    announcePolite(message)
+  }
+
+  /**
+   * Publish the primary panel's dataset to any multi-monitor outputs
+   * (`docs/MULTI_MONITOR_PLAN.md` §3).
+   *
+   * Reads current state rather than taking the changed slot, and is
+   * called from every path that can change *which dataset the primary
+   * is showing* — a load, an unload, and panel promotion, which changes
+   * it without either. Over-calling is free: the aggregator drops a
+   * patch whose value is structurally identical, so a load into a
+   * non-primary slot costs one comparison and sends nothing. Missing a
+   * call is the only failure with a cost, which is why this reads the
+   * world instead of being told about it.
+   *
+   * The URL is the one *this* window resolved — after offline-cache
+   * lookup and variant probing — because the protocol makes that the
+   * control window's job. It cannot be read back off the media element:
+   * on the hls.js path `video.src` is a `blob:` MediaSource handle.
+   *
+   * **`dataset` alone is not what the panel is showing.** It is assigned
+   * before the load is attempted, so it stays set when a load fails,
+   * while one is in flight, and for a `tour/json` row that paints
+   * nothing at all — in each case the panel still holds the *previous*
+   * dataset's pixels. Publishing from `dataset` and `image` together
+   * without checking they agree is how an output ends up rendering one
+   * dataset's texture under another's bbox, `lonOrigin`, flip and
+   * palette, labelled with the wrong title. `mediaDatasetId` records
+   * which dataset the media actually belongs to, and the three cases
+   * below are what that comparison yields.
+   */
+  private publishMirroredDataset(): void {
+    const panel = this.panelStates[this.viewports.getPrimaryIndex()]
+    const dataset = panel?.dataset ?? null
+    const settled = panelMirrorState(dataset?.id, panel?.mediaDatasetId ?? null)
+
+    // Genuinely empty — the panel is back to the default Earth, and an
+    // output should follow it there.
+    if (!panel || settled === 'empty') {
+      // The playhead goes with it. `publishPlaybackMirror` would
+      // eventually say the same thing, but only while the playback loop
+      // is running — it is stopped on unload, so without this an output
+      // keeps the departed dataset's instant and `outputSync` steers a
+      // clip that is no longer on screen.
+      publishGlobeState({ dataset: null, playback: null, primary: null })
+      return
     }
+
+    // Row and pixels disagree: a load failed or is still in flight, a
+    // teardown is half-done, or the primary holds a tour row whose
+    // script has not loaded anything yet. Publish NOTHING rather than
+    // guessing. `null` would blank the sphere while the operator is
+    // still looking at the old dataset, and the row would mislabel the
+    // old pixels — so the honest move is to leave the output showing
+    // what it has until the panel settles, which fires this again.
+    if (settled === 'unsettled' || !dataset) return
+
+    const kind = dataService.isVideoDataset(dataset)
+      ? 'video'
+      : dataService.isImageDataset(dataset)
+        ? 'image'
+        : null
+    // Unreachable while `mediaDatasetId` is only set beside real pixels
+    // (a tour row never paints), but a format that mirrors as neither
+    // kind must not be guessed at either.
+    if (kind === null) return
+
+    const url = kind === 'video'
+      ? panel.hlsService?.getSourceUrl() ?? null
+      : panel.image?.src ?? null
+    publishGlobeState({ dataset: toMirroredDataset(dataset, kind, url) })
   }
 
   /** Emit a `layer_loaded` event and remember when the slot filled so
@@ -1964,6 +2808,10 @@ class InteractiveSphere {
       trigger,
       load_ms: Math.max(0, Math.round(loadMs)),
     })
+    // Both load paths funnel through here, after the panel has been
+    // given its image / HLS service — so this is the first point at
+    // which the resolved URL an output needs actually exists.
+    this.publishMirroredDataset()
   }
 
   /** Emit `layer_unloaded` for whatever dataset currently occupies
@@ -2079,6 +2927,9 @@ class InteractiveSphere {
       getDatasetTexture: () => getPanelTexture(this.viewports.getPrimaryIndex()),
       getDatasetTitle: () => this.appState.currentDataset?.title ?? null,
       getDatasetId: () => this.appState.currentDataset?.id ?? null,
+      // The notices the 2D strip shows, every panel's: the HUD's
+      // notice bar draws them (`vrDataNotice.ts`).
+      getDataNotices: () => this.visibleNotices(),
       getDatasetTimeLabel: () => {
         // Compute the label fresh from video.currentTime every call.
         //
@@ -2240,9 +3091,23 @@ class InteractiveSphere {
     })
   }
 
-  /** Initialize the Orbit chat panel and wire playback positioning observers. */
-  private initChat(): void {
+  /**
+   * Wire playback positioning observers and, when this node offers
+   * Orbit, initialize the chat panel. With Orbit off the chat is never
+   * initialized — not merely hidden — because initialization restores
+   * the session and can start hands-free voice, which opens the
+   * microphone; `setOrbitAvailable(false)` hides the static chrome and
+   * refuses every programmatic open instead.
+   */
+  private initChat(orbitEnabled: boolean): void {
     initPlaybackPositioning()
+    if (!orbitEnabled) {
+      setOrbitAvailable(false)
+      return
+    }
+    // The node can turn Orbit off after this page booted; a kiosk tab
+    // never reloads to find out. Re-read periodically and withdraw.
+    watchForOrbitWithdrawal()
     initChatUI({
       onLoadDataset: (id) => { void this.selectDatasetFromChat(id) },
       onLoadFrame: (id, frameQuery) => { void this.loadFrameFromChat(id, frameQuery) },
@@ -2262,8 +3127,19 @@ class InteractiveSphere {
         for (const r of this.viewports.getAll()) { r.toggleLabels?.(visible); r.toggleBoundaries?.(visible) }
       },
       onHighlightRegion: (geojson, _label) => { this.renderer?.highlightRegion(geojson) },
+      onShowAnalysis: (scope, regionName) => {
+        openAnalyzeUI(
+          null,
+          scope === 'named' && regionName
+            ? { kind: 'named', name: regionName }
+            : scope === 'view'
+              ? { kind: 'view' }
+              : { kind: 'dataset' },
+        )
+      },
       getMapViewContext: () => this.renderer?.getViewContext() ?? null,
       getDatasets: () => this.appState.datasets,
+      getDatasetById: (id) => dataService.getDatasetById(id),
       getCurrentDataset: () => this.appState.currentDataset,
       announce: (msg) => this.announce(msg),
       onOpenBrowse: () => this.openBrowsePanel(),
@@ -2358,17 +3234,40 @@ class InteractiveSphere {
     this.runTourFromFile(tourFile, window.location.href)
   }
 
+  /**
+   * The browse panel's "ask Orbit" hook, or `undefined` when this node
+   * has Orbit off — browse then offers no docent hint under an empty
+   * search rather than a button that does nothing. Browse keeps the
+   * callbacks of its *first* `showBrowseUI` call, and every boot path
+   * makes that call after `initChat` decided. A page that loses Orbit
+   * mid-session keeps the captured hook; `body.orbit-disabled` hides
+   * the hint it renders, and `openChatWithQuery` refuses the click.
+   */
+  private browseOpenChat(): ((query?: string) => void) | undefined {
+    return isOrbitAvailable() ? (query) => this.openChatWithQuery(query) : undefined
+  }
+
+  /**
+   * Fetch the dataset's legend and have the vision model describe it
+   * for Orbit's context. This runs on every load, chat open or not, so
+   * it is skipped outright when the node has Orbit off — the
+   * description has no other reader, and the call would only meet the
+   * chat endpoint's `feature_disabled` refusal.
+   */
+  private primeOrbitLegend(dataset: Dataset): void {
+    if (!isOrbitAvailable()) return
+    initLegendForDataset(dataset, loadConfig())
+  }
+
   /** Open the chat panel and optionally pre-fill the input with a query string. */
   private openChatWithQuery(query?: string): void {
-    openChat()
+    if (!isOrbitAvailable()) return
     if (query) {
       const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
-      if (input) {
-        input.value = query
-        input.style.height = 'auto'
-        input.style.height = Math.min(input.scrollHeight, 96) + 'px'
-      }
+      if (input) input.value = query
     }
+    // Sizes the input to the query once the panel shows.
+    openChat()
   }
 
 
@@ -2516,7 +3415,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -2535,8 +3433,15 @@ class InteractiveSphere {
     if (newCount < oldCount) {
       // Tear down slots that are being removed
       for (let i = newCount; i < oldCount; i++) {
+        this.panelVolumes.delete(i)
+        this.volumeChips.delete(i)
+        if (this.volumeControlsSlot === i) {
+          this.volumeControlsSlot = null
+          closeVolumeControls()
+        }
         const panel = this.panelStates[i]
         if (!panel) continue
+        this.cancelSiblingSeekUpload(i)
         if (panel.videoTexture) { panel.videoTexture.dispose() }
         if (panel.hlsService) { panel.hlsService.destroy() }
       }
@@ -2550,20 +3455,21 @@ class InteractiveSphere {
       // they visually match the primary's labels/borders/terrain.
       // We read state from the DOM button classes rather than
       // querying a renderer, since the new renderers may still be
-      // mid-style-load when this fires. MapLibre queues layer
-      // operations internally until the style is ready, so
-      // dispatching the toggle now is safe.
-      const labelsActive = document.getElementById('tools-menu-labels')?.classList.contains('active') ?? false
-      const bordersActive = document.getElementById('tools-menu-borders')?.classList.contains('active') ?? false
-      const terrainActive = document.getElementById('tools-menu-terrain')?.classList.contains('active') ?? false
+      // mid-style-load when this fires. Read when the seed runs,
+      // not now, so a toggle pressed while a new panel is still
+      // loading, which that panel may have refused, reaches it.
+      // Terrain needs only the style parsed and is seeded then;
+      // labels and borders wait for `load`.
+      const toolActive = (id: string): boolean =>
+        document.getElementById(id)?.classList.contains('active') ?? false
       for (let i = oldCount; i < newCount; i++) {
         const newRenderer = this.viewports.getRendererAt(i)
         if (!newRenderer) continue
+        seedPanelTerrain(newRenderer, this.viewports)
         const map = newRenderer.getMap()
         const applyOverlayState = () => {
-          newRenderer.toggleLabels?.(labelsActive)
-          newRenderer.toggleBoundaries?.(bordersActive)
-          if (terrainActive) newRenderer.toggleTerrain?.(true)
+          newRenderer.toggleLabels?.(toolActive('tools-menu-labels'))
+          newRenderer.toggleBoundaries?.(toolActive('tools-menu-borders'))
         }
         if (map && map.isStyleLoaded()) {
           applyOverlayState()
@@ -2599,9 +3505,28 @@ class InteractiveSphere {
     const newPrimaryPanel = this.panelStates[newIndex]
     const newDataset = newPrimaryPanel?.dataset ?? null
 
+    // Analyze reads the primary and nothing else, and its transect is
+    // drawn on that panel's map. Promoting a different one would leave
+    // the line on the globe the panel is no longer describing, so it
+    // closes here rather than being rewired — the same reasoning as the
+    // dataset-swap teardown, which `notifyAnalyzeDatasetChanged` below
+    // would miss whenever both panels hold the same row.
+    closeAnalyzeUI()
+
+    // The terrain button reports the primary, and a panel promoted
+    // before it caught up with the button would otherwise sit flat
+    // under a button that says on.
+    syncTerrainToPrimary(this.viewports)
+
     // Rewire video sync to the new primary's video (if any)
     this.detachPrimaryVideoSync()
     stopPlaybackLoop(this.playback)
+    // And the outputs' camera: a listener left on the demoted panel's
+    // map would keep driving them from a globe the operator is no
+    // longer using.
+    this.bindOperatorCamera()
+    // The pointer readout, for the same reason.
+    this.bindLatLngReadout()
 
     // Update the shared appState + info panel. Promoting a different
     // panel clears any picker override so the info panel follows the
@@ -2613,14 +3538,11 @@ class InteractiveSphere {
       this.writeDatasetUrl(newDataset.id, 'replace')
       notifyDatasetChanged(newDataset)
       setHelpActiveDataset(newDataset.id)
-      this.renderer?.setCanvasDescription(`3D globe showing ${newDataset.title}`)
     } else {
-      const infoPanel = document.getElementById('info-panel')
-      if (infoPanel) infoPanel.classList.add('hidden')
+      this.setInfoPanelMode('hidden')
       this.clearDatasetUrl('replace')
       notifyDatasetChanged(null)
       setHelpActiveDataset(null)
-      this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     }
     // Legend placement depends on primary (single-view uses the
     // info panel's thumbnail for the primary; multi-view always
@@ -2657,7 +3579,12 @@ class InteractiveSphere {
         this.showTimeLabel(false)
       }
     }
-    this.announce(newDataset ? `Active panel: ${newDataset.title}` : `Panel ${newIndex + 1} active`)
+    this.announce(activePanelAnnouncement(newIndex, newDataset?.title ?? null))
+
+    // Promotion changes which dataset the primary is showing without
+    // any load or unload, so an output driven only by those two would
+    // keep showing the demoted panel's row indefinitely.
+    this.publishMirroredDataset()
   }
 
   /**
@@ -2667,11 +3594,32 @@ class InteractiveSphere {
   private storePanelVideoResult(
     slot: number,
     result: { hlsService: HLSService; videoTexture: VideoTextureHandle },
+    datasetId: string,
   ): void {
     const panel = this.panelStates[slot]
     if (!panel) return
     panel.hlsService = result.hlsService
     panel.videoTexture = result.videoTexture
+    // The video is the picture now. An image load this one superseded
+    // can record its picture after the video load began (it paints
+    // before it can tell), so the image is let go here as well.
+    panel.image = null
+    // Recorded with the stream, not with the catalog row: this is the
+    // claim "the pixels on this panel are this dataset's".
+    this.setPanelMedia(slot, datasetId)
+
+    // A stream that dies after load used to say nothing at all, which
+    // left this panel holding a frame for good while the shared time
+    // label went on asserting a moment for it. Clear any stale mark
+    // first: this slot may be being reused by a new dataset.
+    this.viewports.setPanelStreamNotice(slot, false)
+    result.hlsService.onFatalError((error) => {
+      // Guard against a late callback for a dataset this slot no
+      // longer holds — the tour swaps sibling datasets repeatedly.
+      if (this.panelStates[slot]?.hlsService !== result.hlsService) return
+      logger.error(`[App] Panel ${slot} stream failed terminally: ${error.type}/${error.details}`)
+      this.viewports.setPanelStreamNotice(slot, true)
+    })
   }
 
   /**
@@ -2744,7 +3692,11 @@ class InteractiveSphere {
         const sibPanel = this.panelStates[i]
         const sibHls = sibPanel?.hlsService
         const sibVideo = sibHls?.getVideo?.() ?? null
-        if (!sibVideo || sibVideo.readyState < 2) continue
+        // Metadata is enough to steer a sibling — see
+        // {@link SIBLING_MIN_READY_STATE}. This is the call that has to
+        // reach a sibling parked at its own end when the primary wraps,
+        // so it must not wait for frame data the seek itself will fetch.
+        if (!sibVideo || sibVideo.readyState < SIBLING_MIN_READY_STATE) continue
 
         const sibDataset = sibPanel?.dataset
         const sibHasRange = !!(sibDataset?.startTime && sibDataset.endTime && sibVideo.duration > 0)
@@ -2778,7 +3730,7 @@ class InteractiveSphere {
 
           if (position === 'inside') {
             this.viewports.setOutOfRange(i, false)
-            sibVideo.currentTime = targetTime
+            this.alignSiblingTo(i, sibVideo, targetTime)
             if (mirrorPlayState) {
               if (primaryVideo.paused && !sibVideo.paused) {
                 sibVideo.pause()
@@ -2788,7 +3740,7 @@ class InteractiveSphere {
             }
           } else {
             this.viewports.setOutOfRange(i, true)
-            sibVideo.currentTime = targetTime
+            this.alignSiblingTo(i, sibVideo, targetTime)
             if (!sibVideo.paused) sibVideo.pause()
           }
         } else {
@@ -2802,8 +3754,7 @@ class InteractiveSphere {
           }
         }
 
-        const sibTex = sibPanel?.videoTexture
-        if (sibTex) sibTex.needsUpdate = true
+        this.uploadSiblingFrameOnSeek(i, sibVideo)
       }
     }
 
@@ -2853,6 +3804,138 @@ class InteractiveSphere {
    * drift — ~2.83 years per second of video on the Climate Futures
    * tour). The threshold-gated seek is the closed loop that bounds it.
    */
+  /**
+   * Detach the camera listener from whichever map it was on.
+   *
+   * Held as a field rather than re-derived, because the primary map is
+   * replaced on promotion and a listener left on the old one keeps
+   * publishing a camera nobody is driving — the outputs would follow a
+   * panel the operator demoted.
+   */
+  private unbindOperatorCamera: (() => void) | null = null
+
+  /** The panel whose pointer the lat/lng display follows. */
+  private latLngRenderer: MapRenderer | null = null
+
+  /**
+   * Bind the lat/lng display to the primary panel's pointer: its
+   * coordinates, and what the data says there. Over a volume, the voxel
+   * the pointer is on (its place, height and value), or that the 3D
+   * value could not be read; otherwise a data-encoded dataset can say
+   * what the value is, and everything else reports coordinates only.
+   *
+   * Called again on promotion, since a volume shown on the new primary
+   * would otherwise get no readout, and the demoted panel's pointer
+   * would keep writing the strip. The strip is hidden until the new
+   * primary's pointer says something, or it would keep the demoted
+   * panel's last reading.
+   */
+  private bindLatLngReadout(): void {
+    this.latLngRenderer?.clearLatLngCallbacks()
+    this.latLngRenderer = null
+    const latlngEl = document.getElementById('latlng-display')
+    latlngEl?.classList.add('hidden')
+    const renderer = this.viewports.getPrimary()
+    if (!latlngEl || !renderer) return
+    this.latLngRenderer = renderer
+    renderer.setLatLngCallbacks(
+      (lat, lng, volume) => {
+        latlngEl.classList.remove('hidden')
+        // No coordinates for a volume that could not be read: the
+        // surface point under the pointer is not where the smoke is.
+        if (volume === 'unread') {
+          latlngEl.textContent = formatVolumeUnread()
+          return
+        }
+        const ns = lat >= 0 ? 'N' : 'S'
+        const ew = lng >= 0 ? 'E' : 'W'
+        const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
+        if (volume) {
+          latlngEl.textContent = formatVolumeReading(volume, coords)
+          return
+        }
+        const reading = renderer.probeValueAt(lat, lng)
+        latlngEl.textContent = reading ? `${coords} · ${formatProbeReading(reading)}` : coords
+      },
+      () => {
+        latlngEl.classList.add('hidden')
+      }
+    )
+  }
+
+  /**
+   * Publish the primary's camera to any outputs (§3, rung 7).
+   *
+   * MapLibre's `move` fires once per rendered frame during a drag,
+   * which is the rate step 15's "≤30 ms lag" asks for and the reason
+   * this is not additionally throttled. It costs nothing when the globe
+   * is still: `publishGlobeState` hands the patch to the aggregator,
+   * which drops a value structurally identical to the one it holds, so
+   * a parked camera puts nothing on the wire.
+   *
+   * Bound here rather than in `initialize` so promotion rebinds it —
+   * `onViewportPrimaryChange` calls this again with the new primary.
+   */
+  private bindOperatorCamera(): void {
+    this.unbindOperatorCamera?.()
+    this.unbindOperatorCamera = null
+
+    const map = this.viewports.getPrimary()?.getMap()
+    if (!map) return
+
+    const publish = () => {
+      const center = map.getCenter()
+      publishGlobeState({
+        view: sharedViewFrom(
+          operatorCameraFrom(center.lat, center.lng, map.getZoom(), map.getBearing()),
+        ),
+      })
+    }
+    map.on('move', publish)
+    this.unbindOperatorCamera = () => map.off('move', publish)
+    // Once immediately: a promotion changes the camera without moving
+    // it, and an output would otherwise keep the demoted panel's view
+    // until the operator next touched the globe.
+    publish()
+  }
+
+  /**
+   * Publish the primary's playhead to any outputs (§3, rung 7).
+   *
+   * Called from the same `onTick` as `correctSiblingDrift`, but
+   * deliberately *not* from inside it: that method returns early while
+   * the primary is paused, and a paused primary is exactly the state an
+   * output most needs told about — it has a position to hold, and
+   * without this it would sit wherever its own element happened to
+   * stop.
+   *
+   * `primary` is published alongside because `outputSync` gates on
+   * both. It changes only on a dataset load, and the aggregator drops
+   * the repeats, so sending it per frame costs one structural compare.
+   */
+  private publishPlaybackMirror(): void {
+    const panel = this.panelStates[this.viewports.getPrimaryIndex()]
+    const video = panel?.hlsService?.getVideo?.() ?? null
+    const dataset = panel?.dataset
+
+    if (!video || !dataset) {
+      publishGlobeState({ playback: null, primary: null })
+      return
+    }
+
+    publishGlobeState({
+      playback: playbackFrom({
+        currentTime: video.currentTime,
+        duration: video.duration,
+        paused: video.paused,
+        playbackRate: video.playbackRate,
+        startTime: dataset.startTime,
+        endTime: dataset.endTime,
+      }),
+      primary: primaryFrom(video.duration, dataset.startTime, dataset.endTime),
+    })
+  }
+
   private correctSiblingDrift(): void {
     if (!this.primaryVideoSyncActive) return
 
@@ -2878,7 +3961,11 @@ class InteractiveSphere {
       if (i === pIdx) continue
       const sibPanel = this.panelStates[i]
       const sibVideo = sibPanel?.hlsService?.getVideo?.() ?? null
-      if (!sibVideo || sibVideo.readyState < 2) continue
+      // See {@link SIBLING_MIN_READY_STATE}. A sibling below
+      // HAVE_CURRENT_DATA is exactly the one that needs correcting: the
+      // desync at a loop wrap is the whole video duration, far past the
+      // hard-seek threshold, and the corrective write is what restores it.
+      if (!sibVideo || sibVideo.readyState < SIBLING_MIN_READY_STATE) continue
 
       const sibDataset = sibPanel?.dataset
       if (!sibDataset?.startTime || !sibDataset.endTime || sibVideo.duration <= 0) continue
@@ -2903,10 +3990,18 @@ class InteractiveSphere {
 
       sibVideo.playbackRate = rate
 
-      if (shouldSeek) {
+      // A seek already in flight is left alone. This runs every frame,
+      // and a lower hard-seek threshold means it fires during the
+      // ~2s a sibling spends re-buffering after a scrub — precisely
+      // when it is least able to absorb another one. Writing
+      // `currentTime` again there restarts the fetch hls.js is already
+      // running, so a stall could be extended indefinitely by the very
+      // correction meant to end it. The seek in flight is heading close
+      // to the right place; whatever it misses by, the next frame after
+      // it lands will still see and correct.
+      if (shouldSeek && !sibVideo.seeking) {
         sibVideo.currentTime = targetTime
-        const sibTex = sibPanel?.videoTexture
-        if (sibTex) sibTex.needsUpdate = true
+        this.uploadSiblingFrameOnSeek(i, sibVideo)
       }
 
       if (position === 'inside') {
@@ -2931,13 +4026,278 @@ class InteractiveSphere {
   }
 
   /**
+   * Move a sibling to a target position — but only if it is not already
+   * there.
+   *
+   * A seek is expensive in a way the old unconditional write assumed it
+   * was not. Browser capture of a 4-globe session: four panels already
+   * aligned at 0.5820 of their duration, pressing play seeked the three
+   * siblings to 0.5822 — a fifth of one frame — and left all three at
+   * `HAVE_METADATA` for five seconds, frozen on their previous frame
+   * while the primary played on. Every play, pause and scrub was paying
+   * that, because `seekSiblingsToDate` wrote `currentTime` whether or
+   * not it changed anything.
+   *
+   * Within {@link SIBLING_SEEK_EPS_S} the panel is on the same frame it
+   * would seek to, so the seek is skipped — but the texture is still
+   * nudged, since being on the right frame and *showing* it are
+   * different claims, and the second is the one that keeps failing.
+   */
+  private alignSiblingTo(slot: number, video: HTMLVideoElement, targetTime: number): void {
+    if (Math.abs(video.currentTime - targetTime) <= SIBLING_SEEK_EPS_S) {
+      const tex = this.panelStates[slot]?.videoTexture
+      if (tex) tex.needsUpdate = true
+      return
+    }
+    video.currentTime = targetTime
+    this.uploadSiblingFrameOnSeek(slot, video)
+  }
+
+  /**
+   * Upload a sibling's frame once its seek has actually landed.
+   *
+   * Setting `needsUpdate` straight after writing `currentTime` schedules
+   * a repaint that arrives before the seek completes, so it uploads the
+   * frame the panel was *already* showing and clears the one-shot flag.
+   * The video is then paused, `!paused` is false, and the repaint
+   * heartbeat in `earthTileLayer` does not run — nothing re-uploads,
+   * ever. The panel keeps its pre-seek frame for good while its clock
+   * reads the right time, which is how a globe ends up two hours behind
+   * the label with no way back.
+   *
+   * Measured seeks complete in ~2 ms against locally buffered media,
+   * which is why this never showed up in instrumented tests; against
+   * real HLS a sibling can hold `HAVE_METADATA` for ~2 s, and the
+   * repaint wins every time.
+   *
+   * `seeked` only fires once the data is there, so the upload it arms
+   * cannot land early. The texture is looked up when the event fires
+   * rather than captured, so a dataset swap in between retargets it
+   * instead of writing through a stale handle.
+   */
+  private uploadSiblingFrameOnSeek(slot: number, video: HTMLVideoElement): void {
+    const tex = this.panelStates[slot]?.videoTexture
+    // Still worth the immediate hint: a seek that needs no data never
+    // fires `seeked`, and this is the only upload it will get.
+    if (tex) tex.needsUpdate = true
+    if (!video.seeking || this.siblingSeekUploads[slot]) return
+
+    const armed = new AbortController()
+    this.siblingSeekUploads[slot] = armed
+    video.addEventListener('seeked', () => {
+      this.siblingSeekUploads[slot] = null
+      // Looked up now rather than captured, so a dataset swap between
+      // arming and firing retargets this instead of writing through a
+      // handle that no longer belongs to the panel.
+      const current = this.panelStates[slot]?.videoTexture
+      if (current) current.needsUpdate = true
+    }, { once: true, signal: armed.signal })
+  }
+
+  /**
+   * Drop any armed upload for a slot, or for every slot.
+   *
+   * Called wherever a panel's video goes away. `seeked` never fires on a
+   * destroyed element, so without this the slot stays marked armed
+   * forever and refuses to arm again — the tour swaps sibling datasets a
+   * dozen times, so the fix would quietly stop working panel by panel.
+   */
+  private cancelSiblingSeekUpload(slot?: number): void {
+    if (slot === undefined) {
+      for (const armed of this.siblingSeekUploads) armed?.abort()
+      this.siblingSeekUploads = []
+      if (this.siblingRepairTimer !== null) {
+        clearTimeout(this.siblingRepairTimer)
+        this.siblingRepairTimer = null
+      }
+      return
+    }
+    this.siblingSeekUploads[slot]?.abort()
+    this.siblingSeekUploads[slot] = null
+  }
+
+  /**
+   * Read back whether every sibling actually shows the date the shared
+   * time label claims, and mark the ones that don't.
+   *
+   * The multi-globe layout asserts one label over every panel, derived
+   * from the primary alone. Siblings are commanded to that date by
+   * `seekSiblingsToDate` and never read back, so a write that fails to
+   * land leaves the label quietly speaking for a panel that is somewhere
+   * else. `correctSiblingDrift` would notice, but it returns early while
+   * the primary is paused — and paused is exactly when a viewer reads
+   * the label and compares panels.
+   *
+   * Runs on settle rather than per frame: the playback settle watcher
+   * fires once the transport is paused, not seeking, and still, which is
+   * both the only moment the answer is stable and the only moment it
+   * matters. Verification only — correcting here would fight the sync
+   * controller for the playhead, and a panel that cannot reach the
+   * labelled moment should say so rather than silently retry.
+   */
+  private verifySiblingTimes(afterRepair = false): void {
+    if (this.siblingRepairTimer !== null) {
+      clearTimeout(this.siblingRepairTimer)
+      this.siblingRepairTimer = null
+    }
+    // A re-check that arrives after the transport moved again describes
+    // nothing; the moving-clear path owns the notices from here.
+    const primaryVideo = this.panelStates[this.viewports.getPrimaryIndex()]?.hlsService?.getVideo?.() ?? null
+    if (afterRepair && (!primaryVideo || !primaryVideo.paused || primaryVideo.seeking)) return
+
+    let repairing = false
+    const labelDate = this.assertedLabelDate
+    // Nothing is being asserted (no dataset, or no temporal range), so
+    // there is no claim for a panel to contradict.
+    if (!labelDate) {
+      this.clearSiblingTimeNotices()
+      return
+    }
+
+    const pIdx = this.viewports.getPrimaryIndex()
+    const snapMs = this.playback.displayInterval?.intervalMs
+
+    for (let i = 0; i < this.panelStates.length; i++) {
+      if (i === pIdx) continue
+      const panel = this.panelStates[i]
+      const video = panel?.hlsService?.getVideo?.() ?? null
+      const renderer = this.viewports.getRendererAt(i)
+      const ds = panel?.dataset
+
+      // No video, no range, or a duration we cannot map through: there
+      // is nothing to compare, which is not the same as a mismatch.
+      if (!video || !ds?.startTime || !ds.endTime || !(video.duration > 0)) {
+        this.setSiblingTimeNotice(i, null)
+        continue
+      }
+
+      const verdict = verifySiblingTime({
+        labelDate,
+        // What the globe is showing, not what its video element says —
+        // see `shownFrameTime`. The renderer knows which frame actually
+        // reached the texture; the element only knows its own clock.
+        sibFrameTime: shownFrameTime(
+          renderer instanceof MapRenderer ? renderer.getUploadedFrameTime() : null,
+          video.currentTime,
+        ),
+        sibDuration: video.duration,
+        sibStart: new Date(ds.startTime),
+        sibEnd: new Date(ds.endTime),
+        snapIntervalMs: snapMs,
+      })
+
+      // `uncovered` gets no time notice — the out-of-range treatment
+      // already explains that panel, and saying it twice in two
+      // different vocabularies is worse than saying it once. Its notice
+      // is read here instead: it comes and goes too often to read while
+      // an animation plays, and this pause is when someone is checking.
+      const showTime = ds.period
+        ? isSubDailyPeriod(ds.period)
+        : (this.playback.displayInterval?.showTime ?? false)
+      if (verdict.alignment !== 'off') {
+        this.setSiblingTimeNotice(i, null)
+        if (verdict.alignment === 'uncovered') {
+          this.viewports.sayOutOfRange(i, formatDate(verdict.shownDate, showTime))
+        }
+        continue
+      }
+
+      // The panel is showing the wrong frame. Before saying so, ask for
+      // a redraw — the overwhelmingly common cause is a texture left
+      // behind a clock that is already correct, and one upload fixes
+      // that whatever produced it. This is not the correction
+      // `verifySiblingTime`'s contract rules out: that is about seeking,
+      // which would fight the sync controller for the playhead. Nothing
+      // here moves a playhead; it repaints what the video already holds.
+      const tex = this.panelStates[i]?.videoTexture
+      if (!afterRepair && tex) {
+        tex.needsUpdate = true
+        repairing = true
+        continue
+      }
+
+      this.setSiblingTimeNotice(i, formatDate(verdict.shownDate, showTime))
+      logger.debug(
+        `[App] Panel ${i} is ${Math.round(verdict.driftMs / 1000)}s of real time off the label`
+        + (afterRepair ? ' and did not repaint' : ''),
+      )
+    }
+
+    // Confirm the repair rather than assuming it. A notice is only
+    // earned by a panel that stayed wrong after being asked to redraw,
+    // which keeps the ribbon meaning "I could not fix this" instead of
+    // flashing up for every transient staleness.
+    if (repairing) {
+      this.siblingRepairTimer = setTimeout(() => {
+        this.siblingRepairTimer = null
+        this.verifySiblingTimes(true)
+      }, SIBLING_REPAIR_CONFIRM_MS)
+    }
+  }
+
+  /** Show or hide one panel's time notice, tracking it for cheap clearing. */
+  private setSiblingTimeNotice(slot: number, shownDate: string | null): void {
+    this.viewports.setPanelTimeNotice(slot, shownDate)
+    this.siblingTimeNoticed[slot] = shownDate !== null
+  }
+
+  /**
+   * Drop every time notice.
+   *
+   * A notice describes one settled position, so it goes stale the
+   * instant the transport moves again. The array scan short-circuits
+   * when nothing is marked, which is the overwhelmingly common case.
+   */
+  /**
+   * Drop stale time notices once the transport is moving again.
+   *
+   * "Moving" is playing *or* seeking. A scrub while paused leaves
+   * `paused` true and only raises `seeking`, so testing `paused` alone
+   * held the previous notice on screen for the whole drag — naming one
+   * date while the label and the panels moved through others, which is
+   * the opposite of what a notice about a settled frame should mean.
+   *
+   * Called from the playback loop, which ticks whether or not the
+   * primary is playing, so it makes its own check. Both guards are
+   * cheap and short-circuit before touching the DOM.
+   */
+  private clearSiblingTimeNoticesWhileMoving(): void {
+    if (!this.siblingTimeNoticed.some(Boolean)) return
+    const primary = this.panelStates[this.viewports.getPrimaryIndex()]?.hlsService?.getVideo?.() ?? null
+    if (!primary) return
+    if (primary.paused && !primary.seeking) return
+    this.clearSiblingTimeNotices()
+  }
+
+  private clearSiblingTimeNotices(): void {
+    if (!this.siblingTimeNoticed.some(Boolean)) return
+    for (let i = 0; i < this.siblingTimeNoticed.length; i++) {
+      if (this.siblingTimeNoticed[i]) this.setSiblingTimeNotice(i, null)
+    }
+  }
+
+  /**
    * Detach all sibling-sync listeners from the previous primary video,
    * disarm per-frame drift correction, and clear any lingering
-   * out-of-range state from siblings.
+   * out-of-range or time-notice state from siblings.
    */
   private detachPrimaryVideoSync(): void {
     this.primaryVideoSyncActive = false
     this.siblingOutOfRange = []
+    // A time notice names a date for a specific panel showing a specific
+    // dataset. Both can change out from under it here — a layout change,
+    // a new primary — so it is cleared rather than left to be corrected
+    // on the next settle.
+    this.clearSiblingTimeNotices()
+    this.siblingTimeNoticed = []
+    this.cancelSiblingSeekUpload()
+    // And the settle detector has to forget where it was, for the reason
+    // its own docs give: it reports a position once, so a new primary
+    // paused at the same `currentTime` — the normal case for
+    // equal-duration videos held in lockstep — would be suppressed as
+    // already-reported and never verified. The playhead is the same
+    // number but a different panel's frame.
+    this.playbackSettle.reset()
     const target = this.primaryVideoSyncTarget
     if (target) {
       for (const { event, handler } of this.primaryVideoSyncListeners) {
@@ -2968,6 +4328,10 @@ class InteractiveSphere {
     const panel = this.panelStates[targetSlot]
     if (!panel) return
 
+    // Before anything else: this slot's video is about to be destroyed,
+    // and an armed listener on it would never fire.
+    this.cancelSiblingSeekUpload(targetSlot)
+
     const isPrimary = targetSlot === this.viewports.getPrimaryIndex()
     if (isPrimary) {
       this.detachPrimaryVideoSync()
@@ -2982,6 +4346,9 @@ class InteractiveSphere {
       panel.hlsService.destroy()
       panel.hlsService = null
     }
+    // The notice described a stream that no longer exists. `destroy()`
+    // above already dropped the handler, so nothing can re-raise it.
+    this.viewports.setPanelStreamNotice(targetSlot, false)
 
     if (isPrimary) {
       this.appState.isPlaying = false
@@ -3041,6 +4408,11 @@ class InteractiveSphere {
     // texture.
     panel.dataset = null
     panel.image = null
+    panel.mediaDatasetId = null
+    // After the clear, not before: `emitLayerUnloadedForSlot` runs while
+    // the panel still holds the outgoing row (it reports on it), so
+    // publishing there would restate the dataset being removed.
+    this.publishMirroredDataset()
     const renderer = this.viewports.getRendererAt(slot)
     if (renderer instanceof MapRenderer) {
       // Drop the panel's dataset-credits phantom source so Tools
@@ -3148,28 +4520,19 @@ class InteractiveSphere {
       })
     }
 
-    // Keyboard shortcuts
+    // Keyboard shortcuts: which keys are playback's, and what they drive
+    // (the tour while one runs), is `handlePlaybackKey`'s to decide.
     document.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      const browseOverlay = document.getElementById('browse-overlay')
-      if (browseOverlay && !browseOverlay.classList.contains('hidden') && browseOverlay.contains(e.target as Node)) return
-
-      if (e.code === 'Space') {
-        e.preventDefault()
-        togglePlayPause(this.hlsService, this.appState, (m) => this.announce(m))
-      } else if (e.code === 'ArrowLeft') {
-        e.preventDefault()
-        stepFrame(-1, this.hlsService, this.appState, this.playback, (m) => this.announce(m))
-      } else if (e.code === 'ArrowRight') {
-        e.preventDefault()
-        stepFrame(1, this.hlsService, this.appState, this.playback, (m) => this.announce(m))
-      } else if (e.code === 'Home') {
-        e.preventDefault()
-        rewind(this.hlsService, this.appState, this.playback, (m) => this.announce(m))
-      } else if (e.code === 'End') {
-        e.preventDefault()
-        fastForward(this.hlsService, this.appState, this.playback, (m) => this.announce(m))
-      }
+      const announce = (m: string): void => this.announce(m)
+      handlePlaybackKey(e, {
+        tourRunning,
+        toggleTour: toggleTourPlayback,
+        hasPlayback: () => this.hlsService !== null,
+        toggle: () => togglePlayPause(this.hlsService, this.appState, announce),
+        step: (direction) => stepFrame(direction, this.hlsService, this.appState, this.playback, announce),
+        rewind: () => rewind(this.hlsService, this.appState, this.playback, announce),
+        fastForward: () => fastForward(this.hlsService, this.appState, this.playback, announce),
+      })
     })
   }
 
@@ -3206,7 +4569,6 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       this.announce(`Loaded dataset: ${dataset.title}`)
-      this.renderer?.setCanvasDescription(`3D globe showing ${dataset.title}`)
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
@@ -3227,6 +4589,7 @@ class InteractiveSphere {
     }
     const screen = document.getElementById('loading-screen')
     if (!screen) return
+    this.noticeStrip.holdAnnouncements()
     screen.classList.remove('fade-out')
 
     const wasHidden = screen.style.display === 'none'
@@ -3236,10 +4599,14 @@ class InteractiveSphere {
       void screen.offsetHeight
       screen.style.transition = 'opacity 0.3s ease'
       screen.style.opacity = '1'
-      screen.addEventListener('transitionend', () => {
+      // The screen's own fade only, as in `setLoading`.
+      const onShown = (e: TransitionEvent): void => {
+        if (e.target !== screen) return
+        screen.removeEventListener('transitionend', onShown)
         screen.style.transition = ''
         screen.style.opacity = ''
-      }, { once: true })
+      }
+      screen.addEventListener('transitionend', onShown)
     } else {
       screen.style.opacity = ''
     }
@@ -3270,18 +4637,27 @@ class InteractiveSphere {
     this.appState.currentDataset = null
     this.showPlaybackControls(false)
     this.showTimeLabel(false)
-    document.getElementById('info-panel')?.classList.add('hidden')
+    this.setInfoPanelMode('hidden')
     this.hideHomeButton()
-    // Reset overlays that tours may have turned on. In multi-view
-    // mode we fan out across every panel so siblings don't keep
-    // stale labels/borders after home.
+    // Reset the view toggles: labels and borders, which tours may
+    // have turned on, and terrain, which only the visitor can (no
+    // tour task sets it), so Home discards their choice as it
+    // discards their dataset. In multi-view mode we fan out across
+    // every panel so siblings don't keep stale overlays after home.
     for (const r of this.viewports.getAll()) {
       r.toggleLabels?.(false)
       r.toggleBoundaries?.(false)
     }
-    syncToolsMenuState({ labels: false, borders: false, terrain: false, autoRotate: false })
+    // Terrain's button reports what the primary draws, so it is set
+    // from the reset's result rather than assumed off.
+    resetTerrain(this.viewports)
+    syncToolsMenuState({ labels: false, borders: false, autoRotate: false })
     this.clearDatasetUrl('push')
 
+    // Said here, as the dataset loads say theirs: the screen comes
+    // back with its status line already written, and a live region
+    // shown with its text in it is not read out.
+    this.announce('Loading Earth\u2026')
     this.showLoadingScreen('Loading Earth\u2026', 20)
     if (this.renderer) {
       const cloudUrl = CLOUD_TEXTURE_URL
@@ -3305,9 +4681,8 @@ class InteractiveSphere {
       onSelectDataset: (id) => this.selectDatasetFromBrowse(id),
       announce: (msg) => this.announce(msg),
       isMobile: this.isMobile,
-      onOpenChat: (query) => this.openChatWithQuery(query),
+      onOpenChat: this.browseOpenChat(),
     })
-    this.renderer?.setCanvasDescription('Interactive 3D globe showing Earth')
     notifyDatasetChanged(null)
     setHelpActiveDataset(null)
   }
@@ -3340,6 +4715,7 @@ class InteractiveSphere {
       if (panel.hlsService) { panel.hlsService.destroy(); panel.hlsService = null }
       panel.dataset = null
       panel.image = null
+      panel.mediaDatasetId = null
       const renderer = this.viewports.getRendererAt(i)
       if (renderer instanceof MapRenderer) {
         renderer.setDatasetCredits(null)
@@ -3348,7 +4724,54 @@ class InteractiveSphere {
   }
 
   /** Clean up all resources: video streams, textures, and every viewport renderer. */
+  /**
+   * Fullscreen, F11 and the idle cursor for the control window (§3.6).
+   *
+   * All of this exists because a title bar leaks into the signal: the
+   * common installation captures a monitor over HDMI, so the window's
+   * own chrome arrives on the sphere with the picture.
+   *
+   * The persisted state is restored **only on desktop**, and that is
+   * not a tidiness rule — `requestFullscreen` needs a user gesture, so
+   * restoring on the web throws on every launch and changes nothing.
+   * `restoreOnLaunch` holds both halves of that test.
+   */
+  private initWindowChrome(): void {
+    const host = resolveChromeHost()
+    const fullscreen = createFullscreenController({ host, persist: true })
+    // Ctrl+Q, the control window only. A kiosk launch leaves no close
+    // button, no title bar and no menu bar, so without this the only
+    // way out on Linux is a window-manager binding that may not exist.
+    // Inert on the web by construction: the DOM host implements no
+    // `quit`, which is what stops this swallowing Firefox's own Ctrl+Q.
+    createQuitHotkey({ host })
+    const idleCursor = createIdleCursor()
+    // Only while fullscreen: hiding the pointer of a windowed app the
+    // operator is still driving would be a bug, not a feature.
+    fullscreen.onChange(on => idleCursor.setActive(on))
+    this.fullscreen = fullscreen
+    this.idleCursor = idleCursor
+
+    if (restoreOnLaunch()) {
+      void fullscreen.set(true).catch(err => {
+        // Costs the restored state, never the boot that was applying it.
+        logger.warn('[Main] could not restore fullscreen:', err)
+      })
+    }
+  }
+
   dispose(): void {
+    // Before the handle goes: the panel holds a document-level keydown
+    // listener, and it reads through `this.multiOutput`.
+    closeOutputUI()
+    this.multiOutput?.stop()
+    this.multiOutput = null
+    this.unbindOperatorCamera?.()
+    this.unbindOperatorCamera = null
+    this.fullscreen?.dispose()
+    this.fullscreen = null
+    this.idleCursor?.dispose()
+    this.idleCursor = null
     this.teardownAllPanelResources()
     this.viewports.dispose()
     this.panelStates = []
@@ -3383,10 +4806,38 @@ async function checkForUpdates(): Promise<void> {
 
 // Initialize app on DOM ready
 document.addEventListener('DOMContentLoaded', async () => {
+  const isBlogPath = location.pathname === '/blog' || location.pathname.startsWith('/blog/')
+  const isGlobeApp = !isPublisherPortalPath(location.pathname) && !isBlogPath
+
+  // The node profile read, started before the i18n bootstrap: it needs
+  // no locale, and the splash is already on screen waiting for its
+  // tagline (src/ui/splashTagline.ts). Started any later — after a
+  // non-English visitor's locale chunk — a cold load would outlast the
+  // splash's reveal deadline and swap the node's line in over the
+  // default, the flash the hold-back exists to prevent. The same read
+  // carries the feature toggles `initialize` waits on. Not for the
+  // portal or blog, which read the profile themselves.
+  const nodeFeatures = isGlobeApp ? startNodeFeaturesRead() : null
+
   // Resolve user locale and apply data-i18n attributes before any
   // UI module renders. English is bundled inline; non-English
   // locales lazy-load here. See docs/I18N_PLAN.md.
-  await bootstrapI18n()
+  const i18nReady = bootstrapI18n()
+  if (nodeFeatures) {
+    // The default is revealed only once it is translated, so a visitor
+    // in another locale never sees the English line first; the node's
+    // own line, shown as written, does not wait.
+    void bindSplashTagline(document.querySelector<HTMLElement>('.loading-subtitle'), nodeFeatures.tagline, {
+      revealAfterMs: SPLASH_TAGLINE_WAIT_MS,
+      defaultReady: i18nReady,
+    })
+    // The browse panel's subtitle rides the same read. It needs no
+    // hold-back because `initialize` awaits this read's `settle()`
+    // before any path reveals the browse panel (see browseSubtitle.ts):
+    // a node's own line is written in when the read answers.
+    void bindBrowseSubtitle(document.querySelector<HTMLElement>('.browse-subtitle'), nodeFeatures.browseSubtitle)
+  }
+  await i18nReady
 
   // Publisher portal route gate. Visits to `/publish/*` boot a
   // separate admin UI (Cloudflare Access-protected in production)
@@ -3394,8 +4845,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   // portal chunk is fetched only when this branch fires, so
   // non-publisher visitors never pay its bundle cost. See
   // docs/CATALOG_PUBLISHING_TOOLS.md §"Phase 3 implementation
-  // conventions" → "Lazy-load shape".
-  if (location.pathname.startsWith('/publish')) {
+  // conventions" → "Lazy-load shape". The predicate is shared with
+  // the `_headers` test, so the portal only boots on paths the
+  // framing rules protect.
+  if (isPublisherPortalPath(location.pathname)) {
     const { bootPublisherPortal } = await import('./ui/publisher')
     await bootPublisherPortal()
     return
@@ -3404,7 +4857,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Public blog route gate — same lazy-chunk shape as the portal:
   // `/blog` and `/blog/:slug` render static content pages and skip
   // the globe boot entirely (docs/CURRENT_EVENTS_PLAN.md §7).
-  if (location.pathname === '/blog' || location.pathname.startsWith('/blog/')) {
+  if (isBlogPath) {
     const { bootBlogPage } = await import('./ui/blog')
     await bootBlogPage()
     return
@@ -3412,7 +4865,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const app = new InteractiveSphere()
   app.setupEventListeners()
-  await app.initialize()
+  await app.initialize(nodeFeatures ?? undefined)
 
   ;(window as any).app = app
 

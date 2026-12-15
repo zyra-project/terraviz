@@ -1,4 +1,7 @@
 #!/usr/bin/env -S npx tsx
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * `transcode-from-dispatch` — invoked by the `transcode-hls` GitHub
  * Actions workflow when the publisher portal fires a
@@ -154,6 +157,15 @@ export type Args =
 
 const FRAME_EXTENSION_ALLOWLIST = new Set(['png', 'jpg', 'webp'])
 
+/** A rejected argument as an error message shows it: quoted and
+ *  escaped, so a newline in a dispatch payload value cannot start a
+ *  `::name::` workflow command in the runner's log. The runner also reads
+ *  the legacy `##[name]` syntax *anywhere* in a line, quotes included, so
+ *  every `##[` is broken as `cli/import-events.ts`'s `forLog` does. */
+export function shown(value: string | null): string {
+  return value === null ? '(missing)' : JSON.stringify(value).replace(/##\[/g, '##\\[')
+}
+
 export function parseArgs(argv: readonly string[]): Args | { error: string } {
   const get = (name: string): string | null => {
     const prefix = `--${name}=`
@@ -164,16 +176,16 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
 
   const datasetId = get('dataset-id')
   if (!datasetId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(datasetId)) {
-    return { error: `--dataset-id must be a ULID (26 base32 chars); got ${datasetId ?? '(missing)'}` }
+    return { error: `--dataset-id must be a ULID (26 base32 chars); got ${shown(datasetId)}` }
   }
   const uploadId = get('upload-id')
   if (!uploadId || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(uploadId)) {
-    return { error: `--upload-id must be a ULID (26 base32 chars); got ${uploadId ?? '(missing)'}` }
+    return { error: `--upload-id must be a ULID (26 base32 chars); got ${shown(uploadId)}` }
   }
   const sourceDigest = get('source-digest')
   if (!sourceDigest || !/^sha256:[0-9a-f]{64}$/.test(sourceDigest)) {
     return {
-      error: `--source-digest must be sha256:<64-hex>; got ${sourceDigest ?? '(missing)'}`,
+      error: `--source-digest must be sha256:<64-hex>; got ${shown(sourceDigest)}`,
     }
   }
   const workdir = get('workdir') ?? `/tmp/terraviz-transcode/${datasetId}-${uploadId}`
@@ -187,7 +199,7 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
   const sourceKindRaw = get('source-kind') ?? 'video'
   if (sourceKindRaw !== 'video' && sourceKindRaw !== 'frames') {
     return {
-      error: `--source-kind must be 'video' or 'frames'; got "${sourceKindRaw}"`,
+      error: `--source-kind must be 'video' or 'frames'; got ${shown(sourceKindRaw)}`,
     }
   }
   const sourceKind = sourceKindRaw as SourceKind
@@ -203,7 +215,7 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
     const expectedSourceKey = `uploads/${datasetId}/${uploadId}/source.mp4`
     if (!sourceKey || sourceKey !== expectedSourceKey) {
       return {
-        error: `--source-key must equal ${expectedSourceKey}; got ${sourceKey ?? '(missing)'}`,
+        error: `--source-key must equal ${expectedSourceKey}; got ${shown(sourceKey)}`,
       }
     }
     return {
@@ -227,13 +239,13 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
     frameCount > MAX_IMAGE_SEQUENCE_FRAMES
   ) {
     return {
-      error: `--frame-count must be a positive integer ≤ ${MAX_IMAGE_SEQUENCE_FRAMES}; got ${frameCountRaw ?? '(missing)'}`,
+      error: `--frame-count must be a positive integer ≤ ${MAX_IMAGE_SEQUENCE_FRAMES}; got ${shown(frameCountRaw)}`,
     }
   }
   const frameExtension = get('frame-extension')
   if (!frameExtension || !FRAME_EXTENSION_ALLOWLIST.has(frameExtension)) {
     return {
-      error: `--frame-extension must be one of ${[...FRAME_EXTENSION_ALLOWLIST].join(', ')}; got ${frameExtension ?? '(missing)'}`,
+      error: `--frame-extension must be one of ${[...FRAME_EXTENSION_ALLOWLIST].join(', ')}; got ${shown(frameExtension)}`,
     }
   }
   return {
@@ -255,18 +267,37 @@ interface ServerEnv {
   accessClientSecret: string
 }
 
+/**
+ * Read the runner's server URL + Access service token from the
+ * environment.
+ *
+ * Every value is trimmed before it is checked, so a secret that
+ * arrived with a trailing newline — the usual outcome of a
+ * GitHub Actions secret pasted with a line break, or of
+ * `CF_ACCESS_CLIENT_SECRET=$(cat token.txt)` — is normalised
+ * rather than sent. An untrimmed token reaches the downstream
+ * node as a value its Access comparison rejects, and the failure
+ * surfaces as an opaque 403 rather than as the configuration
+ * error it actually is. Trimming first also means a
+ * whitespace-only secret is reported as missing, which is the
+ * message an operator can act on.
+ */
 export function loadServerEnv(env: NodeJS.ProcessEnv = process.env): ServerEnv | { error: string } {
+  const server = env.TERRAVIZ_SERVER?.trim()
+  const accessClientId = env.CF_ACCESS_CLIENT_ID?.trim()
+  const accessClientSecret = env.CF_ACCESS_CLIENT_SECRET?.trim()
+
   const missing: string[] = []
-  if (!env.TERRAVIZ_SERVER) missing.push('TERRAVIZ_SERVER')
-  if (!env.CF_ACCESS_CLIENT_ID) missing.push('CF_ACCESS_CLIENT_ID')
-  if (!env.CF_ACCESS_CLIENT_SECRET) missing.push('CF_ACCESS_CLIENT_SECRET')
+  if (!server) missing.push('TERRAVIZ_SERVER')
+  if (!accessClientId) missing.push('CF_ACCESS_CLIENT_ID')
+  if (!accessClientSecret) missing.push('CF_ACCESS_CLIENT_SECRET')
   if (missing.length) {
     return { error: `Missing env vars: ${missing.join(', ')}` }
   }
   return {
-    server: env.TERRAVIZ_SERVER!.replace(/\/$/, ''),
-    accessClientId: env.CF_ACCESS_CLIENT_ID!,
-    accessClientSecret: env.CF_ACCESS_CLIENT_SECRET!,
+    server: server!.replace(/\/$/, ''),
+    accessClientId: accessClientId!,
+    accessClientSecret: accessClientSecret!,
   }
 }
 
@@ -322,7 +353,7 @@ async function verifySourceFilenamesBlob(
       typeof (entry as Record<string, unknown>).digest !== 'string' ||
       !/^sha256:[0-9a-f]{64}$/.test((entry as Record<string, unknown>).digest as string)
     ) {
-      throw new Error(`source-filenames[${i}] is malformed: ${JSON.stringify(entry)}`)
+      throw new Error(`source-filenames[${i}] is malformed: ${String(JSON.stringify(entry)).replace(/##\[/g, '##\\[')}`)
     }
     // The blob is canonical encode order — each entry's `index`
     // field must be a non-negative integer that matches its
@@ -524,7 +555,7 @@ export async function postTranscodeComplete(
           `Access but not Bot Fight Mode / WAF managed rules, so the request ` +
           `never reached the publisher Worker. Fix: add a WAF Skip custom rule ` +
           `for /api/v1/publish/* requests carrying the cf-access-client-id ` +
-          `header — see docs/SELF_HOSTING.md §8e "WAF skip rule for the ` +
+          `header — see docs/SELF_HOSTING.md Phase 13.2 "WAF skip rule for the ` +
           `transcode-complete callback" for the exact rule.`,
       )
     }
@@ -620,7 +651,7 @@ export async function postTranscodeFailed(
       throw new Error(
         `transcode-failed blocked by Cloudflare's WAF managed challenge (status ${res.status}). ` +
           `Access service tokens bypass Access but not Bot Fight Mode / WAF managed rules — see ` +
-          `docs/SELF_HOSTING.md §8e for the WAF skip rule.`,
+          `docs/SELF_HOSTING.md Phase 13.2 for the WAF skip rule.`,
       )
     }
     throw new Error(`transcode-failed returned ${res.status}: ${body}`)

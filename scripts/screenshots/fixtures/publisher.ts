@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Publisher / admin portal API fixtures.
  *
@@ -14,11 +17,18 @@
 import type { FixtureRule } from '../core/fixtures'
 // Type-only imports — erased at runtime, so this pulls no SPA runtime
 // code (i18n, logger) into the node capture scripts.
-import type { PublisherWorkflow } from '../../../src/ui/publisher/workflows-api'
 import type {
+  PublisherWorkflow,
+  PublisherWorkflowRun,
+} from '../../../src/ui/publisher/workflows-api'
+import type { TourListItem } from '../../../src/ui/tourAuthoring/api'
+import type {
+  DataNoticeEntry,
+  DataNoticesResponse,
   DatasetDetailResponse,
   ListDatasetsResponse,
   ListPublishersResponse,
+  NodeSettingsResponse,
   PublisherDataset,
   PublisherDatasetDetail,
   PublisherSummary,
@@ -63,8 +73,18 @@ const dataset = (over: Partial<PublisherDataset> = {}): PublisherDataset => ({
   retracted_at: null,
   publisher_id: 'PUB_DEMO',
   legacy_id: null,
+  // Decided: the node's research notice (`dataNoticeLibrary` below).
+  data_notice_id: DATA_NOTICE_ID,
+  data_notice_decided_at: '2026-03-16T09:55:00.000Z',
+  data_notice_decided_by: 'PUB_DEMO',
   ...over,
 })
+
+/** The notice the fixture datasets refer to. */
+export const DATA_NOTICE_ID = 'NOTICE-GSL'
+
+/** Nobody has decided: the two rows the *Not decided* filter lists. */
+const undecided = { data_notice_id: null, data_notice_decided_at: null, data_notice_decided_by: null }
 
 const datasets: ListDatasetsResponse = {
   datasets: [
@@ -76,6 +96,7 @@ const datasets: ListDatasetsResponse = {
       abstract: 'Monthly sea-ice concentration and extent.',
       published_at: null, // draft
       updated_at: '2026-04-02T14:10:00.000Z',
+      ...undecided,
     }),
     dataset({
       id: '01HEXAMPLEDATASET00000003',
@@ -95,6 +116,8 @@ const datasets: ListDatasetsResponse = {
       abstract: 'Normalized difference vegetation index, monthly mean.',
       format: 'image/png',
       updated_at: '2026-05-01T11:20:00.000Z',
+      // Decided: No notice.
+      data_notice_id: null,
     }),
     // Retracted → exercises the retracted state/badge.
     dataset({
@@ -106,12 +129,39 @@ const datasets: ListDatasetsResponse = {
       published_at: '2026-02-20T10:00:00.000Z',
       retracted_at: '2026-04-25T16:00:00.000Z',
       updated_at: '2026-04-25T16:00:00.000Z',
+      ...undecided,
     }),
   ],
   next_cursor: null,
 }
 
 const datasetsEmpty: ListDatasetsResponse = { datasets: [], next_cursor: null }
+
+/**
+ * The node's data-notice library: the plan's seed entry (GSL's wording,
+ * `docs/DATA_DISCLAIMER_PLAN.md` *Seed data*), the default, assigned to
+ * the two rows above that name it, with the two undecided rows counted.
+ * Every portal notice surface reads this, so every capture shows them
+ * populated: the list's column, the form's field, the Node profile card.
+ */
+const dataNoticeEntry: DataNoticeEntry = {
+  id: DATA_NOTICE_ID,
+  label: 'RESEARCH PURPOSES ONLY',
+  text:
+    'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+    'related to the safety of life and property. There is NO GUARANTEE that the data will be updated or ' +
+    'that this product will continue to be available.',
+  lang: 'en',
+  icon: 'research',
+  isDefault: true,
+  usage: 2,
+  createdBy: 'PUB_DEMO',
+  createdAt: '2026-03-01T09:00:00.000Z',
+  updatedBy: 'PUB_DEMO',
+  updatedAt: '2026-03-01T09:00:00.000Z',
+}
+
+const dataNoticeLibrary: DataNoticesResponse = { notices: [dataNoticeEntry], undecidedDatasets: 2 }
 
 const datasetDetail: DatasetDetailResponse = {
   dataset: {
@@ -179,6 +229,90 @@ const workflows: { workflows: PublisherWorkflow[] } = {
 }
 
 const workflowsEmpty: { workflows: PublisherWorkflow[] } = { workflows: [] }
+
+/**
+ * The per-workflow last-run probe.
+ *
+ * The workflows list page fires one of these per row to badge its last
+ * run. Without a rule of its own the request falls through to the
+ * `/publish/workflows` list rule — the URL contains it as a substring —
+ * and the page is handed `{ workflows: [...] }`, where `data.runs` is
+ * `undefined`. That threw `res.data.runs is not iterable` on every
+ * capture. Same ordering trap as the dataset detail/list pair below.
+ */
+const workflowRuns: { runs: PublisherWorkflowRun[] } = {
+  runs: [
+    {
+      id: '01HEXAMPLERUN00000000001',
+      workflow_id: '01HEXAMPLEWORKFLOW0000001',
+      status: 'succeeded',
+      trigger: 'schedule',
+      created_at: '2026-04-20T06:00:00.000Z',
+      started_at: '2026-04-20T06:00:05.000Z',
+      finished_at: '2026-04-20T06:05:00.000Z',
+      gha_run_id: '9900112233',
+      upload_id: null,
+      error_summary: null,
+    },
+    {
+      id: '01HEXAMPLERUN00000000002',
+      workflow_id: '01HEXAMPLEWORKFLOW0000001',
+      status: 'failed',
+      trigger: 'manual',
+      created_at: '2026-04-19T06:00:00.000Z',
+      started_at: '2026-04-19T06:00:04.000Z',
+      finished_at: '2026-04-19T06:02:11.000Z',
+      gha_run_id: '9900112200',
+      upload_id: null,
+      error_summary: 'Upstream fetch returned 503',
+    },
+  ],
+}
+
+/** `/publish/tours` — the tour-creator landing list. */
+const tours: { tours: TourListItem[]; next_cursor: string | null } = {
+  next_cursor: null,
+  tours: [
+    {
+      id: '01HEXAMPLETOUR0000000001',
+      slug: 'hurricane-season-2026',
+      title: 'Hurricane season 2026',
+      tour_json_ref: 'tours/01HEXAMPLETOUR0000000001.json',
+      updated_at: '2026-04-18T15:20:00.000Z',
+      description: 'A guided pass through the season\u2019s named storms.',
+      thumbnail_ref: null,
+      visibility: 'published',
+      published_at: '2026-04-18T16:00:00.000Z',
+      retracted_at: null,
+      publisher_id: 'PUB_DEMO',
+    },
+    {
+      id: '01HEXAMPLETOUR0000000002',
+      slug: 'sea-ice-decline',
+      title: 'Sea-ice decline, 1979 to today',
+      tour_json_ref: 'tours/01HEXAMPLETOUR0000000002.json',
+      updated_at: '2026-04-11T09:05:00.000Z',
+      description: null,
+      thumbnail_ref: null,
+      visibility: 'draft',
+      published_at: null,
+      retracted_at: null,
+      publisher_id: 'PUB_DEMO',
+    },
+  ],
+}
+
+/** The **public** hero read (`/api/v1/featured-hero`), which the page
+ *  loads to show the current pin. Distinct from the authed write
+ *  endpoint at `/api/v1/publish/featured-hero`, which a capture never
+ *  hits — and not a substring of it either, so ordering is free. */
+const featuredHero = {
+  hero: {
+    datasetId: '01HEXAMPLEDATASET00000001',
+    window: { start: '2026-04-20T00:00:00.000Z', end: '2026-04-27T00:00:00.000Z' },
+    headline: 'Sea-surface temperature, this week',
+  },
+}
 
 const publisher = (over: Partial<PublisherSummary> = {}): PublisherSummary => ({
   id: 'PUB_DEMO',
@@ -355,6 +489,8 @@ const nodeProfile = {
     defaultTone: 'educational, general public',
     links: [{ label: 'Website', url: 'https://coastal.example.org' }],
     logoUrl: null,
+    tagline: 'Gulf Coast Science',
+    browseSubtitle: 'Browse ocean and atmosphere datasets from the Coastal Science Center',
     updatedBy: 'PUB-ADMIN',
     updatedAt: '2026-07-01T00:00:00.000Z',
   },
@@ -435,6 +571,14 @@ export type ListState = 'populated' | 'empty' | 'error'
  * always-populated fixtures never reach). Rules are ordered specific →
  * general (detail before list).
  */
+export function publisherConflictFixtures(): FixtureRule[] {
+  return [{
+    url: /\/api\/v1\/publish\/datasets(?:\/[^/?]+)?(?:\?|$)/,
+    method: 'POST', status: 409,
+    json: { errors: [{ field: 'metadata', code: 'concurrent_update', message: 'Dataset metadata changed during this save. Reload and retry.' }] },
+  }, ...publisherFixtures()]
+}
+
 export function publisherFixtures(
   opts: {
     admin?: boolean
@@ -461,7 +605,11 @@ export function publisherFixtures(
     // route is only hit by the detail scene, which stays populated.
     { url: /\/publish\/datasets\/[^/?]+(\?|$)/, json: datasetDetail },
     list(datasetsState, '/api/v1/publish/datasets', datasets, datasetsEmpty),
+    // Runs before the list, for the substring reason above.
+    { url: /\/publish\/workflows\/[^/?]+\/runs(\?|$)/, json: workflowRuns },
     list(opts.workflows ?? 'populated', '/api/v1/publish/workflows', workflows, workflowsEmpty),
+    { url: '/api/v1/publish/tours', json: tours },
+    { url: '/api/v1/featured-hero', json: featuredHero },
     list(opts.publishers ?? 'populated', '/api/v1/publish/publishers', publishers, publishersEmpty),
     list(opts.events ?? 'populated', '/api/v1/publish/events', events, eventsEmpty),
     // Preview before the registry list — rules substring-match in order.
@@ -471,13 +619,28 @@ export function publisherFixtures(
     YOUTUBE_SEARCH_RULE,
     YOUTUBE_CHANNELS_RULE,
     { url: '/api/v1/publish/node-profile', json: nodeProfile },
+    // The bulk assignment answers for the datasets sent; the library
+    // read answers GET only, so a write a scene makes is never
+    // mistaken for a read. Assign first: rules substring-match in order.
+    { url: '/api/v1/publish/data-notices/assign', method: 'POST', json: { assigned: 1 } },
+    { url: '/api/v1/publish/data-notices', method: 'GET', json: dataNoticeLibrary },
     // Feature toggles: all-on so every portal surface stays visible in
     // captures. The authed node-settings rule backs the Features card
     // AND the gated pages' fetchFeatures(); the public node-profile
     // rule backs the chrome's org-name read (the `/api/v1/node-profile`
     // path is NOT a substring of the publish one, so both rules are
-    // needed).
-    { url: '/api/v1/publish/node-settings', json: { features: {}, updatedBy: null, updatedAt: null } },
+    // needed). The embedding policy is a short `list`, so the capture
+    // shows the Embedding card's row editor rather than an empty card.
+    {
+      url: '/api/v1/publish/node-settings',
+      json: {
+        features: {},
+        embedding: { mode: 'list', origins: ['https://www.coastal.example.org', 'https://coastal.example.org'] },
+        dataNotices: { undecided: 'none', output: 'allow' },
+        updatedBy: null,
+        updatedAt: null,
+      } satisfies NodeSettingsResponse,
+    },
     { url: '/api/v1/node-profile', json: { profile: { orgName: 'Coastal Science Center', logoUrl: null }, features: {} } },
     { url: '/api/v1/publish/blog', json: blogAuthoring },
   ]

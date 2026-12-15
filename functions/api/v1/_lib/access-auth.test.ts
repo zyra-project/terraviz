@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the Cloudflare Access JWT verifier.
  *
@@ -123,6 +126,39 @@ describe('verifyAccessJwt', () => {
     expect(result).toBeNull()
     const result2 = await verifyAccessJwt('whatever', { ACCESS_TEAM_DOMAIN: TEAM })
     expect(result2).toBeNull()
+  })
+
+  it('returns null when ACCESS_TEAM_DOMAIN or ACCESS_AUD is whitespace-only', async () => {
+    expect(
+      await verifyAccessJwt('whatever', { ACCESS_TEAM_DOMAIN: '  ', ACCESS_AUD: AUD }),
+    ).toBeNull()
+    expect(
+      await verifyAccessJwt('whatever', { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: '\n' }),
+    ).toBeNull()
+  })
+
+  it('tolerates whitespace on ACCESS_TEAM_DOMAIN, ACCESS_AUD, and the assertion', async () => {
+    // Both settings are copied out of the Cloudflare dashboard by
+    // hand. A padded team domain builds a JWKS URL that 404s and
+    // an `iss` that never matches; a padded audience fails the
+    // `aud.includes` check. Either turns the publisher API into a
+    // blanket 401 that looks like an expired login.
+    const env = makeEnv({ ACCESS_TEAM_DOMAIN: `  ${TEAM}\n`, ACCESS_AUD: `${AUD}\n` })
+    const fetchStub = makeFetchStub({ keys: [key.publicJwk] })
+    const now = Math.floor(Date.now() / 1000)
+    const token = await signJwt({
+      iss: `https://${TEAM}`,
+      aud: AUD,
+      sub: 'user-123',
+      email: 'alice@example.com',
+      iat: now,
+      exp: now + 600,
+    })
+
+    const id = await verifyAccessJwt(`${token}\n`, env, { fetchImpl: fetchStub })
+    expect(id).toEqual({ email: 'alice@example.com', sub: 'user-123', type: 'user' })
+    // The JWKS URL was built from the trimmed domain, not the padded one.
+    expect(fetchStub).toHaveBeenCalledWith(`https://${TEAM}/cdn-cgi/access/certs`)
   })
 
   it('returns an identity for a valid user JWT and caches the JWKS', async () => {
@@ -386,6 +422,32 @@ describe('verifyAccessJwt', () => {
     expect(
       await verifyAccessJwt('!!!.@@@.###', env, { fetchImpl: fetchStub }),
     ).toBeNull()
+  })
+
+  // These threw rather than returning null: a header or payload that
+  // parses to something other than an object, and a signature that
+  // isn't base64url beside a real kid (kids are public).
+  it('returns null, never throws, on a well-formed but hostile token', async () => {
+    const env = makeEnv()
+    const fetchStub = makeFetchStub({ keys: [key.publicJwk] })
+    const header = base64urlString(JSON.stringify({ alg: 'RS256', kid: KID }))
+    const claims = base64urlString(JSON.stringify({ iss: `https://${TEAM}`, aud: AUD }))
+    for (const token of [
+      `${base64urlString('null')}.${claims}.x`,
+      `${base64urlString('[1]')}.${claims}.x`,
+      `${header}.${base64urlString('null')}.x`,
+      `${header}.${claims}.!!!`,
+    ]) {
+      await expect(verifyAccessJwt(token, env, { fetchImpl: fetchStub })).resolves.toBeNull()
+    }
+  })
+
+  it('fetches no keys when ACCESS_AUD is missing, even for a valid token', async () => {
+    const fetchStub = makeFetchStub({ keys: [key.publicJwk] })
+    const now = Math.floor(Date.now() / 1000)
+    const token = await signJwt({ iss: `https://${TEAM}`, aud: AUD, sub: 'u', email: 'a@example.com', exp: now + 600 })
+    expect(await verifyAccessJwt(token, { ACCESS_TEAM_DOMAIN: TEAM, CATALOG_KV: makeKV() }, { fetchImpl: fetchStub })).toBeNull()
+    expect(fetchStub).not.toHaveBeenCalled()
   })
 
   it('returns null when the JWKS endpoint errors', async () => {

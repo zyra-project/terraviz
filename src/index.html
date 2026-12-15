@@ -1,4 +1,7 @@
 <!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 The Zyra Project -->
+
 <html lang="en">
 <head>
     <meta charset="UTF-8" />
@@ -7,7 +10,10 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/site.webmanifest" />
+    <!-- crossorigin="use-credentials": a manifest is fetched with
+         credentials omitted by default, so behind Cloudflare Access it
+         draws a 302 to the login origin and the install prompt dies. -->
+    <link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials" />
     <meta name="theme-color" content="#1a1a1a" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Terraviz</title>
@@ -16,14 +22,23 @@
 <body>
     <a href="#container" class="skip-link" data-i18n="app.skipLink">Skip to globe visualization</a>
 
-    <div id="loading-screen" aria-live="assertive" aria-busy="true">
+    <!-- Not a live region, and never aria-busy: #loading-status below
+         is its only live region. The screen was an assertive live region
+         marked busy, and at the end of loading NVDA in Chrome was heard
+         to skip and start over, most likely because clearing the flag
+         had the screen read again just as the catalog's search box took
+         focus (src/main.ts, setLoading). -->
+    <div id="loading-screen">
         <div class="loading-globe" aria-hidden="true">
             <div class="loading-globe-inner"></div>
             <div class="loading-ring"></div>
             <div class="loading-ring-2"></div>
         </div>
         <h1 class="loading-title" data-i18n="app.title">Terraviz</h1>
-        <div class="loading-subtitle" data-i18n="loading.subtitle">Science On a Sphere</div>
+        <!-- data-tagline="pending": held back until the node profile says
+             whether this node has its own tagline (src/ui/splashTagline.ts).
+             Outside any live region, so it is never announced as a change. -->
+        <div class="loading-subtitle" data-i18n="loading.subtitle" data-tagline="pending">Science On a Sphere</div>
         <div class="loading-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Loading progress" data-i18n-aria-label="loading.progress.aria">
             <div id="loading-progress-fill" class="loading-progress-fill"></div>
         </div>
@@ -65,7 +80,7 @@
 
     <div id="app">
         <div id="container" role="main" aria-label="Globe visualization" data-i18n-aria-label="app.globe.aria" tabindex="-1">
-            <div id="map-grid" aria-hidden="true"></div>
+            <div id="map-grid"></div>
             <div id="status" class="hidden"></div>
             <div id="ui">
                 <div id="time-label" class="hidden">
@@ -91,11 +106,11 @@
 
                 <div id="playback-controls" class="ui-panel hidden" role="toolbar" aria-label="Playback controls" data-i18n-aria-label="playback.toolbar.aria" style="position: absolute; bottom: 0.75rem; right: 0.75rem; padding: 0.5rem 0.6rem; display: inline-flex; flex-direction: column; align-items: stretch;">
                     <div style="display: flex; gap: 0.2rem; margin-bottom: 0.35rem; justify-content: center;">
-                        <button id="rewind-btn" class="transport-btn" title="Rewind to start" aria-label="Rewind to start" data-i18n-title="playback.rewind.aria" data-i18n-aria-label="playback.rewind.aria">&#x23EE;&#xFE0E;</button>
-                        <button id="step-back-btn" class="transport-btn" title="Step back one frame" aria-label="Step back one frame" data-i18n-title="playback.stepBack.aria" data-i18n-aria-label="playback.stepBack.aria">&#x23EA;&#xFE0E;</button>
-                        <button id="play-btn" class="transport-btn" title="Play / Pause" aria-label="Play" data-i18n-title="playback.playPause.title" data-i18n-aria-label="playback.play.aria">&#x25B6;&#xFE0E;</button>
-                        <button id="step-fwd-btn" class="transport-btn" title="Step forward one frame" aria-label="Step forward one frame" data-i18n-title="playback.stepForward.aria" data-i18n-aria-label="playback.stepForward.aria">&#x23E9;&#xFE0E;</button>
-                        <button id="ff-btn" class="transport-btn" title="Fast-forward to end" aria-label="Fast-forward to end" data-i18n-title="playback.fastForward.aria" data-i18n-aria-label="playback.fastForward.aria">&#x23ED;&#xFE0E;</button>
+                        <button id="rewind-btn" aria-keyshortcuts="Home" class="transport-btn" title="Rewind to start" aria-label="Rewind to start" data-i18n-title="playback.rewind.aria" data-i18n-aria-label="playback.rewind.aria">&#x23EE;&#xFE0E;</button>
+                        <button id="step-back-btn" aria-keyshortcuts="ArrowLeft" class="transport-btn" title="Step back one frame" aria-label="Step back one frame" data-i18n-title="playback.stepBack.aria" data-i18n-aria-label="playback.stepBack.aria">&#x23EA;&#xFE0E;</button>
+                        <button id="play-btn" aria-keyshortcuts="Space" class="transport-btn" title="Play / Pause" aria-label="Play" data-i18n-title="playback.playPause.title" data-i18n-aria-label="playback.play.aria">&#x25B6;&#xFE0E;</button>
+                        <button id="step-fwd-btn" aria-keyshortcuts="ArrowRight" class="transport-btn" title="Step forward one frame" aria-label="Step forward one frame" data-i18n-title="playback.stepForward.aria" data-i18n-aria-label="playback.stepForward.aria">&#x23E9;&#xFE0E;</button>
+                        <button id="ff-btn" aria-keyshortcuts="End" class="transport-btn" title="Fast-forward to end" aria-label="Fast-forward to end" data-i18n-title="playback.fastForward.aria" data-i18n-aria-label="playback.fastForward.aria">&#x23ED;&#xFE0E;</button>
                         <button id="playlist-next-btn" class="transport-btn hidden" title="Next in playlist" aria-label="Skip to next playlist item" data-i18n-title="playback.nextInPlaylist.title" data-i18n-aria-label="playback.nextInPlaylist.aria" style="margin-left: 0.25rem;">&#x21E5;&#xFE0E;</button>
                         <button id="mute-btn" class="transport-btn" title="Unmute audio" aria-label="Unmute audio" data-i18n-title="playback.unmute.aria" data-i18n-aria-label="playback.unmute.aria" style="margin-left: 0.25rem;">&#x1F507;&#xFE0E;</button>
                         <button id="cc-btn" class="transport-btn hidden" title="Toggle closed captions" aria-label="Toggle closed captions" data-i18n-title="playback.captions.aria" data-i18n-aria-label="playback.captions.aria" style="margin-left: 0.1rem; font-size: 0.6rem; font-weight: 700; letter-spacing: 0.03em;">CC</button>
@@ -114,7 +129,7 @@
                     <button id="tour-prev-btn" class="transport-btn hidden" title="Previous section" aria-label="Previous section" data-i18n-title="tour.previous.aria" data-i18n-aria-label="tour.previous.aria">&#x23EA;&#xFE0E;</button>
                     <button id="tour-play-btn" class="transport-btn" title="Play tour" aria-label="Play tour" data-i18n-title="tour.play.aria" data-i18n-aria-label="tour.play.aria">&#x25B6;&#xFE0E;</button>
                     <button id="tour-next-btn" class="transport-btn hidden" title="Next section" aria-label="Next section" data-i18n-title="tour.next.aria" data-i18n-aria-label="tour.next.aria">&#x23E9;&#xFE0E;</button>
-                    <span id="tour-step-counter">1 / 1</span>
+                    <span id="tour-step-counter"></span>
                     <button id="tour-stop-btn" class="transport-btn" title="Stop tour" aria-label="Stop tour" data-i18n-title="tour.stop.aria" data-i18n-aria-label="tour.stop.aria">&#x23F9;&#xFE0E;</button>
                 </div>
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect } from 'vitest'
 import {
   buildTimeline,
@@ -180,6 +183,18 @@ describe('buildTimeline — baseline shape', () => {
     const tl = buildTimeline(datasets, {}, '', { now: NOW_MS })
     expect(tl.domain).toBeDefined()
     expect(tl.domain!.max).toBeGreaterThan(tl.domain!.min)
+  })
+})
+
+describe('buildTimeline — data notice', () => {
+  it("carries a dataset's data notice for the row's name, and nothing for one without", () => {
+    const notice = { label: 'RESEARCH PURPOSES ONLY', text: 'For research purposes only.', lang: 'en', icon: 'research' as const }
+    const tl = buildTimeline([
+      makeDataset({ id: 'smoke', dataNotice: notice }),
+      makeDataset({ id: 'sst' }),
+    ], {}, '', { now: NOW_MS })
+    expect(tl.rows.find(r => r.datasetId === 'smoke')?.dataNotice).toEqual(notice)
+    expect(tl.rows.find(r => r.datasetId === 'sst')).not.toHaveProperty('dataNotice')
   })
 })
 

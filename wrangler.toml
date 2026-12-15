@@ -1,12 +1,47 @@
 # Cloudflare Pages configuration
-# The AI binding gives Pages Functions access to Workers AI models
-# at no extra cost on the free tier (~10k requests/day).
 
 name = "terraviz"
-compatibility_date = "2024-12-01"
+# Keep equal to the Pages project's own date (dashboard: Settings →
+# Runtime, production and preview). This file has no
+# `pages_build_output_dir`, so `pages deploy` ignores it and takes the
+# project's date and bindings. Only `pages dev` reads this date, so a
+# gap means local dev runs a runtime the edge does not. The rest of
+# the file is not local-only: wrangler's D1 commands read the D1
+# blocks below, CI's remote migrations included. Adding that key
+# would make this file production's config instead, dropping the AI
+# binding that is deliberately not declared below. From 2025-06-01
+# the runtime allows code generation from strings during startup
+# (never inside a request), which ajv needs to compile its schemas at
+# module load; before it, `pages dev` fails to start.
+# scripts/offline-dev-loop.test.ts guards the key and the date.
+compatibility_date = "2026-04-24"
 
-[ai]
-binding = "AI"
+# Workers AI — deliberately NOT declared here.
+#
+# `AI` is a real production binding. The Orbit chat proxy, voice
+# STT/TTS, dataset embeddings, event enrichment and blog drafting
+# all call `env.AI`, at no extra cost on the free tier (~10k
+# requests/day). It is wired in the dashboard like every other
+# binding in this file — Settings → Bindings → Workers AI →
+# variable name `AI` — and audited by `npm run check:pages-bindings`
+# against `scripts/lib/expected-bindings.ts`, which is where the
+# deploy-time contract actually lives.
+#
+# What makes it the one binding not also declared here for
+# documentation, the way the blocks below are: wrangler opens an
+# authenticated *remote* proxy session for an AI binding before
+# `pages dev` will serve anything. Declaring it made a fresh clone
+# impossible to run without `wrangler login`, even though
+# `.dev.vars` sets `MOCK_AI=true` precisely so the real service is
+# not needed. Every other binding here runs local.
+#
+# There is no way to keep both the declaration and the offline
+# loop: `experimental_remote = false` leaves the binding in remote
+# mode, `remote = false` reports it as "not supported" and opens
+# the session anyway, and `pages dev` rejects `--config`.
+#
+# To exercise real Workers AI locally, `wrangler login` and then
+# `npm run dev:functions:ai` — same binding, passed as `--ai AI`.
 
 # D1 database for storing AI feedback (thumbs up/down ratings)
 [[d1_databases]]
@@ -68,10 +103,16 @@ dataset = "terraviz_events"
 # Operations:
 #   - Activate (clients receive 410):
 #       wrangler kv key put telemetry_enabled disabled \
-#         --namespace-id=9c022b1295314939b76a28769fef6195
+#         --binding=TELEMETRY_KILL_SWITCH --remote
 #   - Deactivate (back to normal):
 #       wrangler kv key delete telemetry_enabled \
-#         --namespace-id=9c022b1295314939b76a28769fef6195
+#         --binding=TELEMETRY_KILL_SWITCH --remote
+#   `--binding` reads the namespace id from this file, which
+#   `npm run setup` repoints on a fork, so a fork never flips this
+#   node's switch by pasting its id. Keep `--remote`: Wrangler 4
+#   writes to local storage without it ("Resource location: local")
+#   and production keeps ingesting. KV takes up to about a minute to
+#   reach every location; docs/SELF_HOSTING.md has a check.
 [[kv_namespaces]]
 binding = "TELEMETRY_KILL_SWITCH"
 id = "9c022b1295314939b76a28769fef6195"
@@ -161,12 +202,17 @@ index_name = "terraviz-datasets"
 # The voice Pages Functions (/api/voice/transcribe, /api/voice/synthesize)
 # run STT/TTS on the same `AI` binding above — no extra binding needed.
 #
-# KILL_VOICE is a plain environment variable (not a binding) and a
-# kill switch: set it to a deny value (`1` / `true` / `on` /
-# `disabled`) in the Pages dashboard (Settings → Variables) to make
-# both voice endpoints return 503 so clients cool down and fall back
-# to the browser engine. Absent / any other value = voice enabled.
-# See docs/ORBIT_VOICE_PLAN.md §6, §8 (decision 4).
+# KILL_VOICE is a plain environment variable (not a binding): set it
+# to a deny value (`1` / `true` / `on` / `disabled`) in the Pages
+# dashboard (Settings → Variables) and all three voice routes refuse
+# (transcribe and synthesize with 503, stream with an error frame), so
+# Cloud-engine clients cool down. They do not fall back to the browser
+# engine: a user who pinned Cloud has no voice until the cooldown ends.
+# It does not turn off the default engine either, which is the
+# visitor's own browser and never reaches these routes; see
+# docs/SELF_HOSTING.md §14.5 "Turning voice off". Absent / any other
+# value = these routes enabled. See docs/ORBIT_VOICE_PLAN.md §6, §8
+# (decision 4).
 #
 # --- Orbit voice realtime streaming (Phase 3) ---
 #
@@ -183,5 +229,10 @@ index_name = "terraviz-datasets"
 #   CF_AIG_TOKEN      - AI Gateway authorization, the `cf-aig-authorization`
 #                       value (store as an ENCRYPTED secret, never plaintext)
 #   VOICE_STREAM_MODEL - optional override, defaults to @cf/deepgram/nova-3
+# Give it an AI Gateway of its own with Logs turned off: visitors'
+# microphone audio passes through it, and a gateway logs by default
+# (docs/SELF_HOSTING.md §14.5). The route also needs a build with
+# VITE_VOICE_WS_STREAMING=true before visitors can reach it, but it
+# answers any client that sends this site's Origin once these are set.
 # See docs/ORBIT_VOICE_PLAN.md §3 and
 # https://developers.cloudflare.com/ai-gateway/usage/websockets-api/realtime-api/

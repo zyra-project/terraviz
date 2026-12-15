@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * /publish/datasets/:id — read-only dataset detail view.
  *
@@ -31,7 +34,8 @@ import type {
   DatasetDetailResponse,
   PublisherDatasetDetail,
 } from '../types'
-import { lifecycleOf } from '../types'
+import { dataNoticeChoiceOf, lifecycleOf } from '../types'
+import { fetchDataNoticeLibrary, noticeChoiceText, type DataNoticeLibrary } from '../data-notice-library'
 
 export interface DatasetDetailPageOptions {
   fetchFn?: typeof fetch
@@ -48,7 +52,15 @@ export interface DatasetDetailPageOptions {
    *  override to a small value so the polling loop completes
    *  inside a vitest run. */
   transcodePollIntervalMs?: number
+  /** Fetch for the data-notice library read; defaults to the library
+   *  module's own seam (see `data-notice-library.ts`). */
+  noticeFetchFn?: typeof fetch
 }
+
+/** The notice library each mount read at boot, so every later paint
+ *  (an action, a transcode poll) names the row's notice the same way
+ *  without reading the library again. Null hides the row. */
+const noticeLibraries = new WeakMap<HTMLElement, DataNoticeLibrary | null>()
 
 /** Kind of lifecycle-flip action the detail page can dispatch. */
 type LifecycleAction = 'publish' | 'retract'
@@ -292,6 +304,7 @@ type DetailFieldKey =
   | 'publisher.datasetDetail.field.licenseSpdx'
   | 'publisher.datasetDetail.field.licenseUrl'
   | 'publisher.datasetDetail.field.licenseStatement'
+  | 'publisher.datasetDetail.field.dataNotice'
   | 'publisher.datasetDetail.field.attribution'
   | 'publisher.datasetDetail.field.rightsHolder'
   | 'publisher.datasetDetail.field.doi'
@@ -497,7 +510,12 @@ function renderDetail(
   actionError: string | null,
   thumbnailUrl: string | null | undefined,
   legendUrl: string | null | undefined,
+  noticeLibrary: DataNoticeLibrary | null = null,
 ): void {
+  // The dataset's data notice, in the licensing card beside the licence
+  // it sits with in the form: only on a node whose library holds an
+  // entry, and only when the server sent the row's notice fields.
+  const noticeChoice = noticeLibrary && noticeLibrary.notices.length > 0 ? dataNoticeChoiceOf(d) : null
   const shell = document.createElement('main')
   shell.className = 'publisher-shell'
 
@@ -615,6 +633,10 @@ function renderDetail(
         value: d.license_statement,
       },
       {
+        labelKey: 'publisher.datasetDetail.field.dataNotice',
+        value: noticeChoice ? noticeChoiceText(noticeChoice, noticeLibrary!) : null,
+      },
+      {
         labelKey: 'publisher.datasetDetail.field.attribution',
         value: d.attribution_text,
       },
@@ -646,7 +668,11 @@ export async function renderDatasetDetailPage(
     return
   }
   renderLoading(content)
-  const result = await publisherGet<DatasetDetailResponse>(endpoint(id), options)
+  const [result, noticeLibrary] = await Promise.all([
+    publisherGet<DatasetDetailResponse>(endpoint(id), options),
+    fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn }),
+  ])
+  noticeLibraries.set(content, noticeLibrary)
   if (!result.ok) {
     if (result.kind === 'session') {
       if (handleSessionError({ navigate: options.navigate }) === 'show-error') {
@@ -690,6 +716,7 @@ function paint(
     actionError,
     data.thumbnail_url,
     data.legend_url,
+    noticeLibraries.get(content) ?? null,
   )
   // Start (or restart) transcode polling if the row is still
   // transcoding. Stop any running poller if it isn't. The

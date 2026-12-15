@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Analytics export job core — Phase A of
  * `docs/ANALYTICS_STORAGE_AND_ADMIN_PLAN.md`.
@@ -20,8 +23,9 @@
  * at volumes where the percentile of the sample is an acceptable
  * stand-in for the percentile of the population).
  *
- * Per-day work is idempotent: rollup writes are wrapped in a
- * delete-day-then-insert batch (one D1 transaction) and the R2
+ * Per-day work is idempotent: rollup writes delete the day and then
+ * re-insert it, in size-bounded D1 batches (one transaction when the
+ * day fits a single batch, which an ordinary day does), and the R2
  * object is simply overwritten, so a cron retry or an operator
  * re-export converges on the same state.
  *
@@ -30,6 +34,23 @@
  */
 
 import { decodeAeRow, type DecodedEventRow } from './analytics-layouts'
+import type { WindowContext } from '../../../../src/types'
+
+/** The four values `session_start.window_context` can take. A
+ * `Record` rather than a list so a value added to the type fails to
+ * compile here instead of being dropped from the rollup. Anything
+ * else a client sends is left out of the mix rather than written to
+ * D1 as a dimension key. */
+const WINDOW_CONTEXTS: Record<WindowContext, true> = {
+  top: true,
+  'top-embed': true,
+  framed: true,
+  'framed-embed': true,
+}
+
+function isWindowContext(value: string): value is WindowContext {
+  return Object.prototype.hasOwnProperty.call(WINDOW_CONTEXTS, value)
+}
 
 export const DEFAULT_AE_DATASET = 'terraviz_events'
 export const ARCHIVE_PREFIX = 'events/v1'
@@ -116,7 +137,10 @@ export async function fetchAeDayRows(
   // constraining it to a bare identifier keeps a misconfigured (or
   // poisoned) env var from becoming arbitrary SQL.
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(dataset)) {
-    throw new Error(`Invalid AE dataset name ${JSON.stringify(dataset)} — expected a bare identifier.`)
+    // Names the setting, never its value: this message reaches a public
+    // Actions log, and a value pasted into the wrong setting (the SQL
+    // token, say) would be printed there.
+    throw new Error('Invalid AE dataset name in ANALYTICS_AE_DATASET — expected a bare identifier.')
   }
   const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/analytics_engine/sql`
   const rows: DecodedEventRow[] = []
@@ -138,10 +162,24 @@ export async function fetchAeDayRows(
       body: sql,
     })
     if (!response.ok) {
+      // The upstream body goes on a second line. The route sends only
+      // the first line of an error to its caller, the GHA tick, whose
+      // output is a public Actions log, and an API error body can echo
+      // request details back (a malformed account id comes back in the
+      // routed path). The route's console.error still records the whole
+      // error for `wrangler pages deployment tail`.
       const detail = (await response.text().catch(() => '')).slice(0, 200)
-      throw new Error(`AE SQL query failed (${response.status}) for ${day} hour ${hour}: ${detail}`)
+      throw new Error(`AE SQL query failed (${response.status}) for ${day} hour ${hour}\n${detail}`)
     }
-    const payload = (await response.json()) as { data?: Record<string, unknown>[] }
+    // A JSON parse error quotes the text around the bad character, which
+    // here would be raw event rows, so it goes on a second line.
+    const text = await response.text()
+    let payload: { data?: Record<string, unknown>[] }
+    try {
+      payload = JSON.parse(text) as { data?: Record<string, unknown>[] }
+    } catch (err) {
+      throw new Error(`AE SQL response for ${day} hour ${hour} was not JSON\n${String(err)}`)
+    }
     const chunk = payload.data ?? []
     if (chunk.length >= AE_CHUNK_LIMIT) truncatedChunks++
     for (const raw of chunk) rows.push(decodeAeRow(raw))
@@ -666,6 +704,12 @@ export function computeRollups(rows: DecodedEventRow[], day: string): DayRollups
     if (row.event_type === 'session_start') {
       const os = str(row.fields, 'os')
       if (os) addDimension(row.environment, 'os', os, w)
+      // Own window or a frame, embed flag or not. Rows from clients
+      // older than the field decode it as '' and are left out, so the
+      // mix covers only sessions that reported it; so is any value
+      // that is not one of the four.
+      const windowContext = str(row.fields, 'window_context')
+      if (isWindowContext(windowContext)) addDimension(row.environment, 'window_context', windowContext, w)
     } else if (row.event_type === 'map_click') {
       const hitKind = str(row.fields, 'hit_kind')
       if (hitKind) addDimension(row.environment, 'click_kind', hitKind, w)
@@ -741,105 +785,184 @@ export async function gzipNdjson(lines: string[]): Promise<Uint8Array> {
 
 // --- D1 writes ---
 
-export async function writeRollupsToD1(db: D1Database, day: string, rollups: DayRollups): Promise<void> {
-  const stmts: D1PreparedStatement[] = [
-    db.prepare(`DELETE FROM analytics_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_dataset_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_spatial_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_errors_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_outcomes_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_perf_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_orbit_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_quiz_daily WHERE day = ?`).bind(day),
-    db.prepare(`DELETE FROM analytics_dimension_daily WHERE day = ?`).bind(day),
-  ]
-  const insertDaily = `INSERT INTO analytics_daily
-    (day, event_type, environment, internal, country, platform, events_count, sessions_count, metrics)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.daily) {
-    stmts.push(
-      db
-        .prepare(insertDaily)
-        .bind(r.day, r.event_type, r.environment, r.internal, r.country, r.platform, r.events_count, r.sessions_count, r.metrics),
-    )
+/**
+ * Size cap for one `db.batch()` call. D1 refuses any binding call
+ * whose serialized arguments exceed 32 MiB ("Serialized RPC arguments
+ * or return values are limited to 32MiB"), and the footprint splat
+ * makes the spatial rollup the one that can get there: a zoomed-out
+ * camera view spreads over hundreds of cells per layer, and
+ * 2026-08-24's single batch serialized to 41.4 MB. That error stopped
+ * the nightly export on that day for six weeks, since the bookmark
+ * walk never moves past a day it could not write. The cap is half the
+ * limit: `estimateStatementBytes` measures UTF-8 but does not model the
+ * serializer's own framing exactly.
+ */
+export const D1_BATCH_BYTE_BUDGET = 16 * 1024 * 1024
+
+/** D1's cap on bound parameters in one statement. Inserts pack as
+ * many rows into one statement as fit under it. */
+export const D1_MAX_BOUND_PARAMS = 100
+
+type D1Value = string | number | null
+
+export interface StatementSpec {
+  sql: string
+  params: D1Value[]
+}
+
+const utf8 = new TextEncoder()
+
+/** Wire size of one statement: its SQL and its JSON-encoded parameters
+ * as UTF-8, plus a fixed allowance for framing. */
+export function estimateStatementBytes(spec: StatementSpec): number {
+  return utf8.encode(spec.sql).byteLength + utf8.encode(JSON.stringify(spec.params)).byteLength + 64
+}
+
+/**
+ * Split statements into consecutive batches whose estimated size stays
+ * within `budget`, preserving order. A statement larger than the budget
+ * on its own gets a batch to itself rather than being dropped, so D1
+ * reports it if it really is over the limit.
+ */
+export function chunkStatements<T extends StatementSpec>(specs: T[], budget: number): T[][] {
+  const batches: T[][] = []
+  let current: T[] = []
+  let size = 0
+  for (const spec of specs) {
+    const bytes = estimateStatementBytes(spec)
+    if (current.length > 0 && size + bytes > budget) {
+      batches.push(current)
+      current = []
+      size = 0
+    }
+    current.push(spec)
+    size += bytes
   }
-  const insertDataset = `INSERT INTO analytics_dataset_daily
-    (day, layer_id, environment, loads, trigger_mix, source_mix, load_ms_p50, load_ms_p95, dwell_ms_sum)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.dataset) {
-    stmts.push(
-      db
-        .prepare(insertDataset)
-        .bind(r.day, r.layer_id, r.environment, r.loads, r.trigger_mix, r.source_mix, r.load_ms_p50, r.load_ms_p95, r.dwell_ms_sum),
-    )
+  if (current.length > 0) batches.push(current)
+  return batches
+}
+
+/**
+ * A value D1 can store, or a thrown error naming the column. D1's own
+ * bind() checks only the JavaScript type, so NaN and ±Infinity pass it
+ * and then fail a NOT NULL column when the statement runs, after the
+ * day's deletes have already committed. Checking here, before any batch
+ * runs, means a bad value leaves the day's old rollups intact.
+ */
+function d1Value(table: string, column: string, value: unknown): D1Value {
+  if (value === null || typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  // A label, not the value: this message reaches a public Actions log.
+  const label = typeof value === 'number' ? String(value) : typeof value
+  throw new Error(`Rollup value for ${table}.${column} cannot be stored: ${label}`)
+}
+
+/** Multi-row INSERTs for one rollup table, each statement carrying as
+ * many rows as fit under D1_MAX_BOUND_PARAMS. Columns are named by the
+ * row's own field names, which match the table's columns. OR REPLACE
+ * changes nothing for a lone writer, whose keys are unique and whose
+ * day was just deleted. It is what lets two overlapping writers of one
+ * day converge, as described on writeRollupsToD1. */
+function insertSpecs<R>(table: string, columns: readonly (keyof R & string)[], rows: readonly R[]): StatementSpec[] {
+  const perStatement = Math.floor(D1_MAX_BOUND_PARAMS / columns.length)
+  const tuple = `(${columns.map(() => '?').join(', ')})`
+  const head = `INSERT OR REPLACE INTO ${table} (${columns.join(', ')}) VALUES `
+  const specs: StatementSpec[] = []
+  for (let start = 0; start < rows.length; start += perStatement) {
+    const chunk = rows.slice(start, start + perStatement)
+    const params: D1Value[] = []
+    for (const row of chunk) {
+      for (const column of columns) params.push(d1Value(table, column, row[column]))
+    }
+    specs.push({ sql: head + chunk.map(() => tuple).join(', '), params })
   }
-  const insertSpatial = `INSERT INTO analytics_spatial_daily
-    (day, event_type, environment, layer_id, projection, lat_bin, lon_bin, hits)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.spatial) {
-    stmts.push(
-      db
-        .prepare(insertSpatial)
-        .bind(r.day, r.event_type, r.environment, r.layer_id, r.projection, r.lat_bin, r.lon_bin, r.hits),
-    )
+  return specs
+}
+
+/**
+ * Replace one day's rollups: delete every rollup table's rows for the
+ * day, then insert the new ones, in order.
+ *
+ * Inserts pack many rows per statement, so an ordinary day fits one
+ * batch, which D1 runs as one transaction: the delete and the inserts
+ * land together. A day too large for one batch (2026-08-24's heatmap
+ * is about two) spans several, and the order is chosen for that case:
+ * the deletes and every small table go first, and the spatial rows,
+ * which are nearly all of a heavy day, go last. A failure part way
+ * through therefore leaves at worst a heatmap that is short for that
+ * day, never the counts, errors or funnels.
+ *
+ * What repairs a short day depends on the caller. On the bookmark path
+ * the bookmark advances only after this returns, so the next tick (or
+ * curl's own retry) rewrites the whole day. An explicit `?day=`
+ * re-export never moves the bookmark, so a short day it leaves stays
+ * short until someone re-runs it.
+ *
+ * Two writers can overlap on one day: the backfill workflow and the
+ * nightly tick run in separate concurrency groups. On a day that
+ * spans several batches, one writer's later batches can land after the
+ * other's delete. Inserts replace on the primary key, so neither
+ * collides with rows the other wrote. Both read the same rows from AE,
+ * so the day converges to complete once both finish. Between batches a
+ * reader can see a short heatmap for that day; the dashboard caches
+ * what it read for about five minutes.
+ *
+ * Every value is checked before the first batch runs (`d1Value`), so a
+ * value D1 cannot store fails while the old rollups are still intact.
+ */
+export async function writeRollupsToD1(
+  db: D1Database,
+  day: string,
+  rollups: DayRollups,
+  budget: number = D1_BATCH_BYTE_BUDGET,
+): Promise<void> {
+  const specs: StatementSpec[] = [
+    'analytics_daily',
+    'analytics_dataset_daily',
+    'analytics_spatial_daily',
+    'analytics_errors_daily',
+    'analytics_outcomes_daily',
+    'analytics_perf_daily',
+    'analytics_orbit_daily',
+    'analytics_quiz_daily',
+    'analytics_dimension_daily',
+  ].map(table => ({ sql: `DELETE FROM ${table} WHERE day = ?`, params: [day] }))
+
+  specs.push(
+    ...insertSpecs<DailyRollupRow>('analytics_daily', [
+      'day', 'event_type', 'environment', 'internal', 'country', 'platform', 'events_count', 'sessions_count', 'metrics',
+    ], rollups.daily),
+    ...insertSpecs<DatasetRollupRow>('analytics_dataset_daily', [
+      'day', 'layer_id', 'environment', 'loads', 'trigger_mix', 'source_mix', 'load_ms_p50', 'load_ms_p95', 'dwell_ms_sum',
+    ], rollups.dataset),
+    ...insertSpecs<ErrorsRollupRow>('analytics_errors_daily', [
+      'day', 'environment', 'category', 'source', 'code', 'message_class', 'count',
+    ], rollups.errors),
+    ...insertSpecs<OutcomesRollupRow>('analytics_outcomes_daily', [
+      'day', 'environment', 'event_type', 'value', 'count',
+    ], rollups.outcomes),
+    ...insertSpecs<PerfRollupRow>('analytics_perf_daily', [
+      'day', 'environment', 'surface', 'renderer', 'samples', 'fps_sum', 'frame_p95_sum', 'jsheap_sum', 'jsheap_samples',
+    ], rollups.perf),
+    ...insertSpecs<OrbitRollupRow>('analytics_orbit_daily', [
+      'day', 'environment', 'model', 'turns', 'rounds_sum', 'input_tokens_sum', 'output_tokens_sum', 'duration_ms_sum',
+    ], rollups.orbit),
+    ...insertSpecs<QuizRollupRow>('analytics_quiz_daily', [
+      'day', 'environment', 'tour_id', 'question_id', 'answered', 'correct', 'response_ms_sum',
+    ], rollups.quiz),
+    ...insertSpecs<DimensionRollupRow>('analytics_dimension_daily', [
+      'day', 'environment', 'metric', 'key', 'count', 'value_sum',
+    ], rollups.dimensions),
+    // Last, so a failure part way through a heavy day can only cut the
+    // heatmap short.
+    ...insertSpecs<SpatialRollupRow>('analytics_spatial_daily', [
+      'day', 'event_type', 'environment', 'layer_id', 'projection', 'lat_bin', 'lon_bin', 'hits',
+    ], rollups.spatial),
+  )
+
+  for (const batch of chunkStatements(specs, budget)) {
+    await db.batch(batch.map(s => db.prepare(s.sql).bind(...s.params)))
   }
-  const insertErrors = `INSERT INTO analytics_errors_daily
-    (day, environment, category, source, code, message_class, count)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.errors) {
-    stmts.push(
-      db
-        .prepare(insertErrors)
-        .bind(r.day, r.environment, r.category, r.source, r.code, r.message_class, r.count),
-    )
-  }
-  const insertOutcomes = `INSERT INTO analytics_outcomes_daily
-    (day, environment, event_type, value, count)
-    VALUES (?, ?, ?, ?, ?)`
-  for (const r of rollups.outcomes) {
-    stmts.push(
-      db.prepare(insertOutcomes).bind(r.day, r.environment, r.event_type, r.value, r.count),
-    )
-  }
-  const insertPerf = `INSERT INTO analytics_perf_daily
-    (day, environment, surface, renderer, samples, fps_sum, frame_p95_sum, jsheap_sum, jsheap_samples)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.perf) {
-    stmts.push(
-      db
-        .prepare(insertPerf)
-        .bind(r.day, r.environment, r.surface, r.renderer, r.samples, r.fps_sum, r.frame_p95_sum, r.jsheap_sum, r.jsheap_samples),
-    )
-  }
-  const insertOrbit = `INSERT INTO analytics_orbit_daily
-    (day, environment, model, turns, rounds_sum, input_tokens_sum, output_tokens_sum, duration_ms_sum)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.orbit) {
-    stmts.push(
-      db
-        .prepare(insertOrbit)
-        .bind(r.day, r.environment, r.model, r.turns, r.rounds_sum, r.input_tokens_sum, r.output_tokens_sum, r.duration_ms_sum),
-    )
-  }
-  const insertQuiz = `INSERT INTO analytics_quiz_daily
-    (day, environment, tour_id, question_id, answered, correct, response_ms_sum)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.quiz) {
-    stmts.push(
-      db
-        .prepare(insertQuiz)
-        .bind(r.day, r.environment, r.tour_id, r.question_id, r.answered, r.correct, r.response_ms_sum),
-    )
-  }
-  const insertDimension = `INSERT INTO analytics_dimension_daily
-    (day, environment, metric, key, count, value_sum)
-    VALUES (?, ?, ?, ?, ?, ?)`
-  for (const r of rollups.dimensions) {
-    stmts.push(
-      db.prepare(insertDimension).bind(r.day, r.environment, r.metric, r.key, r.count, r.value_sum),
-    )
-  }
-  await db.batch(stmts)
 }
 
 export async function readBookmark(db: D1Database): Promise<string | null> {

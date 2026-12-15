@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Zip Download Service — web-only "package a dataset as a .zip"
  * entry point for §8.2 of `WEB_CATALOG_FEATURES_PLAN.md`.
@@ -21,6 +24,12 @@
  *  - Manifest-only mode: if every asset fetch fails, the zip is not
  *    produced — surfacing nothing-but-a-manifest would mislead the
  *    user into thinking the download succeeded.
+ *  - Data notice: a dataset that shows one carries it into the
+ *    archive as `NOTICE.txt` beside the data, and in `manifest.json`
+ *    (`docs/DATA_DISCLAIMER_PLAN.md` Phase 4). On the page the notice
+ *    sits beside the data; once the data is a folder on someone's
+ *    disk, or forwarded to a colleague, this file is the only place
+ *    it survives.
  *
  * Web-only by design. Desktop has its own offline-cache flow via
  * Tauri (`downloadService.downloadDataset`) and doesn't need to ship
@@ -29,6 +38,10 @@
 
 import JSZip from 'jszip'
 import type { Dataset } from '../types'
+import type { DataNotice } from '../types/data-notice'
+import { t } from '../i18n'
+import { formatDate } from '../i18n/format'
+import { buildDatasetShareUrl } from './shareService'
 import {
   expandFrameAssets,
   resolveAssets,
@@ -125,9 +138,23 @@ interface ZipManifest {
   format: string
   downloadedAt: string
   framesDigest?: string
+  /** The dataset's data notice, as the page showed it, so a script
+   *  reading the archive finds it without parsing `NOTICE.txt`.
+   *  Absent when the dataset shows none. `label` is null for a notice
+   *  that came without one (the page then shows "Data notice"); `lang`
+   *  is null when the notice declared no usable language. */
+  dataNotice?: { label: string | null; text: string; lang: string | null }
   notes: string[]
   assets: ManifestEntry[]
 }
+
+/** The archive entry a dataset's data notice is written to. Upper
+ *  case and at the root, beside the data, where `NOTICE` files
+ *  conventionally sit, so it reads as part of the data rather than of
+ *  the download. No asset filename can collide with it: those are
+ *  `video.mp4`, `image*`, `legend*`, `captions.srt`, `thumbnail*`,
+ *  `color-table*` and `frames/…` (`downloadService.ts`). */
+export const NOTICE_FILENAME = 'NOTICE.txt'
 
 /**
  * Walk the dataset's resolvable assets so the caller can pre-flight
@@ -488,6 +515,17 @@ export async function buildZip(
     )
   }
 
+  // The data notice, written with the manifest and dated from the same
+  // moment, so the two files agree on when the download happened. Like
+  // the manifest it is not counted in `bytesWritten`, which measures
+  // data: the check above has already refused an archive that would
+  // hold only these two.
+  const downloadedAt = new Date()
+  const notice = dataset.dataNotice ?? null
+  if (notice) {
+    zip.file(NOTICE_FILENAME, buildNoticeFile(notice, dataset.title, buildDatasetShareUrl(dataset), downloadedAt))
+  }
+
   // Manifest — describes the archive's contents, the source-of-
   // truth provenance per asset, and any failures so the user can
   // tell at a glance whether their archive is complete.
@@ -495,8 +533,9 @@ export async function buildZip(
     datasetId: dataset.id,
     title: dataset.title,
     format: dataset.format,
-    downloadedAt: new Date().toISOString(),
+    downloadedAt: downloadedAt.toISOString(),
     framesDigest: dataset.frames?.framesDigest,
+    ...(notice ? { dataNotice: { label: notice.label, text: notice.text, lang: notice.lang } } : {}),
     notes: buildManifestNotes(manifestEntries, dataset),
     assets: manifestEntries,
   }
@@ -590,6 +629,55 @@ function buildManifestNotes(entries: ReadonlyArray<ManifestEntry>, dataset: Data
   return notes
 }
 
+/**
+ * The text of `NOTICE.txt`: the notice as the page showed it, then
+ * which dataset it came with, when, and where to check it is current.
+ *
+ * - **The operator's words verbatim.** The label (or the app's
+ *   translated "Data notice" for a notice without one, as on the
+ *   page) and the full text, untouched: the reader parse has already
+ *   made the text one paragraph. It is not hard-wrapped, even though
+ *   older Windows Notepad opens with word wrap off and shows it as one
+ *   long line: a hard wrap breaks words in scripts that do not
+ *   separate them with spaces, leaves ragged fragments when someone
+ *   enlarges the font in an editor that does wrap, and splits
+ *   sentences for a screen reader reading line by line.
+ * - **The framing line in the visitor's language**, as the page's
+ *   framing is: the person who chose the download reads it first. It
+ *   says the notice *was shown* with the dataset on a date, not that
+ *   it applies to the data, which would be the app adding a claim to
+ *   the operator's words; and since the operator may reword or remove
+ *   the notice later, it points to the page to check.
+ * - **The link back** is the dataset's share link, the same one Share
+ *   gives.
+ * - **Not marked:** the notice's language and direction. A plain-text
+ *   file has nowhere to say either, so a screen reader reads it in its
+ *   default voice and an always left-to-right editor lays a
+ *   right-to-left notice out left to right. `manifest.json` keeps
+ *   `lang` for a script that needs it.
+ * - **A UTF-8 byte order mark and CRLF line endings.** Neither is
+ *   needed by a modern editor; both are for older Windows Notepad,
+ *   which reads a file without the mark in the machine's ANSI code
+ *   page and would turn an accented or Arabic notice into mojibake.
+ *   A notice is the one file here that must be legible wherever it
+ *   lands.
+ */
+function buildNoticeFile(notice: DataNotice, title: string, url: string, downloadedAt: Date): string {
+  const heading = notice.label ?? t('dataNotice.label.default')
+  // The month spelled out, so a reader in another country cannot take
+  // 03/04 for the 3rd of April when it was the 4th of March.
+  const date = formatDate(downloadedAt, { year: 'numeric', month: 'long', day: 'numeric' })
+  const lines = [
+    heading,
+    '',
+    notice.text,
+    '',
+    t('zip.notice.shownWith', { title, date }),
+    url,
+  ]
+  return `\uFEFF${lines.join('\r\n')}\r\n`
+}
+
 /** Strip filesystem-unfriendly characters from a stem like a dataset
  *  id. Dataset IDs are ULIDs in production but legacy `INTERNAL_SOS_*`
  *  rows have underscores and digits; keep [A-Za-z0-9_.-] verbatim and
@@ -630,6 +718,7 @@ export function saveBlobAsDownload(blob: Blob, filename: string): void {
  *  sanitization, sample-decision). Don't import outside *.test.ts. */
 export const __test__ = {
   buildManifestNotes,
+  buildNoticeFile,
   sanitizeFilenameStem,
   FRAME_SAMPLE_THRESHOLD,
   FRAME_SAMPLE_SIZE,

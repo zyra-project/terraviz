@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * The basemap must not be able to hold the globe's own layers hostage.
  *
@@ -21,6 +24,14 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { MapRenderer } from './mapRenderer'
+import { preloadLowZoomTiles } from './tilePreloader'
+
+// The mercator path ends by warming the GIBS cache: 170 fire-and-forget
+// tile fetches per build, which outlive the test and fail silently
+// against the test-setup network guard. Warming a cache is not what
+// these tests are about, so the preloader is a stub — and a call
+// counter, since building once means preloading once.
+vi.mock('./tilePreloader', () => ({ preloadLowZoomTiles: vi.fn() }))
 
 type Internals = {
   map: unknown
@@ -40,7 +51,10 @@ function renderer(): { r: MapRenderer; inner: Internals; container: HTMLElement 
   return { r, inner, container: document.createElement('div') }
 }
 
-beforeEach(() => vi.useFakeTimers())
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.mocked(preloadLowZoomTiles).mockClear()
+})
 afterEach(() => vi.useRealTimers())
 
 describe('buildGlobeLayers', () => {
@@ -55,6 +69,7 @@ describe('buildGlobeLayers', () => {
     inner.buildGlobeLayers(container, 'deadline')
     expect(build).toHaveBeenCalledOnce()
     expect(inner.globeLayersBuilt).toBe(true)
+    expect(preloadLowZoomTiles).toHaveBeenCalledOnce()
   })
 
   it('clears the pending deadline once the layers exist', () => {

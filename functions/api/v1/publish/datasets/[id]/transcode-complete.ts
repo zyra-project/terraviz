@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * POST /api/v1/publish/datasets/{id}/transcode-complete
  *
@@ -54,7 +57,6 @@
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
 import type { DatasetRow } from '../../../_lib/catalog-store'
-import { writeDatasetAudit } from '../../../_lib/audit-store'
 import { isPrivileged } from '../../../_lib/publisher-store'
 import {
   clearTranscoding,
@@ -285,6 +287,36 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   // mirrors the explicit check's `transcode_upload_mismatch`
   // shape so the workflow's retry logic treats them the same
   // way: "another upload took over; this run is stale."
+  const { prepareHistory, historyInsertStatements } = await import('../../../_lib/stac-history')
+  const completed = { ...existing, ...(frameSource ?? {}), data_ref: dataRef, content_digest: null,
+    transcoding: null, active_transcode_upload_id: null, updated_at: now }
+  const history = existing.published_at && !existing.retracted_at
+    ? await prepareHistory(context.env, completed, now)
+    : null
+  // The audit row lists every column `clearTranscoding` mutates so the
+  // operator-facing history captures the full server-managed state
+  // change, not just the publisher-visible columns: the companions
+  // `active_transcode_upload_id` (cleared in lockstep with
+  // `transcoding`) and `content_digest` (cleared atomically with the
+  // data_ref swap — HLS bundles don't carry a single digest), and an
+  // image sequence's frame columns, which swap here too (PR #112
+  // followup; the frame columns found in review).
+  //
+  // It also records the data_ref it replaced, as every write that moves
+  // a dataset's data does (`changed.data_ref`), read from the row as the
+  // swap found it, in its batch; and the source's digest (an image
+  // sequence's is its frame list's, which names the files): the digest
+  // claimed at upload, which this request had to repeat. The runner
+  // re-hashes the source before it encodes, but this route does not see
+  // that check, so the row records the digest as claimed (found in
+  // review). A video's data_ref names its row, but the same bytes carry
+  // the same digest on any row, so with the notice the audit row
+  // records, a video moved onto another row by a delete and a fresh
+  // upload can be followed (`docs/DATA_DISCLAIMER_PLAN.md`, question
+  // 19). On a draft `from` is '', since the upload that started the
+  // transcode blanked it and recorded nothing (a row no visitor is
+  // shown). The row is written in the swap's own batch, under the same
+  // binding check, so it exists exactly when the swap lands.
   const changes = await clearTranscoding(
     db,
     id,
@@ -292,6 +324,18 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     dataRef,
     now,
     frameSource,
+    history ? historyInsertStatements(db, history, existing) : [],
+    {
+      actorId: publisher.id,
+      metadata: {
+        fields: [
+          'data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest',
+          ...(frameSource ? Object.keys(frameSource) : []),
+        ],
+        reason: 'transcode_complete',
+        upload_id: validated.upload_id,
+      },
+    },
   )
   if (changes === 0) {
     return jsonError(
@@ -328,21 +372,6 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   if (updated?.published_at && !updated.retracted_at) {
     await invalidateSnapshot(context.env)
   }
-
-  // Audit lists every column `clearTranscoding` mutates so the
-  // operator-facing history captures the full server-managed
-  // state change, not just the publisher-visible columns. The
-  // earlier list (`data_ref`, `transcoding`) omitted the two
-  // companions: `active_transcode_upload_id` (cleared in
-  // lockstep with `transcoding`) and `content_digest` (cleared
-  // atomically with the data_ref swap — HLS bundles don't
-  // carry a single digest). PR #112 followup —
-  // transcode-complete.ts audit completeness.
-  await writeDatasetAudit(db, publisher, 'dataset.update', id, {
-    fields: ['data_ref', 'transcoding', 'active_transcode_upload_id', 'content_digest'],
-    reason: 'transcode_complete',
-    upload_id: validated.upload_id,
-  })
 
   return new Response(
     JSON.stringify({ dataset: updated }),

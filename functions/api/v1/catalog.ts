@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Cloudflare Pages Function — GET /api/v1/catalog
  *
@@ -21,6 +24,9 @@
  *     own cache for a minute and revalidate for five.
  *   - Snapshot is rebuilt whenever a publisher write path issues
  *     `invalidateSnapshot(env)` (Commits F+).
+ *   - A KV read that fails is a miss: the response is rendered from
+ *     D1, byte-for-byte what a miss serves, so a broken binding costs
+ *     D1 reads rather than the public catalog.
  *
  * Incremental sync:
  *   - `?since={cursor}` returns only datasets updated after that
@@ -75,7 +81,8 @@ async function renderCatalog(
   const db = env.CATALOG_DB!
   const identity = await getNodeIdentity(db)
   if (!identity) {
-    // Fresh deploy without `npm run gen:node-key`. Render an empty
+    // No `node_identity` row yet — a fresh deploy, or an unseeded
+    // local database. Render an empty
     // catalog with a placeholder identity rather than 503'ing the
     // public read path — the operator may still want browse to
     // work even before the well-known doc is ready.

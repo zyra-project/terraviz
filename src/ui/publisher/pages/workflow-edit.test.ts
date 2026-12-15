@@ -1,6 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { errorArea, renderWorkflowEditPage } from './workflow-edit'
 import { WORKFLOW_TEMPLATES } from '../workflow-templates'
+import { primeFeatures } from '../test-helpers'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 describe('errorArea', () => {
   it('maps server validation fields onto form areas', () => {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Shared helpers for the Orbit voice Pages Functions
  * (`/api/voice/transcribe`, `/api/voice/synthesize`).
@@ -9,8 +12,11 @@
  * uses — no external key. See docs/ORBIT_VOICE_PLAN.md §3, §7.
  */
 
-/** Workers AI binding (subset we use). */
-export interface VoiceEnv {
+import type { OrbitGateEnv } from '../_lib/orbit-gate'
+
+/** Workers AI binding (subset we use), plus the catalog bindings the
+ *  per-node `orbit` gate reads (`_lib/orbit-gate.ts`). */
+export interface VoiceEnv extends OrbitGateEnv {
   AI?: {
     run(
       model: string,
@@ -34,6 +40,9 @@ export type TtsModelKey = keyof typeof TTS_MODELS
 // Request caps.
 export const MAX_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB of captured audio
 export const MAX_TTS_CHARS = 2000               // one reply's worth of text
+/** The whole synthesize request, counted while it is read: `MAX_TTS_CHARS`
+ *  at six bytes each (a `\uXXXX` escape in JSON), plus `lang` and `model`. */
+export const MAX_TTS_BODY_BYTES = 16 * 1024
 
 // --- Kill switch ---
 
@@ -85,31 +94,18 @@ export function voiceError(
   })
 }
 
-// --- Rate limiting (in-memory, per-isolate) — the practical per-IP cap ---
-
-interface RateEntry { count: number; resetAt: number }
-export const RATE_WINDOW_MS = 60_000
-
-export function makeRateLimiter(limit: number) {
-  const map = new Map<string, RateEntry>()
-  return function isRateLimited(ip: string, now: number = Date.now()): boolean {
-    const entry = map.get(ip)
-    if (!entry || now > entry.resetAt) {
-      map.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS })
-      if (map.size > 1000) {
-        for (const [k, v] of map) if (now > v.resetAt) map.delete(k)
-      }
-      return false
-    }
-    entry.count++
-    return entry.count > limit
-  }
-}
+// --- Rate limiting (in-memory, per-isolate) — the practical per-caller cap ---
+// Moved to `../_lib/client-rate-key.ts` when the chat route needed the
+// same limiter; re-exported so the voice routes and their tests are
+// unchanged.
+export { RATE_MAP_MAX, RATE_WINDOW_MS, makeRateLimiter } from '../_lib/client-rate-key'
 
 // --- base64 (chunked, stack-safe) ---
 
-export function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf)
+/** A `Uint8Array` is encoded as the bytes it views, not its whole
+ *  backing buffer, so a view into a larger buffer is safe to pass. */
+export function arrayBufferToBase64(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
   const parts: string[] = []
   const chunk = 0x8000
   for (let i = 0; i < bytes.length; i += chunk) {

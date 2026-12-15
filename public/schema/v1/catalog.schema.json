@@ -137,6 +137,23 @@
                   "name"
                 ]
               },
+              "datasetDevelopers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "affiliationUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              },
               "visDeveloper": {
                 "type": "object",
                 "properties": {
@@ -150,6 +167,23 @@
                 "required": [
                   "name"
                 ]
+              },
+              "visDevelopers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "affiliationUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
               }
             }
           },
@@ -243,6 +277,9 @@
           "isFlippedInY": {
             "type": "boolean"
           },
+          "playbackFps": {
+            "type": "number"
+          },
           "renderEncoding": {
             "type": "string",
             "const": "data-luma"
@@ -284,6 +321,9 @@
               },
               "transparentRange": {
                 "type": "number"
+              },
+              "dataMinLuma": {
+                "type": "number"
               }
             },
             "required": [
@@ -311,6 +351,26 @@
             "required": [
               "count",
               "urlTemplate"
+            ]
+          },
+          "dataNotice": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "lang": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
             ]
           }
         },

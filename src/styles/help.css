@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright 2026 The Zyra Project */
+
 /**
  * help styles — extracted from index.html <style> block.
  * See docs/CSS_ARCHITECTURE_PLAN.md Step 3.
@@ -309,6 +312,9 @@ body.tour-authoring-open #help-trigger {
     border-color: var(--accent-o50);
 }
 .help-form-meta {
+    /* Positions the counter's .sr-only spans here, inside the scrolling
+       tab panel, rather than against the fixed #help-panel. */
+    position: relative;
     text-align: end;
     font-size: calc(0.7rem * var(--ui-scale));
     color: var(--color-text-faint);

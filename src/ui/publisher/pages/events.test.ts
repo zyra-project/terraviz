@@ -1,5 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderEventsPage } from './events'
+import { until } from '../../../test-utils'
+import { primeFeatures } from '../test-helpers'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 const DS = 'DS000' + 'A'.repeat(21)
 const EVT = '01HEVENT00000000000000000A'
@@ -196,6 +205,20 @@ describe('renderEventsPage', () => {
     expect(mount.querySelector('.publisher-events-actions-status')?.textContent).toContain('2')
   })
 
+  it('announces a reload notice, which its status paragraph cannot', async () => {
+    // The paragraph arrives already holding its text, which screen
+    // readers do not reliably speak, so the notice goes to the announcer.
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    document.body.append(announcer)
+    const routes = baseRoutes()
+    routes['POST /api/v1/publish/events/refresh'] = { body: { created: 2, refreshed: 1, failed: 0 } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes) })
+    mount.querySelectorAll<HTMLButtonElement>('.publisher-events-toolbar button')[0].click()
+    await until(() => announcer.textContent !== '', 'the refresh result to be announced')
+    expect(announcer.textContent).toBe('Imported 2 new · 1 refreshed · 0 skipped.')
+  })
+
   it('opens the new-event drawer and creates a manual event via POST', async () => {
     const routes = baseRoutes()
     routes['/api/v1/publish/datasets'] = { body: { datasets: [], next_cursor: null } }
@@ -244,5 +267,277 @@ describe('renderEventsPage', () => {
     expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({
       links: [{ datasetId: DS, decision: 'approve' }],
     })
+  })
+})
+
+describe('renderEventsPage — search, filter and sort', () => {
+  const ev = (id: string, title: string, source: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    title,
+    source: { name: source, url: `https://example.gov/${id}` },
+    status: 'proposed',
+    links: [],
+    ...extra,
+  })
+  const queueBody = () => ({
+    total: 3,
+    events: [
+      ev('E1', 'Wildfire near Boise', 'NASA EONET', { categories: { EONET: ['Wildfires'] } }),
+      ev('E2', 'Flooding in Valencia', 'BBC Science', {
+        links: [{ datasetId: DS, datasetTitle: 'Rain', score: 0.9, signals: null, status: 'proposed' }],
+      }),
+      ev('E3', 'Wildfire smoke reaches Denver', 'NASA EONET', { categories: { EONET: ['Wildfires'] } }),
+    ],
+  })
+  const routes = (): Record<string, RouteSpec> => ({
+    '/api/v1/publish/me': { body: { role: 'admin', is_admin: true } },
+    '/api/v1/publish/events': { body: queueBody() },
+  })
+
+  const queueTitles = () => [...mount.querySelectorAll('.publisher-events-queue-title')].map(n => n.textContent)
+  const detailTitle = () => mount.querySelector('.publisher-events-detail-title')?.textContent
+  const searchBox = () => mount.querySelector<HTMLInputElement>('.publisher-events-query-input')!
+  const selects = () => mount.querySelectorAll<HTMLSelectElement>('.publisher-events-query-select')
+  const typeSearch = (text: string) => {
+    searchBox().value = text
+    searchBox().dispatchEvent(new Event('input'))
+  }
+  const choose = (select: HTMLSelectElement, value: string) => {
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+  }
+
+  it('narrows the queue, and the first match takes over a filtered-out selection', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    expect(queueTitles()).toHaveLength(3)
+    expect(detailTitle()).toBe('Wildfire near Boise')
+    expect(mount.querySelector('.publisher-events-query-count')?.textContent).toBe('3 events')
+
+    typeSearch('flood')
+    await until(() => queueTitles().length === 1, 'the search to apply')
+    expect(queueTitles()).toEqual(['Flooding in Valencia'])
+    expect(detailTitle()).toBe('Flooding in Valencia')
+    expect(mount.querySelector('.publisher-events-query-count')?.textContent).toBe('1 of 3 shown')
+  })
+
+  it('keeps the detail pane when the selected event still matches', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    ;(mount.querySelectorAll<HTMLButtonElement>('.publisher-events-queue-row')[2]).click()
+    const detail = mount.querySelector('.publisher-events-detail')!
+    expect(detailTitle()).toBe('Wildfire smoke reaches Denver')
+
+    typeSearch('wildfire')
+    await until(() => queueTitles().length === 2, 'the search to apply')
+    // Same node: the pane (and the map it mounts) was not rebuilt.
+    expect(mount.contains(detail)).toBe(true)
+    expect(detailTitle()).toBe('Wildfire smoke reaches Denver')
+  })
+
+  it('says when nothing matches and clears from there', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    const [source, category] = selects()
+    choose(source, 'BBC Science')
+    expect(queueTitles()).toEqual(['Flooding in Valencia'])
+    choose(category, 'Wildfires')
+
+    expect(mount.querySelector('.publisher-events-nomatch')).not.toBeNull()
+    expect(mount.querySelector('.publisher-events-detail')).toBeNull()
+    mount.querySelector<HTMLButtonElement>('.publisher-events-nomatch button')!.click()
+
+    expect(queueTitles()).toHaveLength(3)
+    expect(source.value).toBe('')
+    expect(category.value).toBe('')
+    expect(document.activeElement).toBe(searchBox())
+  })
+
+  it('sorts by strongest dataset match', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    const sort = selects()[selects().length - 1]
+    choose(sort, 'bestMatch')
+    expect(queueTitles()).toEqual(['Flooding in Valencia', 'Wildfire near Boise', 'Wildfire smoke reaches Denver'])
+    choose(sort, 'oldest')
+    expect(queueTitles()).toEqual(['Wildfire smoke reaches Denver', 'Flooding in Valencia', 'Wildfire near Boise'])
+  })
+
+  it('keeps the query across a status switch', async () => {
+    const fetchFn = mockFetch(routes())
+    await renderEventsPage(mount, { fetchFn })
+    typeSearch('flood')
+    await until(() => queueTitles().length === 1, 'the search to apply')
+
+    const approved = [...mount.querySelectorAll<HTMLButtonElement>('.publisher-events-filters button')]
+      .find(b => b.textContent === 'Approved')!
+    approved.click()
+    await until(
+      () => mount.querySelector('.publisher-events-filter-active')?.textContent === 'Approved',
+      'the Approved bucket to render',
+    )
+    expect(searchBox().value).toBe('flood')
+    expect(queueTitles()).toEqual(['Flooding in Valencia'])
+  })
+
+  it('asks the server for as many events as it will return', async () => {
+    const fetchFn = mockFetch(routes())
+    await renderEventsPage(mount, { fetchFn })
+    expect(fetchFn.mock.calls.some(c => String(c[0]) === '/api/v1/publish/events?status=proposed&limit=500')).toBe(true)
+  })
+
+  it('treats a response without a total as the whole bucket', async () => {
+    const r = routes()
+    const { events } = queueBody()
+    r['/api/v1/publish/events'] = { body: { events } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(r) })
+    expect(mount.querySelector('.publisher-events-query-count')?.textContent).toBe('3 events')
+    expect(mount.querySelector('.publisher-events-query-note')).toBeNull()
+  })
+
+  it('notes when the server loaded only the newest part of the bucket', async () => {
+    const r = routes()
+    r['/api/v1/publish/events'] = { body: { ...queueBody(), total: 734 } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(r) })
+    expect(mount.querySelector('.publisher-events-query-note')?.textContent).toContain('3 of 734')
+  })
+
+  it('shows no controls for an empty bucket', async () => {
+    const r = routes()
+    r['/api/v1/publish/events'] = { body: { events: [], total: 0 } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(r) })
+    expect(mount.querySelector('.publisher-events-query')).toBeNull()
+  })
+
+  it('drops a search that would hide the event just created', async () => {
+    const r = routes()
+    const body = queueBody()
+    body.events.push(ev(EVT, 'Manual storm', 'NOAA'))
+    r['/api/v1/publish/events'] = { body }
+    r['/api/v1/publish/datasets'] = { body: { datasets: [], next_cursor: null } }
+    r['POST /api/v1/publish/events'] = { status: 201, body: { created: true, event: { id: EVT, status: 'proposed' }, links: [] } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(r) })
+    const sort = selects()[selects().length - 1]
+    // Under strongest-match the new event (no pairings) sorts last, so
+    // only the page honouring the created id can select it.
+    choose(sort, 'bestMatch')
+    typeSearch('flood')
+    await until(() => queueTitles().length === 1, 'the search to apply')
+
+    mount.querySelectorAll<HTMLButtonElement>('.publisher-events-toolbar button')[1].click()
+    const inputs = document.querySelectorAll<HTMLInputElement>('.publisher-events-drawer-compose input')
+    inputs[0].value = 'Manual storm'
+    inputs[1].value = 'NOAA'
+    inputs[2].value = 'https://example.gov/manual'
+    ;[...document.querySelectorAll<HTMLButtonElement>('.publisher-events-drawer-actions button')]
+      .find(b => b.classList.contains('publisher-button-primary'))!
+      .click()
+
+    await until(() => detailTitle() === 'Manual storm', 'the new event to be selected')
+    expect(searchBox().value).toBe('')
+    expect(queueTitles()).toHaveLength(4)
+    // The sort hides nothing, so it stays.
+    expect(selects()[selects().length - 1].value).toBe('bestMatch')
+  })
+
+  it('lands on Proposed with the new event selected when it is created from another bucket', async () => {
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    document.body.append(announcer)
+    const r = routes()
+    const body = queueBody()
+    body.events.push(ev(EVT, 'Manual storm', 'NOAA'))
+    r['/api/v1/publish/events'] = { body }
+    r['/api/v1/publish/datasets'] = { body: { datasets: [], next_cursor: null } }
+    r['POST /api/v1/publish/events'] = { status: 201, body: { created: true, event: { id: EVT, status: 'proposed' }, links: [] } }
+    const fetchFn = mockFetch(r)
+    await renderEventsPage(mount, { fetchFn })
+    ;[...mount.querySelectorAll<HTMLButtonElement>('.publisher-events-filters button')]
+      .find(b => b.textContent === 'Approved')!
+      .click()
+    await until(
+      () => mount.querySelector('.publisher-events-filter-active')?.textContent === 'Approved',
+      'the Approved bucket to render',
+    )
+
+    mount.querySelectorAll<HTMLButtonElement>('.publisher-events-toolbar button')[1].click()
+    const inputs = document.querySelectorAll<HTMLInputElement>('.publisher-events-drawer-compose input')
+    inputs[0].value = 'Manual storm'
+    inputs[1].value = 'NOAA'
+    inputs[2].value = 'https://example.gov/manual'
+    ;[...document.querySelectorAll<HTMLButtonElement>('.publisher-events-drawer-actions button')]
+      .find(b => b.classList.contains('publisher-button-primary'))!
+      .click()
+
+    await until(() => detailTitle() === 'Manual storm', 'the new event to be selected')
+    expect(mount.querySelector('.publisher-events-filter-active')?.textContent).toBe('Proposed')
+    // Focus is on the new row (the button that had it was replaced), and
+    // the switch of bucket is said, not only shown.
+    await until(() => document.activeElement?.classList.contains('publisher-events-queue-row-selected') === true, 'focus on the new row')
+    expect(document.activeElement?.textContent).toContain('Manual storm')
+    await until(() => announcer.textContent !== '', 'the created notice')
+    expect(announcer.textContent).toBe('Event created. Showing Proposed.')
+    const lastGet = fetchFn.mock.calls
+      .map(c => String(c[0]))
+      .filter(u => u.startsWith('/api/v1/publish/events?'))
+      .at(-1)
+    expect(lastGet).toContain('status=proposed')
+  })
+
+  it('keeps the order when a pairing decision changes a sort key', async () => {
+    const r = routes()
+    r['POST /api/v1/publish/events/E2'] = { body: { event: null, links: [] } }
+    await renderEventsPage(mount, { fetchFn: mockFetch(r) })
+    choose(selects()[selects().length - 1], 'mostToReview')
+    const order = ['Flooding in Valencia', 'Wildfire near Boise', 'Wildfire smoke reaches Denver']
+    expect(queueTitles()).toEqual(order)
+
+    mount.querySelectorAll<HTMLButtonElement>('.publisher-events-queue-row')[0].click()
+    mount.querySelector<HTMLButtonElement>('.publisher-events-pairing .publisher-events-icon-btn-approve')!.click()
+    await until(
+      () => mount.querySelector('.publisher-events-queue-sub')?.textContent?.includes('0 datasets') === true,
+      'the queue to reflect the decision',
+    )
+    // Re-sorting now would move Flooding below the tie it just joined.
+    expect(queueTitles()).toEqual(order)
+  })
+
+  it('keeps text typed just before a status switch', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    typeSearch('flood')
+    // No wait: the switch lands inside the search's debounce window.
+    ;[...mount.querySelectorAll<HTMLButtonElement>('.publisher-events-filters button')]
+      .find(b => b.textContent === 'Approved')!
+      .click()
+    await until(
+      () => mount.querySelector('.publisher-events-filter-active')?.textContent === 'Approved',
+      'the Approved bucket to render',
+    )
+    expect(searchBox().value).toBe('flood')
+    expect(queueTitles()).toEqual(['Flooding in Valencia'])
+  })
+
+  it('puts focus back on the pill or row that replaced the one clicked', async () => {
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    mount.querySelectorAll<HTMLButtonElement>('.publisher-events-queue-row')[1].click()
+    expect(document.activeElement?.classList.contains('publisher-events-queue-row-selected')).toBe(true)
+    expect(document.activeElement?.textContent).toContain('Flooding in Valencia')
+
+    ;[...mount.querySelectorAll<HTMLButtonElement>('.publisher-events-filters button')]
+      .find(b => b.textContent === 'All')!
+      .click()
+    await until(
+      () => document.activeElement?.classList.contains('publisher-events-filter-active') === true,
+      'focus on the new active pill',
+    )
+    expect(document.activeElement?.textContent).toBe('All')
+  })
+
+  it('announces a carried-over filter after a status switch', async () => {
+    const announcer = document.createElement('div')
+    announcer.id = 'a11y-announcer'
+    document.body.append(announcer)
+    await renderEventsPage(mount, { fetchFn: mockFetch(routes()) })
+    choose(selects()[0], 'BBC Science')
+    ;[...mount.querySelectorAll<HTMLButtonElement>('.publisher-events-filters button')]
+      .find(b => b.textContent === 'Approved')!
+      .click()
+    await until(() => announcer.textContent === '1 of 3 shown', 'the carried-over count to be announced')
   })
 })

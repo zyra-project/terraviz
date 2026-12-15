@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the publisher-API dataset mutations layer.
  *
@@ -17,7 +20,7 @@
  *   - retractDataset stamps retracted_at + invalidates KV.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PublisherRow } from './publisher-store'
 import {
   canMutateDataset,
@@ -34,11 +37,14 @@ import {
   retractDataset,
   updateDataset,
 } from './dataset-mutations'
-import { asD1, makeKV, seedFixtures } from './test-helpers'
+import { asD1, makeCtx, makeKV, seedFixtures } from './test-helpers'
+import type { DatasetDraftBody } from './validators'
+import { onRequestGet as getPublisherDetail } from '../publish/datasets/[id]'
 import { CapturingJobQueue, SyncJobQueue } from './job-queue'
 import { SNAPSHOT_KEY } from './snapshot'
 import { __clearMockStore, queryEmbedding, type VectorizeEnv } from './vectorize-store'
 import { embedDatasetText } from './embeddings'
+import { abandonTranscoding, revertTranscodingStamp, stampTranscodingForVideoSource, type AssetUploadRow } from './asset-uploads'
 
 const ADMIN: PublisherRow = {
   id: 'PUB-ADMIN',
@@ -73,6 +79,355 @@ function setupEnv() {
   const env = { CATALOG_DB: asD1(sqlite), CATALOG_KV: makeKV() }
   return { sqlite, env }
 }
+
+describe('metadata provenance persistence and PATCH merge', () => {
+  const world = { n: 90, s: -90, w: -180, e: 180 }
+  const regional = { n: 40, s: 20, w: 170, e: -170 }
+  const assertion: DatasetDraftBody = {
+    title: 'Annotated source', format: 'image/png', data_ref: 'url:https://example.com/data.png',
+    license_statement: 'Source license statement',
+    bounding_box: world, bbox_provenance: 'declared_global', bbox_evidence: 'Source specifies a global domain',
+    start_time: '2024-02-29T00:00:00Z', end_time: '2024-03-01T00:00:00Z',
+    temporal_semantics: 'represented', temporal_evidence: 'Source observation times', resource_kind: 'product',
+  }
+  async function create(body: DatasetDraftBody = assertion) {
+    const { env, sqlite } = setupEnv()
+    const result = await createDataset(env, PUBLISHER, body)
+    if (!result.ok) throw new Error(JSON.stringify(result.errors))
+    return { env, sqlite, row: result.dataset, id: result.dataset.id }
+  }
+
+  it('defaults even global-looking and timestamped new rows to unknown', async () => {
+    const { env, id, row } = await create({
+      title: 'Legacy source', format: 'tour/json', bounding_box: world,
+      start_time: '2024-02-29T00:00:00Z', end_time: '2024-03-01T00:00:00Z', period: 'P1D',
+      data_ref: 'url:https://example.com/tour.json', license_statement: 'Native license',
+    })
+    expect(row).toMatchObject({ bbox_provenance: 'unknown', bbox_evidence: null, temporal_semantics: 'unknown', temporal_evidence: null, resource_kind: 'unknown' })
+    expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
+    const published = await getDatasetById(env.CATALOG_DB, id)
+    expect(published?.published_at).toBeTruthy()
+    expect(published).toMatchObject({ temporal_semantics: 'unknown', start_time: row.start_time, end_time: row.end_time, period: 'P1D' })
+  })
+
+  it.each(['measured', 'imported', 'inferred', 'declared_global'] as const)('persists explicit %s assertions and reads them on the authenticated detail row', async bbox_provenance => {
+    const { env, id } = await create({ ...assertion, bbox_provenance })
+    const context = makeCtx<'id'>({ env, params: { id } })
+    context.data = { publisher: PUBLISHER }
+    const response = await getPublisherDetail(context)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(await response.json()).toMatchObject({ dataset: {
+      bbox_provenance, bbox_evidence: assertion.bbox_evidence, temporal_semantics: 'represented',
+      temporal_evidence: assertion.temporal_evidence, resource_kind: 'product', can_edit: true,
+    } })
+  })
+
+  it('preserves assertions on unrelated patches and unchanged bounds/time submissions', async () => {
+    const { env, id } = await create()
+    const result = await updateDataset(env, PUBLISHER, id, { title: 'Renamed dataset', bounding_box: world, start_time: assertion.start_time, end_time: assertion.end_time })
+    expect(result).toMatchObject({ ok: true, dataset: { title: 'Renamed dataset', bbox_provenance: 'declared_global', bbox_evidence: assertion.bbox_evidence, temporal_semantics: 'represented', temporal_evidence: assertion.temporal_evidence } })
+  })
+
+  it('allows assertions against existing bounds/time/evidence rather than requiring a full PATCH', async () => {
+    const { env, id } = await create({ ...assertion, bbox_provenance: 'unknown', temporal_semantics: 'unknown' })
+    const result = await updateDataset(env, PUBLISHER, id, { bbox_provenance: 'measured', temporal_semantics: 'represented' })
+    expect(result).toMatchObject({ ok: true, dataset: { bbox_provenance: 'measured', temporal_semantics: 'represented' } })
+  })
+
+  it.each([
+    { bounding_box: regional, bbox_provenance: 'declared_global' },
+    { bounding_box: null, bbox_provenance: 'measured' },
+    { bbox_evidence: null }, { bbox_evidence: '' },
+    { temporal_evidence: null }, { temporal_evidence: '  ' },
+    { start_time: null, temporal_semantics: 'represented' },
+    { end_time: null, temporal_semantics: 'represented' },
+    { end_time: '2023-01-01T00:00:00Z', temporal_semantics: 'represented' },
+    { start_time: '2024-02-30T00:00:00Z', temporal_semantics: 'represented' },
+  ] satisfies DatasetDraftBody[])('rejects invalid merged claims atomically: %j', async patch => {
+    const { env, id, row } = await create()
+    const result = await updateDataset(env, PUBLISHER, id, { ...patch, title: 'Must not persist', tags: ['must-not-persist'] })
+    expect(result).toMatchObject({ ok: false, status: 400 })
+    expect(await getDatasetById(env.CATALOG_DB, id)).toEqual(row)
+    expect(await env.CATALOG_DB.prepare('SELECT * FROM dataset_tags WHERE dataset_id = ?').bind(id).all()).toMatchObject({ results: [] })
+  })
+
+  it('invalidates spatial claims on changed bounds even if evidence alone is supplied', async () => {
+    const { env, id } = await create()
+    const result = await updateDataset(env, PUBLISHER, id, { bounding_box: regional, bbox_evidence: 'Cannot retain this without reasserting provenance' })
+    expect(result).toMatchObject({ ok: true, dataset: { bbox_n: 40, bbox_s: 20, bbox_w: 170, bbox_e: -170, bbox_provenance: 'unknown', bbox_evidence: null, temporal_semantics: 'represented' } })
+  })
+
+  it.each([
+    { start_time: '2024-03-01T00:00:00Z' }, { end_time: '2024-03-02T00:00:00Z' },
+    { start_time: null }, { end_time: null }, { period: 'PT1H' },
+  ] satisfies DatasetDraftBody[])('invalidates temporal claims/evidence on changed time: %j', async patch => {
+    const { env, id } = await create()
+    const result = await updateDataset(env, PUBLISHER, id, { ...patch, temporal_evidence: 'Not a renewed assertion' })
+    expect(result).toMatchObject({ ok: true, dataset: { temporal_semantics: 'unknown', temporal_evidence: null, bbox_provenance: 'declared_global' } })
+  })
+
+  it('null-clears whole bounds without inventing global and clears all enum annotations to unknown', async () => {
+    const { env, id } = await create()
+    expect(await updateDataset(env, PUBLISHER, id, { bounding_box: null })).toMatchObject({ ok: true, dataset: { bbox_n: null, bbox_s: null, bbox_w: null, bbox_e: null, bbox_provenance: 'unknown', bbox_evidence: null } })
+    expect(await updateDataset(env, PUBLISHER, id, { bbox_provenance: null, temporal_semantics: null, resource_kind: null })).toMatchObject({ ok: true, dataset: { bbox_provenance: 'unknown', bbox_evidence: null, temporal_semantics: 'unknown', temporal_evidence: null, resource_kind: 'unknown', start_time: assertion.start_time, end_time: assertion.end_time } })
+  })
+
+  it('rejects partial box clears instead of erasing the other corners', async () => {
+    const { env, id, row } = await create()
+    const patch = { bounding_box: { n: null } } as unknown as DatasetDraftBody
+    expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({ ok: false, status: 400 })
+    expect(await getDatasetById(env.CATALOG_DB, id)).toEqual(row)
+  })
+
+  it('never fills missing corners or asserts provenance for old unknown rows', async () => {
+    const { env, id, sqlite } = await create({ title: 'Unknown domain', format: 'image/png' })
+    sqlite.prepare('UPDATE datasets SET bbox_n = 20 WHERE id = ?').run(id)
+    expect(await updateDataset(env, PUBLISHER, id, { title: 'Still unknown' })).toMatchObject({ ok: true, dataset: { bbox_n: 20, bbox_s: null, bbox_w: null, bbox_e: null, bbox_provenance: 'unknown' } })
+    expect(await updateDataset(env, PUBLISHER, id, { bbox_provenance: 'imported', bbox_evidence: 'Incomplete source' })).toMatchObject({ ok: false, status: 400 })
+  })
+
+  it('allows reasserting valid replacement metadata with evidence and classifying presentations', async () => {
+    const { env, id } = await create()
+    const result = await updateDataset(env, PUBLISHER, id, {
+      bounding_box: regional, bbox_provenance: 'measured', bbox_evidence: '  New spatial source  ',
+      start_time: '2024-03-01T00:00:00Z', temporal_semantics: 'represented', temporal_evidence: 'New instant source',
+      resource_kind: 'presentation',
+    })
+    expect(result).toMatchObject({ ok: true, dataset: { bbox_provenance: 'measured', bbox_evidence: 'New spatial source', temporal_semantics: 'represented', temporal_evidence: 'New instant source', resource_kind: 'presentation' } })
+  })
+
+  it('blocks a metadata assertion if a concurrent writer changes its validation inputs', async () => {
+    const { env, id } = await create()
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (sql.startsWith('UPDATE datasets SET bbox_provenance')) {
+        env.CATALOG_DB.raw().prepare('UPDATE datasets SET bbox_n = 50 WHERE id = ?').run(id)
+      }
+      return prepare(sql)
+    })
+    try {
+      expect(await updateDataset(env, PUBLISHER, id, { bbox_provenance: 'declared_global' })).toMatchObject({ ok: false, status: 409, errors: [expect.objectContaining({ code: 'concurrent_update' })] })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.each([
+    { data_ref: 'url:https://example.com/different.png' },
+    { format: 'image/jpeg' },
+  ] satisfies DatasetDraftBody[])('resets source annotations and digests on an explicit identity change: %j', async patch => {
+    const { env, sqlite, id } = await create()
+    sqlite.prepare('UPDATE datasets SET source_digest = ?, content_digest = ? WHERE id = ?')
+      .run('sha256:old-source', 'sha256:old-content', id)
+    expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({ ok: true, dataset: {
+      bbox_provenance: 'unknown', bbox_evidence: null,
+      temporal_semantics: 'unknown', temporal_evidence: null, resource_kind: 'unknown',
+      source_digest: null, content_digest: null,
+      bbox_n: 90, start_time: assertion.start_time, end_time: assertion.end_time,
+    } })
+  })
+
+  it('preserves assertions and verified digests on an unchanged source submission', async () => {
+    const { env, sqlite, id } = await create()
+    sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run('sha256:source', id)
+    expect(await updateDataset(env, PUBLISHER, id, { data_ref: assertion.data_ref, format: assertion.format }))
+      .toMatchObject({ ok: true, dataset: {
+        bbox_provenance: 'declared_global', bbox_evidence: assertion.bbox_evidence,
+        temporal_semantics: 'represented', temporal_evidence: assertion.temporal_evidence,
+        resource_kind: 'product', source_digest: 'sha256:source',
+      } })
+  })
+
+  it.each([
+    { bounding_box: regional, bbox_provenance: 'measured' },
+    { end_time: '2024-03-02T00:00:00Z', temporal_semantics: 'represented' },
+    { period: 'PT1H', temporal_semantics: 'represented' },
+    { data_ref: 'url:https://example.com/new.png', bbox_provenance: 'declared_global' },
+    { format: 'image/jpeg', temporal_semantics: 'represented' },
+  ] satisfies DatasetDraftBody[])('requires supplied evidence rather than inheriting it across a change: %j', async patch => {
+    const { env, id, row } = await create()
+    expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({ ok: false, status: 400 })
+    expect(await getDatasetById(env.CATALOG_DB, id)).toEqual(row)
+  })
+
+  it('accepts explicit source reassertions, including unchanged evidence supplied deliberately', async () => {
+    const { env, id } = await create()
+    expect(await updateDataset(env, PUBLISHER, id, {
+      data_ref: 'url:https://example.com/rehosted.png',
+      bbox_provenance: assertion.bbox_provenance, bbox_evidence: assertion.bbox_evidence,
+      temporal_semantics: assertion.temporal_semantics, temporal_evidence: assertion.temporal_evidence,
+      resource_kind: 'product',
+    })).toMatchObject({ ok: true, dataset: {
+      bbox_provenance: 'declared_global', bbox_evidence: assertion.bbox_evidence,
+      temporal_semantics: 'represented', temporal_evidence: assertion.temporal_evidence, resource_kind: 'product',
+    } })
+  })
+
+  it.each([
+    "data_ref = 'url:https://example.com/concurrent.png'",
+    "format = 'image/jpeg'",
+    "source_digest = 'sha256:new-source'",
+    "content_digest = 'sha256:new-content'",
+    'transcoding = 1',
+    'frame_count = 8',
+  ])('rejects an assertion when source validation inputs change concurrently: %s', async change => {
+    const { env, sqlite, id } = await create()
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (sql.startsWith('UPDATE datasets SET')) sqlite.prepare(`UPDATE datasets SET ${change} WHERE id = ?`).run(id)
+      return prepare(sql)
+    })
+    try {
+      expect(await updateDataset(env, PUBLISHER, id, { bbox_provenance: 'measured', tags: ['not-written'] }))
+        .toMatchObject({ ok: false, status: 409, errors: [expect.objectContaining({ code: 'concurrent_update' })] })
+      expect(sqlite.prepare('SELECT * FROM dataset_tags WHERE dataset_id = ?').all(id)).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('does not overwrite a concurrent source swap with a formerly unchanged source submission', async () => {
+    const { env, sqlite, id } = await create()
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (sql.startsWith('UPDATE datasets SET')) {
+        sqlite.prepare("UPDATE datasets SET data_ref = 'url:https://example.com/new.png' WHERE id = ?").run(id)
+      }
+      return prepare(sql)
+    })
+    try {
+      expect(await updateDataset(env, PUBLISHER, id, { data_ref: assertion.data_ref }))
+        .toMatchObject({ ok: false, status: 409 })
+      expect(sqlite.prepare('SELECT data_ref FROM datasets WHERE id = ?').get(id))
+        .toEqual({ data_ref: 'url:https://example.com/new.png' })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  describe('source assertions during a pending transcode', () => {
+    const now = '2026-09-11T00:00:00Z'
+    const digest = `sha256:${'b'.repeat(64)}`
+    const unknown = {
+      bbox_provenance: 'unknown', bbox_evidence: null,
+      temporal_semantics: 'unknown', temporal_evidence: null,
+    }
+    function upload(id: string): AssetUploadRow {
+      return {
+        id: 'UP-METADATA-PENDING', dataset_id: id, publisher_id: PUBLISHER.id,
+        kind: 'data', target: 'r2', target_ref: 'r2:replacement-source-B',
+        mime: 'video/mp4', declared_size: 1234, claimed_digest: digest,
+        status: 'pending', failure_reason: null, created_at: now, completed_at: null, frame_count: null,
+      }
+    }
+
+    it.each(['rollback', 'published-abandon'] as const)('rejects B assertions before %s restores/retains source A', async failure => {
+      const { env, sqlite, id, row } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
+      if (failure === 'published-abandon') expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
+      const replacement = upload(id)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, replacement, now)).changes).toBe(1)
+      const pending = await getDatasetById(env.CATALOG_DB, id)
+      expect(pending).toMatchObject({ ...unknown, transcoding: 1 })
+      expect(await updateDataset(env, PUBLISHER, id, {
+        bbox_provenance: 'measured', bbox_evidence: 'Replacement B bounds',
+        temporal_semantics: 'represented', temporal_evidence: 'Replacement B acquisition',
+        resource_kind: 'product', start_time: now, end_time: now,
+        title: 'Must not persist', tags: ['must-not-persist'],
+      })).toMatchObject({ ok: false, status: 409, errors: expect.arrayContaining([
+        expect.objectContaining({ field: 'bbox_provenance', code: 'transcoding_in_progress' }),
+        expect.objectContaining({ field: 'temporal_semantics', code: 'transcoding_in_progress' }),
+        expect.objectContaining({ field: 'resource_kind', code: 'transcoding_in_progress' }),
+      ]) })
+      expect(await getDatasetById(env.CATALOG_DB, id)).toEqual(pending)
+      expect(sqlite.prepare('SELECT * FROM dataset_tags WHERE dataset_id = ?').all(id)).toEqual([])
+      if (failure === 'rollback') {
+        expect(await revertTranscodingStamp(env.CATALOG_DB, id, replacement, row, now)).toBe(1)
+      } else {
+        expect(await abandonTranscoding(env.CATALOG_DB, id, replacement.id, now)).toBe(1)
+      }
+      expect(await getDatasetById(env.CATALOG_DB, id)).toMatchObject({
+        ...unknown, data_ref: 'r2:source-A', transcoding: null,
+        start_time: assertion.start_time, end_time: assertion.end_time,
+      })
+      // Conservative unknown provenance does not block native publication.
+      expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
+    })
+
+    it.each([
+      { bbox_provenance: 'measured' }, { bbox_provenance: 'declared_global' },
+      { bbox_provenance: 'imported' }, { bbox_provenance: 'inferred' },
+      { temporal_semantics: 'represented' },
+      { resource_kind: 'product' }, { resource_kind: 'presentation' },
+      { bbox_evidence: 'Replacement bounds evidence only' },
+      { temporal_evidence: 'Replacement time evidence only' },
+      { bbox_provenance: 'unknown', bbox_evidence: 'Staged replacement bounds' },
+      { temporal_semantics: null, temporal_evidence: 'Staged replacement time' },
+    ] satisfies DatasetDraftBody[])('rejects setting/reaffirming an assertion or evidence even for same-source transcodes: %j', async patch => {
+      const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4' })
+      sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
+      expect((await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)).changes).toBe(1)
+      const pending = await getDatasetById(env.CATALOG_DB, id)
+      expect(pending).toMatchObject({ bbox_provenance: assertion.bbox_provenance, temporal_semantics: 'represented' })
+      expect(await updateDataset(env, PUBLISHER, id, patch)).toMatchObject({
+        ok: false, status: 409, errors: expect.arrayContaining([expect.objectContaining({ code: 'transcoding_in_progress' })]),
+      })
+      expect(await getDatasetById(env.CATALOG_DB, id)).toEqual(pending)
+    })
+
+    it.each([null, 'unknown'] as const)('allows clearing assertions to %s and unrelated edits while pending', async cleared => {
+      const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4' })
+      sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
+      await stampTranscodingForVideoSource(env.CATALOG_DB, id, upload(id), now)
+      expect(await updateDataset(env, PUBLISHER, id, { title: 'Safe unrelated edit' })).toMatchObject({
+        ok: true, dataset: { bbox_provenance: assertion.bbox_provenance, temporal_semantics: 'represented', resource_kind: 'product' },
+      })
+      expect(await updateDataset(env, PUBLISHER, id, {
+        bbox_provenance: cleared, bbox_evidence: null,
+        temporal_semantics: cleared, temporal_evidence: null, resource_kind: cleared,
+      })).toMatchObject({ ok: true, dataset: { ...unknown, resource_kind: 'unknown', transcoding: 1 } })
+      expect(await updateDataset(env, PUBLISHER, id, { bbox_evidence: '', temporal_evidence: '  ' }))
+        .toMatchObject({ ok: true, dataset: unknown })
+    })
+
+    it.each([
+      { bbox_provenance: 'measured' }, { temporal_semantics: 'represented' },
+      { resource_kind: 'product' }, { bbox_evidence: 'Concurrent bounds' },
+      { temporal_evidence: 'Concurrent time' },
+    ] satisfies DatasetDraftBody[])('atomically rejects a real same-source stamp after the metadata read: %j', async patch => {
+      const { env, sqlite, id } = await create({ ...assertion, format: 'video/mp4', data_ref: 'r2:source-A' })
+      // Published + same bytes: stamp preserves data_ref and all assertions,
+      // so the pending lifecycle comparison must still detect this race.
+      expect(await publishDataset(env, id, { actor: null })).toMatchObject({ ok: true })
+      sqlite.prepare('UPDATE datasets SET source_digest = ? WHERE id = ?').run(digest, id)
+      // The stamp lands after the metadata read and just before the
+      // update's batch runs (the UPDATE runs in a batch, between reads of
+      // the identity columns the audit records).
+      const batch = env.CATALOG_DB.batch.bind(env.CATALOG_DB)
+      let stamped = false
+      const spy = vi.spyOn(env.CATALOG_DB, 'batch').mockImplementation(async statements => {
+        const sqls = statements.map(st => (st as unknown as { __sql: string }).__sql)
+        if (!stamped && sqls.some(sql => sql.startsWith('UPDATE datasets SET'))) {
+          stamped = true
+          expect((await stampTranscodingForVideoSource(asD1(sqlite), id, upload(id), now)).changes).toBe(1)
+        }
+        return batch(statements)
+      })
+      try {
+        expect(await updateDataset(env, PUBLISHER, id, { ...patch, title: 'Must not persist', tags: ['not-written'] }))
+          .toMatchObject({ ok: false, status: 409, errors: [expect.objectContaining({ code: 'concurrent_update' })] })
+        expect(await getDatasetById(env.CATALOG_DB, id)).toMatchObject({
+          title: assertion.title, data_ref: 'r2:source-A', transcoding: 1,
+          bbox_provenance: assertion.bbox_provenance, bbox_evidence: assertion.bbox_evidence,
+          temporal_semantics: assertion.temporal_semantics, temporal_evidence: assertion.temporal_evidence,
+        })
+        expect(sqlite.prepare('SELECT * FROM dataset_tags WHERE dataset_id = ?').all(id)).toEqual([])
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+})
 
 describe('createDataset', () => {
   it('inserts a draft with derived slug, decoration rows, and publisher_id', async () => {
@@ -203,7 +558,7 @@ describe('listDatasetsForPublisher', () => {
     )
       .bind(a.dataset.id)
       .run()
-    await publishDataset(env, a.dataset.id)
+    await publishDataset(env, a.dataset.id, { actor: null })
 
     const drafts = await listDatasetsForPublisher(env.CATALOG_DB!, ADMIN, { status: 'draft' })
     const published = await listDatasetsForPublisher(env.CATALOG_DB!, ADMIN, { status: 'published' })
@@ -285,7 +640,7 @@ describe('updateDataset — slug lock', () => {
     )
       .bind(created.dataset.id)
       .run()
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     return created.dataset
   }
 
@@ -331,7 +686,7 @@ describe('updateDataset — slug lock', () => {
 
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.abstract).toBe('Edited while published.')
+    expect(result.dataset?.abstract).toBe('Edited while published.')
     expect(await storedSlug(env, ds.id)).toBe(ds.slug)
   })
 
@@ -366,8 +721,8 @@ describe('updateDataset', () => {
     const result = await updateDataset(env, ADMIN, created.dataset.id, { title: 'Updated' })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Updated')
-    expect(result.dataset.abstract).toBe('Original abstract')
+    expect(result.dataset?.title).toBe('Updated')
+    expect(result.dataset?.abstract).toBe('Original abstract')
   })
 
   it('invalidates the KV snapshot when the row is currently published', async () => {
@@ -382,12 +737,27 @@ describe('updateDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     // Reseed the snapshot so we can detect re-invalidation.
     await kv.put(SNAPSHOT_KEY, JSON.stringify({ etag: '"x"', body: '{}', contentType: 'application/json' }))
 
     await updateDataset(env, ADMIN, created.dataset.id, { title: 'Renamed' })
     expect(await kv.get(SNAPSHOT_KEY)).toBeNull()
+  })
+
+  // `weight` is NOT NULL; a null used to reach D1 and come back a 500.
+  it('refuses a null weight with a 400 and leaves the row as it was', async () => {
+    const { env } = setupEnv()
+    const created = await createDataset(env, ADMIN, { title: 'Weighted', format: 'video/mp4', weight: 7 })
+    if (!created.ok) throw new Error('seed')
+    const result = await updateDataset(env, ADMIN, created.dataset.id, { weight: null } as never)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.status).toBe(400)
+    expect(result.errors.some(e => e.field === 'weight' && e.code === 'invalid_type')).toBe(true)
+    const row = env.CATALOG_DB as unknown as D1Database
+    const stored = await row.prepare('SELECT weight FROM datasets WHERE id = ?').bind(created.dataset.id).first<{ weight: number }>()
+    expect(stored?.weight).toBe(7)
   })
 
   it('rejects legacy_id update from a non-privileged publisher with 403 (1d/L)', async () => {
@@ -497,7 +867,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.title).toBe('Renamed during transcode')
+    expect(result.dataset?.title).toBe('Renamed during transcode')
   })
 
   it('allows format updates after transcoding clears', async () => {
@@ -516,7 +886,7 @@ describe('updateDataset', () => {
     })
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.dataset.format).toBe('image/png')
+    expect(result.dataset?.format).toBe('image/png')
   })
 
   it('rejects data_ref mutation while the row is mid-transcode', async () => {
@@ -611,7 +981,7 @@ describe('publishDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.dataset.published_at).not.toBeNull()
@@ -625,12 +995,54 @@ describe('publishDataset', () => {
       format: 'video/mp4',
     })
     if (!created.ok) throw new Error('seed')
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.status).toBe(400)
     expect(result.errors.some(e => e.field === 'data_ref')).toBe(true)
     expect(result.errors.some(e => e.field === 'license')).toBe(true)
+  })
+
+  it.each(['stamped', 'deleted'] as const)('refuses a publish when the row is %s after its checks', async race => {
+    const { env, sqlite } = setupEnv()
+    const created = await createDataset(env, ADMIN, {
+      title: 'Ready', format: 'video/mp4', data_ref: 'vimeo:1', license_spdx: 'CC-BY-4.0',
+    })
+    if (!created.ok) throw new Error('seed')
+    const id = created.dataset.id
+    // A transcode stamped between the transcoding check and the UPDATE
+    // has blanked the draft's data: published, the row would go public
+    // with none, and a failed dispatch's revert would find it published
+    // (found in security review).
+    const prepare = env.CATALOG_DB.prepare.bind(env.CATALOG_DB)
+    let raced = false
+    const spy = vi.spyOn(env.CATALOG_DB, 'prepare').mockImplementation(sql => {
+      if (!raced && sql.includes('SET published_at = ?')) {
+        raced = true
+        if (race === 'stamped') {
+          sqlite
+            .prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = 'UP-X', data_ref = '' WHERE id = ?`)
+            .run(id)
+        } else {
+          sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(id)
+        }
+      }
+      return prepare(sql)
+    })
+    try {
+      const result = await publishDataset(env, id, { actor: null })
+      expect(raced).toBe(true)
+      expect(result).toMatchObject(
+        race === 'stamped'
+          ? { ok: false, status: 409, errors: [expect.objectContaining({ field: 'transcoding', code: 'transcoding_in_progress' })] }
+          : { ok: false, status: 404, errors: [expect.objectContaining({ field: 'id', code: 'not_found' })] },
+      )
+      if (race === 'stamped') {
+        expect(sqlite.prepare('SELECT published_at FROM datasets WHERE id = ?').get(id)).toEqual({ published_at: null })
+      }
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 
@@ -645,10 +1057,10 @@ describe('retractDataset', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
     await kv.put(SNAPSHOT_KEY, JSON.stringify({ etag: '"x"', body: '{}', contentType: 'application/json' }))
 
-    const result = await retractDataset(env, created.dataset.id)
+    const result = await retractDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.dataset.retracted_at).not.toBeNull()
@@ -721,7 +1133,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new CapturingJobQueue()
-    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(result.ok).toBe(true)
     expect(queue.records).toEqual([
       { name: EMBED_JOB_NAME, payload: { dataset_id: created.dataset.id } },
@@ -738,7 +1150,7 @@ describe('publishDataset — embed enqueue', () => {
     })
     if (!created.ok) throw new Error('seed')
 
-    const result = await publishDataset(env, created.dataset.id)
+    const result = await publishDataset(env, created.dataset.id, { actor: null })
     expect(result.ok).toBe(true) // no throw, no queue.
   })
 
@@ -753,7 +1165,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new CapturingJobQueue()
-    await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([])
   })
 
@@ -770,7 +1182,7 @@ describe('publishDataset — embed enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new SyncJobQueue(env)
-    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    const result = await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(result.ok).toBe(true)
 
     // Vector landed; a query against the same vocabulary finds it.
@@ -803,7 +1215,7 @@ describe('updateDataset — embed enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id) // un-queued
+    await publishDataset(env, created.dataset.id, { actor: null }) // un-queued
 
     const queue = new CapturingJobQueue()
     await updateDataset(env, ADMIN, created.dataset.id, { title: 'Renamed' }, { jobQueue: queue })
@@ -821,8 +1233,8 @@ describe('updateDataset — embed enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
-    await retractDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
+    await retractDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     await updateDataset(env, ADMIN, created.dataset.id, { title: 'Tomb' }, { jobQueue: queue })
@@ -840,10 +1252,10 @@ describe('retractDataset — delete-embedding enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([
       { name: DELETE_EMBEDDING_JOB_NAME, payload: { dataset_id: created.dataset.id } },
     ])
@@ -858,10 +1270,10 @@ describe('retractDataset — delete-embedding enqueue', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(queue.records).toEqual([])
   })
 
@@ -877,14 +1289,14 @@ describe('retractDataset — delete-embedding enqueue', () => {
     if (!created.ok) throw new Error('seed')
 
     const queue = new SyncJobQueue(env)
-    await publishDataset(env, created.dataset.id, { jobQueue: queue })
+    await publishDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
 
     const queryVec = await embedDatasetText(env, 'volcano lava eruption')
     expect(
       (await queryEmbedding(env, queryVec)).find(m => m.dataset_id === created.dataset.id),
     ).toBeDefined()
 
-    await retractDataset(env, created.dataset.id, { jobQueue: queue })
+    await retractDataset(env, created.dataset.id, { jobQueue: queue, actor: null })
     expect(
       (await queryEmbedding(env, queryVec)).find(m => m.dataset_id === created.dataset.id),
     ).toBeUndefined()
@@ -901,7 +1313,7 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })
@@ -946,8 +1358,8 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
-    await retractDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
+    await retractDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })
@@ -966,7 +1378,7 @@ describe('reindexDataset — bulk re-embed entry point (1d/D)', () => {
       license_spdx: 'CC-BY-4.0',
     })
     if (!created.ok) throw new Error('seed')
-    await publishDataset(env, created.dataset.id)
+    await publishDataset(env, created.dataset.id, { actor: null })
 
     const queue = new CapturingJobQueue()
     const result = await reindexDataset(env, ADMIN, created.dataset.id, { jobQueue: queue })

@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * scripts/dump-catalog-schema.ts
  *
- * Regenerates `migrations/catalog-schema.sql` — the canonical
+ * Regenerates `schema/catalog-schema.sql` — the canonical
  * post-migration snapshot — from a fresh in-memory apply of every
  * migration under `migrations/catalog/`.
  *
@@ -11,7 +14,7 @@
  *     npm run db:dump-schema
  *
  * The snapshot is the review artefact for migration changes: a
- * reviewer reads `migrations/catalog-schema.sql` rather than
+ * reviewer reads `schema/catalog-schema.sql` rather than
  * piecing the schema together from the per-migration deltas. CI
  * runs the migrations smoke test (`scripts/seed-catalog.test.ts`)
  * and fails the PR if a contributor edited a migration without
@@ -19,12 +22,13 @@
  * in-memory and compares to the on-disk file byte-for-byte.
  *
  * The dump runs against in-memory SQLite, *not* the Wrangler
- * `.wrangler/state` file. Wrangler's migration runner strips
- * inline comments before executing CREATE statements, so the SQL
- * stored in the on-disk database differs from what `db.exec()`
- * preserves. Standardising on the in-memory path keeps the dump
- * working for contributors who haven't run `npm run db:migrate`
- * yet and keeps the dump and the test definitionally identical.
+ * `.wrangler/state` file. Whether Wrangler's migration runner keeps
+ * inline comments in the stored CREATE statements has changed
+ * between versions (4.112 stripped them, 4.153 keeps them), so the
+ * on-disk SQL text is not a stable thing to snapshot. Standardising
+ * on the in-memory path keeps the dump working for contributors who
+ * haven't run `npm run db:migrate` yet and keeps the dump and the
+ * test definitionally identical.
  */
 
 import { writeFileSync } from 'node:fs'

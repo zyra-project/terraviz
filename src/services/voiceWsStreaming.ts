@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Realtime WebSocket streaming STT engine (Phase 3) — live interim
  * transcripts over Cloudflare's Deepgram Nova-3/Flux endpoint.
@@ -21,6 +24,7 @@ import {
 } from './voiceService'
 import { downsampleTo16kHz, floatToLinear16, parseDeepgramMessage, parseStreamErrorFrame } from './voicePcm'
 import { baseLanguage, CLOUD_STT_LANGUAGES } from './voiceService'
+import { withdrawOrbit } from './orbitAvailability'
 import { logger } from '../utils/logger'
 
 /**
@@ -107,6 +111,7 @@ export function createWsStreamingSttEngine(deps: WsStreamingEngineDeps = {}): St
   const startCapture = deps.startCapture ?? defaultStartPcmCapture
   return {
     provider: 'cloud',
+    live: true,
     supportsLanguage: (lang) => CLOUD_STT_LANGUAGES.has(baseLanguage(lang)),
     // Needs Web Audio + a live mic stream (the session provides it) and
     // a same-origin proxy — so web-only, like the batch cloud engine.
@@ -177,6 +182,8 @@ export function createWsStreamingSttEngine(deps: WsStreamingEngineDeps = {}): St
             logger.info(`[voice] ws streaming disabled by server (${code})`)
             onError(new Error(`voice stream ${code}`))
             end()
+            // The node turned Orbit off since this page booted.
+            if (code === 'feature_disabled') withdrawOrbit('voice')
             return
           }
           const msg = parseDeepgramMessage(ev.data)

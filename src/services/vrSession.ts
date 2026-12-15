@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * WebXR session lifecycle.
  *
@@ -18,6 +21,8 @@
 import type * as THREE from 'three'
 import { createVrScene, type VrSceneHandle, type VrDatasetTexture } from './vrScene'
 import { createVrHud, type VrHudHandle } from './vrHud'
+import { vrNoticeEntries, type VrNoticeEntry } from './vrDataNotice'
+import type { PanelNotice } from '../ui/dataNoticeUI'
 import { createVrBrowse, type VrBrowseHandle } from './vrBrowse'
 import { createVrTourControls, type VrTourControlsHandle } from './vrTourControls'
 import { createVrTourOverlay, type VrTourOverlayHandle } from './vrTourOverlay'
@@ -25,6 +30,7 @@ import { createVrTimeLabel, type VrTimeLabelHandle } from './vrTimeLabel'
 import { setVrTourOverlaySink } from '../ui/tourUI'
 import { createVrInteraction, type VrInteractionHandle } from './vrInteraction'
 import { createVrLoading, type VrLoadingHandle } from './vrLoading'
+import { createVrLoadingHandover } from './vrLoadingHandover'
 import {
   formatProbeReading,
   probeDatasetValue,
@@ -42,6 +48,7 @@ import {
 } from '../utils/vrPersistence'
 import { getBordersVisible, getGazeFollowOverlays } from '../utils/viewPreferences'
 import { logger } from '../utils/logger'
+import { t } from '../i18n'
 import { emit, emitCameraSettled } from '../analytics'
 import type { VrExitReason } from '../types'
 import {
@@ -74,6 +81,55 @@ const VR_PROBE_INTERVAL_MS = 100
 /** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
 let vrProbeLastAt = -1
 let vrProbeLastValue: string | null = null
+
+/** How often the HUD reads the notices on the globes, at most, while
+ *  the primary dataset stays the same: reading them allocates, and
+ *  while a picture is still up from another dataset, looks it up in
+ *  the catalog. A change of primary dataset reads them at once, so a
+ *  new title never shows beside the last dataset's notice. */
+const VR_NOTICE_POLL_MS = 250
+
+/** The HUD's notice entries, rebuilt only when what they are built
+ *  from changes, since building them formats lists and plurals. The
+ *  comparison is shallow, with no string built per frame: a notice is
+ *  the dataset's own object, so a reworded one from a catalog reload is
+ *  a new object. */
+let vrNoticeInputs: { panelCount: number; primary: number; title: string | null; noticed: readonly PanelNotice[] } | null = null
+let vrNoticeEntriesCache: VrNoticeEntry[] = []
+/** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
+let vrNoticePolledAt = -1
+
+function sameNotices(a: readonly PanelNotice[], b: readonly PanelNotice[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.slot !== y.slot || x.datasetId !== y.datasetId || x.title !== y.title || x.notice !== y.notice || x.lingering !== y.lingering) return false
+  }
+  return true
+}
+
+function hudNoticeEntries(ctx: VrSessionContext, panelCount: number, now: number): VrNoticeEntry[] {
+  const primary = ctx.getPrimaryIndex()
+  const title = ctx.getDatasetTitle()
+  const last = vrNoticeInputs
+  const sameFrame = last !== null && last.panelCount === panelCount && last.primary === primary && last.title === title
+  if (sameFrame && vrNoticePolledAt >= 0 && now - vrNoticePolledAt < VR_NOTICE_POLL_MS) return vrNoticeEntriesCache
+  vrNoticePolledAt = now
+  const noticed = ctx.getDataNotices()
+  if (!sameFrame || !sameNotices(last.noticed, noticed)) {
+    vrNoticeInputs = { panelCount, primary, title, noticed }
+    vrNoticeEntriesCache = vrNoticeEntries(noticed, panelCount, primary, title)
+  }
+  return vrNoticeEntriesCache
+}
+
+/** Forget the cached entries so a new session starts clean. */
+function resetHudNotices(): void {
+  vrNoticeInputs = null
+  vrNoticeEntriesCache = []
+  vrNoticePolledAt = -1
+}
 
 /** Forget the cached reading so a new session starts clean. */
 function resetVrProbe(): void {
@@ -155,6 +211,13 @@ export interface VrSessionContext {
    * no dataset is loaded. Telemetry-only: the HUD itself uses
    * `getDatasetTitle()` for human display. */
   getDatasetId(): string | null
+  /**
+   * Every operator data notice the globes answer for, each panel's, as
+   * the 2D notice strip collects them (`noticesOnScreen`): drawn on the
+   * HUD's notice bar (`docs/DATA_DISCLAIMER_PLAN.md`, Phase 3b). Polled
+   * per XR frame, so cheap; an empty list draws no bar.
+   */
+  getDataNotices(): readonly PanelNotice[]
   /**
    * Formatted time-label string for the current primary dataset —
    * mirrors the 2D `#time-label` overlay (e.g. `"2023-06-15"` or
@@ -533,6 +596,36 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // transparent and reveal the camera feed; VR keeps it disabled
     // for a slight performance edge (one less blend pass per pixel).
     alpha: isAr,
+    // State a preference for the discrete GPU on a hybrid-graphics
+    // machine. Three.js leaves this at `'default'`, and MapLibre already
+    // asks for `'high-performance'`, so absent this the 2D globe and the
+    // immersive globe are asking for different things on one machine.
+    //
+    // **It is a hint, and it is not always honoured.** Measured on a
+    // Windows box with an RTX 4090: an unhinted context came back as
+    // `ANGLE (Intel, Intel(R) UHD Graphics …)`, and so did a context
+    // that asked for `'high-performance'`. Chrome appears to pick one
+    // GPU for its whole GPU process, so a per-context request cannot
+    // move it; what moved it was the Windows per-app graphics
+    // preference. So this option does not guarantee an adapter, and on
+    // that platform it may do nothing at all.
+    //
+    // What it buys where it *is* honoured: `WebXRManager.setSession`
+    // awaits `gl.makeXRCompatible()`, which migrates the context to the
+    // adapter driving the headset. That migration can force a context
+    // loss and restore — every texture, including the dataset video and
+    // the whole photoreal Earth stack, destroyed and re-uploaded —
+    // landing inside the session-start ordering this file documents as
+    // already delicate (see the `XRControllerModelFactory` note above).
+    // A context created on that adapter has nothing to migrate. Where
+    // the hint is ignored, `makeXRCompatible` still handles correctness;
+    // this only removes a cost, and only sometimes.
+    //
+    // Deliberately *not* applied to the Orbit character page: that scene
+    // never enters XR, so it gains nothing here, and forcing a laptop
+    // onto its discrete GPU for a decorative idle animation is a real
+    // battery cost for no user-visible benefit.
+    powerPreference: 'high-performance',
   })
   renderer.setPixelRatio(window.devicePixelRatio)
   renderer.setSize(window.innerWidth, window.innerHeight)
@@ -823,8 +916,10 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
 
   // --- Loading scene ---
   // Visible from the moment the session starts until the dataset
-  // texture has a decoded frame on the globe. Hides the real globe
-  // + HUD initially so the user sees a clean transition.
+  // texture has a decoded frame on the globe — or, failing that, until
+  // the video reports an error or the fallback in vrLoadingHandover
+  // gives up waiting. Hides the real globe + HUD initially so the user
+  // sees a clean transition.
   const loading = createVrLoading(THREE_)
   scene.scene.add(loading.group)
   scene.globe.visible = false
@@ -839,26 +934,32 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   // hiding the loading scene; for video this can take several hundred
   // ms (the forced seek decode). For images / no dataset the
   // callback fires synchronously during setTexture — BEFORE `active`
-  // is assigned below, so we can't reference it directly in the
-  // callback. Work with the captured `loading` handle instead and
-  // defer the lifecycle work to a setTimeout where `active` is
-  // guaranteed to exist.
-  loading.setProgress(0.8, 'Loading dataset\u2026')
-  let loadingFinalized = false
-  /**
-   * True once the loading scene has been removed + disposed — by
-   * either the fade-out path or the session-end teardown path.
-   * Guards against double-disposal if both fire (session ends
-   * during fade-out).
-   */
-  let loadingDisposed = false
-  /**
-   * Handle for the fade-out setTimeout, captured so the session-end
-   * teardown can cancel it if the user exits during the 250 ms
-   * pre-fade pause. Without this the setTimeout would still fire
-   * and call loading.fadeOut() on an already-disposed handle.
-   */
-  let fadeTimeoutId: ReturnType<typeof setTimeout> | null = null
+  // is assigned below, so the handover's effects work with the
+  // captured `loading` / `scene` / `hud` handles rather than `active`,
+  // and the handover defers the fade to a setTimeout. (A previous
+  // version tested `if (!active) return` here and got stuck on first
+  // AR entry when the controller-factory import exceeded the pre-fade
+  // delay.) See vrLoadingHandover for the fallback timer and the
+  // failure outcome.
+  const datasetStageProgress = 0.8
+  loading.setProgress(datasetStageProgress, 'Loading dataset\u2026')
+  const loadingHandover = createVrLoadingHandover({
+    // Failure statuses leave the bar at the dataset stage.
+    setStatus: (status, progress) => loading.setProgress(progress ?? datasetStageProgress, status),
+    fadeOut: () => loading.fadeOut(),
+    removeSplash: () => {
+      scene.scene.remove(loading.group)
+      loading.dispose()
+      if (active) active.loading = null
+    },
+    revealScene: () => {
+      scene.globe.visible = true
+      hud.mesh.visible = true
+    },
+    warn: (message) => logger.warn(message),
+  })
+  /** HUD hint while the globe shows the placeholder instead of the data. */
+  const dataNotLoadedNotice = t('vr.hud.dataNotLoaded')
   // Mirror the 2D app's viewport layout inside VR. Count=1 is the
   // backward-compatible single-globe path; count=2/4 builds the arc
   // with secondary globes. Scene slot 0 always reflects the 2D app's
@@ -872,38 +973,12 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   logger.info(`[VR] Entering with ${initialPanelCount} panel(s), primary: ${ctx.getPrimaryIndex()}`)
   scene.setPanelCount(initialPanelCount)
   syncSecondaryTextures(scene, ctx, initialPanelCount)
-  scene.setTexture(ctx.getDatasetTexture(), () => {
-    // Idempotent — a follow-up texture swap could re-fire this;
-    // we only want to drive the fade once per session.
-    if (loadingFinalized) return
-    loadingFinalized = true
-    loading.setProgress(1.0, 'Ready')
-    // Brief pause at 100% so the user perceives completion, then
-    // fade. Work with the captured `loading` + `scene` + `hud`
-    // references rather than `active` here — those exist from the
-    // moment createVrScene/Hud return, whereas `active` is only
-    // populated later in the function and may not be set yet when
-    // the synchronous onReady path fires. Previous version tested
-    // `if (!active) return` here and got stuck on first AR entry
-    // when the controller-factory import exceeded the 250 ms delay.
-    fadeTimeoutId = setTimeout(() => {
-      fadeTimeoutId = null
-      // If the session ended while we were waiting, the end handler
-      // already disposed loading — skip the fade work entirely.
-      if (loadingDisposed) return
-      void loading.fadeOut().then(() => {
-        // Session-end during fade: same guard, same reason.
-        if (loadingDisposed) return
-        loadingDisposed = true
-        scene.scene.remove(loading.group)
-        loading.dispose()
-        if (active) active.loading = null
-        // Reveal the real scene now that loading has cleared.
-        scene.globe.visible = true
-        hud.mesh.visible = true
-      })
-    }, 250)
-  })
+  // The one call that carries a readiness callback; the per-frame poll
+  // passes none. photorealEarth carries it across a swap of the
+  // primary, so it fires for whichever texture goes live first.
+  scene.setTexture(ctx.getDatasetTexture(), (readiness) => loadingHandover.onReadiness(readiness))
+  // No-op when the callback above already fired synchronously.
+  loadingHandover.armFallback()
   hud.setState({
     datasetTitle: ctx.getDatasetTitle(),
     isPlaying: ctx.isPlaying(),
@@ -912,6 +987,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     panelCount: ctx.getPanelCount(),
     primaryIndex: ctx.getPrimaryIndex(),
     browseOpen: browse.isVisible(),
+    // -1: before the XR clock starts; the first frame reads them again.
+    dataNotices: hudNoticeEntries(ctx, ctx.getPanelCount(), -1),
   })
 
   // XRControllerModelFactory was imported earlier (before scene
@@ -1046,6 +1123,13 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
         // feeds `hud.setState({ browseOpen })` each frame, so the
         // next render shows the button in its active-state color.
         browse.setVisible(!browse.isVisible())
+      } else if (action === 'notice') {
+        // The data notice bar: open or close the operator's full text
+        // (`vrDataNotice.ts`).
+        hud.toggleNotice()
+      } else if (action === 'notice-next') {
+        // The open text panel: its next page, or closed after the last.
+        hud.advanceNotice()
       } else if (action === 'exit-vr') {
         // Programmatic exit — fires the 'end' event, which routes
         // through the same teardown path as headset-initiated exits.
@@ -1208,6 +1292,13 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
 
   const hudOffset = new THREE_.Vector3(0, -0.65, 0.15)
   const placeOffset = new THREE_.Vector3(0, -0.5, 0.15)
+  // The AR Place button sits just above the HUD; the data notice's
+  // text panel, which opens over the HUD, starts above it, so the
+  // button stays in sight and in reach while the text is open.
+  if (placement) {
+    const placeHeight = (placement.placeButtonMesh.geometry as THREE.PlaneGeometry).parameters.height
+    hud.setNoticePanelFloor(placeOffset.y - hudOffset.y + placeHeight / 2 + 0.015)
+  }
   const browseOffset = new THREE_.Vector3(0.7, 0, 0.3)
   /**
    * Tour-control strip sits just below the dataset HUD, close
@@ -1217,6 +1308,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
    * panels don't overlap even when the user has zoomed the globe.
    */
   const tourControlsOffset = new THREE_.Vector3(0, -0.80, 0.15)
+  /** How far below the HUD's centre the strip sits with no data
+   *  notice bar: the two offsets' difference, 0.15 m. */
+  const tourStripBelowHud = hudOffset.y - tourControlsOffset.y
+  /** The HUD's own down axis, reused per frame. */
+  const hudDown = new THREE_.Vector3()
   /** Scratch reused per-frame for position math; avoids GC churn. */
   const scratchPos = new THREE_.Vector3()
   /** Scratch vector reused every frame by the billboard-lookAt block below. */
@@ -1324,6 +1420,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       primaryIndex: ctx.getPrimaryIndex(),
       browseOpen: active.browse.isVisible(),
       probeReadout: readVrProbe(active.interaction, ctx, now),
+      notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
+      dataNotices: hudNoticeEntries(ctx, panelCount, now),
     })
 
     // Tour strip mirrors the engine state. Always poll; the strip's
@@ -1434,7 +1532,16 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       active.browse.mesh.lookAt(scratchCamPos)
     }
     if (active.tourControls.isVisible()) {
-      scratchPos.copy(active.scene.globe.position).add(tourControlsOffset)
+      // Below the HUD along the HUD's own down axis, which tilts with
+      // it toward the viewer, and further down by as much as the data
+      // notice bar reaches (`vrDataNotice.ts`; 0 while there is none).
+      // The bar hangs in the HUD's frame, so a drop in world y alone
+      // shrinks seen from above, and a standing viewer saw the strip's
+      // top under the bar, where the strip, picked first, took presses
+      // meant for "Read full notice". With no bar and a level HUD this
+      // is the old globe + tourControlsOffset.
+      hudDown.set(0, -1, 0).applyQuaternion(active.hud.mesh.quaternion)
+      scratchPos.copy(active.hud.mesh.position).addScaledVector(hudDown, tourStripBelowHud + active.hud.noticeBarDrop())
       active.tourControls.mesh.position.copy(scratchPos)
       active.tourControls.mesh.lookAt(scratchCamPos)
     }
@@ -1489,6 +1596,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // clear it or the next session opens showing the last session's
     // number until the first sample lands.
     resetVrProbe()
+    resetHudNotices()
     // Resolve any in-flight flyTo so awaiting callers don't hang
     // after the session ends (tour engine's execFlyTo, chat's
     // onFlyTo handler).
@@ -1507,22 +1615,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     setVrTourOverlaySink(null)
     a.scene.scene.remove(a.tourOverlay.group)
     a.tourOverlay.dispose()
-    // If the fade-out setTimeout is still pending, cancel it —
-    // otherwise it would fire after the loading handle is disposed
-    // and try to run fade-out on stale state.
-    if (fadeTimeoutId !== null) {
-      clearTimeout(fadeTimeoutId)
-      fadeTimeoutId = null
-    }
-    // Loading scene may still be present if the user exited before
-    // dataset finished loading. Dispose it explicitly so we don't
-    // leak the canvases + textures. Flag handshake with the fade-out
-    // path ensures we never double-dispose.
-    if (a.loading && !loadingDisposed) {
-      loadingDisposed = true
-      a.scene.scene.remove(a.loading.group)
-      a.loading.dispose()
-    }
+    // Cancels the fallback and any pending pre-fade timer (which would
+    // otherwise run the fade on a disposed handle), and disposes the
+    // loading scene if the user exited before it cleared — exactly
+    // once, even when the fade is mid-flight.
+    loadingHandover.end()
     if (a.placement) {
       a.scene.scene.remove(a.placement.reticleGroup)
       a.scene.scene.remove(a.placement.placeButtonMesh)

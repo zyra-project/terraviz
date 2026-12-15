@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Cloudflare Pages Function — GET /api/v1/datasets/{id}
  *
@@ -17,6 +20,7 @@ import { CatalogEnv } from '../_lib/env'
 import {
   getNodeIdentity,
   getPublicDataset,
+  IDENTITY_MISSING_MESSAGE,
   getDecorations,
 } from '../_lib/catalog-store'
 import { serializeDataset } from '../_lib/dataset-serializer'
@@ -52,7 +56,7 @@ export const onRequestGet: PagesFunction<CatalogEnv, 'id'> = async context => {
     return jsonError(
       503,
       'identity_missing',
-      'Node identity has not been provisioned. Run `npm run gen:node-key`.',
+      IDENTITY_MISSING_MESSAGE,
     )
   }
   if (!row) return jsonError(404, 'not_found', `Dataset ${id} not found.`)

@@ -1,10 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Type definitions for Terraviz project
  */
 
 import type { ColorScale, RenderEncoding } from './color-scale'
+import type { DataNotice } from './data-notice'
+import type { DisplayColorScale } from './unit-scale'
+// Imported rather than restated so the telemetry `mode` field cannot
+// name a geometry the wire format does not have (or miss one it
+// gains). Type-only, so nothing about the shared type barrel reaches
+// the multi-output feature at runtime.
+import type { OutputMode } from '../services/multiOutput/protocol'
 
-export type { ColorScale, RenderEncoding }
+export type { ColorScale, DisplayColorScale, RenderEncoding }
 
 /**
  * Supported dataset formats.
@@ -133,6 +143,24 @@ export interface Dataset {
    * inverted Y conventions. Omitted == false. */
   isFlippedInY?: boolean
 
+  /**
+   * How many source frames this dataset advances per second.
+   *
+   * A property of the dataset, not of the file: the rate is already
+   * baked in by the time anything plays it, either by holding each
+   * frame across a 30 fps container (what the transcode does) or by
+   * encoding at this container rate directly (what a hand-encoded
+   * data video does). Both arrive playing correctly at `playbackRate
+   * = 1`, which is why nothing applies this on load.
+   *
+   * What it *is* needed for is the tour `frameRate` task, which asks
+   * for a rate in dataset frames per second and can only convert that
+   * to a `playbackRate` if it knows what the dataset already advances
+   * at. Omitted means 30 — one source frame per output frame, which
+   * is every dataset that never set it.
+   */
+  playbackFps?: number
+
   /** How the frames encode their pixels. Omitted == a picture
    * (colourised upstream, rendered as-is) — the state of every
    * dataset published before this field existed, and the whole of
@@ -144,7 +172,7 @@ export interface Dataset {
   /** Palette + scale for a `data-luma` dataset. Present only
    * alongside `renderEncoding`; both are dropped together if
    * either is missing or the sidecar fails to parse. */
-  colorScale?: ColorScale
+  colorScale?: DisplayColorScale
 
   // Enriched metadata (from sos_dataset_metadata.json cross-reference)
   enriched?: EnrichedMetadata
@@ -160,6 +188,17 @@ export interface Dataset {
    * `dataLink`.
    */
   frames?: DatasetFrames
+
+  /**
+   * The operator's data notice for this dataset
+   * (`docs/DATA_DISCLAIMER_PLAN.md`), shown by the strip on the info
+   * panel and the catalog's markers whenever the dataset is on screen.
+   * Read from the wire with `parseDataNoticeForReader`, never the
+   * producer's strict parse. Absent when the record carried none, which
+   * claims nothing about the data's fitness for use: the `legacy` SOS
+   * source never carries one.
+   */
+  dataNotice?: DataNotice
 
   /**
    * Which SOS catalog surface(s) this dataset is published on.
@@ -359,7 +398,18 @@ export interface DatasetOverlayOptions {
    *  means the texture is already a picture and is drawn as-is.
    *  This is the field that carries data-encoded mode to all four
    *  render surfaces. */
-  colorScale?: ColorScale
+  colorScale?: DisplayColorScale
+  /** Which dataset these options were built from.
+   *
+   *  Carried so a *frame* can say what it is, rather than a reader
+   *  having to ask app state and hope the two agree. `appState
+   *  .currentDataset` and the primary renderer's texture are separate
+   *  facts: a 2/4-globe layout, a tour switching panels, or a load
+   *  landing between them can leave one describing a dataset the other
+   *  is not showing. Anything that reports numbers has to attribute
+   *  them to the dataset they were actually measured from. */
+  datasetId?: string
+  datasetTitle?: string
 }
 
 /**
@@ -371,8 +421,15 @@ export interface GlobeRenderer {
   setVideoTexture(video: HTMLVideoElement, options?: DatasetOverlayOptions): VideoTextureHandle
   flyTo(lat: number, lon: number, altitude?: number): void | Promise<void>
   toggleAutoRotate(): boolean
+  /** `volume` is the voxel under the pointer over a 3D volume, `'unread'`
+   *  where one shows but could not be read (with `lat` / `lng` `NaN`), or
+   *  `null` for the surface: a `VolumeReadout`, which
+   *  `MapRenderer.setLatLngCallbacks` declares. It is `unknown` here
+   *  because `functions/` compiles this barrel, and naming the type would
+   *  bring the volume pass, and through `datasetProbe` the i18n runtime,
+   *  into that build. */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number) => void,
+    onUpdate: (lat: number, lng: number, volume?: unknown) => void,
     onClear: () => void,
   ): void
   setCanvasDescription(text: string): void
@@ -403,7 +460,21 @@ export type ChatRole = 'user' | 'docent'
  */
 export type ChatAction =
   | { type: 'load-dataset'; datasetId: string; datasetTitle: string }
-  | { type: 'fly-to'; lat: number; lon: number; altitude?: number }
+  /**
+   * `fromMeasurement` marks a camera move that belongs to the dataset
+   * **already on the globe** — a §A6 reading — rather than to a dataset
+   * this message is offering to load.
+   *
+   * The distinction is load-bearing at the chat's flush point. Globe
+   * actions are normally held until any pending `load-dataset` in the
+   * same message is tapped, which is right for an event card: Load,
+   * then fly to where it happened. It is wrong for a measurement.
+   * Reported live: Orbit measured the current frame correctly, showed
+   * the card, and the globe never moved, because the same reply also
+   * recommended a different dataset and the camera move was waiting on
+   * a Load nobody clicked.
+   */
+  | { type: 'fly-to'; lat: number; lon: number; altitude?: number; fromMeasurement?: true }
   | {
       /** Seek the loaded time-enabled dataset to {@link isoDate}. */
       type: 'set-time'
@@ -420,9 +491,75 @@ export type ChatAction =
       error?: string
     }
   | { type: 'fit-bounds'; bounds: [number, number, number, number]; label?: string }
-  | { type: 'add-marker'; lat: number; lng: number; label?: string }
+  | { type: 'add-marker'; lat: number; lng: number; label?: string; fromMeasurement?: true }
   | { type: 'toggle-labels'; visible: boolean }
   | { type: 'highlight-region'; geojson: GeoJSON.GeoJSON; label?: string }
+  /**
+   * Open the Analyze panel on the region Orbit just measured
+   * (`docs/DATA_ANALYSIS_PLAN.md` §A6).
+   *
+   * Chat cannot draw a chart — `renderMarkdownLite` supports bold,
+   * links and bullets, and the sanitizer's allowlist excludes tables
+   * and images deliberately. So Orbit answers in prose and this chip
+   * hands the same region to the surface that *can* draw it, rather
+   * than leaving the user to rebuild by hand the selection Orbit just
+   * described.
+   *
+   * Display-only, like `event-citation`: it is never deferred for
+   * execution, because opening a panel is the user's click to make.
+   *
+   * `scope` is limited to what the panel's picker can actually
+   * represent. A bbox-scoped answer gets no chip rather than a chip
+   * that opens a picker showing a region it cannot select.
+   */
+  | {
+      type: 'show-analysis'
+      scope: 'dataset' | 'view' | 'named'
+      /** Present when `scope === 'named'` — the display name, already
+       *  resolved against the region table, so the chip and the panel
+       *  agree on what it is called. */
+      regionName?: string
+    }
+  /**
+   * The reading a value tool actually returned, rendered by the app
+   * rather than recounted by the model.
+   *
+   * Everything else in this union is something the user can do. This
+   * one is something the app *states*, and it exists because the
+   * sentence beside it cannot be trusted to state it correctly. Across
+   * ten live failures the model mis-reported a measured value in every
+   * way available: the wrong units, a unit belonging to a dataset it
+   * recommended in the same breath, a number from a neighbouring row's
+   * metadata, a region it had narrowed to silently, coordinates with
+   * the sign dropped, and — most recently — no location at all. Each
+   * was addressed at the prompt or at the payload, and the next one
+   * arrived in a new shape.
+   *
+   * So the number stops depending on the prose. `valueText` and the
+   * place come straight from the executor's own result, and if the
+   * sentence disagrees with the card, the user can see that it does.
+   * Display-only; nothing here is clickable and nothing is deferred.
+   */
+  | {
+      type: 'measurement'
+      /** The value already written out, units attached — the same
+       *  string the model was asked to quote. */
+      valueText: string
+      /** Absent for a whole-region summary, which measures an area
+       *  rather than a point. */
+      lat?: number
+      lon?: number
+      /** The frame this was read from. These datasets are animations;
+       *  a value with no time is a claim about an unnamed instant. */
+      frameTime?: string
+      /** The dataset the frame came from, not whatever app state
+       *  believes is loaded (see `2ca7417`). */
+      dataset?: string
+      /** That dataset's id, from the frame's own options, so the app
+       *  can draw its data notice under the reply (`chatNotice.ts`).
+       *  Absent in a session saved before it was added. */
+      datasetId?: string
+    }
   /**
    * Load a single frame from a Phase 3pg image-sequence dataset.
    * `frameQuery` is the verbatim payload from the LLM's
@@ -492,6 +629,12 @@ export interface ChatMessage {
   role: ChatRole
   text: string
   actions?: ChatAction[]
+  /** Datasets the reply offered, loaded or measured that no action on
+   *  it names: one it loaded by itself (an `auto-load`, which has no
+   *  action), and those whose actions the chat removed when the visitor
+   *  pressed Load. Kept so the reply's data notice line stays
+   *  (`chatNotice.ts`). */
+  noticeDatasetIds?: string[]
   timestamp: number
   /** LLM context that produced this response (docent messages only, in-memory only) */
   llmContext?: LLMContextSnapshot
@@ -957,6 +1100,24 @@ export interface TourCallbacks {
   isPlaying(): boolean
   setPlaybackRate(rate: number): void
   /**
+   * The loaded dataset's own advance rate, in source frames per
+   * second, or undefined when the host does not know it.
+   *
+   * The `frameRate` task asks for a rate in *dataset* frames per
+   * second, and turning that into a `playbackRate` means dividing by
+   * what the dataset already advances at. That was hard-coded to 30
+   * — correct only for a dataset with one source frame per output
+   * frame. A dataset carrying `playbackFps` advances at that rate
+   * instead, whether the file achieves it by holding each frame
+   * across a 30 fps container or by being encoded at that container
+   * rate, and dividing by 30 makes such a tour wrong by the ratio
+   * between them.
+   *
+   * Optional, and absent means 30: a host that never wires it keeps
+   * exactly the behaviour it had.
+   */
+  getPlaybackFps?(): number | undefined
+  /**
    * Seek the loaded dataset to an ISO time (the `setTime` task).
    * Optional — hosts without seekable playback (or older wiring)
    * simply skip the task.
@@ -1047,8 +1208,20 @@ export type ScreenClass = 'mobile' | 'tablet' | '1080p' | '2k' | '4k+'
  * `environment='production'` but `build_channel='internal'`. */
 export type BuildChannel = 'public' | 'internal' | 'canary'
 export type VrCapability = 'none' | 'vr' | 'ar' | 'both'
+/** Where the app is running and whether the page asked for embed
+ * mode — two facts in one bucket. The first half is whether the app
+ * has its own window (`top`) or sits in a frame on another page
+ * (`framed`); the second is whether the address carried `?embed=1`
+ * (`src/utils/embedMode.ts`). `framed` without `-embed` is someone
+ * framing the full app; `top-embed` is the embed address opened on
+ * its own (a kiosk, or a check before pasting it into a page). Never
+ * says *which* page framed it: neither `document.referrer` nor
+ * `location.ancestorOrigins` is read. */
+export type WindowContext = 'top' | 'top-embed' | 'framed' | 'framed-embed'
 export type LayerSource = 'network' | 'cache' | 'hls' | 'image'
-export type LoadTrigger = 'browse' | 'orbit' | 'tour' | 'url' | 'default'
+/** `'output'`: shown by the output page because its address named the
+ * dataset. Whoever set up the globe chose it, not a visitor. */
+export type LoadTrigger = 'browse' | 'orbit' | 'tour' | 'url' | 'default' | 'output'
 export type UnloadReason = 'replaced' | 'home' | 'tour' | 'manual'
 export type FeedbackContext = 'general' | 'ai_response'
 export type FeedbackKind = 'bug' | 'feature' | 'other' | 'thumbs_up' | 'thumbs_down'
@@ -1062,12 +1235,37 @@ export type VrExitReason = 'user' | 'error' | 'session_lost'
 export type VrGesture = 'drag' | 'pinch' | 'thumbstick_zoom' | 'flick_spin' | 'hud_tap'
 /** Specular-strength presets surfaced in Tools → Display (§7.2). */
 export type SpecularPreset = 'none' | 'default' | 'comfortable'
+/** `'output'` is every error the output page reports in web mode, its
+ * streams' included: kept apart from `'hls'` so a globe's visitors do not
+ * count against the app's stream health. `code` says which kind. */
 export type ErrorCategory =
   | 'tile' | 'hls' | 'llm' | 'download' | 'vr' | 'tour' | 'caption'
-  | 'uncaught' | 'console' | 'native_panic'
+  | 'uncaught' | 'console' | 'native_panic' | 'output'
 export type ErrorSource =
   | 'caught' | 'window_error' | 'unhandledrejection'
   | 'console_error' | 'console_warn' | 'tauri_panic'
+
+// --- Multi-monitor output (docs/MULTI_MONITOR_PLAN.md rung 13) ---
+
+/** A framebuffer rung by name. The exact pixel width is a machine
+ *  fingerprint; which rung an installation chose is the question.
+ *  `native` is a `projector-warp` output (rung 16), which draws
+ *  projector rasters rather than an equirect frame, so no rung on the
+ *  ladder describes it — bucketing its stored width would name a 2:1
+ *  frame it does not draw. */
+export type FramebufferBucket = '1k' | '2k' | '4k' | '8k' | 'native'
+/** Why an output stopped running — or, for the storm guard, never
+ *  started. `gpu-loss-timeout` and `monitor-gone` are declared now and
+ *  fire when failure-recovery cases 4 and 5 land, so the enum does not
+ *  have to change under a dashboard that already queries it. */
+export type OutputRemovedReason =
+  | 'operator-close' | 'crash' | 'monitor-gone'
+  | 'gpu-loss-timeout' | 'rejected-by-storm-guard'
+/** The six failure modes §3 enumerates, minus the two that are the
+ *  control window's own (a manager crash cannot report itself). Only
+ *  `crash` has a detector today; the rest land with cases 2-5. */
+export type OutputFailureKind =
+  | 'crash' | 'hls-stalled' | 'ipc-silence' | 'gpu-loss' | 'monitor-unplug'
 
 // --- Base event shape ---
 
@@ -1099,15 +1297,22 @@ export interface SessionStartEvent extends TelemetryEventBase {
    * from viewport because a user on a 4K monitor may resize the
    * browser to a 1080p window. */
   screen_class: ScreenClass
-  /** Build audience — `'public'` unless the bundle was produced
+  /** Build audience — `'public'` for a build unless it was produced
    * with `VITE_BUILD_CHANNEL=internal` (staff dogfood) or
-   * `VITE_BUILD_CHANNEL=canary` (staged rollout). */
+   * `VITE_BUILD_CHANNEL=canary` (staged rollout). The Vite dev server
+   * defaults to `'internal'` (#531); see `resolveBuildChannel` in
+   * `scripts/lib/build-channel.ts`. */
   build_channel: BuildChannel
   vr_capable: VrCapability
   schema_version: string
   /** True when this is a re-start after the user switched telemetry
    * back on mid-app-lifetime (not a fresh app boot). */
   resumed?: boolean
+  /** Own window or another page's frame, and whether `?embed=1` was
+   * set — how embedded views (a StoryMap, a Hub page, a WordPress
+   * post) are counted. Sorts after every other field, so it was
+   * appended without moving one (`docs/ANALYTICS_QUERIES.md`). */
+  window_context: WindowContext
 }
 
 export interface SessionEndEvent extends TelemetryEventBase {
@@ -1677,6 +1882,76 @@ export interface PublisherActionEvent extends TelemetryEventBase {
   dataset_id: string
 }
 
+/**
+ * Multi-monitor output telemetry (`docs/MULTI_MONITOR_PLAN.md` §3
+ * "Failure recovery", Open Question 3 — decided; rung 13).
+ *
+ * Three events, all Tier A, all emitted by the **control window**.
+ * The output windows themselves emit nothing, and that is a policy
+ * rather than an omission: §3.6's capture-clean rule exists because
+ * the common installation pattern is an HDMI capture card taking a
+ * monitor as input, so anything an output does is on the sphere in
+ * front of an audience — and an output phoning home would be the
+ * same class of leak one layer down. The control window can see
+ * everything worth reporting anyway.
+ *
+ * Tier A because the motivation is installation health, not user
+ * research: an operator running a museum sphere wants a crash to be
+ * visible, and an event that only ships for the fraction of users
+ * who opted into Research would answer "how often do outputs
+ * crash?" with a number nobody can act on. Nothing here is free
+ * text, a coordinate, or a device string, so none of the hashing,
+ * sanitising or rounding invariants apply — every field is a small
+ * categorical enum or a count. The one field that *could* have
+ * identified hardware, the monitor, is reported as an index into the
+ * enumeration and never as the OS-reported display name.
+ */
+export interface OutputAddedEvent extends TelemetryEventBase {
+  event_type: 'output_added'
+  /** Projection geometry the window was spawned as: `sos-equirect`, or
+   *  `projector-warp` for a projector rig's warp meshes (rung 16). */
+  mode: OutputMode
+  /** Framebuffer width as a rung name rather than a pixel count.
+   *  Bucketed because the exact number is a machine fingerprint the
+   *  question ("do installations run big frames?") does not need. */
+  framebuffer_bucket: FramebufferBucket
+  /** Index into the monitor enumeration — 0 is the first enumerated
+   *  display, not necessarily the OS's primary. Never the monitor's
+   *  name, which is a user-set string on macOS and a model number on
+   *  plenty of Windows machines. */
+  monitor_index: number
+}
+
+export interface OutputRemovedEvent extends TelemetryEventBase {
+  event_type: 'output_removed'
+  mode: OutputMode
+  /** Why it stopped running. `operator-close` covers both halves of
+   *  a deliberate close — the panel's Remove button and the window's
+   *  own close — because the distinction matters to the manager's
+   *  bookkeeping and not to anyone reading a dashboard.
+   *  `rejected-by-storm-guard` is a configured output that never
+   *  came back, which is a removal from the operator's side even
+   *  though no window existed to close. */
+  reason: OutputRemovedReason
+}
+
+export interface OutputFailureEvent extends TelemetryEventBase {
+  event_type: 'output_failure'
+  kind: OutputFailureKind
+  /** Recovery attempts made before this fired. Bounded auto-recovery
+   *  collapses into one event carrying its count rather than one
+   *  event per attempt, so a flapping installation reports a rising
+   *  number instead of a rising rate. For `hls-stalled` it is the
+   *  attempts the app made, which is none yet (rung 13's rebuild is
+   *  unbuilt). hls.js's own retries inside the output's player are
+   *  not counted: they are up to three per error type before the
+   *  stream is given up, and the output does not report them. */
+  retries: number
+  /** True if the output carried on afterwards; false if the failure
+   *  was escalated to the operator. */
+  recovered: boolean
+}
+
 // --- Tier B events ---
 
 export interface DwellEvent extends TelemetryEventBase {
@@ -1722,8 +1997,11 @@ export interface OrbitTurnEvent extends TelemetryEventBase {
    * monitoring per-turn cost shifts (Phase 1d/F replaced the
    * single-round pre-search injection with a tool-calling path
    * that can take 2+ rounds for tool-using turns). 0 / unset on
-   * the user-side `orbit_turn` and on assistant emits from
-   * pre-1d/Y clients.
+   * the user-side `orbit_turn`, on assistant emits from pre-1d/Y
+   * clients, and on turns that never received the LLM's `done`:
+   * those the local engine answered, those that ended in a client
+   * exception, and those cut off because the node withdrew Orbit
+   * mid-turn.
    *
    * Field name chosen so it sorts after `turn_index`
    * alphabetically, preserving the existing AE blob/double
@@ -1949,6 +2227,9 @@ export type TelemetryEvent =
   | MigrationR2ToursEvent
   | PublisherPortalLoadedEvent
   | PublisherActionEvent
+  | OutputAddedEvent
+  | OutputRemovedEvent
+  | OutputFailureEvent
   // Tier B
   | DwellEvent
   | PublisherValidationFailedEvent

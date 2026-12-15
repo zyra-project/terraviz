@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Pure helpers for the Phase 3e dataset-overlay rendering path.
  *
@@ -14,7 +17,8 @@
  */
 
 import type { Dataset, DatasetOverlayOptions } from '../types'
-import { RENDER_ENCODING_DATA_LUMA, type ColorScale } from '../types/color-scale'
+import { RENDER_ENCODING_DATA_LUMA } from '../types/color-scale'
+import type { DisplayColorScale } from '../types/unit-scale'
 
 /**
  * Is a `celestialBody` string the SOS convention for "Earth"?
@@ -79,13 +83,18 @@ export function overlayOptionsFromDataset(
     isFlippedInY: dataset.isFlippedInY,
     celestialBody: dataset.celestialBody,
     colorScale,
+    // Identity travels with the geometry and the scale, so whatever
+    // ends up holding these options can say which dataset they
+    // describe without consulting app state.
+    datasetId: dataset.id,
+    datasetTitle: dataset.title,
   }
 }
 
 /** The palette, but only for a dataset that actually declares itself
  *  data-encoded. A `colorScale` without `renderEncoding` is inert by
  *  contract, so it must not reach a shader. */
-function dataEncodedScale(dataset: Dataset): ColorScale | undefined {
+function dataEncodedScale(dataset: Dataset): DisplayColorScale | undefined {
   if (dataset.renderEncoding !== RENDER_ENCODING_DATA_LUMA) return undefined
   return dataset.colorScale
 }

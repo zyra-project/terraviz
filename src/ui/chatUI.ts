@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Chat UI — digital docent chat panel.
  *
@@ -8,7 +11,8 @@
 
 import type { ChatMessage, ChatAction, ChatSession, DocentConfig, MapViewContext, ReadingLevel, FeedbackRating, FeedbackPayload } from '../types'
 import type { Dataset } from '../types'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
+import { onOrbitWithdrawn } from '../services/orbitAvailability'
 import { createMessageId } from '../services/docentEngine'
 import { processMessage, loadConfig, loadConfigWithKey, saveConfig, testConnection, getDefaultConfig, isLocalDev, IS_TAURI, captureViewContext } from '../services/docentService'
 import {
@@ -21,12 +25,16 @@ import { ensureLoaded as ensureQALoaded } from '../services/qaService'
 import { fetchModels } from '../services/llmProvider'
 import { isAvailable as isAppleIntelligenceAvailable } from '../services/appleIntelligenceProvider'
 import { setLogLevel, logger } from '../utils/logger'
+import { isMobile } from '../utils/deviceCapability'
 import { emit, startDwell, type DwellHandle } from '../analytics'
 import { enMessages, t, getLocale, type MessageKey } from '../i18n'
 import { resolveSttEngine, resolveTtsEngine, resolveStreamingSttEngine, voiceSupportForLocale, splitIntoSpokenChunks, baseLanguage, listVoiceLanguageOptions, type SttSession, type TtsEngine } from '../services/voiceService'
 import { HandsFreeController, isWakeWordConfigured } from './voiceHandsFree'
+import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNoticeOpen, noticeEngineFor, type VoiceNoticeEngine, type VoiceNoticeMode } from './voiceNotice'
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
+import { noticeLabel } from './dataNoticeUI'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -51,8 +59,19 @@ export interface ChatCallbacks {
   onAddMarker: (lat: number, lng: number, label?: string) => void
   onToggleLabels: (visible: boolean) => void
   onHighlightRegion: (geojson: GeoJSON.GeoJSON, label?: string) => void
+  /** §A6 — open the Analyze panel on the region Orbit just measured.
+   *  Optional: a host without the panel simply renders no chip. */
+  onShowAnalysis?: (scope: 'dataset' | 'view' | 'named', regionName?: string) => void
   getMapViewContext: () => MapViewContext | null
   getDatasets: () => Dataset[]
+  /**
+   * The dataset with this id as the app would load it: the data
+   * service's lookup, which sees a publisher's preview draft that the
+   * public list from `getDatasets` leaves out (or still holds as its
+   * published version). The data notice lines under replies read
+   * through it; without it they fall back to `getDatasets`.
+   */
+  getDatasetById?: (id: string) => Dataset | undefined
   getCurrentDataset: () => Dataset | null
   announce: (message: string) => void
   onOpenBrowse?: () => void
@@ -79,11 +98,18 @@ export interface ChatCallbacks {
 let callbacks: ChatCallbacks | null = null
 let messages: ChatMessage[] = []
 let isOpen = false
+/** What opened Orbit, for a close to hand focus back to
+ *  (`focusLeavingChat`): the control pressed, where Orbit's own
+ *  listeners know it; the Tools button for Orbit settings; else, for an
+ *  open the page asks for, the control with focus (`openerFromFocus`).
+ *  Null for the dataset prompt, which goes as Orbit opens, where no
+ *  control had focus, and while the panel is closed. */
+let chatOpener: HTMLElement | null = null
 let isStreaming = false
 let settingsOpen = false
 let datasetPromptTimer: ReturnType<typeof setTimeout> | null = null
 /** Tier B dwell handle for the chat panel — non-null while the
- * panel is open. Started in openChat(), stopped in closeChat().
+ * panel is open. Started in openChat(), stopped in hideChat().
  * Tier-gated at emit time by the dwell helper, so wiring is
  * unconditional here. */
 let chatDwellHandle: DwellHandle | null = null
@@ -111,6 +137,18 @@ let ttsEmitted = false
  * started — otherwise a prior reply's pending promise could hide the
  * Stop control or enqueue speech into the current session. */
 let ttsSessionId = 0
+/** How long a data notice Orbit's voice has said stays said. Its line
+ *  shows under every reply that names its dataset, but the voice says
+ *  it once, after the first spoken reply, and again only once this has
+ *  passed: an exhibit's conversation is not cleared between visitors,
+ *  so once a conversation alone would leave every visitor after the
+ *  first unwarned. */
+const NOTICE_SPEECH_MEMORY_MS = 10 * 60 * 1000
+/** When Orbit's voice last finished saying each notice for each
+ *  dataset (`noticeSpeechKey`). Set once it has been heard, never when
+ *  queued, so a notice cut off by Stop or a new question is said the
+ *  next time. */
+const noticeSpokenAt = new Map<string, number>()
 
 /** Globe-control actions deferred until a load-dataset action in the same message completes. */
 let pendingGlobeActions: ChatAction[] = []
@@ -118,11 +156,157 @@ let pendingGlobeActions: ChatAction[] = []
 /** Tracks dataset load actions clicked per message (implicit positive feedback). */
 const actionClickMap = new Map<string, string[]>()
 
+/** False when this node's operator turned feedback off (Node profile →
+ *  Features): replies carry no thumbs-up / thumbs-down. */
+let ratingsEnabled = true
+
+/**
+ * Apply the node's `feedback` feature switch to Orbit's reply ratings.
+ * Off means a reply offers no rating at all: the server discards a
+ * rating sent while feedback is off, so the buttons would only thank
+ * the visitor for something nobody reads. The speak button shares the
+ * ratings' row and stays.
+ *
+ * `main.ts` sets this before `initChatUI`, so normally no reply has
+ * been drawn yet. Ratings drawn earlier are removed, along with an
+ * open follow-up sheet, and focus on one of them moves to the nearest
+ * control still there rather than dropping to the page. A rating
+ * already on its way goes, but opens no follow-up sheet.
+ */
+export function setRatingsEnabled(enabled: boolean): void {
+  ratingsEnabled = enabled
+  if (enabled) return
+  const active = document.activeElement
+  const drawn = document.querySelectorAll<HTMLElement>('.chat-feedback-btn, #chat-feedback-expansion')
+  const lostFrom = active ? Array.from(drawn).find(el => el.contains(active)) : undefined
+  // Nearest first: the speak button left in the same reply's row.
+  const sameRowSpeak = lostFrom?.closest('.chat-feedback')?.querySelector<HTMLElement>('.chat-speak-btn')
+  dismissFeedbackExpansion()
+  document.querySelectorAll('.chat-feedback-btn').forEach(btn => btn.remove())
+  document.querySelectorAll('.chat-feedback').forEach(row => {
+    if (!row.querySelector('button')) row.remove()
+  })
+  if (!lostFrom) return
+  // The chat input is disabled while a reply is written, and focus()
+  // on it then does nothing, so each candidate is checked.
+  for (const el of [sameRowSpeak, document.getElementById('chat-input'), document.getElementById('chat-close')]) {
+    if (!el) continue
+    el.focus()
+    if (document.activeElement === el) return
+  }
+}
+
 /** Phase 1f/I — held across initChatUI calls so a re-init (test
  * teardown / hot reload) releases the prior listener instead of
  * accumulating them. Production calls initChatUI exactly once at
  * boot, so this is purely defensive. */
 let degradedUnsubscribe: (() => void) | null = null
+
+/** False when this node's operator turned Orbit off (Node profile →
+ * Features, `features.orbit`). Starts true: boot decides before
+ * anything can open the panel, and calls {@link setOrbitAvailable}
+ * instead of {@link initChatUI} when the answer is no. A page that
+ * outlives that decision is withdrawn later through
+ * `orbitAvailability`, which {@link initChatUI} subscribes to. */
+let orbitAvailable = true
+
+/** Released on re-init, like {@link degradedUnsubscribe}. */
+let orbitWithdrawalUnsubscribe: (() => void) | null = null
+
+/**
+ * Every element `body.orbit-disabled` hides (`src/styles/chat.css`).
+ * Kept here because focus has to leave all of them before they vanish,
+ * and pinned to the stylesheet by a test so the two lists cannot drift.
+ */
+export const ORBIT_CHROME_SELECTOR = [
+  '#chat-trigger',
+  '#chat-panel',
+  '#browse-chat-btn',
+  '.browse-docent-hint',
+  '.tools-menu-section-orbit',
+  '.help-guide-section-orbit',
+].join(', ')
+
+/** Whether this node offers Orbit at all. */
+export function isOrbitAvailable(): boolean {
+  return orbitAvailable
+}
+
+/**
+ * Offer or withdraw Orbit on this page. Withdrawn means *absent*, not
+ * degraded to the local keyword engine: an operator who turns
+ * generative AI off is deciding visitors are not offered a chat, and
+ * a keyword-only docent still looks like the AI one.
+ *
+ * Two halves, because Orbit is reached two ways. Static chrome is
+ * hidden by `body.orbit-disabled` ({@link ORBIT_CHROME_SELECTOR}),
+ * which holds whenever it was rendered. Programmatic ways in
+ * (`?orbit=open`, Tools → Orbit settings, a dataset load's "ask about
+ * this" nudge, a transcript auto-sending) go through functions that
+ * return early here.
+ *
+ * Withdrawing mid-session stops everything that could still be
+ * listening or talking — hands-free voice, a single-tap capture, a
+ * reply being spoken — not just the panel, because a microphone left
+ * running for a chat nobody can see is the failure that matters most.
+ * Focus is moved out first, so a keyboard or screen-reader user is not
+ * dropped to the top of the page, and the change is announced, since a
+ * panel that vanishes mid-conversation is otherwise silent.
+ */
+export function setOrbitAvailable(available: boolean): void {
+  // A first-use voice notice still open would start the microphone on
+  // Start listening; closed as Not now, it starts nothing. Closed first,
+  // because the modal makes the page inert and the focus rescue below
+  // could otherwise reach nothing.
+  if (!available) { closeVoiceNotice(); rescueFocusFromOrbit() }
+  const wasAvailable = orbitAvailable
+  orbitAvailable = available
+  document.body.classList.toggle('orbit-disabled', !available)
+  if (available) return
+  if (isOpen) closeChat()
+  hideChatTrigger()
+  dismissDatasetPrompt()
+  // A reply's fly-to or set-time waiting on its Load button would
+  // otherwise run when a load already under way finishes.
+  pendingGlobeActions = []
+  handsFree?.teardown()
+  handsFree = null
+  sttSuppressAutoSend = true
+  // Stopped and forgotten here, not left for the engine's `onEnd`: a
+  // capture must not survive the withdrawal on an engine slow to say so.
+  sttSession?.stop()
+  sttSession = null
+  stopSpeaking()
+  setVoiceAudioFocus(false)
+  setMicListening(false)
+  // Only a chat that was running has anyone to tell: boot withdrawing
+  // Orbit before initialising it removed nothing a visitor had seen.
+  if (wasAvailable && callbacks) callbacks.announce(t('chat.announce.withdrawn'))
+}
+
+/** Move focus off any Orbit control about to be hidden, to the nearest
+ *  surviving control: the open Tools popover's close button, the Tools
+ *  toggle, then browse search. A candidate that cannot take focus —
+ *  hidden in this layout — is skipped by checking where focus landed. */
+function rescueFocusFromOrbit(): void {
+  const active = document.activeElement
+  const onOrbit = active instanceof HTMLElement && !!active.closest(ORBIT_CHROME_SELECTOR)
+  // A reply in progress disables the chat input, which drops focus to
+  // the body before anything here runs — and a refused reply is the
+  // usual way a page learns Orbit was withdrawn. A visitor in the open
+  // panel is still in Orbit for this purpose.
+  const strandedInChat = isOpen && (!active || active === document.body)
+  if (!onOrbit && !strandedInChat) return
+  const popoverOpen = !document.getElementById('tools-menu-popover')?.classList.contains('hidden')
+  const candidates = [popoverOpen ? 'tools-menu-close' : null, 'tools-menu-toggle', 'browse-search']
+  for (const id of candidates) {
+    const el = id ? document.getElementById(id) : null
+    if (!el) continue
+    el.focus()
+    if (document.activeElement === el) return
+  }
+  if (onOrbit) (active as HTMLElement).blur()
+}
 
 /**
  * Initialize the chat UI with callbacks and restore session.
@@ -152,6 +336,10 @@ export function initChatUI(cb: ChatCallbacks): void {
   degradedUnsubscribe = subscribeDegraded(state =>
     renderDegradedBadge(state.reason),
   )
+  // The node turning Orbit off after boot (a re-read, or an endpoint
+  // refusing a turn or audio) withdraws it from this page.
+  orbitWithdrawalUnsubscribe?.()
+  orbitWithdrawalUnsubscribe = onOrbitWithdrawn(() => setOrbitAvailable(false))
 }
 
 /**
@@ -194,6 +382,17 @@ function degradedBadgeText(reason: DegradedReason): string {
  * Open the chat panel.
  */
 export function openChat(): void {
+  openChatFrom(openerFromFocus())
+}
+
+/**
+ * `openChat`, naming the control that opened it, for `focusLeavingChat`
+ * to hand focus back to: the control pressed, where Orbit's own
+ * listeners know it, since a press need not move focus there; else
+ * `openerFromFocus`.
+ */
+function openChatFrom(opener: HTMLElement | null): void {
+  if (!orbitAvailable) return
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
@@ -201,6 +400,7 @@ export function openChat(): void {
   if (!isOpen && !chatDwellHandle) {
     chatDwellHandle = startDwell('chat')
   }
+  if (!isOpen) chatOpener = opener
   isOpen = true
   panel.classList.remove('hidden')
   // Pre-load Q&A knowledge base (fire-and-forget)
@@ -221,6 +421,12 @@ export function openChat(): void {
   }
   scrollToBottom()
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  // A question left in the input while the panel was hidden
+  // (`offerChat`) was sized as nothing; size it now it shows.
+  if (input?.value) {
+    input.style.height = 'auto'
+    input.style.height = Math.min(input.scrollHeight, 96) + 'px'
+  }
   input?.focus()
   callbacks?.announce(t('chat.announce.opened'))
 }
@@ -233,7 +439,11 @@ export function openChat(): void {
  * expanded, this just ensures the chat panel is visible.
  */
 export function openChatSettings(): void {
-  openChat()
+  if (!orbitAvailable) return
+  // The menu item closes its menu as it opens Orbit, taking itself
+  // away, so the menu's own button stands in for it, as it does when
+  // Credits closes.
+  openChatFrom(document.getElementById('tools-menu-toggle'))
   if (!settingsOpen) {
     toggleSettings()
   } else {
@@ -245,13 +455,171 @@ export function openChatSettings(): void {
 }
 
 /**
- * Close the chat panel.
+ * Close the chat panel, moving focus out of it if it was there.
  */
 export function closeChat(): void {
+  closeChatReturningFocus(false)
+}
+
+/** `closeChat`, for a press on one of Orbit's controls, which need not
+ *  have put focus on it (`focusLeavingChat`), with `prefer` tried
+ *  first. */
+function closeChatReturningFocus(pressed: boolean, prefer?: readonly (HTMLElement | null)[]): void {
+  const returnFocus = focusLeavingChat(pressed)
+  hideChat(t('chat.announce.closed'))
+  returnFocus?.(prefer)
+}
+
+/** Orbit's button, or the browse panel's, pressed: opened from it, or
+ *  closed back to it. */
+function toggleChatFrom(control: HTMLElement): void {
+  if (isOpen) closeChatReturningFocus(true, [control])
+  else openChatFrom(control)
+}
+
+/**
+ * For an open the page asks for, with no control to name: the element
+ * with focus, if that is a control outside the panel. Not a text
+ * field: focus left in one is where the visitor was typing, not what
+ * opened Orbit (a tap on the browse panel's no-results hint leaves it
+ * in the search), and handing focus back to one raises a touch
+ * keyboard.
+ */
+function openerFromFocus(): HTMLElement | null {
+  const active = document.activeElement
+  const panel = document.getElementById('chat-panel')
+  if (!(active instanceof HTMLElement) || !panel) return null
+  // Inside the panel, or around it: the page, or the globe's main
+  // region, which a click focuses (`isOnPage`).
+  if (panel.contains(active) || active.contains(panel)) return null
+  return isTextEntry(active) ? null : active
+}
+
+/** Input types that take no typing, so raise no keyboard. */
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'])
+
+function isTextEntry(el: HTMLElement): boolean {
+  if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
+  return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type)
+}
+
+/**
+ * Called just before the panel hides. Hiding it with focus inside, on
+ * its close button above all, takes the focused control away and drops
+ * focus to the page, leaving a keyboard or screen-reader visitor
+ * nowhere (WCAG 2.4.3). So this returns what puts focus back, to call
+ * once the panel is hidden: on the first of `prefer` that can take it,
+ * else the control that opened Orbit, else the browse panel's Orbit
+ * button (where that panel is open), Orbit's own button, where
+ * `rescueFocusFromOrbit` falls back to, and last the globe's main
+ * region: in an embed every other candidate can be hidden.
+ *
+ * `pressed` is for a press on one of Orbit's controls: its close
+ * button, Compare in Browse, or its two buttons. That press need not
+ * have put focus on the control (`isOnPage`), so for a press, focus on
+ * the page counts as in the panel. Not for the page's own closes,
+ * which also find focus there, and leave it.
+ *
+ * Null where focus is elsewhere: the page also closes Orbit to clear
+ * the way for something the visitor did (the dataset details, a tour,
+ * Help), and focus belongs where that left it.
+ */
+function focusLeavingChat(pressed = false): ((prefer?: readonly (HTMLElement | null)[]) => void) | null {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return null
+  const active = document.activeElement
+  if (!panel.contains(active) && !(pressed && isOnPage(active, panel))) return null
+  const opener = chatOpener
+  return (prefer = []) => {
+    const candidates = [
+      ...prefer,
+      opener,
+      document.getElementById('browse-chat-btn'),
+      document.getElementById('chat-trigger'),
+      document.getElementById('tools-menu-toggle'),
+      document.getElementById('browse-search'),
+    ]
+    for (const el of candidates) {
+      if (!canReturnFocusTo(el)) continue
+      el.focus()
+      if (document.activeElement === el) return
+    }
+    // Covered or not: something over the globe beats focus left on
+    // the hidden panel, which falls to the page.
+    document.getElementById('container')?.focus()
+  }
+}
+
+/**
+ * Whether focus is on the page around the panel rather than on any
+ * control: on the page itself, or on an element the panel sits inside.
+ * Where a press leaves it. Safari and Firefox on macOS do not focus a
+ * button that is clicked, nor iOS one that is tapped; they focus the
+ * nearest ancestor that takes focus, and where there is none, the
+ * page. For the panel's controls and Orbit's own button that ancestor
+ * is the globe's main region (`#container`, `tabindex="-1"`); the
+ * browse panel's Orbit button sits outside it and has none, so a press
+ * there leaves the page. A click on a reply's text lands on the main
+ * region in every browser. And after a reply sent with Enter, focus is
+ * on the page, since sending disables the input it was in; sent with a
+ * click on Send in Safari, on the main region.
+ */
+function isOnPage(active: Element | null, panel: HTMLElement): boolean {
+  return !active || active.contains(panel)
+}
+
+/**
+ * Whether `el` is shown, so focus put on it is somewhere a visitor can
+ * see. A hidden control refuses focus by itself, and `focusLeavingChat`
+ * checks where focus landed; but one in the collapsed browse panel is
+ * slid off-screen rather than hidden, and one under something else is
+ * covered, and both take focus there, so they are ruled out here, with
+ * the class-hidden cases alongside.
+ */
+function canReturnFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if (el.closest('.hidden, #browse-overlay.collapsed, [inert]')) return false
+  // Hidden until shown by class (`chat.css`).
+  if (el.id === 'chat-trigger' && !el.classList.contains('visible')) return false
+  return !isCovered(el)
+}
+
+/**
+ * Whether something drawn over `el` hides it, judged at its centre:
+ * on a portrait phone the browse panel's sheet covers Orbit's button,
+ * which stays `.visible` and takes focus behind the sheet (WCAG
+ * 2.4.11), as it can after the window is resized with Orbit open. An
+ * element with no box, off-screen, or in a page with no layout, is not
+ * covered: what that means for focus is for the checks beside this.
+ */
+function isCovered(el: HTMLElement): boolean {
+  const box = el.getBoundingClientRect()
+  if (!box.width || !box.height) return false
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  return top !== null && !el.contains(top)
+}
+
+/**
+ * Close the panel, saying `announcement`: "Chat closed" from
+ * `closeChat` and the close button, or why Orbit gave way from
+ * `yieldToNotice`, which keeps focus where it is and so skips
+ * `focusLeavingChat`.
+ *
+ * Says it only if the panel was open. `closeChat` also runs to make
+ * sure Orbit is out of the way — on every dataset-details expand,
+ * browse load, tour start, return to the globe's home view, and the
+ * help panel on a portrait phone — and there Orbit is nearly always
+ * closed already, so a screen reader would hear "Chat closed" of a
+ * chat the visitor never opened. The rest still runs: each step is a
+ * no-op on a closed panel, and setting `aria-expanded` again is safe.
+ */
+function hideChat(announcement: string): void {
   const panel = document.getElementById('chat-panel')
   const trigger = document.getElementById('chat-trigger')
   const browseChatBtn = document.getElementById('browse-chat-btn')
   if (!panel) return
+  const wasOpen = isOpen
+  chatOpener = null
   if (chatDwellHandle) {
     chatDwellHandle.stop()
     chatDwellHandle = null
@@ -262,27 +630,38 @@ export function closeChat(): void {
   trigger?.setAttribute('aria-expanded', 'false')
   browseChatBtn?.classList.remove('chat-trigger-active')
   if (settingsOpen) toggleSettings()
-  callbacks?.announce(t('chat.announce.closed'))
-}
-
-/**
- * Toggle the chat panel open/closed.
- */
-export function toggleChat(): void {
-  if (isOpen) closeChat()
-  else openChat()
+  if (wasOpen) callbacks?.announce(announcement)
 }
 
 /**
  * Notify the chat that the current dataset changed.
  */
 export function notifyDatasetChanged(dataset: Dataset | null): void {
+  // Nothing to nudge toward, and no session to save: with Orbit off
+  // the chat never restored one, so saving would overwrite the
+  // visitor's stored conversation with an empty one.
+  if (!orbitAvailable) return
   saveSession()
-  if (dataset && !isOpen) {
+  if (dataset && !isOpen && !embedHidesChat()) {
     showDatasetPrompt(dataset)
   } else {
     dismissDatasetPrompt()
   }
+}
+
+/**
+ * Whether an embed is hiding Orbit's button: `embed=1` without `chat=1`
+ * (`embed.css`), until `offerChat` or `yieldToNotice` shows it for the
+ * rest of the page load. The dataset prompt follows the button, so a
+ * dataset or tour embed offers no way into Orbit its host did not ask
+ * for (a catalog embed keeps the browse panel's Ask Orbit button), and
+ * the prompt, which is not reachable by keyboard, is never the only one.
+ * Read from the body classes rather than the address so it changes when
+ * they do.
+ */
+function embedHidesChat(): boolean {
+  const body = document.body.classList
+  return body.contains('embed-mode') && !body.contains('embed-show-chat')
 }
 
 /**
@@ -298,6 +677,8 @@ export function getMessages(): ChatMessage[] {
 export function clearChat(): void {
   messages = []
   actionClickMap.clear()
+  resetChatNotices()
+  noticeSpokenAt.clear()
   saveSession()
   renderMessages()
 }
@@ -376,6 +757,26 @@ export function flushPendingGlobeActions(): void {
   }
 }
 
+/**
+ * Run just the globe actions that belong to a §A6 measurement.
+ *
+ * Everything else in the queue may legitimately be waiting on a
+ * `load-dataset` in the same message — an event card streams Load, Fly
+ * and Seek together and the fly has to follow the load. A measurement
+ * is the opposite case: it describes the dataset that is *already*
+ * loaded, so a Load button for some other dataset in the same reply
+ * must not gate it.
+ */
+function flushMeasurementGlobeActions(): void {
+  const keep: ChatAction[] = []
+  for (const action of pendingGlobeActions) {
+    const owned = (action.type === 'fly-to' || action.type === 'add-marker') && action.fromMeasurement
+    if (owned) executeGlobeAction(action)
+    else keep.push(action)
+  }
+  pendingGlobeActions = keep
+}
+
 // --- Session persistence ---
 
 function saveSession(): void {
@@ -407,6 +808,7 @@ function restoreSession(): void {
  * Show the standalone floating chat trigger (used when a dataset is loaded).
  */
 export function showChatTrigger(): void {
+  if (!orbitAvailable) return
   const trigger = document.getElementById('chat-trigger')
   trigger?.classList.add('visible')
   // One-time pulse on first ever appearance to draw attention
@@ -427,14 +829,35 @@ export function hideChatTrigger(): void {
 
 /** Wire DOM event listeners for the chat panel: trigger, input, send, settings, vision toggle. */
 function wireEvents(): void {
-  document.getElementById('chat-trigger')?.addEventListener('click', toggleChat)
-  document.getElementById('browse-chat-btn')?.addEventListener('click', toggleChat)
+  // The data notice lines under replies (`chatNotice.ts`): one listener
+  // on the log, so it outlives every redraw of the messages.
+  const log = document.getElementById('chat-messages')
+  if (log) {
+    wireChatNotices(log, (msgId) => {
+      const msg = messages.find(m => m.id === msgId)
+      return msg ? noticeGroupsOf(msg) : []
+    })
+  }
+  for (const id of ['chat-trigger', 'browse-chat-btn']) {
+    const button = document.getElementById(id)
+    button?.addEventListener('click', () => toggleChatFrom(button))
+  }
   // Slide trigger continuously with the info panel as it opens/closes
   const infoPanel = document.getElementById('info-panel')
   if (infoPanel && typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => updateTriggerForInfoPanel()).observe(infoPanel)
   }
-  document.getElementById('chat-close')?.addEventListener('click', closeChat)
+  // The panel can also move without resizing: during a tour on a narrow
+  // screen a noticed panel sits above the tour's controls, at offsets
+  // published on <html>'s style as they are measured (`watchTourDock`).
+  // Style only: <html>'s classes change on every pointer move in
+  // fullscreen (the idle cursor), and none of them moves the panel.
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => updateTriggerForInfoPanel())
+      .observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+  }
+  window.addEventListener('resize', () => updateTriggerForInfoPanel())
+  document.getElementById('chat-close')?.addEventListener('click', () => closeChatReturningFocus(true))
   document.getElementById('chat-send')?.addEventListener('click', handleSend)
   const micBtn = document.getElementById('chat-mic')
   micBtn?.addEventListener('click', toggleListening)
@@ -582,7 +1005,7 @@ function initVoiceInput(): void {
     },
     onWakeMisfire: () => emitWakeMisfire(),
   })
-  syncHandsFree()
+  syncHandsFree('boot')
 }
 
 /** Module-level hands-free controller (null until init). */
@@ -678,14 +1101,46 @@ function fillVoiceInput(text: string): void {
   input.style.height = Math.min(input.scrollHeight, 96) + 'px'
 }
 
-/** (Re)configure the hands-free controller from the current config. */
-function syncHandsFree(): void {
+/** Why the hands-free controller is being re-synced. */
+type HandsFreeSyncReason = 'boot' | 'save' | 'agreed'
+
+const HANDS_FREE_LABEL = {
+  'push-to-talk': 'chat.settings.voiceHandsFree.pushToTalk',
+  'open-mic': 'chat.settings.voiceHandsFree.openMic',
+  'wake-word': 'chat.settings.voiceHandsFree.wakeWord',
+} as const satisfies Record<Exclude<VoiceNoticeMode, 'tap'>, MessageKey>
+
+/**
+ * (Re)configure the hands-free controller from the current config.
+ *
+ * A hands-free mode is held Off until the first-use voice notice for
+ * the engine that would hear the user has been agreed to (`voiceNotice`),
+ * because arming it opens the microphone. When it asks:
+ *   - push to talk asks at its first press (`askPushToTalkNotice`):
+ *     nothing captures before one, so a notice now would ask about a
+ *     microphone that is not on;
+ *   - open mic and wake word ask at once on a settings save, and on
+ *     boot once the loading screen has gone, so the question does not
+ *     open over the splash. A mode stored before the notice existed
+ *     asks once, that way.
+ * A stored wake word this build cannot run asks nothing: the controller
+ * treats it as Off, and a notice would describe a mode that is not there.
+ *
+ * Returns whether a notice was asked for, so a caller can fold its own
+ * announcement into the notice's outcome rather than lose it under the
+ * modal.
+ */
+function syncHandsFree(reason: HandsFreeSyncReason = 'agreed'): boolean {
   const cfg = loadConfig()
-  handsFree?.sync({
-    mode: cfg.voiceHandsFree ?? 'off',
-    lang: cfg.voiceLang || getLocale(),
-    provider: cfg.voiceProvider ?? 'auto',
-  })
+  const mode = cfg.voiceHandsFree ?? 'off'
+  const lang = cfg.voiceLang || getLocale()
+  const provider = cfg.voiceProvider ?? 'auto'
+  const runnable = mode !== 'off' && !(mode === 'wake-word' && !isWakeWordConfigured())
+  const armed: VoiceNoticeMode | null = runnable ? mode : null
+  const resolved = armed ? resolveStreamingSttEngine(provider, lang) : null
+  const engine = resolved ? noticeEngineFor(resolved) : null
+  const awaitingNotice = !!(armed && engine && !hasSeenVoiceNotice(engine, armed))
+  handsFree?.sync({ mode: awaitingNotice ? 'off' : mode, lang, provider })
   // If hands-free ended up inactive (turned off, or no streaming engine
   // resolved), make sure any ducking from a prior turn is released — the
   // send/drain path that normally un-ducks may never run again.
@@ -693,6 +1148,85 @@ function syncHandsFree(): void {
     setMicListening(false)
     setVoiceAudioFocus(false)
   }
+  if (!awaitingNotice || !armed || !engine || armed === 'push-to-talk') return false
+  if (reason === 'boot') {
+    afterLoadingScreen(() => { askHandsFreeNotice(engine, armed) })
+    return false
+  }
+  return askHandsFreeNotice(engine, armed, reason === 'save')
+}
+
+/**
+ * Run `fn` once the boot loading screen is out of the way, at once if
+ * there is none. A modal opened over it hides the splash's own status
+ * from a screen reader and asks a question before the app is on screen.
+ * A screen that never goes (the WebGL error page) never asks, which
+ * leaves the mode held Off: the safe side.
+ */
+function afterLoadingScreen(fn: () => void): void {
+  const screen = document.getElementById('loading-screen')
+  const gone = (): boolean => !screen || !screen.isConnected
+    || screen.style.display === 'none' || screen.classList.contains('fade-out')
+  if (gone()) { fn(); return }
+  const observer = new MutationObserver(() => {
+    if (!gone()) return
+    observer.disconnect()
+    fn()
+  })
+  observer.observe(screen!, { attributes: true, attributeFilter: ['style', 'class'] })
+}
+
+/**
+ * Show the first-use voice notice for a hands-free mode. Start listening
+ * arms it and says so. Not now sets Hands-free back to Off, so the
+ * settings say what is running rather than naming a mode that is not;
+ * it does so only if that mode is still the one stored, since it may
+ * have changed while the notice was open. `afterSave` folds "Settings
+ * saved" into whichever it announces, since the modal hides the live
+ * region while it is open and a second announcement replaces the first.
+ * Returns whether it asked.
+ */
+function askHandsFreeNotice(engine: VoiceNoticeEngine, mode: Exclude<VoiceNoticeMode, 'tap'>, afterSave = false): boolean {
+  if (!orbitAvailable || !handsFree || isVoiceNoticeOpen()) return false
+  if ((loadConfig().voiceHandsFree ?? 'off') !== mode) return false
+  const announce = (message: string): void => {
+    callbacks?.announce(afterSave ? t('chat.announce.settingsSavedWith', { detail: message }) : message)
+  }
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  void confirmVoiceNotice({ engine, mode, returnFocus }).then((agreed) => {
+    if (!orbitAvailable || !handsFree) return
+    if (agreed) {
+      syncHandsFree()
+      announce(t('chat.announce.handsFreeOn', { mode: t(HANDS_FREE_LABEL[mode]) }))
+      return
+    }
+    const current = loadConfig()
+    if ((current.voiceHandsFree ?? 'off') !== mode) {
+      if (afterSave) callbacks?.announce(t('chat.announce.settingsSaved'))
+      return
+    }
+    saveConfig({ ...current, voiceHandsFree: 'off' })
+    const select = document.getElementById('chat-settings-voice-handsfree') as HTMLSelectElement | null
+    if (select) select.value = 'off'
+    announce(t('chat.announce.voiceNoticeDeclined'))
+  })
+  return true
+}
+
+/**
+ * Push to talk asks at its first press. Returns whether the press was
+ * taken by the notice (asked, or one already open), so the caller does
+ * not also start a single-tap capture from it. With no streaming engine
+ * there is nothing to ask about, and the tap falls through as before.
+ */
+function askPushToTalkNotice(): boolean {
+  if (isVoiceNoticeOpen()) return true
+  const cfg = loadConfig()
+  const resolved = resolveStreamingSttEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
+  if (!resolved) return false
+  const engine = noticeEngineFor(resolved)
+  if (hasSeenVoiceNotice(engine, 'push-to-talk')) return false
+  return askHandsFreeNotice(engine, 'push-to-talk')
 }
 
 /**
@@ -777,6 +1311,7 @@ function populateVoiceLanguageOptions(): void {
 }
 
 function toggleListening(): void {
+  if (!orbitAvailable) return
   // The mic tap is a user gesture — prime iOS TTS now so a
   // voice-initiated reply (which auto-sends later, off-gesture) can
   // still be spoken aloud.
@@ -796,14 +1331,35 @@ function toggleListening(): void {
   // only when a hands-free session is actually live. If none resolved,
   // fall through to the Phase 1 single-tap path so the mic still works.
   if (mode === 'push-to-talk' && handsFree?.isActive()) return
+  // Push to talk not yet agreed to: this press asks, agreeing arms it,
+  // and the next press talks.
+  if (mode === 'push-to-talk' && askPushToTalkNotice()) return
   // Phase 1 single-tap path.
   if (sttSession) stopListening()
-  else startListening()
+  else startListeningAfterNotice()
+}
+
+/**
+ * Start a single-tap capture, after the first-use voice notice for the
+ * engine that will hear it. Once agreed to, capture starts inside the
+ * tap that asked for it, as it always did; the first time, it starts
+ * from the notice's Start listening, which is a tap of its own.
+ */
+function startListeningAfterNotice(): void {
+  const cfg = loadConfig()
+  const engine = resolveSttEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
+  // No engine: startListening says voice is unavailable.
+  if (!engine || hasSeenVoiceNotice(noticeEngineFor(engine), 'tap')) { startListening(); return }
+  if (isVoiceNoticeOpen()) return
+  const mic = document.getElementById('chat-mic')
+  void confirmVoiceNotice({ engine: noticeEngineFor(engine), mode: 'tap', returnFocus: mic }).then((agreed) => {
+    if (agreed) startListening()
+  })
 }
 
 function startListening(): void {
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
-  if (!input || isStreaming) return
+  if (!input || isStreaming || !orbitAvailable) return
   // Barge-in: never capture while Orbit is speaking, or the mic would
   // transcribe its own TTS (echo / self-trigger). (§9.1)
   stopSpeaking()
@@ -814,6 +1370,10 @@ function startListening(): void {
     callbacks?.announce(t('chat.announce.voiceError'))
     return
   }
+  // The gate at the capture itself, not only at its caller: the engine
+  // is resolved again here, and one that changed since the notice was
+  // agreed to (a newly registered engine, say) has not been agreed to.
+  if (!hasSeenVoiceNotice(noticeEngineFor(engine), 'tap')) return
   sttSuppressAutoSend = false
   let sawFinal = false
   let sttError = false
@@ -929,9 +1489,11 @@ function emitTtsOnce(): void {
  * While streaming, the last (possibly partial) sentence is held
  * back; `final` flushes it. (§1.1 projection, §2 sentence-chunking)
  */
-function pumpSpeech(fullText: string, final: boolean): void {
-  if (!speakingActive || !ttsEngine) return
-  const session = ttsSessionId
+function pumpSpeech(fullText: string, final: boolean, session: number, notices: readonly SpokenNotice[] = []): void {
+  // Only into the turn's own session: a reply asked for again while
+  // this one streams now owns the voice, and this reply's rest is not
+  // queued after it.
+  if (!speakingActive || !ttsEngine || session !== ttsSessionId) return
   const sentences = splitIntoSpokenChunks(fullText)
   const upto = final ? sentences.length : Math.max(0, sentences.length - 1)
   const cfg = loadConfig()
@@ -947,10 +1509,70 @@ function pumpSpeech(fullText: string, final: boolean): void {
   }
   spokenChunkCount = Math.max(spokenChunkCount, upto)
   if (final) {
+    // What follows the reply: its data notices' short versions.
+    ttsChain = chainNotices(ttsChain, notices, session, (text) => engine.speak(text, { lang, rate, voice }))
     // Hide the Stop control once the queued speech drains — but only
     // if this is still the active session.
     ttsChain = ttsChain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
   }
+}
+
+/** A notice as Orbit's voice says it, with the keys it marks heard. */
+interface SpokenNotice {
+  text: string
+  keys: string[]
+}
+
+/** A notice for one dataset: a second dataset under a wording already
+ *  said is named aloud too, since the words name their datasets and
+ *  silence would read as "no notice". */
+function noticeSpeechKey(group: ChatNoticeGroup, title: string): string {
+  return `${group.key}\u0000${title}`
+}
+
+function spokenNoticeOf(group: ChatNoticeGroup): SpokenNotice {
+  return { text: spokenNotice(group), keys: group.titles.map(title => noticeSpeechKey(group, title)) }
+}
+
+/**
+ * A reply's notices that Orbit's voice has not said lately, each naming
+ * only the datasets it has not been said for. Nothing is marked here:
+ * `chainNotices` marks a notice once it has been heard.
+ */
+function unspokenNotices(msg: ChatMessage): SpokenNotice[] {
+  const now = Date.now()
+  const said = (key: string): boolean => {
+    const at = noticeSpokenAt.get(key)
+    return at !== undefined && now - at < NOTICE_SPEECH_MEMORY_MS
+  }
+  const out: SpokenNotice[] = []
+  for (const group of noticeGroupsOf(msg)) {
+    const titles = group.titles.filter(title => !said(noticeSpeechKey(group, title)))
+    if (titles.length > 0) out.push(spokenNoticeOf({ ...group, titles }))
+  }
+  return out
+}
+
+/**
+ * Queue `notices` after `chain`, then one sentence saying where their
+ * full text is. Each is marked heard when its own sentence finishes
+ * with the session still speaking: Stop clears `speakingActive` before
+ * it cancels, so a notice cut off part way stays unheard.
+ */
+function chainNotices(chain: Promise<void>, notices: readonly SpokenNotice[], session: number, speak: (text: string) => Promise<void>): Promise<void> {
+  if (notices.length === 0) return chain
+  const live = (): boolean => speakingActive && session === ttsSessionId
+  let next = chain
+  for (const notice of notices) {
+    next = next
+      .then(() => (live() ? speak(notice.text) : undefined))
+      .then(() => {
+        if (!live()) return
+        const at = Date.now()
+        for (const key of notice.keys) noticeSpokenAt.set(key, at)
+      })
+  }
+  return next.then(() => (live() ? speak(spokenNoticeWhere()) : undefined))
 }
 
 /** Stop speech immediately (Stop control / barge-in / new reply). */
@@ -978,7 +1600,7 @@ function canSpeakReplies(): boolean {
  * Safari requires speech to originate inside a user gesture, which
  * the streamed auto-speak path (microtask-queued) can't guarantee.
  */
-function speakMessage(text: string): void {
+function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void {
   const cfg = loadConfig()
   const engine = resolveTtsEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
   if (!engine) return
@@ -1003,6 +1625,7 @@ function speakMessage(text: string): void {
     if (!sentence) continue
     chain = chain.then(() => (speakingActive && session === ttsSessionId ? engine.speak(sentence, { lang, rate, voice }) : undefined))
   }
+  chain = chainNotices(chain, notices, session, (notice) => engine.speak(notice, { lang, rate, voice }))
   ttsChain = chain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
 }
 
@@ -1012,7 +1635,8 @@ function wireSpeakButtons(container: ParentNode): void {
       const msg = messages.find((m) => m.id === btn.dataset.msgId)
       if (!msg?.text) return
       primeBrowserTts()
-      speakMessage(msg.text)
+      // A reply asked for again is read whole, its notices with it.
+      speakMessage(msg.text, noticeGroupsOf(msg).map(spokenNoticeOf))
     })
   })
 }
@@ -1204,14 +1828,15 @@ function handleSettingsSave(): void {
   populateVoiceOptions()
   // Hands-free mode / language / provider may have changed — re-sync
   // the realtime session (creates, tears down, or re-arms as needed).
-  syncHandsFree()
+  // A notice it opens announces "Settings saved" with its outcome.
+  const asked = syncHandsFree('save')
   const status = document.getElementById('chat-settings-status')
   if (status) {
     status.textContent = t('chat.settings.status.saved')
     status.className = 'chat-settings-status chat-settings-status-ok'
     setTimeout(() => { status.textContent = '' }, 2000)
   }
-  callbacks?.announce(t('chat.announce.settingsSaved'))
+  if (!asked) callbacks?.announce(t('chat.announce.settingsSaved'))
 }
 
 async function handleSettingsTest(): Promise<void> {
@@ -1253,7 +1878,8 @@ async function handleSettingsTest(): Promise<void> {
 
 async function handleSend(): Promise<void> {
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
-  if (!input || !callbacks || isStreaming) return
+  // A transcript finishing after Orbit was withdrawn must not send.
+  if (!input || !callbacks || isStreaming || !orbitAvailable) return
 
   // Terminate any active listening first (regardless of how send was
   // triggered) so recognition can't keep mutating the input after we
@@ -1354,6 +1980,16 @@ async function handleSend(): Promise<void> {
     let firstChunk = true
     pendingGlobeActions = [] // Clear any stale pending actions
     for await (const chunk of stream) {
+      // Withdrawn mid-reply: a refused TTS sentence or the periodic
+      // re-read can land while a turn the chat endpoint accepted is
+      // still streaming. None of the rest may reach the globe (an
+      // auto-load, a deferred fly-to at `done`) or count as a reply.
+      // Leaving the loop stops reading the stream; the request itself
+      // is not aborted, so the endpoint finishes that one reply.
+      if (!orbitAvailable) {
+        streamFinishReason = 'error'
+        break
+      }
       if (firstChunk && chunk.type !== 'done') {
         hideTyping()
         firstChunk = false
@@ -1366,7 +2002,7 @@ async function handleSend(): Promise<void> {
           // Only re-chunk for speech when this delta may have completed
           // a sentence — re-splitting the whole message on every token
           // would be O(n²). The `done` flush catches any trailing text.
-          if (/[.!?\n]/.test(chunk.text)) pumpSpeech(docentMsg.text, false)
+          if (/[.!?\n]/.test(chunk.text)) pumpSpeech(docentMsg.text, false, turnSpeakId)
           break
 
         case 'action': {
@@ -1416,7 +2052,18 @@ async function handleSend(): Promise<void> {
           // the sibling load-dataset / fly-to / set-time actions the
           // <<EVENT:ID>> marker expanded into), so it renders but is never
           // deferred for execution.
-          if (action.type !== 'load-dataset' && action.type !== 'event-citation') {
+          if (
+            action.type !== 'load-dataset'
+            && action.type !== 'event-citation'
+            // Display-only too: opening a panel is the user's click to
+            // make, not something to replay when a dataset finishes
+            // loading.
+            && action.type !== 'show-analysis'
+            // And a measurement is a statement, not an act. Deferring
+            // it would mean replaying a reading of one frame against
+            // whatever frame happened to be on screen later.
+            && action.type !== 'measurement'
+          ) {
             pendingGlobeActions.push(action)
           }
           updateStreamingMessage(docentMsg)
@@ -1429,6 +2076,9 @@ async function handleSend(): Promise<void> {
           const autoAction = chunk.action
           if (autoAction.type === 'load-dataset') {
             callbacks.onLoadDataset(autoAction.datasetId)
+            // No action names it, but its notice belongs under this
+            // reply as an offered dataset's does (`chatNotice.ts`).
+            docentMsg.noticeDatasetIds = [autoAction.datasetId]
             if (!docentMsg.text) {
               const altHint = chunk.alternatives.length > 0 ? t('chat.autoLoad.altHint') : ''
               docentMsg.text = t('chat.autoLoad.message', { title: autoAction.datasetTitle, altHint })
@@ -1467,7 +2117,11 @@ async function handleSend(): Promise<void> {
             ).trim()
             updateStreamingMessage(docentMsg)
           }
-          if (chunk.fallback && docentMsg.text) {
+          // Not while a degraded reason is set: the badge already says
+          // why the answer is offline (e.g. "quota reached"), and "Check
+          // LLM settings" would send the operator after settings that
+          // are fine.
+          if (chunk.fallback && docentMsg.text && getDegradedReason() === null) {
             const hint = t(isLocalDev ? 'chat.fallback.localDev' : 'chat.fallback.production')
             docentMsg.text += `\n\n*${hint}*`
             updateStreamingMessage(docentMsg)
@@ -1479,6 +2133,12 @@ async function handleSend(): Promise<void> {
           const currentDataset = callbacks?.getCurrentDataset()
           const allAlreadyLoaded = loadActions.length > 0
             && loadActions.every(a => a.type === 'load-dataset' && a.datasetId === currentDataset?.id)
+          // A measurement's camera move is about the frame already on
+          // the globe, so it never waits on a Load button. Reported
+          // live: the reading was right, the card rendered, and the
+          // globe sat still because the same reply also recommended a
+          // different dataset and the fly-to was queued behind it.
+          flushMeasurementGlobeActions()
           if (loadActions.length === 0 || allAlreadyLoaded) {
             flushPendingGlobeActions()
           } else {
@@ -1511,8 +2171,11 @@ async function handleSend(): Promise<void> {
   hideTyping()
   isStreaming = false
   setSendEnabled(true)
-  // Speak any remaining (final) sentence and let the queue drain.
-  pumpSpeech(docentMsg.text, true)
+  // Speak any remaining (final) sentence and let the queue drain, then
+  // the short version of each data notice the voice has not said
+  // lately (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3a): a visitor talking
+  // to Orbit hands-free may never look at the line.
+  pumpSpeech(docentMsg.text, true, turnSpeakId, unspokenNotices(docentMsg))
   // Resume hands-free listening only once any spoken reply has finished
   // draining (ttsChain), so the open mic doesn't capture Orbit's voice.
   // When auto-speak is off, ttsChain is already resolved → immediate.
@@ -1566,6 +2229,12 @@ async function handleSend(): Promise<void> {
     // with a tool-calling path that can take 2+ rounds.
     turn_rounds: docentMsg.llmContext?.roundsCount ?? 0,
   })
+
+  // Orbit was withdrawn during this turn (a refusal, or the re-read):
+  // the panel is gone and the withdrawal has been announced. Rendering,
+  // saving an empty reply, or announcing "responded" over that would
+  // each be wrong.
+  if (!orbitAvailable) return
 
   // Re-render fully to wire action button events
   renderMessages()
@@ -1621,10 +2290,45 @@ function renderMessages(): void {
     return
   }
 
-  container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  keepingNoticeFocus(container, () => {
+    container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  })
   wireActionButtons(container)
   wireFeedbackButtons(container)
   wireSpeakButtons(container)
+}
+
+/** The catalog by id, rebuilt only when the host hands back a new list. */
+let datasetIndex: { source: readonly Dataset[]; byId: Map<string, Dataset> } | null = null
+
+function datasetById(id: string): Dataset | undefined {
+  // The host's own lookup where it gives one, so a measurement of a
+  // preview draft shows the draft's notice, not none or the published
+  // row's.
+  if (callbacks?.getDatasetById) return callbacks.getDatasetById(id)
+  const all = callbacks?.getDatasets() ?? []
+  if (!datasetIndex || datasetIndex.source !== all) {
+    datasetIndex = { source: all, byId: new Map(all.map(d => [d.id, d])) }
+  }
+  return datasetIndex.byId.get(id)
+}
+
+/** A reply's data notice lines (`chatNotice.ts`), read from the catalog
+ *  as it is now, so a notice the operator changed shows as changed. */
+function noticeGroupsOf(msg: ChatMessage): ChatNoticeGroup[] {
+  return msg.role === 'docent' ? chatNoticeGroups(msg, datasetById) : []
+}
+
+/** A Load button's name, with the dataset's notice label when it
+ *  carries one, as the "Right now" card's Load button says it. Written
+ *  into the attribute with `escapeHtml`, not `escapeAttr`, which leaves
+ *  `&` alone, so a label holding "&lt;" would be heard decoded while
+ *  the line under the reply shows it as written. */
+function loadAriaLabel(datasetId: string, title: string): string {
+  const notice = datasetById(datasetId)?.dataNotice
+  return notice
+    ? t('dataNotice.loadWithLabel', { title, label: noticeLabel(notice) })
+    : t('chat.action.load.aria', { title })
 }
 
 /** Render a single chat message as an HTML string with inline action buttons. */
@@ -1639,17 +2343,22 @@ function renderMessage(msg: ChatMessage): string {
   const speakBtnHtml = canSpeakReplies()
     ? `<button class="chat-speak-btn" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(speakLabel)}" title="${escapeAttr(speakLabel)}">&#x1F50A;&#xFE0E;</button>`
     : ''
-  const feedbackHtml = msg.role === 'docent' && msg.text
+  const ratingHtml = ratingsEnabled
+    ? `<button class="chat-feedback-btn" data-feedback="thumbs-up" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsUpLabel)}" aria-pressed="false" title="${escapeAttr(thumbsUpLabel)}">&#x1F44D;&#xFE0E;</button>
+         <button class="chat-feedback-btn" data-feedback="thumbs-down" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsDownLabel)}" aria-pressed="false" title="${escapeAttr(thumbsDownLabel)}">&#x1F44E;&#xFE0E;</button>`
+    : ''
+  const feedbackHtml = msg.role === 'docent' && msg.text && (speakBtnHtml || ratingHtml)
     ? `<div class="chat-feedback">
          ${speakBtnHtml}
-         <button class="chat-feedback-btn" data-feedback="thumbs-up" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsUpLabel)}" aria-pressed="false" title="${escapeAttr(thumbsUpLabel)}">&#x1F44D;&#xFE0E;</button>
-         <button class="chat-feedback-btn" data-feedback="thumbs-down" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsDownLabel)}" aria-pressed="false" title="${escapeAttr(thumbsDownLabel)}">&#x1F44E;&#xFE0E;</button>
+         ${ratingHtml}
        </div>`
     : ''
+  const noticesHtml = chatNoticesHtml(msg.id, noticeGroupsOf(msg))
   return `<div class="chat-msg ${roleClass}" data-msg-id="${escapeAttr(msg.id)}">
     <div class="chat-msg-text">${textHtml}</div>
     ${feedbackHtml}
     ${actionsHtml}
+    ${noticesHtml}
   </div>`
 }
 
@@ -1677,14 +2386,21 @@ function updateStreamingMessage(msg: ChatMessage): void {
     const existingActions = el.querySelector('.chat-actions')
     if (remaining?.length) {
       const actionsHtml = renderActions(remaining)
+      const notices = el.querySelector(':scope > .chat-notices')
       if (existingActions) {
         existingActions.outerHTML = actionsHtml
+      } else if (notices) {
+        // The notice lines stay last in the message.
+        notices.insertAdjacentHTML('beforebegin', actionsHtml)
       } else {
         el.insertAdjacentHTML('beforeend', actionsHtml)
       }
     } else if (existingActions) {
       existingActions.remove()
     }
+    // The notice lines follow the actions as they stream in, replaced
+    // only when they change, not on every token (`replaceNoticeBlock`).
+    replaceNoticeBlock(el, chatNoticesHtml(msg.id, noticeGroupsOf(msg)))
     wireActionButtons(el)
   }
 }
@@ -1730,7 +2446,7 @@ function renderChatText(
     if (action.datasetId === currentDatasetId) {
       return `<span class="chat-action-btn chat-action-inline chat-action-loaded"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
     }
-    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: action.datasetTitle }))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
+    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(action.datasetId, action.datasetTitle))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
   })
 
   return { html, inlinedIds }
@@ -1745,7 +2461,7 @@ function renderActions(actions: ChatAction[]): string {
       if (a.datasetId === currentDatasetId) {
         return `<span class="chat-action-btn chat-action-loaded"><span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
       }
-      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: a.datasetTitle }))}">
+      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(a.datasetId, a.datasetTitle))}">
         <span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span>
         <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span>
       </button>`
@@ -1793,15 +2509,53 @@ function renderActions(actions: ChatAction[]): string {
       // the label.
       return `<button class="chat-action-btn chat-action-frame" data-dataset-id="${escapeAttr(a.datasetId)}" data-frame-query="${escapeAttr(a.frameQuery)}" aria-label="${escapeAttr(t('chat.action.loadFrame.aria', { name: a.displayName }))}"><span class="chat-action-title">${escapeHtml(a.displayName)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loadFrame'))}</span></button>`
     }
+    if (a.type === 'show-analysis') {
+      // Rendered only where the host wired the panel — a chip that
+      // opens nothing is worse than no chip.
+      if (!callbacks?.onShowAnalysis) return ''
+      const label = a.scope === 'named' && a.regionName
+        ? t('chat.action.analyzeRegion', { region: a.regionName })
+        : a.scope === 'view'
+          ? t('chat.action.analyzeView')
+          : t('chat.action.analyzeDataset')
+      return `<button class="chat-action-btn chat-action-analyze" data-analyze-scope="${escapeAttr(a.scope)}"${a.regionName ? ` data-analyze-region="${escapeAttr(a.regionName)}"` : ''} aria-label="${escapeAttr(t('chat.action.analyze.aria', { region: a.regionName ?? label }))}"><span class="chat-action-title">${escapeHtml(label)}</span></button>`
+    }
+    if (a.type === 'measurement') {
+      // The reading as the tool returned it, not as the sentence above
+      // retold it. Display-only and deliberately plain: this is the
+      // one element in a chat bubble that is not the model's voice, so
+      // it should not look like a control the user can press.
+      //
+      // Coordinates are formatted here from the signed floats rather
+      // than parsed out of prose — the compass letters are for reading
+      // and never round-trip back into anything.
+      const place = Number.isFinite(a.lat) && Number.isFinite(a.lon)
+        ? t('chat.measurement.at', {
+            lat: `${Math.abs(a.lat!).toFixed(2)}°${a.lat! >= 0 ? 'N' : 'S'}`,
+            lon: `${Math.abs(a.lon!).toFixed(2)}°${a.lon! >= 0 ? 'E' : 'W'}`,
+          })
+        : ''
+      const meta = [place, a.frameTime, a.dataset].filter(Boolean).join(' · ')
+      return `<div class="chat-measurement">
+        <span class="chat-measurement-eyebrow">${escapeHtml(t('chat.measurement.eyebrow'))}</span>
+        <p class="chat-measurement-value">${escapeHtml(a.valueText)}</p>
+        ${meta ? `<p class="chat-measurement-meta">${escapeHtml(meta)}</p>` : ''}
+      </div>`
+    }
     if (a.type === 'event-citation') {
       // Cited current-event card. Display-only: the sibling load-dataset /
       // fly-to / set-time actions (expanded from the same <<EVENT:ID>>
-      // marker) do the loading and globe move. `sourceUrl` is guaranteed
-      // http(s) by the events client's sanitizer.
+      // marker) do the loading and globe move. The events client's
+      // sanitizer already holds `sourceUrl` to http(s); it is parsed and
+      // escaped here too (`escapeAttr` would leave `&` alone).
+      const sourceHref = httpUrlOrNull(a.sourceUrl)
+      const source = sourceHref
+        ? `<a class="chat-event-source" href="${escapeHtml(sourceHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>`
+        : `<span class="chat-event-source">${escapeHtml(a.sourceName)}</span>`
       return `<div class="chat-event-citation">
         <span class="chat-event-eyebrow">${escapeHtml(t('chat.event.eyebrow'))}</span>
         <p class="chat-event-title">${escapeHtml(a.title)}</p>
-        <a class="chat-event-source" href="${escapeAttr(a.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.sourceName)} ↗</a>
+        ${source}
       </div>`
     }
     return ''
@@ -1818,6 +2572,19 @@ function wireActionButtons(container: Element): void {
   container.querySelectorAll<HTMLElement>('.chat-action-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.datasetId
+      // §A6 — the Analyze chip carries no dataset id, so it has to be
+      // handled before the `load-dataset` path rather than falling
+      // through it. Exclusive for the same reason the frame branch is:
+      // an unbound host callback should be a quiet no-op, not a
+      // surprise dataset load.
+      const analyzeScope = btn.dataset.analyzeScope
+      if (analyzeScope) {
+        callbacks?.onShowAnalysis?.(
+          analyzeScope as 'dataset' | 'view' | 'named',
+          btn.dataset.analyzeRegion,
+        )
+        return
+      }
       // Phase 3pg/C — frame-load buttons carry a `data-frame-query`
       // attribute and route through `onLoadFrame` instead. The
       // analytics + dataset-load bookkeeping below stays on the
@@ -1879,10 +2646,17 @@ function wireActionButtons(container: Element): void {
           actionClickMap.set(msgId, clicks)
         }
 
-        // Remove action cards from this message after loading
+        // Remove action cards from this message after loading, keeping
+        // the datasets they named for the reply's notice lines
+        // (`chatNotice.ts`), which the strip alone would otherwise
+        // carry for the one loaded.
         if (msgId) {
           const msg = messages.find(m => m.id === msgId)
-          if (msg) delete msg.actions
+          if (msg) {
+            const named = noticedDatasetIds(msg)
+            if (named.length > 0) msg.noticeDatasetIds = named
+            delete msg.actions
+          }
         }
         const actionsEl = btn.closest('.chat-actions')
         actionsEl?.remove()
@@ -1892,8 +2666,17 @@ function wireActionButtons(container: Element): void {
   })
   container.querySelectorAll<HTMLElement>('.chat-browse-link').forEach(btn => {
     btn.addEventListener('click', () => {
-      closeChat()
+      const returnFocus = focusLeavingChat(true)
+      hideChat(t('chat.announce.closed'))
       callbacks?.onOpenBrowse?.()
+      // The visitor asked for the browser, so focus lands in it: on its
+      // search, as the panel's own first open does, except where that
+      // would raise a touch keyboard (`browseUI` holds back there too);
+      // there, on its Orbit button beside the search.
+      returnFocus?.([
+        isMobile() ? null : document.getElementById('browse-search'),
+        document.getElementById('browse-chat-btn'),
+      ])
     })
   })
 }
@@ -1901,13 +2684,63 @@ function wireActionButtons(container: Element): void {
 /**
  * Minimal markdown: **bold**, bullet lists, and newlines.
  */
+/** Unicode superscripts, for the exponent in a unit. */
+const SUPERSCRIPT_CHARS: Record<string, string> = {
+  '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+  '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+  '-': '⁻', '−': '⁻', '+': '⁺',
+}
+
+/** All-or-nothing: an exponent we cannot render entirely is left alone
+ *  rather than half-converted. */
+function toSuperscript(exponent: string): string | null {
+  let out = ''
+  for (const ch of exponent) {
+    const mapped = SUPERSCRIPT_CHARS[ch]
+    if (!mapped) return null
+    out += mapped
+  }
+  return out
+}
+
+/**
+ * Render a unit exponent however the model chose to write it.
+ *
+ * §A6 answers quote units from the dataset's own sidecar — `kg m-2`,
+ * plain text — and the model has taken to re-setting them in LaTeX
+ * (`m$^{-2}$`), which this chat has no math renderer for, so the markup
+ * reached the user raw.
+ *
+ * Fixed here rather than with another prompt rule, on the evidence of
+ * this phase: rules about how to write a value have failed repeatedly,
+ * and the notation is a rendering concern anyway. Whatever the model
+ * picks, the reader sees units.
+ *
+ * Deliberately narrow. Only an exponent is converted, and only when
+ * every character of it maps; `$` pairs that are not wrapping one are
+ * untouched, so prices survive.
+ */
+function renderUnitExponents(line: string): string {
+  return line
+    // kg m$^{-2}$ — LaTeX inline math around the exponent alone.
+    .replace(/\$\^\{([^}]{1,4})\}\$/g, (m, exp) => toSuperscript(exp) ?? m)
+    // $\text{kg m}^{-2}$ and friends: math delimiters wrapping a unit.
+    .replace(/\$([^$\n]{1,24}?)\^\{([^}]{1,4})\}\$/g, (m, base, exp) => {
+      const sup = toSuperscript(exp)
+      return sup ? `${base}${sup}` : m
+    })
+    // Bare TeX exponents, no delimiters.
+    .replace(/\^\{([^}]{1,4})\}/g, (m, exp) => toSuperscript(exp) ?? m)
+    .replace(/\^(-?\d{1,3})(?![\w^])/g, (m, exp) => toSuperscript(exp) ?? m)
+}
+
 function renderMarkdownLite(html: string): string {
   const lines = html.split('\n')
   const out: string[] = []
   let inList = false
 
   for (const rawLine of lines) {
-    let line = rawLine.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    let line = renderUnitExponents(rawLine).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     // Convert markdown links [text](url) → clickable <a> (new tab)
     line = line.replace(
       /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
@@ -1940,22 +2773,205 @@ function renderMarkdownLite(html: string): string {
 
 // --- Trigger / info-panel coordination ---
 
-/** Adjust the chat trigger button position to sit above the info panel when expanded. */
+/**
+ * The dataset prompt's height above the trigger, the distance
+ * between their two `bottom`s in `chat.css` (8.25rem and 4rem).
+ */
+const PROMPT_ABOVE_TRIGGER = '4.25rem'
+
+/**
+ * Sit the chat trigger above the info panel when it is shown, and the
+ * dataset prompt above the trigger. The prompt once stayed at its
+ * fixed height, so an info panel taller than the collapsed one (one
+ * expanded, or a data notice opened on first contact, which happens
+ * as the prompt appears) put it over the panel's first lines.
+ */
 function updateTriggerForInfoPanel(): void {
   const trigger = document.getElementById('chat-trigger')
+  const prompt = document.getElementById('chat-dataset-prompt')
   const infoPanel = document.getElementById('info-panel')
   if (!trigger || !infoPanel) return
   // Sit the chat trigger above the info panel whenever it's visible —
   // not just when expanded. The collapsed state (header + picker row)
   // still has measurable height that the trigger needs to clear.
   if (!infoPanel.classList.contains('hidden')) {
-    const h = infoPanel.getBoundingClientRect().height
-    if (h > 0) {
-      trigger.style.bottom = `${h + 12}px`
+    const rect = infoPanel.getBoundingClientRect()
+    if (rect.height > 0) {
+      // From where the panel's top is, not from its height: a tour
+      // lifts a noticed panel above its controls, and a trigger placed
+      // by height alone sat under it. For a panel at its usual place,
+      // 0.75rem up, the two agree.
+      const floor = trigger.parentElement?.getBoundingClientRect().bottom ?? window.innerHeight
+      const above = Math.max(0, floor - rect.top)
+      trigger.style.bottom = `${above}px`
+      if (prompt) {
+        prompt.style.bottom = `calc(${above}px + ${PROMPT_ABOVE_TRIGGER} * var(--ui-scale))`
+      }
+      placeChatPanel(infoPanel.classList.contains('info-panel--noticed') ? rect : null)
       return
     }
   }
   trigger.style.bottom = ''
+  if (prompt) prompt.style.bottom = ''
+  placeChatPanel(null)
+}
+
+/** Gap between a data notice's panel and Orbit's panel above it, px. */
+const CHAT_ABOVE_NOTICE_GAP = 8
+
+/**
+ * The least height, in rem at the UI scale, in which Orbit is still
+ * usable: its header, its input and a few lines of reply.
+ */
+const CHAT_MIN_USABLE_REM = 10
+
+/**
+ * Orbit's panel shares the info panel's corner and normally covers it:
+ * opening one collapses the other's details. A data notice must stay
+ * on screen (`docs/DATA_DISCLAIMER_PLAN.md`), so while the info panel
+ * shows one, Orbit's panel sits above the panel's top edge instead.
+ * It stops short of the top row of controls, the privacy badge and
+ * Help, as the noticed panel does (`--notice-panel-top-room` in
+ * `data-notice.css`): run up to the top, its Close button sat under
+ * Help on a phone turned sideways.
+ *
+ * At a desktop width the stylesheet stacks Orbit's panel above its own
+ * button, which sits on the info panel's top edge, so where there is
+ * room it clears the button too. The button's height is read from its
+ * style rather than its box, since it is still hidden when a dataset's
+ * first load places this. Where clearing the button would leave too
+ * little room, it covers the button, as a phone's stylesheet always
+ * does. Where even that leaves too little room to use Orbit in (a
+ * phone turned sideways with the notice open, or a page zoomed to
+ * 400 %), it opens where the stylesheet places it, over the info
+ * panel, as it does with no notice: an Orbit too short to read helps
+ * nobody, and the notice is back when it closes. Null puts it back
+ * where the stylesheet places it.
+ */
+function placeChatPanel(noticePanel: DOMRect | null): void {
+  const panel = document.getElementById('chat-panel')
+  if (!panel) return
+  const room = noticePanel ? roomAboveNotice(noticePanel.top) : null
+  if (room === null) {
+    panel.classList.remove('chat-panel--above-notice')
+    panel.style.bottom = ''
+    panel.style.maxHeight = ''
+    return
+  }
+  panel.classList.add('chat-panel--above-notice')
+  panel.style.bottom = `${Math.max(0, window.innerHeight - room)}px`
+  panel.style.maxHeight =
+    `min(var(--component-chat-panel-max-height), calc(${room}px - var(--notice-panel-top-room)))`
+}
+
+/**
+ * How far from the top of the screen Orbit's panel can reach down to,
+ * above a noticed info panel whose top is at `noticeTop`, or null where
+ * that leaves too little room to use Orbit in (`placeChatPanel`).
+ */
+function roomAboveNotice(noticeTop: number): number | null {
+  const rootStyle = getComputedStyle(document.documentElement)
+  const rootPx = parseFloat(rootStyle.fontSize) || 16
+  const scale = parseFloat(rootStyle.getPropertyValue('--ui-scale')) || 1
+  // The same room `--notice-panel-top-room` keeps, less the notched
+  // inset, which only lowers the answer's precision near the floor.
+  const topRoom = Math.max(4 * rootPx * scale, 60)
+  const usable = CHAT_MIN_USABLE_REM * rootPx * scale
+  let room = noticeTop - CHAT_ABOVE_NOTICE_GAP
+  if (room - topRoom < usable) return null
+  const trigger = document.getElementById('chat-trigger')
+  if (trigger && window.matchMedia('(min-width: 769px)').matches) {
+    const triggerHeight = parseFloat(getComputedStyle(trigger).height) || 0
+    if (room - triggerHeight - topRoom >= usable) room -= triggerHeight
+  }
+  return room
+}
+
+/**
+ * Whether Orbit's panel, opened now, would cover a data notice: the
+ * info panel shows one, and too little height is left above it, so
+ * the panel would open over it (`placeChatPanel`). `orbit=open` asks
+ * before opening, since no parameter may cover a notice
+ * (`docs/DATA_DISCLAIMER_PLAN.md`, question 20); a visitor who opens
+ * Orbit there still gets the panel, over the notice until they close
+ * it. The panel is measured as it stands: one a tour has expanded,
+ * which opening Orbit would collapse, reads as leaving less room than
+ * it would, which errs toward the button.
+ */
+export function chatWouldCoverNotice(): boolean {
+  const infoPanel = document.getElementById('info-panel')
+  if (!infoPanel || infoPanel.classList.contains('hidden')) return false
+  if (!infoPanel.classList.contains('info-panel--noticed')) return false
+  const rect = infoPanel.getBoundingClientRect()
+  return rect.height > 0 && roomAboveNotice(rect.top) === null
+}
+
+/**
+ * Close Orbit where it now covers a data notice the visitor has just
+ * opened. Above a short notice there can be room for Orbit, and none
+ * once the notice opens, so the text the visitor asked to read would
+ * open under it (`placeChatPanel`). Orbit gives way as it does when
+ * the visitor opens the dataset's details: closed to its button, with
+ * the conversation and any text in its input kept (an unsaved
+ * settings form is not: closing Orbit closes it), and focus left on the
+ * notice's button (`docs/DATA_DISCLAIMER_PLAN.md`, question 26).
+ * Opening Orbit again over the notice is still the visitor's choice.
+ * It says why it closed, since the visitor did not ask it to.
+ *
+ * The button is shown in an embed too, as `offerChat` shows it: an
+ * embed without `chat=1` hides it, yet Orbit can be open there, from
+ * `orbit=open` or a catalog embed's chat button, and closing it would
+ * otherwise take it away with the conversation in it. (The dataset
+ * prompt is not a way in there: it follows the button, `embedHidesChat`.)
+ */
+export function yieldToNotice(): void {
+  if (!isOpen || !chatWouldCoverNotice()) return
+  document.body.classList.add('embed-show-chat')
+  showChatTrigger()
+  hideChat(t('chat.announce.yielded', { button: t('chat.trigger.aria') }))
+}
+
+/**
+ * Offer Orbit rather than open it: show its button, in an embed too
+ * (where `chat=1` would otherwise be needed for it), and leave `query`
+ * in its input for when the visitor opens it. What `orbit=open` does
+ * where opening would cover a data notice (`chatWouldCoverNotice`).
+ * The input is sized when the panel opens: measured while it is
+ * hidden, it reads as nothing.
+ *
+ * The button is the one offer: the dataset prompt beside it ("Ask the
+ * Docent about …") goes, as opening the panel would have sent it, so
+ * a link makes one offer, and the prompt cannot replace the link's
+ * question with its own. A screen reader hears of the offer, since
+ * nothing else tells it Orbit was asked for and left closed, and
+ * focus stays where it is: moving it to the button, which follows the
+ * info panel, would start the visitor past the notice. `defer` says
+ * when to speak; the page passes one that waits for the notice to be
+ * said, so the offer is heard after it.
+ *
+ * `body.embed-show-chat` is added outside an embed too, where nothing
+ * reads it (`embed.css`); the Orbit smoke check waits on it as the
+ * sign that the link's request was offered. `yieldToNotice` adds it
+ * too, but only from the notice's `onToggle`, which only a visitor's
+ * press fires, so no page load does.
+ */
+export function offerChat(query?: string, defer: (say: () => void) => void = (say) => say()): void {
+  if (!orbitAvailable) return
+  document.body.classList.add('embed-show-chat')
+  dismissDatasetPrompt()
+  showChatTrigger()
+  const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
+  if (input && query) input.value = query
+  const button = t('chat.trigger.aria')
+  const message = query
+    ? t('chat.announce.offeredWithQuestion', { button })
+    : t('chat.announce.offered', { button })
+  // Checked again when said: by then Orbit may be open, or gone, or
+  // its button hidden by a return to the globe's home view.
+  defer(() => {
+    const shown = document.getElementById('chat-trigger')?.classList.contains('visible')
+    if (orbitAvailable && !isOpen && shown) callbacks?.announce(message)
+  })
 }
 
 // --- Contextual dataset prompt ---
@@ -1969,7 +2985,9 @@ function showDatasetPrompt(dataset: Dataset): void {
   el.classList.remove('hidden')
   el.onclick = () => {
     dismissDatasetPrompt()
-    openChat()
+    // The prompt goes as Orbit opens, so there is nothing to hand focus
+    // back to, and whatever focus was left on did not open it.
+    openChatFrom(null)
     const input = document.getElementById('chat-input') as HTMLTextAreaElement | null
     if (input) {
       input.value = t('chat.datasetPrompt.tellMe', { title: dataset.title })
@@ -2005,11 +3023,16 @@ function hideTyping(): void {
 /** Scroll the chat message container to the bottom. */
 function scrollToBottom(): void {
   const container = document.getElementById('chat-messages')
-  if (container) {
-    requestAnimationFrame(() => {
-      container.scrollTop = container.scrollHeight
-    })
-  }
+  // A visitor on a reply's notice line, which a redraw just handed back
+  // to them (`keepingNoticeFocus`), keeps their place: scrolling to the
+  // bottom would carry their focus out of view.
+  if (!container || noticeHasFocus(container)) return
+  requestAnimationFrame(() => {
+    // Asked again in the frame: the visitor may have moved onto a
+    // notice line since the scroll was queued.
+    if (noticeHasFocus(container)) return
+    container.scrollTop = container.scrollHeight
+  })
 }
 
 // --- Feedback ---
@@ -2102,6 +3125,7 @@ function buildFeedbackPayload(messageId: string, rating: FeedbackRating): Feedba
 
 /** Submit a single-click inline rating to the server, then show expansion. */
 async function submitInlineRating(messageId: string, rating: FeedbackRating, btn: HTMLButtonElement): Promise<void> {
+  if (!ratingsEnabled) return
   const payload = buildFeedbackPayload(messageId, rating)
 
   try {
@@ -2137,6 +3161,11 @@ async function submitInlineRating(messageId: string, rating: FeedbackRating, btn
         })
       }
     }
+    // The node's answer can land while the rating is in flight. Ask for
+    // nothing more then, and claim nothing: the follow-up sheet would
+    // collect what the node discards, and on a phone it would open
+    // over a chat whose rating buttons are already gone.
+    if (!ratingsEnabled) return
     callbacks?.announce(t('chat.announce.feedbackSubmitted'))
     // Show optional expansion for richer feedback
     showFeedbackExpansion(messageId, rating, btn)
@@ -2257,6 +3286,7 @@ function wireExpansionEvents(expansion: HTMLElement, messageId: string, rating: 
 
 /** Collect tags and comment from expansion, submit update to server. */
 async function submitFeedbackUpdate(expansion: HTMLElement, messageId: string, rating: FeedbackRating): Promise<void> {
+  if (!ratingsEnabled) { dismissFeedbackExpansion(); return }
   const tags: string[] = []
   expansion.querySelectorAll<HTMLElement>('.chat-feedback-tag[aria-pressed="true"]').forEach(tag => {
     if (tag.dataset.tag) tags.push(tag.dataset.tag)

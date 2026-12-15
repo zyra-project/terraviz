@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tour UI — manages the tour control bar and all overlay types.
  *
@@ -18,6 +21,8 @@ import type {
 } from '../types'
 import type { TourEngine } from '../services/tourEngine'
 import { t } from '../i18n'
+import { formatNumber } from '../i18n/format'
+import { isolate } from '../i18n/rtl'
 
 // ── VR tour overlay mirror ──────────────────────────────────────────
 //
@@ -280,6 +285,30 @@ function parseCaptionMarkup(raw: string): string {
     .replace(/&lt;\/color&gt;/gi, '</span>')
 }
 
+/**
+ * A caption as a screen reader should hear it: the words
+ * {@link parseCaptionMarkup} puts on screen, without the markup.
+ *
+ * Built from the parser's output rather than from the raw caption, so
+ * the two cannot disagree about what counts as a tag. A `<b>` the
+ * parser escapes shows on screen as "<b>" and is said as "<b>"; a
+ * `<color=…>` it drops is in neither. Line breaks become spaces,
+ * because the caption is announced as one line.
+ *
+ * The words come out through the browser's own parser, into an inert
+ * `<template>`, not a regex tag-strip and hand-written entity decode.
+ * That chain is the pattern CodeQL flags (see `htmlToPlainText` in
+ * `vrTourOverlay.ts`), and the parser decodes each entity exactly
+ * once, as the rendered box does.
+ */
+export function tourCaptionText(raw: string): string {
+  const parsed = document.createElement('template')
+  // `<br>` is the only tag the parser writes as a bare literal, and
+  // the caption's own angle brackets are entities by now.
+  parsed.innerHTML = parseCaptionMarkup(raw).replace(/<br>/g, ' ')
+  return (parsed.content.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
 /** Get or create the tour overlay container (lives inside #ui). */
 function getOverlayContainer(): HTMLElement {
   let container = document.getElementById('tour-overlay-container')
@@ -440,12 +469,15 @@ export function showTourTextBox(params: ShowRectTaskParams): void {
   const fontSize = responsiveFontSize(params.fontSize)
 
   if (mode === 'phone-portrait') {
-    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel
+    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel.
+    // It stands above a panel showing a data notice (`--tour-notice-top`,
+    // published by `dataNoticeUI.watchTourDock`), which sits over the
+    // tour's overlays and, opened on first contact, covered the sheet.
     box.style.cssText = `
       position: absolute;
       left: 0.5rem;
       right: 0.5rem;
-      bottom: 8rem;
+      bottom: max(8rem, calc(var(--tour-notice-top, 0px) + 0.5rem));
       max-height: 30vh;
       pointer-events: auto;
       display: flex;
@@ -1022,7 +1054,6 @@ export function hideAllTourQuestions(): void {
 
 let controlsEl: HTMLElement | null = null
 let boundEngine: TourEngine | null = null
-let spaceHandler: ((e: KeyboardEvent) => void) | null = null
 let stopCallback: (() => void) | null = null
 
 /** Show the tour controls bar and bind it to the given engine. */
@@ -1046,17 +1077,21 @@ export function showTourControls(engine: TourEngine, onStopCb?: () => void): voi
   document.getElementById('tour-play-btn')?.addEventListener('click', onPlayPause)
   document.getElementById('tour-next-btn')?.addEventListener('click', onNext)
   document.getElementById('tour-stop-btn')?.addEventListener('click', onStop)
+}
 
-  // Space bar handler — toggles play/pause while a tour is active
-  spaceHandler = (e: KeyboardEvent) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-    if (e.code !== 'Space' || !boundEngine) return
-    if (boundEngine.state === 'playing' || boundEngine.state === 'paused') {
-      e.preventDefault()
-      onPlayPause()
-    }
-  }
-  document.addEventListener('keydown', spaceHandler)
+/**
+ * Whether a tour is playing or paused, so Space drives it. Space is
+ * handled once, page-wide, by `playbackController.handlePlaybackKey`:
+ * a second handler here, with its own filter, once cancelled Space on
+ * every focused button while a tour ran.
+ */
+export function tourRunning(): boolean {
+  return boundEngine?.state === 'playing' || boundEngine?.state === 'paused'
+}
+
+/** Play or pause the running tour, as its play button does. */
+export function toggleTourPlayback(): void {
+  if (tourRunning()) onPlayPause()
 }
 
 /** Hide the tour controls bar and detach event listeners. */
@@ -1066,18 +1101,78 @@ export function hideTourControls(): void {
   document.getElementById('tour-play-btn')?.removeEventListener('click', onPlayPause)
   document.getElementById('tour-next-btn')?.removeEventListener('click', onNext)
   document.getElementById('tour-stop-btn')?.removeEventListener('click', onStop)
-  if (spaceHandler) {
-    document.removeEventListener('keydown', spaceHandler)
-    spaceHandler = null
-  }
   boundEngine = null
   stopCallback = null
 }
 
-/** Update the step counter display. */
+/**
+ * The tour step counter's two forms: `visible`, the short counter on
+ * screen ("1 / 3"), and `spoken`, what a screen reader says in its
+ * place ("Step 1 of 3"). `index` is the engine's 0-based position.
+ * Shared with the VR strip (`vrTourControls`) so the two cannot drift.
+ *
+ * `visible` is wrapped in FSI…PDI (see {@link isolate}) rather than
+ * the counter getting `dir="ltr"`. The source format's digits and
+ * slash hold no strong character, so the isolate reads left to right
+ * on any page and a visitor on step 1 of 3 no longer sees "3 / 1"
+ * under `<html dir="rtl">`. A translation that uses words, such as
+ * Arabic "{current} من {total}", resolves right to left inside the
+ * isolate and reads correctly; forcing `ltr` would scramble it. So
+ * the translation decides, which is the point of the key. The one
+ * case no wrapper changes is Arabic-Indic digits, which lay out
+ * right to left with or without one (see {@link isolate}).
+ *
+ * `spoken` carries no isolate: it goes to assistive technology, not
+ * to layout. With no steps (`total` 0, briefly possible between
+ * tours) the counter is a dash rather than a confusing "1 / 0", and
+ * says nothing.
+ */
+export function tourStepCounterText(
+  index: number,
+  total: number,
+): { visible: string; spoken: string } {
+  if (total <= 0) return { visible: '\u2014', spoken: '' }
+  const params = { current: formatNumber(index + 1), total: formatNumber(total) }
+  return {
+    visible: isolate(t('tour.stepCounter.label', params)),
+    spoken: t('tour.stepCounter.aria', params),
+  }
+}
+
+/**
+ * Update the step counter display.
+ *
+ * The visible counter is `aria-hidden` and a `.sr-only` sibling holds
+ * the spoken form. Not `aria-label` on the `<span>`: ARIA prohibits
+ * naming the generic role and screen readers are inconsistent about
+ * it (NVDA's browse mode ignores it, so it would read "1 slash 3").
+ *
+ * The two spans are built once and their text changed only when it
+ * differs. The engine updates the counter on every task, often with
+ * the same step twice, and replacing the nodes each time could move
+ * a screen reader's reading cursor off the counter.
+ *
+ * The counter is deliberately not a live region. It counts tasks,
+ * including camera moves and dataset loads nobody sees, so a live
+ * counter would read "Step 4 of 42, Step 5 of 42…" over the
+ * captions. The engine announces the position itself, only at
+ * pauses and after Previous or Next (see `TourEngine`).
+ */
 export function updateTourProgress(index: number, total: number): void {
   const el = document.getElementById('tour-step-counter')
-  if (el) el.textContent = `${index + 1} / ${total}`
+  if (!el) return
+  const { visible, spoken } = tourStepCounterText(index, total)
+  let shown = el.querySelector<HTMLElement>(':scope > [aria-hidden="true"]')
+  let said = el.querySelector<HTMLElement>(':scope > .sr-only')
+  if (!shown || !said) {
+    shown = document.createElement('span')
+    shown.setAttribute('aria-hidden', 'true')
+    said = document.createElement('span')
+    said.className = 'sr-only'
+    el.replaceChildren(shown, said)
+  }
+  if (shown.textContent !== visible) shown.textContent = visible
+  if (said.textContent !== spoken) said.textContent = spoken
 }
 
 /** Update the play/pause button to reflect the engine's current state. */

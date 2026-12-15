@@ -1,27 +1,62 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest'
 import {
   initChatUI,
   openChat,
   closeChat,
-  toggleChat,
   getMessages,
   clearChat,
   notifyDatasetChanged,
   submitFeedback,
+  openChatSettings,
+  showChatTrigger,
+  hideChatTrigger,
+  isOrbitAvailable,
+  setOrbitAvailable,
+  setRatingsEnabled,
+  chatWouldCoverNotice,
+  offerChat,
+  yieldToNotice,
 } from './chatUI'
 import type { ChatCallbacks } from './chatUI'
+import type { TtsEngine } from '../services/voiceService'
+import { until } from '../test-utils'
 import { loadConfig } from '../services/docentService'
 import {
   clearDegraded,
   markDegraded,
   resetForTests as resetDegradedForTests,
 } from '../services/docentDegradedState'
+import { ensureLoaded as ensureQALoaded, isLoaded as isQALoaded } from '../services/qaService'
+
+// Opening the chat pre-loads the Q&A knowledge base, fire-and-forget and
+// once per module. Load it here, from a stub, so that read never leaves
+// the test or outlives one; every later open finds it loaded.
+beforeAll(async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  )
+  await ensureQALoaded()
+  fetchSpy.mockRestore()
+  expect(isQALoaded()).toBe(true)
+})
 
 vi.mock('../services/docentService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/docentService')>()
   return {
     ...actual,
     processMessage: vi.fn(),
+  }
+})
+
+// The real resolver unless a test hands Orbit a fake voice.
+vi.mock('../services/voiceService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/voiceService')>()
+  return {
+    ...actual,
+    resolveTtsEngine: vi.fn(actual.resolveTtsEngine),
   }
 })
 
@@ -77,6 +112,13 @@ function makeCallbacks(): MockCallbacks {
     announce: vi.fn(),
     onOpenBrowse: vi.fn(),
     onVoiceAudioFocus: vi.fn(),
+    onShowAnalysis: vi.fn(),
+    // Globe-control seams. Absent here, every assertion about whether
+    // the camera moved silently passes on `undefined` — which is how a
+    // measurement's fly-to reached production without a test noticing
+    // it was being queued and never run.
+    onFlyTo: vi.fn(),
+    onAddMarker: vi.fn(),
   } as MockCallbacks
 }
 
@@ -243,9 +285,47 @@ describe('degraded-mode badge', () => {
     clearDegraded()
     expect(badgeEl()).toBeNull()
   })
+
+  // A quota-exhausted turn ends in the local engine's answer with
+  // `fallback: true`. The badge already says why; the generic "AI service
+  // unavailable — … Check LLM settings." hint would contradict it and send
+  // the operator after settings that are fine.
+  async function sendFallbackTurn(): Promise<string> {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'Offline answer.' }
+      yield { type: 'done' as const, fallback: true }
+    })
+    initChatUI(makeCallbacks())
+    openChat()
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'what is this'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+    await vi.waitFor(() => {
+      expect(getMessages()[1]?.text).toContain('Offline answer.')
+    })
+    // Let the `done` chunk land; the second test proves this is long
+    // enough for the hint to appear when it should.
+    await flush()
+    return getMessages()[1].text
+  }
+
+  it('shows the badge instead of the settings hint on a degraded fallback', async () => {
+    markDegraded('quota_exhausted')
+    const text = await sendFallbackTurn()
+    expect(badgeEl()).not.toBeNull()
+    expect(text).toBe('Offline answer.')
+    expect(text).not.toMatch(/AI service unavailable/)
+  })
+
+  it('keeps the settings hint on a fallback with no degraded reason', async () => {
+    const text = await sendFallbackTurn()
+    expect(badgeEl()).toBeNull()
+    expect(text).toMatch(/AI service unavailable/)
+  })
 })
 
-describe('openChat / closeChat / toggleChat', () => {
+describe('openChat / closeChat', () => {
   it('opens the chat panel', () => {
     initChatUI(makeCallbacks())
     openChat()
@@ -261,11 +341,12 @@ describe('openChat / closeChat / toggleChat', () => {
     expect(panel?.classList.contains('hidden')).toBe(true)
   })
 
-  it('toggles the chat panel', () => {
+  it("toggles the chat panel from Orbit's button", () => {
     initChatUI(makeCallbacks())
-    toggleChat() // open
+    const trigger = document.getElementById('chat-trigger')!
+    trigger.click() // open
     expect(document.getElementById('chat-panel')?.classList.contains('hidden')).toBe(false)
-    toggleChat() // close
+    trigger.click() // close
     expect(document.getElementById('chat-panel')?.classList.contains('hidden')).toBe(true)
   })
 
@@ -283,6 +364,630 @@ describe('openChat / closeChat / toggleChat', () => {
     expect(cb.announce).toHaveBeenCalledWith('Chat opened')
     closeChat()
     expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+
+  it('says "Chat closed" when the close button is pressed', () => {
+    // The button closes through its own listener rather than
+    // closeChat, so it is checked on its own.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    openChat()
+    cb.announce.mockClear()
+    document.getElementById('chat-close')!.click()
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+
+  it('says nothing when asked to close a chat that is not open', () => {
+    // The page calls closeChat to get Orbit out of the way (details
+    // expand, browse load, tour start, home view, help on a phone),
+    // nearly always with it closed already: "Chat closed" there names
+    // a chat the visitor never opened.
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    // `isOpen` is module state and outlives each test's fresh DOM, so
+    // a test before this one may have left Orbit open.
+    closeChat()
+    cb.announce.mockClear()
+    closeChat()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // A real close after that still speaks, once.
+    openChat()
+    cb.announce.mockClear()
+    closeChat()
+    closeChat()
+    expect(cb.announce).toHaveBeenCalledTimes(1)
+    expect(cb.announce).toHaveBeenCalledWith('Chat closed')
+  })
+})
+
+describe('focus when the chat closes', () => {
+  const trigger = () => document.getElementById('chat-trigger')!
+  const closeButton = () => document.getElementById('chat-close')!
+
+  /** The browse panel's markup that focus can land on, `collapsed`
+   *  as it is with a dataset on the globe. */
+  function browseOverlay(state: 'open' | 'collapsed'): HTMLElement {
+    const el = document.createElement('aside')
+    el.id = 'browse-overlay'
+    if (state === 'collapsed') el.classList.add('collapsed')
+    el.innerHTML = `
+      <input type="search" id="browse-search" />
+      <button id="browse-chat-btn"></button>
+    `
+    document.body.prepend(el)
+    return el
+  }
+
+  function outsideButton(id: string): HTMLButtonElement {
+    const el = document.createElement('button')
+    el.id = id
+    document.body.prepend(el)
+    return el
+  }
+
+  /** Open Orbit's settings, as the Tools menu does, with the models list
+   *  they fetch answered by a stub, and wait for the list to land, so
+   *  the request neither leaves the test nor outlives it. */
+  async function openSettings(): Promise<void> {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: [{ id: 'stub-model' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    openChatSettings()
+    await until(
+      () => document.querySelector('#chat-settings-model option[value="stub-model"]') !== null,
+      'the models list',
+    )
+    fetchSpy.mockRestore()
+  }
+
+  /** Focus on the page itself, where a reply leaves it (sending
+   *  disables the input it was in). */
+  function focusOnPage(): void {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(document.activeElement).toBe(document.body)
+  }
+
+  /** The globe's main region around Orbit, as the page has it: it
+   *  takes focus, so a click that Safari or an iOS tap does not give
+   *  the button lands there. */
+  function wrapInMain(): HTMLElement {
+    const main = document.createElement('div')
+    main.id = 'container'
+    main.tabIndex = -1
+    main.append(document.getElementById('chat-trigger')!, document.getElementById('chat-panel')!)
+    document.body.append(main)
+    return main
+  }
+
+  beforeEach(() => {
+    // `isOpen` is module state and outlives each test's fresh DOM.
+    closeChat()
+  })
+
+  it('returns focus to the button that opened Orbit, ahead of every fallback', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open') // the first fallback, were the opener skipped
+    trigger().focus()
+    trigger().click()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    closeButton().focus()
+    closeButton().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("prefers the open browse panel's Orbit button to Orbit's own, which a phone's browse sheet covers", () => {
+    // Opened by a link, so no opener.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+  })
+
+  it('returns focus to the Tools button where Orbit settings opened Orbit, wherever focus was', async () => {
+    // Focus left on the page, as a tap on the menu item leaves it.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const tools = outsideButton('tools-menu-toggle')
+    await openSettings()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('returns focus to the button pressed, not to a field a tap left focus in', () => {
+    // A tap does not focus the button it presses, so focus can still be
+    // in the search the visitor was typing in. Orbit's own button, with
+    // the browse panel's open: that is the first fallback, so landing
+    // on Orbit's says the press was recorded, not just the field
+    // refused.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    document.getElementById('browse-search')!.focus()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('takes no opener from the main region around Orbit', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const main = wrapInMain()
+    main.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('takes no text field for the opener where the page opens Orbit', () => {
+    // The browse panel's no-results hint opens Orbit through the page;
+    // a tap on it leaves focus in the search.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    document.getElementById('browse-search')!.focus()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+  })
+
+  it('hands focus to a fallback, not to whatever had it, where the dataset prompt opened Orbit', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    notifyDatasetChanged({ id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0])
+    document.getElementById('chat-dataset-prompt')!.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("closes back to Orbit's button when pressing it left focus on the page", () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().click()
+    focusOnPage()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("skips Orbit's button where the browse sheet covers it, though it opened Orbit", () => {
+    // Opened on a desktop, then the window turned to a portrait phone,
+    // where the browse sheet is drawn over Orbit's button.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const overlay = browseOverlay('open')
+    trigger().focus()
+    trigger().click()
+    trigger().getBoundingClientRect = () =>
+      ({ top: 700, bottom: 740, height: 40, left: 12, right: 52, width: 40, x: 12, y: 700 }) as DOMRect
+    const atPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(overlay)
+    try {
+      closeButton().focus()
+      closeButton().click()
+      expect(atPoint).toHaveBeenCalledWith(32, 720)
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    } finally {
+      atPoint.mockRestore()
+    }
+  })
+
+  it("counts Orbit's button uncovered where its own icon is on top, or where its centre is off-screen", () => {
+    // What a browser hands back at the button's centre is its icon, not
+    // the button.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    const icon = document.createElement('span')
+    trigger().append(icon)
+    trigger().getBoundingClientRect = () =>
+      ({ top: 700, bottom: 740, height: 40, left: 12, right: 52, width: 40, x: 12, y: 700 }) as DOMRect
+    const atPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(icon)
+    try {
+      for (const top of [icon, null]) {
+        atPoint.mockReturnValue(top)
+        trigger().focus()
+        trigger().click()
+        closeButton().focus()
+        closeButton().click()
+        expect(document.activeElement, top ? 'icon on top' : 'off-screen').toBe(trigger())
+      }
+    } finally {
+      atPoint.mockRestore()
+    }
+  })
+
+  it("falls back to Orbit's button where the control that opened it has gone", () => {
+    // The browse panel's no-results hint, re-rendered away.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const hint = outsideButton('docent-hint')
+    hint.focus()
+    openChat()
+    hint.remove()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('skips a button slid off-screen with the collapsed browse panel', () => {
+    // No opener; Orbit's button not shown (the home view hides it).
+    initChatUI(makeCallbacks())
+    browseOverlay('collapsed')
+    const tools = outsideButton('tools-menu-toggle')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it('skips a control that refuses focus, as one hidden by a stylesheet does', () => {
+    // happy-dom applies no stylesheet, so a disabled button stands in
+    // for one an embed's or `orbit-disabled`'s CSS hides.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().setAttribute('disabled', '')
+    const tools = outsideButton('tools-menu-toggle')
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(tools)
+  })
+
+  it("lands on the globe's main region where nothing else can take focus, as in an embed", () => {
+    initChatUI(makeCallbacks())
+    const main = wrapInMain()
+    openChat()
+    closeButton().focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(main)
+  })
+
+  it('returns focus for a press that did not focus the button: after a reply, or with nothing around Orbit to take it', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    openChat()
+    focusOnPage()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('returns focus for a press that focused the main region, as a click in Safari or an iOS tap does', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const main = wrapInMain()
+    trigger().focus()
+    openChat()
+    main.focus()
+    closeButton().click()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it("opens from the browse panel's Orbit button, and closes back to it ahead of what opened Orbit", async () => {
+    browseOverlay('open') // before init, so its Orbit button is wired
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    outsideButton('tools-menu-toggle')
+    const browseChat = document.getElementById('browse-chat-btn')!
+    // A press with focus on the page, as one there leaves it: the
+    // button sits outside the main region and nothing around it takes
+    // focus.
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    closeButton().click()
+    // Opened from the Tools button this time, so closing back to the
+    // browse panel's button says the press was preferred, not that it
+    // is the first fallback.
+    await openSettings()
+    focusOnPage()
+    browseChat.click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(browseChat)
+  })
+
+  it('returns focus to the button pressed to close Orbit, ahead of what opened it', async () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    outsideButton('tools-menu-toggle')
+    await openSettings() // opened from the Tools button
+    focusOnPage()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('leaves focus where it is when a press to close finds it on another control', () => {
+    // A tap on Orbit's button while typing in the browse search.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    browseOverlay('open')
+    trigger().click()
+    const search = document.getElementById('browse-search')!
+    search.focus()
+    trigger().click()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(search)
+  })
+
+  it('leaves focus where it is when the page closes Orbit while the visitor is elsewhere', () => {
+    // The details expand, a tour start, Help: the visitor's own action
+    // put focus there, and closing Orbit must not take it away.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    trigger().focus()
+    openChat()
+    const infoHeader = outsideButton('info-header')
+    infoHeader.focus()
+    closeChat()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(document.activeElement).toBe(infoHeader)
+    // Or on the page: a tour started from a reply's Load button, which
+    // took itself away, is no press on the panel's controls.
+    trigger().focus()
+    openChat()
+    focusOnPage()
+    closeChat()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('leaves focus where the withdrawal of Orbit put it', () => {
+    // `setOrbitAvailable(false)` moves focus off Orbit, then closes
+    // it; the close must not pull focus back to the opener it is about
+    // to hide.
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    const tools = outsideButton('tools-menu-toggle')
+    trigger().focus()
+    openChat()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+    setOrbitAvailable(false)
+    try {
+      expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+      expect(document.activeElement).toBe(tools)
+    } finally {
+      setOrbitAvailable(true)
+    }
+  })
+
+  describe('Compare in Browse', () => {
+    async function pressCompareInBrowse(focusOn: 'link' | 'main' = 'link'): Promise<HTMLElement> {
+      const { processMessage } = await import('../services/docentService')
+      vi.mocked(processMessage).mockImplementation(async function* () {
+        for (const n of [1, 2, 3]) {
+          yield { type: 'action' as const, action: { type: 'load-dataset' as const, datasetId: `DS_00${n}`, datasetTitle: `Dataset ${n}` } }
+        }
+        yield { type: 'done' as const, fallback: false }
+      })
+      const overlay = browseOverlay('collapsed')
+      // What the page's openBrowsePanel does to the overlay.
+      const onOpenBrowse = vi.fn(() => overlay.classList.remove('collapsed'))
+      const cb = { ...makeCallbacks(), onOpenBrowse }
+      initChatUI(cb)
+      const main = wrapInMain()
+      showChatTrigger()
+      openChat()
+      const input = document.getElementById('chat-input') as HTMLTextAreaElement
+      input.value = 'show me ocean data'
+      document.getElementById('chat-send')!.click()
+      await until(() => cb.announce.mock.calls.some(([m]) => m === 'Docent responded'), 'the reply')
+      const link = document.querySelector<HTMLElement>('.chat-browse-link')!
+      ;(focusOn === 'link' ? link : main).focus()
+      link.click()
+      expect(onOpenBrowse).toHaveBeenCalled()
+      expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+      return link
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'maxTouchPoints')
+    })
+
+    it("lands in the browser it opened, on its search", async () => {
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-search'))
+    })
+
+    it('lands there too where the press focused the main region, as a click in Safari does', async () => {
+      await pressCompareInBrowse('main')
+      expect(document.activeElement).toBe(document.getElementById('browse-search'))
+    })
+
+    it("lands on the browser's Orbit button where focusing the search would raise a touch keyboard", async () => {
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
+      await pressCompareInBrowse()
+      expect(document.activeElement).toBe(document.getElementById('browse-chat-btn'))
+    })
+  })
+})
+
+describe('orbit=open beside a data notice (chatWouldCoverNotice / offerChat)', () => {
+  // At the test DOM's 16 px root and a UI scale of 1, Orbit needs its
+  // 8 px gap, the 64 px kept for the top row and 160 px to be usable:
+  // a noticed panel whose top is under 232 px leaves too little.
+  function infoPanel(top: number, classes = 'info-panel--noticed'): HTMLElement {
+    const el = document.createElement('div')
+    el.id = 'info-panel'
+    el.className = classes
+    el.getBoundingClientRect = () =>
+      ({ top, bottom: top + 150, height: 150, left: 0, right: 300, width: 300, x: 0, y: top }) as DOMRect
+    document.body.appendChild(el)
+    return el
+  }
+  const trigger = () => document.getElementById('chat-trigger')!
+  const input = () => document.getElementById('chat-input') as HTMLTextAreaElement
+
+  afterEach(() => {
+    closeChat()
+    document.body.classList.remove('embed-show-chat')
+    setOrbitAvailable(true)
+  })
+
+  it('asks the same question placing Orbit does, at the edge of the room', () => {
+    // 232 px is the last top that leaves 160 px usable (232 - 8 - 64);
+    // a pixel less and Orbit no longer fits above the notice. The panel
+    // is placed through the page's own resize path, so the two answers
+    // cannot drift apart unnoticed.
+    initChatUI(makeCallbacks())
+    const panel = infoPanel(232)
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(false)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(true)
+    panel.getBoundingClientRect = () =>
+      ({ top: 231, bottom: 381, height: 150, left: 0, right: 300, width: 300, x: 0, y: 231 }) as DOMRect
+    window.dispatchEvent(new Event('resize'))
+    expect(chatWouldCoverNotice()).toBe(true)
+    expect(document.getElementById('chat-panel')!.classList.contains('chat-panel--above-notice')).toBe(false)
+  })
+
+  it('closes Orbit when a notice opened under it leaves it no room, keeping what was typed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(200)
+    openChat()
+    input().value = 'half a question'
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    // Says why: the visitor did not ask Orbit to close.
+    expect(cb.announce).toHaveBeenCalledWith(
+      "Orbit closed so it would not cover the data notice. Your conversation is still there. Orbit's button, Open digital docent chat, comes after the notice.",
+    )
+    expect(cb.announce).not.toHaveBeenCalledWith('Chat closed')
+    expect(input().value).toBe('half a question')
+    // Closed to its button, in an embed without `chat=1` too, where
+    // the button is otherwise hidden and Orbit would be gone.
+    expect(trigger().classList.contains('visible')).toBe(true)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+  })
+
+  it('leaves Orbit open where it still fits above the notice, or is already closed', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    infoPanel(500)
+    openChat()
+    yieldToNotice()
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    closeChat()
+    cb.announce.mockClear()
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200)
+    yieldToNotice()
+    expect(cb.announce).not.toHaveBeenCalled()
+    // A visitor who never had Orbit open is offered nothing.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(trigger().classList.contains('visible')).toBe(false)
+  })
+
+  it('reports a noticed panel with too little room above it', () => {
+    infoPanel(200)
+    expect(chatWouldCoverNotice()).toBe(true)
+  })
+
+  it('leaves Orbit to open where there is room above the notice', () => {
+    infoPanel(500)
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('has nothing to cover without a notice, or with the panel hidden', () => {
+    infoPanel(200, '')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    infoPanel(200, 'info-panel--noticed hidden')
+    expect(chatWouldCoverNotice()).toBe(false)
+    document.getElementById('info-panel')!.remove()
+    expect(chatWouldCoverNotice()).toBe(false)
+  })
+
+  it('offers Orbit: its button shows, in an embed too, with the question waiting', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    expect(document.getElementById('chat-panel')!.classList.contains('hidden')).toBe(true)
+    expect(trigger().classList.contains('visible')).toBe(true)
+    // What lets `body.embed-mode` show the button without `chat=1`.
+    expect(document.body.classList.contains('embed-show-chat')).toBe(true)
+    expect(input().value).toBe('What am I looking at?')
+  })
+
+  it('sizes the waiting question once the visitor opens Orbit', () => {
+    initChatUI(makeCallbacks())
+    offerChat('What am I looking at?')
+    Object.defineProperty(input(), 'scrollHeight', { configurable: true, value: 40 })
+    openChat()
+    expect(input().style.height).toBe('40px')
+  })
+
+  it('says the offer when told to, naming the button as a screen reader hears it', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    // Not yet: the page waits for the notice to be said first.
+    expect(cb.announce).not.toHaveBeenCalled()
+    say!()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready, with a question in its message box for you to send or change. Its button, Open digital docent chat, comes after the data notice.',
+    )
+    cb.announce.mockClear()
+    offerChat()
+    expect(cb.announce).toHaveBeenCalledWith(
+      'Orbit is ready. Its button, Open digital docent chat, comes after the data notice.',
+    )
+  })
+
+  it('says nothing of an offer that stopped being true before it was said', () => {
+    const cb = makeCallbacks()
+    initChatUI(cb)
+    let say: (() => void) | null = null
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    openChat()
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    closeChat()
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    setOrbitAvailable(false)
+    cb.announce.mockClear()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+    setOrbitAvailable(true)
+    offerChat('What am I looking at?', (fn) => { say = fn })
+    hideChatTrigger()
+    say!()
+    expect(cb.announce).not.toHaveBeenCalled()
+  })
+
+  it('makes one offer: the dataset prompt beside the button goes', () => {
+    initChatUI(makeCallbacks())
+    const prompt = document.getElementById('chat-dataset-prompt')!
+    prompt.classList.remove('hidden')
+    offerChat('What am I looking at?')
+    expect(prompt.classList.contains('hidden')).toBe(true)
+  })
+
+  it('offers nothing on a node with Orbit off', () => {
+    setOrbitAvailable(false)
+    const defer = vi.fn()
+    offerChat('What am I looking at?', defer)
+    expect(defer).not.toHaveBeenCalled()
+    expect(trigger().classList.contains('visible')).toBe(false)
+    expect(document.body.classList.contains('embed-show-chat')).toBe(false)
+    expect(input().value).toBe('')
   })
 })
 
@@ -308,6 +1013,10 @@ describe('clearChat', () => {
 })
 
 describe('notifyDatasetChanged', () => {
+  // Orbit's open state is module state, and a test that opens it leaves
+  // it open for whichever test runs next.
+  beforeEach(() => closeChat())
+
   it('does not throw with null', () => {
     initChatUI(makeCallbacks())
     expect(() => notifyDatasetChanged(null)).not.toThrow()
@@ -338,6 +1047,90 @@ describe('notifyDatasetChanged', () => {
     notifyDatasetChanged(dataset)
     const prompt = document.getElementById('chat-dataset-prompt')
     expect(prompt?.classList.contains('hidden')).toBe(true)
+  })
+
+  describe('in an embed', () => {
+    const dataset = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
+    const prompt = () => document.getElementById('chat-dataset-prompt')!
+    afterEach(() => document.body.classList.remove('embed-mode', 'embed-show-chat'))
+
+    it('shows no prompt where the embed hides Orbit\'s button (no chat=1)', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      expect(prompt().textContent).toBe('')
+    })
+
+    // Passes with or without the gate: it catches the opposite mistake,
+    // a gate on embed mode alone, which would hide the prompt here too.
+    it('shows the prompt with chat=1', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode', 'embed-show-chat')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+
+    it('shows the prompt once an offer has shown the button', () => {
+      initChatUI(makeCallbacks())
+      document.body.classList.add('embed-mode')
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(true)
+      offerChat()
+      notifyDatasetChanged(dataset)
+      expect(prompt().classList.contains('hidden')).toBe(false)
+    })
+  })
+})
+
+describe('a node with Orbit turned off (setOrbitAvailable)', () => {
+  const SST = { id: 'DS_001', title: 'Sea Surface Temperature' } as Parameters<typeof notifyDatasetChanged>[0]
+  const panel = () => document.getElementById('chat-panel')!
+
+  // Availability is module state; leave the next test an Orbit that is on.
+  afterEach(() => setOrbitAvailable(true))
+
+  it('marks the body so CSS hides the static chrome, and unmarks it when offered again', () => {
+    setOrbitAvailable(false)
+    expect(isOrbitAvailable()).toBe(false)
+    expect(document.body.classList.contains('orbit-disabled')).toBe(true)
+    setOrbitAvailable(true)
+    expect(isOrbitAvailable()).toBe(true)
+    expect(document.body.classList.contains('orbit-disabled')).toBe(false)
+  })
+
+  it('refuses every programmatic way into the panel', () => {
+    // As boot does it: the chat is never initialized.
+    setOrbitAvailable(false)
+    for (const enter of [openChat, openChatSettings]) {
+      enter()
+      expect(panel().classList.contains('hidden'), enter.name).toBe(true)
+    }
+    expect(document.getElementById('chat-settings')!.classList.contains('hidden')).toBe(true)
+  })
+
+  it('never shows the floating trigger', () => {
+    setOrbitAvailable(false)
+    showChatTrigger()
+    expect(document.getElementById('chat-trigger')!.classList.contains('visible')).toBe(false)
+  })
+
+  it('closes a panel and trigger that were already showing', () => {
+    initChatUI(makeCallbacks())
+    showChatTrigger()
+    openChat()
+    expect(panel().classList.contains('hidden')).toBe(false)
+    setOrbitAvailable(false)
+    expect(panel().classList.contains('hidden')).toBe(true)
+    expect(document.getElementById('chat-trigger')!.classList.contains('visible')).toBe(false)
+  })
+
+  it('offers no dataset nudge and leaves the stored conversation alone', () => {
+    sessionStorage.setItem('sos-docent-chat', '{"messages":["kept"]}')
+    setOrbitAvailable(false)
+    notifyDatasetChanged(SST)
+    expect(document.getElementById('chat-dataset-prompt')!.classList.contains('hidden')).toBe(true)
+    expect(sessionStorage.getItem('sos-docent-chat')).toBe('{"messages":["kept"]}')
   })
 })
 
@@ -428,6 +1221,174 @@ describe('handleSend streaming', () => {
     })
   })
 
+  it('renders a unit exponent however the model wrote it', async () => {
+    // §A6 answers quote units from the dataset's own sidecar as plain
+    // text ("kg m-2"). Live, the model re-set them in LaTeX — "at least
+    // 427 mg m$^{-2}$" — and this chat has no math renderer, so the
+    // markup reached the reader raw. Fixed in the renderer rather than
+    // with another prompt rule: after ten failed instructions about how
+    // to write a value, notation is a rendering concern.
+    const { processMessage } = await import('../services/docentService')
+    const mockedProcessMessage = vi.mocked(processMessage)
+
+    mockedProcessMessage.mockImplementation(async function* () {
+      // Every notation seen or plausible, plus a price that must survive:
+      // the conversion is all-or-nothing per exponent and only fires on
+      // something shaped like one.
+      yield { type: 'delta' as const, text: 'At least 427 mg m$^{-2}$, or 2 kg m^{-3}, or 5 m^2, costing $30.' }
+      yield { type: 'done' as const, fallback: false }
+    })
+
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'how bad is it'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await vi.waitFor(() => {
+      const rendered = document.querySelector('#chat-messages')?.textContent ?? ''
+      expect(rendered).toContain('427 mg m\u207b\u00b2')
+      expect(rendered).toContain('2 kg m\u207b\u00b3')
+      expect(rendered).toContain('5 m\u00b2')
+      // The exponents are gone; the price is not.
+      expect(rendered).not.toContain('^')
+      expect(rendered).toContain('$30')
+    })
+  })
+
+  it('renders a measurement card for a measurement action', async () => {
+    // Reported live: no card visible on a build that has this code.
+    // The render path had never been asserted end-to-end — only that
+    // docentService emits the chunk — so this pins the other half.
+    const { processMessage } = await import('../services/docentService')
+    const mockedProcessMessage = vi.mocked(processMessage)
+
+    mockedProcessMessage.mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'The smoke is worst over Canada.' }
+      yield {
+        type: 'action' as const,
+        action: {
+          type: 'measurement' as const,
+          valueText: '0.000427 kg m-2, the highest anywhere in Canada',
+          lat: 54.2,
+          lon: -101.4,
+          frameTime: 'Jul 31, 2026, 07:00 AM',
+          dataset: 'Wildfire Smoke Overhead',
+        },
+      }
+      yield { type: 'done' as const, fallback: false }
+    })
+
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'where is it worst'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await vi.waitFor(() => {
+      const card = document.querySelector('.chat-measurement')
+      expect(card).not.toBeNull()
+      const shown = card!.textContent ?? ''
+      expect(shown).toContain('0.000427 kg m-2')
+      expect(shown).toContain('Canada')
+      // Signed floats become compass letters only at render time.
+      expect(shown).toContain('54.20°N')
+      expect(shown).toContain('101.40°W')
+      expect(shown).toContain('Wildfire Smoke Overhead')
+    })
+  })
+
+  it('moves the globe for a measurement even when the reply offers a dataset to load', async () => {
+    // Reported live: the reading was right, the card rendered, and the
+    // globe never moved. The same reply recommended a different dataset,
+    // and globe actions are held until a pending Load is tapped — which
+    // is correct for an event card (Load, then fly to where it happened)
+    // and wrong for a measurement, which describes the frame already on
+    // the globe.
+    const { processMessage } = await import('../services/docentService')
+    const mockedProcessMessage = vi.mocked(processMessage)
+
+    mockedProcessMessage.mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'The smoke is worst in northern Canada.' }
+      yield {
+        type: 'action' as const,
+        action: {
+          type: 'measurement' as const,
+          valueText: 'at least 0.0005 kg m-2, the highest anywhere in the whole dataset',
+          lat: 65.879,
+          lon: -121.851,
+        },
+      }
+      yield { type: 'action' as const, action: { type: 'fly-to' as const, lat: 65.879, lon: -121.851, fromMeasurement: true as const } }
+      yield {
+        type: 'action' as const,
+        action: { type: 'add-marker' as const, lat: 65.879, lng: -121.851, label: '0.0005 kg m-2', fromMeasurement: true as const },
+      }
+      // The recommendation that used to hold the camera hostage.
+      yield {
+        type: 'action' as const,
+        action: { type: 'load-dataset' as const, datasetId: 'DS_OTHER', datasetTitle: 'Wildfire Smoke Forecast' },
+      }
+      yield { type: 'done' as const, fallback: false }
+    })
+
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'where is the smoke worst'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await vi.waitFor(() => {
+      expect(cb.onFlyTo).toHaveBeenCalledWith(65.879, -121.851, undefined)
+      expect(cb.onAddMarker).toHaveBeenCalledWith(65.879, -121.851, '0.0005 kg m-2')
+    })
+    // And the unrelated dataset was not loaded as a side effect.
+    expect(cb.onLoadDataset).not.toHaveBeenCalled()
+  })
+
+  it('still holds an untagged fly-to behind a pending Load', async () => {
+    // The event-card ordering this deferral exists for must survive.
+    const { processMessage } = await import('../services/docentService')
+    const mockedProcessMessage = vi.mocked(processMessage)
+
+    mockedProcessMessage.mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'There is an outbreak.' }
+      yield { type: 'action' as const, action: { type: 'fly-to' as const, lat: 10, lon: 20 } }
+      yield {
+        type: 'action' as const,
+        action: { type: 'load-dataset' as const, datasetId: 'DS_OTHER', datasetTitle: 'Some Dataset' },
+      }
+      yield { type: 'done' as const, fallback: false }
+    })
+
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'what is happening'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await vi.waitFor(() => {
+      expect(getMessages()).toHaveLength(2)
+    })
+    expect(cb.onFlyTo).not.toHaveBeenCalled()
+  })
+
   it('renders a cited event card for an event-citation action', async () => {
     const { processMessage } = await import('../services/docentService')
     const mockedProcessMessage = vi.mocked(processMessage)
@@ -464,6 +1425,36 @@ describe('handleSend streaming', () => {
       const link = card!.querySelector('.chat-event-source') as HTMLAnchorElement
       expect(link.href).toContain('inciweb.example/1')
     })
+  })
+
+  it('cites an event whose source is not an http(s) URL as text, with no link', async () => {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      yield {
+        type: 'action' as const,
+        action: {
+          type: 'event-citation' as const,
+          eventId: 'EVT_2',
+          title: 'A cited event',
+          sourceName: 'Somewhere',
+          sourceUrl: 'javascript:alert(1)',
+        },
+      }
+      yield { type: 'done' as const, fallback: false }
+    })
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = 'cite something'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+
+    await until(() => document.querySelector('.chat-event-citation') !== null, 'the citation card')
+    const card = document.querySelector('.chat-event-citation')!
+    expect(card.querySelector('.chat-event-source')!.textContent).toBe('Somewhere')
+    expect(card.querySelector('a')).toBeNull()
   })
 
   it('suppresses the eager set-time error when a Load is pending in the same message', async () => {
@@ -1085,5 +2076,613 @@ describe('feedback mechanism', () => {
     })
 
     fetchSpy.mockRestore()
+  })
+})
+
+describe('a node with feedback turned off (setRatingsEnabled)', () => {
+  afterEach(() => setRatingsEnabled(true))
+
+  const session = {
+    messages: [
+      { id: 'u1', role: 'user', text: 'hello', timestamp: 1 },
+      { id: 'd1', role: 'docent', text: 'Hi there!', timestamp: 2 },
+    ],
+  }
+
+  it('draws replies with no rating buttons and no empty rating row', () => {
+    setRatingsEnabled(false)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const docentMsg = document.querySelector('#chat-messages [data-msg-id="d1"]')!
+    expect(docentMsg.querySelector('.chat-msg-text')?.textContent).toContain('Hi there!')
+    expect(docentMsg.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // The row is shared with the speak button; it is drawn only to hold one.
+    docentMsg.querySelectorAll('.chat-feedback').forEach(row => {
+      expect(row.querySelector('button')).not.toBeNull()
+    })
+  })
+
+  it('takes away ratings already drawn, with their follow-up sheet, and rescues focus', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+
+    const thumbsUp = document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement
+    thumbsUp.click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const tag = document.querySelector('.chat-feedback-tag') as HTMLElement
+    tag.focus()
+    expect(document.activeElement).toBe(tag)
+
+    setRatingsEnabled(false)
+
+    expect(document.querySelectorAll('.chat-feedback-btn')).toHaveLength(0)
+    // Desktop: the inline sheet goes at once (a phone's slides away).
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+  })
+
+  it('opens no follow-up sheet for a rating still in flight when the switch lands', async () => {
+    // A phone, where the sheet is appended to the panel rather than the reply.
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('max-width: 768px'),
+      media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {},
+      addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList)
+    let okRead = false
+    const res = new Response(JSON.stringify({ ok: true }), { status: 200 })
+    Object.defineProperty(res, 'ok', { get: () => { okRead = true; return true } })
+    let answer: (r: Response) => void = () => {}
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(r => { answer = r }))
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    const cb = makeCallbacks()
+    initChatUI(cb)
+
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    setRatingsEnabled(false)
+    answer(res)
+
+    // Reading `ok` is the last await; everything after it is synchronous.
+    await until(() => okRead, 'the rating response to be read')
+    expect(document.getElementById('chat-feedback-expansion')).toBeNull()
+    expect(cb.announce).not.toHaveBeenCalledWith('Feedback submitted')
+  })
+
+  it("closes, and sends nothing from, a follow-up sheet whose Send is pressed after the switch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    )
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).click()
+    await until(() => document.getElementById('chat-feedback-expansion') !== null, 'the follow-up sheet')
+    const sheet = document.getElementById('chat-feedback-expansion')!
+    ;(sheet.querySelector('.chat-feedback-comment') as HTMLTextAreaElement).value = 'More the node would discard'
+    const send = sheet.querySelector('.chat-feedback-send') as HTMLButtonElement
+    expect(fetchSpy).toHaveBeenCalledOnce()
+
+    setRatingsEnabled(false)
+    send.click()
+
+    // Without the switch, Send disables itself and posts synchronously.
+    expect(send.disabled).toBe(false)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('moves focus past a disabled chat input', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.disabled = true
+    ;(document.querySelector('[data-feedback="thumbs-up"]') as HTMLElement).focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(document.getElementById('chat-close'))
+  })
+
+  it('leaves focus alone when it was not on a rating', () => {
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    setRatingsEnabled(false)
+
+    expect(document.activeElement).toBe(outside)
+  })
+
+  it('draws ratings again once switched back on', () => {
+    setRatingsEnabled(false)
+    setRatingsEnabled(true)
+    sessionStorage.setItem('sos-docent-chat', JSON.stringify(session))
+    initChatUI(makeCallbacks())
+    expect(document.querySelectorAll('[data-msg-id="d1"] .chat-feedback-btn')).toHaveLength(2)
+  })
+})
+
+describe('§A6 — the Analyze chip', () => {
+  /** Stream one show-analysis action and return the rendered chip. */
+  async function renderChip(
+    action: Record<string, unknown>,
+    cb = makeCallbacks(),
+  ): Promise<HTMLButtonElement | null> {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      yield { type: 'delta' as const, text: 'The mean is 200 mg m-2.' }
+      yield { type: 'action' as const, action: action as never }
+      yield { type: 'done' as const, fallback: false }
+    })
+    initChatUI(cb)
+    openChat()
+    ;(document.getElementById('chat-input') as HTMLTextAreaElement).value = 'how bad is it?'
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(getMessages()).toHaveLength(2))
+    await flush()
+    return document.querySelector<HTMLButtonElement>('.chat-action-analyze')
+  }
+
+  it('names the region it will open', async () => {
+    const chip = await renderChip({ type: 'show-analysis', scope: 'named', regionName: 'Colorado' })
+    expect(chip).not.toBeNull()
+    expect(chip!.textContent).toContain('Colorado')
+  })
+
+  it('opens Analyze on that region when clicked', async () => {
+    const cb = makeCallbacks()
+    const chip = await renderChip(
+      { type: 'show-analysis', scope: 'named', regionName: 'Colorado' },
+      cb,
+    )
+    chip!.click()
+    expect(cb.onShowAnalysis).toHaveBeenCalledWith('named', 'Colorado')
+  })
+
+  it('never falls through to loading a dataset', async () => {
+    // The chip carries no dataset id, so without its own exclusive
+    // branch it would reach the load-dataset path with `undefined` —
+    // the same footgun the frame-load branch guards against.
+    const cb = makeCallbacks()
+    const chip = await renderChip({ type: 'show-analysis', scope: 'dataset' }, cb)
+    chip!.click()
+    expect(cb.onLoadDataset).not.toHaveBeenCalled()
+  })
+
+  it('is not rendered by a host that cannot open the panel', async () => {
+    // A chip that opens nothing is worse than no chip.
+    const cb = makeCallbacks()
+    delete (cb as Record<string, unknown>).onShowAnalysis
+    const chip = await renderChip({ type: 'show-analysis', scope: 'named', regionName: 'Colorado' }, cb)
+    expect(chip).toBeNull()
+  })
+
+  it('labels the whole-dataset and view scopes differently', async () => {
+    const whole = await renderChip({ type: 'show-analysis', scope: 'dataset' })
+    expect(whole!.textContent).not.toContain('undefined')
+    clearChat()
+    const view = await renderChip({ type: 'show-analysis', scope: 'view' })
+    expect(view!.textContent).not.toBe(whole!.textContent)
+  })
+})
+
+describe('data notice lines under replies (Phase 3)', () => {
+  const NOTICE = {
+    label: 'RESEARCH PURPOSES ONLY',
+    text: 'Experimental output. Not for decisions about life or property.',
+    lang: 'en',
+    icon: 'research' as const,
+  }
+  const SMOKE = { id: 'SMOKE', title: 'HRRR Smoke', dataNotice: NOTICE }
+  const SST = { id: 'SST', title: 'Sea Surface Temperature', dataNotice: null }
+  const NAME = 'RESEARCH PURPOSES ONLY, for HRRR Smoke. Read full notice'
+  const OFFER = [
+    { type: 'delta', text: 'Try this one.' },
+    { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+    { type: 'done', fallback: false },
+  ]
+
+  async function reply(chunks: unknown[], question = 'tell me about smoke', gate?: Promise<void>): Promise<void> {
+    const { processMessage } = await import('../services/docentService')
+    vi.mocked(processMessage).mockImplementation(async function* () {
+      for (const chunk of chunks) {
+        if (gate && (chunk as { type: string }).type === 'done') await gate
+        yield chunk as never
+      }
+    })
+    const input = document.getElementById('chat-input') as HTMLTextAreaElement
+    input.value = question
+    ;(document.getElementById('chat-send') as HTMLButtonElement).click()
+  }
+
+  /** Waits for the `n`th reply to finish: its full redraw is done. */
+  function finished(cb: MockCallbacks, n = 1): Promise<void> {
+    return until(
+      () => cb.announce.mock.calls.filter(([m]) => m === 'Docent responded').length >= n,
+      `reply ${n} to finish`,
+    )
+  }
+
+  function start(): MockCallbacks {
+    const cb = makeCallbacks()
+    cb.getDatasets.mockReturnValue([SMOKE, SST])
+    cb.getCurrentDataset.mockReturnValue(null)
+    initChatUI(cb)
+    openChat()
+    return cb
+  }
+
+  it('draws a line under a reply that offers a noticed dataset, and names the notice on its Load button', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(toggle.getAttribute('aria-label')).toBe(NAME)
+    expect(toggle.closest('.chat-msg-docent')).not.toBeNull()
+    const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SMOKE"]')!
+    expect(load.getAttribute('aria-label')).toBe('Load HRRR Smoke. Notice: RESEARCH PURPOSES ONLY')
+  })
+
+  it('draws none under a reply whose datasets carry no notice', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'Try this one.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SST', datasetTitle: 'Sea Surface Temperature' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(document.querySelector('.chat-action-btn[data-dataset-id="SST"]')).not.toBeNull()
+    expect(document.querySelector('.chat-notices')).toBeNull()
+    const load = document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SST"]')!
+    expect(load.getAttribute('aria-label')).toBe('Load Sea Surface Temperature')
+  })
+
+  it('keeps the line when the Load button is drawn inside the reply\'s text', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'Try <<LOAD:SMOKE>> for today.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(document.querySelector('.chat-action-inline[data-dataset-id="SMOKE"]')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
+  it('draws a line under a measurement of a noticed dataset', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'The smoke is worst over Canada.' },
+      { type: 'action', action: { type: 'measurement', valueText: '0.000427 kg m-2', dataset: 'HRRR Smoke', datasetId: 'SMOKE' } },
+      { type: 'done', fallback: false },
+    ], 'where is it worst')
+    await finished(cb)
+    expect(document.querySelector('.chat-measurement')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
+  it('draws a line under a Load frame button for a noticed dataset', async () => {
+    const cb = start()
+    await reply([
+      { type: 'delta', text: 'Here is the latest frame.' },
+      { type: 'action', action: { type: 'load-frame', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke', frameQuery: 'latest', displayName: 'HRRR Smoke, latest' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(document.querySelector('.chat-action-frame')).not.toBeNull()
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
+  it('draws a line under a reply that loaded a noticed dataset by itself', async () => {
+    const cb = start()
+    await reply([
+      { type: 'auto-load', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' }, alternatives: [] },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    expect(cb.onLoadDataset).toHaveBeenCalledWith('SMOKE')
+    expect(getMessages().at(-1)?.noticeDatasetIds).toEqual(['SMOKE'])
+    expect(document.querySelector('.chat-notice-toggle')?.getAttribute('aria-label')).toBe(NAME)
+  })
+
+  it('keeps the line after Load is pressed, through the next redraw', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    document.querySelector<HTMLButtonElement>('.chat-action-btn[data-dataset-id="SMOKE"]')!.click()
+    expect(cb.onLoadDataset).toHaveBeenCalledWith('SMOKE')
+    const offered = getMessages().find(m => m.role === 'docent')!
+    expect(offered.actions).toBeUndefined()
+    expect(offered.noticeDatasetIds).toEqual(['SMOKE'])
+
+    await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+    await finished(cb, 2)
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(toggle.closest('.chat-msg')?.getAttribute('data-msg-id')).toBe(offered.id)
+  })
+
+  it('leaves the line in place while the reply streams on after it', async () => {
+    const cb = start()
+    const removed: Node[] = []
+    const observer = new MutationObserver((records) => {
+      for (const r of records) r.removedNodes.forEach(n => { if (n instanceof Element && n.classList.contains('chat-notices')) removed.push(n) })
+    })
+    observer.observe(document.getElementById('chat-messages')!, { childList: true, subtree: true })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    await reply([
+      { type: 'delta', text: 'Try ' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'delta', text: 'this ' },
+      { type: 'delta', text: 'one, ' },
+      { type: 'delta', text: 'today.' },
+      { type: 'done', fallback: false },
+    ], 'tell me about smoke', gate)
+    try {
+      await until(() => document.querySelector('.chat-msg-docent .chat-msg-text')?.textContent?.includes('today.') === true, 'the last token')
+      await Promise.resolve()
+      expect(document.querySelectorAll('.chat-notices')).toHaveLength(1)
+      expect(removed).toHaveLength(0)
+    } finally {
+      observer.disconnect()
+      release()
+    }
+    await finished(cb)
+  })
+
+  it("reads notices through the host's lookup, which sees a preview draft the public list leaves out", async () => {
+    const cb = makeCallbacks()
+    // The public list holds SMOKE as published, with its notice, and
+    // knows nothing of DRAFT. The data service holds both as previewed:
+    // DRAFT with a notice, SMOKE's draft without one.
+    cb.getDatasets.mockReturnValue([SMOKE, SST])
+    cb.getCurrentDataset.mockReturnValue(null)
+    const drafts: Record<string, unknown> = {
+      DRAFT: { id: 'DRAFT', title: 'Draft Smoke', dataNotice: NOTICE },
+      SMOKE: { ...SMOKE, dataNotice: null },
+    }
+    const lookup = vi.fn((id: string) => drafts[id])
+    initChatUI({ ...cb, getDatasetById: lookup } as never)
+    openChat()
+    await reply([
+      { type: 'delta', text: 'Try these.' },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'DRAFT', datasetTitle: 'Draft Smoke' } },
+      { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+      { type: 'done', fallback: false },
+    ])
+    await finished(cb)
+    const toggles = document.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    expect(toggles).toHaveLength(1)
+    expect(toggles[0].getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for Draft Smoke. Read full notice')
+    expect(lookup).toHaveBeenCalledWith('DRAFT')
+  })
+
+  it('does not scroll a notice line out of view when focus reaches it after a scroll was queued', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    const container = document.getElementById('chat-messages')!
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 900 })
+    container.scrollTop = 0
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((frame) => {
+      frames.push(frame)
+      return frames.length
+    })
+    // The next reply streams with focus elsewhere, queueing scrolls.
+    await reply([{ type: 'delta', text: 'And ' }, { type: 'delta', text: 'more.' }, { type: 'done', fallback: false }], 'more')
+    await finished(cb, 2)
+    expect(frames.length).toBeGreaterThan(0)
+    // The visitor moves onto the notice line before the frames run.
+    document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.focus()
+    for (const frame of frames) frame(0)
+    expect(container.scrollTop).toBe(0)
+  })
+
+  describe("Orbit's voice", () => {
+    const SPOKEN = 'Please note: RESEARCH PURPOSES ONLY, for HRRR Smoke.'
+    const WHERE = 'For the full text, choose Read full notice on the screen, below my answer.'
+    const VISIBILITY = { id: 'VIS', title: 'HRRR Visibility', dataNotice: NOTICE }
+
+    /** An engine whose every sentence waits for the test to finish it,
+     *  as a real voice takes time to speak; cancel finishes them all, as
+     *  the browser's does. */
+    function slowEngine(spoken: string[]): { engine: TtsEngine; finishAll: () => void } {
+      const pending: Array<() => void> = []
+      const finishAll = (): void => { pending.splice(0).forEach(done => done()) }
+      return {
+        engine: {
+          provider: 'browser',
+          supportsLanguage: () => true,
+          isAvailable: () => true,
+          speak: (text) => new Promise<void>((resolve) => { spoken.push(text); pending.push(resolve) }),
+          cancel: finishAll,
+        },
+        finishAll,
+      }
+    }
+
+    async function withVoice(run: (spoken: string[]) => Promise<void>, engine?: (spoken: string[]) => TtsEngine): Promise<void> {
+      const voice = await import('../services/voiceService')
+      const actual = await vi.importActual<typeof import('../services/voiceService')>('../services/voiceService')
+      const spoken: string[] = []
+      vi.mocked(voice.resolveTtsEngine).mockImplementation(() => engine?.(spoken) ?? voice.createFakeTtsEngine({ spoken }))
+      localStorage.setItem('sos-docent-config', JSON.stringify({ voiceAutoSpeak: true }))
+      // The Stop control, which the shared page leaves out.
+      const stop = document.createElement('button')
+      stop.id = 'chat-stop-speaking'
+      document.getElementById('chat-panel')!.append(stop)
+      try {
+        await run(spoken)
+      } finally {
+        vi.mocked(voice.resolveTtsEngine).mockImplementation(actual.resolveTtsEngine)
+      }
+    }
+
+    /** The voice has finished everything queued: Stop hides at the end. */
+    const quiet = (): boolean => document.getElementById('chat-stop-speaking')!.style.display === 'none'
+
+    it("says the notice's short version after the reply, once, and where the full text is", async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        // After the reply's own words, and followed by where to read more.
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+        expect(spoken.join(' ')).not.toContain(NOTICE.text)
+
+        // Offered again: the line shows again, but the voice has said it.
+        await reply([...OFFER], 'and again?')
+        await finished(cb, 2)
+        await until(() => spoken.filter(s => s === 'Try this one.').length === 2 && quiet(), 'the second reply spoken')
+        expect(spoken.filter(s => s === SPOKEN)).toHaveLength(1)
+        expect(document.querySelectorAll('.chat-notice-toggle')).toHaveLength(2)
+
+        // A cleared chat is a new conversation.
+        clearChat()
+        await reply([...OFFER], 'once more')
+        await finished(cb, 3)
+        await until(() => spoken.filter(s => s === SPOKEN).length === 2, 'the notice spoken again')
+      })
+    })
+
+    it('says a notice cut off by Stop the next time', async () => {
+      // One engine for the test: the chat resolves an engine more than once.
+      let voice: ReturnType<typeof slowEngine> | undefined
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes('Try this one.'), 'the reply being spoken')
+        voice!.finishAll()
+        // The reply has ended and the notice is being said when Stop comes.
+        await until(() => spoken.includes(SPOKEN), 'the notice being spoken')
+        document.getElementById('chat-stop-speaking')!.click()
+
+        await reply([...OFFER], 'and again?')
+        await finished(cb, 2)
+        await until(() => { voice!.finishAll(); return spoken.filter(s => s === SPOKEN).length === 2 }, 'the notice said again')
+      }, (spoken) => (voice ??= slowEngine(spoken)).engine)
+    })
+
+    it('names a second dataset under a notice it has said', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        cb.getDatasets.mockReturnValue([SMOKE, SST, VISIBILITY])
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the first notice spoken')
+        await reply([
+          { type: 'delta', text: 'Or this.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'VIS', datasetTitle: 'HRRR Visibility' } },
+          { type: 'done', fallback: false },
+        ], 'and visibility?')
+        await finished(cb, 2)
+        await until(() => spoken.filter(s => s === WHERE).length === 2, 'the second notice spoken')
+        // Only the dataset not yet named.
+        expect(spoken.slice(spoken.indexOf('Or this.'))).toEqual([
+          'Or this.',
+          'Please note: RESEARCH PURPOSES ONLY, for HRRR Visibility.',
+          WHERE,
+        ])
+      })
+    })
+
+    it('says a notice again once ten minutes have passed, as for the next visitor at an exhibit', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        const realNow = Date.now.bind(Date)
+        const later = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10 * 60 * 1000 + 1)
+        try {
+          await reply([...OFFER], 'and smoke?')
+          await finished(cb, 2)
+          await until(() => spoken.filter(s => s === SPOKEN).length === 2, 'the notice said again')
+        } finally {
+          later.mockRestore()
+        }
+      })
+    })
+
+    it('says nothing for a reply whose datasets carry no notice', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply([
+          { type: 'delta', text: 'Try this one.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SST', datasetTitle: 'Sea Surface Temperature' } },
+          { type: 'done', fallback: false },
+        ])
+        await finished(cb)
+        await until(() => spoken.includes('Try this one.') && quiet(), 'the reply spoken')
+        expect(spoken).toEqual(['Try this one.'])
+      })
+    })
+
+    it('reads the notice with a reply asked for again', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the notice spoken')
+        spoken.length = 0
+        document.querySelector<HTMLButtonElement>('.chat-msg-docent .chat-speak-btn')!.click()
+        await until(() => spoken.includes(WHERE), 'the notice spoken on replay')
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+      })
+    })
+
+    it('gives the voice to a reply asked for again while another streams', async () => {
+      await withVoice(async (spoken) => {
+        const cb = start()
+        await reply(OFFER)
+        await finished(cb)
+        await until(() => spoken.includes(WHERE), 'the first reply spoken')
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        await reply([
+          { type: 'delta', text: 'Second answer. More words.' },
+          { type: 'action', action: { type: 'load-dataset', datasetId: 'SMOKE', datasetTitle: 'HRRR Smoke' } },
+          { type: 'done', fallback: false },
+        ], 'and again?', gate)
+        await until(() => spoken.includes('Second answer.'), 'the second reply speaking')
+        spoken.length = 0
+        document.querySelector<HTMLButtonElement>('.chat-msg-docent .chat-speak-btn')!.click()
+        release()
+        await finished(cb, 2)
+        await until(() => spoken.includes(WHERE) && quiet(), 'the replay spoken')
+        // The streaming reply's rest is not queued after the replay.
+        expect(spoken).toEqual(['Try this one.', SPOKEN, WHERE])
+      })
+    })
+  })
+
+  it('opens the text on a press, renaming the button, and keeps it open and focused through the next reply', async () => {
+    const cb = start()
+    await reply(OFFER)
+    await finished(cb)
+    const toggle = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    toggle.focus()
+    toggle.click()
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-label')).toBe('RESEARCH PURPOSES ONLY, for HRRR Smoke. Hide full notice')
+    expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+
+    // A second reply ends in a full redraw (`renderMessages`).
+    await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+    await finished(cb, 2)
+    const again = document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    expect(again).not.toBe(toggle)
+    expect(again.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector<HTMLElement>('.chat-notice-text')!.hidden).toBe(false)
+    expect(document.activeElement).toBe(again)
   })
 })

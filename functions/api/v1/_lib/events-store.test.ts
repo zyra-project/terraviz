@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Unit tests for the current-events store (data layer of
  * `docs/CURRENT_EVENTS_PLAN.md`). Exercises the real SQL from
@@ -13,6 +16,7 @@ import {
   insertCurrentEvent,
   getCurrentEvent,
   listCurrentEvents,
+  countCurrentEvents,
   updateCurrentEventContent,
   expireStaleProposedEvents,
   setEventStatus,
@@ -200,6 +204,33 @@ describe('listCurrentEvents', () => {
     }
     expect(await listCurrentEvents(db, { limit: 2 })).toHaveLength(2)
   })
+
+  it('breaks a tie in event time on id, so a limit cuts at the same row every time', async () => {
+    const { db } = freshDb()
+    const same = '2026-06-10T00:00:00.000Z'
+    const ids: string[] = []
+    for (let i = 0; i < 4; i++) {
+      const { id } = await insertCurrentEvent(db, sampleEvent({ title: `t${i}`, occurredStart: same }))
+      ids.push(id)
+    }
+    const listed = await listCurrentEvents(db)
+    expect(listed.map(e => e.id)).toEqual([...ids].sort().reverse())
+  })
+})
+
+describe('countCurrentEvents', () => {
+  it('counts one status, or every status when none is given', async () => {
+    const { db } = freshDb()
+    const a = await insertCurrentEvent(db, sampleEvent({ title: 'a' }), '2026-06-01T00:00:00.000Z')
+    await insertCurrentEvent(db, sampleEvent({ title: 'b' }), '2026-06-02T00:00:00.000Z')
+    await insertCurrentEvent(db, sampleEvent({ title: 'c' }), '2026-06-03T00:00:00.000Z')
+    await setEventStatus(db, a.id, 'approved', 'PUB1')
+
+    expect(await countCurrentEvents(db, { status: 'proposed' })).toBe(2)
+    expect(await countCurrentEvents(db, { status: 'approved' })).toBe(1)
+    expect(await countCurrentEvents(db, { status: 'expired' })).toBe(0)
+    expect(await countCurrentEvents(db)).toBe(3)
+  })
 })
 
 describe('setEventStatus', () => {
@@ -223,7 +254,7 @@ describe('insertProposedLinkIfAbsent', () => {
     const datasetId = seededDatasetId(0)
 
     // A matcher link already exists with a real score.
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.9 })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.9, source: 'matcher' })
     // Adding the same dataset again does nothing (returns false) and keeps the score.
     expect(await insertProposedLinkIfAbsent(db, eventId, datasetId)).toBe(false)
     expect((await listLinksForEvent(db, eventId))[0].match_score).toBeCloseTo(0.9)
@@ -234,6 +265,133 @@ describe('insertProposedLinkIfAbsent', () => {
     const link = (await listLinksForEvent(db, eventId)).find(l => l.dataset_id === fresh)!
     expect(link.status).toBe('proposed')
     expect(link.match_score).toBeNull()
+  })
+})
+
+describe('link provenance (0045)', () => {
+  it('stamps the matcher on its own writes and the curator on a hand-pick', async () => {
+    const { db } = freshDb()
+    const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
+
+    await upsertEventDatasetLink(db, {
+      eventId,
+      datasetId: seededDatasetId(0),
+      matchScore: 0.9,
+      source: 'matcher',
+      scorerVersion: 'test-v1',
+    })
+    await insertProposedLinkIfAbsent(db, eventId, seededDatasetId(1))
+
+    const links = await listLinksForEvent(db, eventId)
+    const machine = links.find(l => l.dataset_id === seededDatasetId(0))!
+    const human = links.find(l => l.dataset_id === seededDatasetId(1))!
+
+    expect(machine.source).toBe('matcher')
+    expect(machine.scorer_version).toBe('test-v1')
+    // A hand-pick is a human decision with no matcher score behind it,
+    // so it carries no scorer version — and that pairing of
+    // source='curator' with a NULL score is exactly what a cleanup
+    // sweep must not mistake for a retired proposal.
+    expect(human.source).toBe('curator')
+    expect(human.scorer_version).toBeNull()
+    expect(human.match_score).toBeNull()
+  })
+
+  it('a later matcher pass scores a curator pick without claiming it', async () => {
+    // The case the whole column exists for. A curator picks a dataset
+    // by hand; the matcher later proposes the same one independently
+    // and refreshes its score. `source` must still say 'curator' — it
+    // records who created the row, and overwriting it would erase the
+    // one fact a sweep needs at exactly the moment the row starts
+    // looking machine-made.
+    const { db } = freshDb()
+    const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
+    const datasetId = seededDatasetId(0)
+
+    await insertProposedLinkIfAbsent(db, eventId, datasetId)
+    await upsertEventDatasetLink(db, {
+      eventId,
+      datasetId,
+      matchScore: 0.77,
+      source: 'matcher',
+      scorerVersion: 'test-v2',
+    })
+
+    const link = (await listLinksForEvent(db, eventId))[0]
+    expect(link.source).toBe('curator')
+    // The score and its version do refresh: they describe the score,
+    // not the row.
+    expect(link.match_score).toBeCloseTo(0.77)
+    expect(link.scorer_version).toBe('test-v2')
+  })
+
+  it('fills an unknown source but never overwrites a known one', async () => {
+    // Set only on insert, `source` never populated on a live node: every
+    // write to an existing pair takes the conflict branch. A full
+    // re-score left 10,755 links with source NULL and scorer_version
+    // set — the sweep the column exists for could not have run.
+    const { db } = freshDb()
+    const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
+    const unknown = seededDatasetId(0)
+    const known = seededDatasetId(1)
+
+    // A pre-0045 row: exists, no provenance.
+    await db
+      .prepare(
+        `INSERT INTO event_dataset_links (event_id, dataset_id, match_score, status, created_at)
+         VALUES (?, ?, 0.5, 'proposed', 't')`,
+      )
+      .bind(eventId, unknown)
+      .run()
+    // And a row whose provenance is already recorded.
+    await insertProposedLinkIfAbsent(db, eventId, known)
+
+    await upsertEventDatasetLink(db, { eventId, datasetId: unknown, matchScore: 0.7, source: 'matcher' })
+    await upsertEventDatasetLink(db, { eventId, datasetId: known, matchScore: 0.7, source: 'matcher' })
+
+    const links = await listLinksForEvent(db, eventId)
+    // Unknown gets labelled...
+    expect(links.find(l => l.dataset_id === unknown)!.source).toBe('matcher')
+    // ...and a curator's own choice is still never claimed.
+    expect(links.find(l => l.dataset_id === known)!.source).toBe('curator')
+  })
+
+  it('never clears a version the caller did not supply', async () => {
+    // The defect: a caller that upserts without scoring (the ingest
+    // path's hand-pick seed used to) set scorer_version = NULL on a row
+    // somebody else had scored, un-versioning a live score and
+    // defeating invalidation-by-version entirely.
+    const { db } = freshDb()
+    const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
+    const datasetId = seededDatasetId(0)
+
+    await upsertEventDatasetLink(db, {
+      eventId,
+      datasetId,
+      matchScore: 0.8,
+      source: 'matcher',
+      scorerVersion: 'stamped',
+    })
+    // A later upsert that carries no version at all.
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.8, source: 'matcher' })
+
+    expect((await listLinksForEvent(db, eventId))[0].scorer_version).toBe('stamped')
+  })
+
+  it('a re-score refreshes the version without disturbing status or provenance', async () => {
+    const { db } = freshDb()
+    const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
+    const datasetId = seededDatasetId(0)
+
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.6, source: 'matcher', scorerVersion: 'old' })
+    await setLinkStatus(db, eventId, datasetId, 'approved', 'PUB1')
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.82, source: 'matcher', scorerVersion: 'new' })
+
+    const link = (await listLinksForEvent(db, eventId))[0]
+    expect(link.status).toBe('approved')
+    expect(link.source).toBe('matcher')
+    expect(link.scorer_version).toBe('new')
+    expect(link.match_score).toBeCloseTo(0.82)
   })
 })
 
@@ -248,6 +406,7 @@ describe('event_dataset_links', () => {
       datasetId,
       matchScore: 0.82,
       signals: { geo: 0.9, temporal: 0.7, semantic: null },
+      source: 'matcher',
     })
 
     const forEvent = await listLinksForEvent(db, eventId)
@@ -266,8 +425,8 @@ describe('event_dataset_links', () => {
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
     const datasetId = seededDatasetId(0)
 
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.4 })
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.95 })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.4 , source: 'matcher' })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.95 , source: 'matcher' })
 
     const links = await listLinksForEvent(db, eventId)
     expect(links).toHaveLength(1)
@@ -279,12 +438,12 @@ describe('event_dataset_links', () => {
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
     const datasetId = seededDatasetId(0)
 
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.4 })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.4 , source: 'matcher' })
     await setLinkStatus(db, eventId, datasetId, 'approved', 'PUB1', '2026-06-11T00:00:00.000Z')
 
     // Matcher re-run on an ingest refresh: same status argument the
     // matcher passes ('proposed'), a new score.
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.95, status: 'proposed' })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.95, status: 'proposed' , source: 'matcher' })
 
     const [link] = await listLinksForEvent(db, eventId)
     expect(link.status).toBe('approved') // curator decision survived
@@ -296,7 +455,7 @@ describe('event_dataset_links', () => {
     const { db } = freshDb()
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
     const datasetId = seededDatasetId(1)
-    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.6 })
+    await upsertEventDatasetLink(db, { eventId, datasetId, matchScore: 0.6 , source: 'matcher' })
 
     expect(await listLinksForDataset(db, datasetId, { status: 'approved' })).toHaveLength(0)
     await setLinkStatus(db, eventId, datasetId, 'approved', 'PUB1', '2026-06-11T00:00:00.000Z')
@@ -311,7 +470,7 @@ describe('event_dataset_links', () => {
     const { db } = freshDb()
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
     const datasetId = seededDatasetId(0)
-    await upsertEventDatasetLink(db, { eventId, datasetId })
+    await upsertEventDatasetLink(db, { eventId, datasetId , source: 'matcher' })
 
     await setLinkStatus(db, eventId, datasetId, 'approved', 'PUB1')
     await setLinkStatus(db, eventId, datasetId, 'rejected', 'PUB1')
@@ -327,7 +486,7 @@ describe('ON DELETE CASCADE', () => {
   it('deleting an event clears its links and decorations', async () => {
     const { sqlite, db } = freshDb()
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
-    await upsertEventDatasetLink(db, { eventId, datasetId: seededDatasetId(0) })
+    await upsertEventDatasetLink(db, { eventId, datasetId: seededDatasetId(0) , source: 'matcher' })
 
     sqlite.prepare('DELETE FROM current_events WHERE id = ?').run(eventId)
 
@@ -341,7 +500,7 @@ describe('ON DELETE CASCADE', () => {
     const { sqlite, db } = freshDb()
     const { id: eventId } = await insertCurrentEvent(db, sampleEvent())
     const datasetId = seededDatasetId(0)
-    await upsertEventDatasetLink(db, { eventId, datasetId })
+    await upsertEventDatasetLink(db, { eventId, datasetId , source: 'matcher' })
 
     sqlite.prepare('DELETE FROM datasets WHERE id = ?').run(datasetId)
 
@@ -453,8 +612,8 @@ describe('bulk review-queue reads', () => {
     const { db } = freshDb()
     const a = await insertCurrentEvent(db, { ...sampleEvent(), title: 'A', keywords: ['hurricane'] })
     const b = await insertCurrentEvent(db, { ...sampleEvent(), title: 'B', categories: {}, keywords: [] })
-    await upsertEventDatasetLink(db, { eventId: a.id, datasetId: seededDatasetId(0), matchScore: 0.9 })
-    await upsertEventDatasetLink(db, { eventId: a.id, datasetId: seededDatasetId(1), matchScore: 0.5 })
+    await upsertEventDatasetLink(db, { eventId: a.id, datasetId: seededDatasetId(0), matchScore: 0.9 , source: 'matcher' })
+    await upsertEventDatasetLink(db, { eventId: a.id, datasetId: seededDatasetId(1), matchScore: 0.5 , source: 'matcher' })
 
     const links = await listLinksForEvents(db, [a.id, b.id])
     expect(links.get(a.id)!.map(l => l.dataset_id)).toEqual([seededDatasetId(0), seededDatasetId(1)]) // score order
@@ -464,6 +623,27 @@ describe('bulk review-queue reads', () => {
     expect(dec.get(a.id)!.keywords).toEqual(['hurricane'])
     expect(dec.get(a.id)!.categories).toEqual({ Theme: ['Hazards', 'Storms'], Region: ['Atlantic'] })
     expect(dec.get(b.id)).toEqual({ categories: {}, keywords: [] })
+  })
+
+  // A facet is free text on the create body. Named after an
+  // Object.prototype member, it made both reads throw — the single
+  // read inside ingest's matcher pass, and the bulk read behind the
+  // review queue, which then failed for every reviewer.
+  it('reads facets named after Object.prototype members', async () => {
+    const { db } = freshDb()
+    // Parsed rather than written as a literal: `{ __proto__: [...] }`
+    // in source sets the prototype instead of making a key.
+    const categories = JSON.parse('{"toString":["a"],"__proto__":["b"],"Theme":["Storms"]}') as Record<string, string[]>
+    const { id } = await insertCurrentEvent(db, { ...sampleEvent(), categories })
+    const expected = JSON.parse('{"Theme":["Storms"],"__proto__":["b"],"toString":["a"]}')
+
+    const single = await getEventDecorations(db, id)
+    expect(Object.keys(single.categories)).toEqual(['Theme', '__proto__', 'toString'])
+    expect(single.categories).toEqual(expected)
+
+    const bulk = await getDecorationsForEvents(db, [id])
+    expect(Object.keys(bulk.get(id)!.categories)).toEqual(['Theme', '__proto__', 'toString'])
+    expect(bulk.get(id)!.categories).toEqual(expected)
   })
 })
 
@@ -481,7 +661,7 @@ describe('getFeaturedEvent', () => {
       ...sampleEvent(),
       publishedAt: opts.publishedAt ?? '2026-06-20T00:00:00.000Z',
     })
-    await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 })
+    await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 , source: 'matcher' })
     if (opts.approveEvent ?? true) await setEventStatus(db, id, 'approved', 'PUB1')
     if (opts.approveLink ?? true) await setLinkStatus(db, id, datasetId, 'approved', 'PUB1')
     return id
@@ -555,7 +735,7 @@ describe('listPublicEvents', () => {
       publishedAt: opts.publishedAt ?? '2026-06-20T00:00:00.000Z',
       geometry: opts.geometry,
     })
-    await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 })
+    await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 , source: 'matcher' })
     if (opts.approveEvent ?? true) await setEventStatus(db, id, 'approved', 'PUB1')
     if (opts.approveLink ?? true) await setLinkStatus(db, id, datasetId, 'approved', 'PUB1')
     return id
@@ -607,7 +787,7 @@ describe('listPublicEvents', () => {
     ): Promise<string> {
       const datasetId = seededDatasetId(opts.datasetIndex ?? 0)
       const { id } = await insertCurrentEvent(db, { ...sampleEvent(), publishedAt: opts.publishedAt ?? '2026-06-20T00:00:00.000Z' })
-      await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 })
+      await upsertEventDatasetLink(db, { eventId: id, datasetId, matchScore: 0.9 , source: 'matcher' })
       if (opts.approveEvent ?? true) await setEventStatus(db, id, 'approved', 'PUB1')
       if (opts.approveLink ?? true) await setLinkStatus(db, id, datasetId, 'approved', 'PUB1')
       return id

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * GET /api/v1/tours
  *
@@ -37,7 +40,7 @@
 import type { CatalogEnv } from './_lib/env'
 import { getEffectiveFeatures } from './_lib/node-settings-store'
 import { listPublicTours, type TourRow } from './_lib/tour-mutations'
-import { resolveAssetRefStrict } from './_lib/r2-public-url'
+import { resolveAssetRefStrict, resolveServableAssetUrl } from './_lib/r2-public-url'
 
 const CONTENT_TYPE = 'application/json; charset=utf-8'
 const CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=300'
@@ -87,7 +90,7 @@ function serializeTour(env: CatalogEnv, row: TourRow): PublicTourListItem {
     title: row.title,
     description: row.description,
     tour_json_url: resolveAssetRefStrict(env, row.tour_json_ref),
-    thumbnail_url: resolveAssetRefStrict(env, row.thumbnail_ref),
+    thumbnail_url: resolveServableAssetUrl(env, row.thumbnail_ref),
     visibility: row.visibility,
     schema_version: row.schema_version,
     created_at: row.created_at,

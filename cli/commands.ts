@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Command implementations for the `terraviz` CLI.
  *
@@ -695,7 +698,9 @@ Commands:
   publish <metadata.json> [--draft-only]
                                       Create a draft and (unless --draft-only)
                                       flip it to published
-  update <id> <metadata.json>         Patch dataset metadata
+  update <id> <metadata.json>         Patch dataset metadata. In a metadata
+                                      file, "data_notice_id": "none" marks
+                                      the dataset No notice
   retract <id>                        Retract a dataset
   preview <id> [--ttl=<seconds>]      Mint a short-lived preview URL
 
@@ -712,7 +717,7 @@ Commands:
   tour preview <id> [--ttl=<seconds>] Mint a short-lived preview URL
 
   init-node --display-name=<name> --base-url=<url> [--contact=<email>]
-            [--description=<text>]
+            [--description=<text> | --clear-description] [--clear-contact]
             [--public-key=<ed25519:...> | --public-key-file=<path>]
                                       Provision (or update) this node's identity
                                       row on the deploy. Run ONCE before
@@ -724,13 +729,57 @@ Commands:
                                       default; the key is required on first
                                       provision. Needs an admin or service-token
                                       auth (the same token import-snapshot uses).
+                                      --description is intended public metadata
+                                      for the future STAC Catalog (max 2048 chars).
+                                      No secrets or internal prose. This release
+                                      does not publish it; review existing values
+                                      before upgrading to one that does.
+                                      Omitting --description or --contact preserves
+                                      stored values. Use --clear-description or
+                                      --clear-contact to clear explicitly.
+                                      Upgrade the server first; see SELF_HOSTING Phase 9.1.
 
-  import-snapshot [--list=<path>] [--enriched=<path>] [--dry-run]
+  metadata-audit <catalog-export.json> [--strict]
+                                      Offline JSON readiness census of canonical
+                                      enriched D1 rows (not public WireDataset).
+                                      Join workflow ownership and persisted item
+                                      identities in the export when applicable.
+                                      No credentials, database, or network reads.
+                                      Candidates only, not STAC validation.
+                                      --strict exits 1 for excluded/unresolved;
+                                      invalid input exits 2. Always prints JSON.
+  metadata-audit --snapshot [--list=<path>] [--enriched=<path>]
+                 [--crosswalk=<path>] [--strict]
+                                      Map local committed SOS JSON + crosswalk.
+                                      No invented D1 identity; not a deployed
+                                      catalog census. Defaults: public/assets.
+
+  import-snapshot [--list=<path>] [--enriched=<path>] [--crosswalk=<path>]
+                  [--data-notice=<id|none>] [--dry-run]
                                       One-shot bulk import of the legacy SOS
                                       catalog snapshot. Idempotent — re-running
                                       skips rows whose legacy_id is already
                                       published. Always run with --dry-run
                                       first to see the plan.
+                                      --data-notice gives every row it creates
+                                      that data notice, or No notice with
+                                      "none". A node with notices refuses to
+                                      publish undecided rows unless it shows
+                                      a default it can read on them, so
+                                      without the flag such a run is refused
+                                      before any row is created, and the
+                                      node's notices are listed. While the
+                                      node shows its default on undecided
+                                      rows, a service token (how this
+                                      command signs in) can't take it off or
+                                      replace it, so "none" or any notice
+                                      but the default is refused before any
+                                      row is created. Run without the flag
+                                      and have an admin assign the notice
+                                      you wanted afterwards.
+                                      --crosswalk defaults to the committed
+                                      public/assets/sos-enrichment-crosswalk.json
+                                      stable-ID mapping; no title fallback.
   import-snapshot --reindex [--dry-run]
                                       Walk every published dataset and re-enqueue
                                       its embed job. Use after wiring up

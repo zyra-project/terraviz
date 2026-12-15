@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Shared dataset create / edit form.
  *
@@ -19,7 +22,7 @@
  * save redirect differ.
  */
 
-import { t, type MessageKey } from '../../../i18n'
+import { interpolate, t, type MessageKey } from '../../../i18n'
 import {
   clearWarmupFlag,
   handleSessionError,
@@ -35,9 +38,20 @@ import {
   type AuxAssetKind,
 } from './asset-uploader'
 import { renderMarkdown } from '../../../services/markdownRenderer'
-import type { PublisherDatasetDetail } from '../types'
+import type { DataNoticeEntry, PublisherDatasetDetail } from '../types'
+import { dataNoticeChoiceOf } from '../types'
+import {
+  entryAsNotice,
+  fetchDataNoticeLibrary,
+  noticeShownFor,
+  roleMayChangeNotice,
+  undecidedShows,
+  type DataNoticeLibrary,
+} from '../data-notice-library'
+import { createNoticePreview, type NoticePreview } from './data-notice-card'
 import type { DatasetOverlayOptions } from '../../../types'
 import { parseColorScale, RENDER_ENCODING_DATA_LUMA } from '../../../types/color-scale'
+import { toDisplayUnits } from '../../../types/unit-scale'
 import { ROUTE_CHANGE_START_EVENT } from '../router'
 
 export type DatasetFormMode = 'create' | 'edit'
@@ -75,6 +89,11 @@ export interface DatasetFormOptions {
   /** History-API SPA navigation for the post-save redirect.
    *  Tests stub it to assert on the destination URL. */
   routerNavigate?: (path: string) => void
+  /** Fetch seam for the data-notice library read (the library, the
+   *  node's options and `/me`), kept apart from `fetchFn` so the save
+   *  path's call-count assertions never see it. Defaults to the
+   *  library module's own (`data-notice-library.ts`). */
+  noticeFetchFn?: typeof fetch
 }
 
 const CREATE_ENDPOINT = '/api/v1/publish/datasets'
@@ -104,6 +123,39 @@ interface FormState {
    *  the manual input is the create-mode + external fallback. */
   thumbnailRef: string
   legendRef: string
+  /**
+   * Whether this dataset's video encodes *data* rather than a picture —
+   * luma is the normalised value, and `colorScale` says how to read it
+   * back (`src/types/color-scale.ts`).
+   *
+   * A boolean rather than the raw `render_encoding` string because the
+   * server accepts exactly one value, `data-luma`, and rejects anything
+   * else; a text input could only ever produce typos.
+   *
+   * This must be set **before** the video transcodes. `transcode-from
+   * -dispatch` reads `render_encoding` off the row to choose the
+   * rendition ladder and a nearest-neighbour scaler; a picture-mode
+   * transcode uses bicubic, which interpolates across the nodata
+   * boundary and invents values that were never measured. Ticking the
+   * box afterwards relabels the row without re-encoding the bytes.
+   */
+  dataEncoded: boolean
+  /** What the row said when the form loaded. Distinguishes "never was
+   *  data-encoded" from "was, and the user just turned it off" — only
+   *  the second needs an explicit null on the wire to clear the
+   *  columns, and sending one on every create would put a pair of
+   *  nulls in the body of every picture dataset ever published. */
+  dataEncodedWasSet: boolean
+  /** The sidecar as the row last had it. Paired with
+   *  `dataEncodedWasSet` to tell "the form differs from the row" from
+   *  "the form differs from its defaults" — only the first blocks an
+   *  edit-mode upload. */
+  savedColorScale: string
+  /** The `color_scale` JSON sidecar, held as text so an invalid paste
+   *  is still visible and editable rather than being silently dropped.
+   *  Validated through `parseColorScale` — the same fail-closed parser
+   *  the server and the renderer use. */
+  colorScale: string
   /** Resolved public URL of the dataset's own data (edit mode), used
    *  as the globe-thumbnail generator's auto source for image
    *  datasets. Empty when absent / unresolvable. */
@@ -194,6 +246,20 @@ interface FormState {
   /** Status + body captured for `server`-kind errors so the error
    *  card can disclose them. Operator-debugging affordance. */
   topLevelErrorDetails: ErrorCardDetails
+  /** The data-notice choice the select holds: a library entry's id,
+   *  `none` (*No notice*) or `undecided` (nobody has chosen;
+   *  `docs/DATA_DISCLAIMER_PLAN.md`, Phase 1c). */
+  noticeChoice: string
+  /** The choice as the row last had it (`undecided` for a new
+   *  dataset). The form sends `data_notice_id` only when the select
+   *  differs from this: a read gives an undecided dataset `null`, and
+   *  `null` sent back takes off a notice another admin assigned since
+   *  the form loaded (the follow-ups 1a leaves for 1c). */
+  noticeChoiceSaved: string
+  /** The node's library, options and the caller's role, once read.
+   *  Null until then, and for good on a node without notices: the
+   *  field appears only once the library holds an entry. */
+  noticeLibrary: DataNoticeLibrary | null
 }
 
 const FORMATS: ReadonlyArray<{ value: string; labelKey: FormatLabelKey }> = [
@@ -289,19 +355,25 @@ const FORM_SECTIONS: ReadonlyArray<{
 
 /** Map a server validation-error field to the section that holds it,
  *  so a failed save can jump the stepper to the offending field
- *  (otherwise an error in a hidden section is invisible). */
-function sectionForField(field: string): string {
+ *  (otherwise an error in a hidden section is invisible). `metadata`
+ *  (a `concurrent_update` from the metadata validation) names no one
+ *  field, so it stays in the summary above the sections. */
+function sectionForField(field: string): string | null {
   if (field === 'abstract') return 'ds-section-abstract'
-  if (field === 'thumbnail_ref' || field === 'legend_ref') return 'ds-section-media'
+  if (field === 'data_notice_id') return 'ds-section-licensing'
+  if (field === 'thumbnail_ref' || field === 'legend_ref'
+      || field === 'render_encoding' || field === 'color_scale') {
+    return 'ds-section-media'
+  }
   if (field.startsWith('license') || field === 'attribution_text' || field === 'rights_holder' || field === 'doi' || field === 'citation_text') {
     return 'ds-section-licensing'
   }
-  if (field === 'start_time' || field === 'end_time' || field === 'period' || field.startsWith('bounding_box') || field === 'lon_origin' || field === 'celestial_body' || field === 'radius_mi') {
+  if (field === 'start_time' || field === 'end_time' || field === 'period' || field.startsWith('bounding_box') || field === 'lon_origin' || field === 'celestial_body' || field === 'radius_mi' || field === 'playback_fps') {
     return 'ds-section-timespace'
   }
   if (field === 'keywords' || field === 'tags') return 'ds-section-categorization'
-  // title / slug / format / visibility / data_ref / organization.
-  return 'ds-section-identity'
+  if (['title', 'slug', 'format', 'visibility', 'data_ref', 'organization'].includes(field)) return 'ds-section-identity'
+  return null
 }
 
 /** Left-rail section nav. The form is a stepper — clicking a section
@@ -326,10 +398,27 @@ function buildSectionNav(activeSection: string, onSelect: (id: string) => void):
   return nav
 }
 
-/** The five publish-readiness requirements and whether the current
- *  form state satisfies each — the same fields `validateForPublish`
- *  enforces server-side, surfaced as a live checklist. */
+/** The publish-readiness requirements and whether the current form
+ *  state satisfies each — the same rules `validateForPublish` enforces
+ *  server-side, surfaced as a live checklist. The data-notice item
+ *  appears only on a node whose library holds an entry, where a
+ *  dataset may not publish undecided unless the node shows its default
+ *  on undecided datasets (the server enforces it either way). */
 function readinessItems(state: FormState): Array<{ labelKey: string; ready: boolean }> {
+  const library = state.noticeLibrary
+  const noticeItem =
+    library && library.notices.length > 0
+      ? [
+          {
+            labelKey: 'publisher.datasetForm.readiness.dataNotice',
+            // The server's rule: No notice, or a choice that shows
+            // visitors an entry they can read. An undecided dataset
+            // counts by the default it shows; an entry the library
+            // cannot read counts as showing nothing.
+            ready: state.noticeChoice === 'none' || isReadable(noticeShownFor(state.noticeChoice, library)),
+          },
+        ]
+      : []
   return [
     { labelKey: 'publisher.datasetForm.readiness.title', ready: state.title.trim() !== '' },
     { labelKey: 'publisher.datasetForm.readiness.format', ready: state.format.trim() !== '' },
@@ -339,7 +428,12 @@ function readinessItems(state: FormState): Array<{ labelKey: string; ready: bool
       labelKey: 'publisher.datasetForm.readiness.license',
       ready: state.licenseSpdx.trim() !== '' || state.licenseStatement.trim() !== '',
     },
+    ...noticeItem,
   ]
+}
+
+function isReadable(entry: DataNoticeEntry | null): boolean {
+  return entry !== null && entry.problem !== 'unreadable'
 }
 
 /** Left-rail "Publish readiness" checklist. */
@@ -1416,6 +1510,191 @@ function licensingCard(state: FormState, update: () => void): HTMLElement {
   return card
 }
 
+/**
+ * The *Data notice* select in *Licensing & attribution*
+ * (`docs/DATA_DISCLAIMER_PLAN.md` §Publisher portal): *No notice* plus
+ * each library entry, with what visitors will see previewed beneath in
+ * the public app's own strip. Null on a node whose library is empty.
+ *
+ * - **Undecided** is offered only while the dataset is undecided: no
+ *   write can make a dataset undecided again.
+ * - **An author** cannot take a notice off a dataset that shows one
+ *   (its assigned notice, or the default an undecided dataset shows),
+ *   nor change it to another entry (question 18), so *No notice* and
+ *   every other entry are disabled there and the help says why. The
+ *   notice it shows stays open, since choosing it changes nothing
+ *   visitors see. The server decides; an unknown role disables nothing.
+ * - **An entry the library cannot read** shows visitors nothing, so it
+ *   cannot be chosen, unless the dataset already holds it.
+ * - **The refusals** arrive on `data_notice_id`: `forbidden` (taking a
+ *   notice off or replacing it) and `concurrent_update`, where the form
+ *   offers to save again rather than reload, since the race was in the
+ *   server's own read and a reload would discard the edit.
+ */
+/** The notice field's *Save again*, which goes once its save lands:
+ *  focus then moves to the field's select rather than to the page. */
+const DATA_NOTICE_SAVE_AGAIN_ID = 'dataset-data-notice-save-again'
+
+function dataNoticeField(
+  state: FormState,
+  previewStrip: () => NoticePreview,
+  /** Paints this field and the readiness rail again, in place. */
+  repaint: () => void,
+  saveAgain: () => void,
+): HTMLElement | null {
+  const library = state.noticeLibrary
+  if (!library || library.notices.length === 0) return null
+  const id = 'dataset-data-notice'
+  const wrap = document.createElement('div')
+  wrap.className = 'publisher-form-field publisher-form-notice'
+
+  const label = document.createElement('label')
+  label.className = 'publisher-form-label'
+  label.htmlFor = id
+  label.textContent = t('publisher.datasetForm.field.dataNotice')
+  wrap.appendChild(label)
+
+  // What visitors saw before this save: the change gate's question.
+  const shownBefore = noticeShownFor(state.noticeChoiceSaved, library)
+  const authorBlocked =
+    library.role != null && !roleMayChangeNotice(library.role) && shownBefore !== null
+
+  const select = document.createElement('select')
+  select.id = id
+  select.className = 'publisher-form-input'
+  const addOption = (value: string, text: string, disabled = false, lang = ''): void => {
+    const option = document.createElement('option')
+    option.value = value
+    option.textContent = text
+    option.disabled = disabled && value !== state.noticeChoice
+    // An entry's label is the operator's own words, in the notice's
+    // language; only a bare label carries it, since a wrapped one is
+    // part portal copy.
+    if (lang) option.lang = lang
+    select.appendChild(option)
+  }
+  if (state.noticeChoiceSaved === 'undecided' || state.noticeChoice === 'undecided') {
+    addOption(
+      'undecided',
+      undecidedShows(library)
+        ? t('publisher.datasetForm.dataNotice.undecidedDefault')
+        : t('publisher.datasetForm.dataNotice.undecided'),
+    )
+  }
+  addOption('none', t('publisher.datasetForm.dataNotice.none'), authorBlocked)
+  for (const entry of library.notices) {
+    const unreadable = entry.problem === 'unreadable'
+    const bare = !unreadable && !entry.isDefault
+    addOption(
+      entry.id,
+      unreadable
+        ? t('publisher.datasetForm.dataNotice.unreadableEntry', { label: entry.label })
+        : entry.isDefault
+          ? t('publisher.datasetForm.dataNotice.defaultEntry', { label: entry.label })
+          : entry.label,
+      (unreadable && entry.id !== state.noticeChoiceSaved) || (authorBlocked && entry.id !== shownBefore?.id),
+      bare ? entry.lang : '',
+    )
+  }
+  select.value = state.noticeChoice
+  select.addEventListener('change', () => {
+    state.noticeChoice = select.value
+    // A new choice answers the refusal that stood on the old one, so
+    // its message goes rather than be said again as an alert on every
+    // arrow key. In place, not the whole form: the change fires on
+    // each arrow key in some browsers, and a whole-form repaint would
+    // say the error summary again too.
+    state.errors = state.errors.filter(e => e.field !== 'data_notice_id')
+    repaint()
+  })
+
+  const describedBy: string[] = [`${id}-help`]
+  const help = document.createElement('p')
+  help.id = `${id}-help`
+  help.className = 'publisher-form-help'
+  help.textContent = t('publisher.datasetForm.help.dataNotice')
+  if (authorBlocked) {
+    const why = document.createElement('p')
+    why.id = `${id}-why`
+    why.className = 'publisher-form-help'
+    why.textContent = t('publisher.datasetForm.dataNotice.authorCannotChange')
+    describedBy.push(why.id)
+    wrap.append(select, help, why)
+  } else {
+    wrap.append(select, help)
+  }
+
+  const error = findError(state.errors, 'data_notice_id')
+  if (error) {
+    select.setAttribute('aria-invalid', 'true')
+    // The message alone, not its Save again button, so the select's
+    // description is a sentence rather than a sentence plus a label.
+    describedBy.push(`${id}-err-message`)
+    const err = document.createElement('div')
+    err.id = `${id}-err`
+    err.className = 'publisher-form-error'
+    err.setAttribute('role', 'alert')
+    const message = document.createElement('p')
+    message.id = `${id}-err-message`
+    message.textContent =
+      error.code === 'concurrent_update'
+        ? t('publisher.datasetForm.dataNotice.concurrentUpdate')
+        : error.code === 'forbidden'
+          ? t('publisher.datasetForm.dataNotice.forbiddenChange')
+          : error.message
+    err.appendChild(message)
+    if (error.code === 'concurrent_update') {
+      const again = document.createElement('button')
+      again.type = 'button'
+      // An id, so the repaint the save starts keeps focus on it; and
+      // never `disabled`, which would drop focus from it mid-save.
+      again.id = DATA_NOTICE_SAVE_AGAIN_ID
+      again.className = 'publisher-button publisher-button-secondary publisher-form-notice-save-again'
+      again.textContent = t('publisher.datasetForm.dataNotice.saveAgain')
+      if (state.isSaving) again.setAttribute('aria-disabled', 'true')
+      again.addEventListener('click', () => {
+        if (state.isSaving) return
+        saveAgain()
+      })
+      err.appendChild(again)
+    }
+    wrap.appendChild(err)
+  }
+  // Most pressing first (the refusal, then why choices are closed,
+  // then the general help): VoiceOver reads a description as a delayed
+  // hint, and not at all with hints off, so the end may go unheard.
+  select.setAttribute('aria-describedby', [...describedBy].reverse().join(' '))
+
+  // What visitors will see: the strip itself, or a sentence saying
+  // there is nothing to see.
+  // The heading names the group, so a screen reader entering the
+  // strip hears whose preview it is.
+  const shown = noticeShownFor(state.noticeChoice, library)
+  const group = document.createElement('div')
+  group.className = 'publisher-form-notice-preview'
+  group.setAttribute('role', 'group')
+  group.setAttribute('aria-labelledby', `${id}-preview-heading`)
+  const previewHeading = document.createElement('p')
+  previewHeading.id = `${id}-preview-heading`
+  previewHeading.className = 'publisher-form-notice-preview-heading'
+  previewHeading.textContent = t('publisher.datasetForm.dataNotice.previewHeading')
+  group.appendChild(previewHeading)
+  if (isReadable(shown)) {
+    const preview = previewStrip()
+    preview.show(entryAsNotice(shown!), state.title.trim() || t('publisher.datasetForm.dataNotice.untitled'))
+    group.appendChild(preview.element)
+  } else {
+    const nothing = document.createElement('p')
+    nothing.className = 'publisher-form-help publisher-form-notice-preview-none'
+    nothing.textContent = shown
+      ? t('publisher.datasetForm.dataNotice.previewUnreadable')
+      : t('publisher.datasetForm.dataNotice.previewNone')
+    group.appendChild(nothing)
+  }
+  wrap.appendChild(group)
+  return wrap
+}
+
 interface RenderContext {
   mode: DatasetFormMode
   /** Existing dataset id (edit mode). Used to build the PUT URL
@@ -1476,6 +1755,9 @@ interface RenderContext {
     disposed: boolean
     uploader?: HTMLElement
     uploaderFormat?: string
+    /** Data-encoding flag the cached uploader was built with — part
+     *  of the cache key for the reason `uploaderFormat` is. */
+    uploaderDataEncoded?: boolean
     /** Cached auxiliary-asset uploader subtrees (thumbnail /
      *  legend), preserved across parent re-renders so an in-flight
      *  image upload isn't torn down when an unrelated field change
@@ -1484,6 +1766,16 @@ interface RenderContext {
      *  so there's no `*Format` companion the way `data` has. */
     thumbnailUploader?: HTMLElement
     legendUploader?: HTMLElement
+    /** The data-notice preview strip, built the first time the field
+     *  shows one and kept for the mount, so a re-render keeps whether
+     *  it is open (`dataNoticeField`). */
+    noticePreview?: NoticePreview
+    /** Paints the data-notice field and the readiness checklist into
+     *  the current render in place, leaving every other control alone.
+     *  Set by each `renderForm`, so it holds that render's closures;
+     *  the library read calls it when it lands, so a field the user is
+     *  typing in is never rebuilt under them. */
+    paintNotice?: () => void
     /** Single-flight latch for the create-form draft mint. Holds the
      *  in-flight (or resolved) `ensureDraftId` promise so concurrent
      *  first-file picks across the data / thumbnail / legend slots
@@ -1687,6 +1979,178 @@ function thumbnailDataSourceUrl(state: FormState): string | null {
 }
 
 /**
+ * How the dataset's video should be interpreted: a picture, or data
+ * where luma *is* the value.
+ *
+ * Rendered above the upload control, and that placement is the point.
+ * `transcode-from-dispatch` reads `render_encoding` off the row when it
+ * fires, and uses it to pick both the rendition ladder and a
+ * nearest-neighbour scaler. A picture-mode transcode scales bicubic,
+ * interpolating across the nodata boundary and inventing values that
+ * were never measured — so ticking this box after the upload relabels
+ * the row without re-encoding the bytes, and produces a dataset that
+ * claims to carry values it has already lost.
+ *
+ * The sidecar is validated here through `parseColorScale`, the same
+ * fail-closed parser the server and the renderer use, so a malformed
+ * paste is caught while it is still on screen rather than on submit.
+ */
+function dataEncodingFieldset(state: FormState, update: () => void): HTMLElement {
+  const fieldset = document.createElement('fieldset')
+  fieldset.className = 'publisher-form-fieldset'
+
+  const legend = document.createElement('legend')
+  legend.textContent = t('publisher.datasetForm.encoding.legend')
+  fieldset.appendChild(legend)
+
+  const toggleWrap = el('div', { className: 'publisher-form-check' })
+  const toggle = document.createElement('input')
+  toggle.type = 'checkbox'
+  toggle.id = 'dataset-data-encoded'
+  toggle.checked = state.dataEncoded
+  toggle.addEventListener('change', () => {
+    state.dataEncoded = toggle.checked
+    // Re-render: the sidecar field only exists while this is on, and
+    // the upload control's disabled state depends on both.
+    update()
+  })
+  const toggleLabel = document.createElement('label')
+  toggleLabel.htmlFor = toggle.id
+  toggleLabel.textContent = t('publisher.datasetForm.encoding.dataEncodedLabel')
+  toggleWrap.appendChild(toggle)
+  toggleWrap.appendChild(toggleLabel)
+  fieldset.appendChild(toggleWrap)
+
+  const help = el('p', {
+    className: 'publisher-form-help',
+    textContent: t('publisher.datasetForm.encoding.dataEncodedHelp'),
+  })
+  fieldset.appendChild(help)
+
+  if (!state.dataEncoded) return fieldset
+
+  const wrap = el('div', { className: 'publisher-form-field' })
+  const label = document.createElement('label')
+  label.htmlFor = 'dataset-color-scale'
+  label.textContent = t('publisher.datasetForm.encoding.colorScaleLabel')
+  wrap.appendChild(label)
+
+  const textarea = document.createElement('textarea')
+  textarea.id = 'dataset-color-scale'
+  textarea.className = 'publisher-form-textarea'
+  textarea.rows = 10
+  textarea.placeholder = t('publisher.datasetForm.encoding.colorScalePlaceholder')
+  textarea.value = state.colorScale
+  wrap.appendChild(textarea)
+
+  // Live feedback, updated in place rather than through `update()`:
+  // re-rendering the form on every keystroke would move focus out of
+  // the textarea mid-paste.
+  const status = el('p', { className: 'publisher-form-help' })
+  const paint = (): void => {
+    const raw = textarea.value.trim()
+    if (!raw) {
+      status.className = 'publisher-form-error'
+      status.textContent = t('publisher.datasetForm.encoding.colorScaleRequired')
+      return
+    }
+    const parsed = parseColorScale(raw)
+    if (!parsed) {
+      status.className = 'publisher-form-error'
+      status.textContent = t('publisher.datasetForm.encoding.colorScaleInvalid')
+      return
+    }
+    status.className = 'publisher-form-help'
+    let text = interpolate(t('publisher.datasetForm.encoding.colorScaleValid'), {
+      vmin: String(parsed.vmin),
+      vmax: String(parsed.vmax),
+      units: parsed.units ?? '—', // i18n-exempt: an em dash placeholder, not a word
+      stops: String(parsed.stops.length),
+    })
+    // A range like `0` to `2e-7 kg m-3` is restated for viewers as `0`
+    // to `200 µg m-3`, and the publisher should find that out here
+    // rather than from the live globe. Saying it only when it happens
+    // keeps the common case a single line.
+    const readable = toDisplayUnits(parsed)
+    if (readable.sourceUnits) {
+      text += ` ${interpolate(t('publisher.datasetForm.encoding.colorScaleReadable'), {
+        vmin: String(readable.vmin),
+        vmax: String(readable.vmax),
+        units: readable.units ?? '',
+      })}`
+    }
+    status.textContent = text
+  }
+  // Validity at render time. The upload gate was decided against this
+  // value, so when editing flips it the form has to re-render or the
+  // uploader stays hidden after a *valid* sidecar is pasted — visible
+  // as "I fixed it and nothing happened".
+  const blockedAtRender = dataEncodingBlocksUpload(state)
+  textarea.addEventListener('input', () => {
+    state.colorScale = textarea.value
+    // Paint only: a re-render on every keystroke moves focus out of the
+    // textarea mid-paste.
+    paint()
+  })
+  textarea.addEventListener('change', () => {
+    state.colorScale = textarea.value
+    // On blur, reconcile. Re-rendering here is safe — focus has already
+    // left the field — and it is the point at which the uploader should
+    // appear or disappear.
+    if (dataEncodingBlocksUpload(state) !== blockedAtRender) {
+      update()
+      return
+    }
+    paint()
+  })
+  paint()
+  wrap.appendChild(status)
+
+  const serverError = findError(state.errors, 'color_scale')
+    ?? findError(state.errors, 'render_encoding')
+  if (serverError) {
+    wrap.appendChild(el('p', {
+      className: 'publisher-form-error',
+      textContent: serverError.message,
+    }))
+  }
+
+  fieldset.appendChild(wrap)
+  return fieldset
+}
+
+/** Whether the data upload may proceed. A dataset marked data-encoded
+ *  without a readable sidecar would transcode with the right scaler and
+ *  then arrive at the globe with nothing to interpret it, so the upload
+ *  waits for the sidecar rather than producing a half-configured row. */
+function dataEncodingBlocksUpload(state: FormState): boolean {
+  return state.dataEncoded && parseColorScale(state.colorScale.trim()) === null
+}
+
+/**
+ * Whether the encoding choice on screen has yet to reach the row.
+ *
+ * This is the difference that matters, and validating the in-memory
+ * sidecar alone missed it. The transcode reads `render_encoding` from
+ * the *row*, and an edit-mode uploader is handed the existing dataset
+ * id — `ensureId` in `asset-uploader.ts` returns it without ever
+ * calling `ensureDatasetId`, so nothing persists on the way to the
+ * upload. A publisher could therefore tick the box, paste a valid
+ * sidecar, upload before pressing Save, and get the bicubic picture
+ * encode the whole guard exists to prevent. Unticking has the mirror
+ * problem: the row still says data-luma and a picture is scaled with
+ * the nearest-neighbour path.
+ *
+ * Create mode is exempt because `ensureDraftId` calls `persistDataset`
+ * before handing back an id, so the pair is already on the row by the
+ * time the upload starts.
+ */
+function dataEncodingUnsaved(state: FormState): boolean {
+  if (state.dataEncoded !== state.dataEncodedWasSet) return true
+  return state.dataEncoded && state.colorScale.trim() !== state.savedColorScale.trim()
+}
+
+/**
  * Media card — the thumbnail + legend auxiliary images. Both feed
  * the public catalog: `thumbnail_ref` is the browse-card image,
  * `legend_ref` the colour-scale legend shown alongside the loaded
@@ -1781,6 +2245,21 @@ function renderForm(
 
   if (state.topLevelError) {
     shell.appendChild(renderTopLevelError(state.topLevelError, state.topLevelErrorDetails))
+  }
+
+  if (state.errors.length > 0) {
+    const summary = el('div', { className: 'publisher-form-error publisher-form-error-summary' })
+    summary.setAttribute('role', 'alert')
+    summary.setAttribute('aria-labelledby', 'dataset-validation-heading')
+    summary.tabIndex = -1
+    summary.style.overflowWrap = 'anywhere'
+    const heading = el('strong', { textContent: t('publisher.api.fallbackError.validationFailed') })
+    heading.id = 'dataset-validation-heading'
+    summary.appendChild(heading)
+    const messages = el('ul')
+    for (const error of state.errors) messages.appendChild(el('li', { textContent: error.message }))
+    summary.appendChild(messages)
+    shell.appendChild(summary)
   }
 
   // Two-column layout: a sticky left rail (section nav + publish
@@ -2011,6 +2490,25 @@ function renderForm(
     label.className = 'publisher-field-label'
     label.textContent = t('publisher.datasetForm.field.dataRef')
     uploaderWrap.appendChild(label)
+    // Hold the upload until the sidecar is readable. The transcode
+    // consults `render_encoding` when it fires, so bytes uploaded now
+    // would be scaled as a picture and arrive at the globe having
+    // already lost the values the row would then claim to carry. A
+    // warning would be the wrong shape here: it is dismissable, and
+    // the resulting dataset looks correct until someone reads a number
+    // off it.
+    // `scopedId` is the edit-mode marker: in create mode the uploader
+    // mints the row through `ensureDraftId`, which persists first.
+    const encodingUnsaved = Boolean(scopedId) && dataEncodingUnsaved(state)
+    const uploadBlocked = dataEncodingBlocksUpload(state) || encodingUnsaved
+    if (uploadBlocked) {
+      uploaderWrap.appendChild(el('p', {
+        className: 'publisher-form-error',
+        textContent: encodingUnsaved && !dataEncodingBlocksUpload(state)
+          ? t('publisher.datasetForm.encoding.uploadNeedsSave')
+          : t('publisher.datasetForm.encoding.uploadBlocked'),
+      }))
+    }
     // Reuse the previously-mounted uploader DOM across renders when
     // the format is unchanged — edit mode only. This preserves the
     // uploader's in-flight XHR / progress / promise chain so a parent
@@ -2021,10 +2519,18 @@ function renderForm(
     // fresh, id-bound uploader rather than reuse the placeholder. PR
     // #112 followup — dataset-form.ts:asset uploader subtree
     // preservation.
-    if (
+    if (uploadBlocked) {
+      // Deliberately not mounting the uploader at all, rather than
+      // disabling it: a mounted uploader caches itself on
+      // `ctx.lifecycle` and would survive into the next render.
+    } else if (
       scopedId &&
       ctx.lifecycle.uploader &&
-      ctx.lifecycle.uploaderFormat === state.format
+      ctx.lifecycle.uploaderFormat === state.format &&
+      // Keyed on the encoding too: the uploader bakes its transcode
+      // default in at construction, so a subtree cached before the row
+      // became data-encoded would keep offering the wrong one.
+      ctx.lifecycle.uploaderDataEncoded === state.dataEncoded
     ) {
       uploaderWrap.appendChild(ctx.lifecycle.uploader)
     } else {
@@ -2034,6 +2540,10 @@ function renderForm(
         ensureDatasetId: scopedId ? undefined : ctx.ensureDraftId,
         format: state.format,
         currentDataRef: state.dataRef || null,
+        // Safe to read the live toggle: `dataEncodingUnsaved` keeps the
+        // uploader unmounted until it matches the saved row, and the
+        // mint route gates on the saved `render_encoding` regardless.
+        dataEncoded: state.dataEncoded,
         navigate: ctx.navigate,
         fetchFn: ctx.fetchFn,
         sleep: ctx.sleep,
@@ -2042,6 +2552,7 @@ function renderForm(
       if (scopedId) {
         ctx.lifecycle.uploader = uploaderEl
         ctx.lifecycle.uploaderFormat = state.format
+        ctx.lifecycle.uploaderDataEncoded = state.dataEncoded
       }
       uploaderWrap.appendChild(uploaderEl)
     }
@@ -2087,10 +2598,36 @@ function renderForm(
   const mediaEl = mediaCard(content, state, ctx)
   mediaEl.id = 'ds-section-media'
   mediaEl.dataset.section = 'ds-section-media'
-  // Primary dataset-data upload leads the Media section (before the
-  // thumbnail + legend). Insert it right after the section heading.
-  mediaEl.insertBefore(dataUploadEl, mediaEl.children[1] ?? null)
+  // Encoding choice, then the primary dataset-data upload, both ahead
+  // of the thumbnail + legend. The order is load-bearing rather than
+  // cosmetic: the transcode reads `render_encoding` off the row when it
+  // fires, so the choice has to be made and saved before the bytes go
+  // up, and putting the control underneath the uploader would invite
+  // exactly the sequence that silently loses the values.
+  const encodingEl = dataEncodingFieldset(state, update)
+  mediaEl.insertBefore(encodingEl, mediaEl.children[1] ?? null)
+  mediaEl.insertBefore(dataUploadEl, encodingEl.nextSibling)
   const licensingEl = licensingCard(state, update)
+  const noticeField = (): HTMLElement | null =>
+    dataNoticeField(
+      state,
+      () => (ctx.lifecycle.noticePreview ??= createNoticePreview()),
+      () => ctx.lifecycle.paintNotice?.(),
+      () => void onSubmit(),
+    )
+  const noticeEl = noticeField()
+  if (noticeEl) licensingEl.appendChild(noticeEl)
+  ctx.lifecycle.paintNotice = () => {
+    // The select (or Save again) had focus: it goes back on it.
+    const keep = focusToKeep(licensingEl)
+    const fresh = noticeField()
+    const current = licensingEl.querySelector(':scope > .publisher-form-notice')
+    if (current && fresh) current.replaceWith(fresh)
+    else if (current) current.remove()
+    else if (fresh) licensingEl.appendChild(fresh)
+    rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+    if (keep) licensingEl.querySelector<HTMLElement>(`#${CSS.escape(keep)}`)?.focus()
+  }
   licensingEl.id = 'ds-section-licensing'
   licensingEl.dataset.section = 'ds-section-licensing'
   const timeEl = timeRangeCard(state)
@@ -2166,7 +2703,15 @@ function renderForm(
   // dataset-form.ts:disposed race.
   function update(): void {
     if (ctx.lifecycle.disposed) return
+    const keep = focusToKeep(content)
     renderForm(content, state, ctx)
+    if (!keep) return
+    const again =
+      content.querySelector<HTMLElement>(`#${CSS.escape(keep)}`) ??
+      // Save again is gone once its save lands: its field's select is
+      // where the admin was.
+      (keep === DATA_NOTICE_SAVE_AGAIN_ID ? content.querySelector<HTMLElement>('#dataset-data-notice') : null)
+    again?.focus()
   }
 
   /** Build the create/edit request body from the current form
@@ -2195,6 +2740,19 @@ function renderForm(
     setIfPresent('data_ref', state.dataRef)
     setIfPresent('thumbnail_ref', state.thumbnailRef)
     setIfPresent('legend_ref', state.legendRef)
+    // Sent as an explicit pair, and explicitly `null` when off, rather
+    // than through `setIfPresent`. The server requires each of the two
+    // whenever the other is set, so a PATCH that omitted them would
+    // leave a half-configured row: unticking the box on an
+    // already-data-encoded dataset has to *clear* the columns, and an
+    // omitted field means "unchanged" to a PATCH.
+    if (state.dataEncoded) {
+      body.render_encoding = RENDER_ENCODING_DATA_LUMA
+      body.color_scale = state.colorScale.trim()
+    } else if (state.dataEncodedWasSet) {
+      body.render_encoding = null
+      body.color_scale = null
+    }
     setIfPresent('abstract', state.abstract)
     setIfPresent('organization', state.organization)
     setIfPresent('license_spdx', state.licenseSpdx)
@@ -2248,6 +2806,11 @@ function renderForm(
     // instead of carrying placeholder rows.
     if (state.keywords.length > 0) body.keywords = [...state.keywords]
     if (state.tags.length > 0) body.tags = [...state.tags]
+    // The notice only when the select changed (see `noticeChoiceSaved`),
+    // and never `undecided`, which no write can set.
+    if (state.noticeLibrary && state.noticeChoice !== state.noticeChoiceSaved && state.noticeChoice !== 'undecided') {
+      body.data_notice_id = state.noticeChoice
+    }
     return body
   }
 
@@ -2273,6 +2836,10 @@ function renderForm(
     if (!opts.keepMounted) update()
 
     const body = buildRequestBody()
+    // What this save tells the server about the notice. The select can
+    // change while the request is out, so the saved choice is taken
+    // from the body, never re-read from the form afterwards.
+    const sentNotice = typeof body.data_notice_id === 'string' ? body.data_notice_id : null
     const endpoint =
       ctx.mode === 'edit' && ctx.datasetId
         ? editEndpoint(ctx.datasetId)
@@ -2292,6 +2859,11 @@ function renderForm(
 
     if (result.ok) {
       clearWarmupFlag()
+      // The row now carries what the form holds, so an edit-mode upload
+      // is no longer racing an unsaved encoding choice.
+      state.dataEncodedWasSet = state.dataEncoded
+      state.savedColorScale = state.dataEncoded ? state.colorScale : ''
+      if (sentNotice !== null) state.noticeChoiceSaved = sentNotice
       if (opts.navigateOnSuccess) {
         // On create, send the publisher straight to the edit page
         // (which mounts the asset uploader) rather than the read-only
@@ -2318,10 +2890,10 @@ function renderForm(
       state.errors = result.errors
       // Jump the stepper to the first offending field's section so the
       // error isn't hidden in a collapsed section.
-      if (result.errors.length > 0) {
-        state.activeSection = sectionForField(result.errors[0].field)
-      }
+      const section = result.errors.map(error => sectionForField(error.field)).find(section => section !== null)
+      if (section) state.activeSection = section
       update()
+      content.querySelector<HTMLElement>('.publisher-form-error-summary')?.focus()
       return null
     }
     if (result.kind === 'session') {
@@ -2433,6 +3005,10 @@ function initialState(
       dataRef: '',
       thumbnailRef: '',
       legendRef: '',
+      dataEncoded: false,
+      dataEncodedWasSet: false,
+      savedColorScale: '',
+      colorScale: '',
       dataUrl: '',
       overlay: null,
       currentThumbnailUrl: null,
@@ -2470,6 +3046,9 @@ function initialState(
       errors: [],
       topLevelError: null,
       topLevelErrorDetails: {},
+      noticeChoice: 'undecided',
+      noticeChoiceSaved: 'undecided',
+      noticeLibrary: null,
     }
   }
   const [startDate, startTime] = isoToDateTime(row.start_time)
@@ -2487,6 +3066,10 @@ function initialState(
     dataRef: row.data_ref ?? '',
     thumbnailRef: row.thumbnail_ref ?? '',
     legendRef: row.legend_ref ?? '',
+    dataEncoded: row.render_encoding === RENDER_ENCODING_DATA_LUMA,
+    dataEncodedWasSet: row.render_encoding === RENDER_ENCODING_DATA_LUMA,
+    savedColorScale: row.color_scale ?? '',
+    colorScale: row.color_scale ?? '',
     dataUrl: dataUrl ?? '',
     overlay: overlayFromRow(row),
     currentThumbnailUrl: thumbnailUrl ?? null,
@@ -2526,6 +3109,9 @@ function initialState(
     errors: [],
     topLevelError: null,
     topLevelErrorDetails: {},
+    noticeChoice: dataNoticeChoiceOf(row) ?? 'undecided',
+    noticeChoiceSaved: dataNoticeChoiceOf(row) ?? 'undecided',
+    noticeLibrary: null,
   }
 }
 
@@ -2556,14 +3142,14 @@ export function renderDatasetForm(
   // before mutating the DOM. The listener self-detaches on fire
   // so we don't leak one per form visit. PR #112 followup —
   // dataset-form.ts:disposed race.
-  const lifecycle: { disposed: boolean } = { disposed: false }
+  const lifecycle: RenderContext['lifecycle'] = { disposed: false }
   const onRouteStart = (): void => {
     lifecycle.disposed = true
     window.removeEventListener(ROUTE_CHANGE_START_EVENT, onRouteStart)
   }
   window.addEventListener(ROUTE_CHANGE_START_EVENT, onRouteStart)
 
-  renderForm(content, state, {
+  const ctx: RenderContext = {
     mode: options.mode,
     datasetId: options.initial?.id ?? null,
     isTranscoding: !!options.initial?.transcoding,
@@ -2585,5 +3171,42 @@ export function renderDatasetForm(
     // the initial literal type-complete before that first bind.
     ensureDraftId: async () => null,
     lifecycle,
+  }
+  renderForm(content, state, ctx)
+
+  // The data-notice field arrives with the library, after the first
+  // paint, so a slow or failed read never holds up the form; a failed
+  // read leaves the form as it was before notices (the server enforces
+  // the rules either way). A new dataset starts on the default entry,
+  // if there is one and the select is still untouched.
+  void fetchDataNoticeLibrary({ fetchFn: options.noticeFetchFn, withRole: true }).then(library => {
+    if (!library || library.notices.length === 0 || lifecycle.disposed) return
+    state.noticeLibrary = library
+    if (options.mode === 'create' && state.noticeChoice === 'undecided') {
+      const fallback = library.notices.find(n => n.isDefault && n.problem !== 'unreadable')
+      if (fallback) state.noticeChoice = fallback.id
+    }
+    // In place, not a re-render: the user may be typing in a field
+    // whose value reaches the state only when it changes. It touches
+    // only the notice field and the readiness rail, so it is safe while
+    // a save is out too (a create's upload save keeps the form mounted
+    // and never repaints it).
+    lifecycle.paintNotice?.()
   })
+}
+
+/**
+ * The id of the control to focus again after a re-render: one whose
+ * change fires as it is chosen (a select, a checkbox, a radio button,
+ * a button), so focus would otherwise fall to the page when the
+ * control it sits on is rebuilt. A text field's change fires as focus
+ * leaves it, on the way to another control, so focusing it again
+ * would pull the user back; those are left alone.
+ */
+function focusToKeep(content: HTMLElement): string | null {
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || !active.id || !content.contains(active)) return null
+  if (active instanceof HTMLSelectElement || active instanceof HTMLButtonElement) return active.id
+  if (active instanceof HTMLInputElement && (active.type === 'checkbox' || active.type === 'radio')) return active.id
+  return null
 }

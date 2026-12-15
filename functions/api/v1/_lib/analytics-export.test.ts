@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Tests for the analytics export job (Phase A of
  * `docs/ANALYTICS_STORAGE_AND_ADMIN_PLAN.md`):
@@ -11,7 +14,9 @@
  *     in-memory R2, and the real migrated D1 façade — archive key,
  *     gzip NDJSON content, rollup rows landed, idempotent re-run.
  *   - The route handler — config/privilege gating, ?day validation,
- *     bookmark walk + monotonic advance, partial-failure 502.
+ *     bookmark walk + monotonic advance, partial-failure 500.
+ *   - Size-bounded D1 batches, so a heavy day's rollups never reach
+ *     D1's 32 MiB per-call limit.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,13 +24,18 @@ import {
   addDays,
   advanceBookmark,
   archiveKeyFor,
+  chunkStatements,
   computeRollups,
+  D1_BATCH_BYTE_BUDGET,
+  D1_MAX_BOUND_PARAMS,
+  estimateStatementBytes,
   exportDay,
   footprintRadiusDeg,
   gzipNdjson,
   isValidDay,
   MAX_FOOTPRINT_DEG,
   readBookmark,
+  writeRollupsToD1,
   yesterdayUtc,
 } from './analytics-export'
 import type { DecodedEventRow } from './analytics-layouts'
@@ -361,11 +371,15 @@ describe('computeRollups', () => {
     expect(q.response_ms_sum).toBe(3000 + 5000 * 3)
   })
 
-  it('rolls up generic dimension mixes (search, dwell, gestures, os, clicks)', () => {
+  it('rolls up generic dimension mixes (search, dwell, gestures, os, window context, clicks)', () => {
     const rollups = computeRollups(
       [
-        decoded({ event_type: 'session_start', fields: { platform: 'web', os: 'mac' } }),
-        decoded({ event_type: 'session_start', fields: { platform: 'desktop', os: 'windows' } }),
+        decoded({ event_type: 'session_start', fields: { platform: 'web', os: 'mac', window_context: 'framed-embed' } }),
+        decoded({ event_type: 'session_start', fields: { platform: 'desktop', os: 'windows', window_context: 'top' } }),
+        // A row from a client older than window_context decodes it as ''.
+        decoded({ event_type: 'session_start', fields: { platform: 'web', os: 'linux', window_context: '' } }),
+        // A value outside the four is not written as a dimension key.
+        decoded({ event_type: 'session_start', fields: { platform: 'web', os: 'linux', window_context: 'x'.repeat(300) } }),
         decoded({ event_type: 'map_click', fields: { hit_kind: 'marker', hit_id: 'm1', lat: 1, lon: 1, zoom: 5 } }),
         decoded({ event_type: 'browse_search', fields: { query_hash: 'abc123', result_count_bucket: '0', query_length: 7 } }),
         decoded({ event_type: 'dwell', fields: { view_target: 'chat', duration_ms: 15000 } }),
@@ -377,6 +391,9 @@ describe('computeRollups', () => {
     const find = (metric: string, key: string) => rollups.dimensions.find(d => d.metric === metric && d.key === key)
     expect(find('os', 'mac')?.count).toBe(1)
     expect(find('os', 'windows')?.count).toBe(1)
+    expect(find('window_context', 'framed-embed')?.count).toBe(1)
+    expect(find('window_context', 'top')?.count).toBe(1)
+    expect(rollups.dimensions.filter(d => d.metric === 'window_context')).toHaveLength(2)
     expect(find('click_kind', 'marker')?.count).toBe(1)
     expect(find('search', 'abc123')).toMatchObject({ count: 1, value_sum: 7 })
     expect(find('search_zero', 'abc123')?.count).toBe(1) // bucket '0'
@@ -520,6 +537,26 @@ describe('exportDay', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('names the setting rather than echoing its value, which could be a misplaced secret', async () => {
+    const error = await exportDay({
+      db: makeDb(),
+      r2: makeR2().bucket,
+      sql: { ...SQL_CFG, dataset: 'tok-3f9a-not-a-dataset' },
+      day: DAY,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    }).then(() => { throw new Error('expected a rejection') }, (e: unknown) => e as Error)
+    expect(error.message).toContain('ANALYTICS_AE_DATASET')
+    expect(error.message).not.toContain('tok-3f9a')
+  })
+
+  it('keeps the body of a non-JSON AE response off the error\'s first line', async () => {
+    const garbled = (async () => new Response('{"data":[{"index1":"sess-private-9', { status: 200 })) as typeof fetch
+    const error = await exportDay({ db: makeDb(), r2: makeR2().bucket, sql: SQL_CFG, day: DAY, fetchImpl: garbled })
+      .then(() => { throw new Error('expected a rejection') }, (e: unknown) => e as Error)
+    const firstLine = error.message.split('\n', 1)[0]
+    expect(firstLine).toBe(`AE SQL response for ${DAY} hour 0 was not JSON`)
+  })
+
   it('throws on an AE SQL error without touching storage', async () => {
     const db = makeDb()
     const r2 = makeR2()
@@ -528,6 +565,191 @@ describe('exportDay', () => {
       exportDay({ db, r2: r2.bucket, sql: SQL_CFG, day: DAY, fetchImpl: failingFetch }),
     ).rejects.toThrow(/AE SQL query failed \(500\)/)
     expect(r2.objects.size).toBe(0)
+  })
+})
+
+describe('size-bounded D1 batches', () => {
+  it('splits in order at the budget and keeps an oversized statement whole', () => {
+    const spec = (sql: string) => ({ sql, params: [] })
+    const small = estimateStatementBytes(spec('aaaa'))
+    const batches = chunkStatements(
+      [spec('aaaa'), spec('bbbb'), spec('cccc'), spec('x'.repeat(10 * small)), spec('dddd')],
+      2 * small,
+    )
+    expect(batches.map(b => b.map(s => s.sql[0]))).toEqual([['a', 'b'], ['c'], ['x'], ['d']])
+    expect(chunkStatements([], 100)).toEqual([])
+  })
+
+  it('measures UTF-8, so non-ASCII text costs more than its length', () => {
+    const ascii = estimateStatementBytes({ sql: 'x', params: ['aaaa'] })
+    const accented = estimateStatementBytes({ sql: 'x', params: ['éééé'] })
+    expect(accented - ascii).toBe(4)
+  })
+
+  /** Zoomed-out camera views over a few layers: the shape that
+   * produced 2026-08-24's 41 MB batch, at a size a test can afford. */
+  function heavySpatialDay(): DecodedEventRow[] {
+    return Array.from({ length: 12 }, (_, i) =>
+      decoded({
+        event_type: 'camera_settled',
+        session_id: `sess-${i}`,
+        fields: { center_lat: -60 + i * 10, center_lon: -170 + i * 29, zoom: 1, layer_id: `L${i % 3}`, projection: 'globe' },
+      }),
+    )
+  }
+
+  const countFor = async (db: D1Database, table: string) =>
+    (await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE day = ?`).bind(DAY).first<{ n: number }>())!.n
+
+  it('writes a heavy day across several batches and lands every row', async () => {
+    const db = makeDb()
+    const rollups = computeRollups(heavySpatialDay(), DAY)
+    expect(rollups.spatial.length).toBeGreaterThan(1000)
+    const batchSpy = vi.spyOn(db, 'batch')
+
+    await writeRollupsToD1(db, DAY, rollups, 64 * 1024)
+    expect(batchSpy.mock.calls.length).toBeGreaterThan(1)
+    expect(await countFor(db, 'analytics_spatial_daily')).toBe(rollups.spatial.length)
+
+    // A chunked re-export still replaces the day rather than accumulating.
+    await writeRollupsToD1(db, DAY, rollups, 64 * 1024)
+    expect(await countFor(db, 'analytics_spatial_daily')).toBe(rollups.spatial.length)
+  })
+
+  it('deletes the day first, so a cell the new rollups lack does not survive', async () => {
+    const db = makeDb()
+    await db
+      .prepare(
+        `INSERT INTO analytics_spatial_daily (day, event_type, environment, layer_id, projection, lat_bin, lon_bin, hits)
+         VALUES (?, 'camera_settled', 'production', 'STALE', 'globe', 89.5, 179.5, 1)`,
+      )
+      .bind(DAY)
+      .run()
+    await writeRollupsToD1(db, DAY, computeRollups(heavySpatialDay(), DAY), 64 * 1024)
+    const stale = await db
+      .prepare(`SELECT COUNT(*) AS n FROM analytics_spatial_daily WHERE day = ? AND layer_id = 'STALE'`)
+      .bind(DAY)
+      .first<{ n: number }>()
+    expect(stale!.n).toBe(0)
+  })
+
+  it('lets two overlapping writers of one day converge instead of colliding', async () => {
+    const db = makeDb()
+    const rollups = computeRollups(heavySpatialDay(), DAY)
+    const realBatch = db.batch.bind(db)
+    // Writer A lands its first batch, then waits until writer B has
+    // landed its own first batch (deleting A's rows), so the two
+    // writers' later batches insert the same keys one after the other.
+    let releaseA!: () => void
+    const bFirstBatchLanded = new Promise<void>(resolve => {
+      releaseA = resolve
+    })
+    let aCalls = 0
+    const writerA = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (++aCalls === 2) await bFirstBatchLanded
+        return realBatch(statements)
+      },
+    } as unknown as D1Database
+    let bCalls = 0
+    const writerB = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const result = await realBatch(statements)
+        if (++bCalls === 1) releaseA()
+        return result
+      },
+    } as unknown as D1Database
+
+    const a = writeRollupsToD1(writerA, DAY, rollups, 64 * 1024)
+    const b = writeRollupsToD1(writerB, DAY, rollups, 64 * 1024)
+    await expect(Promise.all([a, b])).resolves.toBeDefined()
+    expect(aCalls).toBeGreaterThan(2)
+    expect(await countFor(db, 'analytics_spatial_daily')).toBe(rollups.spatial.length)
+    expect(await countFor(db, 'analytics_daily')).toBe(rollups.daily.length)
+  })
+
+  it('cuts only the heatmap short when a later batch fails, and a re-run restores it', async () => {
+    const db = makeDb()
+    // A session_start adds a dimension row, a table that used to be
+    // written after the spatial rows.
+    const rollups = computeRollups(
+      [...heavySpatialDay(), decoded({ event_type: 'session_start', fields: { os: 'macos', platform: 'web' } })],
+      DAY,
+    )
+    expect(rollups.dimensions.length).toBeGreaterThan(0)
+    const realBatch = db.batch.bind(db)
+    let calls = 0
+    const failing = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (++calls === 2) throw new Error('D1_ERROR: simulated outage')
+        return realBatch(statements)
+      },
+    } as unknown as D1Database
+
+    await expect(writeRollupsToD1(failing, DAY, rollups, 64 * 1024)).rejects.toThrow(/simulated outage/)
+    // The deletes and the small tables went in the first batch.
+    expect(await countFor(db, 'analytics_daily')).toBe(rollups.daily.length)
+    expect(await countFor(db, 'analytics_dimension_daily')).toBe(rollups.dimensions.length)
+    const short = await countFor(db, 'analytics_spatial_daily')
+    expect(short).toBeLessThan(rollups.spatial.length)
+
+    await writeRollupsToD1(db, DAY, rollups, 64 * 1024)
+    expect(await countFor(db, 'analytics_spatial_daily')).toBe(rollups.spatial.length)
+    expect(await countFor(db, 'analytics_daily')).toBe(rollups.daily.length)
+  })
+
+  /** A D1 stand-in that records each bind and each batch. */
+  function recordingDb() {
+    const binds: unknown[][] = []
+    const batch = vi.fn(async () => [])
+    const db = {
+      prepare: () => ({
+        bind: (...params: unknown[]) => {
+          binds.push(params)
+          return {}
+        },
+      }),
+      batch,
+    } as unknown as D1Database
+    return { db, binds, batch }
+  }
+
+  it('packs rows into statements under the bound-parameter cap', async () => {
+    const { db, binds } = recordingDb()
+    const rollups = computeRollups(heavySpatialDay(), DAY)
+    await writeRollupsToD1(db, DAY, rollups)
+    expect(Math.max(...binds.map(b => b.length))).toBeLessThanOrEqual(D1_MAX_BOUND_PARAMS)
+    // Spatial rows have 8 columns, so 12 rows fill 96 parameters.
+    expect(binds.some(b => b.length === 96)).toBe(true)
+    expect(binds.length).toBeLessThan(rollups.spatial.length / 10)
+  })
+
+  for (const [label, bad] of [
+    ['undefined', undefined],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ] as const) {
+    it(`rejects ${label} before any batch runs, so the day's old rollups stay intact`, async () => {
+      const { db, batch } = recordingDb()
+      const rollups = computeRollups(heavySpatialDay(), DAY)
+      // The last statement, which a small budget puts in a later batch.
+      rollups.spatial[rollups.spatial.length - 1].hits = bad as unknown as number
+
+      await expect(writeRollupsToD1(db, DAY, rollups, 64 * 1024)).rejects.toThrow(
+        /analytics_spatial_daily\.hits cannot be stored/,
+      )
+      expect(batch).not.toHaveBeenCalled()
+    })
+  }
+
+  it('keeps an ordinary day in one batch, so it stays one transaction', async () => {
+    const db = makeDb()
+    const batchSpy = vi.spyOn(db, 'batch')
+    await writeRollupsToD1(db, DAY, computeRollups(heavySpatialDay(), DAY), D1_BATCH_BYTE_BUDGET)
+    expect(batchSpy).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -686,7 +908,7 @@ describe('POST /api/v1/publish/analytics-export', () => {
     expect(await readBookmark(env.CATALOG_DB)).toBe(yesterday)
   })
 
-  it('502s with partial progress preserved when AE fails mid-run', async () => {
+  it('500s with partial progress preserved when AE fails mid-run', async () => {
     const { env } = setupRouteEnv()
     const yesterday = yesterdayUtc()
     await advanceBookmark(env.CATALOG_DB, addDays(yesterday, -2))
@@ -699,10 +921,20 @@ describe('POST /api/v1/publish/analytics-export', () => {
     }) as typeof fetch)
 
     const response = await exportPost(ctx({ env }))
-    expect(response.status).toBe(502)
-    const body = (await response.json()) as { error: string; day: string; exported: ExportDaySummaryShape[] }
+    expect(response.status).toBe(500)
+    const body = (await response.json()) as {
+      error: string
+      day: string
+      message: string
+      exported: ExportDaySummaryShape[]
+    }
     expect(body.error).toBe('export_failed')
     expect(body.day).toBe(yesterday)
+    // The tick prints this into a public Actions log, so the upstream
+    // body (which can echo request details) stays off the wire.
+    expect(body.message).toBe(
+      `AE SQL query failed (500) for ${yesterday} hour 0`,
+    )
     expect(body.exported.map(d => d.day)).toEqual([addDays(yesterday, -1)])
     // Bookmark kept the completed day, so the retry resumes there.
     expect(await readBookmark(env.CATALOG_DB)).toBe(addDays(yesterday, -1))

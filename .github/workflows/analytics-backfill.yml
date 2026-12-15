@@ -1,5 +1,5 @@
 # Manual analytics backfill (docs/ANALYTICS_STORAGE_AND_ADMIN_PLAN.md
-# Phase A, SELF_HOSTING.md Step 17d). Run from the Actions tab after
+# Phase A, SELF_HOSTING.md Phase 13.4). Run from the Actions tab after
 # first provisioning the export pipeline: walks an inclusive UTC day
 # range oldest-first and POSTs one /api/v1/publish/analytics-export
 # ?day= call per day, using the same Access service-token secrets as
@@ -65,7 +65,8 @@ jobs:
             # 2026-03-02, exit 0). Matches the API's isValidDay().
             if [[ ! "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
                || [[ "$(date -u -d "$value" +%F 2>/dev/null)" != "$value" ]]; then
-              echo "::error::'$value' is not a valid YYYY-MM-DD day."
+              # %q, so a newline in the value cannot start a workflow command.
+              echo "::error::$(printf '%q' "$value") is not a valid YYYY-MM-DD day."
               exit 1
             fi
           done
@@ -105,7 +106,8 @@ jobs:
               exit 1
             fi
             if [[ "$STATUS" != "200" ]]; then
-              echo "::error::day $DAY returned $STATUS: $(cat /tmp/export-response.json)"
+              # %q, so a newline or `##[` in the body cannot start a workflow command.
+              echo "::error::day $DAY returned $STATUS: $(printf '%q' "$(head -c 500 /tmp/export-response.json)")"
               echo "| $DAY | **failed ($STATUS)** | — | — | — |" >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
@@ -113,6 +115,17 @@ jobs:
             UNKNOWN=$(jq -r '.exported[0].unknownRows' /tmp/export-response.json)
             TRUNCATED=$(jq -r '.exported[0].truncatedChunks' /tmp/export-response.json)
             BYTES=$(jq -r '.exported[0].archiveBytes' /tmp/export-response.json)
+            # All four are counts, checked before any of them is logged,
+            # summarised or put into $(( )): a newline in a `jq -r` string
+            # could otherwise start a workflow command, and $(( )) would
+            # evaluate an expression the response put there.
+            for COUNT in "$ROWS" "$UNKNOWN" "$TRUNCATED" "$BYTES"; do
+              if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+                echo "::error::day $DAY returned a count that is not a number"
+                echo "| $DAY | **failed (bad response)** | — | — | — |" >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+            done
             echo "exported $DAY: $ROWS rows ($BYTES bytes, $UNKNOWN unknown, $TRUNCATED truncated chunks)"
             echo "| $DAY | $ROWS | $UNKNOWN | $TRUNCATED | $BYTES |" >> "$GITHUB_STEP_SUMMARY"
             if [[ "$TRUNCATED" != "0" ]]; then

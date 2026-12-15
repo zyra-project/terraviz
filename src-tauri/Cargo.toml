@@ -2,6 +2,7 @@
 name = "terraviz"
 version = "0.1.0"
 description = "Terraviz — NOAA Science On a Sphere desktop app"
+license = "Apache-2.0"
 authors = ["Zyra Project"]
 edition = "2021"
 
@@ -35,9 +36,19 @@ tauri-plugin-apple-intelligence = { path = "plugins/apple-intelligence" }
 # updates). See docs/MOBILE_APP_PLAN.md.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
-tauri-plugin-updater = "2"
+# 2.14.1 is the first release on zip ^9; earlier 2.x pin zip ^4, which
+# carries GHSA-m665-v7pm-7grj (critical) and five more extraction
+# advisories. The floor keeps a lock regeneration from going back.
+tauri-plugin-updater = "2.14.1"
 
 # iOS keeps the real keychain backend (apple-native covers macOS + iOS) but
 # does not get the updater plugin.
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+
+# Enables `tauri::test`'s MockRuntime so the ACL tests in `lib.rs` can put a
+# real `InvokeRequest` through the real capability files. Cargo's v2 resolver
+# keeps dev-dependency features out of a normal build, so this does not reach
+# the shipped binary.
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

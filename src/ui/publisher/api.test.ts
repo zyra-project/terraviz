@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   publisherGet,
@@ -275,6 +278,35 @@ describe('publisherSend', () => {
       expect(result.body).toContain('transcode_upload_mismatch')
     } else {
       expect.fail('expected kind: server for 409 without errors envelope')
+    }
+  })
+
+  it('parses 403 with errors envelope as validation (taking a data notice off)', async () => {
+    // A dataset write refuses an author taking a notice off as a
+    // field error on `data_notice_id`, which the form shows beside its
+    // select (docs/DATA_DISCLAIMER_PLAN.md, the follow-ups 1a leaves
+    // for 1c).
+    const errorsBody = {
+      errors: [{ field: 'data_notice_id', code: 'forbidden', message: 'Only an editor or admin…' }],
+    }
+    const fetchFn = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(errorsBody), { status: 403, headers: { 'Content-Type': 'application/json' } }),
+    )
+    const result = await publisherSend('/api/v1/publish/datasets/01XYZ', {}, { method: 'PUT', fetchFn })
+    expect(result).toEqual({ ok: false, kind: 'validation', errors: errorsBody.errors })
+  })
+
+  it('keeps a 403 without errors envelope on the server path, with its body', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'forbidden_role', message: 'Admins only.' }), { status: 403 }),
+    )
+    const result = await publisherSend('/api/v1/publish/data-notices', {}, { fetchFn })
+    expect(result.ok).toBe(false)
+    if (!result.ok && result.kind === 'server') {
+      expect(result.status).toBe(403)
+      expect(result.body).toContain('forbidden_role')
+    } else {
+      expect.fail('expected kind: server for 403 without errors envelope')
     }
   })
 

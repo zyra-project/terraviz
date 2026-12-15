@@ -1,4 +1,7 @@
 #!/usr/bin/env -S npx tsx
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * `zyra-publish-from-dispatch` — the runner CLI for Phase Z1 of
  * `docs/ZYRA_INTEGRATION_PLAN.md`, invoked by the `zyra-run`
@@ -163,11 +166,13 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
   }
   const workflowId = get('workflow-id')
   if (!workflowId || !ULID_RE.test(workflowId)) {
-    return { error: `--workflow-id must be a ULID; got ${workflowId ?? '(missing)'}` }
+    // JSON-quoted: a rejected value printed raw could carry a newline
+    // that starts an Actions workflow command.
+    return { error: `--workflow-id must be a ULID; got ${workflowId == null ? '(missing)' : JSON.stringify(workflowId)}` }
   }
   const runId = get('run-id')
   if (!runId || !ULID_RE.test(runId)) {
-    return { error: `--run-id must be a ULID; got ${runId ?? '(missing)'}` }
+    return { error: `--run-id must be a ULID; got ${runId == null ? '(missing)' : JSON.stringify(runId)}` }
   }
   const workdir = get('workdir') ?? '_work'
   const waitRaw = get('wait-seconds')

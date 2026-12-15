@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Catalog Timeline view — pure transform from a filtered catalog
  * to one row per dataset on a shared time axis.
@@ -50,6 +53,7 @@
 
 import { isLiveCadence } from '../utils/time'
 import type { Dataset } from '../types'
+import type { DataNotice } from '../types/data-notice'
 import {
   BASELINE_RESOLVERS,
   PERIOD_RESOLVER,
@@ -100,6 +104,8 @@ export interface TimelineRow {
    *  Per-row hue variation (e.g. by primary tag) is a follow-up
    *  if review pushes back. */
   group: FacetGroup
+  /** The dataset's data notice, for the row's name and tooltip. */
+  dataNotice?: DataNotice
 }
 
 /** Min / max fractional years of the visible rows. Drives the d3
@@ -296,6 +302,7 @@ export function buildTimeline(
       endIso,
       isRealtime: realtime,
       group: 'category-content',
+      ...(dataset.dataNotice ? { dataNotice: dataset.dataNotice } : {}),
     })
 
     if (start < domainMin) domainMin = start

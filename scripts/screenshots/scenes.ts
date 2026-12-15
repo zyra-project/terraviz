@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Scene manifest for the Weblate screenshot pipeline.
  *
@@ -28,9 +31,18 @@ import type { Page } from 'playwright'
 
 import { gotoApp } from './core/browser'
 import type { FixtureRule } from './core/fixtures'
+import type { ExpectedBadResponse } from './core/signals'
+import type { Box } from './core/types'
 import { analyticsFixtures, feedbackFixtures } from './fixtures/admin'
-import { catalogReportFixtures } from './fixtures/catalog'
-import { blogPublicFixtures, publisherFixtures } from './fixtures/publisher'
+import {
+  NOTICE_DATASET_ID,
+  NOTICE_TOUR_ID,
+  catalogReportFixtures,
+  dataNoticeFixtures,
+  orbitNoticeFixtures,
+  outputNoticeFixtures,
+} from './fixtures/catalog'
+import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
 
 export interface Scene {
   /** Stable id — used as the screenshot filename and Weblate name. */
@@ -93,6 +105,17 @@ export interface Scene {
    * is always local + stubbed).
    */
   requiresFixtures?: boolean
+  /**
+   * Bad responses this scene is *supposed* to provoke.
+   *
+   * A scene that exists to capture a failure surface stubs the failure
+   * deliberately, and the report would otherwise badge it forever —
+   * which is how a badge stops being read. Declaring the expectation
+   * keeps the badge meaningful and keeps the scene honest: a *different*
+   * endpoint failing, or the same one failing with a different code,
+   * still reports.
+   */
+  expectedBadResponses?: ExpectedBadResponse[]
 }
 
 /** Open the catalog landing surface (the Browse overlay). */
@@ -174,6 +197,86 @@ async function openGlobe(page: Page): Promise<void> {
   await page.locator('#tools-menu-toggle').waitFor({ state: 'visible' })
 }
 
+/**
+ * Load the data-encoded fixture dataset onto the globe from the browse
+ * overlay, and wait for its colorbar to mount.
+ *
+ * Goes through the real browse card rather than a deep link so the
+ * scene exercises the path a viewer actually takes — and so a
+ * regression in `refreshPanelLegends` (which decides colorbar vs.
+ * legend image) is what fails, rather than being bypassed.
+ */
+async function openDataEncodedDataset(page: Page): Promise<void> {
+  await page.locator('#browse-search').fill('smoke')
+  const card = page.locator('.browse-card').first()
+  await card.waitFor({ state: 'visible' })
+  // The card's own Load button, not the card: clicking the card body
+  // opens its detail rather than loading the dataset, which leaves the
+  // browse overlay up and no globe behind it.
+  await card.locator('.browse-card-load').click()
+  await page.locator('.panel-colorbar').first().waitFor({ state: 'visible' })
+}
+
+/**
+ * Open a dataset carrying a data notice by its address, as a direct
+ * link does, and wait for the strip. Each scene's context is new, so
+ * this is first contact: the strip opens by itself.
+ */
+async function openNoticedDataset(page: Page, path = `/dataset/${NOTICE_DATASET_ID}`): Promise<void> {
+  await gotoApp(page, path)
+  await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+}
+
+/**
+ * Pick a point on `canvas` at the given fractions, moved clear of a
+ * fixed overlay panel if it would otherwise land on it.
+ *
+ * Exported for tests: a click that lands on a panel instead of the map
+ * fails as a bare 30-second `waitFor` timeout on whatever the map was
+ * supposed to produce, which says nothing about the cause. That is not
+ * hypothetical — see `analyze-panel`, where it broke one viewport for
+ * a week and froze the whole repository's visual baseline.
+ *
+ * A point that would not land on the panel is returned untouched, so a
+ * layout the panel does not cover is unaffected pixel for pixel. Only
+ * one that would land on it takes `fy` of the clear strip above the
+ * panel instead. Only the strip *above* is used: these panels anchor
+ * to the bottom edge, so below is where there is nothing.
+ *
+ * "Would land on it" tests both axes. Testing x alone is not a
+ * conservative approximation of that — it moves points that share the
+ * panel's columns while sitting well above its top edge, which for a
+ * bottom-anchored panel is most of the canvas above it.
+ */
+export function pointClearOfPanel(
+  canvas: Box,
+  panel: Box | null,
+  fx: number,
+  fy: number,
+  minClear = 120,
+): { x: number; y: number } {
+  const x = canvas.x + canvas.width * fx
+  const y = canvas.y + canvas.height * fy
+  if (panel === null) return { x, y }
+
+  const onPanel =
+    x >= panel.x && x <= panel.x + panel.width &&
+    y >= panel.y && y <= panel.y + panel.height
+  if (!onPanel) return { x, y }
+
+  const clear = panel.y - canvas.y
+  if (clear < minClear) {
+    throw new Error(
+      `pointClearOfPanel: only ${Math.round(clear)}px of canvas is clear of the ` +
+        `panel (need ${minClear}px). The panel has grown or the viewport has ` +
+        'shrunk; give the scene its own geometry rather than widening this ' +
+        'threshold — a click that lands on the panel fails as an unrelated ' +
+        'timeout somewhere downstream.',
+    )
+  }
+  return { x, y: canvas.y + clear * fy }
+}
+
 export const scenes: Scene[] = [
   {
     name: 'catalog-landing',
@@ -225,6 +328,20 @@ export const scenes: Scene[] = [
       await openCatalog(page)
       await page.locator('#browse-chat-btn').click()
       await page.locator('#chat-panel').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'orbit-voice-notice',
+    description:
+      'Orbit — the first-use voice notice, shown before the microphone is first used (browser engine)',
+    fixtures: catalogReportFixtures(),
+    async setup(page) {
+      await openCatalog(page)
+      await page.locator('#browse-chat-btn').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      // Each capture starts with empty storage, so the first tap asks.
+      await page.locator('#chat-mic').click()
+      await page.locator('dialog.voice-notice').waitFor({ state: 'visible' })
     },
   },
   {
@@ -344,6 +461,250 @@ export const scenes: Scene[] = [
     },
   },
 
+  {
+    name: 'orbit-disabled',
+    description:
+      'A node with Orbit turned off (Node profile → Features) — catalog with no Ask-Orbit button and no Orbit section in Tools',
+    // First match wins, so this rule overrides the all-enabled
+    // node-profile read in the catalog fixtures.
+    fixtures: [
+      { url: '/api/v1/node-profile', json: { profile: null, features: { orbit: false } } },
+      ...catalogReportFixtures(),
+    ],
+    requiresFixtures: true,
+    // Orbit-off renders no strings of its own; Weblate has nothing to gain.
+    skipWeblate: true,
+    // The same landing as `catalog-landing`, whose hero picks a
+    // different dataset on each capture.
+    masks: ['#hero-panel'],
+    async setup(page) {
+      await openCatalog(page)
+      // Set once boot has heard the node's answer and before the browse
+      // panel is shown. Assert the chrome is gone, so a regression that
+      // brings Orbit back fails the capture rather than diffing quietly.
+      // (The floating trigger is not checked: a catalog boot with no
+      // dataset never shows it, Orbit on or off.)
+      await page.locator('body.orbit-disabled').waitFor({ state: 'attached' })
+      await page.locator('#browse-chat-btn').waitFor({ state: 'hidden' })
+      // Catalog mode has no Tools toggle to open, and a section inside a
+      // closed popover reads hidden either way — so ask for the
+      // section's own computed display, which only the Orbit-off rule
+      // sets to none.
+      await page.waitForFunction(() => {
+        const section = document.querySelector('.tools-menu-section-orbit')
+        return !!section && getComputedStyle(section).display === 'none'
+      })
+    },
+  },
+
+  {
+    name: 'colorbar-controls',
+    description:
+      'Colour & range controls for a data-encoded dataset — palette swatches, contrast stretch, and the value threshold, opened from the floating colorbar',
+    fixtures: catalogReportFixtures(),
+    // Loads a dataset onto the WebGL globe, so it carries the same GPU
+    // pressure as the other globe scenes; and the controls are captured
+    // as a crop, which the Weblate capturer ignores anyway.
+    skipWeblate: true,
+    crop: '.colorbar-controls',
+    async setup(page) {
+      await openCatalog(page)
+      await openDataEncodedDataset(page)
+      // The colorbar replaces the uploaded legend image for a
+      // data-encoded row; asserting on it here means a regression that
+      // silently falls back to the image legend fails the capture.
+      await page.locator('.panel-colorbar').first().click()
+      await page.locator('.colorbar-controls').waitFor({ state: 'visible' })
+    },
+  },
+
+  {
+    name: 'data-notice-strip',
+    description:
+      "A dataset carrying a data notice, met for the first time: the strip atop the info panel, opened to the operator's full text",
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    crop: '#info-panel',
+    async setup(page) {
+      await openNoticedDataset(page)
+      await page.locator('.data-notice-toggle[aria-expanded="true"]').waitFor()
+    },
+  },
+  {
+    name: 'data-notice-catalog-card',
+    description:
+      "A catalog card for a dataset carrying a data notice: the label by the categories, and the full text leading the card's details",
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    masks: ['#hero-panel'],
+    crop: `.browse-card[data-id="${NOTICE_DATASET_ID}"]`,
+    async setup(page) {
+      await openCatalog(page)
+      await page.locator('#browse-search').fill('experimental smoke forecast')
+      const card = page.locator(`.browse-card[data-id="${NOTICE_DATASET_ID}"]`)
+      await card.locator('.browse-card-notice').waitFor({ state: 'visible' })
+      // The card body, not Load: the body opens the details.
+      await card.locator('.browse-card-title').click()
+      await card.locator('.browse-card-notice-text').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'data-notice-tour',
+    description:
+      'A tour that loads a dataset carrying a data notice, with the strip closed to its label: it stays on screen, and at phone width it docks above the tour controls',
+    fixtures: dataNoticeFixtures(catalogReportFixtures()),
+    skipWeblate: true,
+    async setup(page) {
+      await gotoApp(page, `/dataset/${NOTICE_TOUR_ID}`)
+      await page.locator('body.tour-active').waitFor()
+      await page.locator('#data-notice:not(.hidden)').waitFor({ state: 'visible' })
+      // Closed, the state a visitor sees after first contact, so the
+      // report shows the strip both ways across this scene and
+      // `data-notice-strip`.
+      await page.locator('.data-notice-toggle').click()
+      await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+    },
+  },
+  {
+    name: 'data-notice-orbit',
+    description:
+      "Orbit's reply offering a dataset that carries a data notice: the line under the reply with the notice's label, opened to the operator's full text",
+    fixtures: orbitNoticeFixtures(),
+    crop: '#chat-panel',
+    async setup(page) {
+      await openCatalog(page)
+      await page.locator('#browse-chat-btn').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      // The fixtures answer for the model with a canned reply that
+      // offers the noticed dataset, so the scene is the same every run.
+      await page.locator('#chat-input').fill('Show me a smoke forecast')
+      await page.locator('#chat-send').click()
+      const toggle = page.locator('#chat-messages .chat-notice-toggle').last()
+      await toggle.waitFor({ state: 'visible', timeout: 20_000 })
+      // Opened, so translators see the full-text line as well as the
+      // label; the strip scenes show a notice closed and open already.
+      await toggle.click()
+      await page.locator('#chat-messages .chat-notice-toggle[aria-expanded="true"]').last().waitFor()
+    },
+  },
+  {
+    name: 'data-notice-output',
+    description:
+      "The output page (/output/output, the unwrapped globe a sphere or a Second Life screen shows) with a dataset carrying a data notice: the operator's label and text in a caption across the foot of the page, which the page lifts the picture clear of",
+    fixtures: outputNoticeFixtures(),
+    requiresFixtures: true,
+    // The caption is the operator's text, never a translated string, and
+    // the page draws a WebGL frame behind it.
+    skipWeblate: true,
+    crop: '#output-data-notice',
+    async setup(page) {
+      // The page's documented address (`docs/EMBED_URL_GRAMMAR.md`),
+      // which the dev server serves too.
+      await gotoApp(page, `/output/output?dataset=${NOTICE_DATASET_ID}`)
+      await page.locator('#output-data-notice:not([hidden])').waitFor({ state: 'visible' })
+      await page.locator('body.output-has-notice').waitFor({ state: 'attached' })
+      // The frame is the full-page canvas, so a mask over it would cover
+      // the caption too (a mask paints over its element's whole box).
+      // Hidden instead, as the report hides the main app's globe.
+      await page.addStyleTag({ content: '#output-canvas { visibility: hidden !important; }' })
+    },
+  },
+  {
+    name: 'volume-controls',
+    description:
+      'A 3D volume (the dev server\'s synthetic smoke fixture): its "Heights ×50 · 0–12 km" disclosure chip over the named, captioned colorbar (in the full shot; the report hides the globe around it), and the 3D view controls opened from the chip, captured as the crop: exaggeration, opacity, show grid cells, tilted view',
+    fixtures: catalogReportFixtures(),
+    // The march runs on the WebGL globe, heavier than any other globe
+    // scene; the controls are captured as a crop.
+    skipWeblate: true,
+    crop: '.volume-controls',
+    async setup(page) {
+      // Camera moves jump rather than ease, so the framing on load does
+      // not cancel tile requests and flap this scene's problem badge.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      // `?volumeFixture` exists only under the dev server, which is
+      // what the capture tools run against.
+      await gotoApp(page, '/?volumeFixture')
+      // The report hides `#map-grid`, the globe behind every scene, and
+      // the chip and its bars live inside it: the disclosure is what this
+      // scene is for, so it is shown over the hidden globe.
+      await page.addStyleTag({ content: '.panel-volume { visibility: visible !important; }' })
+      const chip = page.locator('.panel-volume-chip').first()
+      await chip.waitFor({ state: 'visible' })
+      await chip.click()
+      await page.locator('.volume-controls').waitFor({ state: 'visible' })
+    },
+  },
+
+  {
+    name: 'analyze-panel',
+    description:
+      'Analyze panel for a data-encoded dataset — region picker, palette-coloured histogram, area-weighted statistics, coverage, the quantisation caveat, and a drawn transect with its value profile. NOT captured: the zonal profile (between the statistics and the transect) and the contour section (below it). Both fall outside the full shot and this scene\'s single crop — see the note on `crop` below',
+    fixtures: catalogReportFixtures(),
+    // Loads a dataset onto the WebGL globe; the panel is captured as a
+    // crop, which the Weblate capturer ignores anyway.
+    skipWeblate: true,
+    // The panel now scrolls — statistics *and* a transect no longer fit
+    // in one screenful at either viewport. The full shot catches the top
+    // (histogram, tiles, coverage) and this crop catches the transect,
+    // which `Locator.screenshot` scrolls into view for us. Taken after
+    // the full shot, so that scroll cannot disturb it.
+    crop: '.analyze-transect-section',
+    async setup(page) {
+      await openCatalog(page)
+      await openDataEncodedDataset(page)
+      await page.locator('#tools-menu-toggle').click()
+      await page.locator('#tools-menu-popover:not(.hidden)').waitFor()
+      await page.locator('#tools-menu-analyze').click()
+      await page.locator('.analyze-panel').waitFor({ state: 'visible' })
+      // The statistics, not just the shell: a panel that mounted but
+      // computed nothing would otherwise capture as a plausible-looking
+      // empty state.
+      await page.locator('.analyze-stat').first().waitFor({ state: 'visible' })
+
+      // The transect is drawn into *this* scene rather than given one of
+      // its own. A separate scene meant one more page that loads the
+      // globe and takes a WebGL2 context, and the run is already close
+      // enough to the limit that adding it made three later scenes —
+      // including this one at the mobile viewport — fail to get a
+      // sampler and render the empty state instead. One scene, both
+      // surfaces: the transect section renders below the statistics, so
+      // the crop is a superset of what this captured before.
+      await page.locator('.analyze-transect-section button').first().click()
+      // Clicks in canvas space rather than by lat/lon, because reading
+      // the pointer's map coordinates is the path being exercised.
+      const globe = page.locator('.map-viewport canvas').first()
+      const box = await globe.boundingBox()
+      if (!box) throw new Error('analyze-panel: no globe canvas to click')
+
+      // The panel is `position: fixed` *over* the globe, so a point
+      // chosen as a fraction of the canvas can land on the panel rather
+      // than the map — and then the map never sees the click, no
+      // endpoint is set, and the wait below times out 30 s later saying
+      // only that `.analyze-transect` never appeared.
+      //
+      // That is not hypothetical: it is why this scene failed at the
+      // mobile viewport on every run from at least 2026-08-30. At
+      // ≤600px `analyze.css` swaps the panel to `inset-inline`, so it
+      // spans the full width instead of sitting in the bottom-right
+      // corner, and at its `max-block-size` of 34rem it covers y≈284
+      // to 828 of an 844px-tall viewport. Both old points (38% and 56%
+      // of the canvas) sat inside that. On desktop the same points are
+      // far to the *left* of a 352px-wide panel, which is why only one
+      // viewport ever broke — and why a hardcoded pair of fractions is
+      // the wrong shape for this: it encodes one viewport's layout.
+      //
+      // So derive the points from where the panel actually is. A point
+      // that would not land on the panel keeps its original position
+      // (desktop is unchanged, pixel for pixel); one that would land on
+      // it is placed in the clear strip above it instead.
+      const panel = await page.locator('.analyze-panel').boundingBox()
+      const a = pointClearOfPanel(box, panel, 0.4, 0.38)
+      const b = pointClearOfPanel(box, panel, 0.6, 0.56)
+      await page.mouse.click(a.x, a.y)
+      await page.mouse.click(b.x, b.y)
+      await page.locator('.analyze-transect').waitFor({ state: 'visible' })
+    },
+  },
+
   // ── Publisher portal ──────────────────────────────────────────
   // Populated via route-stub fixtures (Phase V7); see openPublish().
   {
@@ -451,6 +812,51 @@ export const scenes: Scene[] = [
     },
   },
   {
+    name: 'publish-dataset-conflict',
+    description: 'Publisher dataset save conflict with a visible, focused validation summary',
+    fixtures: publisherConflictFixtures(),
+    expectedBadResponses: [{ url: /\/api\/v1\/publish\/datasets(?:\?|$)/, status: 409 }],
+    async setup(page) {
+      await openPublish(page, '/publish/datasets/new')
+      await page.locator('#dataset-title').fill('Unsaved ocean observations')
+      await page.locator('#dataset-title').blur()
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-timespace"]').click()
+      await page.locator('.publisher-dataset-form-header-actions .publisher-button-primary').click()
+      await page.locator('.publisher-form-error-summary').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'publish-dataset-data-encoded',
+    description:
+      'Publisher portal — new-dataset form, Media step: the data-encoded toggle and its colour-scale sidecar field',
+    fixtures: publisherFixtures(),
+    async setup(page) {
+      await openPublish(page, '/publish/datasets/new')
+      // The form is a stepper; the encoding controls live on the Media
+      // step, above the upload control.
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-media"]').click()
+      await page.locator('#dataset-data-encoded').check()
+      // The sidecar field only exists once the mode is on, so wait for
+      // it rather than capturing the frame before it mounts.
+      await page.locator('#dataset-color-scale').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'publish-dataset-notice',
+    description:
+      'Publisher portal — new-dataset form, Licensing step: the Data notice select, preselected on the default notice, with the strip visitors will see previewed beneath it',
+    fixtures: publisherFixtures(),
+    crop: '#ds-section-licensing',
+    async setup(page) {
+      await openPublish(page, '/publish/datasets/new')
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-licensing"]').click()
+      // The field appears once the library read lands, preselected on
+      // the default entry, so wait for the preview it draws.
+      await page.locator('#dataset-data-notice').waitFor({ state: 'visible' })
+      await page.locator('#ds-section-licensing .publisher-notice-preview').waitFor({ state: 'visible' })
+    },
+  },
+  {
     name: 'publish-dataset-edit-thumbnail',
     description:
       'Publisher portal — dataset edit, globe-thumbnail generator: a rendered preview with longitude/latitude rotation sliders',
@@ -545,12 +951,61 @@ export const scenes: Scene[] = [
   },
   {
     name: 'publish-node-profile',
-    description: 'Publisher portal — node / host-organization profile form + the admin Features toggles card (Phase 3d)',
+    description:
+      'Publisher portal — node / host-organization profile form, the admin Features toggles card (Phase 3d) and the Embedding card (who may frame the public app)',
     fixtures: publisherFixtures({ admin: true }),
     async setup(page) {
+      // The Embedding card reads the node's own headers with `HEAD /`.
+      // The dev server sends none, so answer it with the policy the
+      // fixture saved: the capture then shows the readout's settled
+      // state rather than whatever the dev server happens to send.
+      await page.route(
+        url => url.pathname === '/',
+        async route => {
+          if (route.request().method() !== 'HEAD') return route.fallback()
+          await route.fulfill({
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html',
+              'Content-Security-Policy':
+                "frame-ancestors 'self' https://www.coastal.example.org https://coastal.example.org",
+            },
+          })
+        },
+      )
       await openPublish(page, '/publish/node-profile')
       await page.locator('#nodeprofile-org').waitFor()
       await page.locator('.publisher-nodeprofile-feature-toggle').first().waitFor()
+      await page.locator('.publisher-nodeprofile-embed-input').first().waitFor()
+      // The readout is filled after a HEAD of `/`; wait for it so the
+      // capture does not race a half-drawn card.
+      await page.locator('.publisher-nodeprofile-embed-finding').first().waitFor()
+    },
+  },
+  {
+    name: 'publish-node-profile-notices',
+    description:
+      'Publisher portal — Node profile, the Data notices card: what undecided datasets show, the library entry with its usage, and the editor open with its counters, icons and live preview',
+    fixtures: publisherFixtures({ admin: true }),
+    crop: '.publisher-nodeprofile-notices',
+    async setup(page) {
+      // As in publish-node-profile: answer the Embedding card's HEAD of
+      // `/`, so the page settles the same way every run.
+      await page.route(
+        url => url.pathname === '/',
+        async route => {
+          if (route.request().method() !== 'HEAD') return route.fallback()
+          await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/html' } })
+        },
+      )
+      await openPublish(page, '/publish/node-profile')
+      const card = page.locator('.publisher-nodeprofile-notices')
+      await card.locator('[data-notice-id="NOTICE-GSL"]').waitFor()
+      // Open the editor on the seed entry: the strings a translator most
+      // needs in place (counters, icon names, the default's help).
+      await card.locator('[data-notice-id="NOTICE-GSL"]').getByRole('button', { name: 'Edit' }).click()
+      await card.locator('.publisher-nodeprofile-notice-editor').waitFor({ state: 'visible' })
+      await card.locator('.publisher-notice-preview').waitFor({ state: 'visible' })
     },
   },
   {
@@ -659,6 +1114,12 @@ export const scenes: Scene[] = [
     description: 'Publisher portal — datasets list, server-error card',
     fixtures: publisherFixtures({ datasets: 'error' }),
     requiresFixtures: true,
+    // The 500 *is* the scene: the fixture stubs it so the page renders
+    // its error card. Anchored rather than a bare substring, because
+    // `/publish/datasets/<id>` is a real route here (the fixtures stub
+    // it too) and a plain `includes` would suppress its failures as
+    // well — the opposite of what declaring an expectation is for.
+    expectedBadResponses: [{ url: /\/api\/v1\/publish\/datasets(\?|$)/, status: 500 }],
     async setup(page) {
       await openPublish(page, '/publish/datasets')
       await page.locator('.publisher-error').first().waitFor()
@@ -682,6 +1143,50 @@ export const scenes: Scene[] = [
     async setup(page) {
       await openPublish(page, '/publish/users')
       await page.locator('.publisher-empty').first().waitFor()
+    },
+  },
+  {
+    name: 'exhibit-kiosk',
+    description:
+      "The Second Life exhibit's kiosk screen (/output/kiosk) as a browser window shows it, the reflowing page rather than the 2048x1024 stage Second Life gets: a data-encoded dataset paused on the globe's clock, with its data notice, its colour bar and an abstract written in HTML, as SOS abstracts are",
+    // Paused, so the date is the same on every run; a playing clock or
+    // the live Earth would date the shot by when it was taken.
+    fixtures: [
+      {
+        url: /\/api\/exhibit\/v1\/datasets\/SMOKE$/,
+        json: {
+          id: 'SMOKE', page: '/dataset/smoke', kind: 'video', showable: true, title: 'Wildfire Smoke',
+          startTime: '2026-10-27T12:00:00Z', endTime: '2026-10-29T12:00:00Z', period: 'PT1H',
+          exactDuration: 96, retry: 0, credit: 'NOAA Global Systems Laboratory', license: 'CC0-1.0',
+          licenseText: '', abstract: '', truncated: false,
+        },
+      },
+      {
+        url: /\/api\/v1\/datasets\/SMOKE$/,
+        json: {
+          id: 'SMOKE',
+          title: 'Wildfire Smoke Forecast, United States',
+          abstractTxt:
+            '<p>Smoke from wildfires carries fine particles far from the fires themselves.\nThis forecast shows the near-surface concentration of fine particulate matter\nfrom wildfire smoke across the contiguous United States, hour by hour for the next two days.</p>\n<p>Made by <a href="https://gsl.noaa.gov/">NOAA&#39;s Global Systems Laboratory</a> &amp; updated hourly.</p>',
+          thumbnailLink: '/assets/basemaps/earth_diffuse_2048.jpg',
+          dataNotice: {
+            label: 'Research forecast',
+            text: 'This forecast comes from a research model. It is not an official forecast, and should not be used for decisions about health or safety.',
+            lang: 'en',
+            icon: 'research',
+          },
+          renderEncoding: 'data-luma',
+          colorScale: {
+            stops: [{ t: 0, rgba: [255, 255, 229, 0] }, { t: 0.3, rgba: [254, 196, 79, 200] }, { t: 1, rgba: [102, 37, 6, 255] }],
+            vmin: 0, vmax: 2e-7, units: 'kg m-3', transparentRange: 12 / 256,
+          },
+        },
+      },
+    ],
+    requiresFixtures: true,
+    async setup(page) {
+      await gotoApp(page, '/output/kiosk.html#dataset=SMOKE&t=40&paused=1')
+      await page.locator('.kiosk-stage[data-view="dataset"] .panel-colorbar').waitFor()
     },
   },
 ]

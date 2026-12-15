@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
 /**
  * Telemetry public surface. Call sites should import only from this
  * barrel — the individual modules may be reorganized without
@@ -14,6 +17,8 @@ export {
   getSessionDurationMs,
   tierGate,
   applyTierChange,
+  optOutForPage,
+  getPageOptOut,
   setTransport,
   BATCH_SIZE,
   BATCH_INTERVAL_MS,
@@ -48,6 +53,13 @@ export {
 } from './errorCapture'
 
 export { initSession, emitSessionEnd } from './session'
+
+export {
+  readPageOptOut,
+  pageOptOutFromBrowser,
+  type PageOptOut,
+  type PageOptOutInput,
+} from './pageOptOut'
 
 export { startDwell, type DwellHandle } from './dwell'
 
