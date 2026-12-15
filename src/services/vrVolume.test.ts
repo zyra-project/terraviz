@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * The VR volume's geometry: the march's texture for a frame's eyes, and
+ * the matrix that hands `VolumePass` an eye in MapLibre's globe frame.
+ * The pass itself is tested in `volumePass.test.ts`; what is new here is
+ * that a point of the VR globe's texture and the same latitude and
+ * longitude in the march land on the same pixel.
+ */
+
+import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
+import { globeClipMatrix, marchImageLayout, multiply4 } from './vrVolume'
+import { pixelRays } from './volumePass'
+
+const RADIUS = 0.5
+
+/** A latitude and longitude, degrees, on MapLibre's unit globe: lon 0
+ *  on +z, 90°E on +x, north on +y. */
+function mapLibrePoint(lat: number, lon: number): [number, number, number] {
+  const la = (lat * Math.PI) / 180
+  const lo = (lon * Math.PI) / 180
+  return [Math.cos(la) * Math.sin(lo), Math.sin(la), Math.cos(la) * Math.cos(lo)]
+}
+
+function apply(m: ArrayLike<number>, v: readonly number[]): number[] {
+  return [0, 1, 2, 3].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3])
+}
+
+/** A globe somewhere off-axis, turned and scaled, as a session leaves
+ *  one after placement, a drag and a zoom. */
+function placedGlobe(): THREE.Object3D {
+  const globe = new THREE.Object3D()
+  globe.position.set(0.3, 1.2, -1.4)
+  globe.quaternion.setFromEuler(new THREE.Euler(0.4, -1.1, 0.25))
+  globe.scale.setScalar(1.7)
+  globe.updateMatrixWorld(true)
+  return globe
+}
+
+/** A headset-like eye: off-centre frustum, looking roughly at the globe. */
+function eye(): THREE.PerspectiveCamera {
+  const camera = new THREE.PerspectiveCamera()
+  camera.position.set(0.03, 1.6, 0.1)
+  camera.lookAt(0.3, 1.2, -1.4)
+  camera.updateMatrixWorld(true)
+  camera.projectionMatrix.makePerspective(-0.05, 0.035, 0.045, -0.04, 0.05, 100)
+  return camera
+}
+
+describe('marchImageLayout', () => {
+  it('puts each eye side by side at half its viewport', () => {
+    const layout = marchImageLayout([
+      { x: 0, y: 0, width: 1680, height: 1760 },
+      { x: 1680, y: 0, width: 1680, height: 1760 },
+    ])
+    expect(layout).toEqual({
+      width: 1680,
+      height: 880,
+      rects: [
+        { x: 0, y: 0, width: 840, height: 880 },
+        { x: 840, y: 0, width: 840, height: 880 },
+      ],
+    })
+  })
+
+  it('rounds up, so no eye loses its last row or column', () => {
+    const layout = marchImageLayout([{ x: 0, y: 0, width: 101, height: 3 }], 0.5)
+    expect(layout.rects[0]).toEqual({ x: 0, y: 0, width: 51, height: 2 })
+    expect(marchImageLayout([{ x: 0, y: 0, width: 1, height: 1 }], 0.1).rects[0]).toEqual({ x: 0, y: 0, width: 1, height: 1 })
+  })
+
+  it('is empty before the session reports a viewport', () => {
+    expect(marchImageLayout([])).toEqual({ width: 0, height: 0, rects: [] })
+    expect(marchImageLayout([
+      { x: 0, y: 0, width: 1680, height: 1760 },
+      { x: 0, y: 0, width: 0, height: 0 },
+    ])).toEqual({ width: 0, height: 0, rects: [] })
+  })
+})
+
+describe('multiply4', () => {
+  it('agrees with three.js', () => {
+    const a = new THREE.Matrix4().compose(new THREE.Vector3(1, -2, 3), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 0.2, -0.7)), new THREE.Vector3(2, 2, 2))
+    const b = new THREE.Matrix4().makePerspective(-0.1, 0.12, 0.08, -0.09, 0.05, 50)
+    const want = new THREE.Matrix4().multiplyMatrices(a, b).elements
+    const got = multiply4(a.elements, b.elements)
+    for (let i = 0; i < 16; i++) expect(got[i]).toBeCloseTo(want[i], 9)
+  })
+})
+
+describe('globeClipMatrix', () => {
+  it("puts each vertex of the VR globe's sphere where the march puts its latitude and longitude", () => {
+    // The VR globe is a SphereGeometry wrapping an equirectangular
+    // texture: u = 0 at 180°W, v = 1 at the north pole.
+    const globe = placedGlobe()
+    const camera = eye()
+    const matrix = globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, globe.matrixWorld.elements, RADIUS)
+    const threeClip = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(globe.matrixWorld)
+    const sphere = new THREE.SphereGeometry(RADIUS, 24, 12)
+    const position = sphere.getAttribute('position')
+    const uv = sphere.getAttribute('uv')
+    let checked = 0
+    for (let i = 0; i < position.count; i++) {
+      const lat = uv.getY(i) * 180 - 90
+      // The poles' longitude is undefined; their position is not.
+      const lon = uv.getX(i) * 360 - 180
+      const want = apply(threeClip.elements, [position.getX(i), position.getY(i), position.getZ(i), 1])
+      const got = apply(matrix, [...mapLibrePoint(lat, lon), 1])
+      // To float precision: the sphere's vertices and three's matrices
+      // are 32-bit.
+      for (let k = 0; k < 4; k++) expect(got[k]).toBeCloseTo(want[k], 6)
+      checked++
+    }
+    expect(checked).toBe(25 * 13)
+  })
+
+  it('gives the march the eye where the globe sees it', () => {
+    const globe = placedGlobe()
+    const camera = eye()
+    const rays = pixelRays(globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, globe.matrixWorld.elements, RADIUS))
+    expect(rays).not.toBeNull()
+    // The camera in the globe's own frame, then in MapLibre's: x = −z,
+    // y = y, z = x, over the radius.
+    const local = globe.worldToLocal(camera.position.clone()).divideScalar(RADIUS)
+    const want = [-local.z, local.y, local.x]
+    for (let k = 0; k < 3; k++) expect(rays!.eye[k]).toBeCloseTo(want[k], 9)
+  })
+
+  it('sends the pixel a point projects to along a ray through that point', () => {
+    const globe = placedGlobe()
+    const camera = eye()
+    const matrix = globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, globe.matrixWorld.elements, RADIUS)
+    const rays = pixelRays(matrix)!
+    // Smoke 12 km up over 38°N 105°W, at the flat globe's ×50.
+    const lift = 1 + (12 * 50) / 6371
+    const p = mapLibrePoint(38, -105).map(c => c * lift)
+    const clip = apply(matrix, [...p, 1])
+    const x = clip[0] / clip[3]
+    const y = clip[1] / clip[3]
+    const d = [0, 1, 2].map(k => rays.d0[k] + x * rays.dx[k] + y * rays.dy[k])
+    const to = [0, 1, 2].map(k => p[k] - rays.eye[k])
+    const cross = [
+      d[1] * to[2] - d[2] * to[1],
+      d[2] * to[0] - d[0] * to[2],
+      d[0] * to[1] - d[1] * to[0],
+    ]
+    expect(Math.hypot(...cross) / (Math.hypot(...d) * Math.hypot(...to))).toBeLessThan(1e-9)
+    // And forward along it, not behind the eye.
+    expect(d[0] * to[0] + d[1] * to[1] + d[2] * to[2]).toBeGreaterThan(0)
+  })
+})

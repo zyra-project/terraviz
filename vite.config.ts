@@ -19,6 +19,22 @@ export default defineConfig(({ mode }) => {
   // know about the src/ root quirk.
   const envDir = path.resolve(__dirname)
   const env = loadEnv(mode, envDir, 'VITE_')
+  // A headset opens the dev server only over HTTPS (WebXR needs a
+  // secure page), and the dev-only fixtures (`?volumeFixture`) are not
+  // in a build. Set both to the paths of a key and a certificate
+  // (self-signed, with the machine's LAN address in its subject
+  // alternative names) to serve HTTPS; with VITE_HOST=0.0.0.0 the
+  // headset can reach it. Neither set keeps plain HTTP. Not VITE_
+  // names, which Vite hands to the page as `import.meta.env`.
+  const devEnv = loadEnv(mode, envDir, 'DEV_HTTPS_')
+  const httpsKey = process.env.DEV_HTTPS_KEY ?? devEnv.DEV_HTTPS_KEY
+  const httpsCert = process.env.DEV_HTTPS_CERT ?? devEnv.DEV_HTTPS_CERT
+  if (!httpsKey !== !httpsCert) {
+    throw new Error('vite.config: set both DEV_HTTPS_KEY and DEV_HTTPS_CERT, or neither')
+  }
+  const https = httpsKey && httpsCert
+    ? { key: readFileSync(httpsKey), cert: readFileSync(httpsCert) }
+    : undefined
 
   return {
     define: {
@@ -73,6 +89,7 @@ export default defineConfig(({ mode }) => {
       // forwarded port (set `VITE_HMR_CLIENT_PORT` to match the host
       // port if your dev container forwards to a different number).
       host: process.env.VITE_HOST ?? env.VITE_HOST ?? 'localhost',
+      https,
       open: true,
       strictPort: false,
       watch: {

@@ -233,3 +233,63 @@ describe('VR HUD data notice', () => {
     expect(clears).toBe(before + 1)
   })
 })
+
+describe('VR HUD volume strip', () => {
+  const LABEL = 'Heights ×50 · 0–12 km'
+  const strip = (hud: VrHudHandle) => hud.mesh.getObjectByName('vr-volume-strip')!
+  /** The bottom edge of the notice's open text panel, in HUD space. */
+  function panelBottom(hud: VrHudHandle): number {
+    const [, panel] = hud.noticeTargets()
+    const geometry = (panel as THREE.Mesh).geometry as THREE.PlaneGeometry
+    return panel.position.y - geometry.parameters.height / 2
+  }
+  function stripTop(hud: VrHudHandle): number {
+    const s = strip(hud) as THREE.Mesh
+    return s.position.y + (s.geometry as THREE.PlaneGeometry).parameters.height / 2
+  }
+
+  it('shows the disclosure above the HUD while a volume shows, and hides it after', () => {
+    const hud = createVrHud(THREE)
+    expect(strip(hud).visible).toBe(false)
+    hud.setState({ ...BASE, volumeLabel: LABEL })
+    expect(strip(hud).visible).toBe(true)
+    expect(stripTop(hud)).toBeGreaterThan(0.15 / 2)
+    hud.setState({ ...BASE, volumeLabel: null })
+    expect(strip(hud).visible).toBe(false)
+  })
+
+  it('redraws the strip only when its words change', () => {
+    const hud = createVrHud(THREE)
+    hud.setState({ ...BASE, volumeLabel: LABEL })
+    const before = clears
+    hud.setState({ ...BASE, volumeLabel: LABEL, probeReadout: '3 kg m-2' })
+    // The HUD redrew for the readout; the strip did not.
+    expect(clears).toBe(before + 1)
+    hud.setState({ ...BASE, volumeLabel: 'Heights ×10 · 0–12 km', probeReadout: '3 kg m-2' })
+    expect(clears).toBe(before + 2)
+  })
+
+  it("opens the notice's text above the strip, not over it", () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, dataNotices: NOTICES })
+    h.hud.toggleNotice()
+    const without = panelBottom(h.hud)
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    expect(panelBottom(h.hud)).toBeGreaterThan(stripTop(h.hud))
+    expect(panelBottom(h.hud)).toBeGreaterThan(without)
+    // And back down when the volume goes.
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: null })
+    expect(panelBottom(h.hud)).toBeCloseTo(without, 9)
+  })
+
+  it("keeps the session's own floor for the text where it is higher", () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, dataNotices: NOTICES, volumeLabel: LABEL })
+    h.hud.toggleNotice()
+    const overStrip = panelBottom(h.hud)
+    h.hud.setNoticePanelFloor(0.4)
+    expect(panelBottom(h.hud)).toBeCloseTo(0.4, 9)
+    h.hud.setNoticePanelFloor(0)
+    expect(panelBottom(h.hud)).toBeCloseTo(overStrip, 9)
+  })
+})

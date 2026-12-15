@@ -1,8 +1,9 @@
 # Volumetric data: packed vertical levels, raymarched on the globe
 
-**Status: draft for review; Phase 1 built, Phase 2 built to 2f.** A
-volume draws on the globe only over a synthetic fixture behind the dev
-server; no volume dataset can be published yet. This plan proposes
+**Status: draft for review; Phase 1 built, Phase 2 built to 2f,
+Phase 3a built (the volume in a headset, not yet timed on one).** A
+volume draws on the globe, flat or in VR, only over a synthetic fixture
+behind the dev server; no volume dataset can be published yet. This plan proposes
 carrying a 3D gridded field (smoke first) as a stack of vertical
 levels packed into **one data-encoded video frame**, putting it back
 together in the browser as a **spherical shell**, and **raymarching**
@@ -1720,38 +1721,111 @@ range the slider has to cover.
 
 ## Part 5 — VR and AR
 
-A `THREE.Mesh` shell with the shared GLSL in a `ShaderMaterial`
-(`side: BackSide`, `transparent`, `depthWrite: false`). New module
-`src/services/vrVolume.ts`, wired from `vrScene.ts`.
+Planned as a `THREE.Mesh` shell with the shared GLSL in a
+`ShaderMaterial` (`side: BackSide`, `transparent`, `depthWrite: false`),
+in a new `src/services/vrVolume.ts`. Phase 3a built it differently, for
+the reasons Part 4 found on the flat globe; [§As built
+(3a)](#as-built-3a) says how. Phase 3 is split in four, one pull
+request each (the maintainer added 3d on 15 December 2026):
+
+| Sub-phase | What | Gate |
+|---|---|---|
+| **3a — the volume in the headset** | The half-resolution pass per eye and its composite, the disclosure strip above the HUD, a dev frame-time readout (`?vrStats`), and HTTPS on the dev server so a headset can open the fixture | The Quest's frame time in the real scene, against Phase 0's 11.1 ms at 64 steps |
+| **3b — controls** | Heights and opacity as stepped buttons on the HUD, and the thumbstick when the pointer is over the volume | 508 on the buttons; a press changes the strip's words |
+| **3c — finding it** | Fly-to-region on load (needs a zoom limit above today's 2.5×), and what the near plane does with your head in the smoke | Seen on the Quest |
+| **3d — reading it** | The value under the controller's ray, as the flat globe's readout (Part 6) gives it under the pointer: the ray through `pickVolumeRay`, on the HUD's readout line | The flat readout's own tests, from a ray rather than a pixel |
+
+### As built (3a)
+
+- **The flat globe's pass, not a three.js material.** `vrVolume.ts`
+  runs `VolumePass` itself on three.js's WebGL2 context: one triangle
+  over each eye, the shell intersected analytically, as Part 4 settled
+  for MapLibre (a shell mesh's back faces fall to the far plane and its
+  chords cut the silhouette at the limb). The two globes then draw one
+  shader from one set of numbers. Each eye's rays come from
+  `globeClipMatrix`, the eye's projection and view times the globe's
+  world matrix times a basis from MapLibre's globe frame (longitude 0
+  on +z, 90°E on +x) to three's `SphereGeometry` (longitude 0 on +x,
+  90°E on −z), so `pixelRays` reads a headset's off-centre frustum
+  exactly as it reads MapLibre's. A unit test puts every vertex of the
+  VR globe's sphere through both and compares them, and fails on a
+  flipped axis.
+- **Half resolution per eye from the start** (`VR_VOLUME_SCALE`,
+  0.5), as Phase 0's stereo run asked: each eye's viewport halved and
+  rounded up, the two side by side in one `RGBA8` texture, sampled
+  bilinearly and half a texel inside each eye's rectangle so neither
+  reads the other. Steps are capped at 64 (`VR_VOLUME_STEPS`); the 48 a
+  playing volume needs at 90 Hz comes with Phase 4d, since nothing
+  plays a volume yet.
+- **The composite** is a triangle per eye in the scene graph,
+  `renderOrder` 2: after the globe, its atmosphere and borders, before
+  the tour overlays, the browse panel and the HUD. It blends
+  premultiplied as the flat pass does and writes no depth, but it is
+  depth-tested at the point each ray enters the shell's outer sphere,
+  so a controller in front of the smoke stays in front of it. A hand
+  *inside* the smoke is covered by the whole column on that line of
+  sight, not only the part in front of it: an approximation that costs
+  one sphere test a pixel.
+- **GL state.** `VolumePass.draw` leaves its state set, which
+  MapLibre tolerates and three's state cache does not, so the march
+  ends with `renderer.resetState()` and binds the frame's render target
+  again. It runs just before the frame's `renderer.render`, from the
+  XR camera's eyes as `updateCamera` leaves them.
+- **The primary globe only.** A multi-globe layout's other globes
+  show no volume in 3a.
+- **Disclosure.** The flat globe's chip, in its terrain-off words, on a
+  strip just above the HUD (`vrVolumeStrip.ts`); the data notice's text
+  panel opens above it. It shows only while the pass has no `failure`,
+  so in VR the chip never discloses a volume the pass cannot draw,
+  which Phase 4 still owes the flat globe.
+- **Loaded on first use.** The session imports `vrVolume` on the first
+  frame the primary globe has a volume, never at entry.
+- **Seen so far only in headless Chromium** (SwiftShader), on a
+  two-eye harness with off-centre frusta over a latitude–longitude
+  grid: the plume sits over its source and leans east as the fixture
+  makes it, and a box between the eye and the plume stays in front of
+  it. Nothing has run on a headset.
+
+**Timing it on the Quest.** The fixture is dev-server only, and WebXR
+needs a secure page, so the dev server serves HTTPS when
+`DEV_HTTPS_KEY` and `DEV_HTTPS_CERT` name a key and a self-signed
+certificate (with the machine's LAN address in its subject alternative
+names) and `VITE_HOST=0.0.0.0` exposes it. On the headset open
+`/?volumeFixture&vrStats`, click past the certificate warning, and
+enter VR: a panel left of the HUD reads the frame interval's median and
+95th percentile over the last two seconds, the frame rate, the march's
+size and steps, and its GPU time where the browser offers a timer
+query. `?vrVolumeScale=` (0 to 1) and `?vrVolumeSteps=` time other
+settings in the same scene.
+
+### The plan's notes, and where they went
 
 - **A child of the globe.** The atmosphere shell is deliberately *not*
   a child, because air doesn't spin with the planet. Smoke data is
   attached to the ground, so this shell rotates and pinch-zooms with
-  the globe. The shader gets the globe's inverse model matrix to
-  compute lat/lon in the globe's own frame. It reuses
-  `uPlanetCenter` / `uKmPerWorldUnit` exactly as the atmosphere shell
-  defines them.
+  the globe. *Built (3a)* by putting the globe's world matrix into each
+  eye's matrix (`globeClipMatrix`) rather than by parenting a mesh.
 - **Scale.** On the 0.5 m globe, 10 km at 50× is 39 mm. Zoomed so that
   CONUS spans a tabletop (a ~4 m-radius globe), 30× gives plumes of
   ~19 cm, which is roughly the video. Regional volumes in VR therefore
   want a **fly-to-region** on load (scale and turn the globe so the
-  bbox faces the viewer), or nobody finds them.
+  bbox faces the viewer), or nobody finds them. *Phase 3c.*
 - **Your head in the smoke** is a normal case, not an edge case. The
   back-face start handles it. The near plane still clips, and how that
   looks is owed with Phase 3's VR path (the march page has no headset
-  view).
+  view). *Phase 3c.*
 - **No terrain in VR**, so the floor is the sphere and above-ground
   heights sit on it correctly. If VR terrain displacement is built
   later, it lifts the floor the same way the 2D path does.
 - **Controls.** Exaggeration and opacity on the VR HUD (`vrHud.ts`)
   as stepped buttons, plus the thumbstick when the pointer is over the
-  volume.
+  volume. *Phase 3b.*
 - **Budget.** Quest 3, stereo, 72–90 Hz: step cap, early exit, bbox
   clip, foveation. **Measured 14 December 2026: that is not enough.**
   At the headset's full resolution 64 steps take 21.8 ms a frame
   (§Quest 3 in stereo), so render the volume to a half-resolution
   target per eye and composite from the start, which three's XR camera
-  array makes possible but not pleasant.
+  array makes possible but not pleasant. *Built that way in 3a.*
 - **Phone AR** (screen-tap, `vrZoomOverlay.ts`) takes the mobile step
   tier.
 
@@ -1970,7 +2044,7 @@ once the readout exists.
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits. **Device half reported 12–14 December 2026** (iPhone 16 Pro Max, Quest 3 in its 2D window, desktop Chrome): every device meets its step budget in a flat window, assembly drops nothing outside the phone's jitter, a keyframe per timestep cuts seeks 2–4×. In stereo the Quest holds 90 Hz at 64 steps only at half resolution per eye |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts. The floor follows the globe's terrain (2e, 4 December 2026; Part 4): the surface tile is a layer of the array, the march stops at it, and the readout reads it first; a volume with no surface tile is drawn unlifted under terrain, and its chip says its heights start at sea level (open question 15, decided 12 December 2026) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
-| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region | Quest frame time measured |
+| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region, split into 3a–3d (Part 5). **3a built 15 December 2026**: the flat globe's pass at half resolution per eye on the primary VR globe, composited and depth-tested at the shell, its chip on a strip above the HUD, a dev frame-time readout and HTTPS on the dev server ([§As built (3a)](#as-built-3a)). 3b (HUD controls), 3c (fly-to-region, head in the smoke) and 3d (the readout under the controller's ray) to follow | Quest frame time measured in the real scene (3a); seen only in headless Chromium so far |
 | **4 — pipeline and wire** | Sequenced into sub-phases 4a–4f in [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md). zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there. And the publish check refuses a volume without a surface tile (open question 15; the layout admits only heights above ground, so this is every volume), since zyra has the model's surface height; the chip's sea-level wording then covers only federated volumes and a surface block the parser drops. The readout's own list (Part 6, "Not yet"): a keyboard way to read a volume, a readback that does not stall playback, the strip's room, what Orbit is told, saturation and the transparent band in words, the held near-surface level, and the chip's hedge | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
 | **5 — analysis** | Vertical profile, curtain, volume stats. CPU picking moved to 2f | |
 | **6 — performance and looks** | Occupancy skipping and half-res if Phase 0 needs them; the "natural" lit mode | |
@@ -2441,8 +2515,10 @@ Seeks stay with the 2D runs.
 
 ### Still owed on devices
 
-Nothing for Phase 0. Phase 3 times its half-resolution pass in the real
-VR scene; the 72 Hz mode and the other streams in stereo were not run.
+Nothing for Phase 0. Phase 3a's half-resolution pass is built and owes
+its timing in the real VR scene on the Quest 3 (Part 5, "Timing it on
+the Quest"); the 72 Hz mode and the other streams in stereo were not
+run.
 
 **What headless Chromium showed** (`spike.py page --headless`; its
 renderer is SwiftShader, so its timings say nothing about a device):
