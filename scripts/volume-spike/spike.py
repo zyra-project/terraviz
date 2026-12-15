@@ -199,8 +199,11 @@ def measure_gray_to_y(cache: Path) -> np.ndarray:
 
 def print_result(r: atlas.Result) -> None:
     j = atlas.result_json(r)
+    # No quotes inside a nested f-string's braces: that needs Python
+    # 3.12, and the rest of the spike runs on 3.11.
+    enc = '?' if j['encode_s'] is None else f'{j["encode_s"]:.0f}'
     head = (f'{j["name"]:<28} {j["bytes"] / 1e6:7.2f} MB {j["mbps"]:6.1f} Mbps  steady {j["steady_mbps"]:5.1f} Mbps'
-            f'  enc {"?" if j["encode_s"] is None else f"{j['encode_s']:.0f}"}s{" (reused)" if r.reused else ""}')
+            f'  enc {enc}s{" (reused)" if r.reused else ""}')
     if r.header_frames:
         head += f'  header bad {r.header_bad}/{r.header_frames}'
     print(head)

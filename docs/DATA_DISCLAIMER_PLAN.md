@@ -75,18 +75,22 @@ wording, the plan now says what the code does:
   ULIDs) for *No notice*, and `null` only takes an assigned notice off
   (recorded as *No notice*); against no assigned notice it changes
   nothing, and on create it leaves the dataset undecided.
-- **The removal gate counts what visitors saw.** Taking a notice off
-  needs an editor or admin when the dataset showed one before the
-  write: its assigned notice, or the default an undecided dataset
-  shows while the option is on, a create included. Without the second
-  half an author could clear the node's default by creating or saving
-  a dataset as *No notice*.
+- **The change gate counts what visitors saw.** Taking a notice off,
+  or replacing it with another library entry, needs an editor or admin
+  when the dataset showed one before the write: its assigned notice,
+  or the default an undecided dataset shows while the option is on, a
+  create included. Without the default an undecided dataset shows, an
+  author could clear the node's default by creating or saving a
+  dataset as *No notice*, or trade it for a milder entry. Giving a
+  dataset a notice where none showed, or keeping the one it shows, is
+  open to anyone who may edit it. It was the removal gate until question 18 (2026-12-13) extended it
+  to swaps, and the decisions recorded before that keep the old name.
 - **A write holds the notice it read.** An update's `WHERE` requires
   the dataset's choice and the notice it shows to be what the route
-  read, since the removal gate and the audit row's change were both
+  read, since the change gate and the audit row's change were both
   judged against them. A notice assigned or taken off, or a default
   set or moved, between the read and the write refuses it: 403 when
-  the removal gate no longer passes, else 409 `concurrent_update` on
+  the change gate no longer passes, else 409 `concurrent_update` on
   `data_notice_id`. Without this, a save sending back the notice it
   read would restore it over another admin's change, with a fresh
   decision stamp and no change in the audit row. A change in place
@@ -98,7 +102,7 @@ wording, the plan now says what the code does:
   it lands, and is refused with nothing written by the same rule:
   without it, an author could mark a dataset *No notice* in the moment
   an admin turned the default on (found in review).
-- **A service token may never take a notice off.** It holds
+- **A service token may never take a notice off or replace it.** It holds
   `content.publish.any`, which the plan's "editor or admin" did not
   reckon with, and is held to an author's rule instead. 1a first let
   it on create, for the snapshot importer marking SOS content *No
@@ -108,9 +112,9 @@ wording, the plan now says what the code does:
   maintainer dropped the exemption (2026-12-09, question 17). The
   importer still marks new rows *No notice* while the node shows no
   default, since nothing showed on them before; while it shows one,
-  `import-snapshot --data-notice=none` is refused up front, and the
-  rows are imported undecided and assigned *No notice* afterwards by
-  an admin. (Importing with the option off is not offered: while it is
+  `import-snapshot --data-notice=none`, or naming any entry but the
+  default, is refused up front, and the rows are imported undecided
+  and assigned their notice afterwards by an admin. (Importing with the option off is not offered: while it is
   off, any author or token may mark every undecided dataset *No
   notice*, and those stay that way when it is turned back on.) With
   the option on this closes a token's delete-and-recreate. It does not
@@ -125,7 +129,7 @@ wording, the plan now says what the code does:
 - **An entry the library cannot read cannot be assigned.** An entry a
   hand edit has left without usable text, label or language (the
   library's `problem: 'unreadable'`) shows visitors nothing, so
-  assigning it would take a notice off where the removal gate cannot
+  assigning it would take a notice off where the change gate cannot
   see it. A dataset write and the bulk assign refuse it as a field
   error, `unreadable` (found in review; the maintainer, 2026-12-09,
   question 17), except a dataset write naming the entry the dataset
@@ -192,7 +196,7 @@ code settled something, or differs from this plan's wording:
   reads the library and the node's options together; null (no 0062,
   an older deploy, a failed read) leaves every surface as it was
   before 1c, which is safe because the server enforces the publish
-  rule and the removal gate whatever the portal shows. The form, the
+  rule and the change gate whatever the portal shows. The form, the
   list's column and filter, and the detail row appear only once the
   library holds an entry; the card appears with an empty library, so
   an admin can write the first one.
@@ -240,7 +244,7 @@ code settled something, or differs from this plan's wording:
   the unfiltered list keeps working.
 - **A field-shaped 403 reaches the form.** `src/ui/publisher/api.ts`
   sends a 403 carrying `errors: [...]` to the validation path, so the
-  removal gate's refusal lands under the select; any other 403 stays
+  change gate's refusal lands under the select; any other 403 stays
   a server error. `sectionForField` maps `data_notice_id` to the
   licensing step; `metadata` stays unmapped, since no step holds it.
 - **The WordPress plugin needs no change yet.** Its
@@ -584,6 +588,89 @@ Orbit and 3b VR. Where the code settled something, or differs from
     (HRRR) are pronounced, and how auto-speak sits beside a screen
     reader reading the chat's log (two voices, which predates this).
 
+**Phase 3b implemented 2026-12-13** (VR), the second half of
+[Phase 3](#phase-3--orbit-and-vr). Where the code settled something,
+or differs from [the VR section](#vr-phase-3):
+- **A bar under the HUD, not a second line in it.** The section put
+  the label on a second line under the title. With a video loaded the
+  title column is about a third of the HUD wide, too narrow for a
+  40-character label, and a label is never cut, so it would have
+  shrunk to nothing; the value readout also takes that line whenever
+  the controller aims at the globe, which in VR is most of the time.
+  So the notice has a bar of its own, the HUD's full width, riding on
+  the HUD: each notice's icon and label, "· panel 2" in a multi-globe
+  layout, the datasets it covers where the HUD's title does not name
+  them, and "Read full notice" ("Hide full notice" while open) at the
+  end, so the bar says it can be pressed. The whole bar is the press
+  target. It lists up to four notices and counts any more ("+1")
+  beside the action.
+- **Nothing shrinks, nothing is cut.** The first draft shrank the
+  label to fit and ellipsised the panel's last line at its floor; the
+  reviews found that unreadable at the HUD's real distance, which is
+  1.5 to 1.7 m (the session places it from the globe), not the 1 m a
+  comment in `vrHud.ts` gives. The bar's label is now 38 px (about
+  0.75 degrees) and its second lines 32 px, and a label wraps, so the
+  bar grows a line at a time. The session moves the tour strip down
+  by as much as the bar reaches, along the HUD's own down axis (it
+  tilts toward the viewer), since a strip overlapping the bar takes
+  presses meant for "Read full notice"; a drop in world height alone
+  still overlapped from a standing viewer's eye.
+- **The text panel opens above the HUD and turns pages.** A press on
+  the panel turns to its next page, and on the last closes it; a mark
+  in its corner says which (an arrow or a cross), with "1/2" when
+  there is more than one page. A notice a page, at the largest of 34,
+  32 and 30 px at which each fits; a notice too long for a page at
+  30 px carries on to more pages, its label repeated on each, rather
+  than going smaller; the datasets it names flow with its text rather
+  than repeating. It stays above the AR Place button, and draws over
+  the browse panel, so a press where the two overlap is the panel's.
+  The bar draws over the browse panel too and takes a press there,
+  giving way only to a tour strip button. It is the tour overlays' pattern (a `CanvasTexture` on a
+  plane), drawn by its own module (`vrDataNotice.ts`), since the
+  overlays' word wrap cuts a word wider than the panel, which is every
+  line of a Chinese or Japanese notice.
+- **Every notice on the globes, not only the primary's.** The HUD
+  speaks for the primary globe, but the section's single line would
+  have left a secondary globe's data without its notice. The bar and
+  panel take what the 2D strip shows (`noticesOnScreen`), the
+  primary's first.
+- **The dataset-missing warning keeps priority**, as the section
+  said: while it shows, the bar is hidden and the panel closed.
+- **Words and direction.** The strip's strings throughout, so nothing
+  new is translated. A canvas has no `dir="auto"`, so the operator's
+  text takes its language's direction where it is right to left, else
+  its first letter's, which is what `auto` does; titles, and a label
+  inside a phrase in the app's language, are isolated as the strip's
+  `<bdi>` isolates them. Lines break where `Intl.Segmenter` finds word
+  boundaries, which covers Chinese, Japanese and Thai, never inside a
+  character, and closing punctuation stays at a line's end. Checked in
+  Chromium with English, unlabelled, Arabic, Thai and Japanese notices
+  across four panels, in a left-to-right and a right-to-left layout;
+  that check caught an English label drifting away from its icon in a
+  right-to-left layout, now fixed.
+- **Not checked on a headset.** Owed before this is called done:
+  whether the bar and panel read comfortably at that distance, the
+  canvas's choice of Chinese and Japanese glyphs (it sets `ctx.lang`
+  where the browser supports it), how the isolate characters render,
+  and how often a press meant for Exit VR lands on the bar.
+- **Open question: the first sight of a notice in VR.** In 2D the
+  strip opens expanded the first time this browser meets a wording,
+  and remembers the wording as seen. When a dataset is loaded from
+  VR's browse panel, the strip still does that, behind the headset
+  view, so the first sight is spent where the visitor cannot see it;
+  the VR panel never opens on its own. Opening the VR panel on a
+  wording's first sight would fix that; it is left for Eric to decide,
+  since an unasked panel over the globe is its own cost.
+- **Found on the way: the value readout did not redraw on its own.**
+  The HUD's change check left the readout out, so a new reading only
+  appeared when something else on the HUD changed. Fixed here, since
+  the bar touched the same check.
+- **A press on the bar or panel counts as a HUD tap** in the existing
+  `vr_interaction` `hud_tap` gesture, which records no action, so
+  notice presses are indistinguishable from play, mute, browse and
+  exit taps in that count; no telemetry was added or changed. Noted
+  beside `hud_tap` in `docs/ANALYTICS_QUERIES.md`.
+
 The issue calls it a *disclaimer*. This plan calls the feature a
 **data notice** in code and on the wire. The term covers notices that
 don't disclaim anything (USGS's standard "provisional data, subject to
@@ -613,7 +700,7 @@ away. Where this plan says "notice", read "disclaimer".
   showing nothing by accident. Existing datasets show as *not decided*,
   an admin can assign a notice to many datasets at once, a notice in
   use can't be deleted, and only an editor can take a notice off a
-  dataset.
+  dataset or replace it with another.
 - **The server puts the resolved notice on each dataset record**
   (`WireDataset.dataNotice`). Every entry point already fetches the
   dataset to show it, so the notice arrives with the data. There is no
@@ -1033,8 +1120,9 @@ under Status), which is a setting, not a notice.
   otherwise changes nothing, so a row saved as it was read stays
   undecided. An unknown id is a field error, and so is an entry that
   shows visitors nothing (`unreadable`), unless the dataset already
-  holds it. Taking a notice off needs `content.publish.any` and is
-  never a service token's (editor or admin), and the update's
+  holds it. Taking a notice off, or replacing it with another, needs
+  `content.publish.any` and is never a service token's (editor or
+  admin), and the update's
   `dataset.update` audit row carries the old and new notice, and the
   notice shown before, with who and when.
 - **Every dataset audit row records the row's notice** (question 19).
@@ -1208,11 +1296,12 @@ under Status), which is a setting, not a notice.
   notice or option that changes between the read and the write holds
   the publish back: 409 `concurrent_update` on `data_notice`, nothing
   written, safe to send again. The entry's wording is not held; a
-  rewording is its own audited step and touches the row. The removal
-  rule counts a default or an entry marked `unreadable` as shown where
+  rewording is its own audited step and touches the row. The change
+  gate counts a default or an entry marked `unreadable` as shown where
   the publish rule does not: it errs toward keeping a notice, so
-  taking one off still needs an editor or admin, and the publish
-  messages say so rather than offer *No notice* to everyone. A check only in the form would be bypassed by a CLI or
+  taking one off or replacing it still needs an editor or admin, and
+  the publish messages say so rather than offer *No notice* or
+  another notice to everyone. A check only in the form would be bypassed by a CLI or
   service-token publish. Scheduled runs are unaffected, since they
   never take that step.
 - **The CLI and imports send the choice.** The CLI's dataset fields
@@ -1220,9 +1309,10 @@ under Status), which is a setting, not a notice.
   gains `--data-notice <id|none>` for the rows it imports, so an
   operator can import SOS content as *No notice* in one run while the
   node shows no default. On a node whose option is `default` they may
-  leave it out, and `none` is refused there, since it would take the
-  default off and the importer signs in with a service token: the
-  rows are imported undecided and an admin assigns them *No notice*
+  leave it out, and `none` or any entry but the default is refused
+  there, since it would take the default off or replace it and the
+  importer signs in with a service token (question 18): the rows are
+  imported undecided and an admin assigns them their notice
   afterwards.
 - **The node option** is saved through `PUT /api/v1/publish/node-settings`,
   which already takes `{ embedding }` alone from the Embedding card:
@@ -1383,7 +1473,7 @@ feed is holding keeps the notice it had when it was held.
   the server refuses to publish without a decision; existing datasets
   are listed as *not decided*; bulk assignment makes triage a few
   minutes' work; a notice in use can't be deleted; and only an editor
-  can take a notice off a dataset. What remains is a person
+  can take a notice off a dataset or swap it for another. What remains is a person
   deliberately marking a research dataset *No notice*, which the audit
   trail records with who and when. On a node with the option off,
   datasets published before the first notice still show nothing until
@@ -1763,6 +1853,10 @@ label with its icon. A press on it opens the full text on a
 dataset-missing notice keeps priority on its line, since a grey
 placeholder globe is not the data the notice describes.
 
+(As built in 3b, the label has a bar of its own under the HUD rather
+than a second line in it, and every globe's notice is shown; see the
+3b entry at the top.)
+
 ## Publisher portal
 
 - **The notice library card on `/publish/node-profile`** (Phase 1).
@@ -1792,8 +1886,8 @@ placeholder globe is not the data the notice describes.
   reference rather than a copy. On a node with a library, the
   readiness checklist shows the server's publish rule as an item, as
   it shows the licence rule; the server is what enforces it. Changing
-  an assigned notice to *No notice* needs an editor or admin, and
-  authors see why. On a node whose library is empty, the field
+  a notice the dataset shows to *No notice* or another entry needs an
+  editor or admin (question 18), and authors see why. On a node whose library is empty, the field
   doesn't appear.
 - **The dataset list and detail** (Phase 1) show each dataset's
   notice, with a filter for each notice, *No notice* and *Not
@@ -2361,6 +2455,7 @@ VR waiting until this phase is acceptable to GSL (Shannon, on #548).
   and analysis results.
   *Implemented 2026-12-13; see the 3a entry at the top.*
 - **3b, VR.** The HUD line and text panel.
+  *Implemented 2026-12-13; see the 3b entry at the top.*
 
 ### Phase 4 — the notice travels with the data
 
@@ -2469,7 +2564,7 @@ Resolved, with who answered and where:
     add one to a peer's dataset, so no editing path for mirrored rows
     is opened (the maintainer, 2026-12-09).
 
-Decided after 1a (16 and 18 are still open, below):
+Decided after 1a (16 is still open, below):
 
 17. **How far the removal gate reaches.** Decided by the maintainer on
     2026-12-09, after the 1a reviews widened the question (the
@@ -2485,8 +2580,7 @@ Decided after 1a (16 and 18 are still open, below):
       is turned on, is accepted: authors are trusted publishers, every
       step is audited, and it keeps operational datasets (NODD, SOS)
       markable *No notice* without an editor.
-    - Swaps between notices stay open while a library holds one
-      notice: question 18.
+    - Swaps between notices: question 18, decided 2026-12-13.
     - A single dataset's choice is audited in its write's batch from
       1b.
 
@@ -2513,6 +2607,52 @@ Decided after 1a (16 and 18 are still open, below):
     the write, best effort, so "audited" held unless that write
     failed; since 1b each is in its write's batch (above), so the
     change and its audit row land together or not at all.
+18. **Swaps between notices.** An editor or admin is needed to
+    replace a notice a dataset shows with another, as to take it off,
+    and a service token never may: the first of the options weighed
+    when the question was deferred from 17. Decided by the maintainer,
+    who merged [#584](https://github.com/zyra-project/terraviz/pull/584)
+    on 2026-12-14. It came back when a security review of the downstream
+    pull request carrying data notices to NOAA GSL's fork ranked the
+    open swap its first medium finding. Until then an author, or a
+    service token across the catalog, could replace a dataset's
+    notice with any other entry, so a strict notice could be traded
+    for a milder one; GSL's library held one notice, so nothing could
+    be swapped yet, but nothing stopped a second entry from being
+    added.
+    - **What changes.** A create or update that names another entry,
+      or *No notice*, over a notice the dataset shows is refused for
+      a caller without `content.publish.any`, or with role `service`
+      (403 `forbidden` on `data_notice_id`). The write holds the
+      notice it read as before, so a notice assigned, or a default
+      turned on or moved, between the read and the write refuses the
+      choice (403) rather than replacing what landed; a keep that
+      loses that race is refused the same way, where it used to be a
+      409 whose retry put the old notice back. The portal disables
+      the other entries for an author over a shown notice, and
+      `import-snapshot` refuses a run naming another entry up front
+      (exit 3).
+    - **What does not.** What the gate counts as shown (the assigned
+      notice, or the default on an undecided dataset while the option
+      is on, an unreadable entry included, so it errs toward keeping
+      a notice), and what anyone who may edit a dataset may do: give
+      a notice where none shows, or keep the one that shows. An
+      author can therefore no longer repair a dataset holding an
+      unreadable entry by choosing another; an admin saves the entry
+      again, or an editor reassigns it.
+    - **Left as it was.** Keeping the default an undecided dataset
+      shows records a decision for that entry, so the dataset stops
+      following the default if an admin later moves it, and leaves
+      the *Not decided* view. Any author or token could do that
+      before this change, and it never lowers what visitors see at
+      the time. It is of a kind with the gaps question 17 accepts,
+      and is left for the maintainer to accept or close: treating
+      such a keep as no decision would close it.
+    - **Ranking notices by strictness**, the other option, would have
+      let an author tighten a notice without an editor, at the cost
+      of a rank on every entry and a judgement of which wording is
+      stricter that the library has no way to make; nothing asked for
+      it.
 19. **The gate reads only the row being written.** Accepted, and made
     visible in the audit: decided by the maintainer on 2026-12-09,
     choosing the third of the options below. Every dataset audit row
@@ -2639,17 +2779,6 @@ Still open:
     once 1d ships; the plan recommends *allow* for a node whose exhibit
     shows research data.
 
-And one the maintainer deferred from 17:
-
-18. **Swaps between notices** (for the maintainer). An author,
-    or a service token across the catalog, may replace a dataset's
-    notice with any other library entry, so a strict notice can be
-    traded for a milder one. GSL's library holds one notice, so there
-    is nothing to swap to; decide when any node's library holds a
-    second (the maintainer, 2026-12-09). The options weighed: an editor
-    needed to replace an assigned notice, or notices ranked by
-    strictness with only a move to a milder one needing an editor.
-
 Follow-ups 1a leaves for 1c (all three done in 1c, 2026-12-12):
 - An undecided filter on the publisher datasets list
   (`?notice=undecided`), so the portal's triage view can list what the
@@ -2717,5 +2846,5 @@ a check of whether it shows `updatedAt` or syncs with `?since=`.
 | 1c | `src/ui/publisher/components/data-notice-card.ts` | `pages/node-profile.ts`, `dataset-form.ts`, `pages/datasets.ts`, `pages/dataset-detail.ts`, `src/ui/publisher/types.ts`, scenes, fixtures |
 | 1d | `src/output/webNotice.ts` | `src/output/webDataset.ts`, `webOutput.ts`, `output.html`, `output.css`, `_lib/exhibit-reads.ts`, `scripts/second-life-exhibit/terraviz-exhibit-info.lsl` and README, `docs/SECOND_LIFE_COMPAT.md`, `docs/EMBED_URL_GRAMMAR.md`, CLAUDE.md, scenes |
 | 2 | — | whatever first shows mirrored rows |
-| 3 | `chatNotice.ts` (3a) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts` and a text panel (3b) |
+| 3 | `chatNotice.ts` (3a); `vrDataNotice.ts` (3b) | `chatUI.ts`, `docentAnalysisTools.ts`, `docentService.ts`, `src/types/index.ts`, `dataNoticeUI.ts`, `chat.css`, `locales/_explanations.json`, `docs/SPA_MODULES.md` (3a); `vrHud.ts`, `vrSession.ts`, `vrInteraction.ts`, `dataNoticeMarkup.ts`, `main.ts`, `docs/SPA_MODULES.md` (3b) |
 | 4 | — | `zipDownloadService.ts`, `downloadDialogUI.ts`, `zip-download.css`, `analyzeExport.ts`, `analyzeUI.ts`, `main.ts`, `shareService.ts`, `toolsMenuUI.ts`, `src-tauri/src/download_manager.rs`, `locales/en.json`, `locales/_explanations.json`, `docs/SPA_MODULES.md`, `docs/DATA_DELIVERY_PLAN.md` (`screenshotService.ts` unchanged: 4a recorded, no code) |

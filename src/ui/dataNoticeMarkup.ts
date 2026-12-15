@@ -69,6 +69,39 @@ export function noticeIcon(icon: DataNoticeIcon, doc: Document = document): SVGS
 }
 
 /**
+ * The notice's icon drawn on a 2D canvas, from the same shapes as
+ * `noticeIcon`, for surfaces with no DOM to put an SVG in (the VR HUD,
+ * `vrDataNotice.ts`). Drawn in the context's current `fillStyle`, the
+ * canvas's `currentColor`, with its top-left corner at `x`, `y`. An
+ * icon this build does not know is drawn as the default, as a reader
+ * draws one it does not know. Draws nothing where the canvas has no
+ * `Path2D`.
+ */
+export function drawNoticeIcon(ctx: CanvasRenderingContext2D, icon: DataNoticeIcon, x: number, y: number, size: number): void {
+  if (typeof Path2D !== 'function') return
+  const shapes = ICON_SHAPES[icon] ?? ICON_SHAPES.notice
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.scale(size / 24, size / 24)
+  ctx.strokeStyle = ctx.fillStyle
+  ctx.lineWidth = 2
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  if (shapes.ring) {
+    ctx.beginPath()
+    ctx.arc(12, 12, 9, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  for (const d of shapes.strokes) ctx.stroke(new Path2D(d))
+  for (const [cx, cy, r] of shapes.dots) {
+    ctx.beginPath()
+    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+/**
  * Scripts written right to left, by ISO 15924 code: the living ones
  * and the historic ones a dataset about inscriptions or manuscripts
  * might quote.
@@ -98,6 +131,44 @@ export function noticeDirection(lang: string | null): 'rtl' | 'auto' {
   } catch {
     return 'auto'
   }
+}
+
+let rtlLetter: RegExp | null = null
+
+/** A letter of any script in `RTL_SCRIPTS` that Unicode names as a
+ *  script (a few codes there are only variants of one, such as Aran). */
+function rtlLetterPattern(): RegExp {
+  if (rtlLetter) return rtlLetter
+  const classes = [...RTL_SCRIPTS].flatMap((code) => {
+    try {
+      new RegExp(`\\p{Script=${code}}`, 'u')
+      return [`\\p{Script=${code}}`]
+    } catch {
+      return []
+    }
+  })
+  rtlLetter = new RegExp(`[${classes.join('')}]`, 'u')
+  return rtlLetter
+}
+
+/**
+ * Close to what `dir="auto"` does, for a surface that has none (a 2D
+ * canvas, as in the VR HUD's notice bar): the direction of the first
+ * letter or directional mark, or null for words with neither. The marks
+ * count, as they do for `dir="auto"`, and the notice's validation lets
+ * an operator use them: LRM is left to right, RLM and ALM right to
+ * left, so an RLM before a Latin acronym in an Arabic notice keeps it
+ * right to left. Close, not exact: a regular expression has no bidi
+ * class, so strong characters that are not letters (Arabic "؟", Hebrew
+ * punctuation) are passed over, which real notice text does not lead
+ * with.
+ */
+export function firstStrongDirection(text: string): 'rtl' | 'ltr' | null {
+  const strong = /[\p{L}\u200E\u200F\u061C]/u.exec(text)?.[0]
+  if (!strong) return null
+  if (strong === '\u200E') return 'ltr'
+  if (strong === '\u200F' || strong === '\u061C') return 'rtl'
+  return rtlLetterPattern().test(strong) ? 'rtl' : 'ltr'
 }
 
 /** The operator's words, as written: `textContent`, the notice's own

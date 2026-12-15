@@ -770,12 +770,13 @@ Commands:
                                       before any row is created, and the
                                       node's notices are listed. While the
                                       node shows its default on undecided
-                                      rows, "none" takes it off, which a
-                                      service token (how this command signs
-                                      in) may never do: the run is refused
-                                      before any row is created.
-                                      Run without the flag and have an admin
-                                      assign No notice afterwards.
+                                      rows, a service token (how this
+                                      command signs in) can't take it off or
+                                      replace it, so "none" or any notice
+                                      but the default is refused before any
+                                      row is created. Run without the flag
+                                      and have an admin assign the notice
+                                      you wanted afterwards.
                                       --crosswalk defaults to the committed
                                       public/assets/sos-enrichment-crosswalk.json
                                       stable-ID mapping; no title fallback.

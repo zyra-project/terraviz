@@ -17,7 +17,7 @@
  * and the list treat it the same way, since the plan has the field
  * appear only once the library holds an entry. A failed read degrading
  * to nothing is safe: the server enforces the publish rule and the
- * removal gate whatever the portal shows.
+ * change gate whatever the portal shows.
  *
  * **Tests.** Every surface reads the library with no injected fetch in
  * the common case, the way pages read the feature toggles. A test
@@ -141,10 +141,11 @@ export function entryAsNotice(entry: Pick<DataNoticeEntry, 'label' | 'text' | 'l
   }
 }
 
-/** Whether a role may take a notice off a dataset: one holding
- *  `content.publish.any` (an editor or admin), never a service token.
- *  The server's rule (`mayTakeNoticeOff` in `dataset-mutations.ts`); the
- *  portal only uses it to explain, never to decide. */
-export function roleMayRemoveNotice(role: string | null | undefined): boolean {
+/** Whether a role may change the notice a dataset shows, by taking it
+ *  off or choosing another entry: one holding `content.publish.any` (an
+ *  editor or admin), never a service token. The server's rule
+ *  (`mayChangeShownNotice` in `dataset-mutations.ts`); the portal only
+ *  uses it to explain, never to decide. */
+export function roleMayChangeNotice(role: string | null | undefined): boolean {
   return roleCan(role ?? '', 'content.publish.any') && normalizeRole(role) !== 'service'
 }

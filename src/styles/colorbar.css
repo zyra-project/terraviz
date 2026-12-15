@@ -290,8 +290,13 @@ button.panel-colorbar:focus-visible {
 
 .panel-volume {
   position: absolute;
-  inset-inline-end: calc(0.5rem * var(--ui-scale));
-  bottom: calc(0.5rem * var(--ui-scale));
+  /* Placed 4px further out than the cards should sit, and padded back
+     by the same 4px: the padding is room for a focused control's
+     outline (2px, offset 2px), which the scrolling box below would
+     otherwise clip at its edges. */
+  inset-inline-end: calc(0.5rem * var(--ui-scale) - 4px);
+  bottom: calc(0.5rem * var(--ui-scale) - 4px);
+  padding: 4px;
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -304,7 +309,7 @@ button.panel-colorbar:focus-visible {
   /* At a large zoom the bars' labels and caption wrap to many lines:
      scroll inside the panel rather than grow above it, where the panel's
      overflow would clip the chip out of reach. */
-  max-block-size: calc(100% - 1rem * var(--ui-scale));
+  max-block-size: calc(100% - 1rem * var(--ui-scale) + 8px);
   /* Held inside the panel across too. Anchored by its end alone, the
      stack takes its widest unbreakable part as its width, so a chip
      part wider than a narrow panel (or enlarged text) grew the stack
@@ -312,19 +317,30 @@ button.panel-colorbar:focus-visible {
      and the chip's 100% only applied inside the oversized stack. Capped,
      what is still too wide scrolls inside it (overflow-y: auto makes
      the inline axis auto too) with its start in view. */
-  max-inline-size: calc(100% - 1rem * var(--ui-scale));
+  max-inline-size: calc(100% - 1rem * var(--ui-scale) + 8px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Tab scrolls a control flush to the edge; this keeps its outline in
+     view as the padding does at rest. */
+  scroll-padding: 4px;
+  /* The box is as wide as its widest card, so beside a narrower chip it
+     covers globe: only its cards take the pointer... */
   pointer-events: none;
 }
 
-.map-viewport:last-child .panel-volume {
-  bottom: calc(6rem * var(--ui-scale));
-  max-block-size: calc(100% - 6.5rem * var(--ui-scale));
+/* ...until it scrolls, when the scrollbar, which is the box's, has to be
+   draggable (`syncVolumeLegendOverflow` sets the class). */
+.panel-volume.panel-volume--scrolls {
+  pointer-events: auto;
 }
 
 .panel-volume > * {
   pointer-events: auto;
+}
+
+.map-viewport:last-child .panel-volume {
+  bottom: calc(6rem * var(--ui-scale) - 4px);
+  max-block-size: calc(100% - 6.5rem * var(--ui-scale) + 8px);
 }
 
 .panel-volume-bars {
