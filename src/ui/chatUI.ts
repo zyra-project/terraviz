@@ -1385,7 +1385,11 @@ function startListening(): void {
   if (!input || isStreaming || !orbitAvailable) return
   // Barge-in: never capture while Orbit is speaking, or the mic would
   // transcribe its own TTS (echo / self-trigger). (§9.1)
+  const asked = askedSpeechSession
   stopSpeaking()
+  // Speech the visitor asked for gives its hold back now, not when its
+  // cancelled sentence reports, which a browser can leave to a timeout.
+  releaseAskedSpeech(asked)
   const cfg = loadConfig()
   const lang = cfg.voiceLang || getLocale()
   const engine = resolveSttEngine(cfg.voiceProvider ?? 'auto', lang)
@@ -1630,6 +1634,13 @@ function holdVoiceFor(session: number): void {
   askedSpeechSession = session
   handsFree?.setBusy(true)
   setVoiceAudioFocus(true)
+  // The microphone button's capture, if still open, would hear the voice
+  // and send what it heard as a question: end it, leaving what it heard
+  // in the input, as a send does.
+  if (sttSession) {
+    sttSuppressAutoSend = true
+    stopListening()
+  }
 }
 
 /** End the hold `holdVoiceFor` took for `session`, if it is still that
@@ -2079,6 +2090,11 @@ async function handleSend(): Promise<void> {
   showTyping()
   setSendEnabled(false)
   beginSpeaking()
+  // That stopped any speech the visitor had asked for, and this turn's
+  // hold covers the microphone now. Its own release would come only when
+  // its cancelled sentence reports, which a browser that drops the
+  // report after a cancel leaves to a timeout of up to a minute.
+  askedSpeechSession = -1
   // Identify this turn's speaking session so its speech stops once a
   // newer session (the next send, a speak button, a notice line) has
   // taken the voice over. The mic's resume goes by `turnHold` instead.

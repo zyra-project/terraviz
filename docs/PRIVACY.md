@@ -401,7 +401,10 @@ a data notice's full text when you open the notice under a reply.
 
 What you say is turned into text, and that text becomes your Orbit
 message, handled like a typed one (see above), except that it is sent
-as soon as Orbit has it, without waiting for you to press Send. In
+as soon as Orbit has it, without waiting for you to press Send. If
+you tap a reply's speaker button or open a data notice while the
+microphone button is listening, listening stops and the text waits in
+the message box instead. In
 open mic, that can include what other people nearby said. **Our
 service does not store recordings of your voice**, and we use audio
 only to produce the text.

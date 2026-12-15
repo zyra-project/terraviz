@@ -723,8 +723,18 @@ change:
   it, an open mic heard the notice read and sent it as a question,
   and a line opened while an answer was speaking left the microphone
   held and the audio ducked after both had finished (found by the
-  code, accessibility and privacy reviews). Clearing the chat stops a
-  read, so it cannot count as said in the next conversation. Read to
+  code, accessibility and privacy reviews). Copilot's review then
+  found four more, all fixed: a microphone-button capture still open
+  when a read starts is ended, its text left in the input unsent; a
+  new question drops a cancelled read's hold, which a browser that
+  never reports the cancelled sentence would otherwise hold for up to
+  a minute; the cloud voice no longer plays a sentence whose audio was
+  still being made when it was cancelled (true of answers too, before
+  this); and a sentence longer than 300 characters is read in pieces,
+  cut after a clause mark where one falls late enough, since the cloud
+  voice refuses over 2,000 and a peer's notice has no length bound.
+  Clearing the chat stops a read, so it cannot count as said in the
+  next conversation. Read to
   the end, it
   counts as said, so the short version is not said again for those
   datasets for ten minutes. It is read in Orbit's voice and language,

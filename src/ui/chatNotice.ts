@@ -235,6 +235,75 @@ export function chatNoticesHtml(msgId: string, groups: readonly ChatNoticeGroup[
 }
 
 /**
+ * The longest piece of a notice handed to a voice at once, in UTF-16
+ * units: well under the cloud voice's 2,000 a request
+ * (`MAX_TTS_CHARS`), which refuses a longer one outright, and shorter
+ * than a paragraph for a browser voice that can stop part way through
+ * a long utterance (Chrome's; whether 300 is short enough for it at the
+ * slowest speaking rate is unchecked). A peer's notice has no length
+ * bound (`parseDataNoticeForReader`), so one sentence can outrun both.
+ */
+export const SPOKEN_PIECE_MAX = 300
+
+/** The part of `Intl.Segmenter` used here; the project's TypeScript
+ *  library predates it. */
+type GraphemeSegmenter = new (locale?: string, options?: { granularity: 'grapheme' }) => {
+  segment(input: string): Iterable<{ index: number }>
+}
+
+/** The last place at or before `max` where `text` may be cut without
+ *  splitting a character as a reader sees it (a letter and its marks,
+ *  an emoji and its parts). */
+function graphemeCut(text: string, max: number): number {
+  const Segmenter = (Intl as unknown as { Segmenter?: GraphemeSegmenter }).Segmenter
+  if (typeof Segmenter === 'function') {
+    let cut = 0
+    for (const { index } of new Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+      if (index > max) break
+      cut = index
+    }
+    if (cut > 0) return cut
+  }
+  // Without a segmenter, at least never between a surrogate pair's halves.
+  const code = text.charCodeAt(max - 1)
+  return code >= 0xd800 && code <= 0xdbff ? max - 1 : max
+}
+
+/** After the last clause mark (comma, semicolon, colon, dash, and their
+ *  Arabic and East Asian forms) that a space or the end follows. */
+const CLAUSE_END = /[,;:\u2013\u2014\u060C\u061B\u3001\uFF0C\uFF1B\uFF1A](?=\s|$)/g
+
+/** Where to cut `head`, the text that fits a piece: after its last
+ *  clause mark in the second half, where a voice already pauses, so the
+ *  break sounds meant; else at its last space, never a no-break one,
+ *  which holds a number together ("10 000 km²"); else 0. */
+function pieceCut(head: string): number {
+  let clause = 0
+  for (const match of head.matchAll(CLAUSE_END)) clause = (match.index ?? 0) + 1
+  if (clause > head.length / 2) return clause
+  const space = head.search(/[^\S\u00A0\u2007\u202F][\S\u00A0\u2007\u202F]*$/)
+  return space > 0 ? space : 0
+}
+
+/** `sentence` in pieces of at most `SPOKEN_PIECE_MAX`, verbatim: cut
+ *  after a clause mark or at a space (`pieceCut`), or, in a script
+ *  written without either, at the last whole character that fits. Each
+ *  piece is spoken as an utterance of its own, so a voice ends it as it
+ *  would a sentence. */
+function spokenPieces(sentence: string): string[] {
+  const pieces: string[] = []
+  let rest = sentence
+  while (rest.length > SPOKEN_PIECE_MAX) {
+    const found = pieceCut(rest.slice(0, SPOKEN_PIECE_MAX + 1))
+    const cut = found > 0 ? found : graphemeCut(rest, SPOKEN_PIECE_MAX)
+    pieces.push(rest.slice(0, cut).trim())
+    rest = rest.slice(cut).trim()
+  }
+  if (rest) pieces.push(rest)
+  return pieces
+}
+
+/**
  * The operator's full text in sentences, for Orbit's voice to read one
  * after another when a visitor opens its line. As written, not through
  * the reply's spoken-form projection, which rewrites markdown and
@@ -245,7 +314,8 @@ export function chatNoticesHtml(msgId: string, groups: readonly ChatNoticeGroup[
  * space, and at line breaks; a sentence at a time, because a voice
  * handed a long paragraph whole can stop part way through (Chrome's
  * does). A full stop inside an abbreviation ("U.S. Government") breaks
- * there too, which only shortens a piece.
+ * there too, which only shortens a piece. A sentence longer than
+ * `SPOKEN_PIECE_MAX` is cut into pieces that fit.
  */
 export function noticeSentences(text: string): string[] {
   return text
@@ -254,6 +324,7 @@ export function noticeSentences(text: string): string[] {
     .split(/\n+/)
     .map(sentence => sentence.trim())
     .filter(Boolean)
+    .flatMap(spokenPieces)
 }
 
 /** A reply's groups as they are now, for a pressed line. */

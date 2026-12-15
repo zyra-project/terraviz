@@ -11,6 +11,7 @@ import {
   noticedDatasetIds,
   noticeHasFocus,
   noticeSentences,
+  SPOKEN_PIECE_MAX,
   replaceNoticeBlock,
   resetChatNotices,
   wireChatNotices,
@@ -255,6 +256,35 @@ describe('noticeSentences', () => {
   it('splits after the Chinese and Japanese stops, which take no space, and the Arabic question mark', () => {
     expect(noticeSentences('実験的な出力です。判断には使わないでください。')).toEqual(['実験的な出力です。', '判断には使わないでください。'])
     expect(noticeSentences('هل هي تجريبية؟ نعم.')).toEqual(['هل هي تجريبية؟', 'نعم.'])
+  })
+
+  it('cuts a sentence longer than a voice takes at once at a space, keeping every word', () => {
+    const words = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ')
+    const pieces = noticeSentences(words)
+    expect(pieces.length).toBeGreaterThan(1)
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(SPOKEN_PIECE_MAX)
+    expect(pieces.join(' ')).toBe(words)
+  })
+
+  it('cuts a long sentence after a clause mark where one falls late enough, and never at a no-break space', () => {
+    const clause = `${'Neither the United States Government nor any agency thereof '.repeat(3)}, ${'nor the producers of this experimental output '.repeat(2)}`
+    const sentence = `${clause}shall be liable for any damages arising from its use.`
+    const [first] = noticeSentences(sentence)
+    expect(first!.endsWith(',')).toBe(true)
+    // A French number held together by narrow no-break spaces.
+    const number = `${'Le panache couvre environ '.repeat(11)}largement 10\u202F000\u202Fkm² ce jour-là.`
+    const pieces = noticeSentences(number)
+    expect(pieces.some(piece => piece.endsWith('10'))).toBe(false)
+    expect(pieces.join(' ')).toBe(number)
+  })
+
+  it('cuts unspaced text between whole characters, never inside one', () => {
+    const text = 'あ'.repeat(SPOKEN_PIECE_MAX - 1) + '👍🏽' + 'い'.repeat(400)
+    const pieces = noticeSentences(text)
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(SPOKEN_PIECE_MAX)
+    expect(pieces[0]).toBe('あ'.repeat(SPOKEN_PIECE_MAX - 1))
+    expect(pieces[1]!.startsWith('👍🏽')).toBe(true)
+    expect(pieces.join('')).toBe(text)
   })
 
   it('splits after the Devanagari danda and the Urdu full stop', () => {

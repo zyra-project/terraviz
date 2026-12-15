@@ -27,6 +27,7 @@ import { __peek, resetForTests as resetTelemetryForTests } from '../analytics/em
 import { setTier } from '../analytics/config'
 import { loadConfig } from '../services/docentService'
 import { HandsFreeController } from './voiceHandsFree'
+import { markVoiceNoticeSeen } from './voiceNotice'
 import {
   clearDegraded,
   markDegraded,
@@ -60,6 +61,7 @@ vi.mock('../services/voiceService', async (importOriginal) => {
   return {
     ...actual,
     resolveTtsEngine: vi.fn(actual.resolveTtsEngine),
+    resolveSttEngine: vi.fn(actual.resolveSttEngine),
   }
 })
 
@@ -2794,6 +2796,84 @@ describe('data notice lines under replies (Phase 3)', () => {
         }, (spoken) => (voice ??= slowEngine(spoken)).engine)
       } finally {
         busy.mockRestore()
+      }
+    })
+
+    it('gives the microphone back after the next answer, even when the cancelled read never reports', async () => {
+      // A browser can drop the end of an utterance it cancelled: this
+      // voice's cancel forgets what it was saying instead of finishing it.
+      const pending: Array<() => void> = []
+      const finishAll = (): void => { pending.splice(0).forEach(done => done()) }
+      const busy = vi.spyOn(HandsFreeController.prototype, 'setBusy')
+      try {
+        await withVoice(async (spoken) => {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => { finishAll(); return spoken.includes(WHERE) && quiet() }, 'the reply spoken')
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          expect(holds(cb, busy)).toEqual({ mic: true, audio: true })
+          await reply([{ type: 'delta', text: 'Anything else?' }, { type: 'done', fallback: false }], 'thanks')
+          await finished(cb, 2)
+          await until(() => { finishAll(); return spoken.includes('Anything else?') && quiet() }, 'the next answer spoken')
+          await until(() => holds(cb, busy).audio === false, 'the voice released')
+          expect(holds(cb, busy)).toEqual({ mic: false, audio: false })
+        }, (spoken) => ({
+          provider: 'browser',
+          supportsLanguage: () => true,
+          isAvailable: () => true,
+          speak: (text) => new Promise<void>((resolve) => { spoken.push(text); pending.push(resolve) }),
+          cancel: () => { pending.length = 0 },
+        }))
+      } finally {
+        busy.mockRestore()
+      }
+    })
+
+    it("ends the microphone button's capture before reading, so it cannot send the notice as a question", async () => {
+      const voice = await import('../services/voiceService')
+      const actual = await vi.importActual<typeof import('../services/voiceService')>('../services/voiceService')
+      const stopped = vi.fn()
+      vi.mocked(voice.resolveSttEngine).mockImplementation(() => ({
+        provider: 'browser',
+        supportsLanguage: () => true,
+        isAvailable: () => true,
+        start: (opts) => {
+          // A capture ends with what it heard, as a real one does: the
+          // visitor's words, final, which would auto-send.
+          const end = (): void => {
+            stopped()
+            opts.onResult?.({ transcript: 'what about the ocean', isFinal: true })
+            opts.onEnd?.()
+          }
+          return { stop: end, abort: end }
+        },
+      }))
+      markVoiceNoticeSeen('browser', 'tap')
+      const mic = document.createElement('button')
+      mic.id = 'chat-mic'
+      document.getElementById('chat-panel')!.append(mic)
+      try {
+        await withVoice(async (spoken) => {
+          const cb = start()
+          await reply(OFFER)
+          await finished(cb)
+          await until(() => spoken.includes(WHERE) && quiet(), 'the reply spoken')
+          const { processMessage } = await import('../services/docentService')
+          const asked = vi.mocked(processMessage).mock.calls.length
+          mic.click()
+          expect(mic.getAttribute('aria-pressed')).toBe('true')
+          document.querySelector<HTMLButtonElement>('.chat-notice-toggle')!.click()
+          expect(stopped).toHaveBeenCalled()
+          expect(mic.getAttribute('aria-pressed')).toBe('false')
+          expect(spoken.at(-1)).toBe('Experimental output.')
+          await new Promise(resolve => setTimeout(resolve, 0))
+          // Not sent: left in the input for the visitor.
+          expect(vi.mocked(processMessage).mock.calls.length).toBe(asked)
+          expect((document.getElementById('chat-input') as HTMLTextAreaElement).value).toBe('what about the ocean')
+        })
+      } finally {
+        vi.mocked(voice.resolveSttEngine).mockImplementation(actual.resolveSttEngine)
       }
     })
 
