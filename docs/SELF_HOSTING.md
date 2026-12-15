@@ -193,7 +193,7 @@ phases later:
   Public hostname: terraviz.example.org
 ```
 
-It asks only what it cannot discover: anything already in your
+It asks only what it cannot discover. Anything already in your
 environment or recorded by an earlier run is skipped, so a second run
 asks only the two questions that come back by design (below). With
 `--apply`, answers are saved as you go, so an interview abandoned
