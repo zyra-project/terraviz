@@ -60,7 +60,7 @@ def get(url: str, method: str = "GET") -> tuple[int, dict[str, str], bytes]:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             return resp.status, dict(resp.headers), resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, dict(exc.headers or {}), exc.read()[:2048]
+        return exc.code, dict(exc.headers or {}), exc.read(2048)
     except Exception as exc:  # noqa: BLE001 - a probe reports failures, never dies on them
         return 0, {}, str(exc).encode()
 

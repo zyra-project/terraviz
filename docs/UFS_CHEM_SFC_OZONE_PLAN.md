@@ -135,10 +135,11 @@ each frame by cycle + forecast hour (`20260817T000000` for f000), not by the
 file's own `time` coordinate, and records that coordinate beside it as the
 `data_time` tag. `scan-frames` needs a regular cadence and the mirror URLs in
 the YAML are built from nominal times, while the coordinate is known to be
-irregular at f000; only f000 was measured, so whether later hours carry the
-same offset is unconfirmed. A frame is therefore stamped up to ten minutes
-early relative to the model's own clock, which is well inside the hourly
-cadence and is what every other forecast dataset on the globe does.
+irregular at f000. So f000 is stamped ten minutes before its coordinate; later
+hours were not measured, and the mirror now warns on any frame whose
+coordinate is more than 30 minutes from its nominal time, so a run answers
+that question and catches a wrong URL or hour. Ten minutes is well inside the
+hourly cadence.
 
 **Ozone candidates present:** `o3`, `o3mr`, `o3s`, `o3s_e90` (plus related
 chemistry: `hno3`, `no3`, `nh4no3`, `ch3co3`, `mao3`). `o3mr` is the standard

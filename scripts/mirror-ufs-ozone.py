@@ -326,9 +326,20 @@ def main() -> int:
                     "valid_time": valid.isoformat(),
                     "data_time": data_time(ds),
                 }
+                # The coordinate does not name the frame, but it does check it:
+                # a gap far past f000's 10 minutes means a wrong URL or hour.
+                if tags["data_time"] != "unknown":
+                    gap_s = (datetime.fromisoformat(tags["data_time"]) - valid).total_seconds()
+                    if abs(gap_s) > 1800:
+                        print(f"  f{fhr:03d} warning: file time {tags['data_time']} is "
+                              f"{gap_s / 60:+.0f} min from nominal {valid.isoformat()}",
+                              file=sys.stderr)
 
                 # Write beside the destination and rename into place, so an
                 # interrupted write never leaves a file a later run would skip.
+                # A hard kill (SIGKILL, a cancelled runner) can still leave the
+                # hidden temp behind; it matches no frame glob and the next
+                # write to it truncates.
                 tmp = dest.with_name("." + dest.name + ".partial")
 
                 if args.format == "geotiff":
