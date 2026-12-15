@@ -48,6 +48,8 @@ def main():
     # A colorbar over an empty range says nothing, and the tick-decimal maths
     # below divides by the range. Reject it here with a readable message
     # rather than dying on an inf/nan conversion further down.
+    if not (np.isfinite(a.vmin) and np.isfinite(a.vmax)):
+        ap.error("--vmin and --vmax must be finite numbers")
     if a.vmax <= a.vmin:
         ap.error(
             f"--vmax ({a.vmax:g}) must be greater than --vmin ({a.vmin:g}); "
@@ -62,7 +64,10 @@ def main():
     # unwieldy. Applied unconditionally it destroys human-scale ranges: a
     # 0..120 index at x10^2 rounds to "0 0 1 1". Column mass density (3e-4)
     # still needs it, so the rule is on magnitude, not on units.
-    exp = int(np.floor(np.log10(a.vmax))) if a.vmax > 0 else 0
+    # Magnitude, not sign: an all-negative range (-2e-4..-1e-4) needs the
+    # exponent as much as a positive one.
+    mag = max(abs(a.vmin), abs(a.vmax))
+    exp = int(np.floor(np.log10(mag))) if mag > 0 else 0
     if -2 <= exp <= 3:
         exp = 0
     scale = 10.0 ** exp
@@ -76,7 +81,9 @@ def main():
     # imply integer ticks. vmax 50000 scales to 0/1.67/3.33/5 and rounded to
     # "0 2 3 5", printing "2" a fifth of the bar away from where 2 falls.
     span = scaled[-1] - scaled[0]
-    for decimals in range(4):
+    # Keep widening until both rules hold. A fixed cap of 3 ran out silently on
+    # a narrow range far from zero (1000..1000.001) and printed duplicates.
+    for decimals in range(12):
         rounded = np.round(scaled, decimals)
         if (len(set(rounded)) == len(rounded)
                 and np.abs(rounded - scaled).max() <= 0.02 * span):

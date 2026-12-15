@@ -26,9 +26,11 @@
 #
 # PALETTE: YlOrRd — light-starting (pale yellow reads on the black globe) with
 #   fire semantics, and distinct from the smoke datasets' YlOrBr. With
-#   transparent_range 12 the transparent band is luma <12/256 -> value <5.6,
-#   which lands just above the 48% of the grid that is exact zero: no-fire-risk
-#   ground stays clear, every nonzero value renders.
+#   transparent_range 12 the transparent band is luma <12/256 -> value <5.6:
+#   the 48% of the grid that is exact zero stays clear, and so do the few
+#   values between 0 and ~5.6. blend_range 48 then fades values in from ~5.6
+#   up to ~28, so low potential reads faint, not absent. Hover still reports
+#   every value, clear or not.
 #
 # DATA-ENCODED CONTRACT: heatmap carries data_encoded + color_scale_file +
 #   cmap_inline (a named --cmap is IGNORED here); NO width/height/basemap on
