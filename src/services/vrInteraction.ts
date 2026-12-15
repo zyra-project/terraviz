@@ -516,10 +516,25 @@ export function createVrInteraction(
   const volumeStepDir: number[] = [0, 0]
   /** Per-controller: what its thumbstick's push is for, decided when the
    *  stick leaves rest and kept until it returns: a half of the volume
-   *  strip, or `'off'` for the zoom or scroll it did before. A ray that
-   *  drifts onto the strip mid-zoom must not step the volume, nor one
-   *  that slips off it mid-step zoom the globe; null at rest. */
-  const stickPush: Array<VrVolumeControlGroup | 'off' | null> = [null, null]
+   *  strip, a scroll of the browse panel, or a zoom. A ray that drifts
+   *  onto the strip mid-zoom must not step the volume, nor one that
+   *  slips off it mid-step zoom the globe; null at rest. */
+  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | null> = [null, null]
+  /** A controller's thumbstick's Y, as Quest controllers report it. */
+  const stickY = (i: number) => {
+    const gp = inputSources[i]?.gamepad
+    return gp ? (gp.axes[3] ?? gp.axes[1] ?? 0) : 0
+  }
+  /** Forget a push whose stick is back at rest. Every frame, whatever
+   *  the gesture: a pinch or a spin skips the thumbstick, and a push
+   *  released during one must not stay decided. */
+  function releaseSticksAtRest(): void {
+    for (let i = 0; i < 2; i++) {
+      if (Math.abs(stickY(i)) > THUMBSTICK_DEADZONE) continue
+      volumeStepDir[i] = 0
+      stickPush[i] = null
+    }
+  }
   /**
    * Per-controller reference to the globe mesh that was grabbed on
    * selectstart. Passed to captureSingleMode so the surface-pinned
@@ -1428,6 +1443,8 @@ export function createVrInteraction(
    * if something unexpectedly goes persistent.
    */
   let rayVisualErrorLogged = false
+  /** The rays' points on the volume strip, refilled each frame. */
+  const volumeHover: THREE.Vector2[] = []
   function updateRayVisuals(): void {
     // Reuse one closure-scoped array, clear-and-push each frame so
     // we don't allocate at XR frame rate. Includes every globe in
@@ -1468,8 +1485,8 @@ export function createVrInteraction(
     if (ctx.placement && ctx.placement.placeButtonMesh.visible) {
       rayTargets.push(ctx.placement.placeButtonMesh)
     }
-    /** The point on the volume strip under a ray, for its hover. */
-    let volumeHover: THREE.Vector2 | undefined
+    // The points on the volume strip under the rays, for its hover.
+    volumeHover.length = 0
     for (let i = 0; i < 2; i++) {
       const controller = controllers[i]
       setRaycasterFromController(controller)
@@ -1532,11 +1549,11 @@ export function createVrInteraction(
       // The volume strip takes the thumbstick for the half the ray is on.
       const volumeUv = onVolume?.uv
       rayOnVolume[i] = volumeUv ? ctx.hud.volumeGroupAt({ x: volumeUv.x, y: volumeUv.y }) : null
-      volumeHover ??= volumeUv
+      if (volumeUv) volumeHover.push(volumeUv)
     }
-    // The button a press would hit, lit: either ray's, the first's when
-    // both are on the strip.
-    ctx.hud.hoverVolume(volumeHover ? { x: volumeHover.x, y: volumeHover.y } : null)
+    // The button a press would hit, lit, for each ray: either hand can
+    // press, and a collider is wider than the box it lights.
+    ctx.hud.hoverVolume(volumeHover)
   }
 
   /** Poll thumbstick Y across controllers and scale globe accordingly. */
@@ -1556,43 +1573,35 @@ export function createVrInteraction(
     let zoomAxis = 0
     let scrollAxis = 0
     for (let i = 0; i < 2; i++) {
-      const source = inputSources[i]
-      const gp = source?.gamepad
-      if (!gp) continue
-      const y = gp.axes[3] ?? gp.axes[1] ?? 0
-      if (Math.abs(y) <= THUMBSTICK_DEADZONE) {
-        // Back at rest: the next push decides afresh, and steps the
-        // volume at once.
-        volumeStepDir[i] = 0
-        stickPush[i] = null
+      const y = stickY(i)
+      // At rest (`releaseSticksAtRest` has forgotten the push).
+      if (Math.abs(y) <= THUMBSTICK_DEADZONE) continue
+      // A push is for what the ray was on when it started, and stays
+      // so until the stick is back at rest; if the ray leaves that, the
+      // push does nothing.
+      const push = (stickPush[i] ??= rayOnVolume[i] ?? (rayOnBrowse[i] ? 'browse' : 'zoom'))
+      if (push === 'browse') {
+        // The browse panel takes the Y axis to scroll instead of zoom.
+        if (rayOnBrowse[i] && Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y
         continue
       }
-      // A push that starts with the ray on the volume strip steps the
-      // half it is on, once and again every `VOLUME_STEP_REPEAT_MS`
-      // while held, instead of zooming, and only while the ray stays
-      // on that half; off it, the push does nothing until the stick is
-      // back at rest.
-      const group = (stickPush[i] ??= rayOnVolume[i] ?? 'off')
-      if (group !== 'off') {
-        if (rayOnVolume[i] !== group || Math.abs(y) < VOLUME_STEP_THRESHOLD) continue
-        const dir = y < 0 ? 1 : -1
-        const now = performance.now()
-        if (dir !== volumeStepDir[i] || now - volumeStepAt[i] >= VOLUME_STEP_REPEAT_MS) {
-          volumeStepDir[i] = dir
-          volumeStepAt[i] = now
-          ctx.onHudAction(`volume-${group}-${dir > 0 ? 'up' : 'down'}`)
-        }
-        continue
-      }
-      // When this controller's ray is on the browse panel, redirect
-      // its Y axis to scroll instead of zoom.
-      if (rayOnBrowse[i]) {
-        if (Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y
-      } else {
+      if (push === 'zoom') {
         // Invert so pushing up → zoom in. Take the strongest signal
         // across controllers (user might use either hand).
         const signed = -y
         if (Math.abs(signed) > Math.abs(zoomAxis)) zoomAxis = signed
+        continue
+      }
+      // On the volume strip: step the half the push started on, once
+      // and again every `VOLUME_STEP_REPEAT_MS` while held, while the
+      // ray stays on it.
+      if (rayOnVolume[i] !== push || Math.abs(y) < VOLUME_STEP_THRESHOLD) continue
+      const dir = y < 0 ? 1 : -1
+      const now = performance.now()
+      if (dir !== volumeStepDir[i] || now - volumeStepAt[i] >= VOLUME_STEP_REPEAT_MS) {
+        volumeStepDir[i] = dir
+        volumeStepAt[i] = now
+        ctx.onHudAction(`volume-${push}-${dir > 0 ? 'up' : 'down'}`)
       }
     }
     if (zoomAxis !== 0) {
@@ -1723,6 +1732,7 @@ export function createVrInteraction(
       // Thumbstick zoom runs in idle + single modes. Suppressed
       // during two-hand (pinch owns scale) and inertia (avoid
       // accidental scale during a flick spin).
+      releaseSticksAtRest()
       if (rotationMode.kind !== 'two-hand' && rotationMode.kind !== 'inertia') {
         updateThumbstickZoom(deltaSeconds)
       }

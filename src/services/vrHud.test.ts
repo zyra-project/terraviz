@@ -119,9 +119,10 @@ function harness(options: { browseOverPanel?: boolean } = {}) {
 
   const forward = new THREE.Vector3(0, 0, -1)
   const target = new THREE.Vector3()
-  const aimAt = (point: THREE.Vector3) => {
-    controller.quaternion.setFromUnitVectors(forward, target.copy(point).normalize())
-    controller.updateMatrixWorld()
+  /** Aim a controller (the first by default) at a point. */
+  const aimAt = (point: THREE.Vector3, which = 0) => {
+    controllers[which].quaternion.setFromUnitVectors(forward, target.copy(point).normalize())
+    controllers[which].updateMatrixWorld()
   }
   return {
     hud,
@@ -436,5 +437,43 @@ describe('VR HUD volume strip controls', () => {
     expect(h.globe.scale.x).toBe(1)
     expect(h.actions).toEqual(['volume-heights-up'])
   })
-})
 
+  it('lights the button under each ray, so either hand sees what it will press', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    const hover = vi.spyOn(h.hud, 'hoverVolume')
+    h.aimAt(buttonPoint(h.hud, 'heights-up'), 0)
+    h.aimAt(buttonPoint(h.hud, 'opacity-down'), 1)
+    frame(h)
+    const uvs = hover.mock.calls.at(-1)![0]
+    expect(uvs.map(uv => h.hud.hitTestVolume(uv))).toEqual(['volume-heights-up', 'volume-opacity-down'])
+    // And none once the HUD hides.
+    h.hud.mesh.visible = false
+    frame(h)
+    expect(hover.mock.calls.at(-1)![0]).toEqual([])
+  })
+
+  it('counts a press on the strip as one HUD tap, and a thumbstick step as nothing', () => {
+    localStorage.clear()
+    resetForTests()
+    __resetVrInteractionThrottleForTests()
+    setTier('research')
+    try {
+      const h = harness()
+      h.hud.setState({ ...BASE, volume: STATE })
+      h.aimAt(buttonPoint(h.hud, 'heights-up'))
+      h.press()
+      frame(h)
+      h.axes[3] = -1
+      frame(h)
+      expect(h.actions).toEqual(['volume-heights-up', 'volume-heights-up'])
+      const vr = __peek().filter(e => e.event_type === 'vr_interaction')
+      expect(vr).toHaveLength(1)
+      expect(vr[0]).toMatchObject({ gesture: 'hud_tap' })
+    } finally {
+      resetForTests()
+      __resetVrInteractionThrottleForTests()
+      localStorage.clear()
+    }
+  })
+})

@@ -29,12 +29,12 @@
  * taken from it.
  *
  * **Sizes** (`docs/VOLUMETRIC_DATA_PLAN.md`, As built (3b)): the strip
- * is 7 cm tall, and each button's collider is its full height and
+ * is 7.5 cm tall, and each button's collider is its full height and
  * reaches past the drawn 4.2 cm box into the words and the gap between
- * the halves, about 7.4 cm wide: 2.7 by 2.8 degrees at the HUD's 1.5 m,
- * Meta's 2.5 to 3 degree minimum for a ray, with 1.2 cm between the
- * halves. The button under the ray is highlighted, since a collider
- * wider than its box needs to show what a press will hit.
+ * the halves, 7.5 cm wide: 2.5 degrees from a standing eye 1.7 m away,
+ * Meta's minimum for a ray, with 1.2 cm between the halves. The button
+ * under each ray is lit, since a collider wider than its box needs to
+ * show what a press will hit.
  *
  * A bar of its own rather than a line in the HUD's title column, for
  * the reason the data notice gives (`vrDataNotice.ts`): with a video
@@ -127,10 +127,11 @@ export function volumeStripState(view: VolumeView, baseDensityPerKm: number, wor
 
 /** The canvas: the HUD's width in pixels, one row of buttons high. */
 const CANVAS_W = 1024
-/** 7 cm, about 2.7 degrees at the HUD's 1.5 m: the strip's whole height
- *  takes a press, so this is each button's height to the ray, which
- *  Meta's guidance puts at 2.5 to 3 degrees at least. */
-const CANVAS_H = 120
+/** 7.5 cm, 2.5 degrees from a standing eye 1.7 m from the HUD (2.9
+ *  seated, at 1.46 m): the strip's whole height takes a press, so this
+ *  is each button's height to the ray, which Meta's guidance puts at
+ *  2.5 to 3 degrees at least. */
+const CANVAS_H = 128
 /** Pixels a metre, as the HUD and the notice bar are drawn. */
 const PX_PER_M = CANVAS_W / 0.6
 /** Between the HUD's top edge and the strip. */
@@ -141,14 +142,16 @@ const PAD = 12
 const GROUP_GAP = 40
 /** How far a button's collider reaches past its drawn edge: into the
  *  gap between the halves, leaving 20 px (1.2 cm, Meta's 12 mm) between
- *  them, and into its own words, never past their middle. About 126 px
- *  wide with the button's own 72, 2.8 degrees. */
+ *  them, and into its own words, which are never narrower than two such
+ *  reaches. 128 px wide with the button's own 72, 7.5 cm, as tall. */
 const HIT_OUTER = (GROUP_GAP - 20) / 2
-const HIT_INTO_WORDS = 32
+const HIT_INTO_WORDS = 34
 const FONT_MAX = 34
-/** The words never shrink below this (the notice bar's floor is 32 px
- *  at a closer distance); past it they wrap instead of being cut. */
+/** The words never shrink below this on one line (the notice bar's
+ *  floor is 32 px at a closer distance); past it they wrap instead of
+ *  being cut, and shrink further only if the lines would not fit. */
 const FONT_MIN = 30
+const FONT_WRAPPED_MIN = 22
 const LINE = 1.15
 const font = (px: number) => `500 ${px}px system-ui, -apple-system, sans-serif`
 
@@ -198,15 +201,24 @@ export function layoutVolumeStrip(
   } else {
     // Wrapped, each half in a share of the room as wide as its words
     // are long. The canvas's own measure, through the notice's wrap,
-    // which breaks where the language allows.
+    // which breaks where the language allows; smaller only while the
+    // lines would run off the strip.
     const shim = { measureText: (text: string) => ({ width: measure(text, px) }) } as unknown as CanvasRenderingContext2D
-    const total = oneLine()
-    for (const g of ['heights', 'opacity'] as const) {
-      const share = Math.floor((room * measure(words[g], px)) / total)
-      lines[g] = wrapNoticeText(shim, words[g], share)
-      widths[g] = Math.min(share, Math.max(0, ...lines[g].map(l => measure(l, px))))
+    for (;;) {
+      const total = oneLine()
+      for (const g of ['heights', 'opacity'] as const) {
+        const share = Math.floor((room * measure(words[g], px)) / total)
+        lines[g] = wrapNoticeText(shim, words[g], share)
+        widths[g] = Math.min(share, Math.max(0, ...lines[g].map(l => measure(l, px))))
+      }
+      const tallest = Math.max(lines.heights.length, lines.opacity.length)
+      if (tallest * px * LINE <= CANVAS_H - 2 * PAD || px <= FONT_WRAPPED_MIN) break
+      px -= 2
     }
   }
+  // Never narrower than both buttons' reach into them, so − and + keep
+  // their full colliders beside short words.
+  for (const g of ['heights', 'opacity'] as const) widths[g] = Math.max(widths[g], 2 * HIT_INTO_WORDS)
   const groupW = (textW: number) => BUTTON + PAD + textW + PAD + BUTTON
   const span = groupW(widths.heights) + GROUP_GAP + groupW(widths.opacity)
   let x = Math.max(PAD, (CANVAS_W - span) / 2)
@@ -225,7 +237,7 @@ export function layoutVolumeStrip(
     text[g] = { x: x + BUTTON + PAD, width: tw, lines: lines[g] }
     // Into the words no further than their middle, so − and + never
     // meet; at the strip's own ends, out to its edge.
-    const inner = PAD + Math.min(HIT_INTO_WORDS, tw / 2)
+    const inner = PAD + HIT_INTO_WORDS
     const left = i === 0 ? 0 : x - HIT_OUTER
     const right = i === order.length - 1 ? CANVAS_W : x + w + HIT_OUTER
     hits[`${g}-down`] = { x: left, y: 0, w: x + BUTTON + inner - left, h: CANVAS_H }
@@ -238,13 +250,13 @@ export function layoutVolumeStrip(
 const ACCENT = 'rgba(77, 166, 255, 0.95)' // --color-accent
 const DIMMED = 'rgba(232, 234, 240, 0.45)' // --color-text, faded
 
-/** Draw the strip as `layout` places it, `hover` highlighted. */
+/** Draw the strip as `layout` places it, the buttons in `hover` lit. */
 function drawVolumeStrip(
   ctx: CanvasRenderingContext2D,
   state: VrVolumeStripState,
   layout: VolumeStripLayout,
   rtl: boolean,
-  hover: VrVolumeControl | null,
+  hover: readonly VrVolumeControl[],
 ): void {
   const w = CANVAS_W
   const h = CANVAS_H
@@ -264,23 +276,26 @@ function drawVolumeStrip(
     if (on) {
       // A live button: a filled box and a solid glyph, the box brighter
       // and ringed under the ray, so a press's target shows before it.
-      ctx.fillStyle = control === hover ? 'rgba(77, 166, 255, 0.4)' : 'rgba(77, 166, 255, 0.18)'
+      const lit = hover.includes(control)
+      ctx.fillStyle = lit ? 'rgba(77, 166, 255, 0.4)' : 'rgba(77, 166, 255, 0.18)'
       ctx.fillRect(r.x, r.y, r.w, r.h)
-      if (control === hover) {
+      if (lit) {
         ctx.strokeStyle = ACCENT
         ctx.lineWidth = 4
         ctx.strokeRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4)
       }
-      ctx.fillStyle = control === hover ? '#ffffff' : ACCENT
+      ctx.fillStyle = lit ? '#ffffff' : ACCENT
       for (const b of bars) ctx.fillRect(b.x, b.y, b.w, b.h)
     } else {
       // At the end of its range: no box and a hollow glyph, a shape
       // apart from a live button's as well as a colour.
+      // 4 px, so the outline survives the canvas's scaling to the
+      // headset's pixels rather than read as a faint bar.
       ctx.strokeStyle = DIMMED
-      ctx.lineWidth = 2
+      ctx.lineWidth = 4
       if (bars.length === 1) {
         const b = bars[0]
-        ctx.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2)
+        ctx.strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4)
       } else {
         // The plus as one outline, not two crossed rectangles.
         const s = 18
@@ -321,9 +336,10 @@ export interface VrVolumeStripHandle {
   /** What to show, or `null` to hide the strip. Redraws only on a
    *  change. */
   setState(state: VrVolumeStripState | null): void
-  /** Highlight the button under a point (UV), or none: the ray's, so a
-   *  press's target shows before it. Redraws only on a change. */
-  setHover(uv: { x: number; y: number } | null): void
+  /** Light the buttons under these points (UV), the rays': each
+   *  controller's, so a press's target shows before it whichever hand
+   *  makes it. Redraws only on a change. */
+  setHover(uvs: ReadonlyArray<{ x: number; y: number }>): void
   /** How far above the HUD's top edge the strip reaches, with its gap:
    *  0 while hidden. */
   heightAboveHud(): number
@@ -361,7 +377,7 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
   mesh.visible = false
   mesh.position.set(0, hudHeight / 2 + GAP_M + heightM / 2, 0)
   let state: VrVolumeStripState | null = null
-  let hover: VrVolumeControl | null = null
+  let hover: VrVolumeControl[] = []
   let drawn: string | null = null
   let layout: VolumeStripLayout | null = null
   let rtl = false
@@ -398,7 +414,7 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
       state = next
       mesh.visible = next !== null
       if (!next) {
-        hover = null
+        hover = []
         return
       }
       const nowRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
@@ -407,12 +423,17 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
         layout = layoutVolumeStrip(measure, next, rtl)
       }
       // A button that just dimmed is no longer a target.
-      if (hover && !next.enabled[hover]) hover = null
+      hover = hover.filter(c => next.enabled[c])
       redraw()
     },
-    setHover(uv) {
-      const next = uv ? controlAt(uv) : null
-      if (next === hover) return
+    setHover(uvs) {
+      const next: VrVolumeControl[] = []
+      for (const uv of uvs) {
+        const c = controlAt(uv)
+        if (c && !next.includes(c)) next.push(c)
+      }
+      next.sort()
+      if (next.length === hover.length && next.every((c, i) => c === hover[i])) return
       hover = next
       redraw()
     },

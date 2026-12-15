@@ -1853,21 +1853,24 @@ marches at full resolution on the same GPU as the headset's frames.
   the ray is on: forward up, back down, past 0.6 of its travel (a stick
   drifting off rest does not step), once per push and every 450 ms
   while held, as the browse panel takes the stick to scroll when the
-  ray is on it. What a push is for is decided when the stick leaves
-  rest and kept until it returns: a ray that drifts onto the strip
-  mid-zoom steps nothing, and one that slips off it mid-step does not
-  zoom.
+  ray is on it. What a push is for (a step, a browse scroll or a zoom)
+  is decided when the stick leaves rest and kept until it returns: a
+  ray that drifts onto the strip mid-zoom steps nothing, one that slips
+  off it mid-step does not zoom, and a browse scroll no longer turns
+  into a zoom when its ray leaves the panel.
 - **Sizes**, after the Section 508 review held the first ones (3.3 cm
   buttons in a 4.2 cm strip, about half Meta's minimum for a ray) to
   Meta's guidance of 2.5 to 3 degrees and 12 mm apart: the strip is
-  7 cm tall and its whole height takes a press, and each button's
+  7.5 cm tall and its whole height takes a press, and each button's
   collider reaches past its drawn 4.2 cm box into its words and the gap
-  between the halves, about 7.4 cm wide, 2.7 by 2.8 degrees at 1.5 m,
-  with 1.2 cm between the halves. Since a collider wider than its box
-  needs to show what a press will hit, the button under the ray is
-  lit, which the HUD's own buttons are not yet. The words are 34 px on
-  the 1024 px canvas, shrink to 30 px, then wrap where the language
-  allows rather than lose any of the disclosure to an ellipsis. Right
+  between the halves, 7.5 cm wide, with 1.2 cm between the halves. The
+  HUD is 1.46 m from a seated eye and 1.65 m from a standing one, so
+  that is 2.9 degrees seated and 2.5 standing. Since a collider wider
+  than its box needs to show what a press will hit, the button under
+  each ray is lit, which the HUD's own buttons are not yet. The words
+  are 34 px on the 1024 px canvas, shrink to 30 px, then wrap where the
+  language allows rather than lose any of the disclosure to an
+  ellipsis, smaller only if the lines would run off the strip. Right
   to left, the halves swap and each − stays left of its +, as on a
   number line.
 - **Seen so far only in unit tests**, through the real raycasts: a
@@ -1877,6 +1880,10 @@ marches at full resolution on the same GPU as the headset's frames.
   legibility pass: each button pressed by controller and by hand
   tracking, seated and standing, and the glyphs against passthrough in
   a bright room, where a live glyph's contrast falls to about 3.5:1.
+- **Telemetry:** none added or changed. A press on the strip counts
+  as the existing `hud_tap`, as the data notice's presses do; a
+  thumbstick step emits nothing. Noted beside `hud_tap` in
+  `docs/ANALYTICS_QUERIES.md`.
 - **Not in 3b:** no Reset in the headset (a factor set between stops
   on the flat screen cannot be had back in VR), no haptic pulse on a
   step or at the end of a range, and no hover on the HUD's own buttons.

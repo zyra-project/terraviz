@@ -119,10 +119,11 @@ describe('layoutVolumeStrip', () => {
       for (const c of CONTROLS) {
         const hit = l.hits[c]
         expect(hit.y).toBe(0)
-        expect(hit.h).toBe(120)
+        // 2.5 degrees from a standing eye 1.71 m away is 7.46 cm, 127 px
+        // of the 1024 px, 0.6 m canvas, each way.
+        expect(hit.h).toBeGreaterThanOrEqual(127)
         expect(inside(l.buttons[c], hit)).toBe(true)
-        // About 2.5 degrees at 1.5 m on a 1024 px, 0.6 m canvas.
-        expect(hit.w).toBeGreaterThanOrEqual(110)
+        expect(hit.w).toBeGreaterThanOrEqual(127)
         for (const d of CONTROLS) {
           if (d === c) continue
           const other = l.hits[d]
@@ -158,6 +159,15 @@ describe('layoutVolumeStrip', () => {
       expect(r.x + r.w).toBeLessThanOrEqual(1024)
     }
   })
+
+  it('shrinks wrapped words further only while their lines would run off the strip', () => {
+    const huge = { heights: Array.from({ length: 12 }, (_, i) => `Wort${i}`).join(' '), opacity: 'Deckkraft ×1' }
+    const l = layoutVolumeStrip(measureAt(40), huge)
+    expect(l.font).toBeLessThan(30)
+    const tallest = Math.max(l.text.heights.lines.length, l.text.opacity.lines.length)
+    if (l.font > 22) expect(tallest * l.font * 1.15).toBeLessThanOrEqual(128 - 24)
+    expect(l.text.heights.lines.join(' ')).toBe(huge.heights)
+  })
 })
 
 describe('createVrVolumeStrip', () => {
@@ -188,7 +198,7 @@ describe('createVrVolumeStrip', () => {
    *  a character at any size). */
   const LAYOUT = layoutVolumeStrip((text) => text.length * 16, WORDS)
   /** The UV of a canvas point. */
-  const uvAt = (x: number, y: number) => ({ x: x / 1024, y: 1 - y / 120 })
+  const uvAt = (x: number, y: number) => ({ x: x / 1024, y: 1 - y / 128 })
   /** The UV of a button's centre. */
   function uvOf(control: VrVolumeControl) {
     const r = LAYOUT.buttons[control]
@@ -208,7 +218,7 @@ describe('createVrVolumeStrip', () => {
     strip.setState({ ...WORDS, enabled: ALL_ON })
     const r = LAYOUT.buttons['heights-up']
     expect(strip.hitTest(uvAt(r.x + r.w / 2, 1))).toBe('heights-up')
-    expect(strip.hitTest(uvAt(r.x + r.w / 2, 119))).toBe('heights-up')
+    expect(strip.hitTest(uvAt(r.x + r.w / 2, 127))).toBe('heights-up')
     expect(strip.hitTest(uvAt(r.x - 20, 60))).toBe('heights-up')
     expect(strip.hitTest(uvAt(r.x + r.w + 8, 60))).toBe('heights-up')
   })
@@ -237,14 +247,19 @@ describe('createVrVolumeStrip', () => {
     const strip = createVrVolumeStrip(THREE, 0.15)
     strip.setState({ ...WORDS, enabled: { ...ALL_ON, 'opacity-up': false } })
     const before = clears
-    strip.setHover(uvOf('heights-up'))
+    strip.setHover([uvOf('heights-up')])
     expect(clears).toBe(before + 1)
-    strip.setHover(uvOf('heights-up'))
-    strip.setHover(uvAt(LAYOUT.text.heights.x + LAYOUT.text.heights.width / 2, 60))
+    strip.setHover([uvOf('heights-up')])
+    strip.setHover([uvAt(LAYOUT.text.heights.x + LAYOUT.text.heights.width / 2, 60)])
     expect(clears).toBe(before + 2)
     // A dimmed button is not a target, so nothing lights.
-    strip.setHover(uvOf('opacity-up'))
+    strip.setHover([uvOf('opacity-up')])
     expect(clears).toBe(before + 2)
+    // Two rays, two buttons, in either order.
+    strip.setHover([uvOf('heights-up'), uvOf('opacity-down')])
+    expect(clears).toBe(before + 3)
+    strip.setHover([uvOf('opacity-down'), uvOf('heights-up')])
+    expect(clears).toBe(before + 3)
   })
 
   it('takes no press on a dimmed button', () => {

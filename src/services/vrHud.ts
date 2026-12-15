@@ -165,9 +165,9 @@ export interface VrHudHandle {
   /** The half of the volume strip nearer a point (UV), which the
    *  thumbstick steps while the ray is on it. */
   volumeGroupAt(uv: { x: number; y: number }): VrVolumeControlGroup | null
-  /** Highlight the volume strip's button under a point (UV), the ray's,
-   *  or none. */
-  hoverVolume(uv: { x: number; y: number } | null): void
+  /** Light the volume strip's buttons under these points (UV), one per
+   *  ray on the strip. */
+  hoverVolume(uvs: ReadonlyArray<{ x: number; y: number }>): void
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -549,7 +549,7 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
 
     volumeGroupAt: (uv) => volumeStrip.groupAt(uv),
 
-    hoverVolume: (uv) => volumeStrip.setHover(uv),
+    hoverVolume: (uvs) => volumeStrip.setHover(uvs),
 
     toggleNotice() {
       dataNotice.toggle()
