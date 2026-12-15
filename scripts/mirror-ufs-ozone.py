@@ -79,6 +79,7 @@ Needs `pip install xarray netcdf4` (+ `rasterio` for the default GeoTIFF path).
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -188,6 +189,24 @@ def to_regular_grid(values, lat, lon, width: int, height: int):
     return out[::-1, :], -180.0, -90.0, 180.0, 90.0   # flip to north-up
 
 
+def data_time(ds) -> str:
+    """The dataset's own `time` coordinate as ISO 8601 UTC, or "unknown".
+
+    Recorded beside the nominal valid_time, never used to name the frame.
+    """
+    try:
+        raw = ds["time"].values.reshape(-1)[0]
+        if hasattr(raw, "astype") and str(getattr(raw, "dtype", "")).startswith("datetime64"):
+            value = raw.astype("datetime64[s]").item()
+        else:  # cftime or similar: has the calendar fields
+            value = datetime(raw.year, raw.month, raw.day, raw.hour, raw.minute, raw.second)
+        if not isinstance(value, datetime):
+            raise TypeError(f"time decoded to {type(value).__name__}")
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    except Exception:  # noqa: BLE001 - a provenance tag must never fail a frame
+        return "unknown"
+
+
 def write_geotiff(path: Path, grid, bounds, units: str, tags: dict) -> None:
     import rasterio
     from rasterio.transform import from_bounds
@@ -264,6 +283,11 @@ def main() -> int:
     total_bytes = 0
 
     for fhr in hours:
+        # Frames are named and tagged by NOMINAL valid time (cycle + forecast
+        # hour), deliberately: scan-frames needs a regular cadence and the
+        # mirror URLs are built from it, while the source's own time
+        # coordinate is irregular (f000 reads 00:10). That coordinate is kept
+        # alongside as the `data_time` tag. See the plan, section 2.
         valid = cycle_start + timedelta(hours=fhr)
         dest = outdir / (valid.strftime("%Y%m%dT%H%M%S") + ext)
 
@@ -272,6 +296,7 @@ def main() -> int:
             continue
 
         url = build_url(args.date, args.cycle, fhr)
+        tmp = None
         try:
             with xr.open_dataset(url) as ds:
                 if args.var not in ds.variables:
@@ -299,11 +324,16 @@ def main() -> int:
                     "cycle": cycle_start.isoformat(),
                     "forecast_hour": fhr,
                     "valid_time": valid.isoformat(),
+                    "data_time": data_time(ds),
                 }
+
+                # Write beside the destination and rename into place, so an
+                # interrupted write never leaves a file a later run would skip.
+                tmp = dest.with_name("." + dest.name + ".partial")
 
                 if args.format == "geotiff":
                     grid, *bounds = to_regular_grid(values, lat, lon, width, height)
-                    write_geotiff(dest, grid, bounds, units, tags)
+                    write_geotiff(tmp, grid, bounds, units, tags)
                 else:
                     xr.Dataset(
                         {"sfc_ozone": (("lat", "lon"), values, {
@@ -317,7 +347,9 @@ def main() -> int:
                         },
                         attrs={**tags, "Conventions": "CF-1.8", "title": "UFS-Chem surface ozone",
                                "comment": "Native Gaussian grid, 0-360 longitudes, as published."},
-                    ).to_netcdf(dest)
+                    ).to_netcdf(tmp)
+                os.replace(tmp, dest)
+                tmp = None
 
             size = dest.stat().st_size
             total_bytes += size
@@ -326,6 +358,8 @@ def main() -> int:
 
         except Exception as exc:  # noqa: BLE001 - one bad hour must not kill the run
             failed += 1
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
             print(f"  f{fhr:03d} FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
             # netcdf-c's DAP errors are opaque; say what the network really did,
             # once, rather than repeating an unhelpful message per frame.

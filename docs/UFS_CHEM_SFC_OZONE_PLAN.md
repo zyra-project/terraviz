@@ -50,7 +50,7 @@ obvious. The numbers that decide it:
 
 So this is not a bandwidth problem being solved by a clever pipeline. It is a
 **36 MB/day product** sitting behind a 267 GB access pattern, reachable by a
-mechanism (OPeNDAP) that is verified working — just not from CI.
+mechanism (OPeNDAP) that is verified working, from CI included (§3.1c).
 
 **The subsetting step is required either way** — zyra cannot subset a 4-D
 NetCDF (§3.6), so a small Python step using xarray-over-OPeNDAP has to exist
@@ -129,6 +129,16 @@ opens these files over DAP with no DAP-specific code. The dataset:
 | Longitude | `grid_xt` 0.0 → 359.1 — **0–360**, needs wrapping to ±180 |
 | Latitude | `grid_yt` 89.28 → −89.28 — **Gaussian, north-to-south, unevenly spaced** |
 | Time (f000) | `2026-08-17T00:10:00` — note the **10-minute offset** from cycle time |
+
+**Frame times are nominal, by contract.** `mirror-ufs-ozone.py` names and tags
+each frame by cycle + forecast hour (`20260817T000000` for f000), not by the
+file's own `time` coordinate, and records that coordinate beside it as the
+`data_time` tag. `scan-frames` needs a regular cadence and the mirror URLs in
+the YAML are built from nominal times, while the coordinate is known to be
+irregular at f000; only f000 was measured, so whether later hours carry the
+same offset is unconfirmed. A frame is therefore stamped up to ten minutes
+early relative to the model's own clock, which is well inside the hourly
+cadence and is what every other forecast dataset on the globe does.
 
 **Ozone candidates present:** `o3`, `o3mr`, `o3s`, `o3s_e90` (plus related
 chemistry: `hno3`, `no3`, `nh4no3`, `ch3co3`, `mao3`). `o3mr` is the standard
@@ -731,13 +741,19 @@ files with no 2-D `sfcf` companion:
 
 | Route | Reachable from CI | Subsetting | Allowlist change |
 |---|---|---|---|
-| **OPeNDAP** via xarray | No (B1) | **Best** — variable + level + time | **None** |
-| NCSS via `acquire http` | No (B1) | Good — variable + bbox + time | None |
-| `acquire thredds` | No (B1) | **None** — whole files | Required (§3.4) |
+| **OPeNDAP** via xarray | **Yes, measured (§3.1c)** — curl is refused, xarray/netcdf-c is not | **Best** — variable + level + time | **None** |
+| NCSS via `acquire http` | No (curl-shaped requests 403) | Good — variable + bbox + time | None |
+| `acquire thredds` | No (curl-shaped requests 403) | **None** — whole files | Required (§3.4) |
 | FTP (`gsdftp`) | **Likely yes** | **None** — whole files | None |
 | S3 mirror | **Yes** | Whatever the mirror does | None |
 
-The shape of the decision is now clear: **FTP is the reachability answer,
+> **Superseded by §3.1c.** The table's first column and the paragraph below
+> were written before the runner measurement. OPeNDAP turned out to be
+> reachable from CI, so it is both the reachability and the efficiency answer,
+> and the bespoke workflow uses it directly. The paragraph is kept as the
+> reasoning of the time.
+
+The shape of the decision was then: **FTP is the reachability answer,
 OPeNDAP is the efficiency answer, and they are on different hosts.** If `sfcf`
 files exist, FTP alone is enough and the conflict disappears. If only `atmf`
 exists, either GSL must let CI reach `gsl.noaa.gov`, or the mirror step becomes
@@ -928,7 +944,7 @@ Earth. For ozone the whole field is the story:
 | `blend_range` | 48 | **8** | Only true no-data should fade out |
 | `base` | `YlOrBr` (smoke) | **`YlOrRd`** | Matches air-quality convention, light→dark, full-field legible |
 | `vmin` | 0 | **0** | See tradeoff below |
-| `vmax` | p99.9 | **80 ppbv** | Clears the measured max (59.6) with forecast headroom; keeps the 70 ppbv NAAQS threshold inside the scale rather than clipped, since clipping corrupts hover |
+| `vmax` | p99.9 | **120 ppbv** | Sampled across the whole forecast (f000–f120): most frames peak near 60–67, but f012 reached 109.6 in a midday photochemical episode. 80, the first value chosen from f000 alone (max 59.6), would have clipped exactly those exceedances, and clipping corrupts hover |
 
 On `vmin`: raising it to a clean-air floor (~10–20 ppb, once units are known)
 would sharpen contrast considerably, because the mid-palette would no longer be
@@ -938,8 +954,10 @@ the truth. For a dataset whose selling point is "hover gives you the real
 number", that is the wrong trade. Keep `vmin: 0` and let the palette's low end
 carry the background.
 
-**B4, units — now the likeliest problem on the list.** UFS atmosphere history
-conventionally stores ozone as `o3mr`, a mass mixing ratio in `kg kg-1`
+**B4, units — resolved (§2.1a).** The variable chosen, `o3`, is in `ppm`, and
+the mirror converts it to ppbv (`--to-ppbv`), which is option 1 below. The rest
+of this subsection is the analysis as written before the probe. UFS atmosphere
+history conventionally stores ozone as `o3mr`, a mass mixing ratio in `kg kg-1`
 (§2.1). If that is what the probe finds, hover reads `0.0000000452` —
 technically correct, practically unreadable, and squarely against the point of
 a dataset whose selling feature is that you can query it.
@@ -1017,11 +1035,19 @@ row by hand, or the frames play in about a second.
 
 ### 4.6 The pipeline
 
-Draft YAML: [`docs/workflows/ufs-chem-sfc-ozone.yaml`](workflows/ufs-chem-sfc-ozone.yaml).
-It is written against the NCSS path with literal retro dates, and carries
-`ADAPT` markers on every value that §2 supplies. It is **not runnable as
-committed** — the URLs, variable name, cadence, and `vmax` are placeholders by
-design, and B1 stands regardless.
+Two forms, both calibrated from the real 2026-08-17 cycle (`o3`, ppbv,
+`vmax: 120`, 3-hourly f000–f120):
+
+- **[`.github/workflows/ufs-chem-ozone.yml`](../.github/workflows/ufs-chem-ozone.yml)**
+  — the bespoke build that runs today. It subsets over OPeNDAP inside the job
+  (§3.1c) and hands zyra georeferenced frames. A spike, to be deleted when
+  §3.7's upstream capability lands.
+- **[`docs/workflows/ufs-chem-sfc-ozone.yaml`](workflows/ufs-chem-sfc-ozone.yaml)**
+  — the stored-workflow form. It consumes frames already written by
+  `scripts/mirror-ufs-ozone.py` and published somewhere CI can read, so it is
+  **not runnable as committed**: every `REPLACE-WITH-MIRROR-BASE` needs a real
+  host. It is the shape the dataset takes once a mirror exists or zyra can
+  subset (§3.7).
 
 ## 5. Non-goals
 
@@ -1043,6 +1069,13 @@ design, and B1 stands regardless.
   dataset, and needs one upstream capability to get there.
 
 ## 6. Next steps
+
+> **Status.** Steps 0–3 and 6 are done: FTP was checked (§3.1a), the inventory
+> ran (§2), `--var o3`, ppbv, `vmax: 120`, 3-hourly cadence and `YlOrRd` are
+> settled (§2.1a, §4.3), and B1 resolved on a real runner (§3.1c). What is
+> open is the upstream dimension selector (§3.7) that retires the bespoke
+> workflow, and step 5 if GSL wants the evidence. The list is kept as it was
+> written.
 
 0. **Check FTP first** (§3.1a) — it is one command, it is the likeliest route
    around B1, and its answer decides whether the rest of this plan simplifies:

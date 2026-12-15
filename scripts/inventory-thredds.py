@@ -158,7 +158,9 @@ def probe_transfer(file_url: str) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             result["range_status"] = resp.status  # 206 => range transfer works
-            result["range_bytes"] = len(resp.read())
+            # Bounded read: a server that ignores Range answers 200 with the
+            # whole (multi-gigabyte) file, and range_status already says so.
+            result["range_bytes"] = len(resp.read(1024))
     except urllib.error.HTTPError as exc:
         result["range_status"] = exc.code
     except Exception as exc:  # noqa: BLE001
