@@ -455,6 +455,19 @@ describe('VR HUD volume strip controls', () => {
     expect(h.actions).toEqual(['volume-heights-up'])
   })
 
+  it('steps when the ray reaches the strip in the same frame as the push', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: STATE })
+    h.aimAt(new THREE.Vector3(0, -2, -1))
+    frame(h)
+    // No frame in between: last frame's dot was off the strip.
+    h.aimAt(buttonPoint(h.hud, 'opacity-up'))
+    h.axes[3] = -1
+    frame(h)
+    expect(h.actions).toEqual(['volume-opacity-up'])
+    expect(h.globe.scale.x).toBe(1)
+  })
+
   it('does not zoom when a held step slips off the strip', () => {
     const h = harness()
     h.hud.setState({ ...BASE, volume: STATE })
