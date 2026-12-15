@@ -511,7 +511,9 @@ export function createVrVolume(
   const scratchCentre = new THREE_.Vector3()
 
   const marchEyes = (cameras: readonly VrEyeCamera[], globe: THREE.Object3D, globeRadius: number): boolean => {
-    if (!source || !globe.visible || gl.isContextLost()) return false
+    // Until Phase 4d a still is a volume's only frame, so with none the
+    // atlas could hold only an earlier frame, which is not this one.
+    if (!source || !source.still || !globe.visible || gl.isContextLost()) return false
     const p = passNow()
     if (!p || failureNow()) return false
     const layout = marchImageLayout(cameras.map(c => {

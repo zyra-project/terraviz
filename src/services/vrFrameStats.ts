@@ -7,7 +7,7 @@
  * Quest's frame time measured in the real scene rather than the march
  * page's bare one). A small panel beside the HUD shows the median and
  * 95th percentile of the session's frame intervals over the last two
- * seconds, the frame rate they make, and, while a volume shows, its
+ * seconds, the frame rate they deliver and how many ran long, and, while a volume shows, its
  * march's size and steps and the GPU time the march took where the
  * browser offers `EXT_disjoint_timer_query_webgl2`.
  *
@@ -37,6 +37,25 @@ export function frameSummary(values: readonly number[]): { median: number; p95: 
   if (values.length === 0) return null
   const s = [...values].sort((a, b) => a - b)
   return { median: s[Math.floor(s.length / 2)], p95: s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] }
+}
+
+/**
+ * The frames a second the `intervals` (ms) delivered: their count over
+ * the time they span, not the reciprocal of a typical one, so a missed
+ * deadline counts against it even when the median and p95 do not move
+ * (a few doubled frames in a hundred). With how many intervals ran
+ * past one and a half times the median, a missed deadline each, or
+ * `null` for none.
+ */
+export function frameRate(intervals: readonly number[]): { fps: number; long: number } | null {
+  const summary = frameSummary(intervals)
+  if (!summary) return null
+  const total = intervals.reduce((sum, v) => sum + v, 0)
+  if (!(total > 0)) return null
+  return {
+    fps: (intervals.length * 1000) / total,
+    long: intervals.filter(v => v > summary.median * 1.5).length,
+  }
 }
 
 export interface VrMarchInfo {
@@ -98,6 +117,7 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
 
   const redraw = () => {
     const f = frameSummary(intervals)
+    const rate = frameRate(intervals)
     const g = frameSummary(gpu)
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H)
     ctx.fillStyle = 'rgba(13, 13, 18, 0.85)'
@@ -108,7 +128,7 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
     ctx.textBaseline = 'top'
     const lines = [
       f ? `frame ${f.median.toFixed(1)} ms (p95 ${f.p95.toFixed(1)})` : 'frame —',
-      f ? `${(1000 / f.median).toFixed(0)} fps over ${intervals.length}` : '',
+      rate ? `${rate.fps.toFixed(1)} fps · ${rate.long} long of ${intervals.length}` : '',
       march ? `march ${march.width}x${march.height} · ${march.steps} steps` : 'no volume drawn',
       march ? (timer ? (g ? `march gpu ${g.median.toFixed(2)} ms (p95 ${g.p95.toFixed(2)})` : 'march gpu …') : 'march gpu n/a') : '',
     ]

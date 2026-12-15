@@ -1805,7 +1805,8 @@ certificate (with the machine's LAN address in its subject alternative
 names) and `VITE_HOST=0.0.0.0` exposes it. On the headset open
 `/?volumeFixture&vrStats`, click past the certificate warning, and
 enter VR: a panel left of the HUD reads the frame interval's median and
-95th percentile over the last two seconds, the frame rate, the march's
+95th percentile over the last two seconds, the frame rate delivered
+and how many frames ran long (a missed deadline each), the march's
 size and steps, and its GPU time where the browser offers a timer
 query. `?vrVolumeScale=` (0 to 1) and `?vrVolumeSteps=` (the steps
 every ray takes, past the 64 cap too) time other settings in the same
