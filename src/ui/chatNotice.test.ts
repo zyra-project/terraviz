@@ -10,6 +10,8 @@ import {
   keepingNoticeFocus,
   noticedDatasetIds,
   noticeHasFocus,
+  noticeSentences,
+  SPOKEN_PIECE_MAX,
   replaceNoticeBlock,
   resetChatNotices,
   wireChatNotices,
@@ -176,6 +178,32 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(document.getElementById(again.getAttribute('aria-controls')!)!.hidden).toBe(true)
   })
 
+  it('tells the chat of each press, after the line has opened or closed, with its wording', () => {
+    const groups = draw('m1')
+    const heard: Array<[string, boolean, string | null]> = []
+    wireChatNotices(container, () => groups, (group, open) => {
+      const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+      heard.push([group.notice.text, open, button.getAttribute('aria-expanded')])
+    })
+    const button = container.querySelector<HTMLButtonElement>('.chat-notice-toggle')!
+    button.click()
+    button.click()
+    expect(heard).toEqual([[RESEARCH.text, true, 'true'], [RESEARCH.text, false, 'false']])
+  })
+
+  it('names the pressed line, the same on each press and apart from another reply\'s line', () => {
+    const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
+    container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
+    const lines: string[] = []
+    wireChatNotices(container, () => groups, (_group, _open, line) => { lines.push(line) })
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>('.chat-notice-toggle')
+    first.click()
+    second.click()
+    first.click()
+    expect(lines[0]).toBe(lines[2])
+    expect(lines[1]).not.toBe(lines[0])
+  })
+
   it('keeps each reply\'s line apart', () => {
     const groups = chatNoticeGroups({ actions: [load('SMOKE')] }, lookup)
     container.innerHTML = `<div>${chatNoticesHtml('m1', groups)}</div><div>${chatNoticesHtml('m2', groups)}</div>`
@@ -215,6 +243,53 @@ describe('chatNoticesHtml and wireChatNotices', () => {
     expect(noticeHasFocus(container)).toBe(false)
     expect(keepingNoticeFocus(container, () => { draw('m1') })).toBe(false)
     expect(document.activeElement).toBe(other)
+  })
+})
+
+describe('noticeSentences', () => {
+  it('splits the text into sentences as written, dropping nothing', () => {
+    expect(noticeSentences(RESEARCH.text)).toEqual(['Experimental output.', 'Not for decisions about life or property.'])
+    // The operator's words are not projected: no glossary, no markdown.
+    expect(noticeSentences('SST is *provisional*.\nSee NWS.')).toEqual(['SST is *provisional*.', 'See NWS.'])
+  })
+
+  it('splits after the Chinese and Japanese stops, which take no space, and the Arabic question mark', () => {
+    expect(noticeSentences('実験的な出力です。判断には使わないでください。')).toEqual(['実験的な出力です。', '判断には使わないでください。'])
+    expect(noticeSentences('هل هي تجريبية؟ نعم.')).toEqual(['هل هي تجريبية؟', 'نعم.'])
+  })
+
+  it('cuts a sentence longer than a voice takes at once at a space, keeping every word', () => {
+    const words = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ')
+    const pieces = noticeSentences(words)
+    expect(pieces.length).toBeGreaterThan(1)
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(SPOKEN_PIECE_MAX)
+    expect(pieces.join(' ')).toBe(words)
+  })
+
+  it('cuts a long sentence after a clause mark where one falls late enough, and never at a no-break space', () => {
+    const clause = `${'Neither the United States Government nor any agency thereof '.repeat(3)}, ${'nor the producers of this experimental output '.repeat(2)}`
+    const sentence = `${clause}shall be liable for any damages arising from its use.`
+    const [first] = noticeSentences(sentence)
+    expect(first!.endsWith(',')).toBe(true)
+    // A French number held together by narrow no-break spaces.
+    const number = `${'Le panache couvre environ '.repeat(11)}largement 10\u202F000\u202Fkm² ce jour-là.`
+    const pieces = noticeSentences(number)
+    expect(pieces.some(piece => piece.endsWith('10'))).toBe(false)
+    expect(pieces.join(' ')).toBe(number)
+  })
+
+  it('cuts unspaced text between whole characters, never inside one', () => {
+    const text = 'あ'.repeat(SPOKEN_PIECE_MAX - 1) + '👍🏽' + 'い'.repeat(400)
+    const pieces = noticeSentences(text)
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(SPOKEN_PIECE_MAX)
+    expect(pieces[0]).toBe('あ'.repeat(SPOKEN_PIECE_MAX - 1))
+    expect(pieces[1]!.startsWith('👍🏽')).toBe(true)
+    expect(pieces.join('')).toBe(text)
+  })
+
+  it('splits after the Devanagari danda and the Urdu full stop', () => {
+    expect(noticeSentences('यह प्रयोगात्मक है। निर्णय के लिए नहीं।')).toEqual(['यह प्रयोगात्मक है।', 'निर्णय के लिए नहीं।'])
+    expect(noticeSentences('یہ تجرباتی ہے۔ فیصلوں کے لیے نہیں۔')).toEqual(['یہ تجرباتی ہے۔', 'فیصلوں کے لیے نہیں۔'])
   })
 })
 

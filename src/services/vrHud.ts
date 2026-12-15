@@ -19,25 +19,30 @@
 import type * as THREE from 'three'
 import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
 import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeStripState } from './vrVolumeStrip'
+import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, defaultSeenStorage, type SeenMemory } from '../ui/dataNoticeUI'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
 const HUD_WIDTH = 0.6
 const HUD_HEIGHT = 0.15
 
 /**
- * Local-floor placement. Globe sits at `(0, 1.3, -1.5)` with 0.5 m
- * radius; its nearest surface point to the user is roughly z=-1.0.
- * HUD at (0, 1.0, -1.0) sits just below the globe's visible bottom
- * edge and in front of its nearest surface, which puts it inside
- * the natural gaze cone when looking at the globe — no deliberate
- * head-tilt needed to notice it. `depthTest: false` + `renderOrder`
- * on the mesh means any z-coincidence with the globe surface
- * doesn't cause z-fighting.
+ * Where the HUD starts, and nothing more: from the session's first
+ * frame `vrSession.ts` places it at the globe's position plus its
+ * `hudOffset`, 0.65 m below the globe's centre and 0.15 m toward the
+ * viewer, every frame, so it goes with a globe placed in AR, and turns
+ * it to face the camera. That puts it just under the globe's lower
+ * edge (a 0.5 m radius at the globe's starting scale), inside the gaze
+ * cone of someone looking at the globe; with the default globe at
+ * (0, 1.3, -1.5) on a local-floor space it is at (0, 0.65, -1.35),
+ * about 1.5 to 1.7 m from a standing visitor's eyes, not the 1 m this
+ * starting point suggests. What is read on or beside the HUD (the
+ * data notice's sizes in `vrDataNotice.ts`) is sized for that
+ * distance. `depthTest: false` and `renderOrder` on the mesh keep it
+ * drawn over the globe wherever the two meet.
  *
- * An earlier position (y=0.75, z=-1.05) put the HUD at chest level
- * for a standing user — it was technically in the field of view
- * but required looking down deliberately, so on-headset testing
- * missed it entirely. Kept here as a note for future re-tuning.
+ * An earlier placement put the HUD at chest level for a standing
+ * user (y=0.75, z=-1.05): in the field of view, but on-headset
+ * testing missed it, since seeing it took a deliberate look down.
  */
 const HUD_POSITION = { x: 0, y: 1.0, z: -1.0 }
 
@@ -407,7 +412,14 @@ function drawCanvas(
  * the scene, calling `setState()` when dataset or play state changes,
  * and calling `dispose()` on session end.
  */
-export function createVrHud(THREE_: typeof THREE): VrHudHandle {
+export interface VrHudOptions {
+  /** The memory of data notice wordings already met in VR, which opens
+   *  the notice's panel on a wording's first sight; `localStorage`'s by
+   *  default, null for a panel that opens only when pressed. */
+  seenNotices?: SeenMemory | null
+}
+
+export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): VrHudHandle {
   const canvas = document.createElement('canvas')
   canvas.width = CANVAS_WIDTH
   canvas.height = CANVAS_HEIGHT
@@ -437,7 +449,10 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
 
   // The data notice's bar and panel ride on the HUD, so they follow it
   // wherever the session places it and face the visitor with it.
-  const dataNotice = createVrDataNotice(THREE_, HUD_HEIGHT)
+  const seenNotices = options.seenNotices === undefined
+    ? createSeenMemory(defaultSeenStorage(), DATA_NOTICE_VR_SEEN_STORAGE_KEY)
+    : options.seenNotices
+  const dataNotice = createVrDataNotice(THREE_, HUD_HEIGHT, seenNotices)
   mesh.add(dataNotice.bar, dataNotice.panel)
   // The volume's disclosure rides on the HUD's top edge. The notice's
   // text panel, which opens over the HUD, starts above it.
@@ -481,8 +496,10 @@ export function createVrHud(THREE_: typeof THREE): VrHudHandle {
 
     setState(state) {
       // Before the HUD's own check: the bar keeps its own, and has to
-      // follow the data-missing warning even when nothing else changed.
-      dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice))
+      // follow the data-missing warning even when nothing else changed,
+      // and the HUD's own visibility, so a notice met under the loading
+      // scene opens its panel when the scene lifts, not unseen before.
+      dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice), mesh.visible)
       const stripWas = volumeStrip.heightAboveHud()
       volumeStrip.setState(state.volume ?? null)
       if (volumeStrip.heightAboveHud() !== stripWas) placeNoticePanel()

@@ -38,7 +38,7 @@ import type { VrGesture } from '../types'
 
 /** Per-gesture rate cap. Tier B `vr_interaction` events fire once
  * per discrete gesture (drag release, pinch release, flick start,
- * thumbstick-zoom release, hud tap), but a user with twitchy
+ * thumbstick-zoom release, hud tap, notice tap), but a user with twitchy
  * controllers can produce many in quick succession. Cap each
  * gesture type independently so a flurry of one type doesn't
  * starve the others off the wire. */
@@ -641,7 +641,10 @@ export function createVrInteraction(
     | null {
     setRaycasterFromController(controller)
 
-    const hudHits = raycaster.intersectObject(ctx.hud.mesh, false)
+    // Only while the HUD shows: a raycast ignores `visible`, and the
+    // loading scene hides the HUD, so Exit VR could be pressed there
+    // unseen (`noticeTargets` is empty then too).
+    const hudHits = ctx.hud.mesh.visible ? raycaster.intersectObject(ctx.hud.mesh, false) : []
     if (hudHits.length > 0 && hudHits[0].uv) {
       const action = ctx.hud.hitTest({ x: hudHits[0].uv.x, y: hudHits[0].uv.y })
       if (action) return { kind: 'hud', action }
@@ -1075,10 +1078,13 @@ export function createVrInteraction(
       // as when they pressed — otherwise they slid off the button
       // and cancelled.
       if (hit?.kind === 'hud' && hit.action === hudArmed[index]) {
-        ctx.onHudAction(hudArmed[index]!)
-        // Tier B: HUD button activated. Magnitude is always 1 —
-        // the event is presence/absence, not intensity.
-        emitVrInteraction('hud_tap', 1)
+        const action = hudArmed[index]!
+        ctx.onHudAction(action)
+        // Tier B: HUD button activated, or the data notice's bar or
+        // text panel pressed (`notice_tap`, counted apart so a notice
+        // press is not read as use of the HUD's buttons). Magnitude is
+        // always 1 — the event is presence/absence, not intensity.
+        emitVrInteraction(action === 'notice' || action === 'notice-next' ? 'notice_tap' : 'hud_tap', 1)
       }
       hudArmed[index] = null
     }
@@ -1454,7 +1460,8 @@ export function createVrInteraction(
     rayTargets.length = 0
     const allGlobes = ctx.getAllGlobes()
     for (let i = 0; i < allGlobes.length; i++) rayTargets.push(allGlobes[i])
-    rayTargets.push(ctx.hud.mesh)
+    // Not while the loading scene hides it, as in `pickHit`.
+    if (ctx.hud.mesh.visible) rayTargets.push(ctx.hud.mesh)
     const noticeTargets = ctx.hud.noticeTargets()
     for (let i = 0; i < noticeTargets.length; i++) rayTargets.push(noticeTargets[i])
     const volumeTargets = ctx.hud.volumeTargets()

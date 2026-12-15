@@ -1881,8 +1881,9 @@ marches at full resolution on the same GPU as the headset's frames.
   tracking, seated and standing, and the glyphs against passthrough in
   a bright room, where a live glyph's contrast falls to about 3.5:1.
 - **Telemetry:** none added or changed. A press on the strip counts
-  as the existing `hud_tap`, as the data notice's presses do; a
-  thumbstick step emits nothing. Noted beside `hud_tap` in
+  as the existing `hud_tap`, as the HUD's own buttons do (the data
+  notice's presses are `notice_tap` since #591); a thumbstick step
+  emits nothing. Noted beside `hud_tap` in
   `docs/ANALYTICS_QUERIES.md`.
 - **Not in 3b:** no Reset in the headset (a factor set between stops
   on the flat screen cannot be had back in VR), no haptic pulse on a

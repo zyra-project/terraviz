@@ -38,7 +38,9 @@
  * (question 26). The text is the operator's, verbatim, with its own
  * language and direction. It opens inside the chat's `role="log"`, so
  * a screen reader reads it out as it opens, which is what the press
- * asked for.
+ * asked for; with Speak replies aloud on, Orbit's voice reads it too
+ * (`noticeSentences`, and `readNoticeAloud` in `chatUI.ts`, through
+ * `wireChatNotices`'s `onToggle`).
  *
  * The chat redraws its messages wholesale, so which lines are open is
  * kept here, by reply and wording; focus on a line's button is put
@@ -152,11 +154,12 @@ function shortNotice(group: ChatNoticeGroup): string {
  * What Orbit's voice says for a line: its short version, marked as a
  * notice so it is not heard as more of the answer ("Please note:
  * RESEARCH PURPOSES ONLY, for HRRR Smoke."). The operator's full text
- * is not read: a voice reading a paragraph of conditions after every
- * answer would be talked over or switched off, and the line holds it
- * for anyone who wants it. Spoken as written, not through the reply's
- * spoken-form projection, which rewrites markdown and acronyms and
- * would rewrite the operator's label with them.
+ * is not read after an answer: a voice reading a paragraph of
+ * conditions after every answer would be talked over or switched off,
+ * and the line holds it for anyone who wants it, read aloud when they
+ * open it (`noticeSentences`). Spoken as written, not through the
+ * reply's spoken-form projection, which rewrites markdown and acronyms
+ * and would rewrite the operator's label with them.
  */
 export function spokenNotice(group: ChatNoticeGroup): string {
   return t('dataNotice.spokenInChat', { notice: shortNotice(group) })
@@ -231,15 +234,116 @@ export function chatNoticesHtml(msgId: string, groups: readonly ChatNoticeGroup[
   return root.outerHTML
 }
 
+/**
+ * The longest piece of a notice handed to a voice at once, in UTF-16
+ * units: well under the cloud voice's 2,000 a request
+ * (`MAX_TTS_CHARS`), which refuses a longer one outright, and shorter
+ * than a paragraph for a browser voice that can stop part way through
+ * a long utterance (Chrome's; whether 300 is short enough for it at the
+ * slowest speaking rate is unchecked). A peer's notice has no length
+ * bound (`parseDataNoticeForReader`), so one sentence can outrun both.
+ */
+export const SPOKEN_PIECE_MAX = 300
+
+/** The part of `Intl.Segmenter` used here; the project's TypeScript
+ *  library predates it. */
+type GraphemeSegmenter = new (locale?: string, options?: { granularity: 'grapheme' }) => {
+  segment(input: string): Iterable<{ index: number }>
+}
+
+/** The last place at or before `max` where `text` may be cut without
+ *  splitting a character as a reader sees it (a letter and its marks,
+ *  an emoji and its parts). */
+function graphemeCut(text: string, max: number): number {
+  const Segmenter = (Intl as unknown as { Segmenter?: GraphemeSegmenter }).Segmenter
+  if (typeof Segmenter === 'function') {
+    let cut = 0
+    for (const { index } of new Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+      if (index > max) break
+      cut = index
+    }
+    if (cut > 0) return cut
+  }
+  // Without a segmenter, at least never between a surrogate pair's halves.
+  const code = text.charCodeAt(max - 1)
+  return code >= 0xd800 && code <= 0xdbff ? max - 1 : max
+}
+
+/** After the last clause mark (comma, semicolon, colon, dash, and their
+ *  Arabic and East Asian forms) that a space or the end follows. */
+const CLAUSE_END = /[,;:\u2013\u2014\u060C\u061B\u3001\uFF0C\uFF1B\uFF1A](?=\s|$)/g
+
+/** Where to cut `head`, the text that fits a piece: after its last
+ *  clause mark in the second half, where a voice already pauses, so the
+ *  break sounds meant; else at its last space, never a no-break one,
+ *  which holds a number together ("10 000 km²"); else 0. */
+function pieceCut(head: string): number {
+  let clause = 0
+  for (const match of head.matchAll(CLAUSE_END)) clause = (match.index ?? 0) + 1
+  if (clause > head.length / 2) return clause
+  const space = head.search(/[^\S\u00A0\u2007\u202F][\S\u00A0\u2007\u202F]*$/)
+  return space > 0 ? space : 0
+}
+
+/** `sentence` in pieces of at most `SPOKEN_PIECE_MAX`, verbatim: cut
+ *  after a clause mark or at a space (`pieceCut`), or, in a script
+ *  written without either, at the last whole character that fits. Each
+ *  piece is spoken as an utterance of its own, so a voice ends it as it
+ *  would a sentence. */
+function spokenPieces(sentence: string): string[] {
+  const pieces: string[] = []
+  let rest = sentence
+  while (rest.length > SPOKEN_PIECE_MAX) {
+    const found = pieceCut(rest.slice(0, SPOKEN_PIECE_MAX + 1))
+    const cut = found > 0 ? found : graphemeCut(rest, SPOKEN_PIECE_MAX)
+    pieces.push(rest.slice(0, cut).trim())
+    rest = rest.slice(cut).trim()
+  }
+  if (rest) pieces.push(rest)
+  return pieces
+}
+
+/**
+ * The operator's full text in sentences, for Orbit's voice to read one
+ * after another when a visitor opens its line. As written, not through
+ * the reply's spoken-form projection, which rewrites markdown and
+ * acronyms and would rewrite the operator's words with them. Broken
+ * after a full stop, question or exclamation mark and the space after
+ * it (the Arabic question mark, the Urdu full stop and the Devanagari
+ * danda among them), after the Chinese and Japanese ones, which take no
+ * space, and at line breaks; a sentence at a time, because a voice
+ * handed a long paragraph whole can stop part way through (Chrome's
+ * does). A full stop inside an abbreviation ("U.S. Government") breaks
+ * there too, which only shortens a piece. A sentence longer than
+ * `SPOKEN_PIECE_MAX` is cut into pieces that fit.
+ */
+export function noticeSentences(text: string): string[] {
+  return text
+    .replace(/([.!?\u061F\u06D4\u0964\u0965])\s+/g, '$1\n')
+    .replace(/([\u3002\uFF01\uFF0E\uFF1F])\s*/g, '$1\n')
+    .split(/\n+/)
+    .map(sentence => sentence.trim())
+    .filter(Boolean)
+    .flatMap(spokenPieces)
+}
+
 /** A reply's groups as they are now, for a pressed line. */
 type GroupsFor = (msgId: string) => readonly ChatNoticeGroup[]
+
+/** Told of each line a press opens or closes, after it has. `line`
+ *  names the pressed line (its reply and wording), the same on every
+ *  press of it, so a listener can tell two replies' lines for one
+ *  notice apart. */
+type OnToggle = (group: ChatNoticeGroup, open: boolean, line: string) => void
 
 /**
  * Opens and closes the lines in `container` by one listener on the
  * container, so it outlives every redraw. Wiring the same container
- * again does nothing.
+ * again does nothing. `onToggle` hears each press, in the press's own
+ * task, so speech it starts counts as the press's on a browser that
+ * needs a gesture for it (iOS Safari).
  */
-export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor): void {
+export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor, onToggle?: OnToggle): void {
   if (wired.has(container)) return
   wired.add(container)
   container.addEventListener('click', (event) => {
@@ -260,6 +364,7 @@ export function wireChatNotices(container: HTMLElement, groupsFor: GroupsFor): v
     if (action) action.textContent = open ? t('dataNotice.toggle.hide') : t('dataNotice.toggle.show')
     const text = button.closest('.chat-notice')?.querySelector<HTMLElement>('.chat-notice-text')
     if (text) text.hidden = !open
+    onToggle?.(group, open, key)
   })
 }
 
