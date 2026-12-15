@@ -233,8 +233,8 @@ export interface ProbeValueResult {
   dataset?: string
   /** The id of the dataset the frame came from, for the app's own
    *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
-   *  to the model: `docentService` strips it with the other fields that
-   *  are for the app rather than for quoting. */
+   *  to the model: it is not on the model's list of fields
+   *  (`docentModelFields.ts`). */
   datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
@@ -358,8 +358,8 @@ export interface SummarizeRegionResult {
   dataset?: string
   /** The id of the dataset the frame came from, for the app's own
    *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
-   *  to the model: `docentService` strips it with the other fields that
-   *  are for the app rather than for quoting. */
+   *  to the model: it is not on the model's list of fields
+   *  (`docentModelFields.ts`). */
   datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
@@ -367,8 +367,9 @@ export interface SummarizeRegionResult {
    *  the globe shows, so the answer and the screen agree. */
   frameTime?: string
   region?: string
-  /** Not sent to the model — consumed by `docentService` to decide
-   *  whether the Analyze chip can be offered for this answer. */
+  /** Not sent to the model (`docentModelFields.ts`) — consumed by
+   *  `docentService` to decide whether the Analyze chip can be offered
+   *  for this answer. */
   scope?: ResolvedScope
   units?: string
   mean?: number
@@ -460,8 +461,8 @@ export interface FindExtremumResult {
   dataset?: string
   /** The id of the dataset the frame came from, for the app's own
    *  data-notice caveat under the reply (`chatNotice.ts`). Never sent
-   *  to the model: `docentService` strips it with the other fields that
-   *  are for the app rather than for quoting. */
+   *  to the model: it is not on the model's list of fields
+   *  (`docentModelFields.ts`). */
   datasetId?: string
   /** Which frame this measures. These datasets are animations — an
    *  85-frame forecast for the shipped rows — so a value without a time
@@ -469,8 +470,9 @@ export interface FindExtremumResult {
    *  the globe shows, so the answer and the screen agree. */
   frameTime?: string
   region?: string
-  /** Not sent to the model — consumed by `docentService` to decide
-   *  whether the Analyze chip can be offered for this answer. */
+  /** Not sent to the model (`docentModelFields.ts`) — consumed by
+   *  `docentService` to decide whether the Analyze chip can be offered
+   *  for this answer. */
   scope?: ResolvedScope
   kind?: 'max' | 'min'
   /** Present when the extremum lands on the top of the colour scale.
@@ -488,7 +490,8 @@ export interface FindExtremumResult {
   value?: number
   units?: string
   /** The value, its units and any "at least", short enough for a map
-   *  pin. Not sent to the model — it has `valueText`. */
+   *  pin. Not sent to the model (`docentModelFields.ts`) — it has
+   *  `valueText`. */
   pinLabel?: string
   precision?: string
 }

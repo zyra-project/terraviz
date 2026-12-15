@@ -512,8 +512,9 @@ Orbit and 3b VR. Where the code settled something, or differs from
   means, and a refused reading has no card. The card
   gains `datasetId`, taken from the measured frame's own options, never
   from app state, for the reason the card's `dataset` title already
-  is; `docentService` strips it before the result goes to the model,
-  since an internal id in model input invites the model to print it. A
+  is; it is not on the model's list of fields
+  (`docentModelFields.ts`), since an internal id in model input
+  invites the model to print it. A
   card saved in a session before this names no dataset and draws no
   line, rather than guessing. All three analysis tools reach the card,
   `probe_value` included.
@@ -547,11 +548,27 @@ Orbit and 3b VR. Where the code settled something, or differs from
   search and the model's reply are stubbed (`orbitNoticeFixtures`),
   because the catalog fixtures' trailing passthrough would otherwise
   send both through the dev server's proxy to the live node.
-- **Hardening left for later.** `docentService` removes named fields
-  from a result before it goes to the model. Listing the fields the
-  model may see, rather than those it may not, would keep a field
-  added later out by default; the security review suggested it, and
-  it is wider than this phase.
+- **The model sees only listed fields** (the maintainer, 2026-12-14:
+  "docentService sends the model only fields on an explicit
+  allowlist", in its own PR). Built after 3a and 3b merged: every
+  tool result goes into the model's input through `forModel`
+  (`docentModelFields.ts`), which copies the fields listed for that
+  tool and drops the rest, so a field added later stays out until
+  someone lists it. That covers every `tool` message and the
+  `[RELEVANT DATASETS]` block, the search the app runs before the
+  model's first round. It replaced a strip of named fields from the
+  value tools' results, which the 3a security review suggested
+  turning round, and also covers the search and featured tools, which
+  had passed the node's JSON to the model whole. Each list is the
+  shape the system prompt already describes, so the prompt is
+  unchanged. The one field that stopped reaching the model is the
+  search tool's `degraded` flag, which is for the app. Not covered,
+  and found by the review: the injected blocks and the system prompt's
+  Current View write catalog text in raw, so a title holding a newline
+  and `]` can close its block and open a fake one. Every Orbit tool is
+  a UI action checked against the catalog, so the risk is a false
+  statement in Orbit's voice, not a write; it grows with peer rows
+  (Phase 2), so it is tracked separately.
 - **The prompt is unchanged**, so the Communications Clearance route
   for a prompt change does not fire, and no new LLM call is made.
 - **Spoken replies say the short version** (the maintainer,
