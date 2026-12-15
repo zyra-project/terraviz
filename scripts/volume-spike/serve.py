@@ -205,7 +205,9 @@ class Server(http.server.ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         # A video element drops range requests it no longer needs (a seek,
         # the page moving on to the next run); that is not a fault.
-        if isinstance(sys.exc_info()[1], ConnectionError):  # reset, aborted (Windows), broken pipe
+        # Over HTTPS the same drop arrives as an SSL EOF, not a ConnectionError.
+        import ssl
+        if isinstance(sys.exc_info()[1], (ConnectionError, ssl.SSLError)):  # reset, aborted (Windows), broken pipe
             return
         super().handle_error(request, client_address)
 
