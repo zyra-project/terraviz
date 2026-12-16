@@ -202,6 +202,7 @@
   "browse.timeline.loading": "Loading timeline view…",
   "browse.timeline.region.aria": "Catalog timeline view — {count} datasets sorted by start year",
   "browse.timeline.row.aria": "{title} — coverage {start} to {end}",
+  "browse.timeline.row.notice": "Notice: {label}",
   "browse.timeline.undatedFootnote.one": "1 dataset has no temporal coverage — switch to Cards to see it.",
   "browse.timeline.undatedFootnote.other": "{count} datasets have no temporal coverage — switch to Cards to see them.",
   "browse.viewMode.aria": "Switch between card grid, graph, timeline, and map views",
