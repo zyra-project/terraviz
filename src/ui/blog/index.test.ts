@@ -74,8 +74,19 @@ describe('bootBlogPage', () => {
     const cite = document.querySelector('.blog-post-citation a') as HTMLAnchorElement
     expect(cite.getAttribute('href')).toBe('https://example.gov/heatwave')
     expect(cite.rel).toContain('noopener')
+    expect(cite.target).toBe('_blank')
     // No playable tour on this post → no button.
     expect(document.querySelector('.blog-post-tour-btn')).toBeNull()
+  })
+
+  it('cites an event whose source is not an http(s) URL as text, with no link', async () => {
+    history.pushState(null, '', '/blog/gulf-warming')
+    // eslint-disable-next-line no-script-url
+    stubFetch(200, { post: { ...POST.post, event: { ...POST.post.event, sourceUrl: 'javascript:alert(1)' } } })
+    await bootBlogPage()
+    const cite = document.querySelector('.blog-post-citation')!
+    expect(cite.textContent).toContain('Gulf marine heatwave — NOAA')
+    expect(cite.querySelector('a')).toBeNull()
   })
 
   it('renders the event story image as a captioned lead figure, dropping non-http(s) urls', async () => {

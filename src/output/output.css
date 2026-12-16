@@ -82,3 +82,89 @@ body.output-fit-fill #output-canvas {
 #output-debug-overlay[hidden] {
   display: none;
 }
+
+/*
+ * The data notice caption (web mode, `src/output/webNotice.ts`; Phase 1d
+ * of `docs/DATA_DISCLAIMER_PLAN.md`). A band along the bottom of the
+ * page, always expanded, above the debug HUD. While one is up a
+ * letterboxed picture moves to the top, so the band sits in the
+ * letterbox when the page leaves room for it, and over the picture's
+ * bottom edge when it doesn't. Never built in a Second Life viewer or a
+ * desktop output window, so nothing here reaches a sphere's texture.
+ */
+body.output-has-notice #output-canvas {
+  object-position: 50% 0;
+}
+
+#output-data-notice {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6em;
+  padding: 0.6em 1em;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* Grows with a large page, as the HUD does, but never below the
+     reader's own text size: a rem floor follows browser zoom and the
+     default font size, where a `vh` term alone shrinks as the page is
+     zoomed (WCAG 1.4.4). */
+  font-size: max(1rem, min(1.8vh, 1.375rem));
+  line-height: 1.45;
+  /* Never more than part of the page, scrolling inside past that, so a
+     long notice on a small or zoomed page keeps its label in view: the
+     body hides overflow, and a band grown upward lost its top lines
+     (WCAG 1.4.4, 1.4.10). `webNotice.ts` gives it a tab stop while it
+     scrolls. */
+  max-block-size: 60vh;
+  max-block-size: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: #f2f6ff;
+  background: rgb(0 0 0 / 80%);
+  border-block-start: 1px solid rgb(255 255 255 / 35%);
+  /* The page hides the cursor for capture; a reader of the caption in a
+     browser may want to select its words. */
+  cursor: auto;
+}
+
+/* The id outranks the UA stylesheet's `[hidden]`, as for the HUD. */
+#output-data-notice[hidden] {
+  display: none;
+}
+
+#output-data-notice svg {
+  flex: none;
+  inline-size: 1.3em;
+  block-size: 1.3em;
+  margin-block-start: 0.05em;
+}
+
+#output-data-notice p {
+  margin: 0;
+}
+
+/* The words beside the icon. A flex item won't shrink below its longest
+   word by default, so a long unbroken one (an address, an identifier)
+   made a narrow or zoomed caption scroll sideways as well as down; it
+   wraps instead, as the app's notice does (`src/styles/data-notice.css`,
+   WCAG 1.4.10). */
+.output-notice-words {
+  flex: 1;
+  min-inline-size: 0;
+  /* For a browser without `anywhere` (Safari before 15.4), which
+     `min-inline-size: 0` lets break a word as well. */
+  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+#output-data-notice:focus-visible {
+  outline: 2px solid #f2f6ff;
+  outline-offset: -4px;
+}
+
+.output-notice-label {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}

@@ -25,7 +25,7 @@
  * federation path can compose its own visibility predicate on top".
  */
 
-import { getDecorations, getNodeIdentity, type DatasetRow } from './catalog-store'
+import { getDecorations, getNodeIdentity, selectDatasetsSql, withDataNotices, type DatasetRow } from './catalog-store'
 import type { FederatedRow, FederationFeedStore } from './federation-feed'
 
 /** Visibilities the feed puts on the wire: `public` and `federated`. A
@@ -53,23 +53,26 @@ export function d1FederationFeedStore(db: D1Database): FederationFeedStore {
     getNodeIdentity: () => getNodeIdentity(db),
     getDecorations: ids => getDecorations(db, ids),
     async listFederatedRows({ nodeId, after, until, limit }): Promise<FederatedRow[]> {
-      const where = [FEED_SCAN_PREDICATE, 'origin_node = ?', 'updated_at <= ?']
+      const where = [FEED_SCAN_PREDICATE, 'origin_node = ?', 'datasets.updated_at <= ?']
       const binds: unknown[] = [nodeId, until]
       if (after) {
-        where.push('(updated_at, id) > (?, ?)')
+        where.push('(datasets.updated_at, datasets.id) > (?, ?)')
         binds.push(after.updatedAt, after.id)
       }
       binds.push(limit)
-      const result = await db
+      // The notice is resolved in the same statement (the store
+      // contract's promise), with the dataset's own `id` and
+      // `updated_at` qualified: `data_notices` has both, and the
+      // cursor is built from the dataset's.
+      const result = await withDataNotices(withNotices => db
         .prepare(
-          `SELECT *, CASE WHEN ${FEED_VISIBLE_PREDICATE} THEN 1 ELSE 0 END AS feed_visible
-           FROM datasets
+          `${selectDatasetsSql(withNotices, `CASE WHEN ${FEED_VISIBLE_PREDICATE} THEN 1 ELSE 0 END AS feed_visible`)}
            WHERE ${where.join(' AND ')}
-           ORDER BY updated_at ASC, id ASC
+           ORDER BY datasets.updated_at ASC, datasets.id ASC
            LIMIT ?`,
         )
         .bind(...binds)
-        .all<DatasetRow & { feed_visible: number }>()
+        .all<DatasetRow & { feed_visible: number }>())
       return (result.results ?? []).map(({ feed_visible, ...row }) => ({
         row: row as DatasetRow,
         visible: feed_visible === 1,

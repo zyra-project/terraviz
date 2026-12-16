@@ -443,13 +443,27 @@ export function showTourTextBox(params: ShowRectTaskParams): void {
   const fontSize = responsiveFontSize(params.fontSize)
 
   if (mode === 'phone-portrait') {
-    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel
+    // Bottom sheet layout — ignore SOS positioning, use full-width bottom panel.
+    // It stands above a panel showing a data notice (`--tour-notice-top`,
+    // published by `dataNoticeUI.watchTourDock`), which sits over the
+    // tour's overlays and, opened on first contact, covered the sheet.
+    // Its height is held to the room left between that notice and the
+    // top row the noticed panel keeps clear for Help
+    // (`--notice-panel-top-room`), and the caption scrolls inside it:
+    // on a short screen an opened notice with long labels can leave
+    // less than 30vh, and the sheet's top, its close button with it,
+    // went off the screen (Copilot's review of NOAA-GSL/terraviz#10).
+    // While the sheet is up the panel leaves it a few lines
+    // (`data-notice.css`, `.tour-textbox--sheet`), its notice text
+    // scrolling first, so the sheet never shrinks to nothing.
+    box.classList.add('tour-textbox--sheet')
+    const sheetBottom = 'max(8rem, calc(var(--tour-notice-top, 0px) + 0.5rem))'
     box.style.cssText = `
       position: absolute;
       left: 0.5rem;
       right: 0.5rem;
-      bottom: 8rem;
-      max-height: 30vh;
+      bottom: ${sheetBottom};
+      max-height: min(30vh, calc(100% - ${sheetBottom} - var(--notice-panel-top-room, 0.5rem)));
       pointer-events: auto;
       display: flex;
       flex-direction: column;
@@ -463,7 +477,7 @@ export function showTourTextBox(params: ShowRectTaskParams): void {
       color: ${sanitizeCaptionColor(params.fontColor || '') || 'white'};
       font-size: ${fontSize};
       line-height: 1.45;
-      overflow-y: auto;
+      overflow: hidden;
       animation: tour-box-fadein 0.25s ease;
       box-shadow: 0 -2px 20px rgba(0, 0, 0, 0.5);
       z-index: 10;
@@ -505,13 +519,16 @@ export function showTourTextBox(params: ShowRectTaskParams): void {
       color: ${sanitizeCaptionColor(params.fontColor || '') || 'white'};
       font-size: ${fontSize};
       line-height: 1.5;
-      overflow-y: auto;
+      overflow: hidden;
       animation: tour-box-fadein 0.35s ease;
       box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
     `
   }
 
+  // The caption scrolls, not the box, so the close button (pinned to
+  // the box's corner) stays in view while a long caption is scrolled.
   const caption = document.createElement('div')
+  caption.className = 'tour-textbox-text'
   caption.innerHTML = parseCaptionMarkup(params.caption)
   box.appendChild(caption)
 

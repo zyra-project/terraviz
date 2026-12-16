@@ -94,10 +94,6 @@
     line-height: 1.2;
 }
 .zip-dl-asset-row:hover { background: var(--white-o05); }
-.zip-dl-asset-row.disabled {
-    opacity: 0.65;
-    cursor: not-allowed;
-}
 .zip-dl-asset-row input[type="checkbox"] {
     flex-shrink: 0;
     cursor: pointer;
@@ -117,6 +113,17 @@
     color: var(--color-text-faint);
     font-size: calc(0.55rem * var(--ui-scale));
     white-space: nowrap;
+}
+
+/* What every archive carries (manifest.json, and NOTICE.txt for a
+   dataset with a data notice). Full contrast and wrapping on purpose:
+   it replaced dimmed, disabled checkbox rows that cut a long name
+   short and drew "always included" below legible contrast. */
+.zip-dl-always {
+    font-size: calc(0.65rem * var(--ui-scale));
+    color: #ddd;
+    margin-block: calc(0.4rem * var(--ui-scale)) 0;
+    line-height: 1.4;
 }
 
 .zip-dl-size {

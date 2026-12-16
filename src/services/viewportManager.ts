@@ -39,6 +39,8 @@ import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
 import { t } from '../i18n'
+import { noticeIcon } from '../ui/dataNoticeUI'
+import type { DataNoticeIcon } from '../types/data-notice'
 import { maxVideoPanels } from '../utils/deviceCapability'
 
 /** Map the internal ViewLayout string into the bucket the analytics
@@ -148,6 +150,25 @@ interface Viewport {
    *  gradient, the ticks and the accessible name together. */
   colorbar: HTMLElement | null
   onMove: () => void
+}
+
+/**
+ * Put a notice's icon on a panel's indicator, or take it off. The icon
+ * is decoration (`aria-hidden`): the strip names the panels each
+ * notice is on, in words. It matches
+ * the strip's icon, so a sighted visitor can tell which panels carry
+ * which notice at a glance. Rewritten only when the icon changes.
+ */
+export function markIndicatorNotice(
+  indicator: HTMLElement,
+  notice: { icon: DataNoticeIcon } | null,
+): void {
+  const current = indicator.querySelector<SVGSVGElement>('svg.data-notice-icon')
+  const want = notice ? `data-notice-icon--${notice.icon}` : null
+  if (current && want && current.classList.contains(want)) return
+  current?.remove()
+  indicator.classList.toggle('viewport-indicator--noticed', notice !== null)
+  if (notice) indicator.append(noticeIcon(notice.icon, indicator.ownerDocument))
 }
 
 export class ViewportManager {
@@ -332,6 +353,17 @@ export class ViewportManager {
     for (const vp of this.viewports) {
       vp.renderer.getMap()?.resize()
     }
+  }
+
+  /**
+   * Show the data notice a panel's dataset carries on its indicator, by
+   * the notice's icon, or take it off (`docs/DATA_DISCLAIMER_PLAN.md`,
+   * multi-globe). The strip names the panels each notice is on.
+   */
+  setPanelNotice(slot: number, notice: { icon: DataNoticeIcon } | null): void {
+    const vp = this.viewports[slot]
+    if (!vp) return
+    markIndicatorNotice(vp.indicator, notice)
   }
 
   /**

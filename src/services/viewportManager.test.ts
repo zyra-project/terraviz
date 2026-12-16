@@ -104,7 +104,7 @@ vi.mock('./mapRenderer', () => ({
 // Imports after mocks
 // ---------------------------------------------------------------------------
 
-import { ViewportManager, clampLayoutToPanelBudget } from './viewportManager'
+import { ViewportManager, clampLayoutToPanelBudget, markIndicatorNotice } from './viewportManager'
 import { setActiveMapRenderer } from './mapRenderer'
 
 // ---------------------------------------------------------------------------
@@ -992,5 +992,29 @@ describe('ViewportManager display notices', () => {
     vm.init(grid, '1')
     expect(() => vm.markPanelDisplayLost(3)).not.toThrow()
     vm.dispose()
+  })
+})
+
+describe('markIndicatorNotice', () => {
+  it("puts the notice's icon on the indicator, swaps it, and takes it off", () => {
+    const indicator = document.createElement('button')
+    indicator.textContent = '2'
+    markIndicatorNotice(indicator, { icon: 'research' })
+    const first = indicator.querySelector('svg')!
+    expect(first.classList.contains('data-notice-icon--research')).toBe(true)
+    expect(first.getAttribute('aria-hidden')).toBe('true')
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(true)
+    expect(indicator.textContent).toBe('2')
+
+    markIndicatorNotice(indicator, { icon: 'research' })
+    expect(indicator.querySelector('svg')).toBe(first)
+
+    markIndicatorNotice(indicator, { icon: 'info' })
+    expect(indicator.querySelectorAll('svg')).toHaveLength(1)
+    expect(indicator.querySelector('svg')!.classList.contains('data-notice-icon--info')).toBe(true)
+
+    markIndicatorNotice(indicator, null)
+    expect(indicator.querySelector('svg')).toBeNull()
+    expect(indicator.classList.contains('viewport-indicator--noticed')).toBe(false)
   })
 })

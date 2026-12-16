@@ -585,6 +585,11 @@ profiling.
 - On desktop, any offline datasets you download (kept in the app's
   local data folder until you delete them)
 - Your telemetry mode preference
+- Which data notices you have already seen, so a notice opens by itself
+  only the first time you meet it: up to the 200 most recent, as a short
+  fingerprint of each notice's wording, which keeps the list small (the
+  notices themselves are public). **Clear visit history** leaves this
+  list; clearing this site's data in your browser removes it
 - **Visit memory** — the datasets you've opened, and roughly how
   long you spent reading each one. This powers the "Continue
   exploring" row and the "new since your last visit" badge in the

@@ -5,13 +5,43 @@
  * /api/v1/publish/datasets
  *
  * GET  → List datasets visible to the caller (`?status=`,
- *        `?cursor=`, `?limit=`). Community publishers see only
- *        their own rows; staff see everything (role-aware filter
- *        in `dataset-mutations.ts`).
+ *        `?notice=`, `?cursor=`, `?limit=`). Every publisher sees the
+ *        whole catalog; `can_edit` marks the rows the caller may
+ *        mutate. `?notice=` lists one data-notice choice: a library
+ *        entry's id (datasets assigned it), `none` (marked *No
+ *        notice*) or `undecided` (nobody has decided; the worklist the
+ *        bulk assignment serves). A well-formed id (a ULID) is
+ *        matched as given, so an unknown one lists nothing (200,
+ *        empty); anything else is 400 `invalid_notice`, an empty
+ *        `?notice=` included, deliberately: a typo or a filter left
+ *        blank by a client bug should fail loudly rather than quietly
+ *        list nothing or everything. `?limit=` is any value `Number()`
+ *        reads as a whole number from 1 (values above 200 are capped
+ *        at 200); an empty `?limit=` is the same as none (50), as it
+ *        always has been, and anything else is 400 `invalid_limit`.
+ *        503
+ *        `migration_missing` for `?notice=` on a database without
+ *        0062.
  * POST → Create a new draft dataset. Body validated against the
  *        rules in `validators.ts` "validateDraftCreate". Server
  *        derives the slug from the title when missing and resolves
- *        slug collisions by appending `-N`.
+ *        slug collisions by appending `-N`. `data_notice_id` (a
+ *        notice id, or `"none"` for "No notice") is checked against
+ *        the library and stamped with who chose it and when; left out
+ *        or `null`, the dataset is undecided
+ *        (`docs/DATA_DISCLAIMER_PLAN.md`). Field errors on
+ *        `data_notice_id`: 400 `unknown` (no such entry) or
+ *        `unreadable` (an entry that shows visitors nothing); 403
+ *        `forbidden` for "none", or any entry but the default, while
+ *        the node shows its default on undecided datasets, since that
+ *        takes it off or replaces it, unless an editor or admin signed
+ *        in as themselves sends it (a service token never may;
+ *        question 18); when that default changed between the server's
+ *        own read and its write in this request, nothing is written,
+ *        403 `forbidden` if the choice now takes off or replaces what
+ *        the dataset shows, else 409 `concurrent_update`, and sending
+ *        it again is safe. 503
+ *        `migration_missing` for a choice on a node without 0062.
  *
  * Both routes assume the publish middleware has already attached
  * `context.data.publisher`.
@@ -19,8 +49,7 @@
 
 import type { CatalogEnv } from '../_lib/env'
 import type { PublisherData } from './_middleware'
-import { writeDatasetAudit } from '../_lib/audit-store'
-import { getNodeIdentity, IDENTITY_MISSING_MESSAGE } from '../_lib/catalog-store'
+import { getNodeIdentity, IDENTITY_MISSING_MESSAGE, isMissingDataNoticeSchema } from '../_lib/catalog-store'
 import {
   canMutateDataset,
   createDataset,
@@ -46,6 +75,12 @@ function validationFailure(errors: unknown[], status = 400): Response {
   })
 }
 
+/** `?notice=`: an entry's id, which the store mints as a ULID
+ *  (`newUlid`, Crockford base32) and nothing else writes, or one of the
+ *  two choices that name no entry. Strict from the start, since
+ *  loosening it later is additive and tightening it is not. */
+const NOTICE_FILTER = /^(?:[0-9A-HJKMNP-TV-Z]{26}|none|undecided)$/
+
 export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
   const publisher = (context.data as unknown as PublisherData).publisher
   const url = new URL(context.request.url)
@@ -58,21 +93,35 @@ export const onRequestGet: PagesFunction<CatalogEnv> = async context => {
 
   const limitRaw = url.searchParams.get('limit')
   const limit = limitRaw ? Number(limitRaw) : undefined
-  if (limitRaw && (!Number.isFinite(limit) || limit! < 1)) {
+  if (limitRaw && (!Number.isInteger(limit) || limit! < 1)) {
     return jsonError(400, 'invalid_limit', '?limit= must be a positive integer.')
+  }
+
+  // Exactly what a filter can be, so a typo (`None`, `undecide`, an id
+  // lowercased) is refused rather than read as "no datasets". The id is
+  // bound either way, never spliced.
+  const noticeParam = url.searchParams.get('notice')
+  if (noticeParam !== null && !NOTICE_FILTER.test(noticeParam)) {
+    return jsonError(400, 'invalid_notice', '?notice= must be a notice id, none or undecided.')
   }
 
   const options: ListOptions = {
     status: (statusParam as ListOptions['status']) ?? undefined,
+    notice: noticeParam ?? undefined,
     cursor: url.searchParams.get('cursor') ?? undefined,
     limit,
   }
 
-  const { datasets, next_cursor } = await listDatasetsForPublisher(
-    context.env.CATALOG_DB!,
-    publisher,
-    options,
-  )
+  let listed: Awaited<ReturnType<typeof listDatasetsForPublisher>>
+  try {
+    listed = await listDatasetsForPublisher(context.env.CATALOG_DB!, publisher, options)
+  } catch (err) {
+    if (options.notice && isMissingDataNoticeSchema(err)) {
+      return jsonError(503, 'migration_missing', 'Apply catalog migration 0062 before using data notices.')
+    }
+    throw err
+  }
+  const { datasets, next_cursor } = listed
   // Resolve each row's `thumbnail_ref` to a public URL so the list
   // table can render a thumbnail cell (null when none / unresolvable),
   // and stamp `can_edit` so the portal only shows the Edit / Retract /
@@ -119,19 +168,10 @@ export const onRequestPost: PagesFunction<CatalogEnv> = async context => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return jsonError(400, 'invalid_body', 'Request body must be an object.')
   }
+  // createDataset writes the `dataset.create` audit row in the insert's
+  // own batch.
   const result = await createDataset(context.env, publisher, body as Record<string, unknown>)
   if (!result.ok) return validationFailure(result.errors, result.status)
-  await writeDatasetAudit(
-    context.env.CATALOG_DB!,
-    publisher,
-    'dataset.create',
-    result.dataset.id,
-    {
-      slug: result.dataset.slug,
-      format: result.dataset.format,
-      visibility: result.dataset.visibility,
-    },
-  )
   return new Response(JSON.stringify({ dataset: result.dataset }), {
     status: 201,
     headers: { 'Content-Type': CONTENT_TYPE, Location: `/api/v1/publish/datasets/${result.dataset.id}` },

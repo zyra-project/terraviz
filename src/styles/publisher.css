@@ -341,6 +341,31 @@
 /* Datasets list search box — filters the loaded rows client-side. */
 .publisher-datasets-search-wrap {
   margin-block: calc(0.25rem * var(--ui-scale)) calc(0.75rem * var(--ui-scale));
+  /* The search and, on a node with data notices, the notice filter
+     share a row, wrapping on a narrow screen. */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: calc(0.5rem * var(--ui-scale)) calc(0.75rem * var(--ui-scale));
+}
+.publisher-datasets-search-wrap .publisher-datasets-search {
+  flex: 1 1 16rem;
+}
+/* Label above; the select and its Apply button side by side. */
+.publisher-datasets-notice-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: calc(0.2rem * var(--ui-scale)) calc(0.4rem * var(--ui-scale));
+  margin-block-end: calc(0.75rem * var(--ui-scale));
+}
+.publisher-datasets-search-wrap .publisher-datasets-notice-filter {
+  margin-block-end: 0;
+}
+.publisher-datasets-notice-filter-label {
+  grid-column: 1 / -1;
+  font-size: calc(0.78rem * var(--ui-scale));
+  color: var(--color-text-muted, #aab2c0);
 }
 .publisher-datasets-search {
   inline-size: 100%;
@@ -414,6 +439,10 @@
   font-family: var(--font-family-mono, ui-monospace, SFMono-Regular, monospace);
   font-size: calc(0.8125rem * var(--ui-scale));
   color: var(--color-text-muted, #999999);
+}
+.publisher-cell-notice {
+  font-size: calc(0.8125rem * var(--ui-scale));
+  overflow-wrap: anywhere;
 }
 
 .publisher-cell-updated {
@@ -3475,7 +3504,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.publisher-feeds-preview-title:hover {
+/* An item with no usable link is a plain span: no hover underline. */
+.publisher-feeds-preview-title:any-link:hover {
     text-decoration: underline;
 }
 
@@ -5202,4 +5232,141 @@
   padding-block-end: calc(1rem * var(--ui-scale));
   margin-block-end: calc(1rem * var(--ui-scale));
   border-block-end: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
+}
+
+/* Data notices (docs/DATA_DISCLAIMER_PLAN.md, Phase 1c). The preview is
+   the public app's own strip (src/ui/dataNoticeUI.ts, data-notice.css),
+   set on a panel-like ground so it reads as it does on the globe. */
+.publisher-notice-preview {
+  max-inline-size: 26rem;
+  background: var(--glass-bg);
+  border: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
+  border-radius: calc(8px * var(--ui-scale));
+  overflow: hidden;
+}
+
+.publisher-form-notice-preview-heading {
+  margin-block: calc(0.5rem * var(--ui-scale)) calc(0.25rem * var(--ui-scale));
+  font-size: calc(0.75rem * var(--ui-scale));
+  font-weight: 600;
+}
+
+.publisher-form-notice-save-again {
+  margin-block-start: calc(0.4rem * var(--ui-scale));
+}
+
+/* ---- Data notices card (Node profile) — the node's notice library ---- */
+.publisher-nodeprofile-notice-undecided,
+.publisher-nodeprofile-notice-output {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(0.5rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-output {
+  margin-block-start: calc(0.75rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-list {
+  list-style: none;
+  margin: calc(0.75rem * var(--ui-scale)) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.75rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-entry {
+  padding: calc(0.6rem * var(--ui-scale)) calc(0.75rem * var(--ui-scale));
+  border: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
+  border-radius: calc(8px * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-entry-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(0.4rem * var(--ui-scale));
+}
+/* The icon in the strip's colour, as visitors see it. */
+.publisher-nodeprofile-notice-entry-head .data-notice-icon,
+.publisher-nodeprofile-notice-icon-sample {
+  color: var(--color-warning);
+}
+.publisher-nodeprofile-notice-label {
+  margin: 0;
+  font-size: calc(0.9rem * var(--ui-scale));
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.publisher-nodeprofile-notice-text {
+  margin-block: calc(0.35rem * var(--ui-scale));
+  font-size: calc(0.85rem * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.publisher-nodeprofile-notice-usage {
+  margin-block: calc(0.15rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(0.4rem * var(--ui-scale));
+  margin-block-start: calc(0.5rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-editor,
+.publisher-nodeprofile-notice-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.6rem * var(--ui-scale));
+  margin-block-start: calc(1rem * var(--ui-scale));
+  padding-block-start: calc(0.75rem * var(--ui-scale));
+  border-block-start: 1px solid var(--white-o08, rgba(255, 255, 255, 0.08));
+}
+.publisher-nodeprofile-notice-editor-heading {
+  margin: 0;
+  font-size: calc(0.95rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-counter {
+  font-variant-numeric: tabular-nums;
+}
+/* Over the limit: said in colour and weight, and by the field's own
+   error when the admin saves. */
+.publisher-nodeprofile-notice-counter-over {
+  color: var(--color-error-soft, #ff6b6b);
+  font-weight: 600;
+}
+.publisher-nodeprofile-notice-icons {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.4rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-icon-sample {
+  display: inline-flex;
+  vertical-align: middle;
+}
+.publisher-nodeprofile-notice-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.3rem * var(--ui-scale));
+  max-block-size: calc(16rem * var(--ui-scale));
+  overflow-y: auto;
+}
+.publisher-nodeprofile-notice-preview {
+  margin-block-start: calc(1rem * var(--ui-scale));
+}
+.publisher-nodeprofile-notice-preview[hidden],
+.publisher-nodeprofile-notice-editor [hidden],
+.publisher-nodeprofile-notice-drawer [hidden] {
+  display: none;
+}
+/* A button that can't act just now (a request running, nothing ticked,
+   an entry visitors can't be shown) stays focusable (aria-disabled), so
+   it says so by look instead, as the Embedding card's do. */
+.publisher-nodeprofile-notices .publisher-button[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

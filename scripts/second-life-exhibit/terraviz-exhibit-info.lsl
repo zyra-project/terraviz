@@ -17,6 +17,8 @@
 // cut to fit (/api/exhibit/v1/datasets/<id>), and from it keeps two things:
 // - The hover text over the globe, kept short, in this order:
 //     the title
+//     the dataset's data notice label, such as "RESEARCH PURPOSES ONLY",
+//       when the node's operator gave it one
 //     the date: exact when paused, every couple of seconds while playing,
 //       and the dataset's range when the clip's length isn't known
 //     the telemetry notice, "Counts anonymous use:" and the privacy
@@ -27,8 +29,12 @@
 //   Hover text holds 254 bytes. The title and the credit share what the
 //   other lines leave, the title keeping at least 32 bytes and the credit
 //   48 where both fit, the title's first where they don't, and either is
-//   cut with "..." when it has to be. Nothing else is cut, so the notice
-//   is never lost.
+//   cut with "..." when it has to be. Nothing else is cut, so neither
+//   notice is lost, except that the data notice's label is cut so the
+//   title keeps its 32 bytes, which takes a label of 40 characters in a
+//   script of three bytes each with every other line up. The label is
+//   counted before the credit's 48, so a long one with every other line
+//   up leaves the credit less, or none: the credit is whole in About.
 // - "About", from the touch menu. If the globe holds a notecard named by
 //   the dataset's id, the visitor is given it. Otherwise they get the
 //   abstract, the full credit, the licence and a link to the dataset's
@@ -36,6 +42,12 @@
 //   500 characters of the abstract are given, which cuts most of them,
 //   and the link has the rest. A node from 27 October 2026 on sends no
 //   more than those.
+//   A dataset with a data notice has it said first, after the title and
+//   before the notecard or the abstract: the label, then the operator's
+//   text whole. The abstract then gets what the notice leaves of those 500
+//   characters, or none when that is under 100, so About gives at most
+//   640 characters of them, against 500 before. A notice whose text the
+//   card had no room for is said as its label and where to read it.
 //
 // A DATE is the dataset's start time plus the share of its span that the
 // clip has played, the arithmetic of the app's videoTimeToDate. How it is
@@ -84,7 +96,9 @@ integer MSG_ABOUT   = 271005;  // visitors to info: tell the key about what the 
 // is the largest thing this script holds.
 integer CARD_MAX = 2048;
 integer TRIES = 4;             // asks for one dataset's card, a failed one or one the node said to repeat
-integer ABSTRACT_MAX = 500;    // characters of an abstract kept for "About"; the link has the rest
+integer WAIT_CARD = 15;        // seconds About holds a notecard back for the card, and its notice, after a choice
+integer ABSTRACT_MAX = 500;    // characters of an abstract and a data notice's text kept for "About"; the link has the rest
+integer ABSTRACT_MIN = 100;    // fewer characters than this left for the abstract, after a notice, gives none
 integer PIECE = 1000;          // bytes of a chat piece; a chat line holds 1024
 float   TICK = 2.0;            // how often a playing clip's date is worked out again
 integer MIN_CREDIT = 48;       // bytes the credit keeps when the hover text is full
@@ -133,10 +147,13 @@ string  gWho;          // the credit
 string  gSpdx;         // the licence's SPDX id
 string  gLicText;      // the licence's statement and address
 string  gAbstract;
+string  gLabel;        // the data notice's label, or "" for a dataset without one
+string  gNotice;       // its text, or "" when there is none or the card had no room for it
 integer gCut;          // the node cut a value short, or this script cut the abstract
 
 key     gReq;
 integer gTries;
+integer gAskedAt;      // when the dataset shown was chosen, for WAIT_CARD
 integer gRetryAt;
 
 string  gShown;        // the hover text as last set
@@ -430,6 +447,7 @@ hover()
     string title = called();
     string credit = LIVE_CREDIT;
     string stamp = "";
+    string label = "";
     if (gDataset == "") title = LIVE_LINE;
     else
     {
@@ -440,6 +458,7 @@ hover()
             if (gWho != "" && lic != "") credit = "Credit: " + gWho + " · " + lic;
             else if (gWho != "" || lic != "") credit = "Credit: " + gWho + lic;
             stamp = date();
+            if (gLabel != "") label = "\n" + gLabel;
         }
     }
     string tail = "";
@@ -451,6 +470,13 @@ hover()
 
     integer avail = 254 - bytes(tail) - bytes(end);
     if (credit != "") avail -= 1;
+    // The data notice's label is cut only so the title keeps its least.
+    // It comes before the credit's floor: the credit is whole in About.
+    if (label != "")
+    {
+        label = fit(label, avail - MIN_TITLE);
+        avail -= bytes(label);
+    }
     integer t = bytes(title);
     integer c = bytes(credit);
     if (t + c > avail)
@@ -464,7 +490,7 @@ hover()
         title = fit(title, keepT);
         credit = fit(credit, avail - bytes(title));
     }
-    string s = title + tail;
+    string s = title + label + tail;
     if (credit != "") s += "\n" + credit;
     s += end;
     if (bytes(s) > 254) s = fit(s, 254);
@@ -582,7 +608,12 @@ card(string b, integer cut)
     if (kind == "tour") { unshowable("is a tour, which drives the full app rather than a globe"); return; }
     if (llJsonGetValue(b, ["showable"]) != JSON_TRUE || (kind != "video" && kind != "image"))
     {
-        unshowable("is a dataset (" + kind + ") the page can't show");
+        string why = "is a dataset (" + kind + ") the page can't show";
+        // The node says when the reason is its setting for data notices.
+        if (llJsonGetValue(b, ["noticeRefused"]) == JSON_TRUE)
+            why = "has a data notice, and " + gNode + " keeps datasets with one off its output page "
+                + "(its operator sets that under Data notices in the publisher portal)";
+        unshowable(why);
         return;
     }
     gChose = NULL_KEY;   // it can be shown, so nobody needs telling
@@ -595,15 +626,28 @@ card(string b, integer cut)
     gLicText = value(b, "licenseText");
     // A JSON true reads as JSON_TRUE: (integer) of it is 0.
     gCut = llJsonGetValue(b, ["truncated"]) == JSON_TRUE;
+    // The data notice, said first in About and never cut. The node sends
+    // the label alone, and says it cut something, when the text didn't fit.
+    gLabel = value(b, "noticeLabel");
+    gNotice = value(b, "noticeText");
+    // The abstract gets what the notice's text leaves of ABSTRACT_MAX, so
+    // About gives at most the notice and its label over the 500 it gave
+    // before notices, in a script with little room to spare (the README's
+    // memory notes; smoke step 12 reads it with the longest notice).
+    integer room = ABSTRACT_MAX - llStringLength(gNotice);
     gAbstract = value(b, "abstract");
-    if (llStringLength(gAbstract) > ABSTRACT_MAX)
+    if (gAbstract != "" && llStringLength(gAbstract) > room)
     {
-        // At a space in the last half, where there is one, as the node cuts.
-        integer sp = ABSTRACT_MAX;
-        while (sp > ABSTRACT_MAX / 2 && llOrd(gAbstract, sp) != 32) --sp;
-        if (sp <= ABSTRACT_MAX / 2) sp = ABSTRACT_MAX;
-        gAbstract = llStringTrim(llGetSubString(gAbstract, 0, sp - 1), STRING_TRIM_TAIL) + "...";
         gCut = TRUE;
+        if (room < ABSTRACT_MIN) gAbstract = "";
+        else
+        {
+            // At a space in the last half, where there is one, as the node cuts.
+            integer sp = room;
+            while (sp > room / 2 && llOrd(gAbstract, sp) != 32) --sp;
+            if (sp <= room / 2) sp = room;
+            gAbstract = llStringTrim(llGetSubString(gAbstract, 0, sp - 1), STRING_TRIM_TAIL) + "...";
+        }
     }
     list a = instant(value(b, "startTime"));
     list e = instant(value(b, "endTime"));
@@ -663,6 +707,14 @@ say(key av, string text)
     }
 }
 
+// The data notice as About says it: the label, then the operator's text,
+// or, when the card had no room for the text, where to read it.
+string notice(string link)
+{
+    if (gNotice != "") return gLabel + "\n" + gNotice;
+    return gLabel + ": the full notice is at " + link;
+}
+
 about(key av)
 {
     // A visitor pressing About twice is answered once.
@@ -681,6 +733,22 @@ about(key av)
         integer perms = llGetInventoryPermMask(gDataset, MASK_OWNER);
         if ((perms & PERM_COPY) && ((perms & PERM_TRANSFER) || av == llGetOwner()))
         {
+            // The notecard is the owner's and may not carry the notice, so
+            // it waits for the card: given first, a notice the card brought
+            // a moment later would never reach this visitor. Their next
+            // press is answered, inside the ten seconds as well. The wait
+            // is by the clock, not the tries, which a node that sends no
+            // card stretches to minutes and a lost reply to forever.
+            if (!gHaveRec && llGetUnixTime() - gAskedAt < WAIT_CARD)
+            {
+                gLastAbout = NULL_KEY;
+                say(av, "Still reading about " + title + ". Choose About again in a moment.");
+                return;
+            }
+            // Still no card: its page (gPage until a card says otherwise),
+            // which carries any notice.
+            if (!gHaveRec) say(av, title + ". More about it: " + gNode + gPage);
+            else if (gLabel != "") say(av, notice(gNode + gPage));
             llRegionSayTo(av, 0, "Here is a notecard about " + title + ".");
             llGiveInventory(av, gDataset);
             return;
@@ -703,6 +771,7 @@ about(key av)
     list lines = [title];
     string r = range();
     if (r != "") lines = [title + " (" + r + ")"];
+    if (gLabel != "") lines += [notice(link)];
     if (gAbstract != "") lines += [gAbstract];
     if (gWho != "") lines += ["Credit: " + gWho];
     string lic = llStringTrim(gSpdx + " " + gLicText, STRING_TRIM);
@@ -738,10 +807,12 @@ forget()
     gPage = "/dataset/" + gDataset;
     gCardTitle = "";
     gWho = ""; gSpdx = ""; gLicText = ""; gAbstract = "";
+    gLabel = ""; gNotice = "";
     gCut = FALSE;
     gTries = 0;
     gRetryAt = 0;
     gReq = NULL_KEY;
+    gAskedAt = llGetUnixTime();
 }
 
 default

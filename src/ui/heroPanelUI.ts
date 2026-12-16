@@ -38,7 +38,8 @@
 
 import type { Dataset } from '../types'
 import { getHeroCandidate, type HeroCandidate } from '../services/heroService'
-import { escapeHtml, escapeAttr } from './domUtils'
+import { escapeHtml, escapeAttr, httpUrlOrNull } from './domUtils'
+import { noticeLabel, noticeMarkerHtml } from './dataNoticeUI'
 import { t } from '../i18n'
 import { logger } from '../utils/logger'
 
@@ -131,9 +132,13 @@ function renderCard(
 ): void {
   const { dataset, headline } = candidate
   const title = headline && headline.length > 0 ? headline : dataset.title
-  const thumb = dataset.thumbnailLink
-    ? `<img class="hero-panel-thumb" src="${escapeAttr(dataset.thumbnailLink)}" alt="" loading="lazy">`
+  // Links from data are parsed to an absolute http(s) URL and written
+  // with `escapeHtml`, which escapes `&` (`escapeAttr` does not).
+  const thumbSrc = httpUrlOrNull(dataset.thumbnailLink)
+  const thumb = thumbSrc
+    ? `<img class="hero-panel-thumb" src="${escapeHtml(thumbSrc)}" alt="" loading="lazy">`
     : ''
+  const sourceHref = candidate.source === 'event' ? httpUrlOrNull(candidate.event?.source.url) : null
 
   // For an event-sourced hero, cite the reputable source beneath the
   // card. Rendered OUTSIDE the card <button> (an <a> inside a <button>
@@ -143,8 +148,10 @@ function renderCard(
     candidate.source === 'event' && candidate.event
       ? `<div class="hero-panel-source">`
         + escapeHtml(t('browse.hero.via'))
-        + ` <a class="hero-panel-source-link" href="${escapeAttr(candidate.event.source.url)}"`
-        + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+        + (sourceHref
+          ? ` <a class="hero-panel-source-link" href="${escapeHtml(sourceHref)}"`
+            + ` target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.event.source.name)}</a>`
+          : ` ${escapeHtml(candidate.event.source.name)}`)
         + `</div>`
       : ''
 
@@ -152,12 +159,19 @@ function renderCard(
     `<div class="hero-panel-inner">`
     + `<button type="button" class="hero-panel-dismiss" aria-label="${escapeAttr(t('browse.hero.dismiss.aria'))}">&#x2715;</button>`
     + `<button type="button" class="hero-panel-card" data-id="${escapeAttr(dataset.id)}"`
-    + ` aria-label="${escapeAttr(t('browse.card.load.aria', { title }))}">`
+    + ` aria-label="${escapeAttr(
+      dataset.dataNotice
+        ? t('dataNotice.loadWithLabel', { title, label: noticeLabel(dataset.dataNotice) })
+        : t('browse.card.load.aria', { title }),
+    )}">`
     + thumb
     + `<span class="hero-panel-text">`
     + `<span class="hero-panel-eyebrow">${escapeHtml(t('browse.hero.heading'))}</span>`
     + `<span class="hero-panel-title">${escapeHtml(title)}</span>`
     + `<span class="hero-panel-badge">${escapeHtml(t('browse.hero.label'))}</span>`
+    // A real-time hero is often an experimental run, which is when its
+    // notice matters most before a visitor loads it.
+    + (dataset.dataNotice ? noticeMarkerHtml(dataset.dataNotice, 'hero-panel-notice') : '')
     + `</span>`
     + `</button>`
     + cite

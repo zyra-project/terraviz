@@ -105,6 +105,53 @@ describe('createCatalogTimeline', () => {
     controller.destroy()
   })
 
+  it('describes a noticed row by its notice, the label in its own language inside the row', async () => {
+    const { createCatalogTimeline } = await import('./catalogTimelineUI')
+    const host = document.getElementById('host')!
+    const controller = createCatalogTimeline(host, {
+      onBrushChange: vi.fn(),
+      onPreviewDataset: vi.fn(),
+    })
+    const notice = { label: 'SOLO INVESTIGACIÓN', text: 'Texto completo.', lang: 'es', icon: 'research' as const }
+    controller.update({
+      datasets: [makeDataset({ id: 'noticed', dataNotice: notice })],
+      filterState: {},
+      searchQuery: '',
+    })
+    const row = host.querySelector<SVGGElement>('g.browse-timeline-row')!
+    // The row's own sentence stays in the page's language, with the
+    // title alone; the notice is its description.
+    expect(row.getAttribute('aria-label')).toMatch(/^Sea Surface Temperature — coverage \S+ to \S+$/)
+    const text = row.querySelector<SVGTextElement>('text.browse-timeline-row-notice')!
+    expect(row.getAttribute('aria-describedby')).toBe(text.id)
+    expect(row.hasAttribute('aria-labelledby')).toBe(false)
+    expect(document.querySelectorAll(`#${text.id}`)).toHaveLength(1)
+    expect(text.textContent).toBe('Notice: SOLO INVESTIGACIÓN')
+    const run = text.querySelector('tspan')!
+    expect(run.getAttribute('lang')).toBe('es')
+    expect(run.textContent).toBe('SOLO INVESTIGACIÓN')
+    // The tooltip sighted visitors see still names the notice.
+    expect(row.querySelector('title')!.textContent).toBe('Sea Surface Temperature, notice: SOLO INVESTIGACIÓN')
+
+    // A notice without a label says the app's default, in the page's
+    // language (no run); a notice taken off leaves no trace.
+    controller.update({
+      datasets: [makeDataset({ id: 'noticed', dataNotice: { ...notice, label: null } })],
+      filterState: {},
+      searchQuery: '',
+    })
+    expect(text.textContent).toBe('Data notice')
+    expect(text.querySelector('tspan')).toBeNull()
+    controller.update({
+      datasets: [makeDataset({ id: 'noticed' })],
+      filterState: {},
+      searchQuery: '',
+    })
+    expect(row.querySelector('text.browse-timeline-row-notice')).toBeNull()
+    expect(row.hasAttribute('aria-describedby')).toBe(false)
+    controller.destroy()
+  })
+
   it('clear-range button calls onBrushChange(null)', async () => {
     const { createCatalogTimeline } = await import('./catalogTimelineUI')
     const host = document.getElementById('host')!

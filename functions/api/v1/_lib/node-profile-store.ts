@@ -55,8 +55,11 @@ export { IMAGE_CONTENT_TYPES as LOGO_CONTENT_TYPES } from './image-upload'
  *  older branch, a rollback) would otherwise refill the key with a
  *  body lacking it, and a tagline the operator set would vanish from
  *  the loading screen for up to the TTL.
- *  v4: `profile.browseSubtitle` (0061), for the same reason. */
-export const NODE_PROFILE_CACHE_KEY = 'node-profile:v4'
+ *  v4: `profile.browseSubtitle` (0061), for the same reason.
+ *  v5: `dataNotices.output` (Phase 1d of the data-notice plan): a body
+ *  without it reads as "unknown" to the output page, which then shows
+ *  no noticed dataset until the entry expires. */
+export const NODE_PROFILE_CACHE_KEY = 'node-profile:v5'
 
 /** Best-effort bust of the public profile cache. */
 export async function bustNodeProfileCache(kv: KVNamespace | undefined): Promise<void> {

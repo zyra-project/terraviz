@@ -15,11 +15,13 @@
 
 import { isOrbitEnabled, orbitDisabledResponse } from '../_lib/orbit-gate'
 import { isWorkersAiQuotaError } from '../_lib/workers-ai-error'
+import { readBounded } from '../_lib/read-bounded'
 import {
   type VoiceEnv,
   type TtsModelKey,
   TTS_MODELS,
   MAX_TTS_CHARS,
+  MAX_TTS_BODY_BYTES,
   isVoiceKilled,
   isAllowedOrigin,
   corsHeaders,
@@ -60,12 +62,29 @@ export const onRequestPost: PagesFunction<VoiceEnv> = async (context) => {
     return voiceError('rate limit', 429, { ...cors, 'Retry-After': '30' }, 'rate_limited')
   }
 
+  // Bounded before parsing: `Content-Length` can be absent or wrong, so
+  // the body is also counted as it is read.
+  const declared = Number(request.headers.get('Content-Length'))
+  if (Number.isFinite(declared) && declared > MAX_TTS_BODY_BYTES) {
+    return voiceError('request too large', 413, cors, 'too_large')
+  }
+  let raw: Uint8Array<ArrayBuffer> | null
+  try {
+    raw = await readBounded(request.body, MAX_TTS_BODY_BYTES)
+  } catch {
+    // The body stream failed (the client went away mid-upload).
+    return voiceError('read error', 400, cors)
+  }
+  if (!raw) return voiceError('request too large', 413, cors, 'too_large')
+
   let body: SynthesizeBody
   try {
-    body = await request.json()
+    body = JSON.parse(new TextDecoder().decode(raw))
   } catch {
     return voiceError('invalid json', 400, cors)
   }
+  // `null`, a number or an array parses, and reading `.text` from null throws.
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return voiceError('invalid json', 400, cors)
   const text = typeof body.text === 'string' ? body.text.trim() : ''
   if (!text) return voiceError('text required', 400, cors)
   if (text.length > MAX_TTS_CHARS) return voiceError('text too long', 413, cors, 'too_large')

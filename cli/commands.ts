@@ -698,7 +698,9 @@ Commands:
   publish <metadata.json> [--draft-only]
                                       Create a draft and (unless --draft-only)
                                       flip it to published
-  update <id> <metadata.json>         Patch dataset metadata
+  update <id> <metadata.json>         Patch dataset metadata. In a metadata
+                                      file, "data_notice_id": "none" marks
+                                      the dataset No notice
   retract <id>                        Retract a dataset
   preview <id> [--ttl=<seconds>]      Mint a short-lived preview URL
 
@@ -753,12 +755,28 @@ Commands:
                                       catalog census. Defaults: public/assets.
 
   import-snapshot [--list=<path>] [--enriched=<path>] [--crosswalk=<path>]
-                  [--dry-run]
+                  [--data-notice=<id|none>] [--dry-run]
                                       One-shot bulk import of the legacy SOS
                                       catalog snapshot. Idempotent — re-running
                                       skips rows whose legacy_id is already
                                       published. Always run with --dry-run
                                       first to see the plan.
+                                      --data-notice gives every row it creates
+                                      that data notice, or No notice with
+                                      "none". A node with notices refuses to
+                                      publish undecided rows unless it shows
+                                      a default it can read on them, so
+                                      without the flag such a run is refused
+                                      before any row is created, and the
+                                      node's notices are listed. While the
+                                      node shows its default on undecided
+                                      rows, a service token (how this
+                                      command signs in) can't take it off or
+                                      replace it, so "none" or any notice
+                                      but the default is refused before any
+                                      row is created. Run without the flag
+                                      and have an admin assign the notice
+                                      you wanted afterwards.
                                       --crosswalk defaults to the committed
                                       public/assets/sos-enrichment-crosswalk.json
                                       stable-ID mapping; no title fallback.

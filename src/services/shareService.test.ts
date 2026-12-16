@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { shareDataset, buildDatasetShareUrl } from './shareService'
+import { shareDataset, buildDatasetShareText, buildDatasetShareUrl } from './shareService'
 
 describe('shareDataset', () => {
   beforeEach(() => {
@@ -86,5 +86,34 @@ describe('buildDatasetShareUrl', () => {
   it('encodes special characters in the reference', () => {
     const url = buildDatasetShareUrl({ id: 'ID WITH SPACES' })
     expect(url).toContain('/dataset/ID%20WITH%20SPACES')
+  })
+})
+
+describe('buildDatasetShareText', () => {
+  const notice = {
+    label: 'RESEARCH PURPOSES ONLY',
+    text: 'Experimental product, not for decisions about the safety of life and property.',
+    lang: 'en',
+    icon: 'research' as const,
+  }
+
+  it('is the plain message for a dataset without a notice', () => {
+    expect(buildDatasetShareText({ title: 'Sea Surface Temperature' }))
+      .toBe('Check out "Sea Surface Temperature" on Terraviz')
+    expect(buildDatasetShareText({ title: 'Sea Surface Temperature', dataNotice: null }))
+      .toBe('Check out "Sea Surface Temperature" on Terraviz')
+  })
+
+  it('carries the notice label, not its full text', () => {
+    // The label is what travels in a message; the link opens on the
+    // page, where the strip shows the whole notice.
+    const text = buildDatasetShareText({ title: 'HRRR-Smoke', dataNotice: notice })
+    expect(text).toBe('Check out "HRRR-Smoke" on Terraviz. Data notice: RESEARCH PURPOSES ONLY')
+    expect(text).not.toContain(notice.text)
+  })
+
+  it('points a notice without a label to the link, rather than "Data notice: Data notice"', () => {
+    expect(buildDatasetShareText({ title: 'HRRR-Smoke', dataNotice: { ...notice, label: null } }))
+      .toBe('Check out "HRRR-Smoke" on Terraviz. Read the data notice at the link.')
   })
 })

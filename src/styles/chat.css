@@ -268,10 +268,14 @@
 }
 .chat-event-source {
     font-size: calc(0.64rem * var(--ui-scale));
+}
+/* Link styling for a real link only: a source with no usable URL is a
+   plain span and should not look clickable. */
+.chat-event-source:any-link {
     color: var(--color-accent);
     text-decoration: none;
 }
-.chat-event-source:hover {
+.chat-event-source:any-link:hover {
     text-decoration: underline;
 }
 .chat-action-loaded {
@@ -865,6 +869,15 @@
     margin: 0;
     font-size: calc(0.64rem * var(--ui-scale));
     color: var(--color-text-muted);
+}
+
+/* Above a data notice (`placeChatPanel` in chatUI.ts), the bottom
+   sheet a phone shows is a floating panel: rounded all round, with its
+   bottom edge, since the notice's panel sits below it. */
+#chat-panel.chat-panel--above-notice {
+    border-radius: var(--component-chat-panel-radius);
+    border-bottom: 1px solid var(--white-o08);
+    padding-bottom: 0;
 }
 
 /* --- Node has Orbit turned off (Node profile → Features) ---

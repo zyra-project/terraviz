@@ -4,6 +4,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetDetailPage } from './dataset-detail'
 import type { PublisherDatasetDetail } from '../types'
+import { noticeEntry, primeDataNotices, primeFeatures } from '../test-helpers'
+
+// The portal reads the node's feature toggles through a module-level
+// cache. Prime it (all on) so that read never leaves the test.
+beforeEach(() => primeFeatures())
 
 function dataset(
   overrides: Partial<PublisherDatasetDetail> = {},
@@ -186,6 +191,54 @@ describe('renderDatasetDetailPage', () => {
       fetchFn: fetchFn as unknown as typeof fetch,
     })
     expect(mount.textContent).not.toContain('DOI')
+  })
+
+  describe('the Data notice row', () => {
+    const noticeRow = (): string | null => {
+      const row = Array.from(mount.querySelectorAll('.publisher-field')).find(
+        r => r.querySelector('.publisher-field-label')?.textContent === 'Data notice',
+      )
+      return row?.querySelector('.publisher-field-value')?.textContent ?? null
+    }
+
+    it('names the assigned notice in the licensing card', async () => {
+      primeDataNotices({ notices: [noticeEntry()] })
+      const fetchFn = vi.fn().mockResolvedValue(
+        detailResponse(dataset({ data_notice_id: 'NOTICE-GSL', data_notice_decided_at: '2026-12-01T00:00:00Z' })),
+      )
+      await renderDatasetDetailPage(mount, '01ABC', { fetchFn: fetchFn as unknown as typeof fetch })
+      expect(noticeRow()).toBe('RESEARCH PURPOSES ONLY')
+      // In the licensing card, with the licence it sits beside in the form.
+      const card = Array.from(mount.querySelectorAll('section')).find(
+        c => c.querySelector('.publisher-card-heading')?.textContent === 'Licensing & attribution',
+      )!
+      expect(card.textContent).toContain('Data notice')
+    })
+
+    it('says No notice, Not decided, or that the default shows', async () => {
+      const cases: Array<[Partial<PublisherDatasetDetail>, 'none' | 'default', string]> = [
+        [{ data_notice_id: null, data_notice_decided_at: '2026-12-01T00:00:00Z' }, 'none', 'No notice'],
+        [{ data_notice_id: null, data_notice_decided_at: null }, 'none', 'Not decided'],
+        [{ data_notice_id: null, data_notice_decided_at: null }, 'default', 'Not decided (showing the default)'],
+      ]
+      for (const [fields, undecided, said] of cases) {
+        primeDataNotices({ notices: [noticeEntry()], options: { undecided } })
+        const fetchFn = vi.fn().mockResolvedValue(detailResponse(dataset(fields)))
+        await renderDatasetDetailPage(mount, '01ABC', { fetchFn: fetchFn as unknown as typeof fetch })
+        expect(noticeRow()).toBe(said)
+      }
+    })
+
+    it('has no row on a node with no notices, or for a row sent without notice fields', async () => {
+      const fetchFn = vi.fn().mockResolvedValue(detailResponse(dataset({ data_notice_id: null, data_notice_decided_at: null })))
+      await renderDatasetDetailPage(mount, '01ABC', { fetchFn: fetchFn as unknown as typeof fetch })
+      expect(noticeRow()).toBeNull()
+
+      primeDataNotices({ notices: [noticeEntry()] })
+      const older = vi.fn().mockResolvedValue(detailResponse(dataset()))
+      await renderDatasetDetailPage(mount, '01ABC', { fetchFn: older as unknown as typeof fetch })
+      expect(noticeRow()).toBeNull()
+    })
   })
 
   it('renders the not-found card on a 404 response', async () => {

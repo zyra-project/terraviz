@@ -23,6 +23,8 @@ import type {
 } from '../../../src/ui/publisher/workflows-api'
 import type { TourListItem } from '../../../src/ui/tourAuthoring/api'
 import type {
+  DataNoticeEntry,
+  DataNoticesResponse,
   DatasetDetailResponse,
   ListDatasetsResponse,
   ListPublishersResponse,
@@ -71,8 +73,18 @@ const dataset = (over: Partial<PublisherDataset> = {}): PublisherDataset => ({
   retracted_at: null,
   publisher_id: 'PUB_DEMO',
   legacy_id: null,
+  // Decided: the node's research notice (`dataNoticeLibrary` below).
+  data_notice_id: DATA_NOTICE_ID,
+  data_notice_decided_at: '2026-03-16T09:55:00.000Z',
+  data_notice_decided_by: 'PUB_DEMO',
   ...over,
 })
+
+/** The notice the fixture datasets refer to. */
+export const DATA_NOTICE_ID = 'NOTICE-GSL'
+
+/** Nobody has decided: the two rows the *Not decided* filter lists. */
+const undecided = { data_notice_id: null, data_notice_decided_at: null, data_notice_decided_by: null }
 
 const datasets: ListDatasetsResponse = {
   datasets: [
@@ -84,6 +96,7 @@ const datasets: ListDatasetsResponse = {
       abstract: 'Monthly sea-ice concentration and extent.',
       published_at: null, // draft
       updated_at: '2026-04-02T14:10:00.000Z',
+      ...undecided,
     }),
     dataset({
       id: '01HEXAMPLEDATASET00000003',
@@ -103,6 +116,8 @@ const datasets: ListDatasetsResponse = {
       abstract: 'Normalized difference vegetation index, monthly mean.',
       format: 'image/png',
       updated_at: '2026-05-01T11:20:00.000Z',
+      // Decided: No notice.
+      data_notice_id: null,
     }),
     // Retracted → exercises the retracted state/badge.
     dataset({
@@ -114,12 +129,39 @@ const datasets: ListDatasetsResponse = {
       published_at: '2026-02-20T10:00:00.000Z',
       retracted_at: '2026-04-25T16:00:00.000Z',
       updated_at: '2026-04-25T16:00:00.000Z',
+      ...undecided,
     }),
   ],
   next_cursor: null,
 }
 
 const datasetsEmpty: ListDatasetsResponse = { datasets: [], next_cursor: null }
+
+/**
+ * The node's data-notice library: the plan's seed entry (GSL's wording,
+ * `docs/DATA_DISCLAIMER_PLAN.md` *Seed data*), the default, assigned to
+ * the two rows above that name it, with the two undecided rows counted.
+ * Every portal notice surface reads this, so every capture shows them
+ * populated: the list's column, the form's field, the Node profile card.
+ */
+const dataNoticeEntry: DataNoticeEntry = {
+  id: DATA_NOTICE_ID,
+  label: 'RESEARCH PURPOSES ONLY',
+  text:
+    'PLEASE NOTE: This dataset is for RESEARCH PURPOSES ONLY. It should not be used to make decisions ' +
+    'related to the safety of life and property. There is NO GUARANTEE that the data will be updated or ' +
+    'that this product will continue to be available.',
+  lang: 'en',
+  icon: 'research',
+  isDefault: true,
+  usage: 2,
+  createdBy: 'PUB_DEMO',
+  createdAt: '2026-03-01T09:00:00.000Z',
+  updatedBy: 'PUB_DEMO',
+  updatedAt: '2026-03-01T09:00:00.000Z',
+}
+
+const dataNoticeLibrary: DataNoticesResponse = { notices: [dataNoticeEntry], undecidedDatasets: 2 }
 
 const datasetDetail: DatasetDetailResponse = {
   dataset: {
@@ -577,6 +619,11 @@ export function publisherFixtures(
     YOUTUBE_SEARCH_RULE,
     YOUTUBE_CHANNELS_RULE,
     { url: '/api/v1/publish/node-profile', json: nodeProfile },
+    // The bulk assignment answers for the datasets sent; the library
+    // read answers GET only, so a write a scene makes is never
+    // mistaken for a read. Assign first: rules substring-match in order.
+    { url: '/api/v1/publish/data-notices/assign', method: 'POST', json: { assigned: 1 } },
+    { url: '/api/v1/publish/data-notices', method: 'GET', json: dataNoticeLibrary },
     // Feature toggles: all-on so every portal surface stays visible in
     // captures. The authed node-settings rule backs the Features card
     // AND the gated pages' fetchFeatures(); the public node-profile
@@ -589,6 +636,7 @@ export function publisherFixtures(
       json: {
         features: {},
         embedding: { mode: 'list', origins: ['https://www.coastal.example.org', 'https://coastal.example.org'] },
+        dataNotices: { undecided: 'none', output: 'allow' },
         updatedBy: null,
         updatedAt: null,
       } satisfies NodeSettingsResponse,
