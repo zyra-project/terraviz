@@ -148,9 +148,12 @@ export function createVrTimeLabel(THREE_: typeof THREE): VrTimeLabelHandle {
 
     update(camera, globePosition) {
       if (!mesh.visible) return
-      // Position: directly above the globe's current world
-      // position (tracks AR placement, pinch-zoom — panel follows
-      // wherever the globe went).
+      // Position: directly above the point given, which vrSession
+      // passes as the globe's home (`GlobeRecede.home`), so the
+      // label tracks AR placement. Past 1× the globe grows away
+      // behind that point (`vrGlobeView.ts`) and the label stays
+      // where it was; it draws without a depth test, so the grown
+      // globe never hides it.
       scratchTarget.copy(globePosition)
       scratchTarget.y += POSITION_OFFSET_Y
       mesh.position.copy(scratchTarget)

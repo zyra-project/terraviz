@@ -22,6 +22,7 @@ import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerContr
 import type { VolumeFrameResult } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
 import type { VolumeReadout, VolumeSpec } from './volumePass'
+import { VOLUME_WHOLE_GLOBE_DEG } from '../types/volume-layout'
 import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
 import type {
@@ -122,10 +123,9 @@ const VOLUME_TILTED_FROM_DEG = 10
  *  a CONUS box landed 69 px outside a 1280 px canvas, and this brought
  *  them in. */
 const VOLUME_PITCH_ZOOM_MARGIN = 0.25
-/** A box at least this wide or tall is framed by tilting alone: MapLibre
- *  fits a hemisphere-sized box by zooming *in* on its middle, since the
- *  globe's own far side does not constrain the fit. */
-const VOLUME_WHOLE_GLOBE_DEG = { width: 180, height: 90 }
+// A box at least `VOLUME_WHOLE_GLOBE_DEG` wide or tall is framed by
+// tilting alone: MapLibre fits a hemisphere-sized box by zooming *in* on
+// its middle, since the globe's own far side does not constrain the fit.
 
 /** MapLibre's atmosphere glow: full at low zoom, gone by zoom 7. */
 const SKY_GLOW = ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] as const

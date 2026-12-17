@@ -34,11 +34,13 @@
 import type * as THREE from 'three'
 import {
   createPhotorealEarth,
+  groundShadowOpacity,
   type PhotorealEarthHandle,
   type TextureReadiness,
   type VrDatasetTexture,
 } from './photorealEarth'
 import { createVrBorders, type VrBordersHandle } from './vrBorders'
+import { arcOffset } from './vrGlobeView'
 import type { DatasetOverlayOptions } from '../types'
 import {
   buildColorScaleLut,
@@ -74,9 +76,15 @@ const GLOBE_POSITION_Y_LOCAL = 0
 /** Globe radius in metres. Pinch-zoom scales the mesh, this stays fixed. */
 export const GLOBE_RADIUS = 0.5
 
-/** Clamps on zoom so the globe never vanishes into the user's head or flies off. */
+/**
+ * Clamps on zoom. Past 1× the globe grows away from the viewer
+ * (`vrGlobeView.ts`), its nearest point held where 1×'s was, so 20× is
+ * a 10 m planet still about a metre off, on which a region a few
+ * degrees across fills the view. Zooming about the centre, as it all
+ * did before Phase 3c, put the surface at the viewer's head by 2.5×.
+ */
 export const MIN_GLOBE_SCALE = 0.3
-export const MAX_GLOBE_SCALE = 2.5
+export const MAX_GLOBE_SCALE = 20
 
 /** Max simultaneous globes. Quest 2 has 1-2 H.264 decoders; 4 at
  *  the 4K/8K tier will push those hard. Capped defensively; the
@@ -141,8 +149,14 @@ export interface VrSceneHandle {
    * sun direction + atmosphere/shadow sync, then propagates the
    * primary's position/rotation/scale to every secondary globe so
    * the arc stays locked.
+   *
+   * `recedeAxis` is the line from the viewer through the globe's
+   * home (`GlobeRecede.axis`, `vrGlobeView.ts`). Past 1× the arc
+   * turns to lie across it (`arcOffset`), so the globes stay side
+   * by side as seen rather than one swinging toward the viewer.
+   * Omitted, the last one given is kept (world −z before any).
    */
-  update(): void
+  update(recedeAxis?: THREE.Vector3): void
   /** Release every GPU resource. Safe to call multiple times. */
   dispose(): void
 }
@@ -447,14 +461,17 @@ export function createVrScene(
   /**
    * Reposition secondaries relative to the primary's current
    * position. When the primary moves (user placed the globe on an
-   * AR surface, or an anchor-pose sync wrote into globe.position),
-   * the arc must translate with it so the whole layout stays in
-   * view together. Called every frame from update().
+   * AR surface, an anchor-pose sync moved its home, or it receded
+   * as it grew past 1×), the arc must translate with it so the
+   * whole layout stays in view together. Called every frame from
+   * update().
    *
    * Offset = arc-slot-(i+1) − arc-slot-0 in the nominal layout
    * (both read from GLOBE_POSITION-relative coords). Scaled by the
    * primary's uniform scale so pinch-zoomed globes widen/narrow
-   * their inter-globe gap to match.
+   * their inter-globe gap to match. Past 1× it turns to lie across
+   * the line the primary recedes along (`arcOffset`,
+   * `vrGlobeView.ts`), so the globes stay side by side as seen.
    *
    * Note: primary stays at its current world position. The arc is
    * laid out RELATIVE to that position, so on a 1→2 transition
@@ -465,6 +482,9 @@ export function createVrScene(
    * unanchored VR. Centering is follow-up polish.
    */
   const syncSecondaryPositionsScratch = new THREE_.Vector3()
+  /** The line the primary recedes along, as `update` last gave it. */
+  const recedeAxis = new THREE_.Vector3(0, 0, -1)
+  const arcSlotOffset = { x: 0, y: 0, z: 0 }
   function syncSecondaryPositions(): void {
     if (secondaries.length === 0) return
     const total = 1 + secondaries.length
@@ -472,11 +492,10 @@ export function createVrScene(
     const s = globe.scale.x
     for (let i = 0; i < secondaries.length; i++) {
       const pos = arcPosition(i + 1, total)
-      syncSecondaryPositionsScratch.set(
-        (pos.x - pos0.x) * s,
-        (pos.y - pos0.y) * s,
-        (pos.z - pos0.z) * s,
-      )
+      arcSlotOffset.x = pos.x - pos0.x
+      arcSlotOffset.y = pos.y - pos0.y
+      arcSlotOffset.z = pos.z - pos0.z
+      arcOffset(arcSlotOffset, s, recedeAxis, syncSecondaryPositionsScratch)
       syncSecondaryPositionsScratch.add(globe.position)
       secondaries[i].mesh.position.copy(syncSecondaryPositionsScratch)
     }
@@ -510,10 +529,11 @@ export function createVrScene(
       // even in steady state.
       //
       // Critically: we DO NOT reposition the primary globe here.
-      // globe.position is written by the AR anchor-pose sync and by
-      // pinch-zoom-driven placement adjustments — those writes are
-      // authoritative, and a per-frame reset to GLOBE_POSITION would
-      // snap the globe back to its nominal spot every frame.
+      // globe.position is written each frame by vrSession from the
+      // globe's home (placement or the AR anchor-pose sync) and its
+      // zoom (`vrGlobeView.ts`) — those writes are authoritative,
+      // and a per-frame reset to GLOBE_POSITION would snap the globe
+      // back to its nominal spot every frame.
       if (secondaries.length === neededSecondaries) return
       while (secondaries.length < neededSecondaries) {
         const sg = createSecondaryGlobe()
@@ -616,12 +636,13 @@ export function createVrScene(
       for (const sg of secondaries) sg.borders.setVisible(visible)
     },
 
-    update() {
+    update(axis) {
+      if (axis) recedeAxis.copy(axis)
       // Factory handles: sun direction refresh (throttled), atmosphere
       // / cloud / shadow follow, sun sprite position, sun light
-      // position. All of it tracks `globe.position` + `globe.scale`
-      // which we preserve (grab-rotate writes to `globe.quaternion`,
-      // not position).
+      // position. All of it tracks `globe.position` + `globe.scale`,
+      // which vrSession has already written for this frame (the
+      // recede past 1×); grab-rotate writes only `globe.quaternion`.
       earth.update()
 
       // Primary borders shell tracks the primary globe's transform.
@@ -644,6 +665,8 @@ export function createVrScene(
         sg.mesh.scale.copy(globe.scale)
         const s = sg.mesh.scale.x
         sg.shadow.scale.set(s, s, 1)
+        sg.shadowMat.opacity = groundShadowOpacity(s)
+        sg.shadow.visible = sg.shadowMat.opacity > 0
         sg.shadow.position.set(
           sg.mesh.position.x,
           sg.mesh.position.y - GLOBE_RADIUS * s - 0.005,

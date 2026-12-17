@@ -1733,7 +1733,7 @@ request each (the maintainer added 3d on 15 December 2026):
 |---|---|---|
 | **3a — the volume in the headset** | The half-resolution pass per eye and its composite, the disclosure strip above the HUD, a dev frame-time readout (`?vrStats`), and HTTPS on the dev server so a headset can open the fixture | The Quest's frame time in the real scene, against Phase 0's 11.1 ms at 64 steps |
 | **3b — controls** | Heights and opacity as stepped buttons on the HUD, and the thumbstick when the pointer is over the volume (built over the strip instead: [§As built (3b)](#as-built-3b)) | 508 on the buttons; a press changes the strip's words |
-| **3c — finding it** | Fly-to-region on load (needs a zoom limit above today's 2.5×), and what the near plane does with your head in the smoke | Seen on the Quest |
+| **3c — finding it** | Fly-to-region on load (needs a zoom limit above today's 2.5×), and what the near plane does with your head in the smoke (built with the globe growing away from you past 1×: [§As built (3c)](#as-built-3c)) | Seen on the Quest |
 | **3d — reading it** | The value under the controller's ray, as the flat globe's readout (Part 6) gives it under the pointer: the ray through `pickVolumeRay`, on the HUD's readout line | The flat readout's own tests, from a ray rather than a pixel |
 
 ### As built (3a)
@@ -1889,6 +1889,128 @@ marches at full resolution on the same GPU as the headset's frames.
   on the flat screen cannot be had back in VR), no haptic pulse on a
   step or at the end of a range, and no hover on the HUD's own buttons.
 
+### As built (3c)
+
+- **The globe grows away from you.** Zoom was about the globe's
+  centre, so its 2.5× limit already put the surface at a standing
+  viewer's head, and a regional volume could come no closer. Past 1×
+  the globe now recedes as it grows: its centre moves back along the
+  line from the head through where it stands at 1× (its *home*), by as
+  much as its radius has grown, so its nearest point stays where 1×'s
+  was (`vrGlobeView.ts`). The limit is 20×, for every dataset, in VR
+  and AR (the maintainer, 17 December 2026): a 10 m planet whose
+  surface is still about a metre off. Up to 1× nothing changed. The
+  line is the head's as it last stood with the globe at 1× or smaller,
+  and is held above that, so the globe does not swing round as the
+  viewer moves and never jumps when the line is taken up.
+- **The panels hang from the home.** The HUD, the browse panel, the
+  tour strip and overlays, the time label and the Place button hang
+  from the home rather than the globe's centre, so they stay in reach
+  of a globe ten metres back. They draw with no depth test, so a globe
+  grown round them does not hide them, and they take the controller's
+  ray first, as before. In AR the anchor and the Place button set the
+  home, lifted as at 1× at most: past 1× the globe's bottom sinks
+  through the table rather than the globe growing up off it, so the
+  ground shadow fades out between 1× and 1.25×, where it would
+  otherwise darken the passthrough far below. The sun stands off the
+  grown surface (at its fixed 10 m a 20× globe reached it) and grows
+  with its distance. A multi-globe layout's neighbours recede with the
+  primary, their spacing turning over 1× to 2× to lie across the line
+  it recedes along, so they stay side by side as seen. A two-hand twist
+  turns a globe past 1× less in proportion, so its surface moves past
+  the viewer no faster than at 1×, and is measured afresh whenever that
+  share changes, so spreading the hands with a twist held turns
+  nothing, and after every quarter turn of the hands, so cranking on
+  past a half turn never swings the globe; the one-hand drag is pinned
+  to the surface and needed nothing.
+- **Fly-to-region on load.** The first frame a new volume draws on
+  the primary globe, the globe turns the box's middle to the head with
+  north up and zooms until the top of the smoke over the box's
+  farthest corner is 30° off the middle of the view, over 2.5 s with
+  the zoom eased in its logarithm, as the flat globe frames a volume
+  on load (`frameVolume`, also 2.5 s). A volume already up when the
+  session starts is flown to as well, each volume once. The smoke's
+  top, not the ground, because a tall volume on a large globe stands
+  a good way toward the eye: from a standing viewer, framing the
+  ground puts CONUS (the HRRR test box) at 2.5× and a box about a
+  state across at the 20× limit, while the fixture's smoke at the
+  default 50× heights (its 12 km top then 0.094 of the globe's radius
+  up) frames
+  CONUS at 2.09× and Colorado at about 10.2×, the smoke over the near
+  point then 0.56 m from the eye. The smoke is never framed nearer
+  than 0.25 m, measured from where the globe's centre will stand,
+  since past 1× its line is held and a viewer who has stepped aside is
+  no longer on it. A box a hemisphere wide or tall is not flown to, by the
+  flat globe's threshold (`VOLUME_WHOLE_GLOBE_DEG`, now shared with
+  it). One larger than the globe shows is framed by its limb,
+  the visible disc filling those 60°, since the corner's sight line
+  holds only while the corner is this side of the limb. Not during a
+  tour, whose own fly-tos say where to look and which this one would
+  cut short. On a CONUS globe at 2.5×, 10 km at 30× is about 6 cm, not
+  the ~19 cm the note below supposed; the viewer zooms on from there.
+- **Every fly-to is north up**, a tour's too: the meridian through the
+  point runs up the view. The flat globe keeps whatever bearing its
+  viewer has turned it to; the VR globe has no bearing apart from its
+  whole orientation, and the turn was the shortest from no turn at
+  all, which for a point on the far side from 90°W rolled the globe as
+  far as upside down. Seen from nearly overhead (an AR globe on the
+  floor, the viewer standing over it) world up says little about
+  which way is up the view, so between 35° and 15° from vertical it
+  gives way to the view's own up.
+- **The fly-to gives way to the viewer.** A turn that would sweep a
+  large globe's surface past the eye is taken at a smaller scale, at
+  most π over the turn times 1× (a 20× globe turned a quarter round
+  shrinks to 2× for it and grows back, and half round to 1×), as
+  MapLibre's `flyTo` zooms out over a long pan. A grab, a pinch or a
+  stick zoom (or phone AR's zoom slider) cancels a fly-to, checked
+  every frame, so one already
+  under way when a tour step flies cancels that too, and the globe
+  never fights the hands; the region's fly-to waits while the viewer
+  has hold of the globe. A tour step waiting on a cancelled fly-to goes
+  on at once. A fly-to stops a spin still coasting from a release,
+  which would otherwise carry the globe off its target afterwards.
+- **Your head in the smoke needed no new code.** 3a's march already
+  starts at the eye when the eye is inside the shell, and sees out
+  through the Earth from inside it (`marchSpan`, tested in
+  `volumeRaymarch.test.ts`); the composite's quad is then the whole eye
+  (`shellScreenBounds`, tested), and its depth is the near plane's, so
+  nothing in the scene is drawn over smoke the head is in. A hand held
+  up inside the smoke is covered by it, the approximation 3a chose.
+  The near plane (1 cm) clips only the globe's own surface, which is
+  not drawn from inside. Since the surface stays a metre off at any
+  zoom, the head is in the smoke only by stepping or leaning in, with
+  the Heights factor standing the smoke that tall.
+- **Seen so far only in unit tests** (`vrGlobeView.test.ts`,
+  `vrInteraction.twoHand.test.ts`): the nearest point held at every
+  scale, the line held past 1×, CONUS's framing, a corner and the
+  smoke's top over one at exactly 30° on a receded globe, the limb at
+  30° for a region past it, north up wherever the point was and from
+  overhead, the fly-to's zoom schedule, the gaze read on a receded
+  globe, and a twist held while the hands spread. Owed on the Quest:
+  the fly-to on the fixture, and whether its turn and zoom are
+  comfortable; a zoom to 20× and back by stick and by pinch; AR
+  placement then zoom; the head in the smoke; and the march re-timed
+  at the framed view and at 20×, where 3a's numbers no longer hold,
+  since the composite then covers the whole eye. Expected, not a bug:
+  the base map is soft at 20×, its texture stretched over a 10 m
+  globe.
+- **Telemetry:** no event or field added. The VR `camera_settled`
+  `center_lat` / `center_lon` are now the point under the gaze: they
+  were cast against a sphere twice the globe's size, which read the
+  far side once the head was inside it, and the longitude came out as
+  90° minus the true one. `vr_interaction` `thumbstick_zoom`'s
+  magnitude, the log2 of the scale ratio, now reaches about ±6.1
+  rather than ±3.1, the limits being 0.3 and 20; a `pinch` released on
+  a globe past 1× reads fewer rad/s, since the twist turns it less;
+  and a `drag` past 1× more, since the surface stays a metre off. The
+  VR `camera_settled` zoom is a log of the globe's size against the
+  distance to its centre, which past 1× now barely moves, since the
+  centre recedes as the globe grows; it was never MapLibre's zoom, and
+  a better proxy (the distance to the surface) is a telemetry change
+  for its own pull request. All of it, with how to read rows from
+  either side of the deploy, is in `docs/ANALYTICS_QUERIES.md`;
+  `TELEMETRY_SCHEMA_VERSION` is unchanged, the maintainer's call.
+
 ### The plan's notes, and where they went
 
 - **A child of the globe.** The atmosphere shell is deliberately *not*
@@ -1900,11 +2022,15 @@ marches at full resolution on the same GPU as the headset's frames.
   CONUS spans a tabletop (a ~4 m-radius globe), 30× gives plumes of
   ~19 cm, which is roughly the video. Regional volumes in VR therefore
   want a **fly-to-region** on load (scale and turn the globe so the
-  bbox faces the viewer), or nobody finds them. *Phase 3c.*
+  bbox faces the viewer), or nobody finds them. *Built (3c)*, with
+  the globe growing away from the viewer past 1× so a 20× limit keeps
+  the surface out of their head.
 - **Your head in the smoke** is a normal case, not an edge case. The
   back-face start handles it. The near plane still clips, and how that
   looks is owed with Phase 3's VR path (the march page has no headset
-  view). *Phase 3c.*
+  view). *Phase 3c:* nothing to build (the march starts at the eye and
+  the composite's depth is the near plane's); seeing it is owed on the
+  Quest.
 - **No terrain in VR**, so the floor is the sphere and above-ground
   heights sit on it correctly. If VR terrain displacement is built
   later, it lifts the floor the same way the 2D path does.
@@ -2136,7 +2262,7 @@ once the readout exists.
 | **0 — spike** | Offline atlases from a few HRRR forecast hours (a script, not zyra), in two plans: near-native at `F = 1` and native at `F = 2`, both HEVC 8192×4096, plus a 4096×2048 H.264 control. Encode through the repo's exact data-encoded argv, with HEVC swapped in. In the browser: per-level round-trip error, seam bleed against gutter width (0/4/8/16 px), and a standalone march page (like `/luma-check/`) timed on desktop Chrome, an iPhone and a Quest 3. For `F = 2`: bitrate against `F = 1` at equal error, with and without per-timestep keyframes; header reads surviving encode; how often assembly drops a frame on a loaded Quest; seek-to-timestep latency. Offline, from HRRR `wrfprs`: hypsometric heights against HRRR's own `HGT`, and carried pressure against HRRR's own after encode/decode | **Gating.** Seam bleed or Quest frame time can sink the design. The `F = 2` numbers decide whether native resolution is worth a second frame. The pressure measurements decide whether the fallback tier and the pressure slots are worth building. **Offline half reported 3 December 2026** ([§Phase 0 results](#phase-0-results)): seam bleed passes at 8 px, both pressure measurements pass, `F = 2` costs about 1.2× in bits. **Device half reported 12–14 December 2026** (iPhone 16 Pro Max, Quest 3 in its 2D window, desktop Chrome): every device meets its step budget in a flat window, assembly drops nothing outside the phone's jitter, a keyframe per timestep cuts seeks 2–4×. In stereo the Quest holds 90 Hz at 64 steps only at half resolution per eye |
 | **1 — format** | `src/types/volume-layout.ts` (type, fail-closed parse, level lookup, slot addressing across frames, header decode, pressure reconstruction) and the TS mirror of the march. Pure, unit-tested | Federation Reviewer on the type. **Built 3 December 2026** (`src/types/volume-layout.ts`, `src/services/volumeRaymarch.ts`). The Federation Reviewer's gate items are in: the layout is versioned and carries its own box. Whether its closed choices (`projection`, `verticalDatum`, `heightSource`) cross the wire as strings or as closed enums is escalated to the maintainer and recorded as "What Phase 4 owes the contract" under [§The wire](#the-wire-why-the-atlas-is-not-datalink). The Code Reviewer's findings are fixed: ratio sub-tiles round down to the CTU grid so the native plan keeps its pressure, the march reads the shader's level table, and a camera on the ground no longer sees through the planet |
 | **2 — flat screen** | The array-texture assembly (`F = 1` first, then `F > 1` with headers), the `earthTileLayer` pass, controls, disclosure chip, tilt on load, terrain lift. Develops against static atlas fixtures behind a dev-only flag. The march's GLSL and its WebGL parity harness are built (2a, 3 December 2026; §Testing), and so is the assembly, `F = 1` and `F > 1` with headers (2b, `volumeAtlas.ts`; §Testing), and the pass on the globe over a synthetic fixture behind the dev server's `?volumeFixture` (2c, `volumePass.ts`, `volumeFixture.ts`; Part 4), drawn last in a layer of its own after review found the stars painting over it, and held to the mirror on WebGL through its own program, rays, units and blend (§Testing). The controls, disclosure chip and tilt on load are built (2d, `volumeControlsUI.ts`, `volumeView.ts`; Part 4), shown on the fixture through the path a volume dataset will take, with the atmosphere glow off and ground overlays under the volume. The pointer readout is built (2f, Part 6), ahead of Phase 4 by the maintainer's decision of 3 December 2026, and revised after its review (4 December 2026). After the 2d review the march thins a layer as it stretches and takes opacity from the value, not the palette, with `extinction: 'palette'` for an intensive field (the maintainer's decisions of 3 December 2026; Part 3, Integration). Seen so far only on SwiftShader, which is minutes a frame at desktop size; it draws nothing once MapLibre's globe-to-Mercator transition starts. The floor follows the globe's terrain (2e, 4 December 2026; Part 4): the surface tile is a layer of the array, the march stops at it, and the readout reads it first; a volume with no surface tile is drawn unlifted under terrain, and its chip says its heights start at sea level (open question 15, decided 12 December 2026) | Sci Vis Reviewer on interpolation and disclosure; 508 on controls; Web GIS on the pass |
-| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region, split into 3a–3d (Part 5). **3a built 15 December 2026**: the flat globe's pass at half resolution per eye on the primary VR globe, composited and depth-tested at the shell, its chip on a strip above the HUD, a dev frame-time readout and HTTPS on the dev server ([§As built (3a)](#as-built-3a)). **3b built 15 December 2026**: stepped Heights and Opacity buttons on that strip, and the thumbstick on it ([§As built (3b)](#as-built-3b)). 3c (fly-to-region, head in the smoke) and 3d (the readout under the controller's ray) to follow | Quest frame time measured in the real scene (3a); seen only in headless Chromium so far |
+| **3 — VR/AR** | `vrVolume.ts`, HUD controls, fly-to-region, split into 3a–3d (Part 5). **3a built 15 December 2026**: the flat globe's pass at half resolution per eye on the primary VR globe, composited and depth-tested at the shell, its chip on a strip above the HUD, a dev frame-time readout and HTTPS on the dev server ([§As built (3a)](#as-built-3a)). **3b built 15 December 2026**: stepped Heights and Opacity buttons on that strip, and the thumbstick on it ([§As built (3b)](#as-built-3b)). **3c built 17 December 2026**: the globe grows away from the viewer past 1× to a 20× limit, and flies north up to a regional volume as it loads ([§As built (3c)](#as-built-3c)). 3d (the readout under the controller's ray) to follow | Quest frame time measured in the real scene (3a); seen only in headless Chromium so far |
 | **4 — pipeline and wire** | Sequenced into sub-phases 4a–4f in [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md). zyra step (planner, height conversion, packer), companion, publish scraper, migration, serializer, schema, `wireToDataset`. HEVC delivery comes from `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1, not from here. Three things the 2d reviews left for the first real load: Orbit's view context names a volume's exaggeration and span, since a canvas-only capture has no chip (AI-Generated Code Security Auditor); framing on load is skipped for a tour or deep-link camera, which it would otherwise cancel; and the chip is withheld or marked when the pass could not draw (the module failed, `OUT_OF_MEMORY`, a lost context), where today it discloses a volume that is not there. And the publish check refuses a volume without a surface tile (open question 15; the layout admits only heights above ground, so this is every volume), since zyra has the model's surface height; the chip's sea-level wording then covers only federated volumes and a surface block the parser drops. The readout's own list (Part 6, "Not yet"): a keyboard way to read a volume, a readback that does not stall playback, the strip's room, what Orbit is told, saturation and the transparent band in words, the held near-surface level, and the chip's hedge | Can run beside 2–3 once Phase 1 fixes the sidecar, but publishes nothing until the readout (2f) is built. Native resolution over CONUS waits on HEVC delivery |
 | **5 — analysis** | Vertical profile, curtain, volume stats. CPU picking moved to 2f | |
 | **6 — performance and looks** | Occupancy skipping and half-res if Phase 0 needs them; the "natural" lit mode | |

@@ -126,6 +126,7 @@ function createHarness(
     scene: new THREE.Scene(),
     globe: new THREE.Mesh(),
     getAllGlobes: () => [],
+    panelAnchor: new THREE.Vector3(),
     hud: {
       mesh: hudMesh,
       hitTest: () => null,

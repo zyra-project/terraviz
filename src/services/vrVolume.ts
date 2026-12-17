@@ -61,6 +61,11 @@ import { beginVolumeProgram, VolumePass, volumeProgramReady, type VolumeProgramC
 import { shellTopRadius } from './volumeRaymarch'
 import type { VolumeView } from './volumeView'
 
+/** The shell's top in the globe's radii, for the session's fly-to,
+ *  which frames the top of the smoke (`vrGlobeView.framingScale`):
+ *  re-exported so it comes with this module, lazily. */
+export { shellTopRadius }
+
 /**
  * The most steps a ray takes in a headset. Phase 0's Quest 3 stereo run
  * held 90 Hz at 64 steps with the march at half resolution (11.1 ms,
@@ -571,9 +576,13 @@ export function createVrVolume(
 
     setSource(next) {
       if (next === source) return
+      const newVolume = next?.spec !== source?.spec
       source = next
       marchProblem = null
-      if (!next) {
+      // A new volume has not drawn until its first march does, whatever
+      // the last one did: the session flies to a volume as it first
+      // draws, and the strip names only what is on the globe.
+      if (!next || newVolume) {
         mesh.visible = false
         drawing = false
       }

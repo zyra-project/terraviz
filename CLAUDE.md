@@ -595,12 +595,16 @@ matters for correctness:
 ### Per-frame ordering in the render loop
 
 1. Hit-test (placement, AR only)
-2. Anchor-pose sync (AR only — writes into `globe.position`)
-3. Dataset texture swap (idempotent no-op in steady state)
+2. Anchor-pose sync (AR only — writes the globe's home, `vrGlobeView.ts`)
+3. Dataset texture swap (idempotent no-op in steady state), then the
+   primary's volume poll, which starts the region's fly-to the first
+   frame a new volume draws and no gesture is under way
 4. HUD state update (debounced)
-5. Interaction update (rotation, zoom, inertia)
+5. Interaction update (rotation, zoom, inertia), then any fly-to
+   step, then the globe stood from its home for its zoom (past 1× it
+   grows away from the viewer, `vrGlobeView.ts`)
 6. Scene update (shadow, atmosphere, sun — tracked to `globe.position`)
-7. HUD + Place button position sync (follows globe)
+7. HUD + Place button position sync (follows the globe's home)
 8. Loading-scene animation (rings spin, fade)
 9. `renderer.render(scene, camera)`
 

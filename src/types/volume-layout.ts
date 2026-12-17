@@ -126,6 +126,12 @@ export function boxWidthDeg(box: VolumeBox): number {
   return w > 0 ? w : w + 360
 }
 
+/** A box at least this wide or tall is a hemisphere's worth, with no one
+ *  side of the globe to turn to: the flat globe frames it by tilting
+ *  alone (`MapRenderer.frameVolume`), and the VR globe does not fly to
+ *  it (`vrGlobeView.regionView`). */
+export const VOLUME_WHOLE_GLOBE_DEG = { width: 180, height: 90 } as const
+
 /** Where a tile lives: which frame of the timestep, and which grid
  *  position in that frame, row-major from the top left. */
 export interface SlotRef {

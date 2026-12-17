@@ -40,6 +40,18 @@ import {
 import { getSharedLumaSampler } from './glLumaSampler'
 import { createVrZoomOverlay, type VrZoomOverlayHandle } from '../ui/vrZoomOverlay'
 import { GLOBE_RADIUS, MAX_GLOBE_SCALE, MIN_GLOBE_SCALE } from './vrScene'
+import {
+  createGlobeRecede,
+  flyToStep,
+  flyToVia,
+  framingScaleFrom,
+  gazeOnGlobe,
+  northUpOrientation,
+  regionView,
+  type FlyToZoom,
+  type GlobeRecede,
+} from './vrGlobeView'
+import type { VolumeBox } from '../types/volume-layout'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
 import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
@@ -405,6 +417,9 @@ interface ActiveSession {
   placement: VrPlacementHandle | null
   /** Reference space passed to per-frame hit-test resolution. */
   refSpace: XRReferenceSpace | null
+  /** Where the globe stands as it zooms: its home, and how it grows
+   *  away from the viewer past 1× (`vrGlobeView.ts`). */
+  recede: GlobeRecede
   /**
    * The viewer-space hit-test source used by placement. Stored
    * here so the session-end teardown can explicitly cancel it and
@@ -430,6 +445,12 @@ export function isVrActive(): boolean {
 interface PendingFlyTo {
   startQuat: THREE.Quaternion
   endQuat: THREE.Quaternion
+  /** The zoom from, through and to (`flyToStep`): a region's fly-to
+   *  zooms to frame it, and any fly-to turns a large globe at a smaller
+   *  scale, so its surface does not sweep past the viewer. */
+  zoom: FlyToZoom
+  /** Whether it zooms at all; one that does not leaves the scale alone. */
+  zooms: boolean
   startTime: number
   durationMs: number
   resolve: () => void
@@ -460,9 +481,10 @@ const FLY_TO_DEFAULT_DURATION_MS = 2500
  * - `startQuat`: globe's current orientation.
  * - `endQuat`: orientation that maps the local unit vector of
  *   `(lat, lng)` onto the world-space direction from globe center
- *   to the camera. If the user walks to the other side of the
- *   globe in AR mode, re-calling `flyToOnGlobe` captures the new
- *   head position and rotates accordingly.
+ *   to the camera, with north up (`startFlyTo`). If the user walks
+ *   to the other side of the globe in AR mode, re-calling
+ *   `flyToOnGlobe` captures the new head position and rotates
+ *   accordingly.
  *
  * Slerp + ease-in-out drives the interpolation each frame until the
  * duration elapses, at which point the returned promise resolves.
@@ -478,28 +500,47 @@ export async function flyToOnGlobe(
   if (!active) return
   const THREE_ = await loadThree()
   if (!active) return // session may have ended between await + resume
+  return startFlyTo(THREE_, lat, lng, durationMs)
+}
 
-  // Target direction in world space = unit vector from globe center
-  // to the user's head. `camera.getWorldPosition` accounts for the
-  // XR view matrix, so this is the actual user position in
-  // local-floor coords (not a fixed nominal spot).
+/**
+ * Start the fly-to animation: `(lat, lng)` turned to face the head, with
+ * north up, and the globe zoomed to `endScale` if one is given. The
+ * point faces the head from where the globe's centre will stand once
+ * the zoom is done, which, as the globe grows away past 1×, is further
+ * back along the line through the head (`vrGlobeView.ts`).
+ *
+ * North up since Phase 3c. The flat globe keeps whatever bearing its
+ * viewer has turned it to; the VR globe has no bearing apart from its
+ * whole orientation, and the shortest turn from no turn at all, as it
+ * turned before, rolled it as far as upside down for a point on its
+ * far side. A turn that would sweep a large globe's surface past the
+ * viewer is taken at a smaller scale (`flyToVia`), the globe shrinking
+ * for it and growing back.
+ */
+function startFlyTo(
+  THREE_: typeof THREE,
+  lat: number,
+  lng: number,
+  durationMs: number,
+  endScale?: number,
+): Promise<void> {
+  const session = active!
+  const globe = session.scene.globe
+  const from = globe.scale.x
+  const to = endScale ?? from
   const camPos = new THREE_.Vector3()
-  active.camera.getWorldPosition(camPos)
-  const worldDir = camPos.clone().sub(active.scene.globe.position).normalize()
+  session.camera.getWorldPosition(camPos)
+  const viewUp = new THREE_.Vector3(0, 1, 0).applyQuaternion(session.camera.getWorldQuaternion(new THREE_.Quaternion()))
+  const centre = session.recede.centreAt(to, new THREE_.Vector3())
+  const worldDir = camPos.sub(centre).normalize()
+  const startQuat = globe.quaternion.clone()
+  const endQuat = northUpOrientation(THREE_, lat, lng, worldDir, new THREE_.Quaternion(), viewUp)
+  const zoom: FlyToZoom = { from, via: flyToVia(from, to, startQuat.angleTo(endQuat)), to }
 
-  // Local-space target point for (lat, lng). Matches the
-  // convention `photorealEarth.sunDirectionFromLatLng` uses
-  // internally so the orientation lines up with the dataset /
-  // photoreal Earth texture's equirectangular wrap on the sphere
-  // (including the negated Z that Three.js SphereGeometry's
-  // default phiStart introduces).
-  const latRad = (lat * Math.PI) / 180
-  const lngRad = (lng * Math.PI) / 180
-  const localTarget = new THREE_.Vector3(
-    Math.cos(latRad) * Math.cos(lngRad),
-    Math.sin(latRad),
-    -Math.cos(latRad) * Math.sin(lngRad),
-  )
+  // The flight takes the globe from a spin coasting after a release,
+  // which would otherwise carry it off its target once the flight ends.
+  session.interaction.endCoast()
 
   // Resolve any prior flyTo first so callers that awaited it don't
   // hang waiting on a superseded animation.
@@ -511,13 +552,35 @@ export async function flyToOnGlobe(
 
   return new Promise<void>((resolve) => {
     pendingFlyTo = {
-      startQuat: active!.scene.globe.quaternion.clone(),
-      endQuat: new THREE_.Quaternion().setFromUnitVectors(localTarget, worldDir),
+      startQuat,
+      endQuat,
+      zoom,
+      zooms: !(zoom.from === zoom.via && zoom.via === zoom.to),
       startTime: performance.now(),
       durationMs,
       resolve,
     }
   })
+}
+
+/**
+ * Fly the globe to a volume's region, as the flat globe frames one on
+ * load (`MapRenderer.frameVolume`): its middle turned to face the head
+ * with north up, and zoomed until the top of its smoke (`shellTop`, in
+ * the globe's radii) is 30° from the middle of the view at its farthest
+ * corner (`vrGlobeView.ts`), measured from where the centre will stand,
+ * which for a viewer who stepped aside while the globe was past 1× is
+ * not along the line through the head (`framingScaleFrom`). Nothing for
+ * a box a hemisphere wide or tall.
+ */
+function flyToRegion(THREE_: typeof THREE, box: VolumeBox, shellTop: number): void {
+  if (!active) return
+  const region = regionView(box)
+  if (!region) return
+  const head = new THREE_.Vector3()
+  active.camera.getWorldPosition(head)
+  const scale = framingScaleFrom(THREE_, region.halfArc, head, active.recede, GLOBE_RADIUS, MAX_GLOBE_SCALE, shellTop)
+  void startFlyTo(THREE_, region.lat, region.lon, FLY_TO_DEFAULT_DURATION_MS, scale)
 }
 
 /** Cancel any in-flight flyTo animation — used by session teardown. */
@@ -795,6 +858,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   // AR mode → transparent background so the passthrough camera feed
   // shows behind everything we render.
   const scene = createVrScene(THREE_, isAr, referenceSpaceType)
+  // Home where the scene stood the globe; placement moves the home, and
+  // the globe grows away from it past 1× (`vrGlobeView.ts`).
+  const recede = createGlobeRecede(THREE_, scene.globe.position, GLOBE_RADIUS)
   const hud = createVrHud(THREE_)
   scene.scene.add(hud.mesh)
 
@@ -925,7 +991,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   //
   // Kept as a mutable session-level handle because the anchor is
   // created/restored asynchronously (may land after the first
-  // render frame) and then drives the globe position per-frame.
+  // render frame) and then drives the globe's home per-frame, from
+  // which the globe is stood for its zoom (`vrGlobeView.ts`).
   let currentAnchor: XRAnchor | null = null
   if (isAr) {
     const savedHandle = loadPersistedAnchorHandle()
@@ -1044,28 +1111,26 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     const headDir = new THREE_.Vector3(0, 0, -1)
     camera.getWorldPosition(headOrigin)
     camera.getWorldDirection(headDir)
-    const ray = new THREE_.Ray(headOrigin, headDir)
+    // The point under the gaze, on the globe as drawn (`gazeOnGlobe`).
+    // Before Phase 3c this tested a sphere of the scale in metres, twice
+    // the globe's 0.5 m radius, which held the head once the scale
+    // passed the distance to the centre (about 1.5× standing, the
+    // globe then zooming about its centre) and gave its far side, and
+    // read the longitude as 90° minus it.
+    const gaze = gazeOnGlobe(THREE_, headOrigin, headDir, scene.globe, GLOBE_RADIUS)
+    if (!gaze) return null
+    const lat = gaze.lat
+    const lon = gaze.lon
     const sphereCenter = new THREE_.Vector3()
     scene.globe.getWorldPosition(sphereCenter)
+    // The zoom proxy keeps its old radius, the scale in metres, so its
+    // values mean what they did (`docs/ANALYTICS_QUERIES.md`).
     const radius = scene.globe.scale.x
-    const sphere = new THREE_.Sphere(sphereCenter, radius)
-    const hit = new THREE_.Vector3()
-    if (!ray.intersectSphere(sphere, hit)) return null
-    // Translate the hit into the globe's local frame, then undo
-    // the globe's rotation so the vector represents the Earth-
-    // fixed point under the user's gaze.
-    const local = hit.clone().sub(sphereCenter).divideScalar(radius)
-    const inverse = scene.globe.quaternion.clone().invert()
-    local.applyQuaternion(inverse)
-    // Spherical coords on a unit sphere. lat = asin(y), lon =
-    // atan2(x, -z) — matches MapLibre's +X east, +Y up, +Z south
-    // convention used by photorealEarth.ts.
-    const lat = (Math.asin(local.y) * 180) / Math.PI
-    const lon = (Math.atan2(local.x, -local.z) * 180) / Math.PI
     // Derive a MapLibre-comparable zoom from the head-to-globe
-    // distance. A neutral view (scale 1, viewing distance ≈ 3m)
-    // maps to zoom 2 to echo the photo-realistic default. Clamped
-    // to MapLibre's typical 0-20 range for dashboard parity.
+    // distance. A neutral view (scale 1, about 1.5 m from the
+    // centre) reads about 3.4. Clamped to MapLibre's typical 0-20
+    // range for dashboard parity. Past 1× the centre recedes as the
+    // globe grows, so this barely moves there: it reads under 5 at 20×.
     const viewDistance = headOrigin.distanceTo(sphereCenter)
     const approxZoom = Math.log2(Math.max(0.1, radius / Math.max(0.1, viewDistance))) + 4
     const zoom = Math.max(0, Math.min(20, approxZoom))
@@ -1091,6 +1156,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // treats them uniformly (grab any globe → rotate primary →
     // scene.update copies the quaternion to all secondaries).
     getAllGlobes: () => scene.allGlobes,
+    panelAnchor: recede.home,
     hud,
     browse,
     tourControls,
@@ -1185,13 +1251,17 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     onPlaceConfirm: () => {
       const hit = placement?.getReticlePosition()
       if (!hit) return
-      // Move the globe right away so the visual response is
-      // immediate. The anchor creation (below) is async; if it
-      // succeeds, per-frame anchor-pose tracking will take over
-      // the globe's position next frame with no visible jump
-      // since the anchor's pose matches the hit point we just set.
-      const target = liftedPlacementPosition(THREE_, hit, scene.globe.scale.x)
-      scene.globe.position.copy(target)
+      // Move the globe's home right away so the visual response is
+      // immediate (the frame loop stands the globe from it). The
+      // anchor creation (below) is async; if it succeeds, per-frame
+      // anchor-pose tracking will take over the home next frame with
+      // no visible jump since the anchor's pose matches the hit point
+      // we just set. Lifted as at 1× at most: past it the globe grows
+      // away from the viewer, not up from the surface.
+      liftedPlacementPosition(THREE_, hit, Math.min(1, scene.globe.scale.x), recede.home)
+      // A globe past 1× recedes from where the viewer stands now, not
+      // along the line from before, which may run toward them.
+      recede.aim(camera.getWorldPosition(new THREE_.Vector3()))
       placement?.setPlacing(false)
 
       // Create a system-tracked anchor from the raw hit-test
@@ -1260,6 +1330,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     if (wantOverlay && !zoomOverlay) {
       zoomOverlay = createVrZoomOverlay({
         onZoom: (raw) => {
+          // The viewer's own zoom ends a fly-to, as a grab does
+          // (`isHolding`), which would otherwise set the scale back.
+          cancelFlyTo()
           const clamped = Math.max(MIN_GLOBE_SCALE, Math.min(MAX_GLOBE_SCALE, raw))
           scene.globe.scale.setScalar(clamped)
         },
@@ -1281,6 +1354,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     renderer,
     camera,
     scene,
+    recede,
     hud,
     disposeZoomOverlay: () => {
       session.removeEventListener('inputsourceschange', syncZoomOverlay)
@@ -1447,6 +1521,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
   // with performance.now() from pre-loop init, which can be on a
   // different clock and produce a huge first delta.
   let lastTime: number | null = null
+  /** The volumes the globe has flown to, so each is flown to once,
+   *  however often the primary panel moves between them. */
+  const framedVolumes = new WeakSet<VrVolumeSource['spec']>()
   renderer.setAnimationLoop((time, frame) => {
     // `??` instead of `||` — some XR implementations emit a valid
     // timestamp of 0 on the very first frame, which `||` would
@@ -1472,19 +1549,22 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // "(anchor.x, anchor.y, anchor.z)" means as local-floor gets
     // re-based, so the globe stays bolted to the real surface.
     // Lift offset (PLACE_LIFT_Y, owned by vrPlacement) keeps the
-    // visible bottom resting on the surface. Writing directly into
-    // globe.position avoids per-frame allocation.
+    // visible bottom resting on the surface. It writes the globe's
+    // home, which the globe is stood from after the zoom below;
+    // writing in place avoids per-frame allocation.
     if (currentAnchor && frame && active.refSpace) {
       const anchorPose = frame.getPose(currentAnchor.anchorSpace, active.refSpace)
       if (anchorPose) {
         // Lift is scaled by globe's current uniform scale so the
-        // visible bottom stays on the real surface even when the
-        // user has zoomed the globe larger or smaller.
+        // visible bottom stays on the real surface when the user has
+        // zoomed the globe smaller. Past 1× the globe grows away from
+        // the viewer from its home (`vrGlobeView.ts`), not up from the
+        // surface, so the home is lifted as at 1×.
         liftedPlacementPosition(
           THREE_,
           anchorPose.transform.position,
-          active.scene.globe.scale.x,
-          active.scene.globe.position,
+          Math.min(1, active.scene.globe.scale.x),
+          active.recede.home,
         )
       }
     }
@@ -1538,6 +1618,19 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     const primaryVolume = ctx.getPanelVolume(ctx.getPrimaryIndex())
     syncVolume(primaryVolume)
     const volumeShown = primaryVolume !== null && volume !== null && volume.drawing
+    // A volume new to the globe is flown to, as the flat globe frames
+    // one on load: once a volume, as it first draws, so one already up
+    // when the session starts is found too. Held while the viewer's
+    // hands are on the globe, which would fight it. Not during a tour,
+    // whose own fly-tos say where to look, and which this one would cut
+    // short.
+    if (volumeShown && volumeModule && !framedVolumes.has(primaryVolume.spec) && !active.interaction.isHolding()) {
+      framedVolumes.add(primaryVolume.spec)
+      if (!ctx.getTourState().active) {
+        const top = volumeModule.shellTopRadius(primaryVolume.spec.layout, primaryVolume.view.exaggeration)
+        flyToRegion(THREE_, primaryVolume.spec.layout.box, top)
+      }
+    }
 
     // HUD reflects the latest app state every frame. setState is
     // internally debounced — it only redraws when a field changes.
@@ -1568,7 +1661,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // so this is cheap in the steady state. Pause behaviour falls
     // out naturally — a paused video's currentTime doesn't advance.
     active.timeLabel.setText(ctx.getDatasetTimeLabel())
-    active.timeLabel.update(active.camera, active.scene.globe.position)
+    active.timeLabel.update(active.camera, active.recede.home)
 
     // Borders overlay mirrors the shared view preference. 2D toggles
     // (Tools menu / tour envShowWorldBorder) write to the same
@@ -1582,29 +1675,35 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // captured target each frame. Must run AFTER interaction.update
     // (which writes user-grab rotations) and BEFORE scene.update
     // (which propagates the primary's quaternion to secondaries).
-    // A fresh user grab mid-animation will overwrite globe.quaternion,
-    // but the very next frame slerp reads `startQuat` not the current
-    // quat — so flyTo "wins" until the duration elapses. Good enough
-    // for v1; a user-grab interrupt is cheap follow-up if requested.
+    // The viewer's hands on the globe end it (a grab, a pinch or a stick
+    // zoom, checked every frame, so one already under way when a tour
+    // step starts a fly-to ends that too), resolving its promise: one
+    // left running would overwrite them, and the grab snap back after.
+    if (pendingFlyTo && active.interaction.isHolding()) cancelFlyTo()
     if (pendingFlyTo) {
       const elapsed = now - pendingFlyTo.startTime
       // Guard the instant-jump case: durationMs = 0 (from
       // `animated: false` tour tasks) would divide by zero and on
       // the first frame where elapsed === 0 produce NaN, leaving
       // the slerp in an undefined state. Collapse to t=1 so the
-      // snap completes on the first tick.
+      // snap completes on the first tick. The start is stamped from
+      // `performance.now()` and this frame's time from XR's clock, so
+      // `t` is held at 0 rather than run backwards.
       const t = pendingFlyTo.durationMs > 0
-        ? Math.min(1, elapsed / pendingFlyTo.durationMs)
+        ? Math.min(1, Math.max(0, elapsed / pendingFlyTo.durationMs))
         : 1
-      // Ease-in-out cubic — matches MapLibre flyTo's perceived pacing.
-      const eased = t < 0.5
-        ? 4 * t * t * t
-        : 1 - Math.pow(-2 * t + 2, 3) / 2
+      // Ease-in-out cubic, as MapLibre's flyTo, with any zoom around
+      // the turn (`flyToStep`).
+      const step = flyToStep(t, pendingFlyTo.zoom)
       active.scene.globe.quaternion.slerpQuaternions(
         pendingFlyTo.startQuat,
         pendingFlyTo.endQuat,
-        eased,
+        step.turn,
       )
+      if (pendingFlyTo.zooms) {
+        active.scene.globe.scale.setScalar(step.scale)
+        zoomOverlay?.setScale(step.scale)
+      }
       if (t >= 1) {
         const done = pendingFlyTo
         pendingFlyTo = null
@@ -1612,11 +1711,17 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       }
     }
 
+    // Stand the globe for its zoom: at its home up to 1×, receding
+    // along the line from the head past it (`vrGlobeView.ts`). After
+    // everything that zooms, before anything that reads its position.
+    active.camera.getWorldPosition(scratchCamPos)
+    active.recede.apply(active.scene.globe, scratchCamPos)
+
     // Scene-level per-frame sync (e.g. ground shadow scale matching
     // globe zoom). Cheap and always runs even when the loading
     // scene is still up so the shadow is correct the moment the
     // globe becomes visible.
-    active.scene.update()
+    active.scene.update(active.recede.axis)
 
     // Tour overlay pose resolution — world-anchored overlays track
     // the globe, gaze-follow overlays lerp toward a camera-local
@@ -1636,12 +1741,12 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // their default without losing the tour-author's specific
     // overrides.
     active.tourOverlay.setGazeFollowDefault(getGazeFollowOverlays())
-    active.tourOverlay.update(active.camera, active.scene.globe.position, delta)
+    active.tourOverlay.update(active.camera, active.recede.home, delta)
 
-    // Track HUD + Place button to the globe's current position so
-    // when the user places the globe on a real surface in AR, the
-    // controls go with it rather than floating in mid-air at their
-    // initial spot. Deliberately NOT parented to the globe (would
+    // Track HUD + Place button to the globe's home so when the user
+    // places the globe on a real surface in AR, the controls go with
+    // it rather than floating in mid-air at their initial spot, and
+    // stay in reach while the globe grows away past 1×. Deliberately NOT parented to the globe (would
     // inherit rotation + wobble with user grab); manual sync via
     // offset vectors lets us keep position while leaving orientation
     // globe-independent.
@@ -1654,11 +1759,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // world-anchor billboard — user always sees panels face-on.
     active.camera.getWorldPosition(scratchCamPos)
 
-    scratchPos.copy(active.scene.globe.position).add(hudOffset)
+    scratchPos.copy(active.recede.home).add(hudOffset)
     active.hud.mesh.position.copy(scratchPos)
     active.hud.mesh.lookAt(scratchCamPos)
     if (active.browse.isVisible()) {
-      scratchPos.copy(active.scene.globe.position).add(browseOffset)
+      scratchPos.copy(active.recede.home).add(browseOffset)
       active.browse.mesh.position.copy(scratchPos)
       active.browse.mesh.lookAt(scratchCamPos)
     }

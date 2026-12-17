@@ -287,6 +287,60 @@ bursts, one row a frame while a window is dragged, up to the 30-a-
 minute budget: a run of rows from one session at one camera within a
 few seconds is most likely a resize, not attention held there.
 
+**VR and AR rows (`blob6` `vr` / `ar`) across the Phase 3c deploy**
+(`docs/VOLUMETRIC_DATA_PLAN.md`, the VR globe growing away from the
+viewer past 1×). From that deploy `center_lat` / `center_lon` are the
+point under the gaze. Before it the gaze was cast against a sphere
+twice the globe's size, and the longitude was read on the wrong axis:
+
+- **`center_lon` was 90° minus the true longitude.** For those rows,
+  `90 - double3`, brought back into (−180, 180], is the longitude.
+- **A row whose `zoom` (`double6`) is 4 or more read the far side of
+  the globe**, since at that zoom the head was inside the doubled
+  sphere and the cast found its exit. Drop them:
+  `NOT (blob6 IN ('vr', 'ar') AND double6 >= 4)`. Below 4 the point is
+  near the true one for a gaze at the globe's middle, off by more
+  toward its edge, and **for a gaze past the edge not on the globe at
+  all**: from the default pose at 1× the drawn globe spans 18.9° from
+  its centre and the doubled sphere 40.5°, so a gaze at the space
+  beside the globe still made a row. No filter removes those.
+- **VR and AR row counts fall at the deploy** with no change in use:
+  a gaze off the drawn globe, and every gaze once the head was inside
+  the doubled sphere, made a row before it and makes none after
+  (`gazeOnGlobe` finds no point). This reaches the Spatial attention
+  dashboard's "Total camera_settled events" and "2D vs VR/AR" panels.
+- **Which side of the deploy a row is on.** By the node's deploy date
+  (on desktop, the first release carrying it), but a headset tab
+  loaded before the deploy keeps the old reading until it reloads, so
+  classify each session by when it began, its `session_start` row's
+  timestamp (or its first row's, `min(timestamp)` per `index1`),
+  rather than each row by its own. A page served from a cache just
+  after the deploy can still run the old code, so a few sessions there
+  may be misread.
+  `TELEMETRY_SCHEMA_VERSION` is unchanged (the maintainer's call; a bump
+  would split sessions exactly through `session_start`'s
+  `schema_version`).
+
+The `zoom` itself is unchanged in code, `log2(scale / distance to the
+globe's centre) + 4`, but past 1× the centre now recedes as the globe
+grows, so the same scale reads lower, and it never reaches 5:
+
+| Globe scale | `zoom` before | `zoom` after |
+|---|---|---|
+| 1× | 3.38 | 3.38 |
+| 2× | 4.38 | 3.97 |
+| 2.5× (the old limit) | 4.70 | 4.13 |
+| 10× | n/a | 4.73 |
+| 20× (the new limit) | n/a | 4.86 |
+
+(From the default standing pose, 1.54 m from the globe's centre.) So
+the Spatial attention dashboard's `zoom_bucket` puts every VR and AR
+row in Wide or Mid, a 20× view of a single state included; it was
+never MapLibre's zoom, and a better proxy (the distance to the
+surface) is a telemetry change for its own pull request. Before the
+deploy VR zoom already stopped at 4.70 (2.5×), so no VR row was ever
+Close.
+
 ### `map_click` (Tier A)
 
 | Position | Field |
@@ -612,7 +666,7 @@ alphabetical layout. Per-event positions:
 |---|---|
 | `blob5` | `gesture` (`drag` / `pinch` / `thumbstick_zoom` / `flick_spin` / `hud_tap` / `notice_tap`). `hud_tap` counts presses on the HUD's buttons, and from 2026-12-15 (`docs/VOLUMETRIC_DATA_PLAN.md` Phase 3b, #596's deploy) on the 3D volume strip's Heights and Opacity buttons above it too, which nothing in a row tells apart from the others; the thumbstick's steps on that strip emit nothing. Between the deploys of #587 (merged 2026-12-14 06:25 UTC; `docs/DATA_DISCLAIMER_PLAN.md` Phase 3b) and of #591 (the Phase 3 follow-ups) it also counted presses on the data notice's bar and text panel, and nothing in a row tells the two apart, so a rise in `hud_tap` in that window can be notice presses rather than more use of the buttons; a page or headset session loaded before #591's deploy keeps counting them as `hud_tap` until it reloads. From that deploy a notice press is `notice_tap`, with its own 30-a-minute throttle, as every gesture has. It counts presses, not reads: the panel opens by itself the first time a wording is met in VR, so a first sight usually takes one press fewer. A press on the HUD while the loading scene hides it is no longer taken, so it counts as neither. A new value in the same position: no column moves, and `TELEMETRY_SCHEMA_VERSION` is unchanged (the maintainer, 2026-12-14), so this note is the only way to tell the two meanings of `hud_tap` apart |
 | `double1` | `client_offset_ms` |
-| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap and notice_tap) |
+| `double2` | `magnitude` (rad/s for rotation, log2 for zoom, 1 for hud_tap and notice_tap). From the deploy of `docs/VOLUMETRIC_DATA_PLAN.md` Phase 3c the VR globe zooms from 0.3× to 20× rather than to 2.5×, so a `thumbstick_zoom` reaches about ±6.1 rather than ±3.1, and a two-hand twist turns a globe past 1× less in proportion to its size, so a `pinch` released there reads fewer rad/s for the same hand movement. A one-hand `drag` past 1× reads more rad/s than at the same scale before, since the surface now stays about a metre off rather than closing on the head, so the same sweep of the ray covers more of it; `flick_spin`, a drag released fast enough, shifts with it. The mix of gestures shifts too, with zooming past 2.5× newly possible and a regional volume now flown to (and zoomed) on load. Nothing in a row says which side of that deploy it came from |
 
 #### `browse_search`
 
