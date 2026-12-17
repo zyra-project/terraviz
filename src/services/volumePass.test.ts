@@ -9,11 +9,13 @@
  * the march it runs is held to its mirror by `scripts/volume-parity`.
  */
 import { describe, expect, it, vi } from 'vitest'
+import * as THREE from 'three'
 import { latLonToDirection } from '../output/equirectRtt'
 import { buildColorScaleLut, lumaToValue, type ColorScale } from '../types/color-scale'
 import { buildLevelLut, parseVolumeLayout, type VolumeBox, type VolumeLayout } from '../types/volume-layout'
 import {
   invert4,
+  pickVolumeAlong,
   pickVolumeRay,
   pixelRays,
   toMarchFrame,
@@ -25,6 +27,7 @@ import {
 import { VOLUME_READ_MARGIN } from './volumeAtlas'
 import { footprintTexelCount, marchFootprint, marchRay, type TexelRect, type VolumeTexels } from './volumeRaymarch'
 import { DEFAULT_VOLUME_VIEW } from './volumeView'
+import { globeClipMatrix, globeFrameRay } from './vrVolume'
 
 type Mat4 = number[]
 
@@ -391,6 +394,88 @@ describe('the readout', () => {
     expect((own as { approximate: boolean }).approximate).toBe(false)
   })
 
+  describe('along a ray: the VR controller (Phase 3d)', () => {
+    const field = (level: number) => (level === 6 ? 220 : 0)
+
+    it('reads along a pixel\'s ray what the pixel reads', () => {
+      const l = layout()
+      const n = latLonToDirection(37, -97)
+      const eye = toMarchFrame([n.x * 1.3, n.y * 1.3, n.z * 1.3])
+      const rays = pixelRays(mul(perspective(0.6, 1, 1e-3, 10), lookAt(eye, [0, 0, 0], [0, 1, 0])))!
+      let read = 0
+      for (const [x, y] of [[0, 0], [0.4, -0.2], [-0.7, 0.55]]) {
+        const want = pickVolumeRay(rays, x, y, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read)
+        const d = [0, 1, 2].map(i => rays.d0[i] + x * rays.dx[i] + y * rays.dy[i]) as Vec3
+        expect(pickVolumeAlong(rays.eye, d, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read)).toEqual(want)
+        if (want && want !== 'unread') read++
+      }
+      // Not a set of misses agreeing.
+      expect(read).toBeGreaterThan(1)
+    })
+
+    it("reads along a controller's ray in a headset what a camera there reads at its centre", () => {
+      // The flat readout's own tests, from a ray rather than a pixel: a
+      // globe placed, turned and zoomed as a session leaves it, and a
+      // controller below and to the side of the eye, aimed at smoke 2 km
+      // up over Kansas at ×50. The globe's sphere is three's: longitude 0
+      // on +x, 90°E on −z, north +y.
+      const radius = 0.5
+      const globe = new THREE.Object3D()
+      globe.position.set(0.3, 1.2, -1.4)
+      globe.quaternion.setFromEuler(new THREE.Euler(0.4, -1.1, 0.25))
+      globe.scale.setScalar(3)
+      globe.updateMatrixWorld(true)
+      const l = layout()
+      const lift = 1 + (DEFAULT_VOLUME_VIEW.exaggeration * 2000) / 6_371_000
+      const la = (37 * Math.PI) / 180
+      const lo = (-97 * Math.PI) / 180
+      const smoke = globe.localToWorld(new THREE.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo)).multiplyScalar(radius * lift))
+      const controller = new THREE.Vector3(0.25, 1.05, -0.3)
+      const direction = smoke.clone().sub(controller)
+      const ray = globeFrameRay(globe.matrixWorld.elements, radius, [controller.x, controller.y, controller.z], [direction.x, direction.y, direction.z])
+      expect(ray).not.toBeNull()
+      // A camera at the controller, looking along its ray.
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100)
+      camera.position.copy(controller)
+      camera.lookAt(smoke)
+      camera.updateMatrixWorld(true)
+      const m = globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, globe.matrixWorld.elements, radius)
+      const want = pickVolumeRay(pixelRays(m)!, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read)
+      expect(want).not.toBeNull()
+      expect(want).not.toBe('unread')
+      expect((want as { heightM: number }).heightM).toBe(2000)
+      const got = pickVolumeAlong(ray!.origin, ray!.direction, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read)
+      expect(got).toEqual(want)
+    })
+
+    it('reads nothing behind where the ray starts', () => {
+      const l = layout()
+      const rays = overhead(37, -97, 0.3)
+      // From the same point, away from the Earth.
+      const up = reader(l, () => 200)
+      expect(pickVolumeAlong(rays.eye, rays.d0.map(c => -c) as Vec3, volumeOf(l), DEFAULT_VOLUME_VIEW, up.read)).toBeNull()
+      expect(up.asked).toHaveLength(0)
+      // From below the smoke, toward the ground: the smoke at 2 km is
+      // behind it.
+      const n = latLonToDirection(37, -97)
+      const low = 1 + (DEFAULT_VOLUME_VIEW.exaggeration * 500) / 6_371_000
+      const under = reader(l, field)
+      expect(pickVolumeAlong(toMarchFrame([n.x * low, n.y * low, n.z * low]), rays.d0, volumeOf(l), DEFAULT_VOLUME_VIEW, under.read)).toBeNull()
+      // And from above it, the same way, reads it.
+      expect((pickVolumeAlong(rays.eye, rays.d0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read) as { heightM: number }).heightM).toBe(2000)
+    })
+
+    it('reads nothing along a ray with no direction, or not a number', () => {
+      const l = layout()
+      const rays = overhead(37, -97, 0.3)
+      const asked = reader(l, () => 200)
+      expect(pickVolumeAlong(rays.eye, [0, 0, 0], volumeOf(l), DEFAULT_VOLUME_VIEW, asked.read)).toBeNull()
+      expect(pickVolumeAlong(rays.eye, [Number.NaN, 0, 1], volumeOf(l), DEFAULT_VOLUME_VIEW, asked.read)).toBeNull()
+      expect(pickVolumeAlong([Infinity, 0, 0], rays.d0, volumeOf(l), DEFAULT_VOLUME_VIEW, asked.read)).toBeNull()
+      expect(asked.asked).toHaveLength(0)
+    })
+  })
+
   describe("the pass's pick", () => {
     /** A pass showing a volume, set by `setVolume`, over a context whose
      *  every call does nothing, its atlas's snapshot a reader over `field`. */
@@ -498,7 +583,26 @@ describe('the readout', () => {
       const reads = asked.length
       lose()
       expect(pass.pick(0, 0)).toBeNull()
+      expect(pass.pickAlong(pixelRays(m)!.eye, pixelRays(m)!.d0)).toBeNull()
       expect(asked).toHaveLength(reads)
+    })
+
+    it('reads along a ray by the frame drawn, as it reads a pixel', () => {
+      const { pass, asked } = passOver(l, field)
+      const rays = pixelRays(m)!
+      expect(pass.pickAlong(rays.eye, rays.d0)).toBeNull()
+      expect(asked).toHaveLength(0)
+      // By the view the frame was drawn with, not one set since.
+      pass.setView({ ...DEFAULT_VOLUME_VIEW, exaggeration: 50 })
+      expect(pass.draw(m)).toBe(true)
+      pass.setView({ ...DEFAULT_VOLUME_VIEW, exaggeration: 5 })
+      const view = { ...DEFAULT_VOLUME_VIEW, exaggeration: 50, terrainExaggeration: 0 }
+      const want = pickVolumeAlong(rays.eye, rays.d0, volumeOf(l), view, reader(l, field).read)
+      expect(want).not.toBeNull()
+      expect(pass.pickAlong(rays.eye, rays.d0)).toEqual(want)
+      expect(pass.pickAlong(rays.eye, rays.d0)).toEqual(pass.pick(0, 0))
+      pass.skipFrame()
+      expect(pass.pickAlong(rays.eye, rays.d0)).toBeNull()
     })
   })
 })

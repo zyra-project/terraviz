@@ -14,7 +14,7 @@ import type { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRContro
 import { __resetVrInteractionThrottleForTests, createVrInteraction, type VrInteractionContext } from './vrInteraction'
 import { __peek, resetForTests } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
-import { createVrHud, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
+import { createVrHud, fitLine, sameVolumeReadout, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
 import { vrNoticeEntries } from './vrDataNotice'
 import { layoutVolumeStrip, type VrVolumeControl, type VrVolumeStripState } from './vrVolumeStrip'
 import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, type SeenMemory } from '../ui/dataNoticeUI'
@@ -23,6 +23,8 @@ import type { VrTourControlsHandle } from './vrTourControls'
 import type { VrTourOverlayHandle } from './vrTourOverlay'
 
 let clears = 0
+/** What the canvases wrote, in order: the text, where, and in what font. */
+let written: Array<{ text: string; y: number; font: string }> = []
 
 /** Answers every method with a no-op, counting `clearRect` (one per
  *  redraw of a canvas). */
@@ -33,6 +35,7 @@ function permissive2dContext(): CanvasRenderingContext2D {
       if (prop in target) return target[prop]
       if (prop === 'measureText') return () => ({ width: 40 })
       if (prop === 'clearRect') return () => { clears++ }
+      if (prop === 'fillText') return (text: string, _x: number, y: number) => { written.push({ text, y, font: String(target.font) }) }
       return () => {}
     },
     set(target, prop, value) {
@@ -161,6 +164,7 @@ function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {})
 
 beforeEach(() => {
   clears = 0
+  written = []
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => permissive2dContext() as never)
 })
 afterEach(() => vi.restoreAllMocks())
@@ -281,6 +285,82 @@ describe('VR HUD data notice', () => {
     expect(clears).toBe(before + 1)
     hud.setState({ ...BASE, probeReadout: '4 kg m-2' })
     expect(clears).toBe(before + 1)
+  })
+})
+
+describe('VR HUD volume readout (Phase 3d)', () => {
+  const READING = { value: '42 ug m-3', level: '2.5 km above ground' }
+
+  it('draws the value with its level under it, in place of the surface readout, the title lifted', () => {
+    const hud = createVrHud(THREE)
+    written = []
+    hud.setState({ ...BASE, probeReadout: '3 kg m-2', volumeReadout: READING })
+    const title = written.find(w => w.text === 'HRRR Smoke')!
+    const value = written.find(w => w.text === READING.value)!
+    const level = written.find(w => w.text === READING.level)!
+    expect(title.y).toBeLessThan(value.y)
+    expect(value.y).toBeLessThan(level.y)
+    expect(written.some(w => w.text === '3 kg m-2')).toBe(false)
+    // The number in the readout's fixed pitch, the height in prose.
+    expect(value.font).toContain('monospace')
+    expect(level.font).not.toContain('monospace')
+    // Higher than over the surface's one line, for the second.
+    written = []
+    hud.setState({ ...BASE, probeReadout: '3 kg m-2' })
+    expect(title.y).toBeLessThan(written.find(w => w.text === 'HRRR Smoke')!.y)
+  })
+
+  it('says where the value could not be read, in place of the notice', () => {
+    const hud = createVrHud(THREE)
+    written = []
+    hud.setState({ ...BASE, notice: 'Data not loaded', volumeReadout: { unavailable: '3D value not available here' } })
+    expect(written.some(w => w.text === '3D value not available here')).toBe(true)
+    expect(written.some(w => w.text === 'Data not loaded')).toBe(false)
+  })
+
+  it('redraws when the reading changes, and not for the same reading again', () => {
+    const hud = createVrHud(THREE)
+    hud.setState({ ...BASE, volumeReadout: READING })
+    const before = clears
+    hud.setState({ ...BASE, volumeReadout: { ...READING } })
+    expect(clears).toBe(before)
+    hud.setState({ ...BASE, volumeReadout: { ...READING, level: '3 km above ground' } })
+    expect(clears).toBe(before + 1)
+    hud.setState({ ...BASE, volumeReadout: { unavailable: '3D value not available here' } })
+    expect(clears).toBe(before + 2)
+    hud.setState({ ...BASE, volumeReadout: null })
+    expect(clears).toBe(before + 3)
+  })
+
+  it('compares readings by what they draw', () => {
+    expect(sameVolumeReadout(null, undefined)).toBe(true)
+    expect(sameVolumeReadout(READING, null)).toBe(false)
+    expect(sameVolumeReadout(READING, { ...READING })).toBe(true)
+    expect(sameVolumeReadout(READING, { unavailable: READING.value })).toBe(false)
+    expect(sameVolumeReadout({ unavailable: 'x' }, { unavailable: 'x' })).toBe(true)
+  })
+})
+
+describe('fitLine', () => {
+  /** Ten pixels a character at 40 px, in proportion at other sizes. */
+  const measure = (text: string, px: number) => (text.length * 10 * px) / 40
+
+  it('keeps the largest size that fits', () => {
+    expect(fitLine(measure, 'abcdefghij', 100, [40, 36, 32])).toEqual({ text: 'abcdefghij', px: 40 })
+  })
+
+  it('shrinks before it cuts', () => {
+    // 12 characters: 120 px at 40, 108 at 36, 96 at 32.
+    expect(fitLine(measure, 'abcdefghijkl', 100, [40, 36, 32])).toEqual({ text: 'abcdefghijkl', px: 32 })
+  })
+
+  it('cuts with an ellipsis at the smallest size, past it', () => {
+    const fitted = fitLine(measure, 'about 2.5 km above ground', 100, [40, 36, 32])
+    expect(fitted.px).toBe(32)
+    expect(fitted.text.endsWith('…')).toBe(true)
+    expect(measure(fitted.text, 32)).toBeLessThanOrEqual(100)
+    // Never below four characters, however narrow.
+    expect(fitLine(measure, 'about 2.5 km above ground', 1, [32]).text.length).toBeGreaterThanOrEqual(4)
   })
 })
 

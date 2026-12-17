@@ -239,6 +239,18 @@ export interface VrInteractionHandle {
    */
   globeHoverUv(): { x: number; y: number } | null
   /**
+   * The world-space rays of the controllers whose ray ends on no panel:
+   * on the primary globe, or on nothing at all, since a volume's smoke
+   * stands off the globe's surface and past its limb, where a ray meets
+   * no mesh. What the volume readout reads along (Phase 3d,
+   * `docs/VOLUMETRIC_DATA_PLAN.md` Part 5). In controller order, as
+   * `globeHoverUv` takes them, and as of the last `update`. A controller
+   * that is not tracked, or whose ray ends on a panel (which draws over
+   * the smoke) or on a secondary globe, has none. The rays are the
+   * handle's own and are overwritten by the next `update`.
+   */
+  openRays(): readonly THREE.Ray[]
+  /**
    * Whether the viewer has hold of the globe: a grab, a pinch, or a
    * thumbstick zoom. Not a spin coasting from one, which nobody is
    * holding. The host's fly-tos give way while this is true, checked
@@ -1519,6 +1531,10 @@ export function createVrInteraction(
   let rayVisualErrorLogged = false
   /** The rays' points on the volume strip, refilled each frame. */
   const volumeHover: THREE.Vector2[] = []
+  /** Each controller's ray as the last frame aimed it, and the ones of
+   *  them that end on no panel (`openRays`), refilled each frame. */
+  const aimedRays = [new THREE_.Ray(), new THREE_.Ray()]
+  const openRays: THREE.Ray[] = []
   /** Fill `rayTargets` with every surface a ray can end on this frame,
    *  and return the volume strip's, which `aimRay` needs apart. */
   function collectRayTargets(): readonly THREE.Mesh[] {
@@ -1635,11 +1651,18 @@ export function createVrInteraction(
   }
 
   function updateRayVisuals(): void {
+    // Emptied first, so a frame whose raycast throws leaves no stale ray.
+    openRays.length = 0
     const volumeTargets = collectRayTargets()
     // The points on the volume strip under the rays, for its hover.
     volumeHover.length = 0
     for (let i = 0; i < 2; i++) {
       const { shown, volumeUv } = aimRay(i, volumeTargets)
+      // A ray on the primary globe, or on nothing, may be on its smoke.
+      // `visible` is three's: false for a controller with no pose.
+      if (controllers[i].visible && (!shown || shown.object === ctx.globe)) {
+        openRays.push(aimedRays[i].copy(raycaster.ray))
+      }
       if (shown?.point) {
         const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
@@ -1772,6 +1795,10 @@ export function createVrInteraction(
 
     endCoast() {
       if (rotationMode.kind === 'inertia') rotationMode = { kind: 'idle' }
+    },
+
+    openRays() {
+      return openRays
     },
 
     globeHoverUv() {

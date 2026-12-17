@@ -82,6 +82,57 @@ const BUTTON_LAYOUT = {
  *  closes it. */
 export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next' | `volume-${VrVolumeControl}`
 
+/**
+ * The volume's reading on the HUD: the flat globe's pointer readout
+ * over a volume (`formatVolumeReading`) without its place, which in a
+ * headset is where the ray goes, split in two lines for the HUD's
+ * narrow column; or the flat globe's words for a value not read
+ * (`formatVolumeUnread`).
+ */
+export type VrVolumeReadout = { value: string; level: string } | { unavailable: string }
+
+/** Whether two volume readings draw the same. */
+export function sameVolumeReadout(a: VrVolumeReadout | null | undefined, b: VrVolumeReadout | null | undefined): boolean {
+  if (!a || !b) return !a === !b
+  if ('unavailable' in a || 'unavailable' in b) {
+    return 'unavailable' in a && 'unavailable' in b && a.unavailable === b.unavailable
+  }
+  return a.value === b.value && a.level === b.level
+}
+
+/**
+ * `text` at the largest of `sizes` (pixels, largest first) at which
+ * `measure` finds it no wider than `maxWidth`; past the smallest, cut
+ * with an ellipsis at that size until it fits, keeping at least four
+ * characters, as the title is. A reading shrinks before it loses a
+ * character, since the end of a reading is its units or its height.
+ */
+export function fitLine(
+  measure: (text: string, px: number) => number,
+  text: string,
+  maxWidth: number,
+  sizes: readonly number[],
+): { text: string; px: number } {
+  for (const px of sizes) {
+    if (measure(text, px) <= maxWidth) return { text, px }
+  }
+  const px = sizes[sizes.length - 1]
+  let cut = text
+  while (measure(cut, px) > maxWidth && cut.length > 4) cut = cut.slice(0, -2) + '…'
+  return { text: cut, px }
+}
+
+/** The volume reading's lines, each at the first size that fits: the
+ *  value in the readout's face, the level and the words for a value not
+ *  read in the title's, all no smaller than the volume strip's words
+ *  shrink to (`vrVolumeStrip.ts`) but the value, a number in a fixed
+ *  pitch. */
+const VOLUME_VALUE_SIZES = [40, 36, 32] as const
+const VOLUME_LEVEL_SIZES = [34, 32, 30] as const
+const VOLUME_UNREAD_SIZES = [38, 34, 30] as const
+const MONO_FACE = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+const PROSE_FACE = 'system-ui, -apple-system, sans-serif'
+
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
   datasetTitle: string | null
@@ -114,6 +165,14 @@ export interface VrHudState {
    * which case the title keeps the full width it has today.
    */
   probeReadout?: string | null
+  /**
+   * Over the primary globe's 3D volume, what a controller's ray reads
+   * there (`docs/VOLUMETRIC_DATA_PLAN.md` Part 5, Phase 3d), in place of
+   * `probeReadout`: one cell of air's value with its level's height on a
+   * line beneath, or the words for a value that could not be read there.
+   * Null or absent while no ray reads the volume.
+   */
+  volumeReadout?: VrVolumeReadout | null
   /**
    * Short warning under the title — set while the globe shows the
    * placeholder Earth because the dataset failed to load or the
@@ -324,10 +383,33 @@ function drawCanvas(
   // under it in the accent colour. Only a data-encoded dataset ever
   // supplies one, so every existing dataset keeps the centred
   // full-height title it has today.
-  const readout = state.probeReadout
-  const notice = readout ? null : state.notice
-  ctx.fillText(title, titleCenterX, readout || notice ? h / 2 - 26 : h / 2)
-  if (readout) {
+  // A volume reading takes the slot over the surface's and the notice,
+  // as the flat globe's readout tries the volume first; with its level
+  // it is two lines, so the title lifts further.
+  const volumeReadout = state.volumeReadout ?? null
+  const readout = volumeReadout ? null : state.probeReadout
+  const notice = readout || volumeReadout ? null : state.notice
+  const volumeLines = volumeReadout && !('unavailable' in volumeReadout) ? volumeReadout : null
+  ctx.fillText(title, titleCenterX, volumeLines ? h / 2 - 56 : readout || notice || volumeReadout ? h / 2 - 26 : h / 2)
+  const fit = (text: string, sizes: readonly number[], face: string) =>
+    fitLine((t, px) => {
+      ctx.font = `500 ${px}px ${face}`
+      return ctx.measureText(t).width
+    }, text, titleMaxWidth, sizes)
+  const drawFitted = (line: { text: string; px: number }, face: string, y: number) => {
+    ctx.font = `500 ${line.px}px ${face}`
+    ctx.fillText(line.text, titleCenterX, y)
+  }
+  if (volumeLines) {
+    ctx.fillStyle = '#4da6ff' // --color-accent, as the surface's readout
+    drawFitted(fit(volumeLines.value, VOLUME_VALUE_SIZES, MONO_FACE), MONO_FACE, h / 2 + 4)
+    ctx.fillStyle = '#e8eaf0' // --color-text: the value is the number, its level says where
+    drawFitted(fit(volumeLines.level, VOLUME_LEVEL_SIZES, PROSE_FACE), PROSE_FACE, h / 2 + 58)
+  } else if (volumeReadout && 'unavailable' in volumeReadout) {
+    // Prose in the readout's colour: it stands where a value would.
+    ctx.fillStyle = '#4da6ff'
+    drawFitted(fit(volumeReadout.unavailable, VOLUME_UNREAD_SIZES, PROSE_FACE), PROSE_FACE, h / 2 + 30)
+  } else if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
     let value = readout
@@ -512,6 +594,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
         state.primaryIndex !== currentState.primaryIndex ||
         state.browseOpen !== currentState.browseOpen ||
         (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
+        !sameVolumeReadout(state.volumeReadout, currentState.volumeReadout) ||
         (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state

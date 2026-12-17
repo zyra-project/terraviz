@@ -20,7 +20,7 @@
 
 import type * as THREE from 'three'
 import { createVrScene, type VrSceneHandle, type VrDatasetTexture } from './vrScene'
-import { createVrHud, type VrHudHandle } from './vrHud'
+import { createVrHud, type VrHudHandle, type VrVolumeReadout } from './vrHud'
 import { vrNoticeEntries, type VrNoticeEntry } from './vrDataNotice'
 import type { PanelNotice } from '../ui/dataNoticeUI'
 import { createVrBrowse, type VrBrowseHandle } from './vrBrowse'
@@ -55,6 +55,7 @@ import type { VolumeBox } from '../types/volume-layout'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
 import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
+import { readVolumeAlongRays, type VrVolumePicker } from './vrVolumeReadout'
 import type { VolumeView } from './volumeView'
 import { createVrPlacement, liftedPlacementPosition, type VrPlacementHandle } from './vrPlacement'
 import {
@@ -94,9 +95,19 @@ import {
  */
 const VR_PROBE_INTERVAL_MS = 100
 
+/** What the probe last read for the HUD: the surface's value, or the
+ *  3D volume's reading (Phase 3d), at most one of them. */
+interface VrProbe {
+  readout: string | null
+  volume: VrVolumeReadout | null
+}
+const NO_PROBE: VrProbe = { readout: null, volume: null }
+
 /** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
 let vrProbeLastAt = -1
-let vrProbeLastValue: string | null = null
+let vrProbeLast: VrProbe = NO_PROBE
+/** A volume pick that threw is logged once a session. */
+let vrVolumePickLogged = false
 
 /** How often the HUD reads the notices on the globes, at most, while
  *  the primary dataset stays the same: reading them allocates, and
@@ -150,7 +161,8 @@ function resetHudNotices(): void {
 /** Forget the cached reading so a new session starts clean. */
 function resetVrProbe(): void {
   vrProbeLastAt = -1
-  vrProbeLastValue = null
+  vrProbeLast = NO_PROBE
+  vrVolumePickLogged = false
 }
 
 /**
@@ -166,13 +178,34 @@ function readVrProbe(
   interaction: VrInteractionHandle,
   ctx: VrSessionContext,
   now: number,
-): string | null {
+  volume: VrVolumePicker | null,
+  onVolumePick?: (ms: number) => void,
+): VrProbe {
   if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS) {
-    return vrProbeLastValue
+    return vrProbeLast
   }
   vrProbeLastAt = now
-  vrProbeLastValue = sampleVrProbe(interaction, ctx)
-  return vrProbeLastValue
+  // Over a volume drawn on the primary globe, its reading comes first,
+  // as the flat globe's readout tries the volume before the surface:
+  // where the ray is on the smoke, the surface under it is not what it
+  // points at.
+  if (volume) {
+    const rays = interaction.openRays()
+    const start = rays.length > 0 && onVolumePick ? performance.now() : 0
+    const reading = readVolumeAlongRays(rays, volume, (e) => {
+      if (vrVolumePickLogged) return
+      vrVolumePickLogged = true
+      logger.warn('[VR] volume readout failed (further failures not logged):', e)
+    })
+    if (start) onVolumePick?.(performance.now() - start)
+    if (reading) {
+      vrProbeLast = { readout: null, volume: reading }
+      return vrProbeLast
+    }
+  }
+  const readout = sampleVrProbe(interaction, ctx)
+  vrProbeLast = readout ? { readout, volume: null } : NO_PROBE
+  return vrProbeLast
 }
 
 /**
@@ -1632,6 +1665,10 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       }
     }
 
+    // The value under a controller's ray: the volume's, where one is
+    // drawn on the primary globe and a ray is on it, else the surface's.
+    const probe = readVrProbe(active.interaction, ctx, now, volumeShown ? volume : null, frameStats ? (ms) => frameStats?.notePick(ms) : undefined)
+
     // HUD reflects the latest app state every frame. setState is
     // internally debounced — it only redraws when a field changes.
     active.hud.setState({
@@ -1642,7 +1679,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       panelCount,
       primaryIndex: ctx.getPrimaryIndex(),
       browseOpen: active.browse.isVisible(),
-      probeReadout: readVrProbe(active.interaction, ctx, now),
+      probeReadout: probe.readout,
+      volumeReadout: probe.volume,
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
       dataNotices: hudNoticeEntries(ctx, panelCount, now),
       volume: volumeShown ? primaryVolume.strip : null,
