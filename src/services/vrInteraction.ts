@@ -178,6 +178,12 @@ export interface VrInteractionContext {
    * re-creating the interaction handle.
    */
   getAllGlobes: () => THREE.Mesh[]
+  /**
+   * Where the panels hang from: the globe's home, which stays put when
+   * the globe grows away past 1× (`vrGlobeView.ts`). A dragged tour
+   * overlay keeps its offset from here.
+   */
+  panelAnchor: THREE.Vector3
   hud: VrHudHandle
   /** In-VR dataset browse panel. */
   browse: VrBrowseHandle
@@ -1348,7 +1354,11 @@ export function createVrInteraction(
     const currentOrientation = computeTwoHandOrientation(twoHandOrientationScratch)
     // delta = current * start⁻¹, then globe = delta * globeStart
     deltaQ.copy(mode.startOrientation).invert().premultiply(currentOrientation)
-    scaleRotationAngle(deltaQ, ROTATION_SENSITIVITY)
+    // Past 1× the hands' turn is shared out over the larger globe, so a
+    // twist moves its surface past the viewer no faster than at 1×: on a
+    // 20× globe the full turn would sweep metres of it by in a wrist roll.
+    // The one-hand drag needs none, being pinned to the surface.
+    scaleRotationAngle(deltaQ, ROTATION_SENSITIVITY / Math.max(1, scale))
     ctx.globe.quaternion.copy(mode.globeStartQuat).premultiply(deltaQ)
   }
 
@@ -1726,10 +1736,10 @@ export function createVrInteraction(
         dragScratchOffset.copy(overlayDrag.initialOffsetLocal).applyQuaternion(dragScratchQuat)
         dragScratchOffset.add(dragScratchPos)
         // Now `dragScratchOffset` holds the desired panel world
-        // position. Convert to globe-relative before passing to
-        // setOverlayCustomOffset so the panel continues to track
-        // the globe if it moves in AR placement.
-        dragScratchOffset.sub(ctx.globe.position)
+        // position. Convert to relative to where the panels hang
+        // before passing to setOverlayCustomOffset so the panel
+        // continues to track the globe if it moves in AR placement.
+        dragScratchOffset.sub(ctx.panelAnchor)
         ctx.tourOverlay.setOverlayCustomOffset(overlayDrag.overlayId, dragScratchOffset)
       }
 

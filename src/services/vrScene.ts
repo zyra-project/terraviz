@@ -34,6 +34,7 @@
 import type * as THREE from 'three'
 import {
   createPhotorealEarth,
+  groundShadowOpacity,
   type PhotorealEarthHandle,
   type TextureReadiness,
   type VrDatasetTexture,
@@ -74,9 +75,15 @@ const GLOBE_POSITION_Y_LOCAL = 0
 /** Globe radius in metres. Pinch-zoom scales the mesh, this stays fixed. */
 export const GLOBE_RADIUS = 0.5
 
-/** Clamps on zoom so the globe never vanishes into the user's head or flies off. */
+/**
+ * Clamps on zoom. Past 1× the globe grows away from the viewer
+ * (`vrGlobeView.ts`), its nearest point held where 1×'s was, so 20× is
+ * a 10 m planet still about a metre off, on which a region a few
+ * degrees across fills the view. Zooming about the centre, as it all
+ * did before Phase 3c, put the surface at the viewer's head by 2.5×.
+ */
 export const MIN_GLOBE_SCALE = 0.3
-export const MAX_GLOBE_SCALE = 2.5
+export const MAX_GLOBE_SCALE = 20
 
 /** Max simultaneous globes. Quest 2 has 1-2 H.264 decoders; 4 at
  *  the 4K/8K tier will push those hard. Capped defensively; the
@@ -644,6 +651,7 @@ export function createVrScene(
         sg.mesh.scale.copy(globe.scale)
         const s = sg.mesh.scale.x
         sg.shadow.scale.set(s, s, 1)
+        sg.shadowMat.opacity = groundShadowOpacity(s)
         sg.shadow.position.set(
           sg.mesh.position.x,
           sg.mesh.position.y - GLOBE_RADIUS * s - 0.005,

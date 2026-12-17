@@ -102,6 +102,7 @@ function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {})
     scene: new THREE.Scene(),
     globe: new THREE.Mesh(),
     getAllGlobes: () => [],
+    panelAnchor: new THREE.Vector3(),
     hud,
     browse: browse as unknown as VrBrowseHandle,
     tourControls: { isVisible: () => false, mesh: new THREE.Mesh() } as unknown as VrTourControlsHandle,

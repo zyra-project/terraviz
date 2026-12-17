@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
+import {
+  createGlobeRecede,
+  FRAME_HALF_ANGLE_DEG,
+  framingScale,
+  globePoint,
+  northUpOrientation,
+  recedeDistance,
+  regionView,
+} from './vrGlobeView'
+
+const R = 0.5
+const MAX = 20
+/** The HRRR smoke test box: CONUS. */
+const CONUS = { n: 53, s: 21, w: -134, e: -60 }
+
+/** The globe and a head as the default VR scene stands them. */
+function standing(): { globe: THREE.Mesh; head: THREE.Vector3 } {
+  const globe = new THREE.Mesh()
+  globe.position.set(0, 1.3, -1.5)
+  return { globe, head: new THREE.Vector3(0, 1.65, 0) }
+}
+
+/** The distance from `head` to the nearest point of `globe`. */
+function nearest(globe: THREE.Object3D, head: THREE.Vector3): number {
+  return head.distanceTo(globe.position) - R * globe.scale.x
+}
+
+/** The angle at the eye between the line to the globe's centre and the
+ *  globe's point at `lat`, `lon` once turned by its quaternion, degrees. */
+function seenAngle(globe: THREE.Object3D, head: THREE.Vector3, lat: number, lon: number): number {
+  const p = globePoint(THREE, lat, lon).applyQuaternion(globe.quaternion).multiplyScalar(R * globe.scale.x).add(globe.position)
+  const toPoint = p.sub(head).normalize()
+  const toCentre = globe.position.clone().sub(head).normalize()
+  return (Math.acos(Math.min(1, toPoint.dot(toCentre))) * 180) / Math.PI
+}
+
+describe('recedeDistance', () => {
+  it('is nothing up to 1× and the radius grown past it', () => {
+    expect(recedeDistance(0.3, R)).toBe(0)
+    expect(recedeDistance(1, R)).toBe(0)
+    expect(recedeDistance(2, R)).toBeCloseTo(0.5)
+    expect(recedeDistance(20, R)).toBeCloseTo(9.5)
+  })
+})
+
+describe('createGlobeRecede', () => {
+  it('zooms about the centre up to 1×, as before', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    for (const s of [0.3, 0.7, 1]) {
+      globe.scale.setScalar(s)
+      recede.apply(globe, head)
+      expect(globe.position.toArray()).toEqual([0, 1.3, -1.5])
+    }
+  })
+
+  it('keeps the nearest point where it was at 1× as the globe grows', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    const atOne = nearest(globe, head)
+    for (const s of [1.5, 2.5, 10, 20]) {
+      globe.scale.setScalar(s)
+      recede.apply(globe, head)
+      expect(nearest(globe, head)).toBeCloseTo(atOne, 9)
+    }
+    // A 10 m planet, about a metre away rather than round the head.
+    expect(globe.scale.x * R).toBe(10)
+    expect(atOne).toBeCloseTo(Math.hypot(0.35, 1.5) - R, 9)
+  })
+
+  it('holds its line while larger than 1×, however the head moves', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    globe.scale.setScalar(5)
+    recede.apply(globe, head)
+    const before = globe.position.clone()
+    recede.apply(globe, new THREE.Vector3(1, 1.2, 0.5))
+    expect(globe.position.distanceTo(before)).toBe(0)
+  })
+
+  it('follows the head again only at 1× or below, where it moves nothing', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    const moved = new THREE.Vector3(1.5, 1.3, -1.5)
+    recede.apply(globe, moved)
+    // The axis turned to the new head, and the globe has not moved.
+    expect(recede.axis.x).toBeCloseTo(-1)
+    expect(globe.position.toArray()).toEqual([0, 1.3, -1.5])
+    globe.scale.setScalar(3)
+    recede.apply(globe, moved)
+    expect(globe.position.x).toBeCloseTo(-1)
+    expect(nearest(globe, moved)).toBeCloseTo(1.5 - R, 9)
+  })
+
+  it('keeps its last line for a head at the centre', () => {
+    const { globe } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, globe.position.clone())
+    expect(recede.axis.toArray()).toEqual([0, 0, -1])
+  })
+
+  it('stands the globe from a moved home', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.home.set(0.4, 0.8, -1)
+    recede.apply(globe, head)
+    expect(globe.position.toArray()).toEqual([0.4, 0.8, -1])
+  })
+
+  it('says where the centre will stand at a scale', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    const at = recede.centreAt(4, new THREE.Vector3())
+    globe.scale.setScalar(4)
+    recede.apply(globe, head)
+    expect(at.distanceTo(globe.position)).toBeCloseTo(0, 12)
+  })
+})
+
+describe('regionView', () => {
+  it('turns to the middle of the box and reaches its farthest corner', () => {
+    const v = regionView(CONUS)!
+    expect(v.lat).toBe(37)
+    expect(v.lon).toBe(-97)
+    // The southern corners are the farther: about 35.8°.
+    expect((v.halfArc * 180) / Math.PI).toBeCloseTo(35.8, 1)
+  })
+
+  it('finds the middle of a box across the antimeridian', () => {
+    const v = regionView({ n: 10, s: -10, w: 170, e: -170 })!
+    expect(v.lon).toBe(180)
+    const w = regionView({ n: 10, s: -10, w: 160, e: -170 })!
+    expect(w.lon).toBeCloseTo(175)
+    const e = regionView({ n: 10, s: -10, w: 170, e: -160 })!
+    expect(e.lon).toBeCloseTo(-175)
+    expect(e.halfArc).toBeCloseTo(w.halfArc, 12)
+  })
+
+  it('does not turn to a box a hemisphere wide or tall, or to no box', () => {
+    expect(regionView({ n: 90, s: -90, w: -180, e: 180 })).toBeNull()
+    expect(regionView({ n: 50, s: 10, w: -100, e: 80 })).toBeNull()
+    expect(regionView({ n: 60, s: -30, w: 0, e: 40 })).toBeNull()
+    expect(regionView({ n: 10, s: 10, w: 0, e: 40 })).toBeNull()
+    expect(regionView({ n: 10, s: 0, w: 180, e: -180 })).toBeNull()
+  })
+})
+
+describe('framingScale', () => {
+  const D = Math.hypot(0.35, 1.5) - R
+
+  it('frames CONUS at about the old 2.5× limit', () => {
+    expect(framingScale(regionView(CONUS)!.halfArc, D, R, MAX)).toBeCloseTo(2.5, 1)
+  })
+
+  it('reaches the 20× limit by a box about a state across', () => {
+    const colorado = regionView({ n: 41, s: 37, w: -109, e: -102 })!
+    expect(framingScale(colorado.halfArc, D, R, MAX)).toBe(MAX)
+    const wider = regionView({ n: 45, s: 33, w: -115, e: -96 })!
+    expect(framingScale(wider.halfArc, D, R, MAX)).toBeGreaterThan(5)
+    expect(framingScale(wider.halfArc, D, R, MAX)).toBeLessThan(MAX)
+  })
+
+  it('frames a region larger than the globe shows by its limb', () => {
+    // At 30° the limb fills the view on a globe as large as the distance.
+    for (const deg of [80, 130]) {
+      expect(framingScale((deg * Math.PI) / 180, D, R, MAX)).toBeCloseTo(D / R, 2)
+    }
+  })
+
+  it('stays at 1× where the limb already fills the view', () => {
+    expect(framingScale((80 * Math.PI) / 180, 0.4, R, MAX)).toBe(1)
+  })
+
+  it('frames from a short step back for a head at or in the globe', () => {
+    const a = regionView(CONUS)!.halfArc
+    expect(framingScale(a, -0.3, R, MAX)).toBe(framingScale(a, 0.25, R, MAX))
+  })
+
+  it('puts the farthest corner at the half-angle on a globe that grows away', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    const v = regionView({ n: 45, s: 33, w: -115, e: -96 })!
+    const scale = framingScale(v.halfArc, nearest(globe, head), R, MAX)
+    globe.scale.setScalar(scale)
+    recede.apply(globe, head)
+    const toward = head.clone().sub(globe.position).normalize()
+    northUpOrientation(THREE, v.lat, v.lon, toward, globe.quaternion)
+    // The middle faces the head, and the farthest corner sits at 30°.
+    expect(seenAngle(globe, head, v.lat, v.lon)).toBeCloseTo(0, 4)
+    const corners = [[45, -115], [45, -96], [33, -115], [33, -96]] as const
+    const widest = Math.max(...corners.map(([lat, lon]) => seenAngle(globe, head, lat, lon)))
+    expect(widest).toBeCloseTo(FRAME_HALF_ANGLE_DEG, 4)
+  })
+
+  it('puts the limb at the half-angle for a region past it', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    globe.scale.setScalar(framingScale((80 * Math.PI) / 180, nearest(globe, head), R, MAX))
+    recede.apply(globe, head)
+    const limb = (Math.asin((R * globe.scale.x) / head.distanceTo(globe.position)) * 180) / Math.PI
+    expect(limb).toBeCloseTo(FRAME_HALF_ANGLE_DEG, 6)
+  })
+})
+
+describe('northUpOrientation', () => {
+  const up = new THREE.Vector3(0, 1, 0)
+
+  it('turns the point to face along the direction', () => {
+    const toward = new THREE.Vector3(0.3, 0.2, 1).normalize()
+    for (const [lat, lon] of [[37, -97], [-60, 140], [0, 0], [80, 10], [-10, 180]] as const) {
+      const q = northUpOrientation(THREE, lat, lon, toward, new THREE.Quaternion())
+      const p = globePoint(THREE, lat, lon).applyQuaternion(q)
+      expect(p.distanceTo(toward)).toBeCloseTo(0, 9)
+    }
+  })
+
+  it('keeps north up the view wherever the point was', () => {
+    const toward = new THREE.Vector3(0, 0.23, 0.97).normalize()
+    // The upright direction across the view at the point.
+    const viewUp = up.clone().addScaledVector(toward, -toward.y).normalize()
+    for (const [lat, lon] of [[37, -97], [37, 90], [-45, 0], [10, 179]] as const) {
+      const q = northUpOrientation(THREE, lat, lon, toward, new THREE.Quaternion())
+      // A step north of the point lands up the view, not to either side.
+      const p = globePoint(THREE, lat, lon).applyQuaternion(q)
+      const step = globePoint(THREE, lat + 1, lon).applyQuaternion(q).sub(p).normalize()
+      expect(step.dot(viewUp)).toBeCloseTo(1, 4)
+      // The north pole leans toward world up, never under the globe.
+      expect(new THREE.Vector3(0, 1, 0).applyQuaternion(q).y).toBeGreaterThan(0)
+    }
+  })
+
+  it('needs no turn for the point that already faces the viewer', () => {
+    // 90°W faces +z at rest, north up.
+    const q = northUpOrientation(THREE, 0, -90, new THREE.Vector3(0, 0, 1), new THREE.Quaternion())
+    expect(Math.abs(q.w)).toBeCloseTo(1, 9)
+  })
+
+  it('falls back to the shortest turn when the viewer is straight above', () => {
+    const toward = new THREE.Vector3(0, 1, 0)
+    const q = northUpOrientation(THREE, 20, 30, toward, new THREE.Quaternion())
+    expect(globePoint(THREE, 20, 30).applyQuaternion(q).distanceTo(toward)).toBeCloseTo(0, 9)
+  })
+})

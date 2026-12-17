@@ -163,6 +163,17 @@ const ATMOSPHERE_SEGMENTS = 64
 const ATMOSPHERE_INTENSITY = 1.0
 
 /**
+ * How strongly the ground shadow shows under a globe at `scale`: fully
+ * up to 1×, fading out by 2×. Past 1× a VR globe grows away from the
+ * viewer (`vrGlobeView.ts`) rather than up from what it rests on, so
+ * its bottom sinks through the table or floor, and a shadow there would
+ * darken the room's passthrough far below it.
+ */
+export function groundShadowOpacity(scale: number): number {
+  return Math.min(1, Math.max(0, 2 - scale))
+}
+
+/**
  * Sun distance as a multiple of globe radius. At the VR default
  * (radius 0.5), this gives 10 — matches the original. At Orbit's
  * planetary preset (radius 4.0) it gives 80, keeping the sun
@@ -1796,10 +1807,12 @@ export function createPhotorealEarth(
 
     update() {
       // Shadow follows the globe's world position and scale so it
-      // stays anchored beneath any zoom level / placement.
+      // stays anchored beneath any zoom level / placement, and fades
+      // as the globe grows past 1×, where nothing rests on the ground.
       if (shadow) {
         shadow.scale.x = globe.scale.x
         shadow.scale.y = globe.scale.x
+        if (shadowMaterial) shadowMaterial.opacity = groundShadowOpacity(globe.scale.x)
         shadow.position.set(
           globe.position.x,
           globe.position.y - radius * globe.scale.x - 0.005,
@@ -1856,12 +1869,20 @@ export function createPhotorealEarth(
       }
 
       if (sunCoreSprite && sunGlowSprite) {
+        // Past 1× the sun stands off the grown surface by as much as it
+        // did at 1×, and grows with its distance so it keeps its size
+        // seen from the globe: at a fixed distance a 20× VR globe
+        // (`vrGlobeView.ts`) would reach it.
+        const reach = sunDistance + radius * Math.max(0, globe.scale.x - 1)
+        const grow = reach / sunDistance
         sunWorldPosScratch
           .copy(sunDirScratch)
-          .multiplyScalar(sunDistance)
+          .multiplyScalar(reach)
           .add(globe.position)
         sunCoreSprite.position.copy(sunWorldPosScratch)
         sunGlowSprite.position.copy(sunWorldPosScratch)
+        sunCoreSprite.scale.set(sunCoreScale * grow, sunCoreScale * grow, 1)
+        sunGlowSprite.scale.set(sunGlowScale * grow, sunGlowScale * grow, 1)
       }
     },
 
