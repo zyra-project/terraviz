@@ -683,7 +683,7 @@ export class VolumePass {
    * anew costs one `readPixels`.
    */
   pick(ndcX: number, ndcY: number): VolumeReadout {
-    return this.pickWith((volume, drawn, read) => pickVolumeRay(drawn.rays, ndcX, ndcY, volume, drawn.view, read))
+    return this.pickWith((volume, rays, view, read) => pickVolumeRay(rays, ndcX, ndcY, volume, view, read))
   }
 
   /**
@@ -693,13 +693,17 @@ export class VolumePass {
    * no eye's pixel. `null` where nothing is drawn, as `pick`.
    */
   pickAlong(origin: Vec3, direction: Vec3): VolumeReadout {
-    return this.pickWith((volume, drawn, read) => pickVolumeAlong(origin, direction, volume, drawn.view, read))
+    return this.pickWith((volume, _rays, view, read) => pickVolumeAlong(origin, direction, volume, view, read))
   }
 
+  /** The readout's common half: what the frame last drawn hands either
+   *  kind of ray, its rays and the view it was drawn with, read from
+   *  the timestep shown. */
   private pickWith(
     readout: (
       volume: Omit<MarchVolume, 'texels'>,
-      drawn: DrawnFrame,
+      rays: PixelRays,
+      view: DrawnFrame['view'],
       read: (rects: TexelRect[][]) => VolumeTexels | null,
     ) => VolumeReadout,
   ): VolumeReadout {
@@ -709,7 +713,7 @@ export class VolumePass {
     // volume on screen the readout could not read.
     if (this.gl.isContextLost()) return null
     const volume = { layout: spec.layout, scale: spec.scale, lut: lutBytes, levelLut }
-    return readout(volume, drawn, (rects) => atlas.readShown(rects))
+    return readout(volume, drawn.rays, drawn.view, (rects) => atlas.readShown(rects))
   }
 
   private release(): void {
