@@ -1911,31 +1911,56 @@ marches at full resolution on the same GPU as the headset's frames.
   ray first, as before. In AR the anchor and the Place button set the
   home, lifted as at 1× at most: past 1× the globe's bottom sinks
   through the table rather than the globe growing up off it, so the
-  ground shadow fades out between 1× and 2×, where it would otherwise
-  darken the passthrough far below. The sun stands off the grown
-  surface (at its fixed 10 m a 20× globe reached it) and grows with
-  its distance. A two-hand twist turns a globe past 1× less in
-  proportion, so its surface moves past the viewer no faster than at
-  1×; the one-hand drag is pinned to the surface and needed nothing.
+  ground shadow fades out between 1× and 1.25×, where it would
+  otherwise darken the passthrough far below. The sun stands off the
+  grown surface (at its fixed 10 m a 20× globe reached it) and grows
+  with its distance. A multi-globe layout's neighbours recede with the
+  primary, their spacing's growth past 1× laid across the line it
+  recedes along, so they stay side by side as seen. A two-hand twist
+  turns a globe past 1× less in proportion, so its surface moves past
+  the viewer no faster than at 1×, and is taken a frame at a time, so
+  spreading the hands with a twist held turns nothing; the one-hand
+  drag is pinned to the surface and needed nothing.
 - **Fly-to-region on load.** The first frame a new volume draws on
   the primary globe, the globe turns the box's middle to the head with
-  north up and zooms until the box's farthest corner is 30° off the
-  middle of the view, over 2.5 s with the zoom eased in its logarithm,
-  as the flat globe frames a volume on load (`frameVolume`, also
-  2.5 s). A volume already up when the session starts is flown to as
-  well. From a standing viewer CONUS (the HRRR test box) frames at
-  2.5×, and a box about a state across at the 20× limit. A box a
-  hemisphere wide or tall is not flown to, by the flat globe's
-  threshold. One larger than the globe shows is framed by its limb,
+  north up and zooms until the top of the smoke over the box's
+  farthest corner is 30° off the middle of the view, over 2.5 s with
+  the zoom eased in its logarithm, as the flat globe frames a volume
+  on load (`frameVolume`, also 2.5 s). A volume already up when the
+  session starts is flown to as well, each volume once. The smoke's
+  top, not the ground, because a tall volume on a large globe stands
+  a good way toward the eye: from a standing viewer, framing the
+  ground puts CONUS (the HRRR test box) at 2.5× and a box about a
+  state across at the 20× limit, while the fixture's smoke at the
+  default 50× heights (its 12 km top then 0.094 of the globe's radius
+  up) frames
+  CONUS at 2.09× and Colorado at about 10.2×, the smoke over the near
+  point then 0.56 m from the eye. The smoke is never framed nearer
+  than 0.25 m. A box a hemisphere wide or tall is not flown to, by the
+  flat globe's threshold (`VOLUME_WHOLE_GLOBE_DEG`, now shared with
+  it). One larger than the globe shows is framed by its limb,
   the visible disc filling those 60°, since the corner's sight line
   holds only while the corner is this side of the limb. Not during a
   tour, whose own fly-tos say where to look and which this one would
   cut short. On a CONUS globe at 2.5×, 10 km at 30× is about 6 cm, not
   the ~19 cm the note below supposed; the viewer zooms on from there.
 - **Every fly-to is north up**, a tour's too: the meridian through the
-  point runs up the view, as the flat globe's `flyTo` keeps it. Before,
-  the turn was the shortest from no turn at all, which for a point on
-  the far side from 90°W rolled the globe as far as upside down.
+  point runs up the view. The flat globe keeps whatever bearing its
+  viewer has turned it to; the VR globe has no bearing apart from its
+  whole orientation, and the turn was the shortest from no turn at
+  all, which for a point on the far side from 90°W rolled the globe as
+  far as upside down. Seen from nearly overhead (an AR globe on the
+  floor, the viewer standing over it) world up says little about
+  which way is up the view, so between 35° and 15° from vertical it
+  gives way to the view's own up.
+- **The fly-to gives way to the viewer.** A turn that would sweep a
+  large globe's surface past the eye is taken at a smaller scale, at
+  most π over the turn times 1× (a 20× globe turned half round
+  shrinks to 2× for it and grows back), as MapLibre's `flyTo` zooms
+  out over a long pan. A grab, a pinch or a stick zoom cancels a
+  fly-to, so the globe never fights the hands; the region's fly-to
+  waits while the viewer is moving the globe. A tour step waiting on a
+  cancelled fly-to goes on at once.
 - **Your head in the smoke needed no new code.** 3a's march already
   starts at the eye when the eye is inside the shell, and sees out
   through the Earth from inside it (`marchSpan`, tested in
@@ -1947,22 +1972,36 @@ marches at full resolution on the same GPU as the headset's frames.
   not drawn from inside. Since the surface stays a metre off at any
   zoom, the head is in the smoke only by stepping or leaning in, with
   the Heights factor standing the smoke that tall.
-- **Seen so far only in unit tests** (`vrGlobeView.test.ts`): the
-  nearest point held at every scale, the line held past 1×, CONUS's
-  framing, a corner at exactly 30° on a receded globe, the limb at 30°
-  for a region past it, and north up wherever the point was. Owed on
-  the Quest: the fly-to on the fixture, a zoom to 20× and back by stick
-  and by pinch, AR placement then zoom, and the head in the smoke.
-- **Telemetry:** none added or changed in code. `vr_interaction`
-  `thumbstick_zoom`'s magnitude, the log2 of the scale ratio, now
-  reaches about ±6.1 rather than ±3.1, the limits being 0.3 and 20,
-  and a `pinch` released on a globe past 1× reads fewer rad/s, since
-  the twist turns it less (both noted in `docs/ANALYTICS_QUERIES.md`). The VR `camera_settled`
-  zoom is a log of the globe's size against the distance to its
-  centre, which past 1× now barely moves, since the centre recedes as
-  the globe grows; it was never MapLibre's zoom, and a better proxy
-  (the distance to the surface) is a telemetry change for its own pull
-  request.
+- **Seen so far only in unit tests** (`vrGlobeView.test.ts`,
+  `vrInteraction.twoHand.test.ts`): the nearest point held at every
+  scale, the line held past 1×, CONUS's framing, a corner and the
+  smoke's top over one at exactly 30° on a receded globe, the limb at
+  30° for a region past it, north up wherever the point was and from
+  overhead, the fly-to's zoom schedule, the gaze read on a receded
+  globe, and a twist held while the hands spread. Owed on the Quest:
+  the fly-to on the fixture, and whether its turn and zoom are
+  comfortable; a zoom to 20× and back by stick and by pinch; AR
+  placement then zoom; the head in the smoke; and the march re-timed
+  at the framed view and at 20×, where 3a's numbers no longer hold,
+  since the composite then covers the whole eye. Expected, not a bug:
+  the base map is soft at 20×, its texture stretched over a 10 m
+  globe.
+- **Telemetry:** no event or field added. The VR `camera_settled`
+  `center_lat` / `center_lon` are now the point under the gaze: they
+  were cast against a sphere twice the globe's size, which read the
+  far side once the head was inside it, and the longitude came out as
+  90° minus the true one. `vr_interaction` `thumbstick_zoom`'s
+  magnitude, the log2 of the scale ratio, now reaches about ±6.1
+  rather than ±3.1, the limits being 0.3 and 20; a `pinch` released on
+  a globe past 1× reads fewer rad/s, since the twist turns it less;
+  and a `drag` past 1× more, since the surface stays a metre off. The
+  VR `camera_settled` zoom is a log of the globe's size against the
+  distance to its centre, which past 1× now barely moves, since the
+  centre recedes as the globe grows; it was never MapLibre's zoom, and
+  a better proxy (the distance to the surface) is a telemetry change
+  for its own pull request. All of it, with how to read rows from
+  either side of the deploy, is in `docs/ANALYTICS_QUERIES.md`;
+  `TELEMETRY_SCHEMA_VERSION` is unchanged, the maintainer's call.
 
 ### The plan's notes, and where they went
 

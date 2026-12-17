@@ -215,6 +215,12 @@ export interface VrInteractionContext {
    * `analytics/camera.ts` rate-limits the emit across 2D + VR.
    */
   onCameraSettled?: () => void
+  /**
+   * Fired as the viewer takes hold of the globe: a grab or pinch
+   * starting on it, or a thumbstick zoom starting. The host cancels any
+   * fly-to running, which would otherwise overwrite the gesture.
+   */
+  onGestureStart?: () => void
 }
 
 export interface VrInteractionHandle {
@@ -230,6 +236,9 @@ export interface VrInteractionHandle {
    * update cadence.
    */
   globeHoverUv(): { x: number; y: number } | null
+  /** Whether the viewer is moving the globe: a grab, a pinch, a spin
+   *  still coasting from one, or a thumbstick zoom. */
+  isGesturing(): boolean
   dispose(): void
 }
 
@@ -268,23 +277,22 @@ type RotationMode =
     }
   | {
       kind: 'two-hand'
-      /**
-       * Orientation of the virtual "rigid body" defined by the two
-       * controllers at gesture start. Derived from the axis between
-       * them (primary direction) + the average of each controller's
-       * up-vector projected onto the perpendicular plane. Capturing
-       * this — instead of just the axis direction — means wrist
-       * twists around the connecting axis also rotate the globe,
-       * which matches the user's mental model of "grabbing the
-       * globe with both hands".
-       */
-      startOrientation: THREE.Quaternion
       /** Distance between controllers when the two-hand gesture began. */
       startDistance: number
       /** Globe uniform scale when the two-hand gesture began. */
       startScale: number
-      /** Globe quaternion when the two-hand gesture began. */
-      globeStartQuat: THREE.Quaternion
+      /**
+       * Orientation of the virtual "rigid body" defined by the two
+       * controllers, as it stood last frame. Derived from the axis
+       * between them (primary direction) + the average of each
+       * controller's up-vector projected onto the perpendicular
+       * plane. Capturing this — instead of just the axis direction —
+       * means wrist twists around the connecting axis also rotate the
+       * globe, which matches the user's mental model of "grabbing the
+       * globe with both hands". The twist is applied a frame at a
+       * time, each turn shared out over the globe's size then.
+       */
+      prevOrientation: THREE.Quaternion
     }
   | {
       kind: 'inertia'
@@ -828,7 +836,7 @@ export function createVrInteraction(
    *
    * @param out Target quaternion to write into. Callers who need
    *   a persistent copy (e.g. `captureTwoHandMode` storing the
-   *   start orientation) pass a fresh Quaternion; per-frame
+   *   baseline) pass a fresh Quaternion; per-frame
    *   callers pass a scratch.
    */
   function computeTwoHandOrientation(out: THREE.Quaternion): THREE.Quaternion {
@@ -897,12 +905,11 @@ export function createVrInteraction(
     if (startDistance < 0.001) return { kind: 'idle' }
     return {
       kind: 'two-hand',
-      // Fresh quaternion — this is stored as the two-hand baseline
-      // and needs to survive beyond the next frame's scratch reuse.
-      startOrientation: computeTwoHandOrientation(new THREE_.Quaternion()),
       startDistance,
       startScale: ctx.globe.scale.x,
-      globeStartQuat: ctx.globe.quaternion.clone(),
+      // Fresh quaternion — this is stored as the two-hand baseline
+      // and needs to survive beyond the next frame's scratch reuse.
+      prevOrientation: computeTwoHandOrientation(new THREE_.Quaternion()),
     }
   }
 
@@ -925,6 +932,9 @@ export function createVrInteraction(
     const wasTwoHand = rotationMode.kind === 'two-hand'
     const g0 = triggersOnGlobe[0]
     const g1 = triggersOnGlobe[1]
+    // A grab starting, not one changing hands: the host's fly-to gives
+    // way to it.
+    if (!wasRotating && (g0 || g1)) ctx.onGestureStart?.()
     if (g0 && g1) {
       if (rotationMode.kind !== 'two-hand') rotationMode = captureTwoHandMode()
     } else if (g0) {
@@ -1352,14 +1362,20 @@ export function createVrInteraction(
     // up wrist rolls too.
     // Writes into scratch — no allocation, per-frame safe.
     const currentOrientation = computeTwoHandOrientation(twoHandOrientationScratch)
-    // delta = current * start⁻¹, then globe = delta * globeStart
-    deltaQ.copy(mode.startOrientation).invert().premultiply(currentOrientation)
-    // Past 1× the hands' turn is shared out over the larger globe, so a
-    // twist moves its surface past the viewer no faster than at 1×: on a
-    // 20× globe the full turn would sweep metres of it by in a wrist roll.
-    // The one-hand drag needs none, being pinned to the surface.
+    // This frame's turn of the hands, delta = current * previous⁻¹,
+    // applied to the globe as it stands. Past 1× the turn is shared out
+    // over the larger globe, so a twist moves its surface past the
+    // viewer no faster than at 1×: on a 20× globe the whole turn would
+    // sweep metres of it by in a wrist roll. A frame at a time, at that
+    // frame's size, so spreading the hands with a twist held turns
+    // nothing (scaling the whole twist since the grab by the size now
+    // unwound it as the globe grew). A one-hand drag needs none of this:
+    // its turn is the ray's sweep over the surface, which at a larger
+    // size is already a smaller angle.
+    deltaQ.copy(mode.prevOrientation).invert().premultiply(currentOrientation)
     scaleRotationAngle(deltaQ, ROTATION_SENSITIVITY / Math.max(1, scale))
-    ctx.globe.quaternion.copy(mode.globeStartQuat).premultiply(deltaQ)
+    ctx.globe.quaternion.premultiply(deltaQ)
+    mode.prevOrientation.copy(currentOrientation)
   }
 
   /**
@@ -1522,6 +1538,16 @@ export function createVrInteraction(
     // panel draws over every other panel, and its bar over all but
     // the tour strip, so a ray through one ends on it.
     let shown = hits[0]
+    // A panel before a globe, as `pickHit` orders them: the panels draw
+    // over the globes with no depth test, so a ray through one ends on
+    // it even where a globe grown past 1× (`vrGlobeView.ts`) stands in
+    // front of it.
+    const globes = ctx.getAllGlobes()
+    if (shown && globes.includes(shown.object as THREE.Mesh)) {
+      for (let h = 1; h < hits.length; h++) {
+        if (!globes.includes(hits[h].object as THREE.Mesh)) { shown = hits[h]; break }
+      }
+    }
     let onNotice = false
     let panelAt = -1
     let barAt = -1
@@ -1660,6 +1686,7 @@ export function createVrInteraction(
       // ±1 / ±2 for an order-of-magnitude change.
       if (!wasZoomingThumbstick) {
         zoomGestureStartScale = ctx.globe.scale.x
+        ctx.onGestureStart?.()
       }
       const factor = Math.pow(ZOOM_RATE_PER_SECOND, zoomAxis * deltaSeconds)
       const next = ctx.globe.scale.x * factor
@@ -1698,6 +1725,10 @@ export function createVrInteraction(
   let zoomGestureStartScale = 0
 
   return {
+    isGesturing() {
+      return rotationMode.kind !== 'idle' || wasZoomingThumbstick
+    },
+
     globeHoverUv() {
       for (const controller of controllers) {
         if (!controller) continue
@@ -1784,8 +1815,10 @@ export function createVrInteraction(
         updateThumbstickZoom(deltaSeconds)
       }
 
-      // Update the visible laser dot + ray length last so it
-      // reflects the current globe position after rotation/scale.
+      // Update the visible laser dot + ray length last. The raycast
+      // reads each globe's world matrix as the last render left it, so
+      // the dot is a frame behind a globe turning, zooming or, past 1×,
+      // receding (`vrGlobeView.ts`), which is not visible at 72 Hz.
       // The try/catch is defensive — the grabbed-globe guard in
       // updateSingle and the stable-array design of
       // ctx.getAllGlobes() should prevent raycast errors, but a

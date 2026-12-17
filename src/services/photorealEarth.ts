@@ -164,13 +164,14 @@ const ATMOSPHERE_INTENSITY = 1.0
 
 /**
  * How strongly the ground shadow shows under a globe at `scale`: fully
- * up to 1×, fading out by 2×. Past 1× a VR globe grows away from the
+ * up to 1×, gone by 1.25×. Past 1× a VR globe grows away from the
  * viewer (`vrGlobeView.ts`) rather than up from what it rests on, so
- * its bottom sinks through the table or floor, and a shadow there would
- * darken the room's passthrough far below it.
+ * its bottom sinks through the table or floor (some 15 cm by 1.25×),
+ * and a shadow there shows through the room's passthrough, which hides
+ * nothing behind a surface.
  */
 export function groundShadowOpacity(scale: number): number {
-  return Math.min(1, Math.max(0, 2 - scale))
+  return Math.min(1, Math.max(0, (1.25 - scale) / 0.25))
 }
 
 /**
@@ -1808,11 +1809,14 @@ export function createPhotorealEarth(
     update() {
       // Shadow follows the globe's world position and scale so it
       // stays anchored beneath any zoom level / placement, and fades
-      // as the globe grows past 1×, where nothing rests on the ground.
+      // as the globe grows past 1×, where it rests on nothing.
       if (shadow) {
         shadow.scale.x = globe.scale.x
         shadow.scale.y = globe.scale.x
-        if (shadowMaterial) shadowMaterial.opacity = groundShadowOpacity(globe.scale.x)
+        const opacity = groundShadowOpacity(globe.scale.x)
+        if (shadowMaterial) shadowMaterial.opacity = opacity
+        // Not drawn once gone: a 30 m plane at 20×, filled per eye.
+        shadow.visible = opacity > 0
         shadow.position.set(
           globe.position.x,
           globe.position.y - radius * globe.scale.x - 0.005,

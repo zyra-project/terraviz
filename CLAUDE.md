@@ -596,7 +596,9 @@ matters for correctness:
 
 1. Hit-test (placement, AR only)
 2. Anchor-pose sync (AR only — writes the globe's home, `vrGlobeView.ts`)
-3. Dataset texture swap (idempotent no-op in steady state)
+3. Dataset texture swap (idempotent no-op in steady state), then the
+   primary's volume poll, which starts the region's fly-to the first
+   frame a new volume draws and no gesture is under way
 4. HUD state update (debounced)
 5. Interaction update (rotation, zoom, inertia), then any fly-to
    step, then the globe stood from its home for its zoom (past 1× it

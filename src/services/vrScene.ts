@@ -148,8 +148,14 @@ export interface VrSceneHandle {
    * sun direction + atmosphere/shadow sync, then propagates the
    * primary's position/rotation/scale to every secondary globe so
    * the arc stays locked.
+   *
+   * `recedeAxis` is the line from the viewer through the globe's
+   * home (`GlobeRecede.axis`, `vrGlobeView.ts`). Past 1× the arc's
+   * growth is laid across it, so the globes stay side by side as
+   * seen rather than one swinging toward the viewer. Omitted, the
+   * last one given is kept (world −z before any).
    */
-  update(): void
+  update(recedeAxis?: THREE.Vector3): void
   /** Release every GPU resource. Safe to call multiple times. */
   dispose(): void
 }
@@ -454,14 +460,22 @@ export function createVrScene(
   /**
    * Reposition secondaries relative to the primary's current
    * position. When the primary moves (user placed the globe on an
-   * AR surface, or an anchor-pose sync wrote into globe.position),
-   * the arc must translate with it so the whole layout stays in
-   * view together. Called every frame from update().
+   * AR surface, an anchor-pose sync moved its home, or it receded
+   * as it grew past 1×), the arc must translate with it so the
+   * whole layout stays in view together. Called every frame from
+   * update().
    *
    * Offset = arc-slot-(i+1) − arc-slot-0 in the nominal layout
    * (both read from GLOBE_POSITION-relative coords). Scaled by the
    * primary's uniform scale so pinch-zoomed globes widen/narrow
-   * their inter-globe gap to match.
+   * their inter-globe gap to match. Up to 1× the offset lies along
+   * world x, as it always has; the growth past 1× is turned to lie
+   * across the recede axis. Laid along world x, a globe placed off
+   * to one side would send its neighbour 24 m along a line with a
+   * component toward the viewer at 20×, close enough to swallow
+   * the head. Only the growth turns, so nothing moves at 1× or
+   * below, where the axis follows the head and would swing the
+   * arc as the viewer walks around it.
    *
    * Note: primary stays at its current world position. The arc is
    * laid out RELATIVE to that position, so on a 1→2 transition
@@ -472,17 +486,34 @@ export function createVrScene(
    * unanchored VR. Centering is follow-up polish.
    */
   const syncSecondaryPositionsScratch = new THREE_.Vector3()
+  /** Unit horizontal direction across the recede axis (axis × up). */
+  const arcAcross = { x: 1, z: 0 }
+  function setArcAcross(axis: THREE.Vector3): void {
+    const x = -axis.z
+    const z = axis.x
+    const len = Math.hypot(x, z)
+    // Straight up or down: no across, keep the last.
+    if (len < 1e-6) return
+    arcAcross.x = x / len
+    arcAcross.z = z / len
+  }
   function syncSecondaryPositions(): void {
     if (secondaries.length === 0) return
     const total = 1 + secondaries.length
     const pos0 = arcPosition(0, total)
     const s = globe.scale.x
+    const held = Math.min(1, s)
+    const grown = Math.max(0, s - 1)
     for (let i = 0; i < secondaries.length; i++) {
       const pos = arcPosition(i + 1, total)
+      const dx = pos.x - pos0.x
+      const dy = pos.y - pos0.y
+      const dz = pos.z - pos0.z
+      // World x turned onto `arcAcross` (a yaw), for the growth only.
       syncSecondaryPositionsScratch.set(
-        (pos.x - pos0.x) * s,
-        (pos.y - pos0.y) * s,
-        (pos.z - pos0.z) * s,
+        dx * held + (dx * arcAcross.x - dz * arcAcross.z) * grown,
+        dy * s,
+        dz * held + (dx * arcAcross.z + dz * arcAcross.x) * grown,
       )
       syncSecondaryPositionsScratch.add(globe.position)
       secondaries[i].mesh.position.copy(syncSecondaryPositionsScratch)
@@ -517,10 +548,11 @@ export function createVrScene(
       // even in steady state.
       //
       // Critically: we DO NOT reposition the primary globe here.
-      // globe.position is written by the AR anchor-pose sync and by
-      // pinch-zoom-driven placement adjustments — those writes are
-      // authoritative, and a per-frame reset to GLOBE_POSITION would
-      // snap the globe back to its nominal spot every frame.
+      // globe.position is written each frame by vrSession from the
+      // globe's home (placement or the AR anchor-pose sync) and its
+      // zoom (`vrGlobeView.ts`) — those writes are authoritative,
+      // and a per-frame reset to GLOBE_POSITION would snap the globe
+      // back to its nominal spot every frame.
       if (secondaries.length === neededSecondaries) return
       while (secondaries.length < neededSecondaries) {
         const sg = createSecondaryGlobe()
@@ -623,12 +655,13 @@ export function createVrScene(
       for (const sg of secondaries) sg.borders.setVisible(visible)
     },
 
-    update() {
+    update(recedeAxis) {
+      if (recedeAxis) setArcAcross(recedeAxis)
       // Factory handles: sun direction refresh (throttled), atmosphere
       // / cloud / shadow follow, sun sprite position, sun light
-      // position. All of it tracks `globe.position` + `globe.scale`
-      // which we preserve (grab-rotate writes to `globe.quaternion`,
-      // not position).
+      // position. All of it tracks `globe.position` + `globe.scale`,
+      // which vrSession has already written for this frame (the
+      // recede past 1×); grab-rotate writes only `globe.quaternion`.
       earth.update()
 
       // Primary borders shell tracks the primary globe's transform.
@@ -652,6 +685,7 @@ export function createVrScene(
         const s = sg.mesh.scale.x
         sg.shadow.scale.set(s, s, 1)
         sg.shadowMat.opacity = groundShadowOpacity(s)
+        sg.shadow.visible = sg.shadowMat.opacity > 0
         sg.shadow.position.set(
           sg.mesh.position.x,
           sg.mesh.position.y - GLOBE_RADIUS * s - 0.005,

@@ -38,7 +38,7 @@
  */
 
 import type * as THREE from 'three'
-import { boxWidthDeg, type VolumeBox } from '../types/volume-layout'
+import { boxWidthDeg, VOLUME_WHOLE_GLOBE_DEG, type VolumeBox } from '../types/volume-layout'
 
 /**
  * How far into the view a region is framed: from the middle of the
@@ -49,19 +49,12 @@ import { boxWidthDeg, type VolumeBox } from '../types/volume-layout'
 export const FRAME_HALF_ANGLE_DEG = 30
 
 /**
- * A box this wide or tall, or more, is a hemisphere's worth, and the
- * globe does not fly to it: there is no one side of the globe to face.
- * The flat globe's threshold for framing by tilt alone
- * (`VOLUME_WHOLE_GLOBE_DEG` in `mapRenderer.ts`); keep the two equal.
+ * The nearest a fly-to brings the smoke, in metres from the eye, and
+ * the least distance the framing takes the viewer to be from the
+ * globe's surface: a head at or inside the 1× globe has no distance to
+ * frame from, and frames as if from this short step back.
  */
-export const WHOLE_GLOBE_DEG = { width: 180, height: 90 } as const
-
-/**
- * The nearest the framing takes the viewer to be, in metres from the
- * globe's surface. A head at or inside the 1× globe has no distance to
- * frame from; this stands in, and frames as if from a short step back.
- */
-const MIN_NEAR_DISTANCE_M = 0.25
+export const MIN_NEAR_DISTANCE_M = 0.25
 
 const RAD = Math.PI / 180
 
@@ -90,6 +83,13 @@ export interface GlobeRecede {
    * position.
    */
   apply(globe: THREE.Object3D, head: THREE.Vector3): void
+  /**
+   * Turn the axis to `head` whatever the scale: for a placement, which
+   * moves the home at once, so a globe larger than 1× recedes from
+   * where the viewer now stands rather than along a line that may now
+   * run toward them.
+   */
+  aim(head: THREE.Vector3): void
   /** Where the globe's centre will stand at `scale` along the axis as
    *  it is now, written into `out`. */
   centreAt(scale: number, out: THREE.Vector3): THREE.Vector3
@@ -121,6 +121,11 @@ export function createGlobeRecede(
       }
       globe.position.copy(homeV).addScaledVector(axis, recedeDistance(scale, radius))
     },
+    aim(head) {
+      toHome.copy(homeV).sub(head)
+      const length = toHome.length()
+      if (length > 1e-3) axis.copy(toHome).divideScalar(length)
+    },
     centreAt(scale, out) {
       return out.copy(homeV).addScaledVector(axis, recedeDistance(scale, radius))
     },
@@ -150,16 +155,18 @@ function centralAngle(lat1: number, lon1: number, lat2: number, lon2: number): n
 /**
  * Where the globe turns for a volume's `box` (`w > e` crosses the
  * antimeridian), or `null` for a box with no one side of the globe to
- * face: one {@link WHOLE_GLOBE_DEG} wide or tall, or no box at all.
+ * face: one `VOLUME_WHOLE_GLOBE_DEG` wide or tall, as the flat globe's
+ * `frameVolume` judges it, or no box at all.
  */
 export function regionView(box: VolumeBox): RegionView | null {
   const width = boxWidthDeg(box)
   const height = box.n - box.s
   if (!(width > 0) || !(height > 0)) return null
-  if (width >= WHOLE_GLOBE_DEG.width || height >= WHOLE_GLOBE_DEG.height) return null
+  if (width >= VOLUME_WHOLE_GLOBE_DEG.width || height >= VOLUME_WHOLE_GLOBE_DEG.height) return null
   const lat = (box.n + box.s) / 2
+  // Into (−180, 180]: a box's edges may be written from −360 to 360.
   let lon = box.w + width / 2
-  if (lon > 180) lon -= 360
+  lon -= 360 * Math.ceil((lon - 180) / 360)
   const east = box.w + width
   const halfArc = Math.max(
     centralAngle(lat, lon, box.n, box.w),
@@ -175,36 +182,46 @@ export function regionView(box: VolumeBox): RegionView | null {
  * nearest point fills `halfAngleDeg` of the view, seen from
  * `nearDistance` metres in front of that point, for a globe of `radius`
  * metres at 1× that grows away from the viewer (so the distance holds at
- * every scale); between 1 and `max`.
+ * every scale); between 1 and `max`. What is framed is the region at
+ * `shellTop` times the globe's radius (the top of a volume's smoke,
+ * `shellTopRadius`), which a tall volume on a large globe brings a good
+ * way toward the eye; 1 frames the ground.
  *
- * On a globe of radius `r` whose near point is `D` away, a corner `a`
- * round from the near point is seen at
- * `atan(r sin a / (D + r (1 - cos a)))` from the line to that point,
- * which grows with `r`. Set to the half-angle `θ` and solved, it gives
- * `r = D tan θ / (sin a - tan θ (1 - cos a))`, infinite where that is not
- * positive. That holds while the corner is this side of the limb, which
- * it is on globes up to `D cos a / (1 - cos a)`; past it the region's
- * farthest visible point is the limb, seen at `asin(r / (D + r))`, at the
- * half-angle on a globe of `D sin θ / (1 - sin θ)`. So a region larger
- * than the globe shows is framed by its limb: the whole visible disc
- * filling the view, as near as the region can.
+ * On a globe of radius `r` whose near point is `D` away, the top `k`
+ * over a corner `a` round from the near point is seen at
+ * `atan(k r sin a / (D + r (1 - k cos a)))` from the line to that
+ * point, which grows with `r`. Set to the half-angle `θ` and solved, it
+ * gives `r = D tan θ / (k sin a - tan θ (1 - k cos a))`, infinite where
+ * that is not positive. That holds while the corner is this side of the
+ * top's limb, which it is on globes up to `D cos a / (k - cos a)`; past
+ * it the region's farthest visible point is that limb, seen at
+ * `asin(k r / (D + r))`, at the half-angle on a globe of
+ * `D sin θ / (k - sin θ)`. So a region larger than the globe shows is
+ * framed by its limb: the whole visible disc filling the view, as near
+ * as the region can. Last, the top over the near point stays
+ * {@link MIN_NEAR_DISTANCE_M} from the eye, on globes up to
+ * `(D - min) / (k - 1)`: a tall volume on a small region is otherwise
+ * framed with the smoke at the viewer's face.
  */
 export function framingScale(
   halfArc: number,
   nearDistance: number,
   radius: number,
   max: number,
+  shellTop = 1,
   halfAngleDeg = FRAME_HALF_ANGLE_DEG,
 ): number {
   const tan = Math.tan(halfAngleDeg * RAD)
   const sin = Math.sin(halfAngleDeg * RAD)
+  const k = Math.max(1, shellTop)
   const d = Math.max(MIN_NEAR_DISTANCE_M, nearDistance)
   const cosA = Math.cos(halfArc)
-  const denominator = Math.sin(halfArc) - tan * (1 - cosA)
+  const denominator = k * Math.sin(halfArc) - tan * (1 - k * cosA)
   const atCorner = denominator > 0 ? (d * tan) / denominator : Infinity
-  const cornerShows = cosA <= 0 ? 0 : 1 - cosA > 1e-12 ? (d * cosA) / (1 - cosA) : Infinity
-  const atLimb = (d * sin) / (1 - sin)
-  const r = Math.max(atLimb, Math.min(atCorner, cornerShows))
+  const cornerShows = cosA <= 0 ? 0 : k - cosA > 1e-12 ? (d * cosA) / (k - cosA) : Infinity
+  const atLimb = (d * sin) / (k - sin)
+  const clear = k > 1 ? (d - MIN_NEAR_DISTANCE_M) / (k - 1) : Infinity
+  const r = Math.min(clear, Math.max(atLimb, Math.min(atCorner, cornerShows)))
   return Math.min(max, Math.max(1, r / radius))
 }
 
@@ -219,15 +236,25 @@ export function globePoint(THREE_: typeof THREE, lat: number, lon: number, out =
   return out.set(Math.cos(phi) * Math.cos(lambda), Math.sin(phi), -Math.cos(phi) * Math.sin(lambda))
 }
 
+/** Above this, the viewer is so nearly over the globe (or under it)
+ *  that world up says little about which way is up their view, and the
+ *  view's own up takes over (cosine of the angle from vertical). */
+const OVERHEAD_FROM = Math.cos(35 * RAD)
+const OVERHEAD_FULL = Math.cos(15 * RAD)
+
 /**
  * The orientation that turns the globe's point at `lat`, `lon` to face
  * along `toward` (a unit vector from the globe's centre to the viewer)
  * with north up: the meridian through the point runs up the viewer's
  * view, toward world up. Written into `out`.
  *
- * Where `toward` is straight up or down, "up the view" has no
- * direction, and the turn is the shortest from no turn at all, as
- * `flyToOnGlobe` always turned before Phase 3c.
+ * Seen from nearly overhead (an AR globe on the floor with the viewer
+ * standing over it), world up runs almost along `toward` and its
+ * remainder swings round as the head crosses the centre, so between 35°
+ * and 15° from vertical it gives way to `viewUp`, the up of the
+ * viewer's view, where one is given. Straight overhead with none, "up
+ * the view" has no direction, and the turn is the shortest from no turn
+ * at all, as `flyToOnGlobe` always turned before Phase 3c.
  */
 export function northUpOrientation(
   THREE_: typeof THREE,
@@ -235,19 +262,107 @@ export function northUpOrientation(
   lon: number,
   toward: THREE.Vector3,
   out: THREE.Quaternion,
+  viewUp?: THREE.Vector3,
 ): THREE.Quaternion {
   const point = globePoint(THREE_, lat, lon)
+  const dir = toward.clone().normalize()
   // North along the surface at the point: the derivative in latitude.
   const phi = lat * RAD
   const lambda = lon * RAD
   const north = new THREE_.Vector3(-Math.sin(phi) * Math.cos(lambda), Math.cos(phi), Math.sin(phi) * Math.sin(lambda))
-  // World up, less its part along `toward`.
-  const up = new THREE_.Vector3(0, 1, 0).addScaledVector(toward, -toward.y)
-  if (up.lengthSq() < 1e-8) return out.setFromUnitVectors(point, toward)
+  // Up across the view: world up, giving way to the view's own overhead.
+  const up = new THREE_.Vector3(0, 1, 0)
+  if (viewUp) {
+    const overhead = Math.abs(dir.y)
+    const w = overhead <= OVERHEAD_FROM ? 0 : overhead >= OVERHEAD_FULL ? 1 : (overhead - OVERHEAD_FROM) / (OVERHEAD_FULL - OVERHEAD_FROM)
+    up.multiplyScalar(1 - w).addScaledVector(viewUp, w)
+  }
+  // Less its part along `toward`.
+  up.addScaledVector(dir, -up.dot(dir))
+  if (up.lengthSq() < 1e-8) return out.setFromUnitVectors(point, dir)
   up.normalize()
   // The rotation that takes the frame (point, north, point × north) to
   // (toward, up, toward × up): the second, times the first transposed.
   const local = new THREE_.Matrix4().makeBasis(point, north, new THREE_.Vector3().crossVectors(point, north)).transpose()
-  const world = new THREE_.Matrix4().makeBasis(toward, up, new THREE_.Vector3().crossVectors(toward, up))
+  const world = new THREE_.Matrix4().makeBasis(dir, up, new THREE_.Vector3().crossVectors(dir, up))
   return out.setFromRotationMatrix(world.multiply(local))
+}
+
+/**
+ * How far a fly-to lets the globe's surface sweep past the viewer while
+ * it turns: what a 1× globe's sweeps in half a turn. A turn of `turn`
+ * radians at scale `s` sweeps `s` times as far as at 1×, a metre-off
+ * blur at 20×, so the globe turns at no more than `π / turn` times 1×
+ * (and never below 1×, nor above where it starts or ends): the scale
+ * the fly-to passes through, which MapLibre's `flyTo` does the same way
+ * by zooming out over a long pan.
+ */
+export function flyToVia(from: number, to: number, turn: number): number {
+  const low = Math.min(from, to)
+  if (!(turn > 1e-6)) return low
+  return Math.min(low, Math.max(1, Math.PI / turn))
+}
+
+/** Ease in and out, cubic: MapLibre's `flyTo` pacing. */
+function ease(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t))
+
+/** A fly-to's zoom: from, the scale it turns at, and to. */
+export interface FlyToZoom {
+  from: number
+  via: number
+  to: number
+}
+
+/**
+ * Where a fly-to stands at `t` (0 to 1 over its duration): how far
+ * through its turn (eased, 0 to 1) and at what scale. With nothing to
+ * zoom, the turn takes the whole flight. Otherwise the globe first
+ * shrinks to `via` (over the first 0.4, if it is larger), turns (from
+ * 0.2, or the start, to 0.8, or the end), and grows to `to` (over the
+ * last 0.4, if that is larger), so the turn happens mostly at `via`.
+ * Each zoom is eased in its logarithm, so each doubling takes as long
+ * as the last.
+ */
+export function flyToStep(t: number, zoom: FlyToZoom): { turn: number; scale: number } {
+  const time = clamp01(t)
+  const out = zoom.from > zoom.via
+  const into = zoom.to > zoom.via
+  if (!out && !into) return { turn: ease(time), scale: zoom.via }
+  const turnFrom = out ? 0.2 : 0
+  const turnTo = into ? 0.8 : 1
+  const turn = ease(clamp01((time - turnFrom) / (turnTo - turnFrom)))
+  let scale = zoom.via
+  if (out && time < 0.4) scale = zoom.from * Math.pow(zoom.via / zoom.from, ease(time / 0.4))
+  else if (into && time > 0.6) scale = zoom.via * Math.pow(zoom.to / zoom.via, ease((time - 0.6) / 0.4))
+  return { turn, scale }
+}
+
+/**
+ * The point on the globe along a ray (`origin`, unit `direction`), in
+ * degrees, for `camera_settled`'s gaze: `null` when the ray misses it,
+ * or starts inside it, where the first point it meets is not one the
+ * eye sees. `radius` is the globe's at 1×.
+ */
+export function gazeOnGlobe(
+  THREE_: typeof THREE,
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  globe: THREE.Object3D,
+  radius: number,
+): { lat: number; lon: number } | null {
+  const centre = globe.getWorldPosition(new THREE_.Vector3())
+  const r = radius * globe.scale.x
+  if (origin.distanceTo(centre) <= r) return null
+  const hit = new THREE_.Ray(origin, direction).intersectSphere(new THREE_.Sphere(centre, r), new THREE_.Vector3())
+  if (!hit) return null
+  // Into the globe's own frame, its turn undone.
+  const local = hit.sub(centre).divideScalar(r).applyQuaternion(globe.quaternion.clone().invert())
+  return {
+    lat: (Math.asin(Math.max(-1, Math.min(1, local.y))) * 180) / Math.PI,
+    lon: (Math.atan2(-local.z, local.x) * 180) / Math.PI,
+  }
 }
