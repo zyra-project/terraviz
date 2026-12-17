@@ -110,6 +110,8 @@ let vrProbeLastAt = -1
 let vrProbeLast: VrProbe = NO_PROBE
 /** The volume's reading as the bar holds it (`holdVolumeReadout`). */
 let vrVolumeHeld: HeldVolumeReadout = NOTHING_HELD
+/** Whether the last read had a volume to read. */
+let vrProbeHadVolume = false
 /** A volume pick that threw is logged once a session. */
 let vrVolumePickLogged = false
 
@@ -167,6 +169,7 @@ function resetVrProbe(): void {
   vrProbeLastAt = -1
   vrProbeLast = NO_PROBE
   vrVolumeHeld = NOTHING_HELD
+  vrProbeHadVolume = false
   vrVolumePickLogged = false
 }
 
@@ -184,12 +187,16 @@ function readVrProbe(
   ctx: VrSessionContext,
   now: number,
   volume: VrVolumePicker | null,
+  keepReading: boolean,
   onVolumePick?: (ms: number) => void,
 ): VrProbe {
-  if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS) {
+  // At once when a volume comes or goes, so its bar is never drawn
+  // empty, nor kept on the last one's reading, until the next tick.
+  if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS && (volume !== null) === vrProbeHadVolume) {
     return vrProbeLast
   }
   vrProbeLastAt = now
+  vrProbeHadVolume = volume !== null
   if (!volume) {
     vrVolumeHeld = NOTHING_HELD
     const readout = sampleVrProbe(ctx, interaction.globeHoverUv())
@@ -207,11 +214,13 @@ function readVrProbe(
     if (vrVolumePickLogged) return
     vrVolumePickLogged = true
     logger.warn('[VR] volume readout failed (further failures not logged):', e)
-  })
+  }, keepReading)
   if (start) onVolumePick?.(performance.now() - start)
   vrVolumeHeld = probe.held
   vrProbeLast = {
-    readout: probe.live ? null : sampleVrProbe(ctx, interaction.openGlobeUv()),
+    // Not while the bar shows a reading, held or not: two numbers from
+    // two layers, in one face and colour, would not say which is which.
+    readout: probe.showing ? null : sampleVrProbe(ctx, interaction.openGlobeUv()),
     volume: probe.bar,
   }
   return vrProbeLast
@@ -1675,7 +1684,14 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
 
     // The value under a controller's ray: the volume's, where one is
     // drawn on the primary globe and a ray is on it, else the surface's.
-    const probe = readVrProbe(active.interaction, ctx, now, volumeShown ? volume : null, frameStats ? (ms) => frameStats?.notePick(ms) : undefined)
+    const probe = readVrProbe(
+      active.interaction,
+      ctx,
+      now,
+      volumeShown ? volume : null,
+      active.hud.volumeReadingAimed(),
+      frameStats ? (ms) => frameStats?.notePick(ms) : undefined,
+    )
 
     // HUD reflects the latest app state every frame. setState is
     // internally debounced — it only redraws when a field changes.

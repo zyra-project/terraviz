@@ -339,15 +339,14 @@ describe('the reading bar (Phase 3d)', () => {
     return strip
   }
 
-  it('draws the value over its level, neither under 44 px', () => {
+  it('draws the value over its level, both well over Meta\'s minimum', () => {
     const strip = shown()
     strip.setReading(READING)
     const value = text.find(t => t.text === '42 ug m-3')!
     const level = text.find(t => t.text === '2.5 km above ground')!
     expect(value.y).toBeLessThan(level.y)
-    expect(value.font).toContain('52px')
-    expect(value.font).toContain('monospace')
-    expect(level.font).toContain('44px')
+    expect(value.font).toBe('600 56px ui-monospace, SFMono-Regular, Menlo, monospace')
+    expect(level.font).toContain('600 52px')
     // Neither narrowed: both fit the bar.
     expect(value.maxWidth).toBeUndefined()
     expect(level.maxWidth).toBeUndefined()
@@ -361,8 +360,30 @@ describe('the reading bar (Phase 3d)', () => {
     const level = text.find(t => t.text.startsWith('about'))!
     // The whole line, at the smallest size, squeezed to the bar's width.
     expect(level.text).toBe(long)
-    expect(level.font).toContain('44px')
-    expect(level.maxWidth).toBe(1000)
+    expect(level.font).toContain('48px')
+    expect(level.maxWidth).toBe(996)
+  })
+
+  it('wraps long words for a value not read, or the hint, onto a second line before narrowing them', () => {
+    const strip = shown()
+    const hint = 'Point at the 3D layer to read its value'
+    perChar = 30
+    strip.setReading({ hint })
+    expect(text).toHaveLength(2)
+    expect(text.map(t => t.text).join(' ')).toBe(hint)
+    for (const line of text) {
+      expect(line.font).toContain('48px')
+      expect(line.maxWidth).toBeUndefined()
+    }
+    expect(text[0].y).toBeLessThan(text[1].y)
+    // Far too long even for two: still two lines, still all of it,
+    // narrowed rather than cut.
+    text = []
+    perChar = 80
+    strip.setReading({ unavailable: hint })
+    expect(text).toHaveLength(2)
+    expect(text.map(t => t.text).join(' ')).toBe(hint)
+    expect(text.every(t => t.maxWidth === 996)).toBe(true)
   })
 
   it('draws the hint dimmed and the words for a value not read in the readout colour, one line each', () => {
@@ -375,8 +396,8 @@ describe('the reading bar (Phase 3d)', () => {
     const unread = text[1]
     expect(hint.y).toBe(unread.y)
     expect(hint.style).not.toBe(unread.style)
-    expect(hint.font).toContain('44px')
-    expect(unread.font).toContain('48px')
+    expect(hint.font).toContain('600 52px')
+    expect(unread.font).toContain('600 52px')
   })
 
   it('redraws only when the reading changes, and the controls not at all', () => {

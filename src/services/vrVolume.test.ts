@@ -202,7 +202,8 @@ describe('readableGlobeRay', () => {
     // In front of the globe, and in the smoke just over its surface.
     expect(readableGlobeRay(world, RADIUS, from(1.5), toCentre)).toEqual(globeFrameRay(world, RADIUS, from(1.5), toCentre))
     expect(readableGlobeRay(world, RADIUS, from(1.01), toCentre)).not.toBeNull()
-    // A controller reached into the planet, aimed out through the far side.
+    // A controller reached into the planet: refused aimed in, toward the
+    // far side, and aimed back out through the near side alike.
     expect(readableGlobeRay(world, RADIUS, from(0.74), toCentre)).toBeNull()
     expect(readableGlobeRay(world, RADIUS, from(0.74), [0, 0, 1])).toBeNull()
     // And a globe scaled to nothing, as `globeFrameRay`.

@@ -53,13 +53,17 @@
  * for a value that could not be read, or, while no ray reads anything,
  * a dimmed hint to point at the smoke. It is always there while the
  * strip is, so nothing above it moves as a ray crosses the smoke's edge
- * and the HUD's title keeps its place. Its text is 44 px at the least,
- * Meta's 14 sp minimum (0.875 degrees) from a standing eye 1.7 m away,
- * and the value 52 px when it fits, which a reading always does across
- * the bar's 1000 px; a line that would not fit even at its smallest is
- * narrowed by the canvas rather than cut. The bar takes a ray as the
- * strip does, so a press on it does nothing rather than grab a globe
- * hidden behind it, and its own ray reads nothing.
+ * and the HUD's title keeps its place. Its text is 48 px at the least,
+ * above Meta's 14 sp minimum (0.875 degrees, about 44 px from a standing
+ * eye 1.7 m away) and near its 18 sp comfortable size, at weight 600;
+ * the value is 56 px when it fits, which a reading does across the
+ * bar's 1000 px. The words for a value not read, and the hint, wrap to
+ * a second line before they shrink further; a line that would not fit
+ * even then is narrowed by the canvas rather than cut. The bar takes a
+ * ray as the strip does, so a press on it does nothing rather than grab
+ * a globe hidden behind it, the thumbstick there does nothing either,
+ * and its own ray reads nothing. A ray on the bar keeps the reading up
+ * (`holdVolumeReadout`), since a viewer may point at what they read.
  */
 
 import type * as THREE from 'three'
@@ -362,25 +366,32 @@ function drawVolumeStrip(
 }
 
 /** The reading bar's canvas: the HUD's width, two lines of text high.
- *  8.4 cm. */
-const READ_H = 144
-/** Its lines' sizes, largest first: never under 44 px, Meta's 14 sp
- *  minimum at the HUD's distance. The value is a number in a fixed
- *  pitch, so a size larger. */
-const READ_VALUE_SIZES: readonly number[] = [52, 48, 44]
-const READ_PROSE_SIZES: readonly number[] = [48, 44]
-/** The level under the value, and the hint: both stay at 44 px. */
-const READ_LEVEL_SIZES: readonly number[] = [44]
-const READ_PAD = 12
+ *  9.4 cm. */
+const READ_H = 160
+/** Its lines' sizes, largest first. The smallest, 48 px, is above
+ *  Meta's 14 sp minimum at the HUD's distance (about 44 px) and near its
+ *  18 sp comfortable size, since the level says where the value is and
+ *  is not a footnote; the value, a number in a fixed pitch, larger. */
+const READ_VALUE_SIZES: readonly number[] = [56, 52, 48]
+const READ_LEVEL_SIZES: readonly number[] = [52, 48]
+/** The words for a value not read, and the hint: one line, or two at
+ *  the smallest size. */
+const READ_PROSE_SIZES: readonly number[] = [52, 48]
+const READ_PAD = 14
+/** Heavier than the strip's words: the canvas is drawn at about twice
+ *  the pixels the headset gives it, and thin strokes fade first. */
+const READ_WEIGHT = 600
+const READ_LINE = 1.15
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
 const PROSE = 'system-ui, -apple-system, sans-serif'
-/** The hint: the text colour, dimmed, at 7.9:1 on the bar. */
+/** The hint: the text colour, dimmed, 6:1 or better on the bar over
+ *  dark space or bright passthrough. */
 const HINT = 'rgba(232, 234, 240, 0.7)'
 
 /**
  * The largest of `sizes` (pixels, largest first) at which `measure`
  * finds `text` no wider than `maxWidth`, or the smallest, with `fits`
- * false, where none is: the caller then narrows the line to the width
+ * false, where none is: the caller then wraps or narrows the line
  * rather than cut it, since the end of a reading is its units or its
  * height.
  */
@@ -394,6 +405,27 @@ export function fitReadingLine(
     if (measure(text, px) <= maxWidth) return { px, fits: true }
   }
   return { px: sizes[sizes.length - 1], fits: false }
+}
+
+/**
+ * `text` in at most two lines, broken where the language allows
+ * (`wrapNoticeText`): as many as fit `maxWidth` by `measure`, or, past
+ * two, two as even as the breaks allow, which the caller narrows to the
+ * width. Nothing is dropped.
+ */
+export function readingLines(measure: (text: string) => number, text: string, maxWidth: number): string[] {
+  const shim = { measureText: (t: string) => ({ width: measure(t) }) } as unknown as CanvasRenderingContext2D
+  const lines = wrapNoticeText(shim, text, maxWidth)
+  if (lines.length <= 2) return lines
+  // The narrowest width that wraps it in two, by halving.
+  let lo = maxWidth
+  let hi = measure(text)
+  for (let i = 0; i < 16 && hi - lo > 1; i++) {
+    const mid = (lo + hi) / 2
+    if (wrapNoticeText(shim, text, mid).length <= 2) hi = mid
+    else lo = mid
+  }
+  return wrapNoticeText(shim, text, hi)
 }
 
 /** Draw the reading bar: its lines centred, each at the first size
@@ -412,27 +444,37 @@ function drawVolumeReading(ctx: CanvasRenderingContext2D, reading: VrVolumeReado
   ctx.textBaseline = 'middle'
   ;(ctx as CanvasRenderingContext2D & { direction?: string }).direction = rtl ? 'rtl' : 'ltr'
   const room = w - 2 * READ_PAD
-  const line = (text: string, sizes: readonly number[], face: string, colour: string, y: number) => {
-    const fit = fitReadingLine((t, px) => {
-      ctx.font = `500 ${px}px ${face}`
-      return ctx.measureText(t).width
-    }, text, room, sizes)
-    ctx.font = `500 ${fit.px}px ${face}`
-    ctx.fillStyle = colour
-    if (fit.fits) ctx.fillText(text, w / 2, y)
+  const measureAt = (face: string) => (t: string, px: number) => {
+    ctx.font = `${READ_WEIGHT} ${px}px ${face}`
+    return ctx.measureText(t).width
+  }
+  /** One line at `y`, narrowed rather than cut where even the smallest
+   *  size is too wide. */
+  const draw = (text: string, px: number, face: string, y: number) => {
+    ctx.font = `${READ_WEIGHT} ${px}px ${face}`
+    if (ctx.measureText(text).width <= room) ctx.fillText(text, w / 2, y)
     else ctx.fillText(text, w / 2, y, room)
   }
   if ('value' in reading) {
     // The number in the readout's colour, as the surface's is; its
     // level in the text's, beneath: the value says what, the level where.
-    line(reading.value, READ_VALUE_SIZES, MONO, ACCENT, READ_PAD + 32)
-    line(reading.level, READ_LEVEL_SIZES, PROSE, '#e8eaf0', h - READ_PAD - 28)
-  } else if ('unavailable' in reading) {
-    // Prose in the readout's colour: it stands where a value would.
-    line(reading.unavailable, READ_PROSE_SIZES, PROSE, ACCENT, h / 2)
-  } else {
-    line(reading.hint, READ_LEVEL_SIZES, PROSE, HINT, h / 2)
+    ctx.fillStyle = ACCENT
+    draw(reading.value, fitReadingLine(measureAt(MONO), reading.value, room, READ_VALUE_SIZES).px, MONO, READ_PAD + 32)
+    ctx.fillStyle = '#e8eaf0' // --color-text
+    draw(reading.level, fitReadingLine(measureAt(PROSE), reading.level, room, READ_LEVEL_SIZES).px, PROSE, h - READ_PAD - 30)
+    return
   }
+  // Prose: the words for a value not read in the readout's colour, as
+  // they stand where a value would; the hint dimmed. One line, or two
+  // at the smallest size.
+  const text = 'unavailable' in reading ? reading.unavailable : reading.hint
+  ctx.fillStyle = 'unavailable' in reading ? ACCENT : HINT
+  const measure = measureAt(PROSE)
+  const fit = fitReadingLine(measure, text, room, READ_PROSE_SIZES)
+  const lines = fit.fits ? [text] : readingLines(t => measure(t, fit.px), text, room)
+  const lineH = fit.px * READ_LINE
+  const top = h / 2 - ((lines.length - 1) * lineH) / 2
+  lines.forEach((line, i) => draw(line, fit.px, PROSE, top + i * lineH))
 }
 
 export interface VrVolumeStripHandle {

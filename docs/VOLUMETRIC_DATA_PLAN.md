@@ -2033,7 +2033,10 @@ marches at full resolution on the same GPU as the headset's frames.
   so its ray counts as open, and the march's rule that a camera inside
   the shell sees out would read smoke on the far side, through the
   planet. `readableGlobeRay` refuses a ray that starts inside the
-  Earth; one that starts in the smoke over it still reads.
+  Earth, aimed in or back out alike; one that starts in the smoke over
+  it still reads. Starting such a ray where it leaves the sphere would
+  read outward too; a hand is rarely in there, since the grown globe's
+  near side stays a metre off.
 - **Which rays.** `vrInteraction`'s `openRays`: each controller whose
   ray's dot ends on the primary globe, or on nothing (smoke stands past
   the limb, where a ray meets no mesh), in controller order, as the
@@ -2056,30 +2059,43 @@ marches at full resolution on the same GPU as the headset's frames.
   Section 508 review: the title's column is a third of the HUD wide
   with a video loaded, which every volume will have once Phase 4d plays
   them, so its lines had to shrink to 30-40 px, under Meta's 14 sp text
-  minimum (0.875 degrees, 44 px at the HUD's distance from a standing
-  eye), and still be cut; and the title jumped between three heights as
-  a ray crossed the smoke's edge, hiding the data-missing notice. So
-  the reading has a bar of its own on the volume strip
+  minimum (0.875 degrees, about 44 px at the HUD's distance from a
+  standing eye), and still be cut; and the title jumped between three
+  heights as a ray crossed the smoke's edge, hiding the data-missing
+  notice. So the reading has a bar of its own on the volume strip
   (`vrVolumeStrip.ts`), above the controls, the HUD's full width and
-  8.4 cm tall: the value at 52 px in the readout's face over its level's
-  height ("2.5 km above ground", `formatVolumeLevel`) at 44 px in the
-  text's; or the flat globe's "3D value not available here" at 48; or,
-  while no ray reads anything, a dimmed "Point at the 3D layer to read
-  its value". The bar is there whenever the strip is, so nothing moves
-  as a ray crosses the smoke's edge, and the HUD's title column is as it
-  was before 3d. A line too long for the bar even at 44 px is narrowed
-  by the canvas, never cut. The bar stops a ray as the strip does: a
-  press on it does nothing, rather than grab a globe hidden behind it,
-  and the thumbstick there zooms, as on the HUD. The AR Place button
-  and the notice's text panel rise above it with the strip.
+  9.4 cm tall, its text at weight 600: the value at 56 px in the
+  readout's face over its level's height ("2.5 km above ground",
+  `formatVolumeLevel`) at 52 px in the text's; or the flat globe's "3D
+  value not available here" at 52; or, while no ray reads anything, a
+  dimmed "Point at the 3D layer to read its value". Nothing is under
+  48 px, near Meta's 18 sp comfortable size, since the level says where
+  the value is. The words for a value not read and the hint wrap to a
+  second line at 48 px before anything is narrowed, and a line too long
+  even then is narrowed by the canvas, never cut. The bar is there
+  whenever the strip is, so nothing above it moves as a ray crosses the
+  smoke's edge, and the HUD's title stays lifted while the strip shows,
+  so it holds still too; otherwise the title's column is as it was
+  before 3d, the notice included. The bar stops a ray as the strip
+  does: a press on it does nothing rather than grab a globe hidden
+  behind it, and the thumbstick there does nothing either, neither a
+  zoom of that globe nor a step of a half the ray is not on. The AR
+  Place button and the notice's text panel rise above it with the
+  strip.
 - **No place.** The flat readout begins with the cell's coordinates;
   in a headset the ray points at the cell, and the surface's readout
   there is a value alone.
-- **Held for a moment.** A reading stays up 450 ms after the rays stop
-  reading anything (`holdVolumeReadout`), so a hand drifting off a
-  wisp, or sweeping across thin smoke, does not flash the bar between a
-  value and the hint at 10 Hz; a new reading replaces it at once. The
-  surface's readout reads again as soon as the volume does not.
+- **Held, and kept while pointed at.** A reading stays up 450 ms after
+  the rays stop reading anything (`holdVolumeReadout`; to the readout's
+  next 10 Hz tick, so 450 to 550 ms), so a hand drifting off a wisp, or
+  sweeping across thin smoke, does not flash the bar between a value
+  and the hint; a new reading replaces it at once. A ray on the bar
+  itself keeps the reading for as long as it stays there, since a
+  viewer may point at what they read (WCAG's content on hover, in a
+  headset). The surface's readout returns to the HUD only once the bar
+  has nothing to show, so two numbers from two layers, in one face and
+  colour, never stand at once. A volume coming or going is read at
+  once, not at the next tick, so the bar is never drawn empty.
 - **A laser, not a line of sight.** The cell read is the one that shows
   most along the controller's ray, which is not the eye's: aimed from
   the hip at a plume, the ray can meet its side where the eye sees its
@@ -2096,10 +2112,16 @@ marches at full resolution on the same GPU as the headset's frames.
   the readout's wall-clock time, median and longest of the last 20, so
   the Quest pass can see whether a sweep across the smoke costs frames.
 - **Telemetry:** none added; the readout emits nothing in 2D or VR.
-- **Left for later**, from the accessibility review: pinning a reading
-  so it can be read without holding the aim; a haptic tick when the ray
-  first reads the smoke; and mipmaps on the HUD's own canvas, which the
-  strip and its bar have and the HUD (since before 3d) does not.
+- **Left for later**, from the accessibility reviews: a pinned reading
+  marked as such (a ray on the bar keeps it, unmarked); a haptic tick
+  when the ray first reads the smoke; preferring the hand that last
+  pressed or moved where both rays read a cell (the first controller's
+  wins now, so an idle hand's ray across the smoke can take over);
+  scaling the HUD, strip and bar with distance where an AR placement
+  stands them past 1.7 m (the HUD's text has never scaled); value lines
+  that do not shift sideways as the digits change; and mipmaps on the
+  HUD's own canvas, which the strip and its bar have and the HUD (since
+  before 3d) does not.
 - **Checked** in vitest: a pixel's ray and `pickVolumeAlong` agree;
   the controller's ray against a camera there; nothing read behind a
   ray's start, along a ray with no direction, or from inside the Earth;
@@ -2107,11 +2129,20 @@ marches at full resolution on the same GPU as the headset's frames.
   `globeClipMatrix`'s eye and a point of smoke; the open rays and the
   globe's point under them, on the globe, on nothing, on the HUD's blank
   middle, on a secondary globe and with no pose; the rays' priority, the
-  hold and the hint; the bar's sizes, its narrowing, its redraws, its
-  place above the controls and the ray it stops; and the `?vrStats`
-  readout line. Owed on the Quest: a sweep across the fixture's smoke
-  with `?vrStats`, the bar's legibility at the HUD's distance, and
-  whether the dot below the cell read confuses.
+  hold, the keep while aimed at and the hint; the bar's sizes, its
+  wrapping and narrowing, its redraws, its place above the controls,
+  the ray, press and thumbstick it stops (against a globe behind it),
+  and the title held still; and the `?vrStats` readout line. Owed on
+  the Quest: a sweep across the fixture's smoke with `?vrStats`; the
+  bar's legibility at the HUD's distance on Quest 2 and 3, and the
+  monospace face Quest Browser falls back to (it has no `ui-monospace`)
+  with its weight and its µ; how much AR passthrough shows through the
+  bar; whether the dot below the cell read confuses; and whether the
+  stack hides smoke someone wants to read, since at 1× the bar's top
+  stands about 0.40 m below the globe's centre (0.15 m nearer the
+  viewer) and the globe's bottom at 0.50, so it covers the lowest few
+  degrees of the disc and stops rays there. If it does, lower the HUD
+  by the bar while the strip shows.
 
 ### The plan's notes, and where they went
 

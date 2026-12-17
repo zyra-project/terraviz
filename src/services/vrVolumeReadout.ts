@@ -37,12 +37,17 @@
  * the caller's `onError` and reads as not available.
  *
  * **Held, briefly** (`holdVolumeReadout`). A reading stays up for
- * `VOLUME_READOUT_HOLD_MS` after the rays stop reading anything, so a
- * hand that drifts off a wisp, or sweeps across thin smoke, does not
- * flash the bar between a value and the hint at the readout's 10 Hz;
- * a new reading replaces it at once. While nothing has been read for
- * that long, the bar shows a hint to point at the smoke
- * (`volumeReadoutHint`).
+ * `VOLUME_READOUT_HOLD_MS` after the rays stop reading anything (to the
+ * readout's next 10 Hz tick, so 450 to 550 ms), so a hand that drifts
+ * off a wisp, or sweeps across thin smoke, does not flash the bar
+ * between a value and the hint; a new reading replaces it at once. A
+ * ray on the bar itself keeps it up for as long as it stays there,
+ * since a viewer may point at what they are reading, as content stays
+ * while a pointer is over it. While nothing has been read for that
+ * long, the bar shows a hint to point at the smoke
+ * (`volumeReadoutHint`), and only then does the surface's readout
+ * return to the HUD, so two numbers from two layers never stand at
+ * once.
  */
 
 import type * as THREE from 'three'
@@ -99,10 +104,12 @@ export const NOTHING_HELD: HeldVolumeReadout = Object.freeze({ shown: null, read
 /**
  * What the bar shows at `now` (milliseconds) after reading `next`: a
  * reading at once, and none only `VOLUME_READOUT_HOLD_MS` after the last
- * one was read.
+ * one was read. With `keep` (a ray on the bar), what is held stays, and
+ * its time runs from now.
  */
-export function holdVolumeReadout(held: HeldVolumeReadout, next: VrVolumeReadout | null, now: number): HeldVolumeReadout {
+export function holdVolumeReadout(held: HeldVolumeReadout, next: VrVolumeReadout | null, now: number, keep = false): HeldVolumeReadout {
   if (next) return { shown: next, readAt: now }
+  if (held.shown && keep) return { shown: held.shown, readAt: now }
   if (held.shown && now - held.readAt < VOLUME_READOUT_HOLD_MS) return held
   return held.shown ? { shown: null, readAt: held.readAt } : held
 }
@@ -116,16 +123,17 @@ export function volumeReadoutHint(): VrVolumeReadout {
 export interface VolumeProbe {
   /** What the bar holds now, for the next read. */
   held: HeldVolumeReadout
-  /** Whether a ray reads the volume this time, held readings aside: the
-   *  surface's readout stands only while none does. */
-  live: boolean
+  /** Whether the bar shows a reading, read now or held: the surface's
+   *  readout stands only while it does not. */
+  showing: boolean
   /** What the bar shows: the reading held, or the hint. */
   bar: VrVolumeReadout
 }
 
 /**
  * Read the volume along `rays` at `now` for the bar, holding what was
- * last read (`holdVolumeReadout`) and showing the hint while nothing is.
+ * last read (`holdVolumeReadout`, kept while `keep`: a ray on the bar)
+ * and showing the hint while nothing is.
  */
 export function probeVolume(
   held: HeldVolumeReadout,
@@ -133,8 +141,9 @@ export function probeVolume(
   volume: VrVolumePicker,
   now: number,
   onError: (e: unknown) => void,
+  keep = false,
 ): VolumeProbe {
   const reading = readVolumeAlongRays(rays, volume, onError)
-  const next = holdVolumeReadout(held, reading, now)
-  return { held: next, live: reading !== null, bar: next.shown ?? volumeReadoutHint() }
+  const next = holdVolumeReadout(held, reading, now, keep)
+  return { held: next, showing: next.shown !== null, bar: next.shown ?? volumeReadoutHint() }
 }

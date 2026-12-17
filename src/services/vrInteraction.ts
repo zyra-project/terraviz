@@ -564,8 +564,11 @@ export function createVrInteraction(
   /** Per-controller "ray is currently on the browse panel" — drives thumbstick scroll. */
   const rayOnBrowse: boolean[] = [false, false]
   /** Per-controller: the half of the volume strip its ray is on, if
-   *  any — the thumbstick then steps that half (`vrVolumeStrip.ts`). */
-  const rayOnVolume: Array<VrVolumeControlGroup | null> = [null, null]
+   *  any — the thumbstick then steps that half (`vrVolumeStrip.ts`) —
+   *  or `'none'` on the strip's reading bar, where it does nothing:
+   *  not a zoom of the globe the bar hides, nor a step of a half the
+   *  ray is not on. */
+  const rayOnVolume: Array<VrVolumeControlGroup | 'none' | null> = [null, null]
   /** Per-controller: when its thumbstick last stepped the volume, and
    *  which way, so a held stick repeats at `VOLUME_STEP_REPEAT_MS` and
    *  a stick back at rest re-arms at once. */
@@ -573,10 +576,11 @@ export function createVrInteraction(
   const volumeStepDir: number[] = [0, 0]
   /** Per-controller: what its thumbstick's push is for, decided when the
    *  stick leaves rest and kept until it returns: a half of the volume
-   *  strip, a scroll of the browse panel, or a zoom. A ray that drifts
-   *  onto the strip mid-zoom must not step the volume, nor one that
-   *  slips off it mid-step zoom the globe; null at rest. */
-  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | null> = [null, null]
+   *  strip, a scroll of the browse panel, a zoom, or nothing (on the
+   *  strip's reading bar). A ray that drifts onto the strip mid-zoom
+   *  must not step the volume, nor one that slips off it mid-step zoom
+   *  the globe; null at rest. */
+  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | 'none' | null> = [null, null]
   /** A controller's thumbstick's Y, as Quest controllers report it. */
   const stickY = (i: number) => {
     const gp = inputSources[i]?.gamepad
@@ -1660,7 +1664,7 @@ export function createVrInteraction(
     }
     rayOnBrowse[i] = onBrowse
     // The volume strip takes the thumbstick for the half the ray is on.
-    rayOnVolume[i] = onVolume ? ctx.hud.volumeGroupAt(onVolume) : null
+    rayOnVolume[i] = onVolume ? ctx.hud.volumeGroupAt(onVolume) ?? 'none' : null
     return { shown, onVolume }
   }
 
@@ -1734,6 +1738,7 @@ export function createVrInteraction(
         } catch { /* last frame's target stands */ }
       }
       const push = (stickPush[i] ??= rayOnVolume[i] ?? (rayOnBrowse[i] ? 'browse' : 'zoom'))
+      if (push === 'none') continue
       if (push === 'browse') {
         // The browse panel takes the Y axis to scroll instead of zoom.
         if (rayOnBrowse[i] && Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y

@@ -125,17 +125,33 @@ describe('holdVolumeReadout', () => {
 })
 
 describe('probeVolume', () => {
-  it('shows what the rays read, and says it is live so the surface gives way', () => {
+  it('shows what the rays read, and says so, so the surface gives way', () => {
     const p = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: CELL }), 0, () => {})
-    expect(p.live).toBe(true)
+    expect(p.showing).toBe(true)
     expect(p.bar).toEqual({ value: '42 ug m-3', level: '2.5 km above ground' })
   })
 
-  it('holds a reading the rays have just left, while the surface reads again', () => {
+  it('holds a reading the rays have just left, and the surface waits until it goes', () => {
     const first = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: CELL }), 0, () => {})
     const next = probeVolume(first.held, [ray(0)], picker({}), 100, () => {})
-    expect(next.live).toBe(false)
+    expect(next.showing).toBe(true)
     expect(next.bar).toEqual(first.bar)
+    const gone = probeVolume(next.held, [ray(0)], picker({}), VOLUME_READOUT_HOLD_MS, () => {})
+    expect(gone.showing).toBe(false)
+    expect(gone.bar).toEqual(volumeReadoutHint())
+  })
+
+  it('keeps the reading while a ray is on the bar, however long, and holds it after', () => {
+    let p = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: CELL }), 0, () => {})
+    for (let t = 100; t <= 5000; t += 100) {
+      p = probeVolume(p.held, [], picker({}), t, () => {}, true)
+      expect(p.bar).toEqual({ value: '42 ug m-3', level: '2.5 km above ground' })
+    }
+    // Off the bar, the usual hold from there.
+    expect(probeVolume(p.held, [], picker({}), 5000 + VOLUME_READOUT_HOLD_MS - 1, () => {}).showing).toBe(true)
+    expect(probeVolume(p.held, [], picker({}), 5000 + VOLUME_READOUT_HOLD_MS, () => {}).showing).toBe(false)
+    // And on the bar with nothing held, the hint stays the hint.
+    expect(probeVolume(NOTHING_HELD, [], picker({}), 0, () => {}, true).bar).toEqual(volumeReadoutHint())
   })
 
   it('shows the hint while nothing has been read for a moment, or at all', () => {

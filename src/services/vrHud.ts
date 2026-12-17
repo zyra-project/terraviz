@@ -189,6 +189,10 @@ export interface VrHudHandle {
   /** Light the volume strip's buttons under these hits, one per ray on
    *  `volumeTargets`. */
   hoverVolume(hits: ReadonlyArray<VrVolumeHit>): void
+  /** Whether a ray was on the strip's reading bar as of the last
+   *  `hoverVolume`: the session then keeps the reading up, since a
+   *  viewer may point at it to read it (`holdVolumeReadout`). */
+  volumeReadingAimed(): boolean
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -197,7 +201,7 @@ export interface VrHudHandle {
    *  margin: move what sits under the HUD down by this. 0 with no bar. */
   noticeBarDrop(): number
   /** How far the volume strip rises above the HUD's top edge, with its
-   *  gap: 0 while it is hidden. What the session puts above the HUD (the
+   *  reading bar and their gaps: 0 while it is hidden. What the session puts above the HUD (the
    *  AR Place button) moves up by as much. */
   stripRise(): number
   /** Keeps the text panel's bottom edge at least `y` metres above the
@@ -340,11 +344,12 @@ function drawCanvas(
   // under it in the accent colour. Only a data-encoded dataset ever
   // supplies one, so every existing dataset keeps the centred
   // full-height title it has today. A 3D volume's reading has a bar of
-  // its own on the volume strip (`vrVolumeStrip.ts`), so this column
-  // never moves for it.
+  // its own on the volume strip (`vrVolumeStrip.ts`); while the strip
+  // shows, the title stays lifted, so it holds still as a ray crossing
+  // the smoke's edge hands the readout between the bar and this line.
   const readout = state.probeReadout
   const notice = readout ? null : state.notice
-  ctx.fillText(title, titleCenterX, readout || notice ? h / 2 - 26 : h / 2)
+  ctx.fillText(title, titleCenterX, readout || notice || state.volume ? h / 2 - 26 : h / 2)
   if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
@@ -477,6 +482,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
   const volumeStrip = createVrVolumeStrip(THREE_, HUD_HEIGHT)
   const volumeTargetList: THREE.Mesh[] = []
   const hoverUvs: Array<{ x: number; y: number }> = []
+  let readingAimed = false
   mesh.add(volumeStrip.mesh)
   /** The floor the session asked for (`setNoticePanelFloor`), before the
    *  strip raises it. */
@@ -532,6 +538,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
         state.primaryIndex !== currentState.primaryIndex ||
         state.browseOpen !== currentState.browseOpen ||
         (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
+        Boolean(state.volume) !== Boolean(currentState.volume) ||
         (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state
@@ -590,9 +597,15 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
     hoverVolume(hits) {
       // Refilled, not allocated: this runs every XR frame.
       hoverUvs.length = 0
-      for (const hit of hits) if (hit.object === volumeStrip.mesh && hit.uv) hoverUvs.push(hit.uv)
+      readingAimed = false
+      for (const hit of hits) {
+        if (hit.object === volumeStrip.readingMesh) readingAimed = true
+        else if (hit.object === volumeStrip.mesh && hit.uv) hoverUvs.push(hit.uv)
+      }
       volumeStrip.setHover(hoverUvs)
     },
+
+    volumeReadingAimed: () => readingAimed && volumeStrip.mesh.visible,
 
     toggleNotice() {
       dataNotice.toggle()

@@ -74,7 +74,7 @@ const BASE: VrHudState = {
 /** Every wording already met, so the panel opens only when pressed. */
 const ALL_SEEN: SeenMemory = { has: () => true, mark: () => {} }
 
-function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {}) {
+function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory; globeBehind?: boolean } = {}) {
   const controllers = [new THREE.Group(), new THREE.Group()]
   // The thumbstick, as a Quest controller reports it: axes 2 and 3.
   const axes = [0, 0, 0, 0]
@@ -101,10 +101,17 @@ function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {})
     ? { isVisible: () => true, mesh: browseMesh, hitTest: () => ({ kind: 'close' }) }
     : { isVisible: () => false, mesh: new THREE.Mesh() }
 
+  // A globe behind the HUD and above it, as a session stands one, where
+  // a ray through the volume strip's reading bar would meet it.
+  const globe = options.globeBehind
+    ? new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 16), new THREE.MeshBasicMaterial())
+    : new THREE.Mesh()
+  globe.position.set(0, 0.3, -2.5)
+  globe.updateMatrixWorld(true)
   const ctx: VrInteractionContext = {
     scene: new THREE.Scene(),
-    globe: new THREE.Mesh(),
-    getAllGlobes: () => [],
+    globe,
+    getAllGlobes: () => (options.globeBehind ? [globe] : []),
     panelAnchor: new THREE.Vector3(),
     hud,
     browse: browse as unknown as VrBrowseHandle,
@@ -140,6 +147,7 @@ function harness(options: { browseOverPanel?: boolean; seen?: SeenMemory } = {})
     actions,
     axes,
     interaction,
+    controller: controllers[0],
     globe: ctx.globe,
     aimAt,
     /** Press and release where the controller aims. */
@@ -298,6 +306,7 @@ describe('VR HUD volume reading bar (Phase 3d)', () => {
     const hud = createVrHud(THREE)
     hud.setState({ ...BASE, probeReadout: '3 kg m-2' })
     const titleWas = written.find(w => w.text === 'HRRR Smoke')!.y
+    hud.setState({ ...BASE, probeReadout: '3 kg m-2', volume: LABEL })
     written = []
     hud.setState({ ...BASE, probeReadout: '3 kg m-2', volume: LABEL, volumeReadout: READING })
     const value = written.find(w => w.text === READING.value)!
@@ -305,18 +314,36 @@ describe('VR HUD volume reading bar (Phase 3d)', () => {
     expect(value.y).toBeLessThan(level.y)
     // The number in the readout's fixed pitch, the height in prose, and
     // neither under Meta's 14 sp minimum at the HUD's distance.
-    expect(value.font).toContain('52px')
+    expect(value.font).toContain('56px')
     expect(value.font).toContain('monospace')
-    expect(level.font).toContain('44px')
+    expect(level.font).toContain('52px')
     expect(level.font).not.toContain('monospace')
-    // Only the HUD's own state moves its title, and the bar is the
-    // strip's: the HUD did not redraw for it.
+    // The bar is the strip's: the HUD did not redraw for the reading.
     expect(written.some(w => w.text === 'HRRR Smoke')).toBe(false)
     written = []
     hud.setState({ ...BASE, notice: 'Data not loaded', volume: LABEL, volumeReadout: { unavailable: '3D value not available here' } })
     expect(written.find(w => w.text === 'HRRR Smoke')!.y).toBe(titleWas)
     expect(written.some(w => w.text === 'Data not loaded')).toBe(true)
     expect(written.some(w => w.text === '3D value not available here')).toBe(true)
+  })
+
+  it('keeps the title still while the strip shows, as a ray hands the readout between the bar and the HUD', () => {
+    const hud = createVrHud(THREE)
+    const titleAt = (state: VrHudState) => {
+      written = []
+      hud.setState(state)
+      return written.find(w => w.text === 'HRRR Smoke')?.y
+    }
+    const centred = titleAt(BASE)
+    const lifted = titleAt({ ...BASE, probeReadout: '3 kg m-2' })
+    expect(lifted).toBeLessThan(centred!)
+    // With a volume, lifted whether or not the surface reads.
+    expect(titleAt({ ...BASE, volume: LABEL, volumeReadout: READING })).toBe(lifted)
+    expect(titleAt({ ...BASE, volume: LABEL, volumeReadout: { hint: 'h' }, probeReadout: '3 kg m-2' })).toBe(lifted)
+    // No redraw at all when only the surface's readout comes and goes there.
+    expect(titleAt({ ...BASE, volume: LABEL, volumeReadout: { hint: 'h' }, probeReadout: '3 kg m-2' })).toBeUndefined()
+    // And centred again once the volume goes.
+    expect(titleAt(BASE)).toBe(centred)
   })
 
   it('stands above the controls whenever they show, and takes the strip up with it', () => {
@@ -327,8 +354,8 @@ describe('VR HUD volume reading bar (Phase 3d)', () => {
     const barH = (bar(hud).geometry as THREE.PlaneGeometry).parameters.height
     expect(bar(hud).parent).toBe(strip)
     expect(bar(hud).position.y - barH / 2).toBeGreaterThan(stripH / 2)
-    // 8.4 cm, two lines of at least 44 px.
-    expect(barH).toBeCloseTo(144 / (1024 / 0.6), 9)
+    // 9.4 cm, two lines of at least 48 px.
+    expect(barH).toBeCloseTo(160 / (1024 / 0.6), 9)
     expect(hud.stripRise()).toBeCloseTo(strip.position.y + bar(hud).position.y + barH / 2 - 0.15 / 2, 9)
     expect(hud.volumeTargets()).toEqual([strip, bar(hud)])
     hud.setState({ ...BASE, volume: null, volumeReadout: READING })
@@ -350,20 +377,58 @@ describe('VR HUD volume reading bar (Phase 3d)', () => {
     expect(clears).toBe(before + 3)
   })
 
-  it('stops a ray: a press on it does nothing, the stick zooms, and the ray reads nothing', () => {
-    const h = harness()
+  it('stops a ray: a press on it grabs nothing, the stick does nothing, and the ray reads nothing', () => {
+    const h = harness({ globeBehind: true })
     h.hud.setState({ ...BASE, volume: LABEL, volumeReadout: READING })
-    h.tap(bar(h.hud))
-    expect(h.actions).toEqual([])
-    h.interaction.update(1 / 72)
+    const frame = () => h.interaction.update(1 / 72)
+    const start = () => h.controller.dispatchEvent({ type: 'selectstart' } as never)
+    const end = () => h.controller.dispatchEvent({ type: 'selectend' } as never)
+    const pushStick = () => {
+      h.axes[3] = 0
+      frame()
+      h.axes[3] = -1
+      frame()
+      frame()
+    }
+    // Over the bar, the globe stands behind it.
+    const onBar = bar(h.hud).getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0.013, 0.007, 0))
+    const offPanels = new THREE.Vector3(0, 0.75, -2.5)
+    // Off every panel, on the globe: open, grabbed by a press, zoomed by
+    // the stick.
+    h.aimAt(offPanels)
+    frame()
+    expect(h.interaction.openRays()).toHaveLength(1)
+    start()
+    expect(h.interaction.isHolding()).toBe(true)
+    end()
+    pushStick()
+    const zoomed = h.globe.scale.x
+    expect(zoomed).not.toBe(1)
+    // On the bar: none of that.
+    h.aimAt(onBar)
+    h.axes[3] = 0
+    frame()
     expect(h.interaction.openRays()).toHaveLength(0)
+    start()
+    expect(h.interaction.isHolding()).toBe(false)
+    end()
+    pushStick()
+    expect(h.globe.scale.x).toBe(zoomed)
+    expect(h.actions).toEqual([])
     const hit = { object: bar(h.hud), uv: { x: 0.13, y: 0.5 } }
     expect(h.hud.hitTestVolume(hit)).toBeNull()
     expect(h.hud.volumeGroupAt(hit)).toBeNull()
-    // Off every panel, the same ray is open.
+  })
+
+  it('says when a ray is on the bar, so the session keeps the reading up', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: LABEL, volumeReadout: READING })
+    h.aimAt(bar(h.hud).getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0.013, 0.007, 0)))
+    h.interaction.update(1 / 72)
+    expect(h.hud.volumeReadingAimed()).toBe(true)
     h.aimAt(new THREE.Vector3(0, 2, -1))
     h.interaction.update(1 / 72)
-    expect(h.interaction.openRays()).toHaveLength(1)
+    expect(h.hud.volumeReadingAimed()).toBe(false)
   })
 })
 
