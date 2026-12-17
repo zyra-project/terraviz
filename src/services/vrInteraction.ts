@@ -133,6 +133,14 @@ const ZOOM_RATE_PER_SECOND = 2.5
  * 2.0 still feels slow, try 3.0; if it overshoots, drop to 1.5.
  */
 const ROTATION_SENSITIVITY = 2.0
+/**
+ * How far the hands may turn from a two-hand grab's start before the
+ * start is re-taken (the turn so far kept): a quarter turn, well short
+ * of the half turn where a quaternion's short way round flips sides.
+ * Below it a twist is measured from the start, so hands brought back
+ * bring the globe back.
+ */
+const TWIST_REANCHOR_RAD = Math.PI / 2
 
 /**
  * Inertia parameters — match the 2D MapLibre "flick the globe and it
@@ -1383,6 +1391,12 @@ export function createVrInteraction(
     // started bring the globe back too (a turn re-applied a frame at a
     // time, magnified, would leave it turned after a wrist circle).
     deltaQ.copy(mode.startOrientation).invert().premultiply(currentOrientation)
+    // The hands' turn since the start, before it is scaled: a
+    // quaternion reads it the short way round, so a turn past 180°
+    // flips to the other side, which a factor of 2 maps back to the
+    // same globe turn but any other factor does not (at 4×, hands
+    // going from 179° to 181° would swing the globe 179°).
+    const handTurn = 2 * Math.acos(Math.min(1, Math.abs(deltaQ.w)))
     scaleRotationAngle(deltaQ, mode.twistFactor)
     ctx.globe.quaternion.copy(mode.globeStartQuat).premultiply(deltaQ)
     // Past 1× the turn is shared out over the larger globe, so a twist
@@ -1396,8 +1410,10 @@ export function createVrInteraction(
     // larger size is already a smaller angle. Compared with a margin:
     // the hands' distance carries rounding from frame to frame, and
     // re-anchoring on that alone would make every twist path-dependent.
+    // The start is also re-taken once the hands have turned a quarter
+    // turn from it, so the turn read never nears 180°, where it flips.
     const factor = twistFactorAt(scale)
-    if (Math.abs(factor - mode.twistFactor) > 1e-9 * mode.twistFactor) {
+    if (Math.abs(factor - mode.twistFactor) > 1e-9 * mode.twistFactor || handTurn > TWIST_REANCHOR_RAD) {
       mode.twistFactor = factor
       mode.startOrientation.copy(currentOrientation)
       mode.globeStartQuat.copy(ctx.globe.quaternion)

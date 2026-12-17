@@ -275,6 +275,45 @@ export function framingScale(
 }
 
 /**
+ * {@link framingScale} for a viewer at `head` and a globe receding along
+ * `recede`'s axis as it stands, which past 1× is held and may no longer
+ * run through the head: a viewer who stepped aside is further from the
+ * home than from the line, so the distance to the near point shrinks
+ * as the globe grows and recedes. Framing from the distance at 1× would
+ * then bring a tall volume's smoke round the eye. A fly-to turns the
+ * region to face the head from where the centre will stand
+ * (`centreAt`), so the near point at scale `s` is `|head − centreAt(s)|
+ * − radius·s` away, which never grows with `s`, while the scale framed
+ * from a distance never shrinks with it: the scale wanted is the one
+ * place they meet, found by halving. On the line (the usual case, and
+ * always at or below 1×, where the axis follows the head) the distance
+ * holds and this is {@link framingScale} itself.
+ */
+export function framingScaleFrom(
+  THREE_: typeof THREE,
+  halfArc: number,
+  head: THREE.Vector3,
+  recede: GlobeRecede,
+  radius: number,
+  max: number,
+  shellTop = 1,
+): number {
+  const centre = new THREE_.Vector3()
+  const nearAt = (scale: number) => head.distanceTo(recede.centreAt(scale, centre)) - radius * scale
+  const framed = (scale: number) => framingScale(halfArc, nearAt(scale), radius, max, shellTop)
+  if (framed(1) <= 1) return 1
+  if (framed(max) >= max) return max
+  let low = 1
+  let high = max
+  for (let i = 0; i < 50; i++) {
+    const mid = (low + high) / 2
+    if (framed(mid) > mid) low = mid
+    else high = mid
+  }
+  return low
+}
+
+/**
  * The globe's point at `lat`, `lon` in its own frame, as three.js's
  * `SphereGeometry` wraps an equirectangular texture: longitude 0 on +x,
  * 90°E on −z, north on +y.

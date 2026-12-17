@@ -44,7 +44,7 @@ import {
   createGlobeRecede,
   flyToStep,
   flyToVia,
-  framingScale,
+  framingScaleFrom,
   gazeOnGlobe,
   northUpOrientation,
   regionView,
@@ -568,8 +568,10 @@ function startFlyTo(
  * load (`MapRenderer.frameVolume`): its middle turned to face the head
  * with north up, and zoomed until the top of its smoke (`shellTop`, in
  * the globe's radii) is 30° from the middle of the view at its farthest
- * corner (`vrGlobeView.ts`). Nothing for a box a hemisphere wide or
- * tall.
+ * corner (`vrGlobeView.ts`), measured from where the centre will stand,
+ * which for a viewer who stepped aside while the globe was past 1× is
+ * not along the line through the head (`framingScaleFrom`). Nothing for
+ * a box a hemisphere wide or tall.
  */
 function flyToRegion(THREE_: typeof THREE, box: VolumeBox, shellTop: number): void {
   if (!active) return
@@ -577,8 +579,7 @@ function flyToRegion(THREE_: typeof THREE, box: VolumeBox, shellTop: number): vo
   if (!region) return
   const head = new THREE_.Vector3()
   active.camera.getWorldPosition(head)
-  const nearDistance = head.distanceTo(active.recede.home) - GLOBE_RADIUS
-  const scale = framingScale(region.halfArc, nearDistance, GLOBE_RADIUS, MAX_GLOBE_SCALE, shellTop)
+  const scale = framingScaleFrom(THREE_, region.halfArc, head, active.recede, GLOBE_RADIUS, MAX_GLOBE_SCALE, shellTop)
   void startFlyTo(THREE_, region.lat, region.lon, FLY_TO_DEFAULT_DURATION_MS, scale)
 }
 
@@ -1329,6 +1330,9 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     if (wantOverlay && !zoomOverlay) {
       zoomOverlay = createVrZoomOverlay({
         onZoom: (raw) => {
+          // The viewer's own zoom ends a fly-to, as a grab does
+          // (`isHolding`), which would otherwise set the scale back.
+          cancelFlyTo()
           const clamped = Math.max(MIN_GLOBE_SCALE, Math.min(MAX_GLOBE_SCALE, raw))
           scene.globe.scale.setScalar(clamped)
         },

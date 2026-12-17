@@ -234,6 +234,27 @@ describe('two-hand grab on the globe', () => {
     expect(h.globe.quaternion.angleTo(twisted)).toBeCloseTo(0, 6)
   })
 
+  it('turns the globe smoothly as the hands crank on past a half turn', () => {
+    // A quaternion reads a turn the short way round, so past 180° it
+    // flips sides; at any factor but 2 that would swing the globe.
+    for (const scale of [1, 4]) {
+      const h = createHarness(scale)
+      h.hands(0.3)
+      h.press()
+      h.frame()
+      let last = h.globe.quaternion.clone()
+      let largest = 0
+      for (let deg = 2; deg <= 360; deg += 2) {
+        h.hands(0.3, roll(deg))
+        h.frame()
+        largest = Math.max(largest, h.globe.quaternion.angleTo(last))
+        last = h.globe.quaternion.clone()
+      }
+      // Each 2° of the hands turns the globe its share of 2°, never more.
+      expect(largest).toBeCloseTo((SENSITIVITY * 2 * DEG) / scale, 6)
+    }
+  })
+
   it('brings the globe back when the hands come back from a wrist circle', () => {
     for (const scale of [1, 3]) {
       const h = createHarness(scale)

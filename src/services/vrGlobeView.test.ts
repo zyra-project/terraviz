@@ -10,6 +10,7 @@ import {
   flyToStep,
   flyToVia,
   framingScale,
+  framingScaleFrom,
   gazeOnGlobe,
   globePoint,
   MIN_NEAR_DISTANCE_M,
@@ -339,6 +340,39 @@ describe('framingScale', () => {
     // The top of the smoke over the near point.
     const smoke = head.distanceTo(globe.position) - top * R * globe.scale.x
     expect(smoke).toBeCloseTo(MIN_NEAR_DISTANCE_M, 9)
+  })
+
+  it('frames from the line as it stands for a viewer on it', () => {
+    const { globe, head } = standing()
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    const D = nearest(globe, head)
+    for (const [halfArc, top] of [[regionView(CONUS)!.halfArc, 1], [regionView(CONUS)!.halfArc, 1.094], [0.05, 1.2], [1.4, 1]] as const) {
+      expect(framingScaleFrom(THREE, halfArc, head, recede, R, MAX, top)).toBeCloseTo(framingScale(halfArc, D, R, MAX, top), 6)
+    }
+  })
+
+  it('keeps the smoke off the eye of a viewer who stepped aside past 1×', () => {
+    // The line held at 3×, the viewer then a metre and a half aside:
+    // their distance to the home overstates how far the grown globe's
+    // near point will be.
+    const globe = new THREE.Mesh()
+    globe.position.set(0, 1.65, -1.5)
+    const head = new THREE.Vector3(0, 1.65, 0)
+    const recede = createGlobeRecede(THREE, globe.position, R)
+    recede.apply(globe, head)
+    globe.scale.setScalar(3)
+    recede.apply(globe, head)
+    const aside = new THREE.Vector3(1.5, 1.65, 0)
+    const top = 1.2
+    const tiny = regionView({ n: 40.5, s: 39.5, w: -105.5, e: -104.5 })!.halfArc
+    const smokeFrom = (scale: number) => aside.distanceTo(recede.centreAt(scale, new THREE.Vector3())) - top * R * scale
+    // Framed from the distance to the home, the smoke reaches the eye.
+    const naive = framingScale(tiny, aside.distanceTo(recede.home) - R, R, MAX, top)
+    expect(smokeFrom(naive)).toBeLessThan(0)
+    const scale = framingScaleFrom(THREE, tiny, aside, recede, R, MAX, top)
+    expect(scale).toBeGreaterThan(1)
+    expect(smokeFrom(scale)).toBeCloseTo(MIN_NEAR_DISTANCE_M, 6)
   })
 
   it('puts the limb at the half-angle for a region past it', () => {

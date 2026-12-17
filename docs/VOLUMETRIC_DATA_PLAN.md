@@ -1920,8 +1920,9 @@ marches at full resolution on the same GPU as the headset's frames.
   turns a globe past 1× less in proportion, so its surface moves past
   the viewer no faster than at 1×, and is measured afresh whenever that
   share changes, so spreading the hands with a twist held turns
-  nothing; the one-hand drag is pinned to the surface and needed
-  nothing.
+  nothing, and after every quarter turn of the hands, so cranking on
+  past a half turn never swings the globe; the one-hand drag is pinned
+  to the surface and needed nothing.
 - **Fly-to-region on load.** The first frame a new volume draws on
   the primary globe, the globe turns the box's middle to the head with
   north up and zooms until the top of the smoke over the box's
@@ -1937,7 +1938,9 @@ marches at full resolution on the same GPU as the headset's frames.
   up) frames
   CONUS at 2.09× and Colorado at about 10.2×, the smoke over the near
   point then 0.56 m from the eye. The smoke is never framed nearer
-  than 0.25 m. A box a hemisphere wide or tall is not flown to, by the
+  than 0.25 m, measured from where the globe's centre will stand,
+  since past 1× its line is held and a viewer who has stepped aside is
+  no longer on it. A box a hemisphere wide or tall is not flown to, by the
   flat globe's threshold (`VOLUME_WHOLE_GLOBE_DEG`, now shared with
   it). One larger than the globe shows is framed by its limb,
   the visible disc filling those 60°, since the corner's sight line
@@ -1959,7 +1962,8 @@ marches at full resolution on the same GPU as the headset's frames.
   most π over the turn times 1× (a 20× globe turned a quarter round
   shrinks to 2× for it and grows back, and half round to 1×), as
   MapLibre's `flyTo` zooms out over a long pan. A grab, a pinch or a
-  stick zoom cancels a fly-to, checked every frame, so one already
+  stick zoom (or phone AR's zoom slider) cancels a fly-to, checked
+  every frame, so one already
   under way when a tour step flies cancels that too, and the globe
   never fights the hands; the region's fly-to waits while the viewer
   has hold of the globe. A tour step waiting on a cancelled fly-to goes
