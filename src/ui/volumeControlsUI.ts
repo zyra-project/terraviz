@@ -214,6 +214,18 @@ export function volumeChipLabel(view: VolumeView, baseDensityPerKm: number, heig
   return joinChip(chipParts(view, baseDensityPerKm, heights, terrain, false), false, (key, slots) => t(key, slots), (x) => x)
 }
 
+/** The exaggeration and the span it applies to, alone: the VR strip's
+ *  disclosure, which draws no terrain (`vrVolumeStrip.ts`). */
+export function volumeHeightsLabel(view: VolumeView, heights: VolumeHeights): string {
+  return chipParts(view, view.densityPerKm, heights, undefined, false).heights
+}
+
+/** The opacity gain in the chip's words, 1× included: the VR strip
+ *  carries buttons beside it, so it is said at every gain. */
+export function volumeOpacityLabel(view: VolumeView, baseDensityPerKm: number): string {
+  return t('volume.chip.opacity', { factor: factor(opacityGain(view, baseDensityPerKm)) })
+}
+
 /** The chip's visible words with the span spelled out, for its name. */
 export function volumeChipSpokenLabel(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights, terrain?: VolumeTerrain): string {
   return joinChip(chipParts(view, baseDensityPerKm, heights, terrain, true), true, (key, slots) => t(key, slots), (x) => x)

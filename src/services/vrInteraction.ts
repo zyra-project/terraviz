@@ -25,6 +25,7 @@
 import type * as THREE from 'three'
 import type { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRControllerModelFactory.js'
 import type { VrHudAction, VrHudHandle } from './vrHud'
+import type { VrVolumeControlGroup } from './vrVolumeStrip'
 import type { VrBrowseAction, VrBrowseHandle } from './vrBrowse'
 import type { VrPlacementHandle } from './vrPlacement'
 import type { VrTourControlsAction, VrTourControlsHandle } from './vrTourControls'
@@ -98,6 +99,14 @@ function browseActionsEqual(a: VrBrowseAction, b: VrBrowseAction): boolean {
  * creeps when the user isn't touching anything.
  */
 const THUMBSTICK_DEADZONE = 0.15
+
+/** How far the thumbstick must be pushed, over the volume strip, to step
+ *  the volume: well past the deadzone, so a stick drifting off rest
+ *  does not step it. */
+const VOLUME_STEP_THRESHOLD = 0.6
+/** A held thumbstick over the volume strip steps again this often, ms:
+ *  slow enough to read the factor between steps. */
+const VOLUME_STEP_REPEAT_MS = 450
 
 /**
  * Zoom rate at full-deflection — scale factor multiplier per second.
@@ -497,6 +506,35 @@ export function createVrInteraction(
   const BROWSE_DRAG_THRESHOLD = 0.02
   /** Per-controller "ray is currently on the browse panel" — drives thumbstick scroll. */
   const rayOnBrowse: boolean[] = [false, false]
+  /** Per-controller: the half of the volume strip its ray is on, if
+   *  any — the thumbstick then steps that half (`vrVolumeStrip.ts`). */
+  const rayOnVolume: Array<VrVolumeControlGroup | null> = [null, null]
+  /** Per-controller: when its thumbstick last stepped the volume, and
+   *  which way, so a held stick repeats at `VOLUME_STEP_REPEAT_MS` and
+   *  a stick back at rest re-arms at once. */
+  const volumeStepAt: number[] = [-Infinity, -Infinity]
+  const volumeStepDir: number[] = [0, 0]
+  /** Per-controller: what its thumbstick's push is for, decided when the
+   *  stick leaves rest and kept until it returns: a half of the volume
+   *  strip, a scroll of the browse panel, or a zoom. A ray that drifts
+   *  onto the strip mid-zoom must not step the volume, nor one that
+   *  slips off it mid-step zoom the globe; null at rest. */
+  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | null> = [null, null]
+  /** A controller's thumbstick's Y, as Quest controllers report it. */
+  const stickY = (i: number) => {
+    const gp = inputSources[i]?.gamepad
+    return gp ? (gp.axes[3] ?? gp.axes[1] ?? 0) : 0
+  }
+  /** Forget a push whose stick is back at rest. Every frame, whatever
+   *  the gesture: a pinch or a spin skips the thumbstick, and a push
+   *  released during one must not stay decided. */
+  function releaseSticksAtRest(): void {
+    for (let i = 0; i < 2; i++) {
+      if (Math.abs(stickY(i)) > THUMBSTICK_DEADZONE) continue
+      volumeStepDir[i] = 0
+      stickPush[i] = null
+    }
+  }
   /**
    * Per-controller reference to the globe mesh that was grabbed on
    * selectstart. Passed to captureSingleMode so the surface-pinned
@@ -626,6 +664,20 @@ export function createVrInteraction(
     const noticeAction = noticeHit ? ctx.hud.hitTestNotice(noticeHit.object) : null
     if (noticeAction === 'notice-next') return { kind: 'hud', action: noticeAction }
     if (noticeAction) return tourControlHit() ?? { kind: 'hud', action: noticeAction }
+
+    // The volume strip (`vrVolumeStrip.ts`), above the HUD and below
+    // the notice's text panel, which opens above it and draws over it
+    // where they could meet. Like the bar, it is not depth tested and
+    // draws over the browse panel and the globes, so a press anywhere
+    // on it stays on it: a button steps the volume, and a dimmed button
+    // or the words take the press and do nothing, rather than grab a
+    // globe the eye cannot see there.
+    const volumeTargets = ctx.hud.volumeTargets()
+    const volumeHit = volumeTargets.length > 0 ? raycaster.intersectObjects(volumeTargets, false)[0] : undefined
+    if (volumeHit) {
+      const action = volumeHit.uv ? ctx.hud.hitTestVolume({ x: volumeHit.uv.x, y: volumeHit.uv.y }) : null
+      return action ? { kind: 'hud', action } : null
+    }
 
     // Browse panel — checked before globe so the user can interact
     // with the panel even when it overlaps the globe from their angle.
@@ -1397,7 +1449,11 @@ export function createVrInteraction(
    * if something unexpectedly goes persistent.
    */
   let rayVisualErrorLogged = false
-  function updateRayVisuals(): void {
+  /** The rays' points on the volume strip, refilled each frame. */
+  const volumeHover: THREE.Vector2[] = []
+  /** Fill `rayTargets` with every surface a ray can end on this frame,
+   *  and return the volume strip's, which `aimRay` needs apart. */
+  function collectRayTargets(): readonly THREE.Mesh[] {
     // Reuse one closure-scoped array, clear-and-push each frame so
     // we don't allocate at XR frame rate. Includes every globe in
     // the layout (so the dot snaps to secondaries), the HUD, the
@@ -1410,6 +1466,8 @@ export function createVrInteraction(
     if (ctx.hud.mesh.visible) rayTargets.push(ctx.hud.mesh)
     const noticeTargets = ctx.hud.noticeTargets()
     for (let i = 0; i < noticeTargets.length; i++) rayTargets.push(noticeTargets[i])
+    const volumeTargets = ctx.hud.volumeTargets()
+    for (let i = 0; i < volumeTargets.length; i++) rayTargets.push(volumeTargets[i])
     if (ctx.browse.isVisible()) {
       rayTargets.push(ctx.browse.mesh)
     }
@@ -1436,32 +1494,74 @@ export function createVrInteraction(
     if (ctx.placement && ctx.placement.placeButtonMesh.visible) {
       rayTargets.push(ctx.placement.placeButtonMesh)
     }
+    return volumeTargets
+  }
+
+  /**
+   * Cast controller `i`'s ray against `rayTargets` (`collectRayTargets`)
+   * and set what it is on for the thumbstick (`rayOnBrowse`,
+   * `rayOnVolume`); returns the hit its dot shows, and the point on the
+   * volume strip if it is on it.
+   */
+  function aimRay(i: number, volumeTargets: readonly THREE.Mesh[]): { shown: THREE.Intersection | undefined; volumeUv: THREE.Vector2 | undefined } {
+    setRaycasterFromController(controllers[i])
+    // Closest hit across all interactive surfaces wins for the
+    // ray-dot position + line length.
+    const hits = raycaster.intersectObjects(rayTargets, false)
+    // Except the data notice, as `pickHit` orders it: its open text
+    // panel draws over every other panel, and its bar over all but
+    // the tour strip, so a ray through one ends on it.
+    let shown = hits[0]
+    let onNotice = false
+    let panelAt = -1
+    let barAt = -1
+    let onStrip = false
+    for (let h = 0; h < hits.length; h++) {
+      const notice = ctx.hud.hitTestNotice(hits[h].object)
+      if (notice === 'notice-next' && panelAt < 0) panelAt = h
+      else if (notice === 'notice' && barAt < 0) barAt = h
+      // The strip keeps the press only on a button, as in `pickHit`.
+      else if (hits[h].object === ctx.tourControls.mesh && tourStripAction(hits[h])) onStrip = true
+    }
+    const noticeAt = panelAt >= 0 ? panelAt : barAt >= 0 && !onStrip ? barAt : -1
+    if (noticeAt >= 0) {
+      shown = hits[noticeAt]
+      onNotice = true
+    }
+    // And the volume strip, which takes every press on it.
+    let onVolume: THREE.Intersection | undefined
+    for (let h = 0; h < hits.length && !onNotice; h++) {
+      if (volumeTargets.includes(hits[h].object as THREE.Mesh)) { onVolume = hits[h]; break }
+    }
+    if (onVolume) shown = onVolume
+    // rayOnBrowse drives thumbstick-Y → scroll (vs. zoom). Match
+    // `pickHit`'s priority: the browse panel wins over the globe
+    // even if the globe is closer to the camera, so we check
+    // whether browse.mesh is anywhere in the hit list, not just
+    // at position 0. Without this, a ray that crosses both the
+    // panel and a globe behind it would scroll-route incorrectly
+    // (closest hit is globe → rayOnBrowse false → zoom instead of
+    // scroll, mismatching the click-route above).
+    // The notice over the browse panel takes the thumbstick too, so
+    // it does not scroll a list hidden under the notice.
+    const browseMesh = ctx.browse.mesh
+    let onBrowse = false
+    for (let h = 0; h < hits.length && !onNotice && !onVolume; h++) {
+      if (hits[h].object === browseMesh) { onBrowse = true; break }
+    }
+    rayOnBrowse[i] = onBrowse
+    // The volume strip takes the thumbstick for the half the ray is on.
+    const volumeUv = onVolume?.uv
+    rayOnVolume[i] = volumeUv ? ctx.hud.volumeGroupAt({ x: volumeUv.x, y: volumeUv.y }) : null
+    return { shown, volumeUv }
+  }
+
+  function updateRayVisuals(): void {
+    const volumeTargets = collectRayTargets()
+    // The points on the volume strip under the rays, for its hover.
+    volumeHover.length = 0
     for (let i = 0; i < 2; i++) {
-      const controller = controllers[i]
-      setRaycasterFromController(controller)
-      // Closest hit across all interactive surfaces wins for the
-      // ray-dot position + line length.
-      const hits = raycaster.intersectObjects(rayTargets, false)
-      // Except the data notice, as `pickHit` orders it: its open text
-      // panel draws over every other panel, and its bar over all but
-      // the tour strip, so a ray through one ends on it.
-      let shown = hits[0]
-      let onNotice = false
-      let panelAt = -1
-      let barAt = -1
-      let onStrip = false
-      for (let h = 0; h < hits.length; h++) {
-        const notice = ctx.hud.hitTestNotice(hits[h].object)
-        if (notice === 'notice-next' && panelAt < 0) panelAt = h
-        else if (notice === 'notice' && barAt < 0) barAt = h
-        // The strip keeps the press only on a button, as in `pickHit`.
-        else if (hits[h].object === ctx.tourControls.mesh && tourStripAction(hits[h])) onStrip = true
-      }
-      const noticeAt = panelAt >= 0 ? panelAt : barAt >= 0 && !onStrip ? barAt : -1
-      if (noticeAt >= 0) {
-        shown = hits[noticeAt]
-        onNotice = true
-      }
+      const { shown, volumeUv } = aimRay(i, volumeTargets)
       if (shown?.point) {
         const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
@@ -1473,23 +1573,11 @@ export function createVrInteraction(
         rayLines[i].scale.z = 1
         dots[i].visible = false
       }
-      // rayOnBrowse drives thumbstick-Y → scroll (vs. zoom). Match
-      // `pickHit`'s priority: the browse panel wins over the globe
-      // even if the globe is closer to the camera, so we check
-      // whether browse.mesh is anywhere in the hit list, not just
-      // at position 0. Without this, a ray that crosses both the
-      // panel and a globe behind it would scroll-route incorrectly
-      // (closest hit is globe → rayOnBrowse false → zoom instead of
-      // scroll, mismatching the click-route above).
-      // The notice over the browse panel takes the thumbstick too, so
-      // it does not scroll a list hidden under the notice.
-      const browseMesh = ctx.browse.mesh
-      let onBrowse = false
-      for (let h = 0; h < hits.length && !onNotice; h++) {
-        if (hits[h].object === browseMesh) { onBrowse = true; break }
-      }
-      rayOnBrowse[i] = onBrowse
+      if (volumeUv) volumeHover.push(volumeUv)
     }
+    // The button a press would hit, lit, for each ray: either hand can
+    // press, and a collider is wider than the box it lights.
+    ctx.hud.hoverVolume(volumeHover)
   }
 
   /** Poll thumbstick Y across controllers and scale globe accordingly. */
@@ -1508,21 +1596,49 @@ export function createVrInteraction(
     if (!session) return
     let zoomAxis = 0
     let scrollAxis = 0
+    /** The ray's surfaces, gathered once a frame and only when a push
+     *  starts. */
+    let latchTargets: readonly THREE.Mesh[] | undefined
     for (let i = 0; i < 2; i++) {
-      const source = inputSources[i]
-      const gp = source?.gamepad
-      if (!gp) continue
-      const y = gp.axes[3] ?? gp.axes[1] ?? 0
+      const y = stickY(i)
+      // At rest (`releaseSticksAtRest` has forgotten the push).
       if (Math.abs(y) <= THUMBSTICK_DEADZONE) continue
-      // When this controller's ray is on the browse panel, redirect
-      // its Y axis to scroll instead of zoom.
-      if (rayOnBrowse[i]) {
-        if (Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y
-      } else {
+      // A push is for what the ray was on when it started, and stays
+      // so until the stick is back at rest; if the ray leaves that, the
+      // push does nothing.
+      if (stickPush[i] === null) {
+        // Decided by where the ray is now, not where last frame's dot
+        // left it: aiming onto the strip and pushing in one frame is a
+        // step, not a zoom for the whole push.
+        // Defensive, as `updateRayVisuals` is: a failed raycast keeps
+        // last frame's target rather than break the frame.
+        try {
+          aimRay(i, latchTargets ??= collectRayTargets())
+        } catch { /* last frame's target stands */ }
+      }
+      const push = (stickPush[i] ??= rayOnVolume[i] ?? (rayOnBrowse[i] ? 'browse' : 'zoom'))
+      if (push === 'browse') {
+        // The browse panel takes the Y axis to scroll instead of zoom.
+        if (rayOnBrowse[i] && Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y
+        continue
+      }
+      if (push === 'zoom') {
         // Invert so pushing up → zoom in. Take the strongest signal
         // across controllers (user might use either hand).
         const signed = -y
         if (Math.abs(signed) > Math.abs(zoomAxis)) zoomAxis = signed
+        continue
+      }
+      // On the volume strip: step the half the push started on, once
+      // and again every `VOLUME_STEP_REPEAT_MS` while held, while the
+      // ray stays on it.
+      if (rayOnVolume[i] !== push || Math.abs(y) < VOLUME_STEP_THRESHOLD) continue
+      const dir = y < 0 ? 1 : -1
+      const now = performance.now()
+      if (dir !== volumeStepDir[i] || now - volumeStepAt[i] >= VOLUME_STEP_REPEAT_MS) {
+        volumeStepDir[i] = dir
+        volumeStepAt[i] = now
+        ctx.onHudAction(`volume-${push}-${dir > 0 ? 'up' : 'down'}`)
       }
     }
     if (zoomAxis !== 0) {
@@ -1653,6 +1769,7 @@ export function createVrInteraction(
       // Thumbstick zoom runs in idle + single modes. Suppressed
       // during two-hand (pinch owns scale) and inertia (avoid
       // accidental scale during a flick spin).
+      releaseSticksAtRest()
       if (rotationMode.kind !== 'two-hand' && rotationMode.kind !== 'inertia') {
         updateThumbstickZoom(deltaSeconds)
       }

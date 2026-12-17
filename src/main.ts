@@ -45,7 +45,7 @@ import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeChipLabel, volumeHeights, type VolumeTerrain } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
@@ -122,6 +122,7 @@ import { initVrButton } from './ui/vrButton'
 import { flyToOnGlobe, isVrActive } from './services/vrSession'
 import type { VrDatasetTexture } from './services/vrScene'
 import type { VrPanelVolume } from './services/vrSession'
+import { volumeStripState } from './services/vrVolumeStrip'
 import { overlayOptionsFromDataset } from './services/datasetOverlayOptions'
 import { publishGlobeState } from './services/multiOutput/globeStateEvents'
 import {
@@ -1088,17 +1089,21 @@ class InteractiveSphere {
       initialView: volume.initialView,
       tilted: () => renderer.isTilted(),
       onTiltChange: (listener) => renderer.onTiltChange(listener),
-      onChange: (view) => {
-        for (const [s, v] of this.panelVolumes) {
-          v.view = { ...view }
-          this.viewports.getRendererAt(s)?.setVolumeView(view)
-        }
-        this.refreshPanelLegends({ volumeViewOnly: true })
-      },
+      onChange: (view) => this.setVolumeView(view),
       onTilt: (tilted) => renderer.setTilted(tilted),
       returnFocus: () => this.volumeChips.get(slot) ?? null,
       terrain: () => this.volumeTerrain(slot),
     })
+  }
+
+  /** A new view for every panel's volume, from the flat controls or
+   *  the VR strip's buttons. */
+  private setVolumeView(view: VolumeView): void {
+    for (const [s, v] of this.panelVolumes) {
+      v.view = { ...view }
+      this.viewports.getRendererAt(s)?.setVolumeView(view)
+    }
+    this.refreshPanelLegends({ volumeViewOnly: true })
   }
 
   /** The 3D terrain under a panel's volume, for its chip and controls:
@@ -2947,8 +2952,12 @@ class InteractiveSphere {
         view: v.view,
         still: v.still,
         title: v.title,
-        // The chip with no terrain: the VR globe draws none.
-        label: volumeChipLabel(v.view, v.initialView.densityPerKm, volumeHeights(v.spec.layout)),
+        baseDensityPerKm: v.initialView.densityPerKm,
+        // The chip's words with no terrain: the VR globe draws none.
+        strip: volumeStripState(v.view, v.initialView.densityPerKm, {
+          heights: volumeHeightsLabel(v.view, volumeHeights(v.spec.layout)),
+          opacity: volumeOpacityLabel(v.view, v.initialView.densityPerKm),
+        }),
       }
       volumeCache[slot] = { from: v, view: v.view, still: v.still, out }
       return out
@@ -3035,6 +3044,15 @@ class InteractiveSphere {
       getPanelTitle: (slot: number) =>
         this.panelStates[slot]?.dataset?.title ?? null,
       getPanelVolume,
+      // The strip's buttons (Phase 3b). The flat controls hold a view of
+      // their own while open and would put the old one back on their
+      // next change, so they close. Focus inside them (a PC headset's
+      // monitor, a facilitator at the keyboard) goes back to the chip,
+      // which hands it to its replacement as the legends redraw.
+      setVolumeView: (view: VolumeView) => {
+        closeVolumeControls()
+        this.setVolumeView(view)
+      },
 
       // --- Phase 3 in-VR browse ---
       getDatasets: () => {

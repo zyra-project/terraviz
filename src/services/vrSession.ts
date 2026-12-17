@@ -42,6 +42,8 @@ import { createVrZoomOverlay, type VrZoomOverlayHandle } from '../ui/vrZoomOverl
 import { GLOBE_RADIUS, MAX_GLOBE_SCALE, MIN_GLOBE_SCALE } from './vrScene'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
+import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
+import type { VolumeView } from './volumeView'
 import { createVrPlacement, liftedPlacementPosition, type VrPlacementHandle } from './vrPlacement'
 import {
   clearPersistedAnchorHandle,
@@ -279,6 +281,13 @@ export interface VrSessionContext {
    * whenever its view does. Only the primary globe draws one (Phase 3a).
    */
   getPanelVolume(slot: number): VrPanelVolume | null
+  /**
+   * Draw every panel's volume at `view`, as the flat globe's 3D
+   * controls do (`docs/VOLUMETRIC_DATA_PLAN.md` Part 5, Phase 3b): the
+   * strip's stepped Heights and Opacity buttons and the thumbstick on
+   * the strip.
+   */
+  setVolumeView(view: VolumeView): void
 
   // --- Phase 3: in-VR browse ---
   /** Full dataset catalog for the browse panel. */
@@ -313,9 +322,12 @@ export interface VrPanelVolume extends VrVolumeSource {
   /** The volume's title, for the HUD when no dataset names the globe
    *  (the dev fixture is not a dataset). */
   title: string
-  /** Its disclosure: the flat globe's chip as it reads with terrain off,
-   *  since the VR globe draws no terrain (`volumeChipLabel`). */
-  label: string
+  /** The extinction it opened with: its opacity is a gain on this. */
+  baseDensityPerKm: number
+  /** Its strip on the HUD (`vrVolumeStrip.ts`): the flat globe's chip as
+   *  it reads with terrain off, since the VR globe draws no terrain, its
+   *  opacity, and which of its buttons can move. */
+  strip: VrVolumeStripState
 }
 
 /**
@@ -1149,6 +1161,15 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       } else if (action === 'notice-next') {
         // The open text panel: its next page, or closed after the last.
         hud.advanceNotice()
+      } else if (action.startsWith('volume-')) {
+        // The volume strip's stepped buttons, or the thumbstick on it: the
+        // next round factor, for every panel's volume, as the flat
+        // controls change them all. A button at the end of its range is
+        // dimmed and sends nothing; a thumbstick push there does nothing.
+        const control = action.slice('volume-'.length)
+        const v = ctx.getPanelVolume(ctx.getPrimaryIndex())
+        const next = v && isVolumeControl(control) ? steppedVolumeView(v.view, v.baseDensityPerKm, control) : null
+        if (next) ctx.setVolumeView(next)
       } else if (action === 'exit-vr') {
         // Programmatic exit — fires the 'end' event, which routes
         // through the same teardown path as headset-initiated exits.
@@ -1531,7 +1552,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       probeReadout: readVrProbe(active.interaction, ctx, now),
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
       dataNotices: hudNoticeEntries(ctx, panelCount, now),
-      volumeLabel: volumeShown ? primaryVolume.label : null,
+      volume: volumeShown ? primaryVolume.strip : null,
     })
 
     // Tour strip mirrors the engine state. Always poll; the strip's

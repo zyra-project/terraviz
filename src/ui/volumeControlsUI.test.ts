@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_VOLUME_VIEW, VOLUME_EXAGGERATION_RANGE, type VolumeView } from '../services/volumeView'
 import { closeDisplayControls, openDisplayControls } from './colorbarUI'
 import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
+import { steppedVolumeView, VOLUME_HEIGHT_STOPS, VOLUME_OPACITY_STOPS } from '../services/vrVolumeStrip'
 import {
   closeVolumeControls,
   formatVolumeReading,
@@ -27,6 +28,8 @@ import {
   volumeChipLabel,
   volumeChipSpokenLabel,
   volumeHeights,
+  volumeHeightsLabel,
+  volumeOpacityLabel,
   volumeTerrainComparison,
   volumeTerrainNote,
   VOLUME_OPACITY_RANGE,
@@ -604,3 +607,28 @@ describe('the readout over a volume', () => {
     expect(formatVolumeUnread()).toBe('3D value not available here')
   })
 })
+
+describe('the VR strip\'s words', () => {
+  it('are the chip\'s heights with no terrain, and the opacity at 1× too', () => {
+    expect(volumeHeightsLabel(view(), HEIGHTS)).toBe(volumeChipLabel(view(), BASE, HEIGHTS))
+    expect(volumeOpacityLabel(view(), BASE)).toBe('Opacity ×1')
+    expect(volumeOpacityLabel(view({ densityPerKm: BASE * 0.5 }), BASE)).toBe('Opacity ×0.5')
+  })
+
+  it('change on every press, so a step is never invisible', () => {
+    // Up the whole ladder from each end, as the + and − buttons do.
+    for (const [control, start, label, stops] of [
+      ['heights-up', view({ exaggeration: 1 }), (v: VolumeView) => volumeHeightsLabel(v, HEIGHTS), VOLUME_HEIGHT_STOPS],
+      ['heights-down', view({ exaggeration: 200 }), (v: VolumeView) => volumeHeightsLabel(v, HEIGHTS), VOLUME_HEIGHT_STOPS],
+      ['opacity-up', view({ densityPerKm: BASE * 0.1 }), (v: VolumeView) => volumeOpacityLabel(v, BASE), VOLUME_OPACITY_STOPS],
+      ['opacity-down', view({ densityPerKm: BASE * 10 }), (v: VolumeView) => volumeOpacityLabel(v, BASE), VOLUME_OPACITY_STOPS],
+    ] as const) {
+      const seen = [label(start)]
+      let v: VolumeView | null = start
+      while ((v = steppedVolumeView(v, BASE, control))) seen.push(label(v))
+      expect(seen).toHaveLength(stops.length)
+      expect(new Set(seen).size).toBe(stops.length)
+    }
+  })
+})
+
