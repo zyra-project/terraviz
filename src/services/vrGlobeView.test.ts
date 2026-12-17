@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import {
+  arcOffset,
   createGlobeRecede,
   FRAME_HALF_ANGLE_DEG,
   flyToStep,
@@ -154,6 +155,65 @@ describe('createGlobeRecede', () => {
     globe.scale.setScalar(4)
     recede.apply(globe, head)
     expect(at.distanceTo(globe.position)).toBeCloseTo(0, 12)
+  })
+})
+
+describe('arcOffset', () => {
+  /** The scene's first neighbour: 1.2 m along world x at 1×. */
+  const SLOT = { x: 1.2, y: 0, z: 0 }
+  const yawAxis = (deg: number) => new THREE.Vector3(Math.sin(deg * Math.PI / 180), -0.2, -Math.cos(deg * Math.PI / 180)).normalize()
+
+  it('is the offset scaled at 1× and below, whatever the axis', () => {
+    for (const deg of [0, 60, 90, 180, 250]) {
+      for (const s of [0.3, 0.7, 1]) {
+        const out = arcOffset(SLOT, s, yawAxis(deg), new THREE.Vector3())
+        expect(out.x).toBeCloseTo(1.2 * s, 12)
+        expect(out.z).toBeCloseTo(0, 12)
+      }
+    }
+  })
+
+  it('changes nothing for a viewer facing world −z, as the scene stands', () => {
+    const out = arcOffset(SLOT, 20, new THREE.Vector3(0, -0.23, -0.97), new THREE.Vector3())
+    expect(out.x).toBeCloseTo(24, 9)
+    expect(out.z).toBeCloseTo(0, 9)
+  })
+
+  it('lies across the axis from 2×, so a neighbour never swings toward the viewer', () => {
+    for (const deg of [30, 60, 90, 135, 180, 225, 300]) {
+      const axis = yawAxis(deg)
+      for (const s of [2, 5, 20]) {
+        const out = arcOffset(SLOT, s, axis, new THREE.Vector3())
+        expect(out.dot(axis)).toBeCloseTo(0, 9)
+        expect(out.length()).toBeCloseTo(1.2 * s, 9)
+      }
+    }
+  })
+
+  it('keeps its side: a viewer gone round behind the globe keeps the neighbour on world +x', () => {
+    const out = arcOffset(SLOT, 10, new THREE.Vector3(0, 0, 1), new THREE.Vector3())
+    expect(out.x).toBeCloseTo(12, 9)
+  })
+
+  it('never brings neighbours closer than their size allows', () => {
+    // Two neighbours along one arc, at every scale and facing.
+    const next = { x: 2.4, y: 0, z: 0 }
+    for (let deg = 0; deg < 360; deg += 15) {
+      const axis = yawAxis(deg)
+      for (const s of [1, 1.1, 1.4, 2, 3, 5.5, 12, 20]) {
+        const a = arcOffset(SLOT, s, axis, new THREE.Vector3())
+        const b = arcOffset(next, s, axis, new THREE.Vector3())
+        // From the primary and from each other: centres 1.2 m apart at 1×.
+        expect(a.length()).toBeCloseTo(1.2 * s, 9)
+        expect(a.distanceTo(b)).toBeCloseTo(1.2 * s, 9)
+      }
+    }
+  })
+
+  it('turns nothing for an axis straight down', () => {
+    const out = arcOffset(SLOT, 5, new THREE.Vector3(0, -1, 0), new THREE.Vector3())
+    expect(out.x).toBeCloseTo(6, 12)
+    expect(out.z).toBeCloseTo(0, 12)
   })
 })
 
@@ -364,7 +424,7 @@ describe('flyToVia', () => {
   })
 
   it('turns a large globe at no more than π / turn times 1×', () => {
-    // Half a turn at 20× would sweep metres of surface past the eye.
+    // A quarter turn at 20× would sweep metres of surface past the eye.
     expect(flyToVia(20, 20, Math.PI / 2)).toBeCloseTo(2, 12)
     expect(flyToVia(20, 10, Math.PI)).toBe(1)
     expect(flyToVia(20, 20, 0.1)).toBe(20)

@@ -215,12 +215,6 @@ export interface VrInteractionContext {
    * `analytics/camera.ts` rate-limits the emit across 2D + VR.
    */
   onCameraSettled?: () => void
-  /**
-   * Fired as the viewer takes hold of the globe: a grab or pinch
-   * starting on it, or a thumbstick zoom starting. The host cancels any
-   * fly-to running, which would otherwise overwrite the gesture.
-   */
-  onGestureStart?: () => void
 }
 
 export interface VrInteractionHandle {
@@ -236,9 +230,17 @@ export interface VrInteractionHandle {
    * update cadence.
    */
   globeHoverUv(): { x: number; y: number } | null
-  /** Whether the viewer is moving the globe: a grab, a pinch, a spin
-   *  still coasting from one, or a thumbstick zoom. */
-  isGesturing(): boolean
+  /**
+   * Whether the viewer has hold of the globe: a grab, a pinch, or a
+   * thumbstick zoom. Not a spin coasting from one, which nobody is
+   * holding. The host's fly-tos give way while this is true, checked
+   * every frame, so one started mid-gesture gives way too.
+   */
+  isHolding(): boolean
+  /** Stop a spin coasting from a released grab, where there is one: a
+   *  fly-to takes the globe, and a coast left running would carry it
+   *  off its target once the flight ends. */
+  endCoast(): void
   dispose(): void
 }
 
@@ -277,22 +279,32 @@ type RotationMode =
     }
   | {
       kind: 'two-hand'
+      /**
+       * Orientation of the virtual "rigid body" defined by the two
+       * controllers at gesture start (or at the last re-anchor, see
+       * `twistFactor`). Derived from the axis between them (primary
+       * direction) + the average of each controller's up-vector
+       * projected onto the perpendicular plane. Capturing this —
+       * instead of just the axis direction — means wrist twists
+       * around the connecting axis also rotate the globe, which
+       * matches the user's mental model of "grabbing the globe with
+       * both hands".
+       */
+      startOrientation: THREE.Quaternion
       /** Distance between controllers when the two-hand gesture began. */
       startDistance: number
       /** Globe uniform scale when the two-hand gesture began. */
       startScale: number
+      /** Globe quaternion at the same moment as `startOrientation`. */
+      globeStartQuat: THREE.Quaternion
       /**
-       * Orientation of the virtual "rigid body" defined by the two
-       * controllers, as it stood last frame. Derived from the axis
-       * between them (primary direction) + the average of each
-       * controller's up-vector projected onto the perpendicular
-       * plane. Capturing this — instead of just the axis direction —
-       * means wrist twists around the connecting axis also rotate the
-       * globe, which matches the user's mental model of "grabbing the
-       * globe with both hands". The twist is applied a frame at a
-       * time, each turn shared out over the globe's size then.
+       * How much of the hands' turn the globe takes:
+       * `ROTATION_SENSITIVITY`, shared out over the globe's size past
+       * 1×. When it changes (the globe zoomed past 1×), the turn so far
+       * is kept and both starts are re-taken, so the twist is measured
+       * afresh at the new factor.
        */
-      prevOrientation: THREE.Quaternion
+      twistFactor: number
     }
   | {
       kind: 'inertia'
@@ -905,11 +917,13 @@ export function createVrInteraction(
     if (startDistance < 0.001) return { kind: 'idle' }
     return {
       kind: 'two-hand',
-      startDistance,
-      startScale: ctx.globe.scale.x,
       // Fresh quaternion — this is stored as the two-hand baseline
       // and needs to survive beyond the next frame's scratch reuse.
-      prevOrientation: computeTwoHandOrientation(new THREE_.Quaternion()),
+      startOrientation: computeTwoHandOrientation(new THREE_.Quaternion()),
+      startDistance,
+      startScale: ctx.globe.scale.x,
+      globeStartQuat: ctx.globe.quaternion.clone(),
+      twistFactor: twistFactorAt(ctx.globe.scale.x),
     }
   }
 
@@ -932,9 +946,6 @@ export function createVrInteraction(
     const wasTwoHand = rotationMode.kind === 'two-hand'
     const g0 = triggersOnGlobe[0]
     const g1 = triggersOnGlobe[1]
-    // A grab starting, not one changing hands: the host's fly-to gives
-    // way to it.
-    if (!wasRotating && (g0 || g1)) ctx.onGestureStart?.()
     if (g0 && g1) {
       if (rotationMode.kind !== 'two-hand') rotationMode = captureTwoHandMode()
     } else if (g0) {
@@ -1284,6 +1295,11 @@ export function createVrInteraction(
    * (Three.js wraps beyond that anyway, but explicit clamping
    * avoids the visible "snap" wraparound).
    */
+  /** The share of the hands' turn a two-hand twist gives a globe at `scale`. */
+  function twistFactorAt(scale: number): number {
+    return ROTATION_SENSITIVITY / Math.max(1, scale)
+  }
+
   function scaleRotationAngle(q: THREE.Quaternion, factor: number): void {
     // Normalize to the shortest-path representation (w ≥ 0). Both q
     // and -q encode the same rotation, but axis-angle decomposition
@@ -1362,20 +1378,30 @@ export function createVrInteraction(
     // up wrist rolls too.
     // Writes into scratch — no allocation, per-frame safe.
     const currentOrientation = computeTwoHandOrientation(twoHandOrientationScratch)
-    // This frame's turn of the hands, delta = current * previous⁻¹,
-    // applied to the globe as it stands. Past 1× the turn is shared out
-    // over the larger globe, so a twist moves its surface past the
-    // viewer no faster than at 1×: on a 20× globe the whole turn would
-    // sweep metres of it by in a wrist roll. A frame at a time, at that
-    // frame's size, so spreading the hands with a twist held turns
-    // nothing (scaling the whole twist since the grab by the size now
-    // unwound it as the globe grew). A one-hand drag needs none of this:
-    // its turn is the ray's sweep over the surface, which at a larger
-    // size is already a smaller angle.
-    deltaQ.copy(mode.prevOrientation).invert().premultiply(currentOrientation)
-    scaleRotationAngle(deltaQ, ROTATION_SENSITIVITY / Math.max(1, scale))
-    ctx.globe.quaternion.premultiply(deltaQ)
-    mode.prevOrientation.copy(currentOrientation)
+    // delta = current * start⁻¹, then globe = delta * globeStart: the
+    // whole turn since the start, so hands brought back to where they
+    // started bring the globe back too (a turn re-applied a frame at a
+    // time, magnified, would leave it turned after a wrist circle).
+    deltaQ.copy(mode.startOrientation).invert().premultiply(currentOrientation)
+    scaleRotationAngle(deltaQ, mode.twistFactor)
+    ctx.globe.quaternion.copy(mode.globeStartQuat).premultiply(deltaQ)
+    // Past 1× the turn is shared out over the larger globe, so a twist
+    // moves its surface past the viewer no faster than at 1×: on a 20×
+    // globe the whole turn would sweep metres of it by in a wrist roll.
+    // When that share changes, keep the turn so far and start afresh
+    // from here: rescaling the whole twist since the grab instead would
+    // turn the globe back as the hands spread with a twist held. At or
+    // below 1× the share never changes. A one-hand drag needs none of
+    // this: its turn is the ray's sweep over the surface, which at a
+    // larger size is already a smaller angle. Compared with a margin:
+    // the hands' distance carries rounding from frame to frame, and
+    // re-anchoring on that alone would make every twist path-dependent.
+    const factor = twistFactorAt(scale)
+    if (Math.abs(factor - mode.twistFactor) > 1e-9 * mode.twistFactor) {
+      mode.twistFactor = factor
+      mode.startOrientation.copy(currentOrientation)
+      mode.globeStartQuat.copy(ctx.globe.quaternion)
+    }
   }
 
   /**
@@ -1686,7 +1712,6 @@ export function createVrInteraction(
       // ±1 / ±2 for an order-of-magnitude change.
       if (!wasZoomingThumbstick) {
         zoomGestureStartScale = ctx.globe.scale.x
-        ctx.onGestureStart?.()
       }
       const factor = Math.pow(ZOOM_RATE_PER_SECOND, zoomAxis * deltaSeconds)
       const next = ctx.globe.scale.x * factor
@@ -1725,8 +1750,12 @@ export function createVrInteraction(
   let zoomGestureStartScale = 0
 
   return {
-    isGesturing() {
-      return rotationMode.kind !== 'idle' || wasZoomingThumbstick
+    isHolding() {
+      return rotationMode.kind === 'single' || rotationMode.kind === 'two-hand' || wasZoomingThumbstick
+    },
+
+    endCoast() {
+      if (rotationMode.kind === 'inertia') rotationMode = { kind: 'idle' }
     },
 
     globeHoverUv() {

@@ -538,6 +538,10 @@ function startFlyTo(
   const endQuat = northUpOrientation(THREE_, lat, lng, worldDir, new THREE_.Quaternion(), viewUp)
   const zoom: FlyToZoom = { from, via: flyToVia(from, to, startQuat.angleTo(endQuat)), to }
 
+  // The flight takes the globe from a spin coasting after a release,
+  // which would otherwise carry it off its target once the flight ends.
+  session.interaction.endCoast()
+
   // Resolve any prior flyTo first so callers that awaited it don't
   // hang waiting on a superseded animation.
   if (pendingFlyTo) {
@@ -1108,8 +1112,10 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     camera.getWorldDirection(headDir)
     // The point under the gaze, on the globe as drawn (`gazeOnGlobe`).
     // Before Phase 3c this tested a sphere of the scale in metres, twice
-    // the globe's 0.5 m radius, which past about 2× held the head and
-    // gave its far side, and read the longitude as 90° less it.
+    // the globe's 0.5 m radius, which held the head once the scale
+    // passed the distance to the centre (about 1.5× standing, the
+    // globe then zooming about its centre) and gave its far side, and
+    // read the longitude as 90° minus it.
     const gaze = gazeOnGlobe(THREE_, headOrigin, headDir, scene.globe, GLOBE_RADIUS)
     if (!gaze) return null
     const lat = gaze.lat
@@ -1150,9 +1156,6 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // scene.update copies the quaternion to all secondaries).
     getAllGlobes: () => scene.allGlobes,
     panelAnchor: recede.home,
-    // The viewer's own hands take over from a fly-to: one left running
-    // would overwrite their grab or zoom, and the grab snap back after.
-    onGestureStart: cancelFlyTo,
     hud,
     browse,
     tourControls,
@@ -1617,7 +1620,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // hands are on the globe, which would fight it. Not during a tour,
     // whose own fly-tos say where to look, and which this one would cut
     // short.
-    if (volumeShown && volumeModule && !framedVolumes.has(primaryVolume.spec) && !active.interaction.isGesturing()) {
+    if (volumeShown && volumeModule && !framedVolumes.has(primaryVolume.spec) && !active.interaction.isHolding()) {
       framedVolumes.add(primaryVolume.spec)
       if (!ctx.getTourState().active) {
         const top = volumeModule.shellTopRadius(primaryVolume.spec.layout, primaryVolume.view.exaggeration)
@@ -1668,9 +1671,11 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
     // captured target each frame. Must run AFTER interaction.update
     // (which writes user-grab rotations) and BEFORE scene.update
     // (which propagates the primary's quaternion to secondaries).
-    // A fresh user grab, pinch or stick zoom ends it (`onGestureStart`
-    // cancels it, resolving its promise), so the viewer's hands are
-    // never overwritten by it, nor snapped back after it.
+    // The viewer's hands on the globe end it (a grab, a pinch or a stick
+    // zoom, checked every frame, so one already under way when a tour
+    // step starts a fly-to ends that too), resolving its promise: one
+    // left running would overwrite them, and the grab snap back after.
+    if (pendingFlyTo && active.interaction.isHolding()) cancelFlyTo()
     if (pendingFlyTo) {
       const elapsed = now - pendingFlyTo.startTime
       // Guard the instant-jump case: durationMs = 0 (from

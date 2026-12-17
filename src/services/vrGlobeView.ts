@@ -132,6 +132,55 @@ export function createGlobeRecede(
   }
 }
 
+/**
+ * Where a neighbouring globe of a multi-globe layout stands from the
+ * primary's centre at `scale`, for its `offset` at 1× (metres; the
+ * scene lays them along world x), the primary receding along `axis`
+ * ({@link GlobeRecede.axis}). Written into `out`.
+ *
+ * Up to 1× it is the offset scaled, as it always was, so nothing moves
+ * there, where the axis follows the head and would swing the arc as the
+ * viewer walks round it. Past 1× its length keeps growing with the
+ * scale, so the globes never come closer than their size allows, and
+ * its direction turns, over 1× to 2×, to lie across the axis (on the
+ * side nearer its 1× direction, so the arc keeps its side): left along
+ * world x, a globe placed off to one side would send its neighbour 24 m
+ * along a line running partly toward the viewer at 20×, near enough to
+ * swallow the head. An axis straight up or down has no across, and
+ * turns nothing.
+ */
+export function arcOffset(
+  offset: { x: number; y: number; z: number },
+  scale: number,
+  axis: { x: number; y: number; z: number },
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const length = Math.hypot(offset.x, offset.z)
+  let dirX = length > 0 ? offset.x / length : 1
+  let dirZ = length > 0 ? offset.z / length : 0
+  const turn = clamp01(scale - 1)
+  // Across the axis, horizontally: axis × up.
+  let acrossX = -axis.z
+  let acrossZ = axis.x
+  const across = Math.hypot(acrossX, acrossZ)
+  if (turn > 0 && across > 1e-6) {
+    acrossX /= across
+    acrossZ /= across
+    if (acrossX * dirX + acrossZ * dirZ < 0) {
+      acrossX = -acrossX
+      acrossZ = -acrossZ
+    }
+    // Turned that share of the way from the 1× direction to across.
+    const angle = turn * Math.atan2(dirX * acrossZ - dirZ * acrossX, dirX * acrossX + dirZ * acrossZ)
+    const c = Math.cos(angle)
+    const sn = Math.sin(angle)
+    const x = dirX * c - dirZ * sn
+    dirZ = dirX * sn + dirZ * c
+    dirX = x
+  }
+  return out.set(dirX * length * scale, offset.y * scale, dirZ * length * scale)
+}
+
 /** A volume's region as the globe turns to it. */
 export interface RegionView {
   /** The box's middle, which turns to face the viewer, in degrees. */
@@ -308,7 +357,9 @@ function ease(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
-const clamp01 = (t: number) => Math.min(1, Math.max(0, t))
+function clamp01(t: number): number {
+  return Math.min(1, Math.max(0, t))
+}
 
 /** A fly-to's zoom: from, the scale it turns at, and to. */
 export interface FlyToZoom {

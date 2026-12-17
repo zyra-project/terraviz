@@ -87,7 +87,7 @@
       "id": 1,
       "type": "geomap",
       "title": "camera_settled heatmap (0.1° bins, $zoom_bucket)",
-      "description": "Hex bins of camera-settle locations. Filtered to selected projection, zoom bucket, and (optionally) layer_id. Coordinates pre-rounded to 3 decimals (~110 m) at the client; bin size here is 0.1° (~11 km at the equator). Switch the Zoom bucket dropdown to facet by camera altitude — Wide tells you continental dwell, Close tells you city-level attention.",
+      "description": "Hex bins of camera-settle locations. Filtered to selected projection, zoom bucket, and (optionally) layer_id. Coordinates pre-rounded to 3 decimals (~110 m) at the client; bin size here is 0.1° (~11 km at the equator). Switch the Zoom bucket dropdown to facet by camera altitude — Wide tells you continental dwell, Close tells you city-level attention. VR/AR rows from before the Phase 3c deploy plot at 90° minus the true longitude, and those with zoom >= 4 at the far side of the globe (docs/ANALYTICS_QUERIES.md, camera_settled); filter by projection to leave them out.",
       "gridPos": {
         "x": 0,
         "y": 0,

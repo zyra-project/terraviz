@@ -299,8 +299,27 @@ twice the globe's size, and the longitude was read on the wrong axis:
   the globe**, since at that zoom the head was inside the doubled
   sphere and the cast found its exit. Drop them:
   `NOT (blob6 IN ('vr', 'ar') AND double6 >= 4)`. Below 4 the point is
-  near the true one for a gaze at the globe's middle, and off by more
-  toward its edge.
+  near the true one for a gaze at the globe's middle, off by more
+  toward its edge, and **for a gaze past the edge not on the globe at
+  all**: from the default pose at 1× the drawn globe spans 18.9° from
+  its centre and the doubled sphere 40.5°, so a gaze at the space
+  beside the globe still made a row. No filter removes those.
+- **VR and AR row counts fall at the deploy** with no change in use:
+  a gaze off the drawn globe, and every gaze once the head was inside
+  the doubled sphere, made a row before it and makes none after
+  (`gazeOnGlobe` finds no point). This reaches the Spatial attention
+  dashboard's "Total camera_settled events" and "2D vs VR/AR" panels.
+- **Which side of the deploy a row is on.** By the node's deploy date
+  (on desktop, the first release carrying it), but a headset tab
+  loaded before the deploy keeps the old reading until it reloads, so
+  classify each session by when it began, its `session_start` row's
+  timestamp (or its first row's, `min(timestamp)` per `index1`),
+  rather than each row by its own. A page served from a cache just
+  after the deploy can still run the old code, so a few sessions there
+  may be misread.
+  `TELEMETRY_SCHEMA_VERSION` is unchanged (the maintainer's call; a bump
+  would split sessions exactly through `session_start`'s
+  `schema_version`).
 
 The `zoom` itself is unchanged in code, `log2(scale / distance to the
 globe's centre) + 4`, but past 1× the centre now recedes as the globe
@@ -318,10 +337,9 @@ grows, so the same scale reads lower, and it never reaches 5:
 the Spatial attention dashboard's `zoom_bucket` puts every VR and AR
 row in Wide or Mid, a 20× view of a single state included; it was
 never MapLibre's zoom, and a better proxy (the distance to the
-surface) is a telemetry change for its own pull request.
-`TELEMETRY_SCHEMA_VERSION` is unchanged; this note is the only way to
-tell the two readings apart, by the node's deploy date (on desktop,
-the first release carrying it).
+surface) is a telemetry change for its own pull request. Before the
+deploy VR zoom already stopped at 4.70 (2.5×), so no VR row was ever
+Close.
 
 ### `map_click` (Tier A)
 

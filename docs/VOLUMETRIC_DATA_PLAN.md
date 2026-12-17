@@ -1915,12 +1915,13 @@ marches at full resolution on the same GPU as the headset's frames.
   otherwise darken the passthrough far below. The sun stands off the
   grown surface (at its fixed 10 m a 20× globe reached it) and grows
   with its distance. A multi-globe layout's neighbours recede with the
-  primary, their spacing's growth past 1× laid across the line it
-  recedes along, so they stay side by side as seen. A two-hand twist
+  primary, their spacing turning over 1× to 2× to lie across the line
+  it recedes along, so they stay side by side as seen. A two-hand twist
   turns a globe past 1× less in proportion, so its surface moves past
-  the viewer no faster than at 1×, and is taken a frame at a time, so
-  spreading the hands with a twist held turns nothing; the one-hand
-  drag is pinned to the surface and needed nothing.
+  the viewer no faster than at 1×, and is measured afresh whenever that
+  share changes, so spreading the hands with a twist held turns
+  nothing; the one-hand drag is pinned to the surface and needed
+  nothing.
 - **Fly-to-region on load.** The first frame a new volume draws on
   the primary globe, the globe turns the box's middle to the head with
   north up and zooms until the top of the smoke over the box's
@@ -1955,12 +1956,15 @@ marches at full resolution on the same GPU as the headset's frames.
   gives way to the view's own up.
 - **The fly-to gives way to the viewer.** A turn that would sweep a
   large globe's surface past the eye is taken at a smaller scale, at
-  most π over the turn times 1× (a 20× globe turned half round
-  shrinks to 2× for it and grows back), as MapLibre's `flyTo` zooms
-  out over a long pan. A grab, a pinch or a stick zoom cancels a
-  fly-to, so the globe never fights the hands; the region's fly-to
-  waits while the viewer is moving the globe. A tour step waiting on a
-  cancelled fly-to goes on at once.
+  most π over the turn times 1× (a 20× globe turned a quarter round
+  shrinks to 2× for it and grows back, and half round to 1×), as
+  MapLibre's `flyTo` zooms out over a long pan. A grab, a pinch or a
+  stick zoom cancels a fly-to, checked every frame, so one already
+  under way when a tour step flies cancels that too, and the globe
+  never fights the hands; the region's fly-to waits while the viewer
+  has hold of the globe. A tour step waiting on a cancelled fly-to goes
+  on at once. A fly-to stops a spin still coasting from a release,
+  which would otherwise carry the globe off its target afterwards.
 - **Your head in the smoke needed no new code.** 3a's march already
   starts at the eye when the eye is inside the shell, and sees out
   through the Earth from inside it (`marchSpan`, tested in
