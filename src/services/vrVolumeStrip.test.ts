@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import {
   createVrVolumeStrip,
+  fitReadingLine,
   layoutVolumeStrip,
+  sameVolumeReadout,
   nextStop,
   steppedVolumeView,
   VOLUME_HEIGHT_STOPS,
   VOLUME_OPACITY_STOPS,
   volumeStripState,
   type VrVolumeControl,
+  type VrVolumeReadout,
 } from './vrVolumeStrip'
 import { DEFAULT_VOLUME_VIEW, VOLUME_EXAGGERATION_RANGE, type VolumeView } from './volumeView'
 import { opacityGain, VOLUME_OPACITY_RANGE } from '../ui/volumeControlsUI'
@@ -289,5 +292,139 @@ describe('createVrVolumeStrip', () => {
     expect(clears).toBe(before)
     strip.setState({ ...WORDS, enabled: { ...ALL_ON, 'opacity-up': false } })
     expect(clears).toBe(before + 1)
+  })
+})
+
+describe('the reading bar (Phase 3d)', () => {
+  const READING: VrVolumeReadout = { value: '42 ug m-3', level: '2.5 km above ground' }
+  const ALL_ON: Record<VrVolumeControl, boolean> = { 'heights-down': true, 'heights-up': true, 'opacity-down': true, 'opacity-up': true }
+  /** Every canvas's text, as drawn: the words, the font, the colour, and
+   *  a width the canvas was told to narrow them to. */
+  let text: Array<{ text: string; y: number; font: string; style: string; maxWidth?: number }> = []
+  let clears = 0
+  /** How wide the stub canvas measures a character at 44 px; in
+   *  proportion at other sizes. */
+  let perChar = 16
+  beforeEach(() => {
+    text = []
+    clears = 0
+    perChar = 16
+    const ctx = new Proxy({} as Record<PropertyKey, unknown>, {
+      get(target, prop) {
+        if (prop in target) return target[prop]
+        if (prop === 'measureText') {
+          return (t: string) => ({ width: (t.length * perChar * Number(/(\d+)px/.exec(String(target.font))?.[1] ?? 44)) / 44 })
+        }
+        if (prop === 'clearRect') return () => { clears++ }
+        if (prop === 'fillText') {
+          return (t: string, _x: number, y: number, maxWidth?: number) => {
+            text.push({ text: t, y, font: String(target.font), style: String(target.fillStyle), maxWidth })
+          }
+        }
+        return () => {}
+      },
+      set(target, prop, value) {
+        target[prop] = value
+        return true
+      },
+    })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ctx as never)
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  function shown() {
+    const strip = createVrVolumeStrip(THREE, 0.15)
+    strip.setState({ ...WORDS, enabled: ALL_ON })
+    text = []
+    return strip
+  }
+
+  it('draws the value over its level, neither under 44 px', () => {
+    const strip = shown()
+    strip.setReading(READING)
+    const value = text.find(t => t.text === '42 ug m-3')!
+    const level = text.find(t => t.text === '2.5 km above ground')!
+    expect(value.y).toBeLessThan(level.y)
+    expect(value.font).toContain('52px')
+    expect(value.font).toContain('monospace')
+    expect(level.font).toContain('44px')
+    // Neither narrowed: both fit the bar.
+    expect(value.maxWidth).toBeUndefined()
+    expect(level.maxWidth).toBeUndefined()
+  })
+
+  it('narrows a line too long for the bar rather than cut it', () => {
+    const strip = shown()
+    perChar = 40
+    const long = 'about 2,500 m above ground level, roughly'
+    strip.setReading({ value: '42 ug m-3', level: long })
+    const level = text.find(t => t.text.startsWith('about'))!
+    // The whole line, at the smallest size, squeezed to the bar's width.
+    expect(level.text).toBe(long)
+    expect(level.font).toContain('44px')
+    expect(level.maxWidth).toBe(1000)
+  })
+
+  it('draws the hint dimmed and the words for a value not read in the readout colour, one line each', () => {
+    const strip = shown()
+    strip.setReading({ hint: 'Point at the 3D layer to read its value' })
+    expect(text).toHaveLength(1)
+    const hint = text[0]
+    strip.setReading({ unavailable: '3D value not available here' })
+    expect(text).toHaveLength(2)
+    const unread = text[1]
+    expect(hint.y).toBe(unread.y)
+    expect(hint.style).not.toBe(unread.style)
+    expect(hint.font).toContain('44px')
+    expect(unread.font).toContain('48px')
+  })
+
+  it('redraws only when the reading changes, and the controls not at all', () => {
+    const strip = shown()
+    const before = clears
+    strip.setReading(READING)
+    expect(clears).toBe(before + 1)
+    strip.setReading({ ...READING })
+    expect(clears).toBe(before + 1)
+    strip.setReading({ unavailable: 'x' })
+    strip.setReading({ hint: 'y' })
+    strip.setReading(null)
+    expect(clears).toBe(before + 4)
+  })
+
+  it('reaches above the controls, so what stands above the strip moves up by it', () => {
+    const strip = shown()
+    const controlsH = ((strip.mesh.geometry as THREE.PlaneGeometry).parameters.height)
+    const barH = ((strip.readingMesh.geometry as THREE.PlaneGeometry).parameters.height)
+    expect(strip.readingMesh.parent).toBe(strip.mesh)
+    expect(strip.heightAboveHud()).toBeCloseTo(0.008 + controlsH + 0.008 + barH, 9)
+    strip.setState(null)
+    expect(strip.heightAboveHud()).toBe(0)
+  })
+})
+
+describe('sameVolumeReadout', () => {
+  it('compares readings by what they draw', () => {
+    const r: VrVolumeReadout = { value: '42', level: '2 km' }
+    expect(sameVolumeReadout(null, undefined)).toBe(true)
+    expect(sameVolumeReadout(r, null)).toBe(false)
+    expect(sameVolumeReadout(r, { ...r })).toBe(true)
+    expect(sameVolumeReadout(r, { ...r, level: '3 km' })).toBe(false)
+    expect(sameVolumeReadout({ unavailable: 'x' }, { unavailable: 'x' })).toBe(true)
+    expect(sameVolumeReadout({ unavailable: 'x' }, { hint: 'x' })).toBe(false)
+    expect(sameVolumeReadout({ hint: 'x' }, { hint: 'x' })).toBe(true)
+    expect(sameVolumeReadout({ hint: 'x' }, r)).toBe(false)
+  })
+})
+
+describe('fitReadingLine', () => {
+  /** Ten pixels a character at 40 px, in proportion at other sizes. */
+  const measure = (t: string, px: number) => (t.length * 10 * px) / 40
+
+  it('keeps the largest size that fits, and shrinks before it narrows', () => {
+    expect(fitReadingLine(measure, 'abcdefghij', 100, [40, 36, 32])).toEqual({ px: 40, fits: true })
+    // 12 characters: 120 px at 40, 108 at 36, 96 at 32.
+    expect(fitReadingLine(measure, 'abcdefghijkl', 100, [40, 36, 32])).toEqual({ px: 32, fits: true })
+    expect(fitReadingLine(measure, 'about 2.5 km above ground', 100, [40, 36, 32])).toEqual({ px: 32, fits: false })
   })
 })

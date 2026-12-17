@@ -29,17 +29,28 @@
  * the level's height under it, as the surface's readout there is a
  * value alone.
  *
- * Rays are read in controller order, and the first that reads anything
- * (a cell, or a value it could not read) is the reading: either hand
- * can point, as at the surface. A pick that throws is logged once per
- * session by the caller's `onError` and reads as not available.
+ * Either hand can point, as at the surface. A cell read along any ray
+ * is the reading, the first controller's where both read one; only
+ * where none does do the words for a value that could not be read
+ * stand, so one hand on the smoke's unreadable edge never hides what
+ * the other reads. A pick that throws is logged once per session by
+ * the caller's `onError` and reads as not available.
+ *
+ * **Held, briefly** (`holdVolumeReadout`). A reading stays up for
+ * `VOLUME_READOUT_HOLD_MS` after the rays stop reading anything, so a
+ * hand that drifts off a wisp, or sweeps across thin smoke, does not
+ * flash the bar between a value and the hint at the readout's 10 Hz;
+ * a new reading replaces it at once. While nothing has been read for
+ * that long, the bar shows a hint to point at the smoke
+ * (`volumeReadoutHint`).
  */
 
 import type * as THREE from 'three'
 import type { VolumeReadout } from './volumePass'
-import type { VrVolumeReadout } from './vrHud'
+import type { VrVolumeReadout } from './vrVolumeStrip'
 import { formatProbeReading } from './datasetProbe'
 import { formatVolumeLevel, formatVolumeUnread } from '../ui/volumeControlsUI'
+import { t } from '../i18n'
 
 /** What the readout reads a ray with: `vrVolume`'s `pick`. */
 export interface VrVolumePicker {
@@ -47,8 +58,9 @@ export interface VrVolumePicker {
 }
 
 /**
- * The volume's reading along the first of `rays` that reads anything,
- * worded for the HUD, or `null` where none does (the surface's readout
+ * The volume's reading along `rays`: a cell read along any of them, the
+ * first ray's that reads one; else the words for a value that could not
+ * be read, where any ray met one; else `null` (the surface's readout
  * then stands).
  */
 export function readVolumeAlongRays(
@@ -56,6 +68,7 @@ export function readVolumeAlongRays(
   volume: VrVolumePicker,
   onError: (e: unknown) => void,
 ): VrVolumeReadout | null {
+  let unread = false
   for (const ray of rays) {
     let readout: VolumeReadout
     try {
@@ -64,8 +77,64 @@ export function readVolumeAlongRays(
       onError(e)
       readout = 'unread'
     }
-    if (readout === 'unread') return { unavailable: formatVolumeUnread() }
-    if (readout) return { value: formatProbeReading(readout.reading), level: formatVolumeLevel(readout) }
+    if (readout === 'unread') unread = true
+    else if (readout) return { value: formatProbeReading(readout.reading), level: formatVolumeLevel(readout) }
   }
-  return null
+  return unread ? { unavailable: formatVolumeUnread() } : null
+}
+
+/** How long a reading stays up after the rays stop reading anything. */
+export const VOLUME_READOUT_HOLD_MS = 450
+
+/** A reading held up (`holdVolumeReadout`): what shows, and when it was
+ *  last read. */
+export interface HeldVolumeReadout {
+  shown: VrVolumeReadout | null
+  readAt: number
+}
+
+/** Nothing held. */
+export const NOTHING_HELD: HeldVolumeReadout = Object.freeze({ shown: null, readAt: -Infinity })
+
+/**
+ * What the bar shows at `now` (milliseconds) after reading `next`: a
+ * reading at once, and none only `VOLUME_READOUT_HOLD_MS` after the last
+ * one was read.
+ */
+export function holdVolumeReadout(held: HeldVolumeReadout, next: VrVolumeReadout | null, now: number): HeldVolumeReadout {
+  if (next) return { shown: next, readAt: now }
+  if (held.shown && now - held.readAt < VOLUME_READOUT_HOLD_MS) return held
+  return held.shown ? { shown: null, readAt: held.readAt } : held
+}
+
+/** The bar's words while nothing is read. */
+export function volumeReadoutHint(): VrVolumeReadout {
+  return { hint: t('volume.readout.vrHint') }
+}
+
+/** One read of the volume for the reading bar (`probeVolume`). */
+export interface VolumeProbe {
+  /** What the bar holds now, for the next read. */
+  held: HeldVolumeReadout
+  /** Whether a ray reads the volume this time, held readings aside: the
+   *  surface's readout stands only while none does. */
+  live: boolean
+  /** What the bar shows: the reading held, or the hint. */
+  bar: VrVolumeReadout
+}
+
+/**
+ * Read the volume along `rays` at `now` for the bar, holding what was
+ * last read (`holdVolumeReadout`) and showing the hint while nothing is.
+ */
+export function probeVolume(
+  held: HeldVolumeReadout,
+  rays: readonly THREE.Ray[],
+  volume: VrVolumePicker,
+  now: number,
+  onError: (e: unknown) => void,
+): VolumeProbe {
+  const reading = readVolumeAlongRays(rays, volume, onError)
+  const next = holdVolumeReadout(held, reading, now)
+  return { held: next, live: reading !== null, bar: next.shown ?? volumeReadoutHint() }
 }

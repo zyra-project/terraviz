@@ -18,7 +18,7 @@
 
 import type * as THREE from 'three'
 import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
-import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeStripState } from './vrVolumeStrip'
+import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeReadout, type VrVolumeStripState } from './vrVolumeStrip'
 import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, defaultSeenStorage, type SeenMemory } from '../ui/dataNoticeUI'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
@@ -82,57 +82,6 @@ const BUTTON_LAYOUT = {
  *  closes it. */
 export type VrHudAction = 'play-pause' | 'mute' | 'browse' | 'exit-vr' | 'notice' | 'notice-next' | `volume-${VrVolumeControl}`
 
-/**
- * The volume's reading on the HUD: the flat globe's pointer readout
- * over a volume (`formatVolumeReading`) without its place, which in a
- * headset is where the ray goes, split in two lines for the HUD's
- * narrow column; or the flat globe's words for a value not read
- * (`formatVolumeUnread`).
- */
-export type VrVolumeReadout = { value: string; level: string } | { unavailable: string }
-
-/** Whether two volume readings draw the same. */
-export function sameVolumeReadout(a: VrVolumeReadout | null | undefined, b: VrVolumeReadout | null | undefined): boolean {
-  if (!a || !b) return !a === !b
-  if ('unavailable' in a || 'unavailable' in b) {
-    return 'unavailable' in a && 'unavailable' in b && a.unavailable === b.unavailable
-  }
-  return a.value === b.value && a.level === b.level
-}
-
-/**
- * `text` at the largest of `sizes` (pixels, largest first) at which
- * `measure` finds it no wider than `maxWidth`; past the smallest, cut
- * with an ellipsis at that size until it fits, keeping at least four
- * characters, as the title is. A reading shrinks before it loses a
- * character, since the end of a reading is its units or its height.
- */
-export function fitLine(
-  measure: (text: string, px: number) => number,
-  text: string,
-  maxWidth: number,
-  sizes: readonly number[],
-): { text: string; px: number } {
-  for (const px of sizes) {
-    if (measure(text, px) <= maxWidth) return { text, px }
-  }
-  const px = sizes[sizes.length - 1]
-  let cut = text
-  while (measure(cut, px) > maxWidth && cut.length > 4) cut = cut.slice(0, -2) + '…'
-  return { text: cut, px }
-}
-
-/** The volume reading's lines, each at the first size that fits: the
- *  value in the readout's face, the level and the words for a value not
- *  read in the title's, all no smaller than the volume strip's words
- *  shrink to (`vrVolumeStrip.ts`) but the value, a number in a fixed
- *  pitch. */
-const VOLUME_VALUE_SIZES = [40, 36, 32] as const
-const VOLUME_LEVEL_SIZES = [34, 32, 30] as const
-const VOLUME_UNREAD_SIZES = [38, 34, 30] as const
-const MONO_FACE = 'ui-monospace, SFMono-Regular, Menlo, monospace'
-const PROSE_FACE = 'system-ui, -apple-system, sans-serif'
-
 export interface VrHudState {
   /** Title shown in the middle of the panel. Null/empty renders "No dataset". */
   datasetTitle: string | null
@@ -166,11 +115,11 @@ export interface VrHudState {
    */
   probeReadout?: string | null
   /**
-   * Over the primary globe's 3D volume, what a controller's ray reads
-   * there (`docs/VOLUMETRIC_DATA_PLAN.md` Part 5, Phase 3d), in place of
-   * `probeReadout`: one cell of air's value with its level's height on a
-   * line beneath, or the words for a value that could not be read there.
-   * Null or absent while no ray reads the volume.
+   * What the volume strip's reading bar shows (`vrVolumeStrip.ts`,
+   * Phase 3d of `docs/VOLUMETRIC_DATA_PLAN.md`): what a controller's ray
+   * reads in the primary globe's 3D volume, or the hint to point at it.
+   * Not in the title's column, which keeps `probeReadout` and the notice
+   * as they were; the bar shows only while `volume` does.
    */
   volumeReadout?: VrVolumeReadout | null
   /**
@@ -197,6 +146,13 @@ export interface VrHudState {
   volume?: VrVolumeStripState | null
 }
 
+/** A ray's hit on one of the HUD's `volumeTargets`: the mesh it is on,
+ *  and its point there (UV), as three's raycaster gives them. */
+export interface VrVolumeHit {
+  object: THREE.Object3D
+  uv?: { x: number; y: number }
+}
+
 export interface VrHudHandle {
   /** The Three.js mesh — add to the scene, no further handling needed. */
   readonly mesh: THREE.Mesh
@@ -219,19 +175,20 @@ export interface VrHudHandle {
   /** The action for a press on one of `noticeTargets`: `notice` for the
    *  bar, `notice-next` for the panel. */
   hitTestNotice(object: THREE.Object3D): VrHudAction | null
-  /** The volume strip while it shows, none while the HUD itself is
-   *  hidden. A child of `mesh`; raycast it and map a hit with
-   *  `hitTestVolume`. */
+  /** The volume strip and its reading bar while they show, none while
+   *  the HUD itself is hidden. Children of `mesh`; raycast them, and map
+   *  a hit with `hitTestVolume`. */
   volumeTargets(): THREE.Mesh[]
-  /** The action for a point (UV) of the volume strip: a step of the
-   *  heights or opacity, or null off a button or on a dimmed one. */
-  hitTestVolume(uv: { x: number; y: number }): VrHudAction | null
-  /** The half of the volume strip nearer a point (UV), which the
-   *  thumbstick steps while the ray is on it. */
-  volumeGroupAt(uv: { x: number; y: number }): VrVolumeControlGroup | null
-  /** Light the volume strip's buttons under these points (UV), one per
-   *  ray on the strip. */
-  hoverVolume(uvs: ReadonlyArray<{ x: number; y: number }>): void
+  /** The action for a hit on one of `volumeTargets`: a step of the
+   *  heights or opacity, or null off a button, on a dimmed one, or on
+   *  the reading bar. */
+  hitTestVolume(hit: VrVolumeHit): VrHudAction | null
+  /** The half of the volume strip nearer a hit, which the thumbstick
+   *  steps while the ray is on it; null on the reading bar. */
+  volumeGroupAt(hit: VrVolumeHit): VrVolumeControlGroup | null
+  /** Light the volume strip's buttons under these hits, one per ray on
+   *  `volumeTargets`. */
+  hoverVolume(hits: ReadonlyArray<VrVolumeHit>): void
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -382,34 +339,13 @@ function drawCanvas(
   // The readout shares the title's column: title lifts, value sits
   // under it in the accent colour. Only a data-encoded dataset ever
   // supplies one, so every existing dataset keeps the centred
-  // full-height title it has today.
-  // A volume reading takes the slot over the surface's and the notice,
-  // as the flat globe's readout tries the volume first; with its level
-  // it is two lines, so the title lifts further.
-  const volumeReadout = state.volumeReadout ?? null
-  const readout = volumeReadout ? null : state.probeReadout
-  const notice = readout || volumeReadout ? null : state.notice
-  const volumeLines = volumeReadout && !('unavailable' in volumeReadout) ? volumeReadout : null
-  ctx.fillText(title, titleCenterX, volumeLines ? h / 2 - 56 : readout || notice || volumeReadout ? h / 2 - 26 : h / 2)
-  const fit = (text: string, sizes: readonly number[], face: string) =>
-    fitLine((t, px) => {
-      ctx.font = `500 ${px}px ${face}`
-      return ctx.measureText(t).width
-    }, text, titleMaxWidth, sizes)
-  const drawFitted = (line: { text: string; px: number }, face: string, y: number) => {
-    ctx.font = `500 ${line.px}px ${face}`
-    ctx.fillText(line.text, titleCenterX, y)
-  }
-  if (volumeLines) {
-    ctx.fillStyle = '#4da6ff' // --color-accent, as the surface's readout
-    drawFitted(fit(volumeLines.value, VOLUME_VALUE_SIZES, MONO_FACE), MONO_FACE, h / 2 + 4)
-    ctx.fillStyle = '#e8eaf0' // --color-text: the value is the number, its level says where
-    drawFitted(fit(volumeLines.level, VOLUME_LEVEL_SIZES, PROSE_FACE), PROSE_FACE, h / 2 + 58)
-  } else if (volumeReadout && 'unavailable' in volumeReadout) {
-    // Prose in the readout's colour: it stands where a value would.
-    ctx.fillStyle = '#4da6ff'
-    drawFitted(fit(volumeReadout.unavailable, VOLUME_UNREAD_SIZES, PROSE_FACE), PROSE_FACE, h / 2 + 30)
-  } else if (readout) {
+  // full-height title it has today. A 3D volume's reading has a bar of
+  // its own on the volume strip (`vrVolumeStrip.ts`), so this column
+  // never moves for it.
+  const readout = state.probeReadout
+  const notice = readout ? null : state.notice
+  ctx.fillText(title, titleCenterX, readout || notice ? h / 2 - 26 : h / 2)
+  if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
     let value = readout
@@ -540,6 +476,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
   // text panel, which opens over the HUD, starts above it.
   const volumeStrip = createVrVolumeStrip(THREE_, HUD_HEIGHT)
   const volumeTargetList: THREE.Mesh[] = []
+  const hoverUvs: Array<{ x: number; y: number }> = []
   mesh.add(volumeStrip.mesh)
   /** The floor the session asked for (`setNoticePanelFloor`), before the
    *  strip raises it. */
@@ -584,6 +521,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
       dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice), mesh.visible)
       const stripWas = volumeStrip.heightAboveHud()
       volumeStrip.setState(state.volume ?? null)
+      volumeStrip.setReading(state.volume ? state.volumeReadout ?? null : null)
       if (volumeStrip.heightAboveHud() !== stripWas) placeNoticePanel()
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
@@ -594,7 +532,6 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
         state.primaryIndex !== currentState.primaryIndex ||
         state.browseOpen !== currentState.browseOpen ||
         (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
-        !sameVolumeReadout(state.volumeReadout, currentState.volumeReadout) ||
         (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state
@@ -638,18 +575,24 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
     volumeTargets() {
       // One array, refilled: the ray reads this every XR frame.
       volumeTargetList.length = 0
-      if (mesh.visible && volumeStrip.mesh.visible) volumeTargetList.push(volumeStrip.mesh)
+      if (mesh.visible && volumeStrip.mesh.visible) volumeTargetList.push(volumeStrip.mesh, volumeStrip.readingMesh)
       return volumeTargetList
     },
 
-    hitTestVolume(uv) {
-      const control = volumeStrip.hitTest(uv)
+    hitTestVolume(hit) {
+      // The reading bar takes the ray, and nothing a press could do.
+      const control = hit.object === volumeStrip.mesh && hit.uv ? volumeStrip.hitTest(hit.uv) : null
       return control ? `volume-${control}` : null
     },
 
-    volumeGroupAt: (uv) => volumeStrip.groupAt(uv),
+    volumeGroupAt: (hit) => (hit.object === volumeStrip.mesh && hit.uv ? volumeStrip.groupAt(hit.uv) : null),
 
-    hoverVolume: (uvs) => volumeStrip.setHover(uvs),
+    hoverVolume(hits) {
+      // Refilled, not allocated: this runs every XR frame.
+      hoverUvs.length = 0
+      for (const hit of hits) if (hit.object === volumeStrip.mesh && hit.uv) hoverUvs.push(hit.uv)
+      volumeStrip.setHover(hoverUvs)
+    },
 
     toggleNotice() {
       dataNotice.toggle()

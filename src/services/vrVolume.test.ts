@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { globeClipMatrix, globeFrameRay, marchImageLayout, multiply4, shellScreenBounds } from './vrVolume'
+import { globeClipMatrix, globeFrameRay, marchImageLayout, multiply4, readableGlobeRay, shellScreenBounds } from './vrVolume'
 import { pixelRays } from './volumePass'
 
 const RADIUS = 0.5
@@ -187,6 +187,28 @@ describe('globeFrameRay', () => {
     globe.scale.setScalar(0)
     globe.updateMatrixWorld(true)
     expect(globeFrameRay(globe.matrixWorld.elements, RADIUS, [0, 1.6, 0], [0, 0, -1])).toBeNull()
+  })
+})
+
+describe('readableGlobeRay', () => {
+  it('reads from outside the Earth, the shell included, and not from inside it', () => {
+    const globe = placedGlobe()
+    const world = globe.matrixWorld.elements
+    const centre = globe.position
+    // The globe's sphere is 0.85 m across the scene at 1.7×.
+    const r = RADIUS * 1.7
+    const from = (k: number): [number, number, number] => [centre.x, centre.y, centre.z + k * r]
+    const toCentre: [number, number, number] = [0, 0, -1]
+    // In front of the globe, and in the smoke just over its surface.
+    expect(readableGlobeRay(world, RADIUS, from(1.5), toCentre)).toEqual(globeFrameRay(world, RADIUS, from(1.5), toCentre))
+    expect(readableGlobeRay(world, RADIUS, from(1.01), toCentre)).not.toBeNull()
+    // A controller reached into the planet, aimed out through the far side.
+    expect(readableGlobeRay(world, RADIUS, from(0.74), toCentre)).toBeNull()
+    expect(readableGlobeRay(world, RADIUS, from(0.74), [0, 0, 1])).toBeNull()
+    // And a globe scaled to nothing, as `globeFrameRay`.
+    globe.scale.setScalar(0)
+    globe.updateMatrixWorld(true)
+    expect(readableGlobeRay(globe.matrixWorld.elements, RADIUS, from(1.5), toCentre)).toBeNull()
   })
 })
 

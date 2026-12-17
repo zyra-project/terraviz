@@ -14,7 +14,7 @@ import type { XRControllerModelFactory } from 'three/examples/jsm/webxr/XRContro
 import { __resetVrInteractionThrottleForTests, createVrInteraction, type VrInteractionContext } from './vrInteraction'
 import { __peek, resetForTests } from '../analytics/emitter'
 import { setTier } from '../analytics/config'
-import { createVrHud, fitLine, sameVolumeReadout, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
+import { createVrHud, type VrHudAction, type VrHudHandle, type VrHudState } from './vrHud'
 import { vrNoticeEntries } from './vrDataNotice'
 import { layoutVolumeStrip, type VrVolumeControl, type VrVolumeStripState } from './vrVolumeStrip'
 import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, type SeenMemory } from '../ui/dataNoticeUI'
@@ -288,79 +288,82 @@ describe('VR HUD data notice', () => {
   })
 })
 
-describe('VR HUD volume readout (Phase 3d)', () => {
+describe('VR HUD volume reading bar (Phase 3d)', () => {
+  const ALL_ON = { 'heights-down': true, 'heights-up': true, 'opacity-down': true, 'opacity-up': true }
+  const LABEL: VrVolumeStripState = { heights: 'Heights ×50 · 0–12 km', opacity: 'Opacity ×1', enabled: ALL_ON }
   const READING = { value: '42 ug m-3', level: '2.5 km above ground' }
+  const bar = (hud: VrHudHandle) => hud.mesh.getObjectByName('vr-volume-reading') as THREE.Mesh
 
-  it('draws the value with its level under it, in place of the surface readout, the title lifted', () => {
+  it('draws the reading on a bar of its own, and leaves the title, the surface readout and the notice where they were', () => {
     const hud = createVrHud(THREE)
+    hud.setState({ ...BASE, probeReadout: '3 kg m-2' })
+    const titleWas = written.find(w => w.text === 'HRRR Smoke')!.y
     written = []
-    hud.setState({ ...BASE, probeReadout: '3 kg m-2', volumeReadout: READING })
-    const title = written.find(w => w.text === 'HRRR Smoke')!
+    hud.setState({ ...BASE, probeReadout: '3 kg m-2', volume: LABEL, volumeReadout: READING })
     const value = written.find(w => w.text === READING.value)!
     const level = written.find(w => w.text === READING.level)!
-    expect(title.y).toBeLessThan(value.y)
     expect(value.y).toBeLessThan(level.y)
-    expect(written.some(w => w.text === '3 kg m-2')).toBe(false)
-    // The number in the readout's fixed pitch, the height in prose.
+    // The number in the readout's fixed pitch, the height in prose, and
+    // neither under Meta's 14 sp minimum at the HUD's distance.
+    expect(value.font).toContain('52px')
     expect(value.font).toContain('monospace')
+    expect(level.font).toContain('44px')
     expect(level.font).not.toContain('monospace')
-    // Higher than over the surface's one line, for the second.
+    // Only the HUD's own state moves its title, and the bar is the
+    // strip's: the HUD did not redraw for it.
+    expect(written.some(w => w.text === 'HRRR Smoke')).toBe(false)
     written = []
-    hud.setState({ ...BASE, probeReadout: '3 kg m-2' })
-    expect(title.y).toBeLessThan(written.find(w => w.text === 'HRRR Smoke')!.y)
-  })
-
-  it('says where the value could not be read, in place of the notice', () => {
-    const hud = createVrHud(THREE)
-    written = []
-    hud.setState({ ...BASE, notice: 'Data not loaded', volumeReadout: { unavailable: '3D value not available here' } })
+    hud.setState({ ...BASE, notice: 'Data not loaded', volume: LABEL, volumeReadout: { unavailable: '3D value not available here' } })
+    expect(written.find(w => w.text === 'HRRR Smoke')!.y).toBe(titleWas)
+    expect(written.some(w => w.text === 'Data not loaded')).toBe(true)
     expect(written.some(w => w.text === '3D value not available here')).toBe(true)
-    expect(written.some(w => w.text === 'Data not loaded')).toBe(false)
   })
 
-  it('redraws when the reading changes, and not for the same reading again', () => {
+  it('stands above the controls whenever they show, and takes the strip up with it', () => {
     const hud = createVrHud(THREE)
-    hud.setState({ ...BASE, volumeReadout: READING })
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: { hint: 'Point at the 3D layer to read its value' } })
+    const strip = hud.mesh.getObjectByName('vr-volume-strip') as THREE.Mesh
+    const stripH = (strip.geometry as THREE.PlaneGeometry).parameters.height
+    const barH = (bar(hud).geometry as THREE.PlaneGeometry).parameters.height
+    expect(bar(hud).parent).toBe(strip)
+    expect(bar(hud).position.y - barH / 2).toBeGreaterThan(stripH / 2)
+    // 8.4 cm, two lines of at least 44 px.
+    expect(barH).toBeCloseTo(144 / (1024 / 0.6), 9)
+    expect(hud.stripRise()).toBeCloseTo(strip.position.y + bar(hud).position.y + barH / 2 - 0.15 / 2, 9)
+    expect(hud.volumeTargets()).toEqual([strip, bar(hud)])
+    hud.setState({ ...BASE, volume: null, volumeReadout: READING })
+    expect(hud.stripRise()).toBe(0)
+    expect(hud.volumeTargets()).toEqual([])
+  })
+
+  it('redraws the bar when the reading changes, and nothing else', () => {
+    const hud = createVrHud(THREE)
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: READING })
     const before = clears
-    hud.setState({ ...BASE, volumeReadout: { ...READING } })
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: { ...READING } })
     expect(clears).toBe(before)
-    hud.setState({ ...BASE, volumeReadout: { ...READING, level: '3 km above ground' } })
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: { ...READING, level: '3 km above ground' } })
     expect(clears).toBe(before + 1)
-    hud.setState({ ...BASE, volumeReadout: { unavailable: '3D value not available here' } })
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: { unavailable: '3D value not available here' } })
     expect(clears).toBe(before + 2)
-    hud.setState({ ...BASE, volumeReadout: null })
+    hud.setState({ ...BASE, volume: LABEL, volumeReadout: { hint: 'Point at the 3D layer to read its value' } })
     expect(clears).toBe(before + 3)
   })
 
-  it('compares readings by what they draw', () => {
-    expect(sameVolumeReadout(null, undefined)).toBe(true)
-    expect(sameVolumeReadout(READING, null)).toBe(false)
-    expect(sameVolumeReadout(READING, { ...READING })).toBe(true)
-    expect(sameVolumeReadout(READING, { unavailable: READING.value })).toBe(false)
-    expect(sameVolumeReadout({ unavailable: 'x' }, { unavailable: 'x' })).toBe(true)
-  })
-})
-
-describe('fitLine', () => {
-  /** Ten pixels a character at 40 px, in proportion at other sizes. */
-  const measure = (text: string, px: number) => (text.length * 10 * px) / 40
-
-  it('keeps the largest size that fits', () => {
-    expect(fitLine(measure, 'abcdefghij', 100, [40, 36, 32])).toEqual({ text: 'abcdefghij', px: 40 })
-  })
-
-  it('shrinks before it cuts', () => {
-    // 12 characters: 120 px at 40, 108 at 36, 96 at 32.
-    expect(fitLine(measure, 'abcdefghijkl', 100, [40, 36, 32])).toEqual({ text: 'abcdefghijkl', px: 32 })
-  })
-
-  it('cuts with an ellipsis at the smallest size, past it', () => {
-    const fitted = fitLine(measure, 'about 2.5 km above ground', 100, [40, 36, 32])
-    expect(fitted.px).toBe(32)
-    expect(fitted.text.endsWith('…')).toBe(true)
-    expect(measure(fitted.text, 32)).toBeLessThanOrEqual(100)
-    // Never below four characters, however narrow.
-    expect(fitLine(measure, 'about 2.5 km above ground', 1, [32]).text.length).toBeGreaterThanOrEqual(4)
+  it('stops a ray: a press on it does nothing, the stick zooms, and the ray reads nothing', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: LABEL, volumeReadout: READING })
+    h.tap(bar(h.hud))
+    expect(h.actions).toEqual([])
+    h.interaction.update(1 / 72)
+    expect(h.interaction.openRays()).toHaveLength(0)
+    const hit = { object: bar(h.hud), uv: { x: 0.13, y: 0.5 } }
+    expect(h.hud.hitTestVolume(hit)).toBeNull()
+    expect(h.hud.volumeGroupAt(hit)).toBeNull()
+    // Off every panel, the same ray is open.
+    h.aimAt(new THREE.Vector3(0, 2, -1))
+    h.interaction.update(1 / 72)
+    expect(h.interaction.openRays()).toHaveLength(1)
   })
 })
 
@@ -374,9 +377,11 @@ describe('VR HUD volume strip', () => {
     const geometry = (panel as THREE.Mesh).geometry as THREE.PlaneGeometry
     return panel.position.y - geometry.parameters.height / 2
   }
+  /** The top of the strip's reading bar, the highest thing on it. */
   function stripTop(hud: VrHudHandle): number {
     const s = strip(hud) as THREE.Mesh
-    return s.position.y + (s.geometry as THREE.PlaneGeometry).parameters.height / 2
+    const r = s.getObjectByName('vr-volume-reading') as THREE.Mesh
+    return s.position.y + r.position.y + (r.geometry as THREE.PlaneGeometry).parameters.height / 2
   }
 
   it('shows the disclosure above the HUD while a volume shows, and hides it after', () => {
@@ -571,8 +576,8 @@ describe('VR HUD volume strip controls', () => {
     h.aimAt(buttonPoint(h.hud, 'heights-up'), 0)
     h.aimAt(buttonPoint(h.hud, 'opacity-down'), 1)
     frame(h)
-    const uvs = hover.mock.calls.at(-1)![0]
-    expect(uvs.map(uv => h.hud.hitTestVolume(uv))).toEqual(['volume-heights-up', 'volume-opacity-down'])
+    const hits = hover.mock.calls.at(-1)![0]
+    expect(hits.map(hit => h.hud.hitTestVolume(hit))).toEqual(['volume-heights-up', 'volume-opacity-down'])
     // And none once the HUD hides.
     h.hud.mesh.visible = false
     frame(h)

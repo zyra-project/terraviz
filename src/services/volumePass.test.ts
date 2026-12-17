@@ -416,24 +416,32 @@ describe('the readout', () => {
     it("reads along a controller's ray in a headset what a camera there reads at its centre", () => {
       // The flat readout's own tests, from a ray rather than a pixel: a
       // globe placed, turned and zoomed as a session leaves it, and a
-      // controller below and to the side of the eye, aimed at smoke 2 km
-      // up over Kansas at ×50. The globe's sphere is three's: longitude 0
-      // on +x, 90°E on −z, north +y.
+      // controller below and to the side of the eye, outside the Earth,
+      // aimed at smoke 2 km up over Kansas at ×50. The globe's sphere is
+      // three's: longitude 0 on +x, 90°E on −z, north +y.
       const radius = 0.5
+      const controller = new THREE.Vector3(0.25, 1.05, -0.3)
+      const la = (37 * Math.PI) / 180
+      const lo = (-97 * Math.PI) / 180
+      const kansas = new THREE.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo))
       const globe = new THREE.Object3D()
       globe.position.set(0.3, 1.2, -1.4)
-      globe.quaternion.setFromEuler(new THREE.Euler(0.4, -1.1, 0.25))
-      globe.scale.setScalar(3)
+      // Kansas turned toward the controller, then rolled about that line
+      // and tipped 0.3 rad aside, so the ray meets the smoke obliquely.
+      const facing = controller.clone().sub(globe.position).normalize()
+      globe.quaternion
+        .setFromUnitVectors(kansas, facing)
+        .premultiply(new THREE.Quaternion().setFromAxisAngle(facing, 0.7))
+        .premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.3))
+      globe.scale.setScalar(1.7)
       globe.updateMatrixWorld(true)
       const l = layout()
       const lift = 1 + (DEFAULT_VOLUME_VIEW.exaggeration * 2000) / 6_371_000
-      const la = (37 * Math.PI) / 180
-      const lo = (-97 * Math.PI) / 180
-      const smoke = globe.localToWorld(new THREE.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo)).multiplyScalar(radius * lift))
-      const controller = new THREE.Vector3(0.25, 1.05, -0.3)
+      const smoke = globe.localToWorld(kansas.clone().multiplyScalar(radius * lift))
       const direction = smoke.clone().sub(controller)
       const ray = globeFrameRay(globe.matrixWorld.elements, radius, [controller.x, controller.y, controller.z], [direction.x, direction.y, direction.z])
       expect(ray).not.toBeNull()
+      expect(Math.hypot(...ray!.origin)).toBeGreaterThan(1.2)
       // A camera at the controller, looking along its ray.
       const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100)
       camera.position.copy(controller)

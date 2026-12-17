@@ -150,6 +150,10 @@ export function multiply4(a: ArrayLike<number>, b: ArrayLike<number>): Float64Ar
   return out
 }
 
+/** MapLibre's globe frame in the sphere's own (`globeClipMatrix`):
+ *  column-major, its axes swapped and scaled by the radius. */
+const globeBasis = (radius: number): number[] => [0, 0, -radius, 0, 0, radius, 0, 0, radius, 0, 0, 0, 0, 0, 0, 1]
+
 /**
  * One eye's world-to-clip matrix in MapLibre's globe frame, which
  * `VolumePass.draw` takes: the eye's `projection` and `viewInverse`
@@ -168,8 +172,7 @@ export function globeClipMatrix(
   globeWorld: ArrayLike<number>,
   radius: number,
 ): Float64Array {
-  const basis = [0, 0, -radius, 0, 0, radius, 0, 0, radius, 0, 0, 0, 0, 0, 0, 1]
-  return multiply4(projection, multiply4(viewInverse, multiply4(globeWorld, basis)))
+  return multiply4(projection, multiply4(viewInverse, multiply4(globeWorld, globeBasis(radius))))
 }
 
 /**
@@ -186,13 +189,31 @@ export function globeFrameRay(
   origin: readonly [number, number, number],
   direction: readonly [number, number, number],
 ): { origin: Vec3; direction: Vec3 } | null {
-  const basis = [0, 0, -radius, 0, 0, radius, 0, 0, radius, 0, 0, 0, 0, 0, 0, 1]
-  const inv = invert4(multiply4(globeWorld, basis))
+  const inv = invert4(multiply4(globeWorld, globeBasis(radius)))
   if (!inv) return null
   const apply = (v: readonly [number, number, number], w: number) =>
     [0, 1, 2].map(r => inv[r] * v[0] + inv[4 + r] * v[1] + inv[8 + r] * v[2] + inv[12 + r] * w)
   // The world matrix is affine, so a point's w stays 1.
   return { origin: apply(origin, 1) as Vec3, direction: apply(direction, 0) as Vec3 }
+}
+
+/**
+ * `globeFrameRay`, or `null` for a ray the readout should not read: one
+ * whose matrix does not invert, or that starts inside the Earth. A
+ * controller reached into a globe grown past 1× meets no mesh there
+ * (the sphere is drawn from outside), so its ray counts as open
+ * (`vrInteraction`'s `openRays`), and the march's rule that a camera
+ * inside the shell sees out would then read smoke on the far side,
+ * through the planet. The eye is never in there to see it.
+ */
+export function readableGlobeRay(
+  globeWorld: ArrayLike<number>,
+  radius: number,
+  origin: readonly [number, number, number],
+  direction: readonly [number, number, number],
+): { origin: Vec3; direction: Vec3 } | null {
+  const ray = globeFrameRay(globeWorld, radius, origin, direction)
+  return ray && Math.hypot(...ray.origin) >= 1 ? ray : null
 }
 
 /**
@@ -322,7 +343,8 @@ export interface VrVolumeHandle {
    * (`pickVolumeAlong`), over the picture the last `march` drew, with
    * the globe where that march stood it. `null` while nothing is drawn,
    * or where the volume draws nothing worth reading along the ray;
-   * `'unread'` where it may show but could not be read. Each rectangle
+   * `'unread'` where it may show but could not be read; `null` too from
+   * an origin inside the Earth. Each rectangle
    * of texels the ray needs anew costs one synchronous `readPixels`.
    * May throw, as the flat globe's may: the caller logs it.
    */
@@ -667,7 +689,7 @@ export function createVrVolume(
 
     pick(origin, direction) {
       if (!drawing || drawnRadius === null || !pass || failureNow()) return null
-      const ray = globeFrameRay(drawnWorld, drawnRadius, [origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z])
+      const ray = readableGlobeRay(drawnWorld, drawnRadius, [origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z])
       return ray ? pass.pickAlong(ray.origin, ray.direction) : null
     },
 

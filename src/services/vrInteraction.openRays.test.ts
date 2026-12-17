@@ -5,7 +5,9 @@
  * The controllers' open rays (`openRays`), which the volume readout
  * reads along (`docs/VOLUMETRIC_DATA_PLAN.md` Part 5, Phase 3d): a ray on
  * the primary globe or on nothing is open, one on a panel or a secondary
- * globe is not, and a controller with no pose has none. Driven through
+ * globe is not, and a controller with no pose has none; and the primary
+ * globe's point under them (`openGlobeUv`), where the surface's readout
+ * reads while a volume is drawn. Driven through
  * the real `createVrInteraction` and HUD, with stub controllers.
  */
 
@@ -143,5 +145,44 @@ describe('openRays', () => {
     h.aimAt(0, new THREE.Vector3(0.01, 0.005, -1))
     h.interaction.update(1 / 72)
     expect(h.interaction.openRays()).toHaveLength(0)
+  })
+})
+
+describe('openGlobeUv', () => {
+  it("is the primary globe's point under the first open ray on it", () => {
+    const h = harness()
+    // Straight up first, past everything: open, but on no globe.
+    h.aimAt(0, new THREE.Vector3(0, 5, 0))
+    h.aimAt(1, h.globe.position)
+    h.interaction.update(1 / 72)
+    const uv = h.interaction.openGlobeUv()
+    expect(uv).not.toBeNull()
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(), h.globe.position.clone().normalize())
+    const want = raycaster.intersectObject(h.globe, false)[0].uv!
+    expect(uv!.x).toBeCloseTo(want.x, 9)
+    expect(uv!.y).toBeCloseTo(want.y, 9)
+  })
+
+  it('reads no surface through a panel the ray ends on, as the pointer readout does', () => {
+    const h = harness()
+    // Through the HUD's open middle, at the primary behind it: a press
+    // there passes through, so the surface's own readout reads it.
+    const behind = new THREE.Vector3(-0.25, 0, -1)
+    h.aimAt(0, behind)
+    h.controllers[1].visible = false
+    h.interaction.update(1 / 72)
+    expect(h.interaction.globeHoverUv()).not.toBeNull()
+    expect(h.interaction.openGlobeUv()).toBeNull()
+  })
+
+  it('reads no secondary globe, and none once the ray moves off', () => {
+    const h = harness()
+    h.aimAt(0, h.secondary.position)
+    h.aimAt(1, h.globe.position)
+    h.interaction.update(1 / 72)
+    expect(h.interaction.openGlobeUv()).not.toBeNull()
+    h.aimAt(1, new THREE.Vector3(0, 5, 0))
+    h.interaction.update(1 / 72)
+    expect(h.interaction.openGlobeUv()).toBeNull()
   })
 })

@@ -2452,6 +2452,7 @@
   "volume.readout.heightMAbout": "about {height} m above ground",
   "volume.readout.reading": "{coords} · {level} · {value}",
   "volume.readout.unavailable": "3D value not available here",
+  "volume.readout.vrHint": "Point at the 3D layer to read its value",
   "vr.controllerTooltip.grip": "Grip: exit",
   "vr.controllerTooltip.thumbstick": "Thumbstick: zoom",
   "vr.controllerTooltip.trigger": "Trigger: rotate",

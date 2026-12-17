@@ -20,7 +20,7 @@
 
 import type * as THREE from 'three'
 import { createVrScene, type VrSceneHandle, type VrDatasetTexture } from './vrScene'
-import { createVrHud, type VrHudHandle, type VrVolumeReadout } from './vrHud'
+import { createVrHud, type VrHudHandle } from './vrHud'
 import { vrNoticeEntries, type VrNoticeEntry } from './vrDataNotice'
 import type { PanelNotice } from '../ui/dataNoticeUI'
 import { createVrBrowse, type VrBrowseHandle } from './vrBrowse'
@@ -54,8 +54,8 @@ import {
 import type { VolumeBox } from '../types/volume-layout'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
-import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
-import { readVolumeAlongRays, type VrVolumePicker } from './vrVolumeReadout'
+import { isVolumeControl, steppedVolumeView, type VrVolumeReadout, type VrVolumeStripState } from './vrVolumeStrip'
+import { NOTHING_HELD, probeVolume, type HeldVolumeReadout, type VrVolumePicker } from './vrVolumeReadout'
 import type { VolumeView } from './volumeView'
 import { createVrPlacement, liftedPlacementPosition, type VrPlacementHandle } from './vrPlacement'
 import {
@@ -95,8 +95,10 @@ import {
  */
 const VR_PROBE_INTERVAL_MS = 100
 
-/** What the probe last read for the HUD: the surface's value, or the
- *  3D volume's reading (Phase 3d), at most one of them. */
+/** What the probe last read for the HUD: the surface's value, for the
+ *  title's column, and while a 3D volume is drawn on the primary globe,
+ *  what its reading bar shows (Phase 3d). The surface's is null while a
+ *  ray reads the volume. */
 interface VrProbe {
   readout: string | null
   volume: VrVolumeReadout | null
@@ -106,6 +108,8 @@ const NO_PROBE: VrProbe = { readout: null, volume: null }
 /** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
 let vrProbeLastAt = -1
 let vrProbeLast: VrProbe = NO_PROBE
+/** The volume's reading as the bar holds it (`holdVolumeReadout`). */
+let vrVolumeHeld: HeldVolumeReadout = NOTHING_HELD
 /** A volume pick that threw is logged once a session. */
 let vrVolumePickLogged = false
 
@@ -162,6 +166,7 @@ function resetHudNotices(): void {
 function resetVrProbe(): void {
   vrProbeLastAt = -1
   vrProbeLast = NO_PROBE
+  vrVolumeHeld = NOTHING_HELD
   vrVolumePickLogged = false
 }
 
@@ -185,26 +190,30 @@ function readVrProbe(
     return vrProbeLast
   }
   vrProbeLastAt = now
+  if (!volume) {
+    vrVolumeHeld = NOTHING_HELD
+    const readout = sampleVrProbe(ctx, interaction.globeHoverUv())
+    vrProbeLast = readout ? { readout, volume: null } : NO_PROBE
+    return vrProbeLast
+  }
   // Over a volume drawn on the primary globe, its reading comes first,
   // as the flat globe's readout tries the volume before the surface:
   // where the ray is on the smoke, the surface under it is not what it
-  // points at.
-  if (volume) {
-    const rays = interaction.openRays()
-    const start = rays.length > 0 && onVolumePick ? performance.now() : 0
-    const reading = readVolumeAlongRays(rays, volume, (e) => {
-      if (vrVolumePickLogged) return
-      vrVolumePickLogged = true
-      logger.warn('[VR] volume readout failed (further failures not logged):', e)
-    })
-    if (start) onVolumePick?.(performance.now() - start)
-    if (reading) {
-      vrProbeLast = { readout: null, volume: reading }
-      return vrProbeLast
-    }
+  // points at. Both read along the same rays, the ones that end on no
+  // panel (`openRays`, `openGlobeUv`).
+  const rays = interaction.openRays()
+  const start = rays.length > 0 && onVolumePick ? performance.now() : 0
+  const probe = probeVolume(vrVolumeHeld, rays, volume, now, (e) => {
+    if (vrVolumePickLogged) return
+    vrVolumePickLogged = true
+    logger.warn('[VR] volume readout failed (further failures not logged):', e)
+  })
+  if (start) onVolumePick?.(performance.now() - start)
+  vrVolumeHeld = probe.held
+  vrProbeLast = {
+    readout: probe.live ? null : sampleVrProbe(ctx, interaction.openGlobeUv()),
+    volume: probe.bar,
   }
-  const readout = sampleVrProbe(interaction, ctx)
-  vrProbeLast = readout ? { readout, volume: null } : NO_PROBE
   return vrProbeLast
 }
 
@@ -221,13 +230,12 @@ function readVrProbe(
  * would be 32 MB.
  */
 function sampleVrProbe(
-  interaction: VrInteractionHandle,
   ctx: VrSessionContext,
+  uv: { x: number; y: number } | null,
 ): string | null {
+  if (!uv) return null
   const spec = ctx.getDatasetTexture()
   if (!spec?.options?.colorScale) return null
-  const uv = interaction.globeHoverUv()
-  if (!uv) return null
   const sampler = getSharedLumaSampler()
   if (!sampler) return null
   const source = spec.element
