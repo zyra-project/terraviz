@@ -430,6 +430,21 @@ describe('VR HUD volume reading bar (Phase 3d)', () => {
     h.interaction.update(1 / 72)
     expect(h.hud.volumeReadingAimed()).toBe(false)
   })
+
+  it('does not count a controller that has lost its pose on the bar', () => {
+    const h = harness()
+    h.hud.setState({ ...BASE, volume: LABEL, volumeReadout: READING })
+    h.aimAt(bar(h.hud).getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0.013, 0.007, 0)))
+    h.interaction.update(1 / 72)
+    expect(h.hud.volumeReadingAimed()).toBe(true)
+    // Tracking lost where it stood: its last pose still points at the bar.
+    h.controller.visible = false
+    h.interaction.update(1 / 72)
+    expect(h.hud.volumeReadingAimed()).toBe(false)
+    h.controller.visible = true
+    h.interaction.update(1 / 72)
+    expect(h.hud.volumeReadingAimed()).toBe(true)
+  })
 })
 
 describe('VR HUD volume strip', () => {

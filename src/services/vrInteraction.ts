@@ -1677,9 +1677,12 @@ export function createVrInteraction(
     volumeHover.length = 0
     for (let i = 0; i < 2; i++) {
       const { shown, onVolume } = aimRay(i, volumeTargets)
+      // `visible` is three's: false for a controller with no pose, whose
+      // ray is cast from the last pose it had, so it reads nothing and
+      // aims at nothing on the strip.
+      const posed = controllers[i].visible
       // A ray on the primary globe, or on nothing, may be on its smoke.
-      // `visible` is three's: false for a controller with no pose.
-      if (controllers[i].visible && (!shown || shown.object === ctx.globe)) {
+      if (posed && (!shown || shown.object === ctx.globe)) {
         openRays.push(aimedRays[i].copy(raycaster.ray))
         if (!openUv && shown?.uv) openUv = openUvs[i].copy(shown.uv)
       }
@@ -1694,7 +1697,8 @@ export function createVrInteraction(
         rayLines[i].scale.z = 1
         dots[i].visible = false
       }
-      if (onVolume) volumeHover.push(onVolume)
+      // Else a lost controller left on the bar holds its reading up forever.
+      if (posed && onVolume) volumeHover.push(onVolume)
     }
     // The button a press would hit, lit, for each ray: either hand can
     // press, and a collider is wider than the box it lights.
