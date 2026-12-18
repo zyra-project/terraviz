@@ -23,6 +23,8 @@ import {
   loadServerEnv,
   parseArgs,
   postTranscodeComplete,
+  postTranscodeFailed,
+  readsAsNeighbour,
   sampledMae,
   shown,
 } from './transcode-from-dispatch'
@@ -678,7 +680,8 @@ describe('atlasCodecFromMaster', () => {
 describe('ffprobeBeside', () => {
   it('probes with the build an --ffmpeg-bin override names', () => {
     expect(ffprobeBeside('/opt/ff44/bin/ffmpeg')).toBe('/opt/ff44/bin/ffprobe')
-    expect(ffprobeBeside('./ffmpeg')).toBe('ffprobe')
+    // Still a path, so it is not looked up on PATH.
+    expect(ffprobeBeside('./ffmpeg')).toBe('./ffprobe')
   })
 
   it('uses the one on PATH otherwise', () => {
@@ -717,5 +720,53 @@ describe('sampledMae', () => {
 
   it('answers 0 for empty frames', () => {
     expect(sampledMae(new Uint8Array(0), new Uint8Array(0))).toBe(0)
+  })
+})
+
+describe('readsAsNeighbour', () => {
+  // A 64-texel frame, every texel `v`; sampled every 16th, four samples.
+  const flat = (v: number) => new Uint8Array(64).fill(v)
+
+  it('flags a copy that decodes as a clearly different neighbour', () => {
+    expect(readsAsNeighbour(flat(40), flat(30), flat(40))).toBe(true)
+    expect(readsAsNeighbour(flat(39), flat(30), flat(40))).toBe(true)
+  })
+
+  it('passes a copy nearer its own frame, or only a little nearer the neighbour', () => {
+    expect(readsAsNeighbour(flat(31), flat(30), flat(40))).toBe(false)
+    // 4 from its own frame and 6 from the neighbour's, then 6 and 4:
+    // not under half its own distance either way.
+    expect(readsAsNeighbour(flat(34), flat(30), flat(40))).toBe(false)
+    expect(readsAsNeighbour(flat(36), flat(30), flat(40))).toBe(false)
+  })
+
+  it('does not judge frames under a code apart, which the codec may merge as noise', () => {
+    // A slowly changing field: the copy reads exactly as its neighbour,
+    // which is within a code of its own frame.
+    const own = flat(30)
+    const neighbour = Uint8Array.from(own, (v, i) => (i % 32 === 0 ? v + 1 : v))
+    expect(readsAsNeighbour(neighbour, own, neighbour)).toBe(false)
+  })
+})
+
+describe('postTranscodeFailed', () => {
+  const ENV = { server: 'https://terraviz.example.org', accessClientId: 'id', accessClientSecret: 'secret' }
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("sends an atlas run's claim back, and no claim when it has none", async () => {
+    const fetchSpy = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ dataset: { id: GOOD_DS } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    await postTranscodeFailed(ENV, GOOD_DS, GOOD_UP, 'boom', '2026-12-18T19:05:17.123Z')
+    await postTranscodeFailed(ENV, GOOD_DS, GOOD_UP, 'boom')
+    const bodies = fetchSpy.mock.calls.map(c => JSON.parse(String((c as [string, RequestInit])[1].body)))
+    expect(bodies[0]).toEqual({ upload_id: GOOD_UP, error_summary: 'boom', claimed_at: '2026-12-18T19:05:17.123Z' })
+    expect(bodies[1]).toEqual({ upload_id: GOOD_UP, error_summary: 'boom' })
   })
 })

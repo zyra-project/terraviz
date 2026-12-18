@@ -23,9 +23,12 @@
  *   {
  *     "upload_id":     "<26-char ULID>",  // required; the asset_uploads
  *                                         // row whose transcode failed.
- *     "error_summary": "string"           // optional; recorded in the
+ *     "error_summary": "string",          // optional; recorded in the
  *                                         // audit trail (sanitized,
  *                                         // length-capped).
+ *     "claimed_at":    "<ISO timestamp>"  // optional; a volume atlas
+ *                                         // run's claim, from its
+ *                                         // dispatch payload.
  *   }
  *
  * Authorization: privileged callers only (`role='service'` or
@@ -47,7 +50,9 @@
  * **A volume atlas** (`kind = 'volume'` on the upload row) holds no
  * lock, so its failure only marks its upload `failed`
  * (`failVolumeTranscode`), which stops a later report of its encode
- * from landing and leaves the newest dispatched atlas to win. Always
+ * from landing and leaves the newest dispatched atlas to win. With
+ * `claimed_at`, only that claim is failed: a run cancelled by a retry's
+ * run does not fail the retry's claim. Always
  * 200: `{ dataset, idempotent, upload_failed }`, `upload_failed` false
  * and `idempotent` true when there was nothing to mark (already failed,
  * or its encode had already landed). No audit row, since no dataset
@@ -81,7 +86,12 @@ function ok(body: unknown): Response {
 interface TranscodeFailedBody {
   upload_id: string
   error_summary: string | null
+  /** The claim an atlas run was dispatched under; null when absent. */
+  claimed_at: string | null
 }
+
+/** What `new Date().toISOString()` writes, which is what a claim is. */
+const CLAIM_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 /** What a release's `dataset.update` audit row records of the call. */
 function failureAuditMetadata(body: TranscodeFailedBody): Record<string, unknown> {
@@ -113,7 +123,14 @@ function validateBody(raw: unknown): TranscodeFailedBody | { error: string } {
       .trim()
       .slice(0, MAX_ERROR_SUMMARY)
   }
-  return { upload_id: obj.upload_id, error_summary: errorSummary }
+  let claimedAt: string | null = null
+  if (obj.claimed_at != null && obj.claimed_at !== '') {
+    if (typeof obj.claimed_at !== 'string' || !CLAIM_TIMESTAMP.test(obj.claimed_at)) {
+      return { error: 'claimed_at must be an ISO timestamp (YYYY-MM-DDTHH:MM:SS.sssZ) when present.' }
+    }
+    claimedAt = obj.claimed_at
+  }
+  return { upload_id: obj.upload_id, error_summary: errorSummary, claimed_at: claimedAt }
 }
 
 export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
@@ -153,7 +170,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     // The error summary is the Actions log's pointer, which the upload
     // row has no column for; the run itself is the record. Nothing on
     // the dataset changes, so there is no audit row.
-    const marked = await failVolumeTranscode(db, existing, upload, new Date().toISOString())
+    const marked = await failVolumeTranscode(db, existing, upload, new Date().toISOString(), validated.claimed_at)
     return ok({ dataset: existing, idempotent: !marked, upload_failed: marked })
   }
 

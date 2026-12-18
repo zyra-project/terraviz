@@ -130,6 +130,11 @@ export interface TranscodeVolumeDispatchPayload {
   extension: string
   /** SHA-256 of the canonical source-filenames JSON, as for `'frames'`. */
   source_digest: string
+  /** The claim this dispatch was made under (the upload's
+   *  `completed_at` when `/complete` claimed it). The workflow's failure
+   *  step sends it back, so a run cancelled by a retry's run fails only
+   *  the claim it was dispatched with (`failVolumeTranscode`). */
+  claimed_at: string
 }
 
 /** GitHub's `repository_dispatch` event_type. Must match the

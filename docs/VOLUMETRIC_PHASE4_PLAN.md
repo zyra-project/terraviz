@@ -455,10 +455,13 @@ additions:
   runner's ffmpeg is 4.4 (ubuntu-22.04) and this was built against 6.1,
   so the check is of the output, not of a flag's documented behaviour.
   Then the runner **decodes the bundle back**: the first and last copy
-  of every atlas frame, each compared with its PNG. A copy that is
-  closer to a neighbouring atlas frame than to its own, or whose mean
-  error passes 2 codes, fails the run (exit 3); that is a check for a
-  wrong frame or a broken encode, not a quality bar. Beside it the run
+  of every atlas frame, each compared with its PNG. A copy that reads
+  as a neighbouring atlas frame (under half as far from it as from its
+  own, the two frames at least a code apart on average, so a field that
+  barely changed between timesteps, which the codec may merge as noise,
+  is not failed for it), or whose mean error passes 2 codes, fails the
+  run (exit 3); that is a check for a wrong frame or a broken encode,
+  not a quality bar. Beside it the run
   logs Phase 0's measure, the share of smoke texels more than one code
   off, and warns when it passes Phase 0's 1 in 17. A settings fetch
   that fails exits 8, apart from a plan the dataset refuses (7). The
@@ -483,12 +486,20 @@ additions:
   companion can be uploaded and encoded side by side. `/complete`
   **claims** an atlas upload (`pending` to `completed`) before it
   dispatches, so two calls racing on one upload dispatch one runner and
-  the loser is answered as a retry; a failed dispatch puts the claim
-  back. An encode lands only while no atlas upload of the dataset
-  minted after it (by id) has been claimed and its own has not been
-  marked failed, checked before the claim, after it, before the write
-  and in the write's own condition; a claim that finds a newer one is
-  failed undispatched. "Newest" is by mint, so an upload minted first
+  the loser is answered as a retry; a failed dispatch, or anything that
+  throws before it, puts the claim back. An encode lands only while no
+  atlas upload of the dataset minted after it (by id) has been claimed
+  and its own is still claimed (not failed, not put back), checked
+  before the claim, after it, before the write and in the write's own
+  condition; a claim that finds a newer one is failed undispatched. The
+  dispatch carries its claim (`claimed_at`, the upload's `completed_at`
+  when claimed), the workflow's failure step sends it back, and only
+  that claim is failed: a dispatch that errored though GitHub had taken
+  it leaves a run whose encode is refused (`upload_not_claimed`) and
+  whose report, if a retry's run cancelled it, does not fail the
+  retry. A write that the row moved under is judged once more against
+  the row as it now is, since a companion stamped or landed in between
+  usually leaves the plan as it was. "Newest" is by mint, so an upload minted first
   and completed last is the older one. The workflow's concurrency
   group gives atlas runs their own lane per dataset
   (`transcode-hls-volume-{id}`), so a companion run and an atlas run
@@ -498,6 +509,17 @@ additions:
   where two dispatches arrive out of mint order from landing nothing:
   the cancelled run is then the newer upload's, and failed, it stops
   superseding the older one, whose run is the survivor.
+- **Left open in the claim.** A Worker that dies between the claim and
+  the dispatch leaves the upload claimed with no run, answering
+  `encoding`, until a newer upload replaces it; uploading again is the
+  way out, and costs only the manifest, since the frames are
+  content-addressed and already in R2. While a claim is held, an older
+  upload completed or landing then is failed as superseded, even if the
+  claim's dispatch then fails and is put back. And the duration rule
+  read against an incoming companion moves the gap rather than closing
+  it: if that companion's transcode then fails, the atlas no longer
+  matches the `data_ref` left in place, which 4b-3's `volume_errors`
+  is to show.
 - **An edit is newer than an encode.** A publisher's edit that moves
   `volume_ref` (a link pasted, the volume cleared) marks the dispatched
   atlas uploads it would race `failed` with `superseded_by_edit`, in

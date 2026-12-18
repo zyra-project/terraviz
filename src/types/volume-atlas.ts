@@ -43,7 +43,6 @@ export const TRANSCODED_ATLAS_SHAPES: ReadonlyArray<Readonly<{ width: number; he
   { width: 4096, height: 2048 },
 ]
 
-/** How the transcode encodes one atlas. */
 /**
  * The longest atlas encode planned, in output frames at 30 fps (20
  * minutes of playback). The runner has 90 minutes for the encode and the
@@ -54,6 +53,7 @@ export const TRANSCODED_ATLAS_SHAPES: ReadonlyArray<Readonly<{ width: number; he
  */
 export const MAX_ATLAS_OUTPUT_FRAMES = 36_000
 
+/** How the transcode encodes one atlas. */
 export interface AtlasEncodePlan {
   /** The layout's frame, which the encode keeps: never a ladder, never
    *  rescaled, since a different size moves every tile. */

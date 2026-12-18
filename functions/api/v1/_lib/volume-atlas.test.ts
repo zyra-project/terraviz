@@ -220,14 +220,17 @@ function realR2(objects: Record<string, string>) {
 }
 
 /** A D1 that runs `after` once a statement matching `match` has run,
- *  and `beforeBatch` before each batch: a writer arriving in between. */
+ *  `beforeBatch` before the first batch (a writer arriving in between),
+ *  and `onPrepare` on every statement prepared, which may throw. */
 function interleaved(
   db: D1Database,
-  hooks: { match?: RegExp; after?: () => void; beforeBatch?: () => void },
+  hooks: { match?: RegExp; after?: () => void; beforeBatch?: () => void; onPrepare?: (sql: string) => void },
 ): D1Database {
+  let batched = false
   return {
     ...db,
     prepare(sql: string) {
+      hooks.onPrepare?.(sql)
       const stmt = db.prepare(sql)
       if (!hooks.match?.test(sql)) return stmt
       return {
@@ -246,7 +249,8 @@ function interleaved(
       } as D1PreparedStatement
     },
     async batch(statements: D1PreparedStatement[]) {
-      hooks.beforeBatch?.()
+      if (!batched) hooks.beforeBatch?.()
+      batched = true
       return db.batch(statements)
     },
   } as D1Database
@@ -362,8 +366,11 @@ describe('POST .../asset/{upload_id}/complete (atlas)', () => {
         frame_count: 48,
         extension: 'png',
         source_digest: DIGEST,
+        // The claim, which the failure report sends back.
+        claimed_at: upload(sqlite, ATLAS).completed_at,
       },
     })
+    expect(sent.client_payload.claimed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     expect(upload(sqlite, ATLAS).status).toBe('completed')
     // No companion lock, no data_ref change.
     expect(row(sqlite)).toMatchObject({ transcoding: null, data_ref: `r2:videos/${DS}/${COMPANION_UP}/master.m3u8` })
@@ -440,6 +447,26 @@ describe('POST .../asset/{upload_id}/complete (atlas)', () => {
     expect(refused.status).toBe(409)
     expect((await json(refused)).error).toBe('asset_missing')
     expect(upload(missing.sqlite, ATLAS_NEW).status).toBe('failed')
+  })
+
+  it('puts the claim back when anything throws before the dispatch', async () => {
+    const { sqlite, env } = setup({ env: DISPATCH_ENV })
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    // The supersede check runs before the claim and again after it: the
+    // second time, D1 fails.
+    let checks = 0
+    const db = interleaved(env.CATALOG_DB, {
+      onPrepare: sql => {
+        if (sql.includes('SELECT 1 AS held') && ++checks === 2) throw new Error('D1 unavailable')
+      },
+    })
+    await expect(
+      assetComplete(context({ ...env, CATALOG_DB: db }, `/asset/${ATLAS}/complete`, { upload_id: ATLAS })),
+    ).rejects.toThrow('D1 unavailable')
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'pending', completed_at: null })
   })
 
   it('leaves the upload pending when the dispatch fails, so it can be retried', async () => {
@@ -697,17 +724,61 @@ describe('POST .../transcode-complete (atlas)', () => {
     expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE subject_id = ?`).get(DS)).toEqual({ n: 0 })
   })
 
-  it('does not land when the companion changes between the plan and the write', async () => {
-    const { sqlite, env } = setup()
-    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
-    const db = interleaved(env.CATALOG_DB, {
+  it('judges again, once, when the companion changes between the plan and the write', async () => {
+    // Stamped for a re-upload of the same 24 frames: the plan holds.
+    const same = setup()
+    insertUpload(same.sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const sameDb = interleaved(same.env.CATALOG_DB, {
       beforeBatch: () => {
-        sqlite.prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`).run(COMPANION_UP, DS)
+        same.sqlite.prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`).run(COMPANION_UP, DS)
       },
     })
+    expect((await complete({ ...same.env, CATALOG_DB: sameDb }, ATLAS)).status).toBe(200)
+    expect(row(same.sqlite).volume_ref).toBe(volumeAtlasRef(DS, ATLAS))
+
+    // Stamped for a 30-frame companion: the atlas no longer lasts as long.
+    const longer = setup()
+    const incoming = '01HW' + 'C'.repeat(22)
+    insertUpload(longer.sqlite, { id: incoming, kind: 'data', status: 'completed', frameCount: 30 })
+    insertUpload(longer.sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const longerDb = interleaved(longer.env.CATALOG_DB, {
+      beforeBatch: () => {
+        longer.sqlite.prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`).run(incoming, DS)
+      },
+    })
+    const res = await complete({ ...longer.env, CATALOG_DB: longerDb }, ATLAS)
+    expect(res.status).toBe(409)
+    expect(codes(await json(res))).toEqual(['frames/volume_duration'])
+    expect(row(longer.sqlite).volume_ref).toBeNull()
+  })
+
+  it('answers concurrent_update when the row moves under the write twice', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    let n = 0
+    const db = {
+      ...env.CATALOG_DB,
+      async batch(statements: D1PreparedStatement[]) {
+        sqlite.prepare('UPDATE datasets SET title = ?, volume_color_scale = ? WHERE id = ?')
+          .run(`moved ${++n}`, JSON.stringify({ ...VOLUME_SCALE, vmin: n }), DS)
+        return env.CATALOG_DB.batch(statements)
+      },
+    } as unknown as D1Database
     const res = await complete({ ...env, CATALOG_DB: db }, ATLAS)
     expect(res.status).toBe(409)
     expect(codes(await json(res))).toEqual(['volume/concurrent_update'])
+    expect(n).toBe(2)
+  })
+
+  it('does not land an upload whose claim was put back', async () => {
+    // A dispatch that errored though GitHub had taken it: the run goes
+    // ahead, but the upload is pending again, so neither the newest-wins
+    // check nor an edit's sweep sees it.
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const res = await complete(env, ATLAS)
+    expect(res.status).toBe(409)
+    expect((await json(res)).error).toBe('upload_not_claimed')
     expect(row(sqlite).volume_ref).toBeNull()
   })
 })
@@ -744,11 +815,19 @@ describe('a publisher edit of volume_ref while an atlas encodes', () => {
     expect(upload(sqlite, ATLAS_OLD).status).toBe('completed')
   })
 
-  it('does nothing when the edit is refused', async () => {
+  it('does nothing when the edit does not land', async () => {
     const { sqlite, env } = setup()
     insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
-    const res = await put(env, { volume_ref: 'vimeo:123' })
-    expect(res.status).toBe(400)
+    // The layout moves between the edit's read and its write, so the
+    // write's volume guard holds it back, and the sweep with it.
+    const db = interleaved(env.CATALOG_DB, {
+      beforeBatch: () => {
+        sqlite.prepare('UPDATE datasets SET volume_layout = ? WHERE id = ?').run(JSON.stringify(volumeLayoutJson()), DS)
+      },
+    })
+    const res = await put({ ...env, CATALOG_DB: db }, { volume_ref: 'url:https://example.org/atlas/master.m3u8' })
+    expect(res.status).toBe(409)
+    expect(row(sqlite).volume_ref).toBeNull()
     expect(upload(sqlite, ATLAS).status).toBe('completed')
   })
 })
@@ -777,6 +856,38 @@ describe('POST .../transcode-failed (atlas)', () => {
     })
     // And its encode, should it arrive after all, does not land.
     expect((await complete(env, ATLAS)).status).toBe(409)
+  })
+
+  it("fails only the claim the run was dispatched with", async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    sqlite.prepare('UPDATE asset_uploads SET completed_at = ? WHERE id = ?').run('2026-12-18T10:00:00.000Z', ATLAS)
+    const report = (claimed_at?: string) =>
+      transcodeFailed(context(env, '/transcode-failed', {}, {
+        publisher: SERVICE,
+        body: { upload_id: ATLAS, error_summary: 'cancelled', ...(claimed_at ? { claimed_at } : {}) },
+      }))
+    // A run cancelled by a retry's run reports the earlier claim.
+    const stale = await report('2026-12-18T09:00:00.000Z')
+    expect(await json(stale)).toMatchObject({ upload_failed: false, idempotent: true })
+    expect(upload(sqlite, ATLAS).status).toBe('completed')
+    // The claim's own run.
+    const own = await report('2026-12-18T10:00:00.000Z')
+    expect(await json(own)).toMatchObject({ upload_failed: true })
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'transcode_failed' })
+  })
+
+  it('fails a pending or claimed upload when the report names no claim, and refuses a malformed one', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const bad = await transcodeFailed(context(env, '/transcode-failed', {}, {
+      publisher: SERVICE,
+      body: { upload_id: ATLAS, claimed_at: '18 Dec 2026' },
+    }))
+    expect(bad.status).toBe(400)
+    expect(upload(sqlite, ATLAS).status).toBe('pending')
+    expect((await failed(env, ATLAS)).status).toBe(200)
+    expect(upload(sqlite, ATLAS).status).toBe('failed')
   })
 
   it('changes nothing for an encode that already landed', async () => {

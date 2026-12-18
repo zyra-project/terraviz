@@ -87,6 +87,7 @@ jobs:
           PAYLOAD_SOURCE_DIGEST: ${{ github.event.client_payload.source_digest }}
           PAYLOAD_FRAME_COUNT: ${{ github.event.client_payload.frame_count }}
           PAYLOAD_EXTENSION: ${{ github.event.client_payload.extension }}
+          PAYLOAD_CLAIMED_AT: ${{ github.event.client_payload.claimed_at }}
         run: |
           set -e
           # Default `kind` to `video` so legacy dispatches that
@@ -116,6 +117,13 @@ jobs:
             fi
             if [ -z "$PAYLOAD_EXTENSION" ]; then
               echo "::error::client_payload.extension is missing for kind=$PAYLOAD_KIND"
+              exit 1
+            fi
+            # An atlas dispatch carries the claim it was made under, which
+            # the failure report sends back. Optional, for a dispatch made
+            # before the field; checked here since it reaches an argv.
+            if [ -n "$PAYLOAD_CLAIMED_AT" ] && ! [[ "$PAYLOAD_CLAIMED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]; then
+              echo "::error::client_payload.claimed_at is not an ISO timestamp"
               exit 1
             fi
           else
@@ -263,11 +271,13 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           PAYLOAD_DATASET_ID: ${{ github.event.client_payload.dataset_id }}
           PAYLOAD_UPLOAD_ID: ${{ github.event.client_payload.upload_id }}
+          PAYLOAD_CLAIMED_AT: ${{ github.event.client_payload.claimed_at }}
         run: |
           set -euo pipefail
           npx --no-install tsx cli/report-transcode-failure.ts \
             --dataset-id="$PAYLOAD_DATASET_ID" \
             --upload-id="$PAYLOAD_UPLOAD_ID" \
+            --claimed-at="${PAYLOAD_CLAIMED_AT:-}" \
             --error-summary="Transcode failed or timed out in GitHub Actions run ${{ github.run_id }} — see the Actions log."
 
       - name: Summarise outcome

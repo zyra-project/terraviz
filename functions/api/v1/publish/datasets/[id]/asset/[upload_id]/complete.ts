@@ -927,7 +927,17 @@ async function handleFrameSourceComplete(
  * The upload is claimed (`completed`) before the dispatch, so two calls
  * racing on it dispatch once: the loser is answered as a retry. A claim
  * that finds a newer upload already claimed is failed undispatched. A
- * failed dispatch puts the claim back, so a retry dispatches again.
+ * failed dispatch, or anything else that throws before it, puts the
+ * claim back, so a retry dispatches again; the dispatch carries the
+ * claim (`claimed_at`), so a run whose dispatch errored though GitHub
+ * had taken it cannot fail a later claim's run, and does not land
+ * (only a claimed upload lands).
+ *
+ * Not covered: a Worker that dies between the claim and the dispatch
+ * leaves the upload claimed with no run, answering `encoding`, until a
+ * newer upload replaces it; and while a claim is held, an older upload
+ * completed or landing then is failed as superseded, even if this
+ * claim's dispatch then fails and is put back.
  *
  * Answers 202 with `volume_transcoding: true`, `volume_atlas_state:
  * 'encoding'` and `transcoding: false` (the companion's lock, which an
@@ -998,12 +1008,15 @@ async function handleVolumeAtlasComplete(
     }
     return answerSettledUpload(db, (context.data as unknown as PublisherData).publisher, dataset, settled)
   }
-  if (await isSuperseded(db, upload)) {
-    await supersedeAtlasClaim(db, uploadId, now)
-    return supersededAnswer(datasetId, uploadId)
-  }
-
+  // Anything that throws between the claim and the dispatch puts the
+  // claim back, so the upload is not left claimed with no run.
+  let dispatching = false
   try {
+    if (await isSuperseded(db, upload)) {
+      await supersedeAtlasClaim(db, uploadId, now)
+      return supersededAnswer(datasetId, uploadId)
+    }
+    dispatching = true
     await dispatchTranscode(context.env, {
       kind: 'volume',
       dataset_id: datasetId,
@@ -1011,9 +1024,13 @@ async function handleVolumeAtlasComplete(
       frame_count: frameCount,
       extension,
       source_digest: upload.claimed_digest,
+      claimed_at: now,
     })
   } catch (err) {
-    await releaseAtlasClaim(db, uploadId, now)
+    await releaseAtlasClaim(db, uploadId, now).catch(releaseErr =>
+      console.error('[asset/complete] releasing an atlas claim failed', { uploadId, err: String(releaseErr) }),
+    )
+    if (!dispatching) throw err
     if (isConfigurationError(err)) {
       return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
     }

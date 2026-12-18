@@ -22,14 +22,15 @@
  *   column: an atlas upload's row is `completed` once `/complete` has
  *   claimed it for dispatch (`claimAtlasUpload`), and an encode lands
  *   only while no atlas upload of the dataset minted after it (a higher
- *   ULID) has been claimed, and its own upload has not been marked
- *   failed, both checked in the write itself. "Newest" is by mint, not
+ *   ULID) has been claimed, and its own upload is still claimed (not
+ *   failed, not put back to pending), both checked in the write itself. "Newest" is by mint, not
  *   by dispatch: an upload minted first and completed last is still the
  *   older one, and is refused at `/complete` if a newer one was already
  *   dispatched, and one claimed after a newer one is failed there before
  *   it is dispatched. The workflow cancels an atlas run when a later one
  *   for the dataset starts, and a cancelled or failed run's report marks
- *   its upload `failed` (`failVolumeTranscode`). Dispatch order can
+ *   its upload `failed` (`failVolumeTranscode`), but only under the
+ *   claim the run was dispatched with (`claimed_at`). Dispatch order can
  *   still invert mint order (two `/complete` calls a moment apart), and
  *   then that report is what lets the surviving run land: the cancelled
  *   upload was the newer one, and failed, it no longer supersedes the
@@ -189,8 +190,12 @@ const NOT_SUPERSEDED_SQL =
   `NOT EXISTS (SELECT 1 FROM asset_uploads AS newer WHERE newer.dataset_id = ? AND newer.kind = 'volume' ` +
   `AND newer.status = 'completed' AND newer.id > ?)`
 
-/** True while upload `?` has not been reported failed. */
-const NOT_FAILED_SQL = `EXISTS (SELECT 1 FROM asset_uploads AS own WHERE own.id = ? AND own.status != 'failed')`
+/** True while upload `?` is claimed for dispatch: `completed`, not
+ *  failed and not put back to pending. A run whose dispatch errored
+ *  after GitHub had taken it, and whose claim was released, does not
+ *  land: the newest-wins check and an edit's sweep see only claimed
+ *  uploads, so a released one landing could overwrite either. */
+const OWN_CLAIMED_SQL = `EXISTS (SELECT 1 FROM asset_uploads AS own WHERE own.id = ? AND own.status = 'completed')`
 
 /** Whether an atlas upload of the dataset minted after `upload` has
  *  been claimed for dispatch, so `upload`'s encode would not land. */
@@ -389,6 +394,7 @@ export async function completeVolumeTranscode(
   row: DatasetRow,
   upload: AssetUploadRow,
   body: VolumeCompleteBody,
+  retried = false,
 ): Promise<VolumeCompleteResult> {
   const db = env.CATALOG_DB!
   const targetKey = upload.target_ref.startsWith('r2:') ? upload.target_ref.slice('r2:'.length) : ''
@@ -418,6 +424,14 @@ export async function completeVolumeTranscode(
       409,
       'upload_failed',
       `Atlas upload ${upload.id} was reported failed (${upload.failure_reason ?? 'unknown'}), so its encode is not applied.`,
+    )
+  }
+  if (upload.status !== 'completed') {
+    return refusal(
+      409,
+      'upload_not_claimed',
+      `Atlas upload ${upload.id} is not claimed for dispatch (its dispatch was reported failed and put back), so ` +
+        'this encode is not applied. Completing the upload again dispatches it again.',
     )
   }
   if (await isSuperseded(db, upload)) {
@@ -483,7 +497,7 @@ export async function completeVolumeTranscode(
   const rules = volumeRulesGuard(row, { publication: true })
   const companion = COMPANION_COLUMNS.map(column => `${column} IS ?`).join(' AND ')
   const guard = {
-    sql: `${rules.sql} AND ${companion} AND ${NOT_SUPERSEDED_SQL} AND ${NOT_FAILED_SQL}`,
+    sql: `${rules.sql} AND ${companion} AND ${NOT_SUPERSEDED_SQL} AND ${OWN_CLAIMED_SQL}`,
     binds: [...rules.binds, ...COMPANION_COLUMNS.map(column => row[column] ?? null), row.id, upload.id, upload.id],
   }
   const results = await withDataNotices(async withNotices => {
@@ -517,6 +531,16 @@ export async function completeVolumeTranscode(
         `A later atlas upload of dataset ${row.id} was dispatched while this encode was being applied.`,
       )
     }
+    // The row or the upload moved under the write. Once, read both
+    // again and judge the encode afresh: a companion stamped or landed
+    // in between usually leaves its length, and so the plan, as it was.
+    if (!retried) {
+      const [fresh, freshUpload] = await Promise.all([
+        db.prepare(`SELECT * FROM datasets WHERE id = ?`).bind(row.id).first<DatasetRow>(),
+        getAssetUpload(db, upload.id),
+      ])
+      if (fresh && freshUpload) return completeVolumeTranscode(env, actorId, fresh, freshUpload, body, true)
+    }
     return {
       ok: false,
       status: 409,
@@ -547,22 +571,32 @@ export async function completeVolumeTranscode(
  * why. A report for an encode that already landed, or for an upload of
  * another dataset, changes nothing. Returns whether the upload was
  * marked.
+ *
+ * `claimedAt` is the claim the failed run was dispatched under (the
+ * dispatch payload's `claimed_at`, echoed back by the failure step).
+ * Given, only that claim is failed: a run whose upload has since been
+ * released and claimed again (a retry after a dispatch that errored
+ * though GitHub had taken it) is cancelled by the retry's run, and its
+ * report must not fail the upload the retry is encoding. Absent (a
+ * dispatch from before the field), any pending or claimed upload is.
  */
 export async function failVolumeTranscode(
   db: D1Database,
   row: DatasetRow,
   upload: AssetUploadRow,
   now: string,
+  claimedAt: string | null = null,
 ): Promise<boolean> {
   if (row.volume_ref === volumeAtlasRef(row.id, upload.id)) return false
+  const claim = claimedAt == null ? `status IN ('pending', 'completed')` : `status = 'completed' AND completed_at = ?`
   const result = await db
     .prepare(
       `UPDATE asset_uploads
          SET status = 'failed', completed_at = ?, failure_reason = 'transcode_failed'
-       WHERE id = ? AND dataset_id = ? AND kind = 'volume' AND status IN ('pending', 'completed')
+       WHERE id = ? AND dataset_id = ? AND kind = 'volume' AND ${claim}
          AND NOT EXISTS (SELECT 1 FROM datasets WHERE datasets.id = ? AND datasets.volume_ref IS ?)`,
     )
-    .bind(now, upload.id, row.id, row.id, volumeAtlasRef(row.id, upload.id))
+    .bind(now, upload.id, row.id, ...(claimedAt == null ? [] : [claimedAt]), row.id, volumeAtlasRef(row.id, upload.id))
     .run()
   return (result.meta?.changes ?? 0) > 0
 }

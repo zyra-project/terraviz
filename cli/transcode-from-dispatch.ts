@@ -685,6 +685,7 @@ export async function postTranscodeFailed(
   datasetId: string,
   uploadId: string,
   errorSummary: string,
+  claimedAt: string | null = null,
 ): Promise<void> {
   const url = `${server.server}/api/v1/publish/datasets/${datasetId}/transcode-failed`
   const res = await fetch(url, {
@@ -695,7 +696,11 @@ export async function postTranscodeFailed(
       'CF-Access-Client-Id': server.accessClientId,
       'CF-Access-Client-Secret': server.accessClientSecret,
     },
-    body: JSON.stringify({ upload_id: uploadId, error_summary: errorSummary }),
+    body: JSON.stringify({
+      upload_id: uploadId,
+      error_summary: errorSummary,
+      ...(claimedAt ? { claimed_at: claimedAt } : {}),
+    }),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
@@ -974,7 +979,9 @@ async function probePackets(playlistPath: string, ffprobeBin: string): Promise<s
 export function ffprobeBeside(ffmpegBin: string | null): string {
   if (!ffmpegBin) return 'ffprobe'
   const name = basename(ffmpegBin).replace(/ffmpeg/, 'ffprobe')
-  return dirname(ffmpegBin) === '.' && !ffmpegBin.includes('/') ? name : join(dirname(ffmpegBin), name)
+  // Kept as a path when it was one (`./ffmpeg` → `./ffprobe`), since a
+  // bare name is looked up on PATH instead.
+  return ffmpegBin.includes('/') ? `${dirname(ffmpegBin)}/${name}` : name
 }
 
 /** Raw frames of `frameBytes` each from a stream, in order. Throws on a
@@ -1064,6 +1071,28 @@ export function sampledMae(a: Uint8Array, b: Uint8Array, stride = 16): number {
  *  check for a broken encode, not a quality bar. */
 export const MAX_ATLAS_COPY_MAE = 2
 
+/**
+ * How far apart, in mean codes over the sample, two atlas frames must be
+ * before a copy decoding closer to the neighbour than to its own frame
+ * counts as the wrong frame. Below it the codec may drop the change as
+ * noise, a copy then reads as its neighbour, and the copy is still
+ * within a code of its own frame; above it, a copy that reads as its
+ * neighbour is a code or more off, which CRF 12 (about half a code) does
+ * not do to a frame it was given.
+ */
+export const MIN_NEIGHBOUR_APART = 1
+
+/**
+ * Whether a decoded copy reads as a neighbouring atlas frame rather
+ * than its own: clearly closer to the neighbour (under half its
+ * distance from its own frame), with the two frames far enough apart
+ * that the codec could not have merged them as noise.
+ */
+export function readsAsNeighbour(copy: Uint8Array, own: Uint8Array, neighbour: Uint8Array): boolean {
+  if (sampledMae(own, neighbour) < MIN_NEIGHBOUR_APART) return false
+  return sampledMae(copy, neighbour) < sampledMae(copy, own) / 2
+}
+
 /** Phase 0's measure at CRF 12 (near-native 8K HEVC): one smoke texel
  *  in seventeen more than a code off. A 4K H.264 atlas worse than this
  *  is logged as a warning, for the first real encode to settle. */
@@ -1111,6 +1140,15 @@ export async function checkAtlasDecode(opts: {
   let compared = 0
   let worstCopyMae = 0
   let problem: string | null = null
+  // Set once both streams were read to their end with no problem; until
+  // then, leaving this function (a problem, or a throw) kills both.
+  let finished = false
+  /** Why an ffmpeg stopped early, from its exit, for the message. */
+  const why = (p: { exited: Promise<void> }) =>
+    Promise.race([
+      p.exited.then(() => '', (err: unknown) => ` (${err instanceof Error ? err.message : String(err)})`),
+      new Promise<string>(resolve => setTimeout(() => resolve(''), 2000)),
+    ])
   const fidelity = (): AtlasFidelity => {
     const texels = compared * frameBytes || 1
     return {
@@ -1134,14 +1172,14 @@ export async function checkAtlasDecode(opts: {
     let after = cur ? await next() : null
     for (let i = 0; i < opts.frameCount && problem === null; i++) {
       if (!cur) {
-        problem = `the PNGs ran out at atlas frame ${i} of ${opts.frameCount}`
+        problem = `the PNGs ran out at atlas frame ${i} of ${opts.frameCount}${await why(source)}`
         break
       }
       for (let c = 0; c < copiesPerFrame; c++) {
         const output = i * held + (c === 0 ? 0 : held - 1)
         const r = await copies.next()
         if (r.done) {
-          problem = `the encode decoded to fewer frames than planned: output frame ${output} is missing`
+          problem = `the encode decoded to fewer frames than planned: output frame ${output} is missing${await why(decoded)}`
           break
         }
         const e = compareCopy(r.value, cur)
@@ -1154,9 +1192,8 @@ export async function checkAtlasDecode(opts: {
         total.smokeOverOne += e.smokeOverOne
         total.maxError = Math.max(total.maxError, e.maxError)
         worstCopyMae = Math.max(worstCopyMae, mae)
-        const own = sampledMae(r.value, cur)
         for (const [neighbour, at] of [[prev, i - 1], [after, i + 1]] as const) {
-          if (neighbour && sampledMae(r.value, neighbour) < own) {
+          if (problem === null && neighbour && readsAsNeighbour(r.value, cur, neighbour)) {
             problem = `output frame ${output}, a copy of atlas frame ${i}, decodes closer to atlas frame ${at}`
           }
         }
@@ -1172,13 +1209,14 @@ export async function checkAtlasDecode(opts: {
     if (problem === null && !(await copies.next()).done) {
       problem = 'the encode decoded to more frames than planned'
     }
+    finished = problem === null
   } finally {
-    if (problem !== null) {
+    if (!finished) {
       source.kill()
       decoded.kill()
     }
   }
-  if (problem === null) await Promise.all([source.exited, decoded.exited])
+  if (finished) await Promise.all([source.exited, decoded.exited])
   return { problem, fidelity: fidelity() }
 }
 

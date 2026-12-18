@@ -20,7 +20,9 @@
  *
  * Env: TERRAVIZ_SERVER, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET.
  * Flags: --dataset-id, --upload-id (both required ULIDs),
- *        --error-summary (optional, recorded in the audit trail).
+ *        --error-summary (optional, recorded in the audit trail),
+ *        --claimed-at (optional; a volume atlas run's claim, from its
+ *        dispatch payload, so only that claim is failed; empty = none).
  *
  * Exit codes: 0 success / no-op; 1 arg or env error; 2 callback failed.
  */
@@ -38,6 +40,7 @@ async function main(): Promise<number> {
   const datasetId = getFlag(argv, 'dataset-id')
   const uploadId = getFlag(argv, 'upload-id')
   const errorSummary = getFlag(argv, 'error-summary') ?? 'Transcode failed.'
+  const claimedAt = getFlag(argv, 'claimed-at') || null
 
   // A rejected value is printed through `shown`, so neither a newline nor
   // a legacy `##[` opener in a dispatch payload can start a workflow
@@ -51,6 +54,11 @@ async function main(): Promise<number> {
     return 1
   }
 
+  if (claimedAt !== null && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(claimedAt)) {
+    console.error(`error: --claimed-at must be an ISO timestamp; got ${shown(claimedAt)}`)
+    return 1
+  }
+
   const serverEnv = loadServerEnv()
   if ('error' in serverEnv) {
     console.error(`error: ${serverEnv.error}`)
@@ -58,7 +66,7 @@ async function main(): Promise<number> {
   }
 
   try {
-    await postTranscodeFailed(serverEnv, datasetId, uploadId, errorSummary)
+    await postTranscodeFailed(serverEnv, datasetId, uploadId, errorSummary, claimedAt)
     console.error(`[report-failure] released transcoding lock for dataset=${datasetId} upload=${uploadId}`)
     return 0
   } catch (err) {
