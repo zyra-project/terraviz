@@ -397,10 +397,12 @@ footer.site-footer {
       your query (so we can see common typos and missing datasets without
       ever storing what you actually typed) plus the length and result
       count</li>
-      <li>In VR / AR: gesture types (drag, pinch, zoom, flick, pressing one of
-      the floating control panel&#39;s buttons (play, mute, browse, exit),
-      pressing a data notice, a note the site&#39;s operator attaches to some
-      datasets, to open it, turn its pages or close it) and magnitudes</li>
+      <li>In VR / AR: gesture types (drag, pinch, zoom, flick) and
+      magnitudes. Also presses of a button on the floating control
+      panel, or on a 3D volume&#39;s controls above it, but not which button.
+      A press on a data notice, a note the site&#39;s operator attaches to
+      some datasets, to open it, turn its pages or close it, is counted
+      apart from those</li>
       <li>When you answer a tour quiz question — which numbered option you
       chose, whether it matched the correct answer, and how many
       milliseconds passed between the question being shown and your
@@ -538,17 +540,22 @@ footer.site-footer {
       Terraviz after that, the microphone turns on as the app loads, whether
       or not the Orbit panel is open. Orbit speaks
       its replies only if you turn on <strong>Speak replies aloud</strong> or tap a
-      reply&#39;s speaker button. With <strong>Speak replies aloud</strong> on, it also reads
-      a data notice&#39;s full text when you open the notice under a reply.</p>
+      reply&#39;s speaker button. After a spoken reply, it may also name the
+      data notices under the reply and say where their full text is. With
+      <strong>Speak replies aloud</strong> on, it also reads a data notice&#39;s full text
+      when you open the notice under a reply.</p>
       <p>What you say is turned into text, and that text becomes your Orbit
       message, handled like a typed one (see above), except that it is sent
-      as soon as Orbit has it, without waiting for you to press Send. If
-      you tap a reply&#39;s speaker button or open a data notice while the
-      microphone button is listening, listening stops and the text waits in
-      the message box instead. In
-      open mic, that can include what other people nearby said. <strong>Our
-      service does not store recordings of your voice</strong>, and we use audio
-      only to produce the text.</p>
+      as soon as Orbit has it, without waiting for you to press Send. In
+      open mic, that can include what other people nearby said. With
+      <strong>Hands-free</strong> off, or while the Hands-free mode you chose is not
+      running, the microphone button listens for one message at a time. If
+      it is listening when you tap a reply&#39;s speaker button, listening stops.
+      So does opening a data notice under a reply, when Orbit reads it aloud
+      (see above). What you said up to then is still turned into text, which
+      waits in the message box instead of being sent. <strong>Our service does not
+      store recordings of your voice</strong>, and we use audio only to produce the
+      text.</p>
       <p>Where your voice goes depends on the <strong>Voice engine</strong> setting:</p>
       <ul>
       <li><strong>Automatic</strong> (the default) and <strong>Browser</strong> use your browser&#39;s
@@ -562,16 +569,16 @@ footer.site-footer {
       policy applies to the audio, and Terraviz&#39;s servers never receive
       it. For spoken replies, most browser voices are built into your
       device. Some are produced online, and then the browser maker
-      receives the text Orbit speaks (its reply, or a data notice you
-      opened): in Chrome, the voices named
+      receives the text Orbit speaks (its reply, the notices it names, or a
+      notice you opened): in Chrome, the voices named
       &quot;Google …&quot;, and in Edge, those named &quot;… Online&quot;. In the desktop
       app, &quot;your browser&quot; is your operating system&#39;s built-in web
       component (Apple&#39;s on macOS, Microsoft&#39;s on Windows, WebKitGTK on
       Linux), and its maker&#39;s handling applies</li>
       <li><strong>Cloud (Cloudflare)</strong> sends your audio to our voice service on
       Cloudflare, which has Cloudflare Workers AI turn it into text. For
-      spoken replies, it sends the text Orbit speaks (its reply, or a data
-      notice you opened) to Workers AI to make the audio. Cloudflare processes these only to produce the text
+      spoken replies, it sends the text Orbit speaks (its reply, the notices
+      it names, or a notice you opened) to Workers AI to make the audio. Cloudflare processes these only to produce the text
       or the audio, and does not use them to train models; Cloudflare&#39;s
       published policy applies in addition to this one. This engine is not
       available in the desktop app<ul>
@@ -691,8 +698,9 @@ footer.site-footer {
       bypass our proxy entirely and go directly to that provider</li>
       <li><strong>Orbit voice service</strong> (only with the <strong>Cloud (Cloudflare)</strong> voice
       engine): our Cloudflare Workers endpoints pass your audio to Workers
-      AI to turn it into text, and the text Orbit speaks (its reply, or a
-      data notice you opened) to Workers AI to make spoken audio. Live transcription goes through Cloudflare AI
+      AI to turn it into text, and the text Orbit speaks (its reply, the
+      notices it names, or a notice you opened) to Workers AI to make
+      spoken audio. Live transcription goes through Cloudflare AI
       Gateway, which our service asks not to log the stream. Our endpoints
       store none of the audio, the text, or the spoken reply. With the
       default voice engine, audio goes to your browser&#39;s speech service
@@ -723,9 +731,9 @@ footer.site-footer {
       <li>Which data notices you have already seen, on the page and in VR, so
       a notice opens by itself only the first time you meet it: up to the
       200 most recent of each, as a short fingerprint of each notice&#39;s
-      wording, which keeps the list small (the notices themselves are
-      public). <strong>Clear visit history</strong> leaves this list; clearing this
-      site&#39;s data in your browser removes it</li>
+      wording, which keeps each list small (the notices themselves are
+      public). <strong>Clear visit history</strong> leaves both lists; clearing this
+      site&#39;s data in your browser removes them</li>
       <li><strong>Visit memory</strong> — the datasets you&#39;ve opened, and roughly how
       long you spent reading each one. This powers the &quot;Continue
       exploring&quot; row and the &quot;new since your last visit&quot; badge in the

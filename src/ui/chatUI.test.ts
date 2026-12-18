@@ -2491,7 +2491,7 @@ describe('data notice lines under replies (Phase 3)', () => {
 
   describe("Orbit's voice", () => {
     const SPOKEN = 'Please note: RESEARCH PURPOSES ONLY, for HRRR Smoke.'
-    const WHERE = 'For the full text, choose Read full notice on the screen, below my answer.'
+    const WHERE = 'For the full text, look below my answer on the screen and choose Read full notice.'
     const VISIBILITY = { id: 'VIS', title: 'HRRR Visibility', dataNotice: NOTICE }
 
     /** An engine whose every sentence waits for the test to finish it,
