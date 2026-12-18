@@ -29,6 +29,7 @@ import { freshMigratedDb } from '../lib/catalog-migrations'
 import { readWebSettings } from '../../src/output/webMode'
 import { KIOSK_STAGE } from '../../src/ui/kioskUI'
 import { kioskDatasetFrom } from '../../src/output/kioskModel'
+import { volumeColumns, volumeLayoutJson } from '../../src/types/volume-wire.test-fixtures'
 
 // LSL compiles only in-world, so nothing here runs the scripts. What the
 // globe script writes into the page's address is held to the page by
@@ -565,7 +566,7 @@ describe('second-life exhibit scripts', () => {
     // Every object the record can carry comes after it, so no key nested
     // in one can be taken for a field the record lacks. probingInfo is the
     // one a publisher writes freely, and the fixture's holds a "period".
-    for (const key of ['probingInfo', 'boundingBox', 'renderEncoding', 'colorScale', 'frames', 'enriched', 'dataNotice']) {
+    for (const key of ['probingInfo', 'boundingBox', 'renderEncoding', 'colorScale', 'frames', 'enriched', 'volume', 'dataNotice']) {
       expect(keys.indexOf(key), `${key} is in the fixture's record`).toBeGreaterThan(-1)
       expect(keys.indexOf(key), `${key} after createdAt`).toBeGreaterThan(end)
     }
@@ -1556,6 +1557,9 @@ function fullRow(): DatasetRow {
     notice_text: '€'.repeat(600),
     notice_lang: 'en',
     notice_icon: 'research',
+    // A volume over the row's own whole-globe box: an object, so it has to
+    // come after createdAt, and before the notice (docs/VOLUMETRIC_PHASE4_PLAN.md 4a).
+    ...volumeColumns({ volume_layout: JSON.stringify(volumeLayoutJson({ box: { n: 90, s: -90, w: -180, e: 180 } })) }),
   }
 }
 

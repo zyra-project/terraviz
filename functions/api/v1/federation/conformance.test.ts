@@ -18,12 +18,17 @@
  */
 
 import { generateKeyPairSync } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import Ajv from 'ajv'
 import type Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onRequestGet, resetFeedSigningKeyCache } from './feed'
 import { asD1, makeCtx, seedFixtures } from '../_lib/test-helpers'
 import { d1FederationMirrorStore, d1FederationPeerStore } from '../_lib/federation-mirror-d1'
 import { pullPeer, type PullOptions } from '../_lib/federation-subscriber'
+import { parseWireVolume } from '../../../../src/types/volume-wire'
+import { VOLUME_ROW_BOX, VOLUME_SCALE, volumeColumns } from '../../../../src/types/volume-wire.test-fixtures'
 
 const ORIGIN = 'https://publisher.example.org'
 const NOW = new Date('2026-02-01T00:00:00.000Z')
@@ -242,5 +247,136 @@ describe('federation conformance: feed route ↔ subscriber engine', () => {
     expect(result.ok).toBe(false)
     expect(result.error).toBe('bad-signature')
     expect(mirrored()).toEqual([])
+  })
+})
+
+// Phase 4a's gate (docs/VOLUMETRIC_PHASE4_PLAN.md): a volume row crosses
+// the feed as an additive field, and an old reader shown it reads the 2D
+// companion and nothing else.
+describe('federation conformance: a volume row', () => {
+  const feedSchema = JSON.parse(readFileSync(resolve(process.cwd(), 'public/schema/v1/feed.schema.json'), 'utf8')) as {
+    properties: { datasets: { items: { properties: Record<string, unknown> } } }
+  }
+  const datasetSchema = feedSchema.properties.datasets.items
+  /** A reader validating against v1 before `volume` existed: today's
+   *  schema without the property. Not the file as it was published,
+   *  which differs elsewhere too; what this shows is that the record
+   *  stays valid to a schema that has never heard of `volume`, because
+   *  v1 leaves additional properties open. */
+  const { volume: _volume, ...olderProperties } = datasetSchema.properties
+  const olderSchema = { ...datasetSchema, properties: olderProperties }
+  const ajv = new Ajv({ strict: false })
+  const validates = ajv.compile(datasetSchema)
+  const validatedByOlder = ajv.compile(olderSchema)
+
+  /** The volume row's companion: a data-luma video over the layout's box. */
+  function makeCompanion(id: string) {
+    publisher
+      .prepare(
+        `UPDATE datasets SET render_encoding = 'data-luma', color_scale = ?,
+           bbox_n = ?, bbox_s = ?, bbox_w = ?, bbox_e = ? WHERE id = ?`,
+      )
+      .run(
+        JSON.stringify({ ...VOLUME_SCALE, vmax: 5e-4, units: 'kg m-2' }),
+        VOLUME_ROW_BOX.bbox_n, VOLUME_ROW_BOX.bbox_s, VOLUME_ROW_BOX.bbox_w, VOLUME_ROW_BOX.bbox_e,
+        id,
+      )
+  }
+  function addVolume(id: string) {
+    const v = volumeColumns()
+    publisher
+      .prepare('UPDATE datasets SET volume_ref = ?, volume_codec = ?, volume_layout = ?, volume_color_scale = ? WHERE id = ?')
+      .run(v.volume_ref, v.volume_codec, v.volume_layout, v.volume_color_scale, id)
+  }
+  const payloadOf = (id: string) => {
+    const row = subscriber
+      .prepare('SELECT payload_json FROM federated_datasets WHERE remote_id = ?')
+      .get(id) as { payload_json: string } | undefined
+    return row ? (JSON.parse(row.payload_json) as Record<string, unknown>) : undefined
+  }
+
+  it('mirrors the volume, and leaves every companion field as it was', async () => {
+    makeCompanion(idOf(2))
+    await addPeer()
+    expect(await pull({ pageLimit: 250 })).toMatchObject({ ok: true, complete: true })
+    const companion = payloadOf(idOf(2))!
+    expect(companion.volume).toBeUndefined()
+
+    addVolume(idOf(2))
+    expect(await pull({ pageLimit: 250, full: true })).toMatchObject({ ok: true, complete: true })
+    const mirrored = payloadOf(idOf(2))!
+    expect(mirrored.volume).toMatchObject({ atlasLink: volumeColumns().volume_ref!.slice(4), codec: 'avc1.640033' })
+
+    const { volume, ...rest } = mirrored
+    expect(rest).toEqual(companion)
+    // A subscriber that renders it runs the same parse and box rule.
+    const box = mirrored.boundingBox as { n: number; s: number; w: number; e: number }
+    expect(parseWireVolume(volume, {
+      boundingBox: box,
+      playbackFps: mirrored.playbackFps,
+      celestialBody: mirrored.celestialBody,
+      format: mirrored.format,
+      renderEncoding: mirrored.renderEncoding,
+    })).not.toBeNull()
+  })
+
+  it('validates against the v1 schema, and against the v1 schema from before the field', async () => {
+    makeCompanion(idOf(2))
+    addVolume(idOf(2))
+    await addPeer()
+    expect(await pull({ pageLimit: 250 })).toMatchObject({ ok: true, complete: true })
+    const mirrored = payloadOf(idOf(2))!
+    expect(mirrored.volume).toBeDefined()
+    expect(validates(mirrored), JSON.stringify(validates.errors)).toBe(true)
+    expect(validatedByOlder(mirrored), JSON.stringify(validatedByOlder.errors)).toBe(true)
+  })
+
+  it('a later layout version or kind still validates, and a reader shows the companion', async () => {
+    // Why the kinds cross as strings and the version as a number: a
+    // node built later may send them, and a reader validating against
+    // v1 must keep the row (the maintainer's decision, 3 December 2026).
+    makeCompanion(idOf(2))
+    addVolume(idOf(2))
+    await addPeer()
+    expect(await pull({ pageLimit: 250 })).toMatchObject({ ok: true, complete: true })
+    const mirrored = payloadOf(idOf(2))!
+    const volume = mirrored.volume as { atlasLink: string; layout: Record<string, unknown> }
+    const later = {
+      ...mirrored,
+      volume: {
+        ...volume,
+        codec: 'av01.0.16M.08',
+        layout: {
+          ...volume.layout,
+          version: 2,
+          projection: 'lambert-conformal',
+          verticalDatum: 'msl',
+          heightSource: 'sigma-hybrid',
+          nearSurface: 'extrapolated',
+          extinction: 'scatter',
+          projectionParameters: { lat1: 38.5, lat2: 38.5, lon0: -97.5 },
+        },
+      },
+    }
+    expect(validates(later), JSON.stringify(validates.errors)).toBe(true)
+    const box = mirrored.boundingBox as { n: number; s: number; w: number; e: number }
+    const facts = { boundingBox: box, playbackFps: undefined, celestialBody: undefined, format: mirrored.format, renderEncoding: mirrored.renderEncoding }
+    expect(parseWireVolume(later.volume, facts)).toBeNull()
+
+    // Nor does a later *shape* fail the record: the schema requires no
+    // member inside `volume` (docs/protocol/VOLUME.md §Version), so a
+    // layout that drops the box and the levels, or a volume a producer
+    // left half written, is still a valid v1 record, and a reader shows
+    // its companion.
+    const { box: _box, levels: _levels, grid: _grid, ...rest } = volume.layout
+    for (const shape of [
+      { ...volume, layout: { ...rest, version: 2, tile: { native: true } } },
+      { atlasLink: volume.atlasLink },
+      {},
+    ]) {
+      const record = { ...mirrored, volume: shape }
+      expect(validates(record), JSON.stringify(validates.errors)).toBe(true)
+      expect(parseWireVolume(shape, facts)).toBeNull()
+    }
   })
 })

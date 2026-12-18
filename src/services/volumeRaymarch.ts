@@ -58,6 +58,7 @@ import {
   type VolumeLayout,
 } from '../types/volume-layout'
 import { directionToLatLon, type Vec3 } from '../output/equirectRtt'
+import { volumeScaleProblem } from '../types/volume-wire'
 import { VOLUME_MAX_STEPS } from './volumeView'
 
 /** The radius the shell is built on, in metres. */
@@ -481,25 +482,6 @@ export function displayCode(
  * fraction scales it, so absence adds nothing. A value above `vmax` is
  * coded 255, so extinction stops growing at the top of the scale.
  */
-/**
- * Why a layout and its scale cannot be drawn together, or `null`. A
- * `value` volume's opacity follows `value - vmin`, which is the amount
- * only when the scale starts at 0: a temperature that left out
- * `extinction: 'palette'` (`vmin` near 200 K) would draw warm air
- * opaque and cold air clear, and a signed anomaly its most negative
- * values clear, each a plausible picture and a wrong one. So the volume
- * is refused and its owner shows the 2D companion.
- */
-export function volumeScaleProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'vmin' | 'vmax'>): string | null {
-  if (layout.extinction === 'palette') return null
-  if (scale.vmin !== 0) {
-    return `a volume whose opacity follows its value needs a scale from 0, not ${scale.vmin}; an intensive field says extinction: 'palette'`
-  }
-  // An inverted scale would draw its smallest values the most opaque.
-  if (!(scale.vmax > 0)) return `a volume whose opacity follows its value needs a scale rising from 0, not to ${scale.vmax}`
-  return null
-}
-
 export function sampleOpacity(
   volume: Pick<MarchVolume, 'layout' | 'scale'>,
   code: number,
@@ -870,6 +852,9 @@ export function footprintTexelCount(
 // The shader's loop bound lives with the view's rule (`volumeView`), which
 // the layer and the controls load without the march.
 export { VOLUME_MAX_STEPS }
+/** Why a layout and its scale cannot be drawn together, or `null`. It
+ *  lives in `volume-wire.ts`, where the serializer and the reader share it. */
+export { volumeScaleProblem }
 
 /** A number as a GLSL float literal, which needs its decimal point. */
 const glslFloat = (x: number): string => {

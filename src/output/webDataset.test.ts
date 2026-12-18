@@ -14,6 +14,8 @@ import {
 } from './webDataset'
 import { parseColorScale } from '../types/color-scale'
 import { toDisplayUnits } from '../types/unit-scale'
+import { parseWireVolume } from '../types/volume-wire'
+import { VOLUME_ATLAS_URL, VOLUME_BOX, VOLUME_CODEC, VOLUME_SCALE, volumeLayoutJson } from '../types/volume-wire.test-fixtures'
 
 const ID = '01KQG611HF8YXJNRBEHT0757KT'
 
@@ -87,6 +89,31 @@ describe('fetchWebDataset', () => {
       startTime: '2024-06-01T12:00:00Z',
       endTime: '2024-11-30T12:00:00Z',
     })
+  })
+
+  it("shows a volume row's companion and nothing else", async () => {
+    // The output page draws no volume (docs/VOLUMETRIC_PHASE4_PLAN.md 4a):
+    // a record that carries one builds the same dataset as one without.
+    // The volume is one the app's reader accepts, so this fails if the
+    // page ever starts honouring volumes, not only if it parses badly.
+    const companion = {
+      ...VIDEO_RECORD,
+      renderEncoding: 'data-luma',
+      colorScale: COLOR_SCALE,
+      boundingBox: { ...VOLUME_BOX },
+    }
+    const volume = { atlasLink: VOLUME_ATLAS_URL, codec: VOLUME_CODEC, layout: volumeLayoutJson(), colorScale: VOLUME_SCALE }
+    expect(parseWireVolume(volume, {
+      boundingBox: companion.boundingBox,
+      playbackFps: undefined,
+      celestialBody: undefined,
+      format: companion.format,
+      renderEncoding: companion.renderEncoding,
+    })).not.toBeNull()
+    const plain = await fetchShown(ID, { frameWidth: 2048, fetchFn: node(companion, VIDEO_MANIFEST) })
+    const withVolume = await fetchShown(ID, { frameWidth: 2048, fetchFn: node({ ...companion, volume }, VIDEO_MANIFEST) })
+    expect(withVolume).toEqual(plain)
+    expect(JSON.stringify(withVolume)).not.toContain('atlas')
   })
 
   it('takes a node on another origin when given one', async () => {

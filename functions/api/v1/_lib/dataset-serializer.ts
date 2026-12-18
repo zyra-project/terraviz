@@ -22,6 +22,7 @@
 
 import { toServableLink } from './r2-public-url'
 import {
+  COLOR_SCALE_MAX_CHARS,
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
   type ColorScale,
@@ -29,6 +30,14 @@ import {
 } from '../../../../src/types/color-scale'
 import type { DatasetRow, DecorationRows, NodeIdentityRow } from './catalog-store'
 import { parseDataNotice } from '../../../../src/types/data-notice'
+import { parseVolumeLayout, VOLUME_LAYOUT_MAX_CHARS } from '../../../../src/types/volume-layout'
+import {
+  isAtlasLink,
+  isVolumeCodecString,
+  volumeRowProblem,
+  volumeScaleProblem,
+  type WireVolume,
+} from '../../../../src/types/volume-wire'
 
 /**
  * The wire `Dataset` shape — additive superset of the existing
@@ -184,6 +193,21 @@ export interface WireDataset {
    * the same rule locally without an extra round-trip.
    */
   frames?: WireDatasetFrames
+  /**
+   * A 3D volume of the same field, for readers that can raymarch it
+   * (`docs/protocol/VOLUME.md`, `src/types/volume-wire.ts`): the atlas's
+   * link and codec, its `VolumeLayout`, and its own `ColorScale`. The
+   * record's `dataLink` stays a correct 2D data-encoded dataset, the
+   * column's total, so a reader that ignores this shows that companion
+   * and misreads nothing. Omitted unless all of it parses and the row
+   * agrees with the layout: the row's own `boundingBox` equal to the
+   * layout's box, no non-Earth `celestialBody`, and `playbackFps ×
+   * framesPerStep` dividing 30.
+   *
+   * After every object a Second Life script could mistake for a field,
+   * and before `dataNotice`, which stays last.
+   */
+  volume?: WireVolume
   /**
    * The operator's data notice for this dataset (a disclaimer such as
    * "RESEARCH PURPOSES ONLY" and its paragraph): the notice the origin
@@ -373,6 +397,83 @@ function serializeRenderEncoding(
 }
 
 /**
+ * The atlas's URL from `volume_ref`, in `data_ref`'s vocabulary:
+ * `r2:<key>` through the asset resolver (the strict one at every route,
+ * so an unbound `R2_PUBLIC_BASE` omits the volume rather than serving a
+ * URL that 403s), `url:<href>` as written. Anything else, a `vimeo:` or
+ * `stream:` ref above all, is no atlas: both deliver an ABR ladder, and
+ * a different rung moves every tile.
+ */
+function resolveVolumeRef(
+  ref: string | null | undefined,
+  resolver: AssetRefResolver | undefined,
+): string | undefined {
+  if (!ref) return undefined
+  // An empty key would resolve to the bucket's root.
+  if (ref.startsWith('r2:')) return ref.length > 'r2:'.length ? resolveAsset(ref, resolver) : undefined
+  if (ref.startsWith('url:')) return ref.slice('url:'.length) || undefined
+  return undefined
+}
+
+/**
+ * Serialize the row's volume, or nothing.
+ *
+ * All-or-nothing, as `serializeRenderEncoding` is, and for a stronger
+ * reason: a half-understood volume would put levels in the wrong place
+ * or at the wrong height. The layout and the scale are re-parsed on
+ * every read, so a row stored before a rule existed, or written by
+ * direct SQL, is held to it, and what goes out is the parse: optional
+ * fields absent rather than `null` (the parser refuses `null`), a
+ * malformed `pressure` or `surfaceTile` block dropped as a reader would
+ * drop it. The link is absolute, unlike `dataLink`: it names the asset
+ * itself, the way `thumbnailLink` does (`httpLink`).
+ *
+ * Never throws. A throw would fail the catalog for every visitor and,
+ * on the federation feed, hold the whole row at every peer, where an
+ * omitted volume costs only the 3D view.
+ */
+function serializeVolume(
+  row: DatasetRow,
+  resolver: AssetRefResolver | undefined,
+  renderEncoding: RenderEncoding | undefined,
+): WireVolume | undefined {
+  if (row.volume_layout == null && row.volume_ref == null) return undefined
+  try {
+    const layout = parseVolumeLayout(row.volume_layout)
+    if (!layout) return undefined
+    // The cap again, on what goes out: the stored text is measured as
+    // stored, and a reader measures the parse as JSON writes it, which
+    // can be longer (an exponent written out in full).
+    if (JSON.stringify(layout).length > VOLUME_LAYOUT_MAX_CHARS) return undefined
+    const stored = row.volume_color_scale
+    if (typeof stored !== 'string' || stored.length > COLOR_SCALE_MAX_CHARS) return undefined
+    const colorScale = parseColorScale(stored)
+    if (!colorScale) return undefined
+    if (volumeScaleProblem(layout, colorScale)) return undefined
+    // Any one RFC 6381 codec is served, a family this build does not
+    // know included, so a new family is additive: a reader that does
+    // not know it shows the companion (`docs/protocol/VOLUME.md`).
+    const codec = row.volume_codec
+    if (!isVolumeCodecString(codec)) return undefined
+    // The reader's own test, after the serializer's link rule, so no
+    // link goes out that a reader of this build would refuse.
+    const atlasLink = httpLink(resolveVolumeRef(row.volume_ref, resolver))
+    if (!isAtlasLink(atlasLink)) return undefined
+    const problem = volumeRowProblem(layout, {
+      boundingBox: assembleBoundingBox(row),
+      playbackFps: row.playback_fps,
+      celestialBody: row.celestial_body,
+      format: row.format,
+      renderEncoding,
+    })
+    if (problem) return undefined
+    return { atlasLink, codec, layout, colorScale }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Assemble the wire-side `boundingBox` field from the four
  * `bbox_*` columns, or return undefined if any corner is missing.
  * A partial bbox can't drive the SPA's Phase 3e regional
@@ -389,9 +490,11 @@ function assembleBoundingBox(
 }
 
 /**
- * Build the absolute manifest URL for a dataset. Same-origin so
+ * Build the manifest link for a dataset: a path on the serving node,
+ * not an absolute URL, whatever `baseUrl` suggests. Same-origin so
  * the desktop Tauri app and the web bundle both follow it without
- * config; the proxy handles the cross-origin case.
+ * config; the proxy handles the cross-origin case, and a peer resolves
+ * it against the serving node's base URL (`docs/protocol/README.md`).
  */
 function manifestLink(baseUrl: string, datasetId: string): string {
   // Use a path-only string so subscribers and same-origin callers
@@ -594,6 +697,12 @@ export function serializeDataset(
     ;(enriched[listTarget] ??= []).push(enriched[target]!)
   }
   if (Object.keys(enriched).length) wire.enriched = enriched
+
+  // After every other object, before the notice (`WireDataset.volume`).
+  // Against the companion as served: data-encoded only when its own
+  // scale parsed, so a volume never sits over a picture.
+  const volume = serializeVolume(row, resolveAssetRef, wire.renderEncoding)
+  if (volume) wire.volume = volume
 
   // Last, after every other field (see `WireDataset.dataNotice`).
   const dataNotice = serializeDataNotice(row)

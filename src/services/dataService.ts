@@ -10,6 +10,7 @@ import type {
   Dataset,
   DatasetFormat,
   DatasetMetadata,
+  DatasetVolume,
   EnrichedMetadata,
   ProbingInfo,
   TimeInfo,
@@ -23,6 +24,7 @@ import {
 } from '../types/color-scale'
 import { type DataNotice, parseDataNoticeForReader } from '../types/data-notice'
 import { toDisplayUnits } from '../types/unit-scale'
+import { parseWireVolume } from '../types/volume-wire'
 import { isLiveCadence, parseISO8601Duration, safePeriodMs } from '../utils/time'
 import { resolveDatasetRef } from '../utils/datasetUrl'
 import { logger } from '../utils/logger'
@@ -339,6 +341,10 @@ interface WireDataset {
     urlTemplate: string
     framesDigest?: string
   }
+  /** A 3D volume beside the companion `dataLink` names. Typed
+   *  `unknown` because it is re-parsed on the way in rather than
+   *  trusted (`parseWireVolume`). */
+  volume?: unknown
   /** The operator's data notice, last in the record. Typed `unknown`
    *  because it is re-parsed on the way in rather than trusted. */
   dataNotice?: unknown
@@ -422,6 +428,10 @@ function wireToDataset(d: WireDataset): Dataset {
     ...dataEncodingFromWire(d),
     tourJsonUrl: d.tourJsonUrl,
     frames: d.frames,
+    // Against the record's own box, before the whole-globe default
+    // above: a regional atlas over a defaulted box would be stretched
+    // across the planet.
+    ...volumeFromWire(d),
     // Re-parsed with the reader's lenient parse, never the producer's
     // strict one: a static snapshot or a later build may send a notice
     // past today's bounds, and dropping it would hide a notice its
@@ -436,6 +446,33 @@ function dataNoticeFromWire(value: unknown): { dataNotice?: DataNotice } {
   if (value === undefined) return {}
   const notice = parseDataNoticeForReader(value)
   return notice ? { dataNotice: notice } : {}
+}
+
+/**
+ * `{ volume }` when the record carries one this build can use, else
+ * nothing, so a dataset without one has no `volume` key at all.
+ *
+ * Fail-closed (`parseWireVolume`), and always against the wire's own
+ * box, body and rate, over a companion this reader shows as data-encoded
+ * video: a volume that does not parse, names a codec
+ * family this build does not know, or disagrees with the record is
+ * dropped, and the dataset is the 2D companion it already was. Its scale
+ * is restated in display units here, at the seam the companion's is
+ * (`dataEncodingFromWire`), so a reading off the volume and a reading
+ * off the companion never name the same quantity in two units.
+ */
+function volumeFromWire(d: WireDataset): { volume?: DatasetVolume } {
+  if (d.volume === undefined) return {}
+  const volume = parseWireVolume(d.volume, {
+    boundingBox: d.boundingBox,
+    playbackFps: d.playbackFps,
+    celestialBody: d.celestialBody,
+    format: d.format,
+    // The companion as this reader will show it: data-encoded only when
+    // its own scale parses too, so a volume never sits over a picture.
+    renderEncoding: dataEncodingFromWire(d).renderEncoding,
+  })
+  return volume ? { volume: { ...volume, colorScale: toDisplayUnits(volume.colorScale) } } : {}
 }
 
 /**

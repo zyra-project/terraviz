@@ -15,6 +15,13 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { DataService } from './dataService'
+import {
+  VOLUME_ATLAS_URL,
+  VOLUME_BOX,
+  VOLUME_CODEC,
+  VOLUME_SCALE,
+  volumeLayoutJson,
+} from '../types/volume-wire.test-fixtures'
 
 const ORIGINAL_SOURCE = import.meta.env.VITE_CATALOG_SOURCE
 const ORIGINAL_SAMPLE_TOURS = import.meta.env.VITE_SAMPLE_TOURS
@@ -221,6 +228,63 @@ describe('DataService — node-mode', () => {
     expect(byId('ODD').dataNotice).toEqual({ label: null, text: 'Provisional data.', lang: null, icon: 'notice' })
     expect('dataNotice' in byId('EMPTY')).toBe(false)
     expect('dataNotice' in byId('PLAIN')).toBe(false)
+  })
+
+  it('copies a volume in against the record’s own box, in display units', async () => {
+    // docs/VOLUMETRIC_PHASE4_PLAN.md 4a. The volume is parsed rather than
+    // trusted, and checked against the box the record carries, not the
+    // whole-globe default this boundary gives a record with none: a
+    // regional atlas over that default would be stretched over the planet.
+    const volume = {
+      atlasLink: VOLUME_ATLAS_URL,
+      codec: VOLUME_CODEC,
+      layout: volumeLayoutJson(),
+      colorScale: VOLUME_SCALE,
+    }
+    const record = (id: string, over: Record<string, unknown> = {}) => ({
+      id,
+      title: id,
+      format: 'video/mp4',
+      dataLink: `/api/v1/datasets/${id}/manifest`,
+      // The companion: a data-encoded video of the column's total.
+      renderEncoding: 'data-luma',
+      colorScale: { ...VOLUME_SCALE, vmax: 5e-4, units: 'kg m-2' },
+      boundingBox: { ...VOLUME_BOX },
+      volume,
+      ...over,
+    })
+    vi.stubGlobal(
+      'fetch',
+      mockNodeCatalog([
+        record('VOL'),
+        record('NOBOX', { boundingBox: undefined }),
+        record('MARS', { celestialBody: 'Mars' }),
+        record('V2', { volume: { ...volume, layout: volumeLayoutJson({ version: 2 }) } }),
+        record('AV1', { volume: { ...volume, codec: 'av01.0.12M.08' } }),
+        record('PICTURE', { renderEncoding: undefined }),
+        record('BADSCALE', { colorScale: { stops: [] } }),
+        record('PLAIN', { volume: undefined }),
+      ]),
+    )
+    const datasets = await new DataService().fetchDatasets()
+    const byId = (id: string) => datasets.find(d => d.id === id)!
+
+    const vol = byId('VOL').volume!
+    expect(vol.atlasLink).toBe(VOLUME_ATLAS_URL)
+    expect(vol.codec).toBe(VOLUME_CODEC)
+    expect(vol.layout.levels).toHaveLength(15)
+    // kg m-3 up to 2e-7 is 0 to 200 µg m-3, restated at the same seam as
+    // the companion's scale.
+    expect(vol.colorScale.vmax).toBe(200)
+    expect(vol.colorScale.units).toBe('µg m-3')
+    expect(vol.colorScale.sourceUnits).toBe('kg m-3')
+
+    // The record with no box still gets the whole-globe default, and no volume.
+    expect(byId('NOBOX').boundingBox).toEqual({ n: 90, s: -90, w: -180, e: 180 })
+    for (const id of ['NOBOX', 'MARS', 'V2', 'AV1', 'PICTURE', 'BADSCALE', 'PLAIN']) {
+      expect('volume' in byId(id), id).toBe(false)
+      expect(byId(id).dataLink, id).toBe(`/api/v1/datasets/${id}/manifest`)
+    }
   })
 
   it('injects the built-in sample tours so they show up in browse', async () => {

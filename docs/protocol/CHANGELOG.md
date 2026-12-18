@@ -17,6 +17,67 @@ migration note. The first such bump waits until readers that skip
 what they cannot read are in use. [`README.md`](README.md)
 §Versioning states the rule.
 
+## v1 (additive) — unreleased
+
+- **The dataset record gains optional `volume`**, a 3D field carried
+  beside the 2D field `dataLink` already serves
+  (`docs/VOLUMETRIC_PHASE4_PLAN.md` 4a): `{ atlasLink, codec, layout,
+  colorScale }`. `dataset.schema.json`, `catalog.schema.json` and
+  `feed.schema.json` regenerate with it. The 2D field stays a correct
+  data-encoded dataset (for an amount, the column's total), so a
+  reader that ignores `volume` misreads nothing: it shows that field,
+  as it does today. **[`VOLUME.md`](VOLUME.md) is the written
+  semantics** the schema cannot carry, and the rules a reader checks
+  before drawing a volume.
+- **Open on the wire, closed in the reader.** The layout's kinds
+  (`projection`, `verticalDatum`, `heightSource`, `nearSurface`,
+  `extinction`) and the `codec` are typed `string`, and the layout's
+  `version` `number`, so a later layout version, a new kind or a new
+  codec family validates against these schemas and a reader shows the
+  2D field instead of rejecting the record or, in a catalog, the whole
+  response. A reader refuses what it does not know and draws the
+  volume only when every rule in [`VOLUME.md`](VOLUME.md) holds.
+- **The schema requires nothing inside `volume`.** Every member is
+  typed and none is required, down to the last nested one, so a
+  malformed or half-written volume, or a later layout that drops or
+  adds members, leaves the record valid and only a reader's gate drops
+  the volume. The exception is `volume.colorScale`, which is the
+  record's own `ColorScale` shape with its required `stops`, `vmin`
+  and `vmax`. Giving an existing member another JSON type later would
+  still fail validation, so a later layout version renames a member it
+  must reshape ([`VOLUME.md`](VOLUME.md) §Version).
+- **`atlasLink` is an absolute http(s) URL of the atlas itself**, an
+  HLS master playlist (its path ends `.m3u8`) offering one rendition at
+  exactly the layout's frame size, on a host that serves it with CORS
+  headers. That differs from `dataLink`, which is a path to the node's
+  manifest route; the atlas has one file and no variants, so the
+  record names it directly. `codec` is one RFC 6381 codec
+  (`avc1.640033` for the first dataset's 4096×2048 H.264), so a
+  reader decides from the record alone whether it can decode it.
+- **This node serves `volume` only when a reader of this build would
+  take it**, apart from the codec's family and what only opening the
+  atlas can tell: its layout and scale parse within their caps, a
+  `value` volume's scale rises from 0, the codec is one RFC 6381 codec,
+  the atlas link passes the reader's own link test, the record is a
+  data-encoded video, its own `boundingBox` equals the layout's box,
+  the dataset is Earth's, and `30 / (playbackFps × framesPerStep)` is a
+  whole number. Otherwise it omits the object whole and serves the rest
+  of the record unchanged. It never writes `null` for it or for a
+  member, and it serves the parse of its stored layout, so a layout
+  member its parser does not know is dropped at the origin. In the catalog and
+  record responses it comes after every other object and before
+  `dataNotice`, which stays last, so the order the Second Life scripts
+  read by position is unchanged.
+- **After deploying:** no resync, and the catalog's KV snapshot key
+  stays `catalog:snapshot:v2`. Migration 0063 adds four nullable
+  columns that every existing row reads as NULL, so every existing
+  record serializes exactly as it did, and the key moves only when a
+  deploy changes that (`functions/api/v1/_lib/snapshot.ts`). No row
+  carries a volume until a publisher writes one (Phase 4b), and that
+  write invalidates the snapshot and moves the row's `updatedAt` like
+  any other edit. A value written into those columns by hand, outside
+  the publish API, invalidates nothing, as for any other column.
+
 ## v1 (additive, plus one behaviour change) — unreleased
 
 - **The dataset record gains optional `dataNotice`**, an operator's

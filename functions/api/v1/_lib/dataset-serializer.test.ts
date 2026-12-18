@@ -23,6 +23,16 @@ import {
   type DataRefResolver,
 } from './dataset-serializer'
 import type { DatasetRow, DecorationRows, NodeIdentityRow } from './catalog-store'
+import { parseVolumeLayout } from '../../../../src/types/volume-layout'
+import {
+  twoFrameLayoutJson,
+  VOLUME_ATLAS_URL,
+  VOLUME_CODEC,
+  VOLUME_ROW_BOX,
+  VOLUME_SCALE,
+  volumeColumns,
+  volumeLayoutJson,
+} from '../../../../src/types/volume-wire.test-fixtures'
 
 function fakeRow(overrides: Partial<DatasetRow> = {}): DatasetRow {
   return {
@@ -857,5 +867,167 @@ describe('groupCategories', () => {
       fakeIdentity,
     )
     expect(JSON.parse(JSON.stringify(wire.enriched?.categories))).toEqual({ toString: ['x'] })
+  })
+})
+
+describe('serializeDataset — the volume (Phase 4a)', () => {
+  // A volume row: the companion is a data-luma video over the layout's
+  // box, and the four 0063 columns hold the atlas.
+  const companion = {
+    format: 'video/mp4',
+    data_ref: 'r2:videos/VOL/companion/master.m3u8',
+    render_encoding: 'data-luma',
+    color_scale: JSON.stringify({ ...VOLUME_SCALE, vmax: 5e-4, units: 'kg m-2' }),
+    ...VOLUME_ROW_BOX,
+  }
+  const volumeRow = (over: Partial<DatasetRow> = {}) => fakeRow({ ...companion, ...volumeColumns(), ...over })
+  const r2Resolver = (ref: string | null | undefined) =>
+    ref?.startsWith('r2:') ? `https://assets.example.org/${ref.slice(3)}` : ref ?? null
+  const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Record<string, unknown>
+
+  it('serves the atlas link, codec, parsed layout and own scale', () => {
+    const wire = serializeDataset(volumeRow(), emptyDecoration, fakeIdentity)
+    expect(wire.volume).toEqual({
+      atlasLink: VOLUME_ATLAS_URL,
+      codec: VOLUME_CODEC,
+      layout: parseVolumeLayout(volumeLayoutJson()),
+      colorScale: VOLUME_SCALE,
+    })
+  })
+
+  it('resolves an r2: atlas to an absolute URL through the asset resolver, and omits one that does not resolve', () => {
+    const row = volumeRow({ volume_ref: 'r2:videos/VOL/atlas/master.m3u8' })
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity, undefined, r2Resolver).volume?.atlasLink)
+      .toBe('https://assets.example.org/videos/VOL/atlas/master.m3u8')
+    // No resolver, or one with no public base bound: no URL, no volume.
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume).toBeUndefined()
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity, undefined, () => null).volume).toBeUndefined()
+    // An empty key would resolve to the bucket's root.
+    expect(serializeDataset(volumeRow({ volume_ref: 'r2:' }), emptyDecoration, fakeIdentity, undefined, r2Resolver).volume)
+      .toBeUndefined()
+  })
+
+  it.each([
+    ['no atlas', { volume_ref: null }],
+    ['a Vimeo atlas, which is an ABR ladder', { volume_ref: 'vimeo:123' }],
+    ['a Stream atlas, which is an ABR ladder', { volume_ref: 'stream:abc' }],
+    ['a bare URL, outside data_ref’s vocabulary', { volume_ref: VOLUME_ATLAS_URL }],
+    ['a url: ref to another scheme', { volume_ref: 'url:javascript:alert(1)' }],
+    ['a url: ref a client could not quote', { volume_ref: 'url:https://a.example/x"onerror=1' }],
+    ['an atlas that is an MP4, not a playlist', { volume_ref: 'url:https://a.example/atlas.mp4' }],
+    ['a link with no host', { volume_ref: 'url:https:///master.m3u8' }],
+    ['a link with a port out of range', { volume_ref: 'url:https://h:99999/master.m3u8' }],
+    ['a link past the reader’s cap', { volume_ref: `url:https://a.example/${'x'.repeat(2048)}/master.m3u8` }],
+    ['no codec', { volume_codec: null }],
+    ['a codec list', { volume_codec: 'avc1.640033, mp4a.40.2' }],
+    ['no layout', { volume_layout: null }],
+    ['a layout that is not JSON', { volume_layout: '{' }],
+    ['a version-2 layout', { volume_layout: JSON.stringify(volumeLayoutJson({ version: 2 })) }],
+    ['a layout past the 16 KB cap', { volume_layout: JSON.stringify(volumeLayoutJson({ pad: 'x'.repeat(16_400) })) }],
+    ['no scale', { volume_color_scale: null }],
+    ['a scale that does not parse', { volume_color_scale: '{"stops":[],"vmin":0,"vmax":1}' }],
+    ['a scale past its cap', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, pad: 'x'.repeat(16_400) }) }],
+    ['a value volume whose scale does not start at 0', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 1e-9 }) }],
+    ['a row with no box', { bbox_n: null }],
+    ['a box edited after packing', { bbox_e: -61 }],
+    ['a row on another body', { celestial_body: 'Mars' }],
+    ['a rate that does not divide 30', { playback_fps: 7 }],
+    ['a rate so small the hold count overflows', { playback_fps: 1e-307 }],
+    ['two frames a timestep at the default 30 fps', { volume_layout: JSON.stringify(twoFrameLayoutJson()) }],
+  ])('omits the volume for %s, and serves the companion unchanged', (_label, over) => {
+    const wire = serializeDataset(volumeRow(over as Partial<DatasetRow>), emptyDecoration, fakeIdentity)
+    expect(wire.volume).toBeUndefined()
+    expect('volume' in json(wire)).toBe(false)
+    expect(wire.renderEncoding).toBe('data-luma')
+    expect(wire.dataLink).toBe('/api/v1/datasets/DS_TEST/manifest')
+  })
+
+  it.each([
+    ['an image', { format: 'image/png' }],
+    ['a tour', { format: 'tour/json' }],
+    ['a picture video, not data-encoded', { render_encoding: null }],
+    ['a data-encoded video whose own scale does not parse', { color_scale: '{' }],
+  ])('omits the volume over a companion that is %s', (_label, over) => {
+    const wire = serializeDataset(volumeRow(over as Partial<DatasetRow>), emptyDecoration, fakeIdentity)
+    expect(wire.volume).toBeUndefined()
+    expect('volume' in json(wire)).toBe(false)
+  })
+
+  it('serves a palette volume whose scale does not start at 0', () => {
+    const row = volumeRow({
+      volume_layout: JSON.stringify(volumeLayoutJson({ extinction: 'palette' })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 200, vmax: 320, units: 'K' }),
+    })
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume?.layout?.extinction).toBe('palette')
+  })
+
+  it('serves a volume over two frames once the rate divides 30 across them', () => {
+    const row = volumeRow({ volume_layout: JSON.stringify(twoFrameLayoutJson()), playback_fps: 15 })
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume?.layout?.framesPerStep).toBe(2)
+  })
+
+  it('reads an empty or Earth body as Earth, as the app does', () => {
+    for (const celestial_body of ['', '   ', 'Earth']) {
+      expect(serializeDataset(volumeRow({ celestial_body }), emptyDecoration, fakeIdentity).volume).toBeDefined()
+    }
+  })
+
+  it('serves the parse, never null: absent optionals are omitted and a bad block dropped', () => {
+    const layout = volumeLayoutJson({ surfaceTile: { at: { frame: 0, slot: 15 }, vmin: 9, vmax: 1 } })
+    layout.tile = { ...(layout.tile as object), transposed: false }
+    delete layout.nearSurface
+    delete layout.defaultExaggeration
+    delete layout.extinction
+    const wire = serializeDataset(volumeRow({ volume_layout: JSON.stringify(layout) }), emptyDecoration, fakeIdentity)
+    const sent = json(wire).volume as { layout: Record<string, unknown> }
+    expect(JSON.stringify(sent)).not.toContain('null')
+    for (const key of ['nearSurface', 'defaultExaggeration', 'extinction', 'surfaceTile', 'pressure', 'header']) {
+      expect(key in sent.layout, key).toBe(false)
+    }
+    expect('transposed' in (sent.layout.tile as object)).toBe(false)
+  })
+
+  it('never throws, whatever the columns hold', () => {
+    for (const over of [
+      { volume_layout: 'null' },
+      { volume_layout: '[]' },
+      { volume_layout: '"string"' },
+      { volume_layout: JSON.stringify({ ...volumeLayoutJson(), levels: 'many' }) },
+      { volume_color_scale: '1e999' },
+      { volume_codec: 'x'.repeat(10_000) },
+      { volume_ref: 'r2:' },
+      { volume_ref: 'url:' },
+    ]) {
+      expect(() => serializeDataset(volumeRow(over), emptyDecoration, fakeIdentity)).not.toThrow()
+    }
+  })
+
+  it('changes no other field: a reader that ignores it reads the companion it always did', () => {
+    // The gate of docs/VOLUMETRIC_PHASE4_PLAN.md 4a. Every key but
+    // `volume` is the same, with the same value, as the same row with
+    // no volume, so an old reader is shown exactly the 2D dataset.
+    const without = json(serializeDataset(fakeRow(companion), emptyDecoration, fakeIdentity))
+    const withVolume = json(serializeDataset(volumeRow(), emptyDecoration, fakeIdentity))
+    expect(withVolume.volume).toBeDefined()
+    const { volume: _volume, ...rest } = withVolume
+    expect(rest).toEqual(without)
+    expect(Object.keys(rest)).toEqual(Object.keys(without))
+  })
+
+  it('sits after every other object and before the notice, which stays last', () => {
+    const wire = serializeDataset(
+      volumeRow({
+        abstract: 'An abstract.',
+        notice_label: 'RESEARCH PURPOSES ONLY',
+        notice_text: 'For research purposes only.',
+        notice_lang: 'en',
+        notice_icon: 'research',
+      }),
+      { ...emptyDecoration, keywords: ['k'] },
+      fakeIdentity,
+    )
+    const keys = Object.keys(json(wire))
+    expect(keys.slice(-3)).toEqual(['enriched', 'volume', 'dataNotice'])
+    expect(keys.indexOf('volume')).toBeGreaterThan(keys.indexOf('createdAt'))
   })
 })
