@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+import { describe, expect, it } from 'vitest'
+import { isEarthBody } from '../services/datasetOverlayOptions'
+import { parseVolumeLayout } from './volume-layout'
+import {
+  isVolumeCodecString,
+  parseWireVolume,
+  volumeCodecFamily,
+  volumeHeldCopies,
+  volumeRowProblem,
+  type VolumeRowFacts,
+  type WireVolume,
+} from './volume-wire'
+import {
+  twoFrameLayoutJson,
+  VOLUME_ATLAS_URL,
+  VOLUME_BOX,
+  VOLUME_CODEC,
+  VOLUME_SCALE,
+  volumeLayoutJson,
+} from './volume-wire.test-fixtures'
+
+const ROW: VolumeRowFacts = { boundingBox: { ...VOLUME_BOX }, playbackFps: undefined, celestialBody: undefined }
+
+function wire(over: Partial<Record<keyof WireVolume, unknown>> = {}): Record<string, unknown> {
+  return { atlasLink: VOLUME_ATLAS_URL, codec: VOLUME_CODEC, layout: volumeLayoutJson(), colorScale: VOLUME_SCALE, ...over }
+}
+
+describe('volumeHeldCopies', () => {
+  it.each([
+    [undefined, 1, 1],
+    [null, 1, 1],
+    [30, 1, 1],
+    [3, 1, 10],
+    [15, 2, 1],
+    [5, 3, 2],
+    [0.5, 1, 60],
+    [0.1, 3, 100],
+  ])('holds each frame of %s fps over %i frames for %i copies', (fps, frames, copies) => {
+    expect(volumeHeldCopies(fps, frames)).toBe(copies)
+  })
+
+  it.each([
+    ['30 fps over two frames, which drops half of them', 30, 2],
+    ['an absent rate over two frames, since absent means 30', undefined, 2],
+    ['a rate that leaves a fraction', 7, 1],
+    ['a fraction the other way', 20, 1],
+    ['no rate', 0, 1],
+    ['a negative rate', -3, 1],
+    ['a rate that is not a number', '3', 1],
+    ['a rate that is not finite', Infinity, 1],
+    ['a fractional frame count', 3, 1.5],
+    ['no frames', 3, 0],
+  ])('refuses %s', (_label, fps, frames) => {
+    expect(volumeHeldCopies(fps, frames)).toBeNull()
+  })
+})
+
+describe('the codec', () => {
+  it.each(['avc1.640033', 'avc3.64002A', 'hvc1.1.6.H180.90', 'hev1.1.6.L153.B0', 'av01.0.12M.08', 'vp09.00.41.08'])(
+    'takes %s as one RFC 6381 codec',
+    codec => expect(isVolumeCodecString(codec)).toBe(true),
+  )
+
+  it.each([
+    ['nothing', ''],
+    ['a list', 'avc1.640033, mp4a.40.2'],
+    ['a trailing dot', 'avc1.'],
+    ['a short code', 'avc'],
+    ['a space', 'avc1 .640033'],
+    ['markup', '<script>'],
+    ['a string past the cap', `avc1.${'6'.repeat(60)}`],
+    ['a number', 42],
+    ['null', null],
+  ])('refuses %s', (_label, codec) => expect(isVolumeCodecString(codec)).toBe(false))
+
+  it('names the two families the atlas ships in, and no other', () => {
+    expect(volumeCodecFamily('avc1.640033')).toBe('h264')
+    expect(volumeCodecFamily('avc3.640033')).toBe('h264')
+    expect(volumeCodecFamily('hvc1.1.6.H180.90')).toBe('hevc')
+    expect(volumeCodecFamily('hev1.1.6.L153.B0')).toBe('hevc')
+    // Well formed, but this build cannot say whether it decodes them.
+    expect(volumeCodecFamily('av01.0.12M.08')).toBeNull()
+    expect(volumeCodecFamily('vp09.00.41.08')).toBeNull()
+    // RFC 6381 codes are case-sensitive.
+    expect(volumeCodecFamily('AVC1.640033')).toBeNull()
+    expect(volumeCodecFamily('avc1, hvc1')).toBeNull()
+  })
+})
+
+describe('volumeRowProblem', () => {
+  const layout = parseVolumeLayout(volumeLayoutJson())!
+  const twoFrames = parseVolumeLayout(twoFrameLayoutJson())!
+
+  it('accepts a row that agrees with its layout', () => {
+    expect(layout).not.toBeNull()
+    expect(volumeRowProblem(layout, ROW)).toBeNull()
+  })
+
+  it('refuses a row with no box, which readers would default to the whole globe', () => {
+    expect(volumeRowProblem(layout, { ...ROW, boundingBox: undefined })).toBe('box')
+    expect(volumeRowProblem(layout, { ...ROW, boundingBox: null })).toBe('box')
+  })
+
+  it('refuses a row whose box was edited after the atlas was packed', () => {
+    expect(volumeRowProblem(layout, { ...ROW, boundingBox: { ...VOLUME_BOX, n: 54 } })).toBe('box')
+  })
+
+  it("refuses another body's row, and reads Earth as the app does", () => {
+    expect(volumeRowProblem(layout, { ...ROW, celestialBody: 'Mars' })).toBe('celestial-body')
+    expect(volumeRowProblem(layout, { ...ROW, celestialBody: 7 })).toBe('celestial-body')
+    for (const body of [undefined, null, '', '  ', 'Earth', ' earth ', 'EARTH']) {
+      expect(volumeRowProblem(layout, { ...ROW, celestialBody: body }), String(body)).toBeNull()
+    }
+    // The same rule the renderer's overlay options follow.
+    for (const body of [null, '', 'Earth', 'earth', 'Mars', 'aurora', 'Moon']) {
+      expect(volumeRowProblem(layout, { ...ROW, celestialBody: body }) === null, String(body)).toBe(isEarthBody(body))
+    }
+  })
+
+  it('refuses a rate that does not divide 30 over the frames of a timestep', () => {
+    expect(twoFrames).not.toBeNull()
+    expect(volumeRowProblem(twoFrames, ROW)).toBe('timing')
+    expect(volumeRowProblem(twoFrames, { ...ROW, playbackFps: 15 })).toBeNull()
+    expect(volumeRowProblem(layout, { ...ROW, playbackFps: 7 })).toBe('timing')
+  })
+})
+
+describe('parseWireVolume', () => {
+  it('reads a volume back to its parsed layout and scale', () => {
+    const parsed = parseWireVolume(wire(), ROW)
+    expect(parsed).toEqual({
+      atlasLink: VOLUME_ATLAS_URL,
+      codec: VOLUME_CODEC,
+      layout: parseVolumeLayout(volumeLayoutJson()),
+      colorScale: VOLUME_SCALE,
+    })
+  })
+
+  it('reads what the serializer would send: a parsed layout is a wire layout', () => {
+    const layout = parseVolumeLayout(volumeLayoutJson())!
+    const sent: WireVolume = { atlasLink: VOLUME_ATLAS_URL, codec: VOLUME_CODEC, layout, colorScale: VOLUME_SCALE }
+    expect(parseWireVolume(JSON.parse(JSON.stringify(sent)), ROW)?.layout).toEqual(layout)
+  })
+
+  it.each([
+    ['nothing', undefined],
+    ['null', null],
+    ['an array', []],
+    ['a string', 'volume'],
+  ])('refuses %s', (_label, raw) => expect(parseWireVolume(raw, ROW)).toBeNull())
+
+  it.each([
+    ['a relative link', { atlasLink: '/api/v1/datasets/X/volume' }],
+    ['a link with another scheme', { atlasLink: 'javascript:alert(1)' }],
+    ['a data link', { atlasLink: 'data:video/mp4;base64,AAAA' }],
+    ['an r2 ref nobody resolved', { atlasLink: 'r2:videos/X/master.m3u8' }],
+    ['no link', { atlasLink: undefined }],
+    ['a codec family this build does not know', { codec: 'av01.0.12M.08' }],
+    ['a list of codecs', { codec: 'avc1.640033, mp4a.40.2' }],
+    ['no codec', { codec: undefined }],
+    ['a version-2 layout', { layout: volumeLayoutJson({ version: 2 }) }],
+    ['a layout with no version', { layout: volumeLayoutJson({ version: undefined }) }],
+    ['a projection this build does not know', { layout: volumeLayoutJson({ projection: 'lambert-conformal' }) }],
+    ['a datum this build does not know', { layout: volumeLayoutJson({ verticalDatum: 'msl' }) }],
+    ['a height source this build does not know', { layout: volumeLayoutJson({ heightSource: 'sigma' }) }],
+    ['an extinction this build does not know', { layout: volumeLayoutJson({ extinction: 'scatter' }) }],
+    ['an extinction of null', { layout: volumeLayoutJson({ extinction: null }) }],
+    ['a frame nobody measured', { layout: volumeLayoutJson({ frame: { width: 7680, height: 3840 } }) }],
+    ['no scale', { colorScale: undefined }],
+    ['a scale that does not parse', { colorScale: { stops: [], vmin: 0, vmax: 1 } }],
+  ])('refuses %s, and the reader shows the companion', (_label, over) => {
+    expect(parseWireVolume(wire(over), ROW)).toBeNull()
+  })
+
+  it('refuses a volume the row disagrees with', () => {
+    expect(parseWireVolume(wire(), { ...ROW, boundingBox: undefined })).toBeNull()
+    expect(parseWireVolume(wire(), { ...ROW, celestialBody: 'Moon' })).toBeNull()
+    expect(parseWireVolume(wire({ layout: twoFrameLayoutJson() }), ROW)).toBeNull()
+    expect(parseWireVolume(wire({ layout: twoFrameLayoutJson() }), { ...ROW, playbackFps: 15 })).not.toBeNull()
+  })
+
+  it('drops a malformed optional block and keeps the volume, as the layout parser does', () => {
+    const parsed = parseWireVolume(wire({ layout: volumeLayoutJson({ surfaceTile: { at: { frame: 0, slot: 15 }, vmin: 5, vmax: 1 } }) }), ROW)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.layout.surfaceTile).toBeUndefined()
+  })
+
+  it('never throws, whatever the record holds', () => {
+    const hostile: unknown[] = [
+      wire({ layout: 'x'.repeat(20_000) }),
+      wire({ layout: { ...volumeLayoutJson(), levels: 'many' } }),
+      wire({ colorScale: 'not json' }),
+      wire({ atlasLink: 'http://[::1' }),
+      Object.defineProperty({}, 'atlasLink', { get: () => { throw new Error('boom') }, enumerable: true }),
+    ]
+    for (const raw of hostile) expect(() => parseWireVolume(raw, ROW)).not.toThrow()
+  })
+})

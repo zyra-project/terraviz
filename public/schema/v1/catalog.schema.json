@@ -353,6 +353,374 @@
               "urlTemplate"
             ]
           },
+          "volume": {
+            "type": "object",
+            "properties": {
+              "atlasLink": {
+                "type": "string"
+              },
+              "codec": {
+                "type": "string"
+              },
+              "layout": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "number"
+                  },
+                  "box": {
+                    "type": "object",
+                    "properties": {
+                      "n": {
+                        "type": "number"
+                      },
+                      "s": {
+                        "type": "number"
+                      },
+                      "w": {
+                        "type": "number"
+                      },
+                      "e": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "n",
+                      "s",
+                      "w",
+                      "e"
+                    ]
+                  },
+                  "frame": {
+                    "type": "object",
+                    "properties": {
+                      "width": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "width",
+                      "height"
+                    ]
+                  },
+                  "framesPerStep": {
+                    "type": "number"
+                  },
+                  "grid": {
+                    "type": "object",
+                    "properties": {
+                      "cols": {
+                        "type": "number"
+                      },
+                      "rows": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "cols",
+                      "rows"
+                    ]
+                  },
+                  "tile": {
+                    "type": "object",
+                    "properties": {
+                      "width": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      },
+                      "gutter": {
+                        "type": "number"
+                      },
+                      "pitch": {
+                        "type": "object",
+                        "properties": {
+                          "width": {
+                            "type": "number"
+                          },
+                          "height": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "width",
+                          "height"
+                        ]
+                      },
+                      "transposed": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "width",
+                      "height",
+                      "gutter",
+                      "pitch"
+                    ]
+                  },
+                  "projection": {
+                    "type": "string"
+                  },
+                  "levels": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "heightM": {
+                          "type": "number"
+                        },
+                        "at": {
+                          "type": "object",
+                          "properties": {
+                            "frame": {
+                              "type": "number"
+                            },
+                            "slot": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "frame",
+                            "slot"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "heightM",
+                        "at"
+                      ]
+                    }
+                  },
+                  "verticalDatum": {
+                    "type": "string"
+                  },
+                  "heightSource": {
+                    "type": "string"
+                  },
+                  "nearSurface": {
+                    "type": "string"
+                  },
+                  "surfaceTile": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "object",
+                        "properties": {
+                          "frame": {
+                            "type": "number"
+                          },
+                          "slot": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "frame",
+                          "slot"
+                        ]
+                      },
+                      "vmin": {
+                        "type": "number"
+                      },
+                      "vmax": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "vmin",
+                      "vmax"
+                    ]
+                  },
+                  "pressure": {
+                    "type": "object",
+                    "properties": {
+                      "surface": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "object",
+                            "properties": {
+                              "frame": {
+                                "type": "number"
+                              },
+                              "slot": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "frame",
+                              "slot"
+                            ]
+                          },
+                          "vmin": {
+                            "type": "number"
+                          },
+                          "vmax": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "vmin",
+                          "vmax"
+                        ]
+                      },
+                      "ratio": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "object",
+                            "properties": {
+                              "frame": {
+                                "type": "number"
+                              },
+                              "slot": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "frame",
+                              "slot"
+                            ]
+                          },
+                          "subGrid": {
+                            "type": "object",
+                            "properties": {
+                              "cols": {
+                                "type": "number"
+                              },
+                              "rows": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "cols",
+                              "rows"
+                            ]
+                          },
+                          "ranges": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "number"
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
+                            }
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "subGrid",
+                          "ranges"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "surface",
+                      "ratio"
+                    ]
+                  },
+                  "header": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "blocks": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "blocks"
+                    ]
+                  },
+                  "defaultExaggeration": {
+                    "type": "number"
+                  },
+                  "extinction": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "box",
+                  "frame",
+                  "framesPerStep",
+                  "grid",
+                  "tile",
+                  "projection",
+                  "levels",
+                  "verticalDatum",
+                  "heightSource"
+                ]
+              },
+              "colorScale": {
+                "type": "object",
+                "properties": {
+                  "stops": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "t": {
+                          "type": "number"
+                        },
+                        "rgba": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 4,
+                          "maxItems": 4
+                        }
+                      },
+                      "required": [
+                        "t",
+                        "rgba"
+                      ]
+                    }
+                  },
+                  "vmin": {
+                    "type": "number"
+                  },
+                  "vmax": {
+                    "type": "number"
+                  },
+                  "units": {
+                    "type": "string"
+                  },
+                  "transparentRange": {
+                    "type": "number"
+                  },
+                  "dataMinLuma": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "stops",
+                  "vmin",
+                  "vmax"
+                ]
+              }
+            },
+            "required": [
+              "atlasLink",
+              "codec",
+              "layout",
+              "colorScale"
+            ]
+          },
           "dataNotice": {
             "type": "object",
             "properties": {

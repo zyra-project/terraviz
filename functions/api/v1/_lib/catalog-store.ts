@@ -132,6 +132,18 @@ export interface DatasetRow {
    * stays 30 regardless — the tour engine's `frameRate` maths
    * depends on it. */
   playback_fps: number | null
+  /** A 3D volume beside the 2D companion `data_ref` is (migration
+   * 0063, `docs/VOLUMETRIC_PHASE4_PLAN.md` 4a): the atlas asset in
+   * `data_ref`'s vocabulary (`r2:` or `url:`), its RFC 6381 codec
+   * string, and the `VolumeLayout` and the volume's own `ColorScale`
+   * as JSON. All NULL on every row without a volume. The serializer
+   * emits the `volume` object only when all four are present and
+   * parse and the row agrees with the layout (`volumeRowProblem`).
+   * Optional because a database without 0063 has none of them. */
+  volume_ref?: string | null
+  volume_codec?: string | null
+  volume_layout?: string | null
+  volume_color_scale?: string | null
   /** Boolean (0/1) flag set by the video-upload /complete handler
    * when a `source.mp4` lands in R2 and a GHA transcode dispatch
    * fires (Phase 3pd). The workflow clears the flag and writes

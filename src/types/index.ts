@@ -8,6 +8,7 @@
 import type { ColorScale, RenderEncoding } from './color-scale'
 import type { DataNotice } from './data-notice'
 import type { DisplayColorScale } from './unit-scale'
+import type { ParsedVolume } from './volume-wire'
 // Imported rather than restated so the telemetry `mode` field cannot
 // name a geometry the wire format does not have (or miss one it
 // gains). Type-only, so nothing about the shared type barrel reaches
@@ -190,6 +191,18 @@ export interface Dataset {
   frames?: DatasetFrames
 
   /**
+   * A 3D volume of the same field, which a renderer that can raymarch
+   * draws in place of the 2D companion `dataLink` names
+   * (`docs/protocol/VOLUME.md`). Set by `dataService` only when the
+   * record's `volume` parses and agrees with the record's own box (read
+   * before the whole-globe default), body and timing; its scale is in
+   * display units, as `colorScale` is. Nothing loads it yet (Phase 4d of
+   * `docs/VOLUMETRIC_PHASE4_PLAN.md`); every surface that cannot draw a
+   * volume shows the companion.
+   */
+  volume?: DatasetVolume
+
+  /**
    * The operator's data notice for this dataset
    * (`docs/DATA_DISCLAIMER_PLAN.md`), shown by the strip on the info
    * panel and the catalog's markers whenever the dataset is on screen.
@@ -239,6 +252,12 @@ export interface DatasetFrames {
   count: number
   urlTemplate: string
   framesDigest?: string
+}
+
+/** A dataset's 3D volume as the app holds it: the wire's, parsed
+ *  (`parseWireVolume`), with its scale restated in display units. */
+export interface DatasetVolume extends Omit<ParsedVolume, 'colorScale'> {
+  colorScale: DisplayColorScale
 }
 
 /** Probing metadata recovered from the SOS snapshot. Pixel

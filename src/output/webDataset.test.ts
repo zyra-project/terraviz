@@ -89,6 +89,17 @@ describe('fetchWebDataset', () => {
     })
   })
 
+  it("shows a volume row's companion and nothing else", async () => {
+    // The output page draws no volume (docs/VOLUMETRIC_PHASE4_PLAN.md 4a):
+    // a record that carries one builds the same dataset as one without.
+    const plain = await fetchShown(ID, { frameWidth: 2048, fetchFn: node(VIDEO_RECORD, VIDEO_MANIFEST) })
+    const withVolume = await fetchShown(ID, {
+      frameWidth: 2048,
+      fetchFn: node({ ...VIDEO_RECORD, volume: { atlasLink: 'https://a.example/atlas/master.m3u8', codec: 'avc1.640033', layout: {}, colorScale: COLOR_SCALE } }, VIDEO_MANIFEST),
+    })
+    expect(withVolume).toEqual(plain)
+  })
+
   it('takes a node on another origin when given one', async () => {
     const fetchFn = node(VIDEO_RECORD, VIDEO_MANIFEST)
     await fetchWebDataset(ID, { frameWidth: 2048, fetchFn, apiBase: 'https://node.example' })
