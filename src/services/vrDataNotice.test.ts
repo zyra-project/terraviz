@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import type { DataNotice } from '../types/data-notice'
-import type { PanelNotice } from '../ui/dataNoticeUI'
+import { createSeenMemory, DATA_NOTICE_SEEN_STORAGE_KEY, DATA_NOTICE_VR_SEEN_STORAGE_KEY, noticeWordingKey, type PanelNotice } from '../ui/dataNoticeUI'
 import { firstStrongDirection } from '../ui/dataNoticeMarkup'
 import {
   createVrDataNotice,
@@ -88,6 +88,17 @@ describe('vrNoticeEntries', () => {
     const entries = vrNoticeEntries([at(0, 'A', 'A', RESEARCH), at(1, 'B', 'B', { ...RESEARCH })], 2, 0, 'A')
     expect(entries).toHaveLength(1)
     expect(entries[0].panels).toBe('panels 1 and 2')
+  })
+
+  it('says which wordings a panel shows for its own dataset, not only for a picture still up', () => {
+    const lingering: PanelNotice = { ...at(0, 'OLD', 'Old', PROVISIONAL), lingering: true }
+    const [fresh, stale] = vrNoticeEntries([at(1, 'A', 'A', RESEARCH), lingering], 2, 1, 'A')
+    expect(fresh.fresh).toBe(true)
+    expect(fresh.wordingKey).toBe(noticeWordingKey(RESEARCH))
+    expect(stale.fresh).toBe(false)
+    // One panel's own dataset is enough.
+    const [both] = vrNoticeEntries([{ ...at(0, 'OLD', 'Old', RESEARCH), lingering: true }, at(1, 'A', 'A', RESEARCH)], 2, 1, 'A')
+    expect(both.fresh).toBe(true)
   })
 
   it('changes its key when anything drawn changes', () => {
@@ -385,6 +396,35 @@ describe('drawing', () => {
     expect(texts.find(t => t.text.startsWith('word'))?.px).toBe(32)
   })
 
+  it('flows a label taller than a page on to the next, and repeats only its first lines after it', () => {
+    // A peer's label: the reader takes one longer than the portal's 40
+    // characters. About 22 lines at 30 px here, more than a page.
+    const label = 'LABEL '.repeat(200).trim()
+    const text = 'Model output under evaluation. '.repeat(30).trim()
+    const list = entries([at(0, 'A', 'A', { ...RESEARCH, label, text })], 1, 'A')
+    const count = drawNoticePanel(recorder().ctx, list, 0)
+    const pages = []
+    for (let page = 0; page < count; page++) {
+      const { ctx, texts } = recorder()
+      drawNoticePanel(ctx, list, page)
+      for (const line of texts.slice(0, -1)) expect(line.y + line.px * 1.3).toBeLessThanOrEqual(700 - 40 - 48)
+      pages.push(texts.slice(0, -1).map(t => t.text))
+    }
+    const firstBody = pages.findIndex(lines => lines.some(line => !line.includes('LABEL')))
+    expect(firstBody).toBeGreaterThan(0)
+    // Whole, once, before the text: nothing cut until it is over.
+    const before = pages.slice(0, firstBody + 1).flat().filter(line => line.includes('LABEL'))
+    expect(before.join(' ').match(/LABEL/g)).toHaveLength(200)
+    expect(before.join(' ')).not.toContain('\u2026')
+    // After it, each page starts with its first three lines, cut.
+    for (const lines of pages.slice(firstBody + 1)) {
+      expect(lines.slice(0, 3).every(line => line.includes('LABEL'))).toBe(true)
+      expect(lines[2]!.endsWith('\u2026')).toBe(true)
+      expect(lines.slice(3).some(line => line.includes('LABEL'))).toBe(false)
+    }
+    expect(pages.flat().filter(line => !line.includes('LABEL')).join(' ')).toBe(text)
+  })
+
   it('carries a long notice over pages at no less than 30 px, the label on each, dropping nothing', () => {
     const sentence = 'Model output under evaluation, not reviewed for operational use. '
     const long = { ...RESEARCH, text: sentence.repeat(40).trim() }
@@ -556,6 +596,76 @@ describe('createVrDataNotice', () => {
     expect(notice.panel.position.y - half).toBeCloseTo(0.2)
     notice.setPanelFloor(0)
     expect(notice.panel.position.y - half).toBeGreaterThan(0.075)
+  })
+
+  describe('first sight', () => {
+    /** A memory over a stand-in for `localStorage`, as the HUD makes. */
+    function memory(store = new Map<string, string>()) {
+      const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value) } }
+      return { store, seen: createSeenMemory(storage, DATA_NOTICE_VR_SEEN_STORAGE_KEY) }
+    }
+
+    it('opens the panel by itself the first time a wording is met, and only then', () => {
+      const { store, seen } = memory()
+      const notice = createVrDataNotice(THREE, 0.15, seen)
+      notice.setEntries(ONE, false)
+      expect(notice.isOpen()).toBe(true)
+      expect(panelText()).toContain(RESEARCH.text)
+      expect(seen.has(ONE[0]!.wordingKey)).toBe(true)
+      // Kept apart from the 2D strip's memory.
+      expect(store.has(DATA_NOTICE_VR_SEEN_STORAGE_KEY)).toBe(true)
+      expect(store.has(DATA_NOTICE_SEEN_STORAGE_KEY)).toBe(false)
+
+      notice.advance()
+      expect(notice.isOpen()).toBe(false)
+      // Met again, in this session or the next, it waits for a press.
+      notice.setEntries(vrNoticeEntries([at(0, 'B', 'B', RESEARCH)], 1, 0, 'B'), false)
+      expect(notice.isOpen()).toBe(false)
+      const next = createVrDataNotice(THREE, 0.15, memory(store).seen)
+      next.setEntries(ONE, false)
+      expect(next.isOpen()).toBe(false)
+      // A wording reworded is a new wording.
+      notice.setEntries(vrNoticeEntries([at(0, 'A', 'A', { ...RESEARCH, text: 'Reworded.' })], 1, 0, 'A'), false)
+      expect(notice.isOpen()).toBe(true)
+    })
+
+    it('waits for the HUD to show, so the loading scene does not spend it', () => {
+      const { seen } = memory()
+      const notice = createVrDataNotice(THREE, 0.15, seen)
+      notice.setEntries(ONE, false, false)
+      expect(notice.isOpen()).toBe(false)
+      expect(seen.has(ONE[0]!.wordingKey)).toBe(false)
+      notice.setEntries(ONE, false, true)
+      expect(notice.isOpen()).toBe(true)
+    })
+
+    it('waits while the data did not load, and for a picture that lingers', () => {
+      const { seen } = memory()
+      const notice = createVrDataNotice(THREE, 0.15, seen)
+      notice.setEntries(ONE, true)
+      expect(notice.isOpen()).toBe(false)
+      expect(seen.has(ONE[0]!.wordingKey)).toBe(false)
+      const lingering = vrNoticeEntries([{ ...at(0, 'A', 'A', RESEARCH), lingering: true }], 1, 0, 'B')
+      notice.setEntries(lingering, false)
+      expect(notice.isOpen()).toBe(false)
+      expect(seen.has(ONE[0]!.wordingKey)).toBe(false)
+      // Its own dataset on a globe: now it is met.
+      notice.setEntries(ONE, false)
+      expect(notice.isOpen()).toBe(true)
+    })
+
+    it('opens at the page of the wording not yet met, after one already met', () => {
+      const { seen } = memory()
+      seen.mark([noticeWordingKey(RESEARCH)])
+      const notice = createVrDataNotice(THREE, 0.15, seen)
+      notice.setEntries(vrNoticeEntries([at(0, 'A', 'A', RESEARCH), at(1, 'B', 'B', PROVISIONAL)], 2, 0, 'A'), false)
+      expect(notice.isOpen()).toBe(true)
+      expect(panelText()).toContain('2/2')
+      expect(panelText()).toContain(PROVISIONAL.text)
+      // Its last page: a press closes it.
+      notice.advance()
+      expect(notice.isOpen()).toBe(false)
+    })
   })
 
   it('redraws only what changed', () => {

@@ -75,6 +75,12 @@ function noteKill(res: Response, code: string | undefined): void {
 // ---------------------------------------------------------------------------
 
 let currentAudio: HTMLAudioElement | null = null
+/** Bumped by `cancel()`. A sentence whose audio was still being made
+ *  when it was cancelled checks it before playing, since `cancel()` can
+ *  only pause audio that already exists: without it the audio plays
+ *  after Stop, after the microphone has been given back, which an open
+ *  mic then hears as a question. */
+let ttsGeneration = 0
 
 function playDataUrl(url: string): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -103,6 +109,7 @@ export const cloudTtsEngine: TtsEngine = {
   isAvailable: () => !IS_TAURI && !cloudVoiceDisabled,
   speak: async (text, opts) => {
     if (cloudVoiceDisabled || !text) return
+    const generation = ttsGeneration
     let res: Response
     try {
       res = await fetch(SYNTHESIZE_URL, {
@@ -118,6 +125,8 @@ export const cloudTtsEngine: TtsEngine = {
       noteKill(res, await readCode(res))
       return
     }
+    // Cancelled while the audio was being made: skip reading it.
+    if (generation !== ttsGeneration) return
     // Soft-fail a bad body — this runs inside the TTS queue chain, so a
     // throw here would reject the chain and wedge the Stop-speaking UI.
     let data: { audio?: string; format?: string }
@@ -127,10 +136,11 @@ export const cloudTtsEngine: TtsEngine = {
       logger.warn('[voice] cloud TTS response parse failed', err)
       return
     }
-    if (!data.audio) return
+    if (!data.audio || generation !== ttsGeneration) return
     await playDataUrl(`data:audio/mpeg;base64,${data.audio}`)
   },
   cancel: () => {
+    ttsGeneration++
     currentAudio?.pause()
     currentAudio = null
   },

@@ -1225,7 +1225,11 @@ export type TourTaskType = string // closed enum of TourTaskDef.type values; enf
 export type TourOutcome = 'completed' | 'abandoned' | 'error'
 export type VrMode = 'ar' | 'vr'
 export type VrExitReason = 'user' | 'error' | 'session_lost'
-export type VrGesture = 'drag' | 'pinch' | 'thumbstick_zoom' | 'flick_spin' | 'hud_tap'
+/** `hud_tap` is a press on one of the HUD's buttons; `notice_tap` a
+ *  press on the data notice's bar or text panel under and over it
+ *  (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3b), counted apart from
+ *  2026-12-14. */
+export type VrGesture = 'drag' | 'pinch' | 'thumbstick_zoom' | 'flick_spin' | 'hud_tap' | 'notice_tap'
 /** Specular-strength presets surfaced in Tools → Display (§7.2). */
 export type SpecularPreset = 'none' | 'default' | 'comfortable'
 /** `'output'` is every error the output page reports in web mode, its

@@ -96,6 +96,27 @@ describe('cloud TTS', () => {
     expect(JSON.parse(init.body as string)).toEqual({ text: 'Hello there.', lang: 'en-US' })
   })
 
+  it('plays nothing for a sentence cancelled while its audio was being made', async () => {
+    let answer!: (res: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve })))
+    const played: string[] = []
+    class WatchedAudio extends FakeAudio {
+      play() { played.push(this.src); return super.play() }
+    }
+    vi.stubGlobal('Audio', WatchedAudio as unknown as typeof Audio)
+
+    const speaking = cloudTtsEngine.speak('Experimental output.', { lang: 'en' })
+    cloudTtsEngine.cancel()
+    answer(new Response(JSON.stringify({ audio: 'QUJD', format: 'mp3' }), { status: 200 }))
+    await speaking
+    expect(played).toEqual([])
+
+    // The next sentence plays as usual.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ audio: 'REVG', format: 'mp3' }), { status: 200 })))
+    await cloudTtsEngine.speak('Not for decisions.', { lang: 'en' })
+    expect(played).toEqual(['data:audio/mpeg;base64,REVG'])
+  })
+
   it('disables cloud voice for the session on a KILL_VOICE 503', async () => {
     const fetchMock = vi.fn(async () => new Response(
       JSON.stringify({ code: 'voice_disabled' }), { status: 503 },

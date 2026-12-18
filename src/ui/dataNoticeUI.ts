@@ -286,6 +286,12 @@ export function noticeAnnouncement(entry: PanelNotice, announced: ReadonlySet<st
 
 export const DATA_NOTICE_SEEN_STORAGE_KEY = 'sos-data-notice-seen'
 
+/** The wordings this browser has met in VR, kept apart from the
+ *  strip's: a dataset loaded from VR's browse panel opens the strip
+ *  behind the headset, which would otherwise spend the VR panel's
+ *  first sight where the visitor cannot see it (`vrDataNotice.ts`). */
+export const DATA_NOTICE_VR_SEEN_STORAGE_KEY = 'sos-data-notice-seen-vr'
+
 /** Bumped when what "seen" means changes, so every browser sees every
  *  notice in full again. */
 const SEEN_VERSION = 1
@@ -305,30 +311,31 @@ export interface SeenMemory {
 }
 
 /** What this browser has seen, with the page's own memory standing in
- *  for storage that cannot be read or written. */
-export function createSeenMemory(storage: SeenStorage | null): SeenMemory {
+ *  for storage that cannot be read or written. `key` names the list in
+ *  storage: the strip's, unless another surface keeps its own. */
+export function createSeenMemory(storage: SeenStorage | null, key: string = DATA_NOTICE_SEEN_STORAGE_KEY): SeenMemory {
   const page = new Set<string>()
-  const entry = (key: string) => `${key}@${SEEN_VERSION}`
+  const entry = (wording: string) => `${wording}@${SEEN_VERSION}`
   const read = (): string[] => {
     if (!storage) return []
     try {
-      const parsed: unknown = JSON.parse(storage.getItem(DATA_NOTICE_SEEN_STORAGE_KEY) ?? '[]')
+      const parsed: unknown = JSON.parse(storage.getItem(key) ?? '[]')
       return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []
     } catch {
       return []
     }
   }
   return {
-    has(key) {
-      return page.has(key) || read().includes(entry(key))
+    has(wording) {
+      return page.has(wording) || read().includes(entry(wording))
     },
-    mark(keys) {
-      for (const key of keys) page.add(key)
+    mark(wordings) {
+      for (const wording of wordings) page.add(wording)
       if (!storage) return
-      const stored = read().filter(value => !keys.some(key => value === entry(key)))
-      stored.push(...keys.map(entry))
+      const stored = read().filter(value => !wordings.some(wording => value === entry(wording)))
+      stored.push(...wordings.map(entry))
       try {
-        storage.setItem(DATA_NOTICE_SEEN_STORAGE_KEY, JSON.stringify(stored.slice(-SEEN_MAX)))
+        storage.setItem(key, JSON.stringify(stored.slice(-SEEN_MAX)))
       } catch {
         // Kept for this page: expanded again on the next one.
       }
@@ -336,7 +343,8 @@ export function createSeenMemory(storage: SeenStorage | null): SeenMemory {
   }
 }
 
-function defaultStorage(): SeenStorage | null {
+/** `localStorage`, or null where it cannot be reached. */
+export function defaultSeenStorage(): SeenStorage | null {
   try {
     return typeof localStorage === 'undefined' ? null : localStorage
   } catch {
@@ -544,7 +552,7 @@ export const DATA_NOTICE_TEXT_ID = 'data-notice-text'
 
 export function createDataNoticeStrip(deps: DataNoticeStripDeps = {}): DataNoticeStrip {
   const doc = deps.doc ?? document
-  const memory = createSeenMemory(deps.storage === undefined ? defaultStorage() : deps.storage)
+  const memory = createSeenMemory(deps.storage === undefined ? defaultSeenStorage() : deps.storage)
   const announce = deps.announce ?? announcePoliteLines
   /** Wordings this page has said in full. */
   const announced = new Set<string>()
