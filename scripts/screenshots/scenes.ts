@@ -39,6 +39,7 @@ import {
   NOTICE_TOUR_ID,
   catalogReportFixtures,
   dataNoticeFixtures,
+  orbitNoticeFixtures,
   outputNoticeFixtures,
 } from './fixtures/catalog'
 import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
@@ -560,6 +561,28 @@ export const scenes: Scene[] = [
       // `data-notice-strip`.
       await page.locator('.data-notice-toggle').click()
       await page.locator('.data-notice-toggle[aria-expanded="false"]').waitFor()
+    },
+  },
+  {
+    name: 'data-notice-orbit',
+    description:
+      "Orbit's reply offering a dataset that carries a data notice: the line under the reply with the notice's label, opened to the operator's full text",
+    fixtures: orbitNoticeFixtures(),
+    crop: '#chat-panel',
+    async setup(page) {
+      await openCatalog(page)
+      await page.locator('#browse-chat-btn').click()
+      await page.locator('#chat-panel').waitFor({ state: 'visible' })
+      // The fixtures answer for the model with a canned reply that
+      // offers the noticed dataset, so the scene is the same every run.
+      await page.locator('#chat-input').fill('Show me a smoke forecast')
+      await page.locator('#chat-send').click()
+      const toggle = page.locator('#chat-messages .chat-notice-toggle').last()
+      await toggle.waitFor({ state: 'visible', timeout: 20_000 })
+      // Opened, so translators see the full-text line as well as the
+      // label; the strip scenes show a notice closed and open already.
+      await toggle.click()
+      await page.locator('#chat-messages .chat-notice-toggle[aria-expanded="true"]').last().waitFor()
     },
   },
   {

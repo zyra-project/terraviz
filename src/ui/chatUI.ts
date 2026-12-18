@@ -32,6 +32,8 @@ import { HandsFreeController, isWakeWordConfigured } from './voiceHandsFree'
 import { confirmVoiceNotice, closeVoiceNotice, hasSeenVoiceNotice, isVoiceNoticeOpen, noticeEngineFor, type VoiceNoticeEngine, type VoiceNoticeMode } from './voiceNotice'
 import { registerBrowserVoiceEngines, primeBrowserTts, listBrowserVoices, curateVoices, onBrowserVoicesChanged } from '../services/voiceBrowserEngines'
 import { registerCloudVoiceEngines } from '../services/voiceCloudEngines'
+import { noticeLabel } from './dataNoticeUI'
+import { chatNoticeGroups, chatNoticesHtml, keepingNoticeFocus, noticedDatasetIds, noticeHasFocus, replaceNoticeBlock, resetChatNotices, spokenNotice, spokenNoticeWhere, wireChatNotices, type ChatNoticeGroup } from './chatNotice'
 
 // --- Constants ---
 const SESSION_STORAGE_KEY = 'sos-docent-chat'
@@ -61,6 +63,14 @@ export interface ChatCallbacks {
   onShowAnalysis?: (scope: 'dataset' | 'view' | 'named', regionName?: string) => void
   getMapViewContext: () => MapViewContext | null
   getDatasets: () => Dataset[]
+  /**
+   * The dataset with this id as the app would load it: the data
+   * service's lookup, which sees a publisher's preview draft that the
+   * public list from `getDatasets` leaves out (or still holds as its
+   * published version). The data notice lines under replies read
+   * through it; without it they fall back to `getDatasets`.
+   */
+  getDatasetById?: (id: string) => Dataset | undefined
   getCurrentDataset: () => Dataset | null
   announce: (message: string) => void
   onOpenBrowse?: () => void
@@ -119,6 +129,18 @@ let ttsEmitted = false
  * started — otherwise a prior reply's pending promise could hide the
  * Stop control or enqueue speech into the current session. */
 let ttsSessionId = 0
+/** How long a data notice Orbit's voice has said stays said. Its line
+ *  shows under every reply that names its dataset, but the voice says
+ *  it once, after the first spoken reply, and again only once this has
+ *  passed: an exhibit's conversation is not cleared between visitors,
+ *  so once a conversation alone would leave every visitor after the
+ *  first unwarned. */
+const NOTICE_SPEECH_MEMORY_MS = 10 * 60 * 1000
+/** When Orbit's voice last finished saying each notice for each
+ *  dataset (`noticeSpeechKey`). Set once it has been heard, never when
+ *  queued, so a notice cut off by Stop or a new question is said the
+ *  next time. */
+const noticeSpokenAt = new Map<string, number>()
 
 /** Globe-control actions deferred until a load-dataset action in the same message completes. */
 let pendingGlobeActions: ChatAction[] = []
@@ -452,6 +474,8 @@ export function getMessages(): ChatMessage[] {
 export function clearChat(): void {
   messages = []
   actionClickMap.clear()
+  resetChatNotices()
+  noticeSpokenAt.clear()
   saveSession()
   renderMessages()
 }
@@ -602,6 +626,15 @@ export function hideChatTrigger(): void {
 
 /** Wire DOM event listeners for the chat panel: trigger, input, send, settings, vision toggle. */
 function wireEvents(): void {
+  // The data notice lines under replies (`chatNotice.ts`): one listener
+  // on the log, so it outlives every redraw of the messages.
+  const log = document.getElementById('chat-messages')
+  if (log) {
+    wireChatNotices(log, (msgId) => {
+      const msg = messages.find(m => m.id === msgId)
+      return msg ? noticeGroupsOf(msg) : []
+    })
+  }
   document.getElementById('chat-trigger')?.addEventListener('click', toggleChat)
   document.getElementById('browse-chat-btn')?.addEventListener('click', toggleChat)
   // Slide trigger continuously with the info panel as it opens/closes
@@ -1251,9 +1284,11 @@ function emitTtsOnce(): void {
  * While streaming, the last (possibly partial) sentence is held
  * back; `final` flushes it. (§1.1 projection, §2 sentence-chunking)
  */
-function pumpSpeech(fullText: string, final: boolean): void {
-  if (!speakingActive || !ttsEngine) return
-  const session = ttsSessionId
+function pumpSpeech(fullText: string, final: boolean, session: number, notices: readonly SpokenNotice[] = []): void {
+  // Only into the turn's own session: a reply asked for again while
+  // this one streams now owns the voice, and this reply's rest is not
+  // queued after it.
+  if (!speakingActive || !ttsEngine || session !== ttsSessionId) return
   const sentences = splitIntoSpokenChunks(fullText)
   const upto = final ? sentences.length : Math.max(0, sentences.length - 1)
   const cfg = loadConfig()
@@ -1269,10 +1304,70 @@ function pumpSpeech(fullText: string, final: boolean): void {
   }
   spokenChunkCount = Math.max(spokenChunkCount, upto)
   if (final) {
+    // What follows the reply: its data notices' short versions.
+    ttsChain = chainNotices(ttsChain, notices, session, (text) => engine.speak(text, { lang, rate, voice }))
     // Hide the Stop control once the queued speech drains — but only
     // if this is still the active session.
     ttsChain = ttsChain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
   }
+}
+
+/** A notice as Orbit's voice says it, with the keys it marks heard. */
+interface SpokenNotice {
+  text: string
+  keys: string[]
+}
+
+/** A notice for one dataset: a second dataset under a wording already
+ *  said is named aloud too, since the words name their datasets and
+ *  silence would read as "no notice". */
+function noticeSpeechKey(group: ChatNoticeGroup, title: string): string {
+  return `${group.key}\u0000${title}`
+}
+
+function spokenNoticeOf(group: ChatNoticeGroup): SpokenNotice {
+  return { text: spokenNotice(group), keys: group.titles.map(title => noticeSpeechKey(group, title)) }
+}
+
+/**
+ * A reply's notices that Orbit's voice has not said lately, each naming
+ * only the datasets it has not been said for. Nothing is marked here:
+ * `chainNotices` marks a notice once it has been heard.
+ */
+function unspokenNotices(msg: ChatMessage): SpokenNotice[] {
+  const now = Date.now()
+  const said = (key: string): boolean => {
+    const at = noticeSpokenAt.get(key)
+    return at !== undefined && now - at < NOTICE_SPEECH_MEMORY_MS
+  }
+  const out: SpokenNotice[] = []
+  for (const group of noticeGroupsOf(msg)) {
+    const titles = group.titles.filter(title => !said(noticeSpeechKey(group, title)))
+    if (titles.length > 0) out.push(spokenNoticeOf({ ...group, titles }))
+  }
+  return out
+}
+
+/**
+ * Queue `notices` after `chain`, then one sentence saying where their
+ * full text is. Each is marked heard when its own sentence finishes
+ * with the session still speaking: Stop clears `speakingActive` before
+ * it cancels, so a notice cut off part way stays unheard.
+ */
+function chainNotices(chain: Promise<void>, notices: readonly SpokenNotice[], session: number, speak: (text: string) => Promise<void>): Promise<void> {
+  if (notices.length === 0) return chain
+  const live = (): boolean => speakingActive && session === ttsSessionId
+  let next = chain
+  for (const notice of notices) {
+    next = next
+      .then(() => (live() ? speak(notice.text) : undefined))
+      .then(() => {
+        if (!live()) return
+        const at = Date.now()
+        for (const key of notice.keys) noticeSpokenAt.set(key, at)
+      })
+  }
+  return next.then(() => (live() ? speak(spokenNoticeWhere()) : undefined))
 }
 
 /** Stop speech immediately (Stop control / barge-in / new reply). */
@@ -1300,7 +1395,7 @@ function canSpeakReplies(): boolean {
  * Safari requires speech to originate inside a user gesture, which
  * the streamed auto-speak path (microtask-queued) can't guarantee.
  */
-function speakMessage(text: string): void {
+function speakMessage(text: string, notices: readonly SpokenNotice[] = []): void {
   const cfg = loadConfig()
   const engine = resolveTtsEngine(cfg.voiceProvider ?? 'auto', cfg.voiceLang || getLocale())
   if (!engine) return
@@ -1325,6 +1420,7 @@ function speakMessage(text: string): void {
     if (!sentence) continue
     chain = chain.then(() => (speakingActive && session === ttsSessionId ? engine.speak(sentence, { lang, rate, voice }) : undefined))
   }
+  chain = chainNotices(chain, notices, session, (notice) => engine.speak(notice, { lang, rate, voice }))
   ttsChain = chain.then(() => { if (speakingActive && session === ttsSessionId) setStopSpeakingVisible(false) })
 }
 
@@ -1334,7 +1430,8 @@ function wireSpeakButtons(container: ParentNode): void {
       const msg = messages.find((m) => m.id === btn.dataset.msgId)
       if (!msg?.text) return
       primeBrowserTts()
-      speakMessage(msg.text)
+      // A reply asked for again is read whole, its notices with it.
+      speakMessage(msg.text, noticeGroupsOf(msg).map(spokenNoticeOf))
     })
   })
 }
@@ -1700,7 +1797,7 @@ async function handleSend(): Promise<void> {
           // Only re-chunk for speech when this delta may have completed
           // a sentence — re-splitting the whole message on every token
           // would be O(n²). The `done` flush catches any trailing text.
-          if (/[.!?\n]/.test(chunk.text)) pumpSpeech(docentMsg.text, false)
+          if (/[.!?\n]/.test(chunk.text)) pumpSpeech(docentMsg.text, false, turnSpeakId)
           break
 
         case 'action': {
@@ -1774,6 +1871,9 @@ async function handleSend(): Promise<void> {
           const autoAction = chunk.action
           if (autoAction.type === 'load-dataset') {
             callbacks.onLoadDataset(autoAction.datasetId)
+            // No action names it, but its notice belongs under this
+            // reply as an offered dataset's does (`chatNotice.ts`).
+            docentMsg.noticeDatasetIds = [autoAction.datasetId]
             if (!docentMsg.text) {
               const altHint = chunk.alternatives.length > 0 ? t('chat.autoLoad.altHint') : ''
               docentMsg.text = t('chat.autoLoad.message', { title: autoAction.datasetTitle, altHint })
@@ -1866,8 +1966,11 @@ async function handleSend(): Promise<void> {
   hideTyping()
   isStreaming = false
   setSendEnabled(true)
-  // Speak any remaining (final) sentence and let the queue drain.
-  pumpSpeech(docentMsg.text, true)
+  // Speak any remaining (final) sentence and let the queue drain, then
+  // the short version of each data notice the voice has not said
+  // lately (`docs/DATA_DISCLAIMER_PLAN.md` Phase 3a): a visitor talking
+  // to Orbit hands-free may never look at the line.
+  pumpSpeech(docentMsg.text, true, turnSpeakId, unspokenNotices(docentMsg))
   // Resume hands-free listening only once any spoken reply has finished
   // draining (ttsChain), so the open mic doesn't capture Orbit's voice.
   // When auto-speak is off, ttsChain is already resolved → immediate.
@@ -1982,10 +2085,45 @@ function renderMessages(): void {
     return
   }
 
-  container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  keepingNoticeFocus(container, () => {
+    container.innerHTML = messages.map(msg => renderMessage(msg)).join('')
+  })
   wireActionButtons(container)
   wireFeedbackButtons(container)
   wireSpeakButtons(container)
+}
+
+/** The catalog by id, rebuilt only when the host hands back a new list. */
+let datasetIndex: { source: readonly Dataset[]; byId: Map<string, Dataset> } | null = null
+
+function datasetById(id: string): Dataset | undefined {
+  // The host's own lookup where it gives one, so a measurement of a
+  // preview draft shows the draft's notice, not none or the published
+  // row's.
+  if (callbacks?.getDatasetById) return callbacks.getDatasetById(id)
+  const all = callbacks?.getDatasets() ?? []
+  if (!datasetIndex || datasetIndex.source !== all) {
+    datasetIndex = { source: all, byId: new Map(all.map(d => [d.id, d])) }
+  }
+  return datasetIndex.byId.get(id)
+}
+
+/** A reply's data notice lines (`chatNotice.ts`), read from the catalog
+ *  as it is now, so a notice the operator changed shows as changed. */
+function noticeGroupsOf(msg: ChatMessage): ChatNoticeGroup[] {
+  return msg.role === 'docent' ? chatNoticeGroups(msg, datasetById) : []
+}
+
+/** A Load button's name, with the dataset's notice label when it
+ *  carries one, as the "Right now" card's Load button says it. Written
+ *  into the attribute with `escapeHtml`, not `escapeAttr`, which leaves
+ *  `&` alone, so a label holding "&lt;" would be heard decoded while
+ *  the line under the reply shows it as written. */
+function loadAriaLabel(datasetId: string, title: string): string {
+  const notice = datasetById(datasetId)?.dataNotice
+  return notice
+    ? t('dataNotice.loadWithLabel', { title, label: noticeLabel(notice) })
+    : t('chat.action.load.aria', { title })
 }
 
 /** Render a single chat message as an HTML string with inline action buttons. */
@@ -2007,10 +2145,12 @@ function renderMessage(msg: ChatMessage): string {
          <button class="chat-feedback-btn" data-feedback="thumbs-down" data-msg-id="${escapeAttr(msg.id)}" aria-label="${escapeAttr(thumbsDownLabel)}" aria-pressed="false" title="${escapeAttr(thumbsDownLabel)}">&#x1F44E;&#xFE0E;</button>
        </div>`
     : ''
+  const noticesHtml = chatNoticesHtml(msg.id, noticeGroupsOf(msg))
   return `<div class="chat-msg ${roleClass}" data-msg-id="${escapeAttr(msg.id)}">
     <div class="chat-msg-text">${textHtml}</div>
     ${feedbackHtml}
     ${actionsHtml}
+    ${noticesHtml}
   </div>`
 }
 
@@ -2038,14 +2178,21 @@ function updateStreamingMessage(msg: ChatMessage): void {
     const existingActions = el.querySelector('.chat-actions')
     if (remaining?.length) {
       const actionsHtml = renderActions(remaining)
+      const notices = el.querySelector(':scope > .chat-notices')
       if (existingActions) {
         existingActions.outerHTML = actionsHtml
+      } else if (notices) {
+        // The notice lines stay last in the message.
+        notices.insertAdjacentHTML('beforebegin', actionsHtml)
       } else {
         el.insertAdjacentHTML('beforeend', actionsHtml)
       }
     } else if (existingActions) {
       existingActions.remove()
     }
+    // The notice lines follow the actions as they stream in, replaced
+    // only when they change, not on every token (`replaceNoticeBlock`).
+    replaceNoticeBlock(el, chatNoticesHtml(msg.id, noticeGroupsOf(msg)))
     wireActionButtons(el)
   }
 }
@@ -2091,7 +2238,7 @@ function renderChatText(
     if (action.datasetId === currentDatasetId) {
       return `<span class="chat-action-btn chat-action-inline chat-action-loaded"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
     }
-    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: action.datasetTitle }))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
+    return `<button class="chat-action-btn chat-action-inline" data-dataset-id="${escapeAttr(action.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(action.datasetId, action.datasetTitle))}"><span class="chat-action-title">${escapeHtml(action.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span></button>`
   })
 
   return { html, inlinedIds }
@@ -2106,7 +2253,7 @@ function renderActions(actions: ChatAction[]): string {
       if (a.datasetId === currentDatasetId) {
         return `<span class="chat-action-btn chat-action-loaded"><span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span> <span class="chat-action-load">${escapeHtml(t('chat.action.loaded'))}</span></span>`
       }
-      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeAttr(t('chat.action.load.aria', { title: a.datasetTitle }))}">
+      return `<button class="chat-action-btn" data-dataset-id="${escapeAttr(a.datasetId)}" aria-label="${escapeHtml(loadAriaLabel(a.datasetId, a.datasetTitle))}">
         <span class="chat-action-title">${escapeHtml(a.datasetTitle)}</span>
         <span class="chat-action-load">${escapeHtml(t('chat.action.load'))}</span>
       </button>`
@@ -2291,10 +2438,17 @@ function wireActionButtons(container: Element): void {
           actionClickMap.set(msgId, clicks)
         }
 
-        // Remove action cards from this message after loading
+        // Remove action cards from this message after loading, keeping
+        // the datasets they named for the reply's notice lines
+        // (`chatNotice.ts`), which the strip alone would otherwise
+        // carry for the one loaded.
         if (msgId) {
           const msg = messages.find(m => m.id === msgId)
-          if (msg) delete msg.actions
+          if (msg) {
+            const named = noticedDatasetIds(msg)
+            if (named.length > 0) msg.noticeDatasetIds = named
+            delete msg.actions
+          }
         }
         const actionsEl = btn.closest('.chat-actions')
         actionsEl?.remove()
@@ -2650,11 +2804,16 @@ function hideTyping(): void {
 /** Scroll the chat message container to the bottom. */
 function scrollToBottom(): void {
   const container = document.getElementById('chat-messages')
-  if (container) {
-    requestAnimationFrame(() => {
-      container.scrollTop = container.scrollHeight
-    })
-  }
+  // A visitor on a reply's notice line, which a redraw just handed back
+  // to them (`keepingNoticeFocus`), keeps their place: scrolling to the
+  // bottom would carry their focus out of view.
+  if (!container || noticeHasFocus(container)) return
+  requestAnimationFrame(() => {
+    // Asked again in the frame: the visitor may have moved onto a
+    // notice line since the scroll was queued.
+    if (noticeHasFocus(container)) return
+    container.scrollTop = container.scrollHeight
+  })
 }
 
 // --- Feedback ---

@@ -218,6 +218,42 @@ export function outputNoticeFixtures(): FixtureRule[] {
   ]
 }
 
+/**
+ * Orbit answering with the noticed dataset, ahead of the notice
+ * catalog. The catalog fixtures' trailing passthrough would otherwise
+ * send both of the turn's reads through the dev server's proxy to the
+ * live node: the search Orbit runs before asking the model (a degraded
+ * answer there skips the model for the local engine, and live titles
+ * can add Load buttons), and the model, whose answer changes from run
+ * to run and may not offer the dataset at all. So the search finds the
+ * noticed dataset, and the model's reply is a canned stream in the
+ * OpenAI-compatible shape `/api/chat/completions` serves. Its words are
+ * a model's, never a translated string; the line under them is what the
+ * scene is for.
+ */
+export function orbitNoticeFixtures(): FixtureRule[] {
+  const chunk = (delta: Record<string, string>, finish: string | null = null): string =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  const body =
+    chunk({ role: 'assistant', content: 'The Experimental Smoke Forecast shows near-surface smoke ' }) +
+    chunk({ content: `from a research forecast over North America. <<LOAD:${NOTICE_DATASET_ID}>>` }) +
+    chunk({}, 'stop') +
+    'data: [DONE]\n\n'
+  const hit = {
+    id: NOTICE_DATASET_ID,
+    title: NOTICE_DATASETS[0]!.title,
+    abstract_snippet: NOTICE_DATASETS[0]!.abstractTxt ?? '',
+    categories: ['Atmosphere'],
+    peer_id: 'local',
+    score: 0.9,
+  }
+  return [
+    { url: '/api/v1/search', json: { datasets: [hit] } },
+    { url: '/api/chat/completions', method: 'POST', contentType: 'text/event-stream', body },
+    ...dataNoticeFixtures(catalogReportFixtures()),
+  ]
+}
+
 /** Route-stub rules for the catalog + tours endpoints. */
 export function catalogFixtures(): FixtureRule[] {
   return [

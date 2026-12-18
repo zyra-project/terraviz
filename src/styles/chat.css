@@ -871,6 +871,89 @@
     color: var(--color-text-muted);
 }
 
+/* The data notice line under a reply that offers, loads or measures a
+   noticed dataset (`chatNotice.ts`). One disclosure button per wording,
+   as the strip's is: the icon and the operator's label in the warning
+   colour, the datasets after them, and "Read full notice" flowing after
+   the words, so at large text sizes it takes the next line rather than
+   squeezing the label. The label breaks only between words, never
+   mid-word. The text opens under it, in the reply, at the reply's own
+   size. */
+.chat-notices {
+    display: flex;
+    flex-direction: column;
+    gap: calc(0.3rem * var(--ui-scale));
+    margin-block-start: calc(0.4rem * var(--ui-scale));
+}
+.chat-notice-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(0.35rem * var(--ui-scale));
+    inline-size: 100%;
+    min-block-size: 24px;
+    margin: 0;
+    padding: calc(0.35rem * var(--ui-scale)) calc(0.5rem * var(--ui-scale));
+    font: inherit;
+    font-size: calc(0.73rem * var(--ui-scale));
+    line-height: 1.35;
+    text-align: start;
+    color: var(--color-text);
+    background: var(--color-surface-alt);
+    border: 1px solid var(--white-o08);
+    border-inline-start: 3px solid var(--color-warning);
+    border-radius: var(--component-chat-action-btn-radius);
+    cursor: pointer;
+    overflow-wrap: break-word;
+}
+.chat-notice-toggle:hover {
+    background: var(--color-surface-alt);
+    border-color: var(--white-o15);
+    border-inline-start-color: var(--color-warning);
+}
+.chat-notice-toggle:focus-visible {
+    outline: 2px solid var(--color-warning);
+    outline-offset: 2px;
+}
+.chat-notice-toggle .data-notice-icon {
+    inline-size: calc(0.9rem * var(--ui-scale));
+    block-size: calc(0.9rem * var(--ui-scale));
+    color: var(--color-warning);
+}
+.chat-notice-words {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+}
+.chat-notice-words .data-notice-label {
+    color: var(--color-warning);
+    font-weight: 600;
+}
+.chat-notice-action {
+    display: inline-block;
+    margin-inline-start: calc(0.3rem * var(--ui-scale));
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+.chat-notice-text {
+    margin: calc(0.35rem * var(--ui-scale)) 0 0;
+    font-size: calc(0.73rem * var(--ui-scale));
+}
+.chat-notice-body {
+    margin: 0;
+}
+@media (pointer: coarse) {
+    .chat-notice-toggle {
+        min-block-size: 44px;
+    }
+}
+/* The icon's colour is set on the <svg> itself, which forced colours do
+   not repaint; give it the button's text colour there, as the label gets. */
+@media (forced-colors: active) {
+    .chat-notice-toggle .data-notice-icon {
+        color: ButtonText;
+    }
+}
+
 /* Above a data notice (`placeChatPanel` in chatUI.ts), the bottom
    sheet a phone shows is a floating panel: rounded all round, with its
    bottom edge, since the notice's panel sits below it. */

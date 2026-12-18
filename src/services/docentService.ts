@@ -1798,6 +1798,7 @@ export async function* processMessage(
             ...(Number.isFinite(at.lon) ? { lon: at.lon } : {}),
             ...(r.frameTime ? { frameTime: r.frameTime } : {}),
             ...(r.dataset ? { dataset: r.dataset } : {}),
+            ...(r.datasetId ? { datasetId: r.datasetId } : {}),
           },
         }
       }

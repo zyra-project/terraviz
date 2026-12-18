@@ -548,6 +548,10 @@ export type ChatAction =
       /** The dataset the frame came from, not whatever app state
        *  believes is loaded (see `2ca7417`). */
       dataset?: string
+      /** That dataset's id, from the frame's own options, so the app
+       *  can draw its data notice under the reply (`chatNotice.ts`).
+       *  Absent in a session saved before it was added. */
+      datasetId?: string
     }
   /**
    * Load a single frame from a Phase 3pg image-sequence dataset.
@@ -618,6 +622,12 @@ export interface ChatMessage {
   role: ChatRole
   text: string
   actions?: ChatAction[]
+  /** Datasets the reply offered, loaded or measured that no action on
+   *  it names: one it loaded by itself (an `auto-load`, which has no
+   *  action), and those whose actions the chat removed when the visitor
+   *  pressed Load. Kept so the reply's data notice line stays
+   *  (`chatNotice.ts`). */
+  noticeDatasetIds?: string[]
   timestamp: number
   /** LLM context that produced this response (docent messages only, in-memory only) */
   llmContext?: LLMContextSnapshot
