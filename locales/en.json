@@ -430,7 +430,7 @@
   "dataNotice.panels.one": "panel {list}",
   "dataNotice.panels.other": "panels {list}",
   "dataNotice.spokenInChat": "Please note: {notice}.",
-  "dataNotice.spokenWhere": "For the full text, choose {action} on the screen, below my answer.",
+  "dataNotice.spokenWhere": "For the full text, look below my answer on the screen and choose {action}.",
   "dataNotice.text.aria": "Full notice text",
   "dataNotice.titleWithLabel": "{title}, notice: {label}",
   "dataNotice.toggle.hide": "Hide full notice",
