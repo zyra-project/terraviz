@@ -101,6 +101,18 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md) lists the
   characters). The record's semantics are in
   [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md).
+- **`volume`'s kinds are open strings, and its parser is the gate.**
+  A dataset's optional `volume` (a 3D field beside the 2D companion
+  `dataLink` serves) types `projection`, `verticalDatum`,
+  `heightSource`, `nearSurface`, `extinction` and `codec` as `string`
+  and its layout's `version` as `number`, so a later version or a new
+  kind validates and a reader shows the companion rather than
+  rejecting the record, or in a catalog the whole response (the
+  maintainer's decision of 3 December 2026). A reader draws the volume
+  only when every rule in [`VOLUME.md`](VOLUME.md) holds, and
+  otherwise ignores it. That page is the written semantics the schema
+  cannot carry: units, image space, the interleave, the frame header's
+  bits, extinction, and the rules the volume shares with its record.
 - **No prose descriptions in the schema (`jsDoc: 'none'`).** The
   schema is the machine contract — field names, types, required-ness.
   Field *semantics* live in
@@ -659,6 +671,12 @@ yet. A subscriber that does show them follows these rules.
   `<bdi>`): right-to-left text, or the RLM and LRM the character rule
   keeps, would otherwise reorder digits and punctuation around the
   attribution.
+- **A peer's `volume` is the peer's media.** Its layout, codec and
+  `atlasLink` are inside the signed bytes; the atlas they point at is
+  not, and each visitor fetches it from the peer. Draw a peer's volume
+  only for a vetted peer, under the same gate as your own
+  ([`VOLUME.md`](VOLUME.md)), and show its 2D companion otherwise,
+  which is what a reader that ignores `volume` does anyway.
 - **Removing a peer removes its rows.**
   `DELETE /api/v1/publish/federation/peers/:id` drops every row
   mirrored from that peer in one call. That is the response to a
@@ -692,6 +710,7 @@ yet. A subscriber that does show them follows these rules.
 ## See also
 
 - [`CATALOG_DATA_MODEL.md`](../CATALOG_DATA_MODEL.md) — field semantics for the dataset shape
+- [`VOLUME.md`](VOLUME.md) — the written semantics of the dataset's optional `volume` object
 - [`EMBED_URL_GRAMMAR.md`](../EMBED_URL_GRAMMAR.md) — the sibling contract (URL grammar) the embed blocks consume
 - [`architecture/federation-scoping.md`](../architecture/federation-scoping.md) §7 — the directives this implements
 - [`WORDPRESS_INTEGRATION_PLAN.md`](../WORDPRESS_INTEGRATION_PLAN.md) §7 — the plugin consumer

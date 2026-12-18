@@ -114,6 +114,15 @@ CREATE TABLE datasets (
   data_notice_decided_at TEXT,                -- when someone chose (a notice or "No notice")
   data_notice_decided_by TEXT,                -- FK to publishers(id): who chose
 
+  -- Volume (0063). A 3D field beside the 2D companion `data_ref`
+  -- already is: all four set, or the row has no volume. Served as
+  -- `WireDataset.volume` only when every one parses and the row's
+  -- own box, body and rate agree; see docs/protocol/VOLUME.md.
+  volume_ref         TEXT,                    -- the atlas: r2:<key> or url:<url> of an HLS master (one rendition) or MP4
+  volume_codec       TEXT,                    -- RFC 6381, e.g. avc1.640033, hvc1.1.6.H180.90
+  volume_layout      TEXT,                    -- JSON VolumeLayout (src/types/volume-layout.ts), ≤ 16 KB
+  volume_color_scale TEXT,                    -- JSON ColorScale for the volume, not the companion's
+
   -- Docent search index tracking (Phase 1b). Null until the
   -- embedding pipeline has run for this row. Updated by the
   -- queue consumer after a successful upsert to Vectorize. See

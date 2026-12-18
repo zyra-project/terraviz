@@ -1,6 +1,7 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
-**Status: draft for review; open question 1 decided.** Nothing in this document is built. It
+**Status: draft for review; open question 1 decided; 4a built** (the
+wire contract, §As built (4a)); the rest is not built. It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
@@ -10,9 +11,9 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-13 (first draft, from the main plan's
-Phase 4 row, §The wire, Part 2, Part 6's "Not yet" list and Part 7,
-and the iPhone 16 Pro Max device run).
+**Last reviewed:** 2026-12-18 (4a built; first drafted 2026-12-13
+from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
+yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
 [`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
 Phase 1 (HEVC delivery) starts or lands; the zyra command's home or
@@ -36,11 +37,11 @@ order, scope per step, gates, and three questions the order raises.
 | Array-texture assembly, `F = 1` and `F > 1` | Built (2b) | `src/services/volumeAtlas.ts` |
 | Pass on the globe, controls, chip, tilt, terrain lift, readout | Built (2c–2f) | `volumePass.ts`, `volumeControlsUI.ts`, `volumeView.ts` |
 | Offline atlas production (HRRR, heights, packing, encode) | A spike script, not a pipeline | `scripts/volume-spike/` |
-| Wire field, migration, serializer, schema | Not built | — |
+| Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publish path for an atlas asset | Not built | — |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
-| Device timing | iPhone done; Quest 3, desktop Chrome owed | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
+| Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
 What the iPhone changed: an 8K frame costs 100–155 ms to upload on
 that phone, so an 8K volume presents 5–7 frames a second there,
@@ -97,6 +98,59 @@ contract" (§The wire), in one PR or a short run of them:
 **Gate:** the Federation Reviewer classes the change additive, and an
 old reader shown a volume row (the conformance fixture) shows the
 companion and nothing else.
+
+#### As built (4a)
+
+Built as listed, with these departures and additions, each recorded
+where a later sub-phase will read it:
+
+- **The link is the atlas's own absolute URL, not a manifest route.**
+  The main plan's "make the link absolute like `dataLink`" rested on a
+  slip: `dataLink` is a *path* (`/api/v1/datasets/{id}/manifest`) that
+  a reader resolves against the node, and its docstring's "absolute"
+  was wrong too (corrected in the serializer). `volume.atlasLink` is
+  resolved straight from `volume_ref` (`r2:` through the strict asset
+  resolver the feed and catalog already pass, `url:` as written) and
+  held to http(s) by the same check as every other link. A manifest
+  route earns its keep by choosing among variants, and the atlas has
+  exactly one, so 4a adds no route. **For 4b:** the URL is fixed when
+  the catalog is serialized and lives as long as the KV snapshot. That
+  is right for the public R2 URLs used today; an atlas behind a signed
+  or expiring URL would need a route like `dataLink`'s instead.
+- **The codec is an RFC 6381 string** (`avc1.640033`), the form HLS
+  `CODECS` and `isTypeSupported` take, open on the wire like the kinds.
+  The serializer checks its form only; the reader also needs a family
+  it knows (H.264 or HEVC). So a new family is additive.
+- **The snapshot key does not move.** The plan said move it, by the
+  rule for a serializer change, but `snapshot.ts` states the rule as a
+  change to what existing rows serialize to, and here none changes:
+  every existing row reads the four new columns as NULL. No row carries
+  a volume until a publisher writes one, and that write invalidates the
+  snapshot. Recorded in the CHANGELOG entry.
+- **The row's rules include the celestial body.** `volume-layout.ts`
+  already said a reader refuses a volume on a body other than Earth;
+  the serializer now withholds one too. The box, body and timing rules
+  are one function, `volumeRowProblem`, which 4b's publish check is to
+  call, so nothing a node accepts is withheld on read.
+- **Four columns**, `volume_ref`, `volume_codec`, `volume_layout` and
+  `volume_color_scale`, all nullable, none indexed. The plan named two;
+  the codec and the volume's own scale are the other two, each read and
+  checked on its own as 0042's are.
+- **What the schema requires inside `volume`.** The four members, and
+  the layout's non-optional members, are required in the published
+  schema. `VOLUME.md` §Version states the consequence: a later change
+  that removes one or changes its JSON type is a break of the record,
+  not only of the layout's `version`.
+- **Pins.** The serializer test withholds the volume on each of
+  nineteen faults and serves the companion unchanged every time; the
+  feed conformance test validates a volume row against the v1 feed
+  schema and against one with no `volume` at all; the exhibit test pins
+  `volume` after `createdAt` and before `dataNotice`; the output page's
+  test shows a volume row builds the same dataset as its companion.
+- **Left for 4b, as planned:** the 16 KB cap at write time, the `value`
+  scale and units checks at publish, the required surface tile, and the
+  asset itself. The reader's `value`-scale check stays where it is, at
+  draw time (`volumeScaleProblem`); 4d meets it there.
 
 ### 4b — publish path
 
