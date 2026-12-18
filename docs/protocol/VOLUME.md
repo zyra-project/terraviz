@@ -342,8 +342,9 @@ field, in their own range. A full-range code *c* (0 to 255) is worth
   level, at the field's resolution over the box, the same in every
   timestep. A renderer that draws terrain lifts the volume's floor by
   it. Without it a terrain renderer puts the floor at sea level, so
-  this codebase's publish API will refuse a volume with none once its
-  publish path lands (Phase 4b). A reader still accepts one.
+  this codebase's publish API refuses a volume with none
+  (`volume_layout.surfaceTile` / `required`). A reader still accepts
+  one.
 - **`pressure`** lets a reader report hPa. `pressure.surface` is
   surface pressure (`vmin > 0`). `pressure.ratio` holds `p / p_s` at
   each level's height as one sub-tile per level in one slot, row-major
@@ -403,7 +404,11 @@ means `value`.
   gives colour only. A mixing ratio (mass per mass of air) is not per
   volume of air and would over-draw smoke aloft by the fall in air
   density, so a producer converts it first, and this codebase's
-  publish API will refuse one (Phase 4b). This rule's meaning moves if
+  publish API refuses one (`volume_color_scale` / `mixing_ratio`): a
+  mass per mass (`µg kg-1`, `kg/kg`), anything else per mass of air
+  (`mol kg-1`), an amount per amount (`mol mol-1`) or a parts-per
+  notation (`ppb`, `ppmv`) in the scale's `units`. A reader does not apply this check, since it cannot convert
+  the field and another node may serve one. This rule's meaning moves if
   `ColorScale` ever changes how a code maps to a value.
 - **`palette`**, for a field that is not an amount (a temperature, a
   wind speed): opacity is the palette's own alpha, a drawing choice

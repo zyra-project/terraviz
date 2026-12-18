@@ -76,6 +76,20 @@ import {
   readPublishNoticeState,
   unreadableNotice,
 } from './data-notice-store'
+import { resolveAssetRefStrict } from './r2-public-url'
+import {
+  bodyTouchesVolume,
+  hasVolume,
+  hasVolumeColumns,
+  isMissingVolumeSchema,
+  VOLUME_COLUMNS,
+  VOLUME_EMPTY_GUARD,
+  volumeMigrationMissing,
+  volumePublishErrors,
+  volumeRuleChanged,
+  volumeRulesGuard,
+  type VolumeGuard,
+} from './volume-publish'
 
 /**
  * Optional dependencies the mutation functions accept so the route
@@ -271,6 +285,36 @@ export interface ListOptions {
   notice?: string
   limit?: number
   cursor?: string
+}
+
+/** Whether a row is live: published and not retracted, so an edit to
+ *  it reaches the catalog at once. */
+function isLive(row: Pick<DatasetRow, 'published_at' | 'retracted_at'>): boolean {
+  return row.published_at != null && row.retracted_at == null
+}
+
+/** The asset resolver the catalog serves with, so the volume check
+ *  resolves an `r2:` atlas exactly as a read will. */
+function catalogResolver(env: CatalogEnv) {
+  return (ref: string | null | undefined) => resolveAssetRefStrict(env, ref)
+}
+
+/** Whether the row as stored still passes a volume guard, for telling
+ *  a refusal by it from the write's other guards. */
+async function volumeGuardHolds(db: D1Database, id: string, guard: VolumeGuard): Promise<boolean> {
+  const held = await db
+    .prepare(`SELECT 1 AS held FROM datasets WHERE id = ? AND ${guard.sql}`)
+    .bind(id, ...guard.binds)
+    .first()
+  return held !== null
+}
+
+function volumeChanged(): ValidationError {
+  return {
+    field: 'volume',
+    code: 'concurrent_update',
+    message: 'The dataset, or its volume, changed while the volume was being checked. Nothing was saved; reload and retry.',
+  }
 }
 
 export async function listDatasetsForPublisher(
@@ -713,6 +757,11 @@ export async function createDataset(
   // 409).
   const noticeExpect = noticeWrite?.expect
   const noticeGuard = noticeExpect ? `\n       WHERE ${UNDECIDED_DATA_NOTICE_ID_SQL} IS ?` : ''
+  // The volume's columns (0063), likewise named only when the body sets
+  // one, so a create without a volume works on a database without them.
+  const volumeChosen = VOLUME_COLUMNS.some(column => body[column] != null && body[column] !== '')
+  const volumeColumns = volumeChosen ? `, ${VOLUME_COLUMNS.join(', ')}` : ''
+  const volumeMarks = volumeChosen ? ',?,?,?,?' : ''
   const insert = db
     .prepare(
       `INSERT INTO datasets (
@@ -726,8 +775,8 @@ export async function createDataset(
          celestial_body, radius_mi, lon_origin, is_flipped_in_y,
          render_encoding, color_scale, playback_fps,
          bbox_provenance, bbox_evidence, temporal_semantics, temporal_evidence, resource_kind,
-         schema_version, created_at, updated_at, published_at, publisher_id${noticeColumns}
-       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${noticeMarks}${noticeGuard}`,
+         schema_version, created_at, updated_at, published_at, publisher_id${volumeColumns}${noticeColumns}
+       ) SELECT ?,?,(SELECT node_id FROM node_identity LIMIT 1),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?${volumeMarks}${noticeMarks}${noticeGuard}`,
     )
     .bind(
       id,
@@ -807,6 +856,9 @@ export async function createDataset(
       now,
       null,
       publisher.id,
+      // A draft's volume is checked a field at a time (the validator);
+      // the four together are the publish check's (`volume-publish.ts`).
+      ...(volumeChosen ? VOLUME_COLUMNS.map(column => normalizeOptionalString(body[column] ?? undefined)) : []),
       ...(noticeWrite ? [noticeWrite.id, now, publisher.id] : []),
       ...(noticeExpect ? [noticeExpect.shown] : []),
     )
@@ -844,6 +896,10 @@ export async function createDataset(
     })
   } catch (err) {
     if (noticeWrite?.id && isNoticeForeignKeyFailure(err)) return noticeGone(noticeWrite.id)
+    if (volumeChosen && isMissingVolumeSchema(err)) {
+      const field = VOLUME_COLUMNS.find(column => body[column] != null && body[column] !== '')!
+      return { ok: false, status: 503, errors: [volumeMigrationMissing(field)] }
+    }
     throw err
   }
   if (noticeExpect && (inserted.meta?.changes ?? 0) === 0) {
@@ -907,6 +963,8 @@ export async function updateDataset(
   if (!currentMetadata) {
     return { ok: false, status: 404, errors: [{ field: 'id', code: 'not_found', message: 'Dataset not found.' }] }
   }
+  // Whether the database has run 0063, read off the row (`SELECT *`).
+  const volumeColumns = hasVolumeColumns(currentMetadata)
   // A pending stamp does not identify which source a PATCH describes: failure
   // may restore/retain the old asset. Refuse assertions (even same-value
   // reaffirmations or evidence-only edits) until it settles. Clearing remains
@@ -1052,9 +1110,13 @@ export async function updateDataset(
 
   const sets: string[] = []
   const binds: unknown[] = []
+  // What each SET writes, so the volume check can judge the row as the
+  // write leaves it.
+  const written: Record<string, unknown> = {}
   function set(col: string, v: unknown): void {
     sets.push(`${col} = ?`)
     binds.push(v)
+    written[col] = v
   }
 
   if (bboxTouched) {
@@ -1111,6 +1173,18 @@ export async function updateDataset(
   // Independent of the pair above: a *picture* dataset published as a
   // frame sequence wants a readable speed too.
   if (body.playback_fps !== undefined) set('playback_fps', sanePlaybackFps(body.playback_fps))
+  // The volume's four columns, each on its own: explicit null (or an
+  // empty string) clears, omission leaves untouched. Whether the four
+  // agree with each other and the row is checked below. On a database
+  // without 0063 a clear asks nothing of it (a form that sends the four
+  // back empty keeps working) and a value is a 503, as a notice is
+  // without 0062.
+  for (const column of VOLUME_COLUMNS) {
+    if (body[column] === undefined) continue
+    const value = normalizeOptionalString(body[column] ?? undefined)
+    if (volumeColumns) set(column, value)
+    else if (value != null) return { ok: false, status: 503, errors: [volumeMigrationMissing(column)] }
+  }
   if (body.website_link !== undefined) set('website_link', body.website_link)
   if (body.start_time !== undefined) set('start_time', body.start_time)
   if (body.end_time !== undefined) set('end_time', body.end_time)
@@ -1212,6 +1286,39 @@ export async function updateDataset(
     set('slug', unique)
   }
 
+  // A volume, and every field its rules read, is held to the publish
+  // check whenever the write changes one of them on a live row: a
+  // published dataset's edit reaches readers at once, and the
+  // serializer would otherwise drop a volume the edit broke without a
+  // word (`volume-publish.ts`). A draft's is checked at publish. A save
+  // that sends the fields back unchanged is not checked, so a stored
+  // volume that no longer passes cannot block an edit to the title.
+  //
+  // Whether checked or not, a write naming any of those fields is
+  // guarded on what it was judged against, so another edit or a
+  // publish landing in between answers 409 rather than riding it: on
+  // every column the rules read, and the row's publication, when the
+  // row or the write has a volume; and on the row still having none
+  // when neither does, so a volume written in between, checked against
+  // the row before this write, is not left beside a box or rate it was
+  // never checked against.
+  const volumeAfter = { ...currentMetadata, ...written } as DatasetRow
+  const volumeGuarded = volumeColumns && bodyTouchesVolume(body)
+  const volumeRuled = volumeGuarded && (hasVolume(currentMetadata) || hasVolume(volumeAfter))
+  if (volumeRuled && isLive(currentMetadata) && volumeRuleChanged(currentMetadata, written)) {
+    const volumeErrors = volumePublishErrors(volumeAfter, catalogResolver(env))
+    if (volumeErrors.length) return { ok: false, status: 400, errors: volumeErrors }
+  }
+  // The full guard, for telling afterwards whether it is what held the
+  // write back; the one the UPDATE carries leaves out what the metadata
+  // guard below already holds (the box and the format), for D1's limit
+  // of 100 binds a statement.
+  const volumeGuardFull: VolumeGuard | null = !volumeGuarded
+    ? null
+    : volumeRuled
+      ? volumeRulesGuard(currentMetadata, { publication: true })
+      : VOLUME_EMPTY_GUARD
+
   set('updated_at', now)
 
   // SQL-level atomic guard for the format/data_ref check above.
@@ -1272,7 +1379,20 @@ export async function updateDataset(
       metadataBinds.push(currentMetadata[field])
     }
   }
-  const guard = guards.length ? { sql: guards.join(' AND '), binds: [...noticeBinds, ...metadataBinds] } : undefined
+  const volumeBinds: unknown[] = []
+  if (volumeGuardFull) {
+    const volumeGuard = volumeRuled
+      ? volumeRulesGuard(currentMetadata, {
+        publication: true,
+        skip: metadataTouched ? new Set(['bbox_n', 'bbox_s', 'bbox_w', 'bbox_e', 'format']) : undefined,
+      })
+      : volumeGuardFull
+    guards.push(volumeGuard.sql)
+    volumeBinds.push(...volumeGuard.binds)
+  }
+  const guard = guards.length
+    ? { sql: guards.join(' AND '), binds: [...noticeBinds, ...metadataBinds, ...volumeBinds] }
+    : undefined
   const whereSql = `WHERE id = ?${guard ? ` AND ${guard.sql}` : ''}`
 
   // Each identity column the write sets, and what it sets it to: the
@@ -1377,6 +1497,12 @@ export async function updateDataset(
         (await db.prepare('SELECT transcoding FROM datasets WHERE id = ?')
           .bind(id).first<{ transcoding: number | null }>())?.transcoding
       if (!transcodeConflict) {
+        // The volume's guard shares the box and the format with this
+        // one, and a form save names both, so ask it first: its answer
+        // is the more specific.
+        if (volumeGuardFull && !(await volumeGuardHolds(db, id, volumeGuardFull))) {
+          return { ok: false, status: 409, errors: [volumeChanged()] }
+        }
         return {
           ok: false, status: 409,
           errors: [{ field: 'metadata', code: 'concurrent_update', message: 'Dataset changed during metadata validation. Reload and retry.' }],
@@ -1407,6 +1533,9 @@ export async function updateDataset(
           },
         ],
       }
+    }
+    if (volumeGuardFull && (result.meta?.changes ?? 0) === 0 && !(await volumeGuardHolds(db, id, volumeGuardFull))) {
+      return { ok: false, status: 409, errors: [volumeChanged()] }
     }
     if (expected && (result.meta?.changes ?? 0) === 0) {
       // Nothing was written, and no other guard accounts for it: the
@@ -1531,6 +1660,17 @@ export async function publishDataset(
     caption_ref: row.caption_ref ?? undefined,
     color_table_ref: row.color_table_ref ?? undefined,
   }, notice.context)
+  // The volume, whole and against the row, exactly as the catalog will
+  // read it (`volume-publish.ts`). The write is guarded on what was
+  // judged: every column the rules read when the row has a volume, and
+  // that it still has none when it has not, since a draft's edit is not
+  // checked and could otherwise add one between this read and the write.
+  // Not on the publication, which the publish sets itself.
+  const volume = hasVolume(row)
+  if (volume) errors.push(...volumePublishErrors(row, catalogResolver(env)))
+  const volumeGuard: VolumeGuard | null = volume
+    ? volumeRulesGuard(row, { publication: false })
+    : hasVolumeColumns(row) ? VOLUME_EMPTY_GUARD : null
   if (errors.length) return { ok: false, status: 400, errors }
 
   const now = new Date().toISOString()
@@ -1546,8 +1686,12 @@ export async function publishDataset(
   const published = await withDataNotices(async withNotices => {
     const noticeGuard = withNotices ? notice.guard : null
     const publishGuard = {
-      sql: ['COALESCE(transcoding, 0) = 0', ...(noticeGuard ? [noticeGuard.sql] : [])].join(' AND '),
-      binds: noticeGuard?.binds ?? [],
+      sql: [
+        'COALESCE(transcoding, 0) = 0',
+        ...(noticeGuard ? [noticeGuard.sql] : []),
+        ...(volumeGuard ? [volumeGuard.sql] : []),
+      ].join(' AND '),
+      binds: [...(noticeGuard?.binds ?? []), ...(volumeGuard?.binds ?? [])],
     }
     // In the publish's batch, under its guard: written exactly when the
     // row goes public, with the slug and the notice it goes public with.
@@ -1595,6 +1739,9 @@ export async function publishDataset(
           },
         ],
       }
+    }
+    if (volumeGuard && !(await volumeGuardHolds(db, id, volumeGuard))) {
+      return { ok: false, status: 409, errors: [volumeChanged()] }
     }
     // Only the notice guard is left to have held it back.
     return {

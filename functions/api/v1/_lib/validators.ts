@@ -29,6 +29,8 @@ import {
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
 } from '../../../../src/types/color-scale'
+import { parseVolumeLayout, VOLUME_LAYOUT_MAX_CHARS } from '../../../../src/types/volume-layout'
+import { isAtlasLink, isVolumeCodecString, volumeCodecFamily } from '../../../../src/types/volume-wire'
 
 const RESERVED_SLUGS = new Set([
   'api',
@@ -123,6 +125,19 @@ export interface DatasetDraftBody {
    *  data-encoded pair above: a picture published as a frame
    *  sequence wants a readable speed too. */
   playback_fps?: number | null
+  /** A 3D volume beside the 2D companion the dataset's video is
+   *  (`docs/protocol/VOLUME.md`, migration 0063): the atlas asset as
+   *  `r2:<key>` or `url:<http(s) URL>` of an HLS master playlist, its
+   *  RFC 6381 codec, and the `VolumeLayout` and the volume's own
+   *  `ColorScale`, each JSON-stringified as `color_scale` is. Each is
+   *  checked on its own at every write (`validateVolumeFields`); the
+   *  four together, against the row, when the dataset is published or
+   *  a published one is edited (`volume-publish.ts`). `null` clears a
+   *  column on UPDATE; omission leaves it untouched. */
+  volume_ref?: string | null
+  volume_codec?: string | null
+  volume_layout?: string | null
+  volume_color_scale?: string | null
   website_link?: string
   start_time?: string | null
   end_time?: string | null
@@ -175,7 +190,8 @@ export const DATASET_DRAFT_FIELDS = [
   'probing_info', 'bounding_box', 'bbox_provenance', 'bbox_evidence',
   'temporal_semantics', 'temporal_evidence', 'resource_kind',
   'celestial_body', 'radius_mi', 'lon_origin', 'is_flipped_in_y',
-  'render_encoding', 'color_scale', 'playback_fps', 'website_link',
+  'render_encoding', 'color_scale', 'playback_fps',
+  'volume_ref', 'volume_codec', 'volume_layout', 'volume_color_scale', 'website_link',
   'start_time', 'end_time', 'period', 'weight', 'visibility', 'is_hidden',
   'run_tour_on_load', 'license_spdx', 'license_url', 'license_statement',
   'attribution_text', 'rights_holder', 'doi', 'citation_text',
@@ -675,6 +691,149 @@ function validateRenderEncoding(
   }
 }
 
+/** Longest `volume_ref` stored, as for every other ref column. An
+ *  `r2:` ref resolves to the public base and the key, and a `url:` one
+ *  to its URL, both well inside the atlas link's own cap
+ *  (`VOLUME_ATLAS_LINK_MAX_CHARS`, 2,048). */
+export const VOLUME_REF_MAX_CHARS = 1024
+
+/**
+ * Whether a value is a `volume_ref` this node stores: `r2:<key>` under
+ * `isValidAssetRef`'s key rules, or `url:` and an atlas link
+ * (`isAtlasLink`), each naming an HLS master playlist (`.m3u8`), the
+ * only atlas there is (`docs/protocol/VOLUME.md` §The atlas). Another
+ * scheme, a `vimeo:` or `stream:` above all, delivers an ABR ladder,
+ * and a different rung moves every tile.
+ *
+ * A `url:` link with a user name or password is refused, though a
+ * reader takes one: `https://node.example@elsewhere.example/a.m3u8`
+ * reads as one host and loads from another, which is a trap for
+ * whoever reviews the draft, and credentials have no place in a link
+ * served to every reader. `http:` stays allowed, as for every other
+ * ref, since a node on a local network serves over it.
+ */
+export function isVolumeRef(value: string): boolean {
+  if (value.length > VOLUME_REF_MAX_CHARS) return false
+  if (value.startsWith('r2:')) return isValidAssetRef(value) && /\.m3u8$/i.test(value)
+  if (value.startsWith('url:')) {
+    const link = value.slice('url:'.length)
+    if (!isAtlasLink(link)) return false
+    const url = new URL(link)
+    return url.username === '' && url.password === ''
+  }
+  return false
+}
+
+/** The layout's optional members the parser drops when they are
+ *  malformed rather than refusing the layout (`parseVolumeLayout`). */
+const DROPPABLE_LAYOUT_MEMBERS = ['surfaceTile', 'pressure', 'nearSurface', 'defaultExaggeration'] as const
+
+/**
+ * The volume's four columns, each on its own: its type, its cap, and
+ * that it parses. Whether they agree with each other and with the row
+ * is the publish check's (`volume-publish.ts`), since a draft is built
+ * a field at a time; this only keeps out what could never be right.
+ *
+ * A layout member the parser would drop is refused here: a malformed
+ * `pressure` block, say, parses to a layout without one, so the volume
+ * would publish without what its producer sent, and nobody would be
+ * told. Unknown members are not checked, as the parser ignores them.
+ */
+export function validateVolumeFields(body: DatasetDraftBody, errors: ValidationError[]): void {
+  const ref: unknown = body.volume_ref
+  if (ref != null && ref !== '') {
+    if (typeof ref !== 'string') {
+      errors.push(err('volume_ref', 'invalid_type', 'volume_ref must be a string.'))
+    } else if (ref.length > VOLUME_REF_MAX_CHARS) {
+      errors.push(err('volume_ref', 'too_long', `volume_ref must be at most ${VOLUME_REF_MAX_CHARS} characters.`))
+    } else if (!isVolumeRef(ref)) {
+      errors.push(err(
+        'volume_ref',
+        'invalid_ref',
+        'volume_ref must be r2:<key> or url:<http(s) URL> of an HLS master playlist (a path ending .m3u8), ' +
+          'with no user name or password, spaces, quotes, angle brackets, backticks or backslashes. Another ' +
+          'scheme delivers an adaptive ladder, and a different rung moves every tile.',
+      ))
+    }
+  }
+
+  const codec: unknown = body.volume_codec
+  if (codec != null && codec !== '') {
+    if (typeof codec !== 'string') {
+      errors.push(err('volume_codec', 'invalid_type', 'volume_codec must be a string.'))
+    } else if (!isVolumeCodecString(codec)) {
+      errors.push(err(
+        'volume_codec',
+        'invalid_value',
+        'volume_codec must be one codec as RFC 6381 writes it, the form of an HLS CODECS attribute ' +
+          '(avc1.640033), at most 64 characters. A list is not one codec.',
+      ))
+    } else if (volumeCodecFamily(codec) === null) {
+      // The serializer serves any family, so a peer's newer one is
+      // additive; but a volume this node's own viewers cannot decode
+      // would never be drawn here, so the node does not accept one.
+      errors.push(err(
+        'volume_codec',
+        'unsupported',
+        `volume_codec ${codec} is not H.264 (avc1, avc3) or HEVC (hvc1, hev1), the families this node's viewers decode.`,
+      ))
+    }
+  }
+
+  const layout: unknown = body.volume_layout
+  if (layout != null && layout !== '') {
+    if (typeof layout !== 'string') {
+      errors.push(err('volume_layout', 'invalid_type', 'volume_layout must be a JSON-stringified object, sent as a string.'))
+    } else if (layout.length > VOLUME_LAYOUT_MAX_CHARS) {
+      errors.push(err('volume_layout', 'too_long', `volume_layout must be at most ${VOLUME_LAYOUT_MAX_CHARS} characters.`))
+    } else {
+      const parsed = parseVolumeLayout(layout)
+      if (!parsed) {
+        errors.push(err(
+          'volume_layout',
+          'invalid_value',
+          'volume_layout must be a version-1 VolumeLayout that parses: the rules are in docs/protocol/VOLUME.md ' +
+            '(a measured frame size, a 64-aligned tile pitch with gutters of at least 8, ascending heights ' +
+            'interleaved across the frames, no two tiles in one slot, and a header when a timestep spans frames).',
+        ))
+      } else if (JSON.stringify(parsed).length > VOLUME_LAYOUT_MAX_CHARS) {
+        // What is served is the parse, which can be longer than the
+        // text (an exponent written out in full), and the serializer
+        // measures it again.
+        errors.push(err('volume_layout', 'too_long', `volume_layout must be at most ${VOLUME_LAYOUT_MAX_CHARS} characters as served.`))
+      } else {
+        // null is taken as absent, as JSON writers use it.
+        const raw = JSON.parse(layout) as Record<string, unknown>
+        for (const member of DROPPABLE_LAYOUT_MEMBERS) {
+          if (raw[member] == null || parsed[member] !== undefined) continue
+          errors.push(err(
+            `volume_layout.${member}`,
+            'invalid_value',
+            `volume_layout's ${member} would be dropped as malformed, so the volume would publish without it. ` +
+              'Fix it, or leave it out (docs/protocol/VOLUME.md).',
+          ))
+        }
+      }
+    }
+  }
+
+  const scale: unknown = body.volume_color_scale
+  if (scale != null && scale !== '') {
+    if (typeof scale !== 'string') {
+      errors.push(err('volume_color_scale', 'invalid_type', 'volume_color_scale must be a JSON-stringified object, sent as a string.'))
+    } else if (scale.length > COLOR_SCALE_MAX_CHARS) {
+      errors.push(err('volume_color_scale', 'too_long', `volume_color_scale must be at most ${COLOR_SCALE_MAX_CHARS} characters.`))
+    } else if (parseColorScale(scale) === null) {
+      errors.push(err(
+        'volume_color_scale',
+        'invalid_value',
+        "volume_color_scale must be a ColorScale that parses, under the same rules as color_scale: >= 2 palette " +
+          'stops and finite, distinct vmin / vmax. It is the volume\'s own scale, not the companion\'s.',
+      ))
+    }
+  }
+}
+
 /**
  * Validate `lon_origin` (degrees, [-180, 180]). Phase 3d. */
 function validateLonOrigin(value: unknown, errors: ValidationError[]): void {
@@ -990,6 +1149,7 @@ export function validateDraftCreate(body: DatasetDraftBody): ValidationError[] {
   validatePlaybackFps(body.playback_fps, errors)
   validateWeight(body.weight, errors)
   validateRenderEncoding(body.render_encoding, body.color_scale, errors)
+  validateVolumeFields(body, errors)
   // null is allowed (clears the column on UPDATE; treated as
   // the column's default "no flip" on INSERT). Anything else
   // non-boolean is a type error.
@@ -1045,6 +1205,7 @@ export function validateDraftUpdate(body: DatasetDraftBody): ValidationError[] {
   validatePlaybackFps(body.playback_fps, errors)
   validateWeight(body.weight, errors)
   validateRenderEncoding(body.render_encoding, body.color_scale, errors)
+  validateVolumeFields(body, errors)
   // null is allowed (clears the column on UPDATE; treated as
   // the column's default "no flip" on INSERT). Anything else
   // non-boolean is a type error.
