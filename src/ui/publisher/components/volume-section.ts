@@ -348,11 +348,18 @@ function planRows(layout: VolumeLayout, c: VolumeCompanion): Array<{ label: Mess
     {
       label: 'publisher.datasetForm.volume.plan.timing',
       value: copies !== null
-        ? t('publisher.datasetForm.volume.plan.timingValue', {
-          fps: formatNumber(typeof fps === 'number' ? fps : DATA_VIDEO_OUTPUT_FPS),
-          copies: formatNumber(copies),
-          output: DATA_VIDEO_OUTPUT_FPS,
-        })
+        ? plural(
+          fps ?? DATA_VIDEO_OUTPUT_FPS,
+          {
+            one: 'publisher.datasetForm.volume.plan.timingValue.one',
+            other: 'publisher.datasetForm.volume.plan.timingValue.other',
+          },
+          {
+            fps: formatNumber(fps ?? DATA_VIDEO_OUTPUT_FPS),
+            copies: formatNumber(copies),
+            output: DATA_VIDEO_OUTPUT_FPS,
+          },
+        )
         : t('publisher.datasetForm.volume.timingProblem', {
           fps: Number.isNaN(fps) ? c.playbackFps.trim() : formatNumber(typeof fps === 'number' ? fps : DATA_VIDEO_OUTPUT_FPS),
           frames: framesPerStep,

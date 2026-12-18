@@ -144,6 +144,12 @@ describe('dataset form: the 3D volume section', () => {
     expect(rows.Encoding).toMatch(/can encode this atlas/)
   })
 
+  it('says one timestep a second in the singular', async () => {
+    const { root } = await mountEdit(volumeRow({ playback_fps: 1 }))
+    openVolume(root)
+    expect(plan(root).Timing).toBe("1 timestep a second; each atlas frame is held for 30 of the video's 30 frames a second")
+  })
+
   it('reads the plan again as the layout is typed, and names a layout it cannot read', async () => {
     const { root } = await mountEdit(volumeRow({ playback_fps: 3 }))
     openVolume(root)

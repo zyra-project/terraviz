@@ -552,7 +552,7 @@
   "publisher.datasetForm.volume.refInvalid": "Keep `r2:`, `url:` and `.m3u8` as written: they are what the publisher types.",
   "publisher.datasetForm.volume.surfaceMissing": "Keep `surfaceTile` as written: it is a member of the volume's layout JSON.",
   "publisher.datasetForm.volume.plan.texelValue": "A row of the volume plan: the size one texel of the atlas covers on the ground. {ew} and {ns} are kilometres; {lat} is the latitude it is measured at, the middle of the volume's box.",
-  "publisher.datasetForm.volume.plan.timingValue": "A row of the volume plan. {fps} is the dataset's playback rate in timesteps a second; {copies} is how many of the video's {output} frames a second each atlas frame is repeated for.",
   "publisher.datasetForm.volume.boxValue": "A latitude-longitude box, as in \"21° N to 53° N, 134° W to 60° W\". Each placeholder is a whole coordinate from the degrees strings.",
-  "publisher.datasetForm.readiness.volumeChecked": "An item in the dataset form's Publish readiness checklist: the node, not the form, has checked the saved 3D volume and found nothing a publish would refuse. A short phrase, like the checklist's other items."
+  "publisher.datasetForm.readiness.volumeChecked": "An item in the dataset form's Publish readiness checklist: the node, not the form, has checked the saved 3D volume and found nothing a publish would refuse. A short phrase, like the checklist's other items.",
+  "publisher.datasetForm.volume.plan.timingValue.other": "A row of the volume plan. {fps} is the dataset's playback rate in timesteps a second; {copies} is how many of the video's {output} frames a second each atlas frame is repeated for."
 }

@@ -42,7 +42,13 @@ import {
   orbitNoticeFixtures,
   outputNoticeFixtures,
 } from './fixtures/catalog'
-import { blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
+import {
+  blogPublicFixtures,
+  publisherConflictFixtures,
+  publisherFixtures,
+  publisherVolumeFixtures,
+  VOLUME_DATASET_ID,
+} from './fixtures/publisher'
 
 export interface Scene {
   /** Stable id — used as the screenshot filename and Weblate name. */
@@ -854,6 +860,19 @@ export const scenes: Scene[] = [
       // the default entry, so wait for the preview it draws.
       await page.locator('#dataset-data-notice').waitFor({ state: 'visible' })
       await page.locator('#ds-section-licensing .publisher-notice-preview').waitFor({ state: 'visible' })
+    },
+  },
+  {
+    name: 'publish-dataset-volume',
+    description:
+      "Publisher portal — dataset edit, 3D volume step: the layout's plan (frame, slots, heights, texel size, timing), the atlas and codec, the node's check, and the volume's readiness items",
+    fixtures: publisherVolumeFixtures(),
+    requiresFixtures: true,
+    async setup(page) {
+      await openPublish(page, `/publish/datasets/${VOLUME_DATASET_ID}/edit`)
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-volume"]').click()
+      // The plan is drawn from the layout once the step is shown.
+      await page.locator('#ds-section-volume .publisher-volume-plan-rows').waitFor({ state: 'visible' })
     },
   },
   {

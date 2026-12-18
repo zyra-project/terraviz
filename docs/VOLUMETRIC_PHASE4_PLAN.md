@@ -43,7 +43,7 @@ order, scope per step, gates, and three questions the order raises.
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
-| Portal volume plan and checklist | Not built (4b-3) | — |
+| Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url` and `volume_errors` |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
@@ -608,8 +608,10 @@ additions:
   `playback_fps` is below 30 it may have the misalignment ffmpeg 4.4
   showed for the atlas; that is the 2D path's, predates this work,
   and is worth the same frame-by-frame check on its own PR.
-- **No portal yet.** Until 4b-3 an atlas is uploaded through the API
-  directly; the dataset form shows the four columns as text.
+- **No upload from the portal.** An atlas is uploaded through the API
+  directly (the producer, 4c, is what will), or given as a link with
+  its codec; 4b-3's form shows the volume, its plan and its checks, and
+  takes a link, but does not upload frames.
 - **Pins.** `src/types/volume-atlas.test.ts` pins the plan and each
   refusal; `functions/api/v1/_lib/volume-atlas.test.ts` runs an atlas
   through the four routes and a PUT (mint, dispatch payload, one
@@ -636,6 +638,71 @@ additions:
   swapped in the PNGs failed it, naming the output frame and the atlas
   frame it decodes closer to. Neither build's own master named the
   rung, which the first build's test did not look at and Copilot found.
+
+#### As built (4b-3)
+
+The dataset form has a **3D volume** step (`volume-section.ts`), and
+the publisher GET says what only the node can know about the volume.
+Departures and additions:
+
+- **Two fields on the publisher GET**, both additive: `volume_url`, the
+  atlas as the catalog links it (the serializer's own test, exported as
+  `volumeAtlasLink`; null when a reader would be given none), and
+  `volume_errors`: null when the row has no volume, else every reason a
+  publish would refuse it now (`volumePublishErrors`), an empty list
+  when it would publish.
+- **And the rule nothing asked again.** For an atlas this node encoded,
+  `volume_errors` also says when it no longer fits the layout
+  (`volume_frame_count`: its frames are not whole timesteps of the
+  current `framesPerStep`) or no longer lasts as long as its companion
+  (`volume_duration`), both on `volume_ref`: the two gaps 4b-2 left to
+  show, a companion uploaded again after the atlas and a companion
+  transcode that failed after the atlas was planned against it. The
+  rule is `planAtlasEncode`'s, read against the atlas upload's own frame
+  count; the words are for a stored atlas. Not a publish refusal, as in
+  4b-2: a companion given as an MP4 or a link has no length the node
+  knows.
+- **The plan, as the main plan asked**: frame, slots (grid and tile),
+  frames per timestep, heights, texel size (east–west × north–south at
+  the box's middle latitude, the convention of
+  `VOLUMETRIC_DATA_PLAN.md` §What a frame holds: 6.5 × 7.2 km for the
+  first dataset's plan over CONUS), whether the layout carries the
+  ground, the timing at the form's playback rate, and whether this node
+  can encode such an atlas (4096×2048) or it must be given as a link.
+- **The checks are the catalog's.** The form runs the parsers and rules
+  the serializer and the publish API run (`parseVolumeLayout`,
+  `parseColorScale`, `volumeScaleProblem`, `volumeUnitsProblem`, the
+  codec family, `isAtlasLink` for a `url:` atlas, `volumeRowProblem`
+  against the rest of the form as a save would send it), so it cannot
+  pass what they refuse. Five readiness items appear once a volume is
+  entered: the layout (parses, with the ground), the volume's scale,
+  the atlas and codec, the volume fitting the dataset, and the node's
+  check, which counts only while the four fields are as saved.
+- **A field goes back only when it changed**, as 4b-2 required: each
+  is compared with the row as loaded, line endings and whitespace
+  between JSON tokens aside, and left out of the body when it is the
+  same; a cleared one is sent as `null`. So a save that leaves the
+  volume alone stops no atlas encode.
+- **Offered** on a new dataset, and on an edit only when the row carries
+  the four columns (migration 0063), since a node without them would
+  refuse every volume field.
+- **Not in 4b-3:** uploading an atlas from the portal (an image
+  sequence of `kind: 'volume'` through the asset uploader, with the
+  layout saved first), and the volume on the dataset's read-only detail
+  page. The server's messages in `volume_errors` are in English, as
+  every publish API message is.
+- **Pins.** `functions/api/v1/_lib/volume-atlas.test.ts` reads the GET
+  for a row without a volume and without 0063, a volume with no atlas,
+  a node-encoded atlas that passes, a companion uploaded again (and one
+  still transcoding), an atlas no longer whole timesteps, a companion
+  the node cannot measure, a `url:` atlas, an `r2:` atlas with no public
+  link, and a row rule; `src/ui/publisher/components/dataset-form.volume
+  .test.ts` pins the step's offer, the plan and its rows, each named
+  problem, the readiness items and the node's check, and the body: no
+  volume field on an untouched save or a re-serialised layout, only the
+  changed ones, `null` for a cleared one, a volume on a new dataset, and
+  a refusal opening the step beside its field. The
+  `publish-dataset-volume` screenshot scene shows the step.
 
 ### 4c — producer
 
