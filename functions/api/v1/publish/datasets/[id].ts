@@ -8,7 +8,10 @@
  *       Readable by any authenticated publisher — the whole node
  *       catalog is visible. 404 only when the row doesn't exist. The
  *       response carries `can_edit` so the portal knows whether to
- *       offer the mutation controls.
+ *       offer the mutation controls, and for a 3D volume
+ *       `volume_url` (the atlas as the catalog links it, or null) and
+ *       `volume_errors` (what a publish would refuse now; null when the
+ *       row has no volume).
  * PUT → Patch metadata. Owner-scoped: only the row's publisher (or a
  *       privileged caller) may write; others get 404 from the
  *       ownership gate. `data_notice_id` changes the dataset's data
@@ -63,7 +66,9 @@ import {
   updateDataset,
 } from '../../_lib/dataset-mutations'
 import { canOwnOrAny } from '../../_lib/capabilities'
-import { resolveHttpAssetUrl } from '../../_lib/r2-public-url'
+import { volumeAtlasLink } from '../../_lib/dataset-serializer'
+import { resolveAssetRefStrict, resolveHttpAssetUrl } from '../../_lib/r2-public-url'
+import { volumeErrorsForRow } from '../../_lib/volume-atlas'
 import { type JobQueue, WaitUntilJobQueue } from '../../_lib/job-queue'
 
 /** Test injection point — middleware/tests can pre-populate `context.data.jobQueue`. */
@@ -106,6 +111,13 @@ export const onRequestGet: PagesFunction<CatalogEnv, 'id'> = async context => {
   // an actual preview (not just the `r2:` ref text) in the edit form.
   const thumbnailUrl = resolveHttpAssetUrl(context.env, row.thumbnail_ref)
   const legendUrl = resolveHttpAssetUrl(context.env, row.legend_ref)
+  // The volume's atlas as the catalog would link it, and every reason
+  // a publish would refuse the volume now (an empty list when none,
+  // null when the row has no volume), so the form's readiness checklist
+  // can show the checks only the node can make: an `r2:` atlas
+  // resolving, and a node-encoded atlas still as long as its companion.
+  const volumeUrl = volumeAtlasLink(row.volume_ref, ref => resolveAssetRefStrict(context.env, ref))
+  const volumeErrors = await volumeErrorsForRow(context.env, row)
   return new Response(
     JSON.stringify({
       // `can_edit` / `can_publish` ride on the dataset object so the
@@ -120,6 +132,8 @@ export const onRequestGet: PagesFunction<CatalogEnv, 'id'> = async context => {
       data_url: dataUrl,
       thumbnail_url: thumbnailUrl,
       legend_url: legendUrl,
+      volume_url: volumeUrl,
+      volume_errors: volumeErrors,
       keywords: decorations?.keywords ?? [],
       tags: decorations?.tags ?? [],
     }),

@@ -417,6 +417,20 @@ function resolveVolumeRef(
 }
 
 /**
+ * The atlas link a reader is given for `volume_ref`, or null when the
+ * ref yields none a reader of this build would take. The check
+ * {@link inspectVolume} makes, exported so the publisher portal can show
+ * the link as the catalog serves it (`volume_url`).
+ */
+export function volumeAtlasLink(
+  ref: string | null | undefined,
+  resolver: AssetRefResolver | undefined,
+): string | null {
+  const link = httpLink(resolveVolumeRef(ref, resolver))
+  return isAtlasLink(link) ? link : null
+}
+
+/**
  * Why a row's volume is not served: the layout, the volume's scale, the
  * two together, the codec or the atlas link failing its own test, or
  * one of the row's rules (`volumeRowProblem`).
@@ -491,8 +505,8 @@ export function inspectVolume(
     if (!isVolumeCodecString(codec)) return { problem: 'codec' }
     // The reader's own test, after the serializer's link rule, so no
     // link goes out that a reader of this build would refuse.
-    const atlasLink = httpLink(resolveVolumeRef(row.volume_ref, resolver))
-    if (!isAtlasLink(atlasLink)) return { problem: 'atlas-link' }
+    const atlasLink = volumeAtlasLink(row.volume_ref, resolver)
+    if (atlasLink === null) return { problem: 'atlas-link' }
     const problem = volumeRowProblem(layout, {
       boundingBox: assembleBoundingBox(row),
       playbackFps: row.playback_fps,
