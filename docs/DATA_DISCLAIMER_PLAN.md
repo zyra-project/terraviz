@@ -580,8 +580,9 @@ Orbit and 3b VR. Where the code settled something, or differs from
   the words the line's button is named with
   (`dataNotice.spokenInChat`), and once after them where the full
   text is, naming the button by its visible words: "For the full
-  text, choose Read full notice on the screen, below my answer."
-  (`dataNotice.spokenWhere`). "Please note" keeps the label from being
+  text, look below my answer on the screen and choose Read full
+  notice." (`dataNotice.spokenWhere`; the button's name ends the
+  sentence, since a voice gives it no quotation marks). "Please note" keeps the label from being
   heard as more of Orbit's answer; naming the button keeps the
   pointer from resting on position alone (WCAG 1.3.3), and lets a
   voice-control user say it.
