@@ -17,10 +17,13 @@ import {
   atlasCodecFromMaster,
   atlasEncodeProblem,
   atlasPngProblem,
+  compareCopy,
+  ffprobeBeside,
   isCloudflareChallenge,
   loadServerEnv,
   parseArgs,
   postTranscodeComplete,
+  sampledMae,
   shown,
 } from './transcode-from-dispatch'
 
@@ -639,6 +642,17 @@ describe('atlasEncodeProblem', () => {
     expect(atlasEncodeProblem(packets(30, null), { heldCopies: 15, keyframeInterval: null }, 2)).toBeNull()
   })
 
+  it('reads an encode far longer than a call stack holds', () => {
+    // 5000 atlas frames held 30 each: a spread of 150k pts into
+    // Math.min would throw RangeError on Node's default stack.
+    expect(atlasEncodeProblem(packets(150_000, 30), { heldCopies: 30, keyframeInterval: 30 }, 5000)).toBeNull()
+  })
+
+  it('skips the blank lines older ffprobe builds write between packets', () => {
+    const lines = packets(30, 10).flatMap(l => [l, ''])
+    expect(atlasEncodeProblem(lines, { heldCopies: 5, keyframeInterval: 10 }, 6)).toBeNull()
+  })
+
   it('refuses an unreadable pts rather than counting past it', () => {
     expect(atlasEncodeProblem(['N/A,K__'], { heldCopies: 1, keyframeInterval: null }, 1)).toMatch(/unreadable pts/)
   })
@@ -658,5 +672,50 @@ describe('atlasCodecFromMaster', () => {
 
   it('answers null for a master that names none', () => {
     expect(atlasCodecFromMaster('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nstream_0/playlist.m3u8\n')).toBeNull()
+  })
+})
+
+describe('ffprobeBeside', () => {
+  it('probes with the build an --ffmpeg-bin override names', () => {
+    expect(ffprobeBeside('/opt/ff44/bin/ffmpeg')).toBe('/opt/ff44/bin/ffprobe')
+    expect(ffprobeBeside('./ffmpeg')).toBe('ffprobe')
+  })
+
+  it('uses the one on PATH otherwise', () => {
+    expect(ffprobeBeside(null)).toBe('ffprobe')
+    expect(ffprobeBeside('ffmpeg')).toBe('ffprobe')
+  })
+})
+
+describe('compareCopy', () => {
+  it('counts errors over all texels and over smoke alone', () => {
+    const source = Uint8Array.from([0, 0, 10, 20, 30])
+    const decoded = Uint8Array.from([2, 0, 11, 23, 30])
+    expect(compareCopy(decoded, source)).toEqual({
+      sumAbs: 6,
+      overOne: 2,
+      overTwo: 1,
+      smoke: 3,
+      smokeOverOne: 1,
+      maxError: 3,
+    })
+  })
+
+  it('reports an exact copy as error-free', () => {
+    const frame = Uint8Array.from([0, 5, 255])
+    expect(compareCopy(frame, frame)).toEqual({ sumAbs: 0, overOne: 0, overTwo: 0, smoke: 2, smokeOverOne: 0, maxError: 0 })
+  })
+})
+
+describe('sampledMae', () => {
+  it('averages every stride-th texel', () => {
+    const a = Uint8Array.from([0, 9, 0, 9])
+    const b = Uint8Array.from([4, 0, 8, 0])
+    expect(sampledMae(a, b, 2)).toBe(6)
+    expect(sampledMae(a, b, 1)).toBe(7.5)
+  })
+
+  it('answers 0 for empty frames', () => {
+    expect(sampledMae(new Uint8Array(0), new Uint8Array(0))).toBe(0)
   })
 })

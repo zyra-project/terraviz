@@ -76,7 +76,8 @@ export interface HlsRendition {
    * the typical visually-transparent range for VOD. */
   crf: number
   /** Suggested max bitrate in kbps. Caps the encoder's rate
-   * decisions for ABR ladder predictability. */
+   * decisions for ABR ladder predictability. Ignored (no
+   * `-maxrate`/`-bufsize`) when `uncapped` is set. */
   maxBitrateKbps: number
   /** Force a keyframe (an IDR) every this many output frames, from
    *  frame 0, on top of the GOP's own. A volume atlas spanning several
@@ -84,6 +85,27 @@ export interface HlsRendition {
    *  to any timestep decodes from its own start. Unset everywhere else,
    *  which leaves every existing encode's argv as it was. */
   keyframeInterval?: number
+  /** The GOP in output frames, in place of `segmentSeconds × 30`. A
+   *  volume atlas sets it to a multiple of `keyframeInterval`, so the
+   *  GOP's own keyframes never fall between two forced ones. */
+  gopFrames?: number
+  /** Encode at CRF alone, with no rate cap. A cap that binds moves
+   *  values, which a data rung read back as numbers cannot take; the
+   *  volume atlas runs uncapped and checks what it decodes to. */
+  uncapped?: boolean
+  /** Hold the input frames to 30 fps in the filter graph (`fps=30`)
+   *  rather than by the output's `-r 30`. ffmpeg 4.4's output-side
+   *  duplication holds the first frame one copy short and puts every
+   *  later frame one output frame early, which the volume atlas, whose
+   *  keyframes and whose timesteps are counted in output frames,
+   *  cannot take; the filter holds every frame the same number of
+   *  copies on 4.4 and 6.1 alike. */
+  holdInGraph?: boolean
+  /** Clear the colour primaries, transfer and matrix the input
+   *  carries (`setparams`), so the stream is untagged as the data
+   *  path's contract requires. ffmpeg 6 turns a PNG's `gAMA` or `sRGB`
+   *  chunk into stream tags; 4.4 does not, so this is a no-op there. */
+  clearColourTags?: boolean
 }
 
 /**
@@ -137,13 +159,26 @@ export function volumeAtlasRendition(frame: { width: number; height: number }, k
   if (frame.width !== frame.height * 2) {
     throw new Error(`volumeAtlasRendition: a rung is 2:1, and ${frame.width}x${frame.height} is not`)
   }
-  const maxBitrateKbps = Math.round(DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * (frame.width * frame.height) / (4096 * 2048))
+  const defaultGop = DEFAULT_SEGMENT_SECONDS * OUTPUT_FRAME_RATE
   return {
     height: frame.height,
     crf: VOLUME_ATLAS_CRF,
-    maxBitrateKbps,
-    ...(keyframeInterval != null ? { keyframeInterval } : {}),
+    // Not applied (`uncapped`); kept as the 2D data rung's, scaled by
+    // pixels, for the master playlist's BANDWIDTH hint and the log.
+    maxBitrateKbps: Math.round(DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * (frame.width * frame.height) / (4096 * 2048)),
+    uncapped: true,
+    holdInGraph: true,
+    clearColourTags: true,
+    ...(keyframeInterval != null
+      ? { keyframeInterval, gopFrames: keyframeInterval * Math.max(1, Math.floor(defaultGop / keyframeInterval)) }
+      : {}),
   }
+}
+
+/** The HLS segment length, in seconds, for a rendition's GOP: one GOP
+ *  a segment, so a segment always starts on a keyframe. */
+export function segmentSecondsFor(rendition: HlsRendition): number {
+  return rendition.gopFrames != null ? rendition.gopFrames / OUTPUT_FRAME_RATE : DEFAULT_SEGMENT_SECONDS
 }
 
 export const DEFAULT_SEGMENT_SECONDS = 6
@@ -293,7 +328,9 @@ export function buildFfmpegArgs(
   for (let i = 0; i < renditions.length; i++) {
     const r = renditions[i]
     const width = r.height * 2
-    filterParts.push(`[s${i}]scale=${width}:${r.height}${scaleFlags}[v${i}]`)
+    const hold = r.holdInGraph ? `,fps=${OUTPUT_FRAME_RATE}` : ''
+    const untag = r.clearColourTags ? ',setparams=color_primaries=unknown:color_trc=unknown:colorspace=unknown' : ''
+    filterParts.push(`[s${i}]scale=${width}:${r.height}${scaleFlags}${hold}${untag}[v${i}]`)
   }
   const filterComplex = filterParts.join(';')
 
@@ -372,9 +409,11 @@ export function buildFfmpegArgs(
     // what this function now emits.
     args.push(`-preset:v:${i}`, 'slow')
     args.push(`-crf:v:${i}`, String(r.crf))
-    args.push(`-maxrate:v:${i}`, `${r.maxBitrateKbps}k`)
-    // bufsize ~ 2x maxrate is the standard CBR-ish recommendation.
-    args.push(`-bufsize:v:${i}`, `${r.maxBitrateKbps * 2}k`)
+    if (!r.uncapped) {
+      args.push(`-maxrate:v:${i}`, `${r.maxBitrateKbps}k`)
+      // bufsize ~ 2x maxrate is the standard CBR-ish recommendation.
+      args.push(`-bufsize:v:${i}`, `${r.maxBitrateKbps * 2}k`)
+    }
     // Force 30 fps output across every rendition. The tour
     // engine's `frameRate` task in `src/services/tourEngine.ts`
     // hard-codes 30 as the assumed source rate when computing
@@ -388,8 +427,9 @@ export function buildFfmpegArgs(
     // `-keyint_min` / `-g` math (segmentSeconds × 30) below is
     // now correct by construction rather than by assumption.
     args.push(`-r:v:${i}`, String(OUTPUT_FRAME_RATE))
-    args.push(`-keyint_min:v:${i}`, String(segmentSeconds * OUTPUT_FRAME_RATE))
-    args.push(`-g:v:${i}`, String(segmentSeconds * OUTPUT_FRAME_RATE))
+    const gop = r.gopFrames ?? segmentSeconds * OUTPUT_FRAME_RATE
+    args.push(`-keyint_min:v:${i}`, String(gop))
+    args.push(`-g:v:${i}`, String(gop))
     args.push(`-sc_threshold:v:${i}`, '0')
     if (r.keyframeInterval != null) {
       // `n` counts output frames, held copies included, so frame 0 of
