@@ -240,7 +240,7 @@ If you turn Research mode on, we additionally record:
   ever storing what you actually typed) plus the length and result
   count
 - In VR / AR: gesture types (drag, pinch, zoom, flick) and
-  magnitudes. Also each press of a button on the floating control
+  magnitudes. Also presses of a button on the floating control
   panel, or on a 3D volume's controls above it, but not which button.
   A press on a data notice, a note the site's operator attaches to
   some datasets, to open it, turn its pages or close it, is counted
@@ -398,20 +398,23 @@ browser until you set **Hands-free** back to Off: each time you open
 Terraviz after that, the microphone turns on as the app loads, whether
 or not the Orbit panel is open. Orbit speaks
 its replies only if you turn on **Speak replies aloud** or tap a
-reply's speaker button. After a spoken reply, it may also name a data
-notice under the reply and say where its full text is. With **Speak replies
-aloud** on, it also reads a data notice's full text when you open the
-notice under a reply.
+reply's speaker button. After a spoken reply, it may also name the
+data notices under the reply and say where their full text is. With
+**Speak replies aloud** on, it also reads a data notice's full text
+when you open the notice under a reply.
 
 What you say is turned into text, and that text becomes your Orbit
 message, handled like a typed one (see above), except that it is sent
 as soon as Orbit has it, without waiting for you to press Send. In
-open mic, that can include what other people nearby said. If
-**Hands-free** is off and the microphone button is still listening when
-you tap a reply's speaker button, listening stops. So does opening a data notice
-under a reply, when Orbit reads it aloud (see above). The text so far
-then waits in the message box instead of being sent. **Our service does not store recordings of your voice**,
-and we use audio only to produce the text.
+open mic, that can include what other people nearby said. With
+**Hands-free** off, or while the Hands-free mode you chose is not
+running, the microphone button listens for one message at a time. If
+it is listening when you tap a reply's speaker button, listening stops.
+So does opening a data notice under a reply, when Orbit reads it aloud
+(see above). What you said up to then is still turned into text, which
+waits in the message box instead of being sent. **Our service does not
+store recordings of your voice**, and we use audio only to produce the
+text.
 
 Where your voice goes depends on the **Voice engine** setting:
 
