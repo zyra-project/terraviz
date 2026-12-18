@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { globeClipMatrix, marchImageLayout, multiply4, shellScreenBounds } from './vrVolume'
+import { globeClipMatrix, globeFrameRay, marchImageLayout, multiply4, readableGlobeRay, shellScreenBounds } from './vrVolume'
 import { pixelRays } from './volumePass'
 
 const RADIUS = 0.5
@@ -149,6 +149,67 @@ describe('globeClipMatrix', () => {
     expect(Math.hypot(...cross) / (Math.hypot(...d) * Math.hypot(...to))).toBeLessThan(1e-9)
     // And forward along it, not behind the eye.
     expect(d[0] * to[0] + d[1] * to[1] + d[2] * to[2]).toBeGreaterThan(0)
+  })
+})
+
+describe('globeFrameRay', () => {
+  it("takes a ray in the scene to the globe's frame, where the march drew it", () => {
+    const globe = placedGlobe()
+    const camera = eye()
+    const rays = pixelRays(globeClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, globe.matrixWorld.elements, RADIUS))!
+    // From the eye toward smoke 12 km up over 38°N 105°W at ×50, in the
+    // scene: the sphere's point, which puts longitude 0 on +x and 90°E
+    // on −z, out to the smoke and through the globe's world matrix.
+    const lift = 1 + (12 * 50) / 6371
+    const la = (38 * Math.PI) / 180
+    const lo = (-105 * Math.PI) / 180
+    const smoke = globe.localToWorld(new THREE.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo)).multiplyScalar(RADIUS * lift))
+    const d = smoke.clone().sub(camera.position)
+    const ray = globeFrameRay(globe.matrixWorld.elements, RADIUS, [camera.position.x, camera.position.y, camera.position.z], [d.x, d.y, d.z])
+    expect(ray).not.toBeNull()
+    // It starts where the march puts the eye...
+    for (let k = 0; k < 3; k++) expect(ray!.origin[k]).toBeCloseTo(rays.eye[k], 9)
+    // ...and runs through the same latitude and longitude at that height.
+    const p = mapLibrePoint(38, -105).map(c => c * lift)
+    const to = [0, 1, 2].map(k => p[k] - ray!.origin[k])
+    const dir = ray!.direction
+    const cross = [
+      dir[1] * to[2] - dir[2] * to[1],
+      dir[2] * to[0] - dir[0] * to[2],
+      dir[0] * to[1] - dir[1] * to[0],
+    ]
+    expect(Math.hypot(...cross) / (Math.hypot(...dir) * Math.hypot(...to))).toBeLessThan(1e-6)
+    expect(dir[0] * to[0] + dir[1] * to[1] + dir[2] * to[2]).toBeGreaterThan(0)
+  })
+
+  it('has no ray for a globe scaled to nothing', () => {
+    const globe = placedGlobe()
+    globe.scale.setScalar(0)
+    globe.updateMatrixWorld(true)
+    expect(globeFrameRay(globe.matrixWorld.elements, RADIUS, [0, 1.6, 0], [0, 0, -1])).toBeNull()
+  })
+})
+
+describe('readableGlobeRay', () => {
+  it('reads from outside the Earth, the shell included, and not from inside it', () => {
+    const globe = placedGlobe()
+    const world = globe.matrixWorld.elements
+    const centre = globe.position
+    // The globe's sphere is 0.85 m across the scene at 1.7×.
+    const r = RADIUS * 1.7
+    const from = (k: number): [number, number, number] => [centre.x, centre.y, centre.z + k * r]
+    const toCentre: [number, number, number] = [0, 0, -1]
+    // In front of the globe, and in the smoke just over its surface.
+    expect(readableGlobeRay(world, RADIUS, from(1.5), toCentre)).toEqual(globeFrameRay(world, RADIUS, from(1.5), toCentre))
+    expect(readableGlobeRay(world, RADIUS, from(1.01), toCentre)).not.toBeNull()
+    // A controller reached into the planet: refused aimed in, toward the
+    // far side, and aimed back out through the near side alike.
+    expect(readableGlobeRay(world, RADIUS, from(0.74), toCentre)).toBeNull()
+    expect(readableGlobeRay(world, RADIUS, from(0.74), [0, 0, 1])).toBeNull()
+    // And a globe scaled to nothing, as `globeFrameRay`.
+    globe.scale.setScalar(0)
+    globe.updateMatrixWorld(true)
+    expect(readableGlobeRay(globe.matrixWorld.elements, RADIUS, from(1.5), toCentre)).toBeNull()
   })
 })
 

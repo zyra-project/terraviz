@@ -239,6 +239,29 @@ export interface VrInteractionHandle {
    */
   globeHoverUv(): { x: number; y: number } | null
   /**
+   * The world-space rays of the controllers whose ray ends on no panel:
+   * on the primary globe, or on nothing at all, since a volume's smoke
+   * stands off the globe's surface and past its limb, where a ray meets
+   * no mesh. What the volume readout reads along (Phase 3d,
+   * `docs/VOLUMETRIC_DATA_PLAN.md` Part 5). In controller order, as
+   * `globeHoverUv` takes them, and as of the last `update`. A controller
+   * that is not tracked, or whose ray ends on a panel (which draws over
+   * the smoke) or on a secondary globe, has none. The rays are the
+   * handle's own and are overwritten by the next `update`.
+   */
+  openRays(): readonly THREE.Ray[]
+  /**
+   * The primary globe's point (mesh UV) where the first of `openRays`
+   * that ends on it does, or null where none does, as of the last
+   * `update`. While a volume is drawn the surface's readout reads here
+   * rather than at `globeHoverUv`, so it follows the rays the volume's
+   * reads along: not through a panel the ray's dot is on (the HUD's
+   * open middle, which a press passes through), nor on a secondary
+   * globe. The point is the handle's own, overwritten by the next
+   * `update`.
+   */
+  openGlobeUv(): { x: number; y: number } | null
+  /**
    * Whether the viewer has hold of the globe: a grab, a pinch, or a
    * thumbstick zoom. Not a spin coasting from one, which nobody is
    * holding. The host's fly-tos give way while this is true, checked
@@ -541,8 +564,11 @@ export function createVrInteraction(
   /** Per-controller "ray is currently on the browse panel" — drives thumbstick scroll. */
   const rayOnBrowse: boolean[] = [false, false]
   /** Per-controller: the half of the volume strip its ray is on, if
-   *  any — the thumbstick then steps that half (`vrVolumeStrip.ts`). */
-  const rayOnVolume: Array<VrVolumeControlGroup | null> = [null, null]
+   *  any — the thumbstick then steps that half (`vrVolumeStrip.ts`) —
+   *  or `'none'` on the strip's reading bar, where it does nothing:
+   *  not a zoom of the globe the bar hides, nor a step of a half the
+   *  ray is not on. */
+  const rayOnVolume: Array<VrVolumeControlGroup | 'none' | null> = [null, null]
   /** Per-controller: when its thumbstick last stepped the volume, and
    *  which way, so a held stick repeats at `VOLUME_STEP_REPEAT_MS` and
    *  a stick back at rest re-arms at once. */
@@ -550,10 +576,11 @@ export function createVrInteraction(
   const volumeStepDir: number[] = [0, 0]
   /** Per-controller: what its thumbstick's push is for, decided when the
    *  stick leaves rest and kept until it returns: a half of the volume
-   *  strip, a scroll of the browse panel, or a zoom. A ray that drifts
-   *  onto the strip mid-zoom must not step the volume, nor one that
-   *  slips off it mid-step zoom the globe; null at rest. */
-  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | null> = [null, null]
+   *  strip, a scroll of the browse panel, a zoom, or nothing (on the
+   *  strip's reading bar). A ray that drifts onto the strip mid-zoom
+   *  must not step the volume, nor one that slips off it mid-step zoom
+   *  the globe; null at rest. */
+  const stickPush: Array<VrVolumeControlGroup | 'browse' | 'zoom' | 'none' | null> = [null, null]
   /** A controller's thumbstick's Y, as Quest controllers report it. */
   const stickY = (i: number) => {
     const gp = inputSources[i]?.gamepad
@@ -709,7 +736,7 @@ export function createVrInteraction(
     const volumeTargets = ctx.hud.volumeTargets()
     const volumeHit = volumeTargets.length > 0 ? raycaster.intersectObjects(volumeTargets, false)[0] : undefined
     if (volumeHit) {
-      const action = volumeHit.uv ? ctx.hud.hitTestVolume({ x: volumeHit.uv.x, y: volumeHit.uv.y }) : null
+      const action = ctx.hud.hitTestVolume(volumeHit)
       return action ? { kind: 'hud', action } : null
     }
 
@@ -1517,8 +1544,16 @@ export function createVrInteraction(
    * if something unexpectedly goes persistent.
    */
   let rayVisualErrorLogged = false
-  /** The rays' points on the volume strip, refilled each frame. */
-  const volumeHover: THREE.Vector2[] = []
+  /** The rays' hits on the volume strip, refilled each frame. */
+  const volumeHover: THREE.Intersection[] = []
+  /** Each controller's ray as the last frame aimed it, and the ones of
+   *  them that end on no panel (`openRays`), refilled each frame. */
+  const aimedRays = [new THREE_.Ray(), new THREE_.Ray()]
+  const openRays: THREE.Ray[] = []
+  /** The primary globe's point (UV) under the first open ray that ends
+   *  on it (`openGlobeUv`), and each controller's own to copy it into. */
+  const openUvs = [new THREE_.Vector2(), new THREE_.Vector2()]
+  let openUv: THREE.Vector2 | null = null
   /** Fill `rayTargets` with every surface a ray can end on this frame,
    *  and return the volume strip's, which `aimRay` needs apart. */
   function collectRayTargets(): readonly THREE.Mesh[] {
@@ -1568,10 +1603,10 @@ export function createVrInteraction(
   /**
    * Cast controller `i`'s ray against `rayTargets` (`collectRayTargets`)
    * and set what it is on for the thumbstick (`rayOnBrowse`,
-   * `rayOnVolume`); returns the hit its dot shows, and the point on the
-   * volume strip if it is on it.
+   * `rayOnVolume`); returns the hit its dot shows, and its hit on the
+   * volume strip or the strip's reading bar if it is on either.
    */
-  function aimRay(i: number, volumeTargets: readonly THREE.Mesh[]): { shown: THREE.Intersection | undefined; volumeUv: THREE.Vector2 | undefined } {
+  function aimRay(i: number, volumeTargets: readonly THREE.Mesh[]): { shown: THREE.Intersection | undefined; onVolume: THREE.Intersection | undefined } {
     setRaycasterFromController(controllers[i])
     // Closest hit across all interactive surfaces wins for the
     // ray-dot position + line length.
@@ -1629,17 +1664,28 @@ export function createVrInteraction(
     }
     rayOnBrowse[i] = onBrowse
     // The volume strip takes the thumbstick for the half the ray is on.
-    const volumeUv = onVolume?.uv
-    rayOnVolume[i] = volumeUv ? ctx.hud.volumeGroupAt({ x: volumeUv.x, y: volumeUv.y }) : null
-    return { shown, volumeUv }
+    rayOnVolume[i] = onVolume ? ctx.hud.volumeGroupAt(onVolume) ?? 'none' : null
+    return { shown, onVolume }
   }
 
   function updateRayVisuals(): void {
+    // Emptied first, so a frame whose raycast throws leaves no stale ray.
+    openRays.length = 0
+    openUv = null
     const volumeTargets = collectRayTargets()
-    // The points on the volume strip under the rays, for its hover.
+    // The rays' hits on the volume strip, for its hover.
     volumeHover.length = 0
     for (let i = 0; i < 2; i++) {
-      const { shown, volumeUv } = aimRay(i, volumeTargets)
+      const { shown, onVolume } = aimRay(i, volumeTargets)
+      // `visible` is three's: false for a controller with no pose, whose
+      // ray is cast from the last pose it had, so it reads nothing and
+      // aims at nothing on the strip.
+      const posed = controllers[i].visible
+      // A ray on the primary globe, or on nothing, may be on its smoke.
+      if (posed && (!shown || shown.object === ctx.globe)) {
+        openRays.push(aimedRays[i].copy(raycaster.ray))
+        if (!openUv && shown?.uv) openUv = openUvs[i].copy(shown.uv)
+      }
       if (shown?.point) {
         const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
@@ -1651,7 +1697,8 @@ export function createVrInteraction(
         rayLines[i].scale.z = 1
         dots[i].visible = false
       }
-      if (volumeUv) volumeHover.push(volumeUv)
+      // Else a lost controller left on the bar holds its reading up forever.
+      if (posed && onVolume) volumeHover.push(onVolume)
     }
     // The button a press would hit, lit, for each ray: either hand can
     // press, and a collider is wider than the box it lights.
@@ -1695,6 +1742,7 @@ export function createVrInteraction(
         } catch { /* last frame's target stands */ }
       }
       const push = (stickPush[i] ??= rayOnVolume[i] ?? (rayOnBrowse[i] ? 'browse' : 'zoom'))
+      if (push === 'none') continue
       if (push === 'browse') {
         // The browse panel takes the Y axis to scroll instead of zoom.
         if (rayOnBrowse[i] && Math.abs(y) > Math.abs(scrollAxis)) scrollAxis = y
@@ -1772,6 +1820,14 @@ export function createVrInteraction(
 
     endCoast() {
       if (rotationMode.kind === 'inertia') rotationMode = { kind: 'idle' }
+    },
+
+    openRays() {
+      return openRays
+    },
+
+    openGlobeUv() {
+      return openUv
     },
 
     globeHoverUv() {

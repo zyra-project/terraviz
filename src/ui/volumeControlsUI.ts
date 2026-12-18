@@ -111,33 +111,38 @@ export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeigh
 /**
  * The pointer readout over a volume (`docs/VOLUMETRIC_DATA_PLAN.md`
  * Part 6): the reported voxel's place (`coords`, already formatted),
- * its level's height above ground, then its value as the 2D readout
- * words one. The height is rounded to the metre before the unit is
- * chosen, so 999.6 m reads 1 km rather than 1,000 m. Below a kilometre
- * in metres, since the low levels are a hundred metres or so apart and
- * a tenth of a kilometre would merge them; above it to two decimals, so
- * a level at 1,250 m is named as itself. A level at the ground (one
- * that rounds to 0 m) reads "near the ground", with no hedge, since the
- * ground's own height is not in doubt; otherwise "about" when the
- * heights came from a standard atmosphere rather than the model's own.
- * A lowest level above the ground is named by its height like any
- * other.
+ * its level's height above ground (`formatVolumeLevel`), then its value
+ * as the 2D readout words one.
  */
 export function formatVolumeReading(
   pick: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'>,
   coords: string,
 ): string {
+  return t('volume.readout.reading', { coords, level: formatVolumeLevel(pick), value: formatProbeReading(pick.reading) })
+}
+
+/**
+ * The height of a reading's level above ground, as the readout says it,
+ * and as the VR HUD shows it on a line of its own under the value
+ * (Part 5, Phase 3d). The height is rounded to the metre before the unit
+ * is chosen, so 999.6 m reads 1 km rather than 1,000 m. Below a
+ * kilometre in metres, since the low levels are a hundred metres or so
+ * apart and a tenth of a kilometre would merge them; above it to two
+ * decimals, so a level at 1,250 m is named as itself. A level at the
+ * ground (one that rounds to 0 m) reads "near the ground", with no
+ * hedge, since the ground's own height is not in doubt; otherwise
+ * "about" when the heights came from a standard atmosphere rather than
+ * the model's own. A lowest level above the ground is named by its
+ * height like any other.
+ */
+export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximate'>): string {
   const m = Math.round(pick.heightM)
-  let level: string
-  if (m === 0) {
-    level = t('volume.readout.ground')
-  } else if (m < 1000) {
-    level = t(pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM', { height: formatNumber(m) })
-  } else {
-    const height = formatNumber(m / 1000, { maximumFractionDigits: 2 })
-    level = t(pick.approximate ? 'volume.readout.heightKmAbout' : 'volume.readout.heightKm', { height })
+  if (m === 0) return t('volume.readout.ground')
+  if (m < 1000) {
+    return t(pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM', { height: formatNumber(m) })
   }
-  return t('volume.readout.reading', { coords, level, value: formatProbeReading(pick.reading) })
+  const height = formatNumber(m / 1000, { maximumFractionDigits: 2 })
+  return t(pick.approximate ? 'volume.readout.heightKmAbout' : 'volume.readout.heightKm', { height })
 }
 
 /**

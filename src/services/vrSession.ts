@@ -54,7 +54,8 @@ import {
 import type { VolumeBox } from '../types/volume-layout'
 import type { VrVolumeHandle, VrVolumeOptions, VrVolumeSource } from './vrVolume'
 import type { VrFrameStatsHandle } from './vrFrameStats'
-import { isVolumeControl, steppedVolumeView, type VrVolumeStripState } from './vrVolumeStrip'
+import { isVolumeControl, steppedVolumeView, type VrVolumeReadout, type VrVolumeStripState } from './vrVolumeStrip'
+import { NOTHING_HELD, probeVolume, type HeldVolumeReadout, type VrVolumePicker } from './vrVolumeReadout'
 import type { VolumeView } from './volumeView'
 import { createVrPlacement, liftedPlacementPosition, type VrPlacementHandle } from './vrPlacement'
 import {
@@ -94,9 +95,25 @@ import {
  */
 const VR_PROBE_INTERVAL_MS = 100
 
+/** What the probe last read for the HUD: the surface's value, for the
+ *  title's column, and while a 3D volume is drawn on the primary globe,
+ *  what its reading bar shows (Phase 3d). The surface's is null while a
+ *  ray reads the volume. */
+interface VrProbe {
+  readout: string | null
+  volume: VrVolumeReadout | null
+}
+const NO_PROBE: VrProbe = { readout: null, volume: null }
+
 /** -1, not 0: the XR clock legitimately reads 0 on the first frame. */
 let vrProbeLastAt = -1
-let vrProbeLastValue: string | null = null
+let vrProbeLast: VrProbe = NO_PROBE
+/** The volume's reading as the bar holds it (`holdVolumeReadout`). */
+let vrVolumeHeld: HeldVolumeReadout = NOTHING_HELD
+/** Whether the last read had a volume to read. */
+let vrProbeHadVolume = false
+/** A volume pick that threw is logged once a session. */
+let vrVolumePickLogged = false
 
 /** How often the HUD reads the notices on the globes, at most, while
  *  the primary dataset stays the same: reading them allocates, and
@@ -150,7 +167,10 @@ function resetHudNotices(): void {
 /** Forget the cached reading so a new session starts clean. */
 function resetVrProbe(): void {
   vrProbeLastAt = -1
-  vrProbeLastValue = null
+  vrProbeLast = NO_PROBE
+  vrVolumeHeld = NOTHING_HELD
+  vrProbeHadVolume = false
+  vrVolumePickLogged = false
 }
 
 /**
@@ -166,13 +186,44 @@ function readVrProbe(
   interaction: VrInteractionHandle,
   ctx: VrSessionContext,
   now: number,
-): string | null {
-  if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS) {
-    return vrProbeLastValue
+  volume: VrVolumePicker | null,
+  keepReading: boolean,
+  onVolumePick?: (ms: number) => void,
+): VrProbe {
+  // At once when a volume comes or goes, so its bar is never drawn
+  // empty, nor kept on the last one's reading, until the next tick.
+  if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS && (volume !== null) === vrProbeHadVolume) {
+    return vrProbeLast
   }
   vrProbeLastAt = now
-  vrProbeLastValue = sampleVrProbe(interaction, ctx)
-  return vrProbeLastValue
+  vrProbeHadVolume = volume !== null
+  if (!volume) {
+    vrVolumeHeld = NOTHING_HELD
+    const readout = sampleVrProbe(ctx, interaction.globeHoverUv())
+    vrProbeLast = readout ? { readout, volume: null } : NO_PROBE
+    return vrProbeLast
+  }
+  // Over a volume drawn on the primary globe, its reading comes first,
+  // as the flat globe's readout tries the volume before the surface:
+  // where the ray is on the smoke, the surface under it is not what it
+  // points at. Both read along the same rays, the ones that end on no
+  // panel (`openRays`, `openGlobeUv`).
+  const rays = interaction.openRays()
+  const start = rays.length > 0 && onVolumePick ? performance.now() : 0
+  const probe = probeVolume(vrVolumeHeld, rays, volume, now, (e) => {
+    if (vrVolumePickLogged) return
+    vrVolumePickLogged = true
+    logger.warn('[VR] volume readout failed (further failures not logged):', e)
+  }, keepReading)
+  if (start) onVolumePick?.(performance.now() - start)
+  vrVolumeHeld = probe.held
+  vrProbeLast = {
+    // Not while the bar shows a reading, held or not: two numbers from
+    // two layers, in one face and colour, would not say which is which.
+    readout: probe.showing ? null : sampleVrProbe(ctx, interaction.openGlobeUv()),
+    volume: probe.bar,
+  }
+  return vrProbeLast
 }
 
 /**
@@ -188,13 +239,12 @@ function readVrProbe(
  * would be 32 MB.
  */
 function sampleVrProbe(
-  interaction: VrInteractionHandle,
   ctx: VrSessionContext,
+  uv: { x: number; y: number } | null,
 ): string | null {
+  if (!uv) return null
   const spec = ctx.getDatasetTexture()
   if (!spec?.options?.colorScale) return null
-  const uv = interaction.globeHoverUv()
-  if (!uv) return null
   const sampler = getSharedLumaSampler()
   if (!sampler) return null
   const source = spec.element
@@ -1632,6 +1682,17 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       }
     }
 
+    // The value under a controller's ray: the volume's, where one is
+    // drawn on the primary globe and a ray is on it, else the surface's.
+    const probe = readVrProbe(
+      active.interaction,
+      ctx,
+      now,
+      volumeShown ? volume : null,
+      active.hud.volumeReadingAimed(),
+      frameStats ? (ms) => frameStats?.notePick(ms) : undefined,
+    )
+
     // HUD reflects the latest app state every frame. setState is
     // internally debounced — it only redraws when a field changes.
     active.hud.setState({
@@ -1642,7 +1703,8 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       panelCount,
       primaryIndex: ctx.getPrimaryIndex(),
       browseOpen: active.browse.isVisible(),
-      probeReadout: readVrProbe(active.interaction, ctx, now),
+      probeReadout: probe.readout,
+      volumeReadout: probe.volume,
       notice: loadingHandover.dataMissing ? dataNotLoadedNotice : null,
       dataNotices: hudNoticeEntries(ctx, panelCount, now),
       volume: volumeShown ? primaryVolume.strip : null,

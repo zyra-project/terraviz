@@ -275,9 +275,31 @@ export function pickVolumeRay(
   // Outside the frame was never drawn: a touch that left the canvas
   // still reports a point.
   if (!(Math.abs(ndcX) <= 1) || !(Math.abs(ndcY) <= 1)) return null
+  const direction = [0, 1, 2].map(i => rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]) as Vec3
+  return pickVolumeAlong(rays.eye, direction, volume, view, read, maxTexels)
+}
+
+/**
+ * The readout along one ray, from `origin` toward `direction` (of any
+ * length) in MapLibre's globe frame: what `pickVolumeRay` reads for a
+ * pixel's ray, and what the VR controller's ray reads directly
+ * (`vrVolume.ts`, Phase 3d), with the same rules. The ray starts at
+ * `origin`, so smoke behind it is not read. A direction of no length, or
+ * a point or direction that is not finite, reads nothing.
+ */
+export function pickVolumeAlong(
+  originMl: Vec3,
+  directionMl: Vec3,
+  volume: Omit<MarchVolume, 'texels'>,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
+  read: (rects: TexelRect[][]) => VolumeTexels | null,
+  maxTexels = VOLUME_PICK_MAX_TEXELS,
+): VolumeReadout {
+  if (!originMl.every(Number.isFinite) || !directionMl.every(Number.isFinite)) return null
+  if (Math.hypot(...directionMl) === 0) return null
   const at = (v: Vec3) => ({ x: v[0], y: v[1], z: v[2] })
-  const origin = at(toMarchFrame(rays.eye))
-  const direction = at(toMarchFrame([0, 1, 2].map(i => rays.d0[i] + ndcX * rays.dx[i] + ndcY * rays.dy[i]) as Vec3))
+  const origin = at(toMarchFrame(originMl))
+  const direction = at(toMarchFrame(directionMl))
   const { layout, scale } = volume
   const lift = floorLift(layout, view.terrainExaggeration)
   const liftM = lift ? (lift.max * EARTH_RADIUS_M) / view.exaggeration : 0
@@ -361,6 +383,12 @@ void main() {
   vec3 d = uVolumeRay0 + vNdc.x * uVolumeRayX + vNdc.y * uVolumeRayY;
   fragColor = volumeMarch(uVolumeEye, d, volumeJitter(gl_FragCoord.xy));
 }`
+
+/** What the pass last drew with, which its readout reads by. */
+interface DrawnFrame {
+  rays: PixelRays
+  view: VolumeView & { terrainExaggeration: number }
+}
 
 /** The texture units the pass samples on; the layer's later passes bind their own. */
 const UNITS = { uVolume: 0, uVolumeLut: 1, uVolumeLevelLut: 2 } as const satisfies Record<keyof typeof VOLUME_SAMPLER_TYPES, number>
@@ -469,7 +497,7 @@ export class VolumePass {
   /** The rays and view of the frame last drawn, which the readout reads
    *  by: `null` once a frame draws no volume. The view is the one drawn,
    *  terrain included, not one set since and not yet drawn. */
-  private drawn: { rays: PixelRays; view: VolumeView & { terrainExaggeration: number } } | null = null
+  private drawn: DrawnFrame | null = null
 
   /** Build the pass on `gl`, compiling its program now, or finishing
    *  one `beginVolumeProgram` started (`compile`). */
@@ -655,13 +683,37 @@ export class VolumePass {
    * anew costs one `readPixels`.
    */
   pick(ndcX: number, ndcY: number): VolumeReadout {
+    return this.pickWith((volume, rays, view, read) => pickVolumeRay(rays, ndcX, ndcY, volume, view, read))
+  }
+
+  /**
+   * The readout along a ray from `origin` toward `direction` in
+   * MapLibre's globe frame (`pickVolumeAlong`), by the view the last
+   * frame was drawn with: the VR controller's ray (Phase 3d), which is
+   * no eye's pixel. `null` where nothing is drawn, as `pick`.
+   */
+  pickAlong(origin: Vec3, direction: Vec3): VolumeReadout {
+    return this.pickWith((volume, _rays, view, read) => pickVolumeAlong(origin, direction, volume, view, read))
+  }
+
+  /** The readout's common half: what the frame last drawn hands either
+   *  kind of ray, its rays and the view it was drawn with, read from
+   *  the timestep shown. */
+  private pickWith(
+    readout: (
+      volume: Omit<MarchVolume, 'texels'>,
+      rays: PixelRays,
+      view: DrawnFrame['view'],
+      read: (rects: TexelRect[][]) => VolumeTexels | null,
+    ) => VolumeReadout,
+  ): VolumeReadout {
     const { atlas, spec, drawn, lutBytes, levelLutValues: levelLut } = this
     if (!atlas || !spec || !drawn || !lutBytes || !levelLut || this.failed) return null
     // A lost context shows nothing; on a live one a read that fails is a
     // volume on screen the readout could not read.
     if (this.gl.isContextLost()) return null
     const volume = { layout: spec.layout, scale: spec.scale, lut: lutBytes, levelLut }
-    return pickVolumeRay(drawn.rays, ndcX, ndcY, volume, drawn.view, (rects) => atlas.readShown(rects))
+    return readout(volume, drawn.rays, drawn.view, (rects) => atlas.readShown(rects))
   }
 
   private release(): void {

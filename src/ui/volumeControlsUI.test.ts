@@ -8,6 +8,7 @@ import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
 import { steppedVolumeView, VOLUME_HEIGHT_STOPS, VOLUME_OPACITY_STOPS } from '../services/vrVolumeStrip'
 import {
   closeVolumeControls,
+  formatVolumeLevel,
   formatVolumeReading,
   formatVolumeUnread,
   isVolumeControlsOpen,
@@ -605,6 +606,12 @@ describe('the readout over a volume', () => {
 
   it('says when a volume is drawn but could not be read, with no place', () => {
     expect(formatVolumeUnread()).toBe('3D value not available here')
+  })
+
+  it('gives the height alone, as the headset shows it under the value', () => {
+    expect(formatVolumeLevel({ heightM: 1250, approximate: false })).toBe('1.25 km above ground')
+    expect(formatVolumeLevel({ heightM: 500, approximate: true })).toBe('about 500 m above ground')
+    expect(formatVolumeLevel({ heightM: 0.4, approximate: true })).toBe('near the ground')
   })
 })
 

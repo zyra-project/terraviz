@@ -9,7 +9,9 @@
  * 95th percentile of the session's frame intervals over the last two
  * seconds, the frame rate they deliver and how many ran long, and, while a volume shows, its
  * march's size and steps and the GPU time the march took where the
- * browser offers `EXT_disjoint_timer_query_webgl2`.
+ * browser offers `EXT_disjoint_timer_query_webgl2`, and how long the
+ * controller ray's readout took on the CPU (Phase 3d), whose new
+ * rectangles are each a synchronous `readPixels` inside the frame.
  *
  * Frame intervals come from the XR frame clock, as the march page's did,
  * so the two measure the same thing: a frame that misses the display's
@@ -29,7 +31,9 @@ const WINDOW = 180
 const REDRAW_MS = 500
 
 const CANVAS_W = 512
-const CANVAS_H = 160
+const CANVAS_H = 196
+/** Readout picks kept: two seconds at the probe's 10 Hz. */
+const PICK_WINDOW = 20
 const WIDTH_M = 0.3
 
 /** The median and 95th percentile of `values`, or `null` for none. */
@@ -73,6 +77,9 @@ export interface VrFrameStatsHandle {
   endMarch(): void
   /** The march this frame, or `null` with no volume drawn. */
   setMarch(info: VrMarchInfo | null): void
+  /** How long a readout along the controllers' rays took, ms, wall
+   *  clock: the CPU march and any `readPixels` it waited on. */
+  notePick(ms: number): void
   dispose(): void
 }
 
@@ -93,6 +100,7 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null
   const intervals: number[] = []
   const gpu: number[] = []
+  const picks: number[] = []
   const pending: WebGLQuery[] = []
   let query: WebGLQuery | null = null
   let last: number | null = null
@@ -119,6 +127,7 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
     const f = frameSummary(intervals)
     const rate = frameRate(intervals)
     const g = frameSummary(gpu)
+    const pk = frameSummary(picks)
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H)
     ctx.fillStyle = 'rgba(13, 13, 18, 0.85)'
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H)
@@ -131,6 +140,7 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
       rate ? `${rate.fps.toFixed(1)} fps · ${rate.long} long of ${intervals.length}` : '',
       march ? `march ${march.width}x${march.height} · ${march.steps} steps` : 'no volume drawn',
       march ? (timer ? (g ? `march gpu ${g.median.toFixed(2)} ms (p95 ${g.p95.toFixed(2)})` : 'march gpu …') : 'march gpu n/a') : '',
+      march && pk ? `readout ${pk.median.toFixed(2)} ms (max ${Math.max(...picks).toFixed(2)})` : '',
     ]
     lines.forEach((line, i) => ctx.fillText(line, 16, 14 + i * 36))
     texture.needsUpdate = true
@@ -160,7 +170,14 @@ export function createVrFrameStats(THREE_: typeof THREE, gl: WebGL2RenderingCont
     },
     setMarch(info) {
       march = info
-      if (!info) gpu.length = 0
+      if (!info) {
+        gpu.length = 0
+        picks.length = 0
+      }
+    },
+    notePick(ms) {
+      picks.push(ms)
+      if (picks.length > PICK_WINDOW) picks.shift()
     },
     dispose() {
       for (const q of pending) gl.deleteQuery(q)

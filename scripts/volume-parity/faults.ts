@@ -291,8 +291,8 @@ export const PASS_FAULTS: PassFault[] = [
   },
   {
     name: 'the readout\'s camera left in MapLibre\'s frame',
-    find: 'const origin = at(toMarchFrame(rays.eye))',
-    replace: 'const origin = at(rays.eye)',
+    find: 'const origin = at(toMarchFrame(originMl))',
+    replace: 'const origin = at(originMl)',
   },
   {
     name: 'the readout naming the sample, not the voxel',

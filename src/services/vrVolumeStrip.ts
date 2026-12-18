@@ -46,6 +46,24 @@
  * disclosure to an ellipsis. In a right-to-left layout the two halves
  * swap, heights first from the right; each − stays left of its +, as
  * on a number line.
+ *
+ * **The reading** (Phase 3d) has a bar of its own above the controls,
+ * the whole HUD wide: what a controller's ray reads in the smoke
+ * (`vrVolumeReadout.ts`), the value over its level's height, the words
+ * for a value that could not be read, or, while no ray reads anything,
+ * a dimmed hint to point at the smoke. It is always there while the
+ * strip is, so nothing above it moves as a ray crosses the smoke's edge
+ * and the HUD's title keeps its place. Its text is 48 px at the least,
+ * above Meta's 14 sp minimum (0.875 degrees, about 44 px from a standing
+ * eye 1.7 m away) and near its 18 sp comfortable size, at weight 600;
+ * the value is 56 px when it fits, which a reading does across the
+ * bar's 1000 px. The words for a value not read, and the hint, wrap to
+ * a second line before they shrink further; a line that would not fit
+ * even then is narrowed by the canvas rather than cut. The bar takes a
+ * ray as the strip does, so a press on it does nothing rather than grab
+ * a globe hidden behind it, the thumbstick there does nothing either,
+ * and its own ray reads nothing. A ray on the bar keeps the reading up
+ * (`holdVolumeReadout`), since a viewer may point at what they read.
  */
 
 import type * as THREE from 'three'
@@ -123,6 +141,22 @@ export function volumeStripState(view: VolumeView, baseDensityPerKm: number, wor
     opacity: words.opacity,
     enabled: { 'heights-down': can('heights-down'), 'heights-up': can('heights-up'), 'opacity-down': can('opacity-down'), 'opacity-up': can('opacity-up') },
   }
+}
+
+/**
+ * What the reading bar shows (Phase 3d): a cell's value over its level's
+ * height; the flat globe's words for a value that may show but could
+ * not be read (`formatVolumeUnread`); or, while no ray reads anything,
+ * the hint to point at the smoke.
+ */
+export type VrVolumeReadout = { value: string; level: string } | { unavailable: string } | { hint: string }
+
+/** Whether two readings draw the same. */
+export function sameVolumeReadout(a: VrVolumeReadout | null | undefined, b: VrVolumeReadout | null | undefined): boolean {
+  if (!a || !b) return !a === !b
+  if ('value' in a) return 'value' in b && a.value === b.value && a.level === b.level
+  if ('unavailable' in a) return 'unavailable' in b && a.unavailable === b.unavailable
+  return 'hint' in b && a.hint === b.hint
 }
 
 /** The canvas: the HUD's width in pixels, one row of buttons high. */
@@ -331,6 +365,118 @@ function drawVolumeStrip(
   }
 }
 
+/** The reading bar's canvas: the HUD's width, two lines of text high.
+ *  9.4 cm. */
+const READ_H = 160
+/** Its lines' sizes, largest first. The smallest, 48 px, is above
+ *  Meta's 14 sp minimum at the HUD's distance (about 44 px) and near its
+ *  18 sp comfortable size, since the level says where the value is and
+ *  is not a footnote; the value, a number in a fixed pitch, larger. */
+const READ_VALUE_SIZES: readonly number[] = [56, 52, 48]
+const READ_LEVEL_SIZES: readonly number[] = [52, 48]
+/** The words for a value not read, and the hint: one line, or two at
+ *  the smallest size. */
+const READ_PROSE_SIZES: readonly number[] = [52, 48]
+const READ_PAD = 14
+/** Heavier than the strip's words: the canvas is drawn at about twice
+ *  the pixels the headset gives it, and thin strokes fade first. */
+const READ_WEIGHT = 600
+const READ_LINE = 1.15
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+const PROSE = 'system-ui, -apple-system, sans-serif'
+/** The hint: the text colour, dimmed, 6:1 or better on the bar over
+ *  dark space or bright passthrough. */
+const HINT = 'rgba(232, 234, 240, 0.7)'
+
+/**
+ * The largest of `sizes` (pixels, largest first) at which `measure`
+ * finds `text` no wider than `maxWidth`, or the smallest, with `fits`
+ * false, where none is: the caller then wraps or narrows the line
+ * rather than cut it, since the end of a reading is its units or its
+ * height.
+ */
+export function fitReadingLine(
+  measure: (text: string, px: number) => number,
+  text: string,
+  maxWidth: number,
+  sizes: readonly number[],
+): { px: number; fits: boolean } {
+  for (const px of sizes) {
+    if (measure(text, px) <= maxWidth) return { px, fits: true }
+  }
+  return { px: sizes[sizes.length - 1], fits: false }
+}
+
+/**
+ * `text` in at most two lines, broken where the language allows
+ * (`wrapNoticeText`): as many as fit `maxWidth` by `measure`, or, past
+ * two, two as even as the breaks allow, which the caller narrows to the
+ * width. Nothing is dropped.
+ */
+export function readingLines(measure: (text: string) => number, text: string, maxWidth: number): string[] {
+  const shim = { measureText: (t: string) => ({ width: measure(t) }) } as unknown as CanvasRenderingContext2D
+  const lines = wrapNoticeText(shim, text, maxWidth)
+  if (lines.length <= 2) return lines
+  // The narrowest width that wraps it in two, by halving.
+  let lo = maxWidth
+  let hi = measure(text)
+  for (let i = 0; i < 16 && hi - lo > 1; i++) {
+    const mid = (lo + hi) / 2
+    if (wrapNoticeText(shim, text, mid).length <= 2) hi = mid
+    else lo = mid
+  }
+  return wrapNoticeText(shim, text, hi)
+}
+
+/** Draw the reading bar: its lines centred, each at the first size
+ *  that fits. */
+function drawVolumeReading(ctx: CanvasRenderingContext2D, reading: VrVolumeReadout | null, rtl: boolean): void {
+  const w = CANVAS_W
+  const h = READ_H
+  ctx.clearRect(0, 0, w, h)
+  ctx.fillStyle = 'rgba(13, 13, 18, 0.85)'
+  ctx.fillRect(0, 0, w, h)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
+  ctx.lineWidth = 2
+  ctx.strokeRect(1, 1, w - 2, h - 2)
+  if (!reading) return
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ;(ctx as CanvasRenderingContext2D & { direction?: string }).direction = rtl ? 'rtl' : 'ltr'
+  const room = w - 2 * READ_PAD
+  const measureAt = (face: string) => (t: string, px: number) => {
+    ctx.font = `${READ_WEIGHT} ${px}px ${face}`
+    return ctx.measureText(t).width
+  }
+  /** One line at `y`, narrowed rather than cut where even the smallest
+   *  size is too wide. */
+  const draw = (text: string, px: number, face: string, y: number) => {
+    ctx.font = `${READ_WEIGHT} ${px}px ${face}`
+    if (ctx.measureText(text).width <= room) ctx.fillText(text, w / 2, y)
+    else ctx.fillText(text, w / 2, y, room)
+  }
+  if ('value' in reading) {
+    // The number in the readout's colour, as the surface's is; its
+    // level in the text's, beneath: the value says what, the level where.
+    ctx.fillStyle = ACCENT
+    draw(reading.value, fitReadingLine(measureAt(MONO), reading.value, room, READ_VALUE_SIZES).px, MONO, READ_PAD + 32)
+    ctx.fillStyle = '#e8eaf0' // --color-text
+    draw(reading.level, fitReadingLine(measureAt(PROSE), reading.level, room, READ_LEVEL_SIZES).px, PROSE, h - READ_PAD - 30)
+    return
+  }
+  // Prose: the words for a value not read in the readout's colour, as
+  // they stand where a value would; the hint dimmed. One line, or two
+  // at the smallest size.
+  const text = 'unavailable' in reading ? reading.unavailable : reading.hint
+  ctx.fillStyle = 'unavailable' in reading ? ACCENT : HINT
+  const measure = measureAt(PROSE)
+  const fit = fitReadingLine(measure, text, room, READ_PROSE_SIZES)
+  const lines = fit.fits ? [text] : readingLines(t => measure(t, fit.px), text, room)
+  const lineH = fit.px * READ_LINE
+  const top = h / 2 - ((lines.length - 1) * lineH) / 2
+  lines.forEach((line, i) => draw(line, fit.px, PROSE, top + i * lineH))
+}
+
 export interface VrVolumeStripHandle {
   readonly mesh: THREE.Mesh
   /** What to show, or `null` to hide the strip. Redraws only on a
@@ -340,8 +486,14 @@ export interface VrVolumeStripHandle {
    *  controller's, so a press's target shows before it whichever hand
    *  makes it. Redraws only on a change. */
   setHover(uvs: ReadonlyArray<{ x: number; y: number }>): void
-  /** How far above the HUD's top edge the strip reaches, with its gap:
-   *  0 while hidden. */
+  /** The reading bar above the controls (Phase 3d), a child of `mesh`:
+   *  a ray stops on it, and it takes no press. */
+  readonly readingMesh: THREE.Mesh
+  /** What the reading bar shows, `null` for nothing. Redraws only on a
+   *  change. */
+  setReading(reading: VrVolumeReadout | null): void
+  /** How far above the HUD's top edge the strip reaches, with its gaps
+   *  and the reading bar: 0 while hidden. */
   heightAboveHud(): number
   /** The button under a point of the strip (its mesh's UV), or `null`
    *  off the buttons and on a dimmed one. Its collider is the strip's
@@ -376,6 +528,36 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
   mesh.renderOrder = 10
   mesh.visible = false
   mesh.position.set(0, hudHeight / 2 + GAP_M + heightM / 2, 0)
+  // The reading bar, over the controls with the same gap. A child, so
+  // it shows and hides with them.
+  const readCanvas = document.createElement('canvas')
+  readCanvas.width = CANVAS_W
+  readCanvas.height = READ_H
+  const readCtx = readCanvas.getContext('2d')
+  if (!readCtx) throw new Error('[VR volume strip] 2D canvas context unavailable')
+  const readTexture = new THREE_.CanvasTexture(readCanvas)
+  readTexture.colorSpace = THREE_.SRGBColorSpace
+  readTexture.generateMipmaps = true
+  readTexture.minFilter = THREE_.LinearMipmapLinearFilter
+  readTexture.magFilter = THREE_.LinearFilter
+  readTexture.anisotropy = 4
+  const readMaterial = new THREE_.MeshBasicMaterial({ map: readTexture, transparent: true, depthTest: false, depthWrite: false })
+  const readHeightM = READ_H / PX_PER_M
+  const readGeometry = new THREE_.PlaneGeometry(CANVAS_W / PX_PER_M, readHeightM)
+  const readingMesh = new THREE_.Mesh(readGeometry, readMaterial)
+  readingMesh.name = 'vr-volume-reading'
+  readingMesh.renderOrder = 10
+  readingMesh.position.set(0, heightM / 2 + GAP_M + readHeightM / 2, 0)
+  mesh.add(readingMesh)
+  let reading: VrVolumeReadout | null = null
+  let readDrawn: string | null = null
+  const redrawReading = () => {
+    const key = JSON.stringify([reading, rtl])
+    if (key === readDrawn) return
+    drawVolumeReading(readCtx, reading, rtl)
+    readTexture.needsUpdate = true
+    readDrawn = key
+  }
   let state: VrVolumeStripState | null = null
   let hover: VrVolumeControl[] = []
   let drawn: string | null = null
@@ -421,6 +603,7 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
       if (!layout || !was || was.heights !== next.heights || was.opacity !== next.opacity || nowRtl !== rtl) {
         rtl = nowRtl
         layout = layoutVolumeStrip(measure, next, rtl)
+        redrawReading()
       }
       // A button that just dimmed is no longer a target.
       hover = hover.filter(c => next.enabled[c])
@@ -437,7 +620,13 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
       hover = next
       redraw()
     },
-    heightAboveHud: () => (mesh.visible ? GAP_M + heightM : 0),
+    readingMesh,
+    setReading(next) {
+      if (sameVolumeReadout(next, reading)) return
+      reading = next
+      redrawReading()
+    },
+    heightAboveHud: () => (mesh.visible ? GAP_M + heightM + GAP_M + readHeightM : 0),
     hitTest: controlAt,
     groupAt(uv) {
       if (!layout || !mesh.visible) return null
@@ -452,6 +641,9 @@ export function createVrVolumeStrip(THREE_: typeof THREE, hudHeight: number): Vr
       texture.dispose()
       material.dispose()
       geometry.dispose()
+      readTexture.dispose()
+      readMaterial.dispose()
+      readGeometry.dispose()
     },
   }
 }

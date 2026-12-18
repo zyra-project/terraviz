@@ -18,7 +18,7 @@
 
 import type * as THREE from 'three'
 import { createVrDataNotice, type VrNoticeEntry } from './vrDataNotice'
-import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeStripState } from './vrVolumeStrip'
+import { createVrVolumeStrip, type VrVolumeControl, type VrVolumeControlGroup, type VrVolumeReadout, type VrVolumeStripState } from './vrVolumeStrip'
 import { createSeenMemory, DATA_NOTICE_VR_SEEN_STORAGE_KEY, defaultSeenStorage, type SeenMemory } from '../ui/dataNoticeUI'
 
 /** World-space size of the HUD plane. Wide strip that tucks below the globe. */
@@ -115,6 +115,14 @@ export interface VrHudState {
    */
   probeReadout?: string | null
   /**
+   * What the volume strip's reading bar shows (`vrVolumeStrip.ts`,
+   * Phase 3d of `docs/VOLUMETRIC_DATA_PLAN.md`): what a controller's ray
+   * reads in the primary globe's 3D volume, or the hint to point at it.
+   * Not in the title's column, which keeps `probeReadout` and the notice
+   * as they were; the bar shows only while `volume` does.
+   */
+  volumeReadout?: VrVolumeReadout | null
+  /**
    * Short warning under the title — set while the globe shows the
    * placeholder Earth because the dataset failed to load or the
    * loading scene gave up waiting, so the grey globe isn't mistaken
@@ -136,6 +144,13 @@ export interface VrHudState {
    * or null while no volume shows.
    */
   volume?: VrVolumeStripState | null
+}
+
+/** A ray's hit on one of the HUD's `volumeTargets`: the mesh it is on,
+ *  and its point there (UV), as three's raycaster gives them. */
+export interface VrVolumeHit {
+  object: THREE.Object3D
+  uv?: { x: number; y: number }
 }
 
 export interface VrHudHandle {
@@ -160,19 +175,24 @@ export interface VrHudHandle {
   /** The action for a press on one of `noticeTargets`: `notice` for the
    *  bar, `notice-next` for the panel. */
   hitTestNotice(object: THREE.Object3D): VrHudAction | null
-  /** The volume strip while it shows, none while the HUD itself is
-   *  hidden. A child of `mesh`; raycast it and map a hit with
-   *  `hitTestVolume`. */
+  /** The volume strip and its reading bar while they show, none while
+   *  the HUD itself is hidden. Children of `mesh`; raycast them, and map
+   *  a hit with `hitTestVolume`. */
   volumeTargets(): THREE.Mesh[]
-  /** The action for a point (UV) of the volume strip: a step of the
-   *  heights or opacity, or null off a button or on a dimmed one. */
-  hitTestVolume(uv: { x: number; y: number }): VrHudAction | null
-  /** The half of the volume strip nearer a point (UV), which the
-   *  thumbstick steps while the ray is on it. */
-  volumeGroupAt(uv: { x: number; y: number }): VrVolumeControlGroup | null
-  /** Light the volume strip's buttons under these points (UV), one per
-   *  ray on the strip. */
-  hoverVolume(uvs: ReadonlyArray<{ x: number; y: number }>): void
+  /** The action for a hit on one of `volumeTargets`: a step of the
+   *  heights or opacity, or null off a button, on a dimmed one, or on
+   *  the reading bar. */
+  hitTestVolume(hit: VrVolumeHit): VrHudAction | null
+  /** The half of the volume strip nearer a hit, which the thumbstick
+   *  steps while the ray is on it; null on the reading bar. */
+  volumeGroupAt(hit: VrVolumeHit): VrVolumeControlGroup | null
+  /** Light the volume strip's buttons under these hits, one per ray on
+   *  `volumeTargets`. */
+  hoverVolume(hits: ReadonlyArray<VrVolumeHit>): void
+  /** Whether a ray was on the strip's reading bar as of the last
+   *  `hoverVolume`: the session then keeps the reading up, since a
+   *  viewer may point at it to read it (`holdVolumeReadout`). */
+  volumeReadingAimed(): boolean
   /** Opens or closes the data notice's text panel. */
   toggleNotice(): void
   /** Turns the open text panel to its next page, or closes it. */
@@ -181,7 +201,7 @@ export interface VrHudHandle {
    *  margin: move what sits under the HUD down by this. 0 with no bar. */
   noticeBarDrop(): number
   /** How far the volume strip rises above the HUD's top edge, with its
-   *  gap: 0 while it is hidden. What the session puts above the HUD (the
+   *  reading bar and their gaps: 0 while it is hidden. What the session puts above the HUD (the
    *  AR Place button) moves up by as much. */
   stripRise(): number
   /** Keeps the text panel's bottom edge at least `y` metres above the
@@ -323,10 +343,13 @@ function drawCanvas(
   // The readout shares the title's column: title lifts, value sits
   // under it in the accent colour. Only a data-encoded dataset ever
   // supplies one, so every existing dataset keeps the centred
-  // full-height title it has today.
+  // full-height title it has today. A 3D volume's reading has a bar of
+  // its own on the volume strip (`vrVolumeStrip.ts`); while the strip
+  // shows, the title stays lifted, so it holds still as a ray crossing
+  // the smoke's edge hands the readout between the bar and this line.
   const readout = state.probeReadout
   const notice = readout ? null : state.notice
-  ctx.fillText(title, titleCenterX, readout || notice ? h / 2 - 26 : h / 2)
+  ctx.fillText(title, titleCenterX, readout || notice || state.volume ? h / 2 - 26 : h / 2)
   if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
@@ -458,6 +481,8 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
   // text panel, which opens over the HUD, starts above it.
   const volumeStrip = createVrVolumeStrip(THREE_, HUD_HEIGHT)
   const volumeTargetList: THREE.Mesh[] = []
+  const hoverUvs: Array<{ x: number; y: number }> = []
+  let readingAimed = false
   mesh.add(volumeStrip.mesh)
   /** The floor the session asked for (`setNoticePanelFloor`), before the
    *  strip raises it. */
@@ -502,6 +527,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
       dataNotice.setEntries(state.dataNotices ?? [], Boolean(state.notice), mesh.visible)
       const stripWas = volumeStrip.heightAboveHud()
       volumeStrip.setState(state.volume ?? null)
+      volumeStrip.setReading(state.volume ? state.volumeReadout ?? null : null)
       if (volumeStrip.heightAboveHud() !== stripWas) placeNoticePanel()
       const changed =
         state.datasetTitle !== currentState.datasetTitle ||
@@ -512,6 +538,7 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
         state.primaryIndex !== currentState.primaryIndex ||
         state.browseOpen !== currentState.browseOpen ||
         (state.probeReadout ?? null) !== (currentState.probeReadout ?? null) ||
+        Boolean(state.volume) !== Boolean(currentState.volume) ||
         (state.notice ?? null) !== (currentState.notice ?? null)
       if (!changed) return
       currentState = state
@@ -555,18 +582,30 @@ export function createVrHud(THREE_: typeof THREE, options: VrHudOptions = {}): V
     volumeTargets() {
       // One array, refilled: the ray reads this every XR frame.
       volumeTargetList.length = 0
-      if (mesh.visible && volumeStrip.mesh.visible) volumeTargetList.push(volumeStrip.mesh)
+      if (mesh.visible && volumeStrip.mesh.visible) volumeTargetList.push(volumeStrip.mesh, volumeStrip.readingMesh)
       return volumeTargetList
     },
 
-    hitTestVolume(uv) {
-      const control = volumeStrip.hitTest(uv)
+    hitTestVolume(hit) {
+      // The reading bar takes the ray, and nothing a press could do.
+      const control = hit.object === volumeStrip.mesh && hit.uv ? volumeStrip.hitTest(hit.uv) : null
       return control ? `volume-${control}` : null
     },
 
-    volumeGroupAt: (uv) => volumeStrip.groupAt(uv),
+    volumeGroupAt: (hit) => (hit.object === volumeStrip.mesh && hit.uv ? volumeStrip.groupAt(hit.uv) : null),
 
-    hoverVolume: (uvs) => volumeStrip.setHover(uvs),
+    hoverVolume(hits) {
+      // Refilled, not allocated: this runs every XR frame.
+      hoverUvs.length = 0
+      readingAimed = false
+      for (const hit of hits) {
+        if (hit.object === volumeStrip.readingMesh) readingAimed = true
+        else if (hit.object === volumeStrip.mesh && hit.uv) hoverUvs.push(hit.uv)
+      }
+      volumeStrip.setHover(hoverUvs)
+    },
+
+    volumeReadingAimed: () => readingAimed && volumeStrip.mesh.visible,
 
     toggleNotice() {
       dataNotice.toggle()
