@@ -63,13 +63,15 @@ transcode from the portal instead of running the CLI by hand).
 > `/asset` init and on the dispatch: PNG frames only, kept in their
 > own content-addressed store (`videos/{id}/volume-frames/sha256/`,
 > which the companion frame GC never lists), encoded as one rung at
-> the layout's frame with CRF 12, an input rate of
+> the layout's frame with CRF 12 and no bitrate cap, an input rate of
 > `playback_fps × framesPerStep` and a keyframe on every timestep,
+> then decoded back and compared with its PNGs before it is reported,
 > and landed by `/transcode-complete` as the row's `volume_ref` and
 > `volume_codec` rather than its `data_ref`. It takes no
 > `transcoding` lock and runs in its own workflow concurrency group,
-> so an atlas and its companion encode side by side; the newest
-> dispatched atlas upload is the one that lands. Design and every
+> so an atlas and its companion encode side by side; the newest-minted
+> dispatched atlas upload is the one that lands, and the codec written
+> is the one the bundle's master playlist in R2 names. Design and every
 > refusal in
 > [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md) §As built
 > (4b-2).

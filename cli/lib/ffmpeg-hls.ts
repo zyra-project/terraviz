@@ -150,10 +150,10 @@ export const VOLUME_ATLAS_CRF = 12
  * The single rung a volume atlas encodes to: the layout's frame, at
  * CRF 12, with a keyframe on the first frame of every timestep when a
  * timestep spans several frames (`docs/VOLUMETRIC_DATA_PLAN.md`
- * §Transport). The bitrate cap is the data-encoded rung's, scaled with
- * the pixel count as Phase 0's spike scaled it (25 Mbps at 4096×2048),
- * so it is the same backstop the 2D companion has; the runner logs the
- * encode's mean rate against it, since a cap that binds changes values.
+ * §Transport). Uncapped: a VBV cap that binds on a noise-like field
+ * moves codes, which an atlas cannot have, so the bundle is as large as
+ * CRF 12 makes it and the runner logs its mean rate. Held copies are
+ * made in the filter graph and colour tags cleared (see the fields).
  */
 export function volumeAtlasRendition(frame: { width: number; height: number }, keyframeInterval: number | null): HlsRendition {
   if (frame.width !== frame.height * 2) {

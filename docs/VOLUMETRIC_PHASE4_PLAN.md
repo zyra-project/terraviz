@@ -392,15 +392,22 @@ additions:
   (`volume_layout.frame` / `not_transcoded`, since 8K waits on HEVC), a
   rate where `30 / (playback_fps × F)` is not whole (`volume_timing`, an
   unset rate meaning 30), a frame count that leaves part of a timestep
-  (`volume_frame_count`) and an atlas that would not last as long as
-  its companion (`volume_duration`). The layout must be saved before
-  the atlas is uploaded, which the portal's order (4b-3) will follow.
+  (`volume_frame_count`), an atlas that would not last as long as its
+  companion (`volume_duration`), and one longer than 36,000 output
+  frames, 20 minutes at 30 fps (`volume_too_long`), which a runner's
+  90 minutes would not encode and check. The layout must be saved
+  before the atlas is uploaded, which the portal's order (4b-3) will
+  follow.
 - **The duration rule knows the companion only when this node made
   it.** The companion's length is the frame count of the image-sequence
   upload whose bundle is its `data_ref`, not the row's `frame_count`,
   which a later MP4 upload leaves holding the previous sequence's
-  count. A companion uploaded as an MP4 or given as a link has no
-  length the node knows, and the rule is skipped. Nor is the rule asked
+  count; while a companion transcode is running, it is the incoming
+  upload's, the companion the atlas will sit beside. A companion
+  uploaded as an MP4 or given as a link has no length the node knows,
+  and the rule is skipped. The atlas's write is guarded on the columns
+  the count was read from (`data_ref`, `transcoding`,
+  `active_transcode_upload_id`). Nor is the rule asked
   again when the companion is re-uploaded after the atlas: a companion
   that grows by a timestep leaves the atlas a timestep short until the
   atlas is uploaded again. The publish check does not ask it either.
@@ -414,15 +421,30 @@ additions:
   an IDR on every `30 / playback_fps`-th output frame
   (`-force_key_frames expr:eq(mod(n,K),0)` with `-forced-idr`), which
   counts output frames, held copies included, so it lands on frame 0
-  of each timestep. The range stays **untagged**, not the full-range
-  tags this section's first draft named: the data path dropped them
-  when Firefox's video-to-WebGL path expanded tagged streams as limited
-  range (`ffmpeg-hls.ts`), and the atlas follows the path it shares.
-- **The bitrate cap is the 2D rung's, scaled by pixels** (25 Mbps at
-  4096×2048, the spike's rule). A cap that binds changes values, so
-  the runner logs the encode's mean rate against it and warns when the
-  mean passes half. The first real HRRR encode should be read against
-  that warning before the cap is trusted.
+  of each timestep. The held copies are made **in the filter graph**
+  (`fps=30` after the scaler), not by `-r 30` at the output: review
+  found that ffmpeg 4.4, the runner's, held frame 0 for one copy fewer
+  that way and came out one frame short, every later frame a copy
+  early, while 6.1 did not. With the hold in the graph both versions
+  give the same mapping, checked frame by frame on both. A GOP is a
+  whole number of timesteps (`K × floor(180 / K)` frames, about six
+  seconds), and a segment lasts one GOP, so a segment always starts
+  on a timestep. The range stays **untagged**, not the full-range tags
+  this section's first draft named: the data path dropped them when
+  Firefox's video-to-WebGL path expanded tagged streams as limited
+  range (`ffmpeg-hls.ts`), and the atlas follows the path it shares;
+  `setparams` also clears the primaries and transfer a PNG's `gAMA`
+  chunk would otherwise have 6.1 tag as BT.470M.
+- **CRF 12, uncapped.** The first draft capped the rung at the 2D
+  rung's rate scaled by pixels (25 Mbps at 4096×2048) and warned when
+  the mean passed half. Review dropped the cap: a VBV cap that binds
+  on a noise-like field moves codes, which is the one thing the atlas
+  cannot have, and a warning after the fact did not stop it. The
+  bundle is as large as CRF 12 makes it; the runner logs the mean
+  rate. CRF 12 is Phase 0's choice for near-native 8K HEVC (5.9% of
+  smoke texels more than a code off at `playback_fps` 3); for 4K H.264
+  Phase 0 measured only CRF 18, so the decode check below logs the
+  same measure and the first HRRR encode is to be read against it.
 - **The runner checks what it cannot leave to ffmpeg.** Every frame's
   PNG header must be 8-bit grayscale at exactly the layout's frame,
   since a colour frame has its luma recomputed on the way into YUV and
@@ -432,7 +454,15 @@ additions:
   and when `F > 1` frame 0 of every timestep must be a keyframe. The
   runner's ffmpeg is 4.4 (ubuntu-22.04) and this was built against 6.1,
   so the check is of the output, not of a flag's documented behaviour.
-  The codec is read from the master playlist and reported.
+  Then the runner **decodes the bundle back**: the first and last copy
+  of every atlas frame, each compared with its PNG. A copy that is
+  closer to a neighbouring atlas frame than to its own, or whose mean
+  error passes 2 codes, fails the run (exit 3); that is a check for a
+  wrong frame or a broken encode, not a quality bar. Beside it the run
+  logs Phase 0's measure, the share of smoke texels more than one code
+  off, and warns when it passes Phase 0's 1 in 17. A settings fetch
+  that fails exits 8, apart from a plan the dataset refuses (7). The
+  codec is read from the master playlist and reported.
 - **The server writes the ref, and the runner reports its plan.**
   `volume_ref` is `r2:videos/{id}/{upload}/master.m3u8`, built from the
   route's ids, never taken from the caller, as `data_ref` is. The
@@ -440,20 +470,53 @@ additions:
   and the frame size, `F` and rate it encoded at; when the row's layout
   or rate changed during the run the encode is refused
   (`volume_encode_stale`) rather than landing an atlas planned for
-  another volume.
-- **No lock: the newest dispatched upload wins.** The companion's
-  `transcoding` lock stamps and blanks `data_ref`, which an atlas never
-  touches, so the atlas takes no lock and an atlas and its companion
-  can be uploaded and encoded side by side. An atlas upload's row is
-  `completed` once its transcode is dispatched, and an encode lands
-  only while no later atlas upload of the dataset (by id, the order
-  they were minted) has been dispatched and its own has not been
-  reported failed, checked at dispatch, before the write and in the
-  write's own condition. The workflow's concurrency group gives atlas
-  runs their own lane per dataset (`transcode-hls-volume-{id}`), so a
-  companion run and an atlas run never cancel each other while two
-  atlas runs still do; a cancelled or failed run's report marks its
-  upload `failed` and changes no dataset column.
+  another volume. The server then **reads the bundle's master
+  playlist from R2** and writes the codec it names: it must list one
+  rendition, at the planned size, naming one H.264 codec, the one the
+  runner reported (`volume_bundle_missing`, `volume_bundle_mismatch`,
+  `volume_codec_mismatch`). A refusal with a list of `errors` also
+  carries a top-level `error` (`volume_rejected`) and `message`, so
+  the runner's log names it.
+- **No lock: the newest-minted dispatched upload wins.** The
+  companion's `transcoding` lock stamps and blanks `data_ref`, which an
+  atlas never touches, so the atlas takes no lock and an atlas and its
+  companion can be uploaded and encoded side by side. `/complete`
+  **claims** an atlas upload (`pending` to `completed`) before it
+  dispatches, so two calls racing on one upload dispatch one runner and
+  the loser is answered as a retry; a failed dispatch puts the claim
+  back. An encode lands only while no atlas upload of the dataset
+  minted after it (by id) has been claimed and its own has not been
+  marked failed, checked before the claim, after it, before the write
+  and in the write's own condition; a claim that finds a newer one is
+  failed undispatched. "Newest" is by mint, so an upload minted first
+  and completed last is the older one. The workflow's concurrency
+  group gives atlas runs their own lane per dataset
+  (`transcode-hls-volume-{id}`), so a companion run and an atlas run
+  never cancel each other while two atlas runs still do, and a
+  cancelled or failed run's report marks its upload `failed` and
+  changes no dataset column. That report is what keeps the narrow case
+  where two dispatches arrive out of mint order from landing nothing:
+  the cancelled run is then the newer upload's, and failed, it stops
+  superseding the older one, whose run is the survivor.
+- **An edit is newer than an encode.** A publisher's edit that moves
+  `volume_ref` (a link pasted, the volume cleared) marks the dispatched
+  atlas uploads it would race `failed` with `superseded_by_edit`, in
+  the edit's own batch, so an encode still running does not overwrite
+  the edit when it lands. The atlas the row held before the edit, and
+  older ones, are left as they were when that atlas is one of this
+  node's; when the row held a link, a landed atlas the link replaced
+  is marked too, which only says what is true of it now.
+- **Uploads take an editing role.** Minting and completing an upload,
+  of any kind, now take the role PUT takes (403 `forbidden_role`):
+  before, a publisher demoted to reviewer could still upload to the
+  rows they own. This reaches the companion's and the auxiliary
+  uploads too, which is a behaviour change for those roles only.
+- **Where an atlas stands.** `/complete` answers an atlas with
+  `transcoding: false` (the companion's lock, so a client polling it
+  stops at once), `volume_transcoding` and `volume_atlas_state`:
+  `encoding` once dispatched, `applied` once its encode is the row's
+  volume, `superseded` once a newer upload or an edit took its place,
+  `failed` otherwise. A retry of a settled upload answers the same.
 - **A landed atlas is a volume write like any other.** On a live row
   the volume with its new atlas passes `volumePublishErrors` first, the
   write holds `volumeRulesGuard` with the publication and the upload's
@@ -473,19 +536,40 @@ additions:
   timesteps cannot have a transcoded atlas, and the 90-minute job
   timeout applies to one encode with no incremental reuse: the atlas
   is encoded whole each time, which at the first dataset's 19
-  timesteps is seconds.
+  timesteps is seconds. The 36,000-frame cap above is sized from a
+  4096×2048 encode at CRF 12, preset slow, which ran at about 22
+  frames a second on 4 cores with held copies; distinct frames cost
+  more, and a real HRRR run should replace that number.
+- **Deploy order.** `repository_dispatch` runs the workflow as it is
+  on the default branch, so a node that deploys these routes before
+  the workflow change reaches its default branch dispatches atlas runs
+  the old workflow rejects at validation. Merge and deploy together.
+- **Not touched: the companion's own hold.** The companion's frame
+  path still holds frames with `-r 30` at the output. When its
+  `playback_fps` is below 30 it may have the misalignment ffmpeg 4.4
+  showed for the atlas; that is the 2D path's, predates this work,
+  and is worth the same frame-by-frame check on its own PR.
 - **No portal yet.** Until 4b-3 an atlas is uploaded through the API
   directly; the dataset form shows the four columns as text.
 - **Pins.** `src/types/volume-atlas.test.ts` pins the plan and each
   refusal; `functions/api/v1/_lib/volume-atlas.test.ts` runs an atlas
-  through the four routes (mint, dispatch payload, landing with its
-  audit row, a retry, a publisher-role caller, a superseded and a
-  failed upload, a stale plan, a live row passing and failing the
-  check, a failure report leaving the companion's lock alone);
-  `cli/transcode-from-dispatch.test.ts` pins `--target=volume`, the PNG
-  header check and the packet check; `cli/lib/ffmpeg-hls.test.ts` pins
-  the rung and the keyframe flags. A six-frame `F = 2` encode at 3 fps
-  through the real argv gave 30 packets with keyframes on 0, 10 and 20.
+  through the four routes and a PUT (mint, dispatch payload, one
+  dispatch for two racing calls, a claim that a newer one beats, the
+  frames checked in a fake R2, the roles, landing with its audit row
+  and the codec read back, each bundle refusal, a retry, a superseded
+  and a failed upload, a newer upload or a companion change arriving
+  between the checks and the write, a stale plan, a live row passing
+  and failing the check, an edit beating an encode, a failure report
+  leaving the companion's lock alone); `cli/transcode-from-dispatch.test.ts`
+  pins `--target=volume`, the PNG header check, the packet check (a
+  150,000-packet run included) and the decode check's measures;
+  `cli/lib/ffmpeg-hls.test.ts` pins the rung, the filter graph, the GOP
+  and segment sizes and the keyframe flags. Through the real argv on
+  ffmpeg 6.1 and on a 4.4 build: a six-frame `F = 2` encode at 3 fps
+  gave 30 packets mapping each atlas frame to five, keyframes on 0, 10
+  and 20, and passed the decode check; two frames swapped in the PNGs
+  failed it, naming the output frame and the atlas frame it decodes
+  closer to.
 
 ### 4c — producer
 

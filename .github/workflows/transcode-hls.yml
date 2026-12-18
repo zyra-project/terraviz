@@ -36,8 +36,13 @@ on:
 # own, and the companion's lock does not cover it. Sharing one group
 # would let a companion upload cancel an atlas encode mid-run (and the
 # reverse), leaving the cancelled one to report a failure it did not
-# have. Two atlas runs for one dataset still cancel each other, which
-# matches the server: the newest dispatched atlas is the one that lands.
+# have. Two atlas runs for one dataset still cancel each other: the
+# server lands only the newest-minted dispatched atlas, so the older
+# run's encode is wasted anyway. The cancelled run still reports its
+# failure below, which marks its upload failed. That matters when two
+# dispatches arrive out of mint order: the cancelled run was then the
+# newer upload's, and once it is marked failed it no longer
+# supersedes the older one, whose run is the one still going.
 concurrency:
   group: transcode-hls-${{ github.event.client_payload.kind == 'volume' && 'volume-' || '' }}${{ github.event.client_payload.dataset_id }}
   cancel-in-progress: true
