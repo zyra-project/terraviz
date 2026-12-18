@@ -14,6 +14,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  atlasCodecFromMaster,
+  atlasEncodeProblem,
+  atlasPngProblem,
   isCloudflareChallenge,
   loadServerEnv,
   parseArgs,
@@ -260,6 +263,47 @@ describe('parseArgs', () => {
     if ('error' in r) expect(r.error).toMatch(/source-kind/)
   })
 
+  // Phase 4b-2 volume atlas dispatch shape.
+
+  const VOLUME_ARGV = [
+    `--dataset-id=${GOOD_DS}`,
+    `--upload-id=${GOOD_UP}`,
+    '--source-kind=frames',
+    '--target=volume',
+    '--frame-count=48',
+    '--frame-extension=png',
+    `--source-digest=${GOOD_DIGEST}`,
+  ]
+
+  it('parses --target=volume on a PNG frame sequence', () => {
+    const r = parseArgs(VOLUME_ARGV)
+    if ('error' in r) throw new Error(r.error)
+    expect(r.sourceKind).toBe('frames')
+    if (r.sourceKind !== 'frames') return
+    expect(r.volume).toBe(true)
+    expect(r.frameCount).toBe(48)
+  })
+
+  it('defaults --target to data, so the companion path is unchanged', () => {
+    const r = parseArgs(VOLUME_ARGV.filter(a => a !== '--target=volume'))
+    if ('error' in r) throw new Error(r.error)
+    if (r.sourceKind !== 'frames') throw new Error('frames')
+    expect(r.volume).toBe(false)
+  })
+
+  it('refuses --target=volume on an MP4 source or a non-PNG sequence, and an unknown target', () => {
+    const mp4 = parseArgs([
+      `--dataset-id=${GOOD_DS}`, `--upload-id=${GOOD_UP}`, `--source-key=${GOOD_KEY}`,
+      `--source-digest=${GOOD_DIGEST}`, '--target=volume',
+    ])
+    expect('error' in mp4 && mp4.error).toMatch(/--target=volume needs --source-kind=frames/)
+    const jpg = parseArgs(VOLUME_ARGV.map(a => (a === '--frame-extension=png' ? '--frame-extension=jpg' : a)))
+    expect('error' in jpg && jpg.error).toMatch(/--target=volume needs --frame-extension=png/)
+    const other = parseArgs(VOLUME_ARGV.map(a => (a === '--target=volume' ? '--target=x\n::error::' : a)))
+    expect('error' in other && other.error).toMatch(/--target must be/)
+    if ('error' in other) expect(other.error).not.toMatch(/[\r\n]/)
+  })
+
   it('still requires --source-key on the default video path', () => {
     // No --source-kind given → defaults to 'video' → --source-key
     // becomes mandatory. The frames path skips this requirement.
@@ -466,5 +510,153 @@ describe('postTranscodeComplete — response validation', () => {
     await expect(postTranscodeComplete(ENV, DATASET, UPLOAD, DIGEST)).rejects.toThrow(
       /body shape doesn't match/,
     )
+  })
+})
+
+describe('postTranscodeComplete — an atlas report', () => {
+  const ENV = {
+    server: 'https://terraviz.example.org',
+    accessClientId: 'cf-client-id',
+    accessClientSecret: 'cf-client-secret',
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends the codec and the encoded plan, and the ids it was given win over them', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ dataset: { id: GOOD_DS } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    const encoded = { width: 4096, height: 2048, frames_per_step: 2, playback_fps: 3 }
+    await postTranscodeComplete(ENV, GOOD_DS, GOOD_UP, GOOD_DIGEST, {
+      codec: 'avc1.4d4033',
+      encoded,
+      upload_id: 'FORGED',
+    })
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${ENV.server}/api/v1/publish/datasets/${GOOD_DS}/transcode-complete`)
+    expect(JSON.parse(String(init.body))).toEqual({
+      codec: 'avc1.4d4033',
+      encoded,
+      upload_id: GOOD_UP,
+      source_digest: GOOD_DIGEST,
+    })
+  })
+})
+
+/** A PNG's first 26 bytes: signature, IHDR length and type, size, depth, colour type. */
+function pngHeader(width: number, height: number, bitDepth = 8, colourType = 0): Uint8Array {
+  const out = new Uint8Array(26)
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  const view = new DataView(out.buffer)
+  view.setUint32(8, 13)
+  out.set([0x49, 0x48, 0x44, 0x52], 12)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  out[24] = bitDepth
+  out[25] = colourType
+  return out
+}
+
+describe('atlasPngProblem', () => {
+  const PLAN = { width: 4096, height: 2048 }
+
+  it('accepts an 8-bit grayscale PNG of the layout frame', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048), PLAN)).toBeNull()
+  })
+
+  it('refuses a short read, a non-PNG and a PNG without IHDR first', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048).subarray(0, 20), PLAN)).toBe('is not a PNG')
+    const jpeg = pngHeader(4096, 2048)
+    jpeg[0] = 0xff
+    expect(atlasPngProblem(jpeg, PLAN)).toBe('is not a PNG')
+    const noIhdr = pngHeader(4096, 2048)
+    noIhdr.set([0x74, 0x45, 0x58, 0x74], 12)
+    expect(atlasPngProblem(noIhdr, PLAN)).toBe('has no IHDR chunk first')
+  })
+
+  it('refuses a frame of another size, which the scaler would resample', () => {
+    expect(atlasPngProblem(pngHeader(2048, 1024), PLAN)).toMatch(/2048x1024, not the layout's 4096x2048/)
+  })
+
+  it('refuses colour, alpha and 16-bit frames, whose luma the encoder would recompute', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 2), PLAN)).toMatch(/colour type 2/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 4), PLAN)).toMatch(/colour type 4/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 16, 0), PLAN)).toMatch(/16 bits/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 3), PLAN)).toMatch(/colour type 3/)
+  })
+
+  it('reads a header that sits inside a larger buffer', () => {
+    const big = new Uint8Array(64)
+    big.set(pngHeader(4096, 2048), 10)
+    expect(atlasPngProblem(big.subarray(10, 36), PLAN)).toBeNull()
+  })
+})
+
+describe('atlasEncodeProblem', () => {
+  // ffprobe's `pts,flags` lines on a 90 kHz timebase: 3000 ticks a
+  // frame at 30 fps, from a non-zero start as the HLS muxer writes it.
+  function packets(count: number, keyEvery: number | null, start = 132_000): string[] {
+    return Array.from({ length: count }, (_, n) => {
+      const key = n === 0 || (keyEvery != null && n % keyEvery === 0)
+      return `${start + n * 3000},${key ? 'K__' : '___'}`
+    })
+  }
+
+  it('accepts an encode that holds every atlas frame and keys every timestep', () => {
+    // Six atlas frames, F=2 at 3 fps: each held 5, a timestep every 10.
+    expect(atlasEncodeProblem(packets(30, 10), { heldCopies: 5, keyframeInterval: 10 }, 6)).toBeNull()
+  })
+
+  it('accepts extra keyframes, which only cost bits', () => {
+    expect(atlasEncodeProblem(packets(30, 5), { heldCopies: 5, keyframeInterval: 10 }, 6)).toBeNull()
+  })
+
+  it('accepts packets in decode order, keyed by presentation time', () => {
+    const lines = packets(30, 10)
+    const swapped = [lines[0], lines[2], lines[1], ...lines.slice(3)]
+    expect(atlasEncodeProblem(swapped, { heldCopies: 5, keyframeInterval: 10 }, 6)).toBeNull()
+  })
+
+  it('refuses an encode one frame short or long, which would drift from its companion', () => {
+    expect(atlasEncodeProblem(packets(29, 10), { heldCopies: 5, keyframeInterval: 10 }, 6)).toMatch(
+      /has 29 frames; 6 atlas frames held 5 each is 30/,
+    )
+    expect(atlasEncodeProblem(packets(31, 10), { heldCopies: 5, keyframeInterval: 10 }, 6)).toMatch(/has 31 frames/)
+  })
+
+  it('refuses an encode whose timestep starts are not keyframes', () => {
+    expect(atlasEncodeProblem(packets(30, 12), { heldCopies: 5, keyframeInterval: 10 }, 6)).toBe(
+      'output frame 10, the first of timestep 1, is not a keyframe',
+    )
+  })
+
+  it('checks only the length when a timestep is one frame', () => {
+    expect(atlasEncodeProblem(packets(30, null), { heldCopies: 15, keyframeInterval: null }, 2)).toBeNull()
+  })
+
+  it('refuses an unreadable pts rather than counting past it', () => {
+    expect(atlasEncodeProblem(['N/A,K__'], { heldCopies: 1, keyframeInterval: null }, 1)).toMatch(/unreadable pts/)
+  })
+})
+
+describe('atlasCodecFromMaster', () => {
+  it("reads the one rung's CODECS", () => {
+    const master = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=4096x2048,CODECS="avc1.4d4033"',
+      'stream_0/playlist.m3u8',
+      '',
+    ].join('\n')
+    expect(atlasCodecFromMaster(master)).toBe('avc1.4d4033')
+  })
+
+  it('answers null for a master that names none', () => {
+    expect(atlasCodecFromMaster('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nstream_0/playlist.m3u8\n')).toBeNull()
   })
 })

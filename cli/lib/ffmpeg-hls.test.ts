@@ -33,6 +33,8 @@ import {
   encodeHls,
   FfmpegError,
   MASTER_PLAYLIST_NAME,
+  VOLUME_ATLAS_CRF,
+  volumeAtlasRendition,
   type HlsRendition,
 } from './ffmpeg-hls'
 
@@ -223,6 +225,49 @@ describe('buildFfmpegArgs', () => {
       }
       // …and the scaler keeps ffmpeg's default (no `flags=`).
       expect(legacy[legacy.indexOf('-filter_complex') + 1]).not.toContain('flags=')
+    })
+  })
+
+  // --- volume atlas (docs/VOLUMETRIC_PHASE4_PLAN.md §4b) ---
+
+  describe('volume atlas rung', () => {
+    it('keeps the frame, encodes at CRF 12 and scales the 2D cap by pixels', () => {
+      expect(VOLUME_ATLAS_CRF).toBe(12)
+      expect(volumeAtlasRendition({ width: 4096, height: 2048 }, null)).toEqual({
+        height: 2048,
+        crf: 12,
+        maxBitrateKbps: DATA_ENCODED_RENDITIONS[0].maxBitrateKbps,
+      })
+      expect(volumeAtlasRendition({ width: 8192, height: 4096 }, 10).maxBitrateKbps).toBe(
+        DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * 4,
+      )
+    })
+
+    it('refuses a frame that is not 2:1, since the rung scales by height', () => {
+      expect(() => volumeAtlasRendition({ width: 4096, height: 4096 }, null)).toThrow(/2:1/)
+    })
+
+    it('forces an IDR on every multiple of the interval, on its own stream only', () => {
+      const rung = volumeAtlasRendition({ width: 4096, height: 2048 }, 10)
+      const args = buildFfmpegArgs('/in/%05d.png', '/out', [rung], 6, 192, false, ['-framerate', '30/5'], true)
+      expect(args[args.indexOf('-force_key_frames:v:0') + 1]).toBe('expr:eq(mod(n,10),0)')
+      expect(args[args.indexOf('-forced-idr:v:0') + 1]).toBe('1')
+      expect(args[args.indexOf('-crf:v:0') + 1]).toBe('12')
+      expect(args[args.indexOf('-filter_complex') + 1]).toContain('scale=4096:2048:flags=neighbor')
+      // The input rate goes before -i, as a ratio.
+      expect(args.indexOf('-framerate')).toBeLessThan(args.indexOf('-i'))
+      expect(args[args.indexOf('-framerate') + 1]).toBe('30/5')
+    })
+
+    it('adds no keyframe flags when a timestep is one frame', () => {
+      const rung = volumeAtlasRendition({ width: 4096, height: 2048 }, null)
+      const args = buildFfmpegArgs('/in/%05d.png', '/out', [rung], 6, 192, false, [], true)
+      expect(args.some(a => a.startsWith('-force_key_frames'))).toBe(false)
+      expect(args.some(a => a.startsWith('-forced-idr'))).toBe(false)
+      // And so differs from the 2D data rung only by its CRF.
+      const twoD = buildFfmpegArgs('/in/%05d.png', '/out', DATA_ENCODED_RENDITIONS, 6, 192, false, [], true)
+      const i = twoD.indexOf('-crf:v:0') + 1
+      expect([...twoD.slice(0, i), '12', ...twoD.slice(i + 1)]).toEqual(args)
     })
   })
 })

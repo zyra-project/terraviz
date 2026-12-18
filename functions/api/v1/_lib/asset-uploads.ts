@@ -36,7 +36,18 @@ import { withDataNotices } from './catalog-store'
 // without churning their import paths. Phase 3pf-review/F —
 // Copilot discussion_r3263124306.
 import { MAX_IMAGE_SEQUENCE_FRAMES } from '../../../../src/types/image-sequence-constants'
+import { VOLUME_ATLAS_MIME } from '../../../../src/types/volume-atlas'
 export { MAX_IMAGE_SEQUENCE_FRAMES }
+
+/**
+ * What an `asset_uploads` row may be for: an asset kind, or `volume`, a
+ * volume atlas's image sequence (`docs/VOLUMETRIC_PHASE4_PLAN.md` §As
+ * built (4b-2)). The atlas is not an `AssetKind`: it has no column of
+ * its own to apply to, since its transcode writes `volume_ref` and
+ * `volume_codec`, and no single-file form, so the single-file validator
+ * never accepts it.
+ */
+export type UploadKind = AssetKind | 'volume'
 
 const SIZE_10_GB = 10 * 1024 * 1024 * 1024
 const SIZE_100_MB = 100 * 1024 * 1024
@@ -245,7 +256,8 @@ export interface ImageSequenceFrameInit {
 }
 
 export interface ValidatedImageSequenceInit {
-  kind: 'data'
+  /** `data`, the dataset's own frames, or `volume`, its atlas's. */
+  kind: 'data' | 'volume'
   mime: string
   /** Lowercase `png` / `jpg` / `webp` matching the `extForMime`
    *  convention so the R2 key the runner reads matches the one the
@@ -316,19 +328,29 @@ export function validateImageSequenceInit(
   | { ok: false; errors: AssetInitValidationError[] } {
   const errors: AssetInitValidationError[] = []
 
-  // `kind` must be `data` for image-sequence uploads — the only
-  // supported sequence target today is the dataset's `data_ref`.
-  if (body.kind !== 'data') {
+  // An image sequence is the dataset's own frames (`data`, encoded to
+  // its `data_ref`) or its volume atlas's (`volume`, encoded to its
+  // `volume_ref`).
+  const kind = body.kind === 'data' || body.kind === 'volume' ? body.kind : null
+  if (!kind) {
     errors.push({
       field: 'kind',
       code: 'invalid_kind',
-      message: 'kind must be "data" for image-sequence uploads.',
+      message: 'kind must be "data" or "volume" for image-sequence uploads.',
     })
   }
 
   let mime: string | null = null
   if (typeof body.mime !== 'string' || !body.mime) {
     errors.push({ field: 'mime', code: 'invalid_mime', message: 'mime is required.' })
+  } else if (kind === 'volume' && body.mime !== VOLUME_ATLAS_MIME) {
+    // Lossless only: a lossy frame would change the luma codes, which
+    // are the measurement, before the encoder ever saw them.
+    errors.push({
+      field: 'mime',
+      code: 'mime_not_allowed',
+      message: `mime "${body.mime}" is not allowed for a volume atlas, which is a grayscale PNG sequence (${VOLUME_ATLAS_MIME}).`,
+    })
   } else if (!IMAGE_SEQUENCE_MIME_ALLOWLIST.has(body.mime)) {
     errors.push({
       field: 'mime',
@@ -497,13 +519,13 @@ export function validateImageSequenceInit(
   }
 
   if (errors.length) return { ok: false, errors }
-  // Non-null narrowing — `mime` is set above on the success path
-  // because the validator returns early on shape errors; the
-  // explicit `!` makes the type narrowing visible.
+  // Non-null narrowing — `mime` and `kind` are set above on the
+  // success path because the validator returns early on shape errors;
+  // the explicit `!` makes the type narrowing visible.
   return {
     ok: true,
     value: {
-      kind: 'data',
+      kind: kind!,
       mime: mime!,
       extension: extForMime(mime!),
       frames: validatedFrames,
@@ -608,7 +630,7 @@ export interface AssetUploadRow {
   id: string
   dataset_id: string
   publisher_id: string
-  kind: AssetKind
+  kind: UploadKind
   target: 'r2' | 'stream'
   target_ref: string
   mime: string
@@ -629,7 +651,7 @@ export interface InsertAssetUploadInput {
   id: string
   dataset_id: string
   publisher_id: string
-  kind: AssetKind
+  kind: UploadKind
   target: 'r2' | 'stream'
   target_ref: string
   mime: string
@@ -1462,6 +1484,14 @@ function buildApplyAssetStatement(
          WHERE id = ?${pending}`,
       )
       .bind(upload.target_ref, ...metadata.binds, verifiedDigest, now, datasetId, ...pendingBinds)
+  }
+
+  if (upload.kind === 'volume') {
+    // An atlas is never applied as an asset: its transcode writes
+    // `volume_ref` (`volume-atlas.ts`), and /complete routes it there
+    // first. Reaching here is a routing bug, so fail loudly rather
+    // than write the upload's prefix into some column.
+    throw new Error(`Upload ${upload.id} is a volume atlas; its transcode applies it, not the asset apply.`)
   }
 
   // Auxiliary asset — stamp `*_ref` + atomically merge into the

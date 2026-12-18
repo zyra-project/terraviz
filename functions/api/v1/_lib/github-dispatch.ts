@@ -66,6 +66,7 @@ export interface GitHubDispatchEnv {
 export type TranscodeDispatchPayload =
   | TranscodeVideoDispatchPayload
   | TranscodeFramesDispatchPayload
+  | TranscodeVolumeDispatchPayload
 
 export interface TranscodeVideoDispatchPayload {
   kind: 'video'
@@ -107,6 +108,27 @@ export interface TranscodeFramesDispatchPayload {
    *  per-frame digests live on the client manifest and were
    *  trusted at /complete time the same way the MP4 source's
    *  claimed digest is. */
+  source_digest: string
+}
+
+/**
+ * A volume atlas's image sequence (`docs/VOLUMETRIC_PHASE4_PLAN.md`
+ * §As built (4b-2)). The same fields as `'frames'`, but the runner
+ * reads the frames from the atlas's own content-addressed directory,
+ * plans the encode from the row's `volume_layout` and `playback_fps`,
+ * and reports to `/transcode-complete`, which writes `volume_ref` and
+ * `volume_codec` and leaves `data_ref` alone. The workflow runs it in a
+ * concurrency group of its own, so it and the companion's transcode do
+ * not cancel each other.
+ */
+export interface TranscodeVolumeDispatchPayload {
+  kind: 'volume'
+  dataset_id: string
+  upload_id: string
+  frame_count: number
+  /** Always `png` (`VOLUME_ATLAS_EXTENSION`). */
+  extension: string
+  /** SHA-256 of the canonical source-filenames JSON, as for `'frames'`. */
   source_digest: string
 }
 

@@ -13,6 +13,7 @@ import {
   frameHexFromKey,
   frameStorePrefix,
   selectFrameOrphans,
+  volumeFrameKey,
 } from './frame-store'
 
 const DS = '01HXAAAAAAAAAAAAAAAAAAAAAA'
@@ -46,6 +47,20 @@ describe('frameContentKey + frameStorePrefix', () => {
   it('agrees with the server-side key shape', () => {
     // Must match functions/api/v1/_lib/r2-store.ts:buildContentAddressedFrameKey.
     expect(frameContentKey(DS, `sha256:${HEX}`, 'png')).toBe(`videos/${DS}/frames/sha256/${HEX}.png`)
+  })
+})
+
+describe('volumeFrameKey', () => {
+  it('keys an atlas frame in its own store, outside the companion frames the GC sweeps', () => {
+    // Must match functions/api/v1/_lib/r2-store.ts:buildVolumeFrameKey.
+    expect(volumeFrameKey(DS, `sha256:${HEX}`, 'png')).toBe(`videos/${DS}/volume-frames/sha256/${HEX}.png`)
+    expect(volumeFrameKey(DS, `sha256:${HEX}`, 'png').startsWith(frameStorePrefix(DS))).toBe(false)
+  })
+
+  it('throws on a bad dataset id, digest or extension', () => {
+    expect(() => volumeFrameKey('NOTAULID', `sha256:${HEX}`, 'png')).toThrow(/ULID/)
+    expect(() => volumeFrameKey(DS, 'sha256:bad', 'png')).toThrow(/digest/)
+    expect(() => volumeFrameKey(DS, `sha256:${HEX}`, '../png')).toThrow(/extension/)
   })
 })
 

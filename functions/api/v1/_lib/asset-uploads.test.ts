@@ -381,6 +381,27 @@ describe('validateImageSequenceInit', () => {
     expect(result.errors.some(e => e.code === 'mime_not_allowed')).toBe(true)
   })
 
+  it('accepts a volume atlas as a PNG sequence', () => {
+    const body = happyBody(4)
+    body.kind = 'volume'
+    const result = validateImageSequenceInit(body)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.kind).toBe('volume')
+    expect(result.value.extension).toBe('png')
+  })
+
+  it('refuses a volume atlas in any format but PNG, so its luma codes reach the encoder unchanged', () => {
+    for (const mime of ['image/jpeg', 'image/webp']) {
+      const body = happyBody(2, mime)
+      body.kind = 'volume'
+      const result = validateImageSequenceInit(body)
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.errors.some(e => e.code === 'mime_not_allowed' && /PNG/.test(e.message))).toBe(true)
+    }
+  })
+
   it('rejects a non-data kind', () => {
     const body = happyBody(2)
     body.kind = 'thumbnail'

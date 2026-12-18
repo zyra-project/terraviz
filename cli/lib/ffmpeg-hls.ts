@@ -78,6 +78,12 @@ export interface HlsRendition {
   /** Suggested max bitrate in kbps. Caps the encoder's rate
    * decisions for ABR ladder predictability. */
   maxBitrateKbps: number
+  /** Force a keyframe (an IDR) every this many output frames, from
+   *  frame 0, on top of the GOP's own. A volume atlas spanning several
+   *  frames a timestep sets it to the frames of one timestep, so a seek
+   *  to any timestep decodes from its own start. Unset everywhere else,
+   *  which leaves every existing encode's argv as it was. */
+  keyframeInterval?: number
 }
 
 /**
@@ -109,6 +115,36 @@ export const DEFAULT_RENDITIONS: readonly HlsRendition[] = [
 export const DATA_ENCODED_RENDITIONS: readonly HlsRendition[] = [
   { height: 2048, crf: 18, maxBitrateKbps: 25_000 }, // 4K spherical (4096x2048)
 ] as const
+
+/**
+ * The CRF a volume atlas encodes at: decided 3 December 2026
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` §Decisions taken), where Phase 0
+ * measured one smoke texel in seventeen more than a code off, against
+ * CRF 18's one in six. 2D stays at 18.
+ */
+export const VOLUME_ATLAS_CRF = 12
+
+/**
+ * The single rung a volume atlas encodes to: the layout's frame, at
+ * CRF 12, with a keyframe on the first frame of every timestep when a
+ * timestep spans several frames (`docs/VOLUMETRIC_DATA_PLAN.md`
+ * §Transport). The bitrate cap is the data-encoded rung's, scaled with
+ * the pixel count as Phase 0's spike scaled it (25 Mbps at 4096×2048),
+ * so it is the same backstop the 2D companion has; the runner logs the
+ * encode's mean rate against it, since a cap that binds changes values.
+ */
+export function volumeAtlasRendition(frame: { width: number; height: number }, keyframeInterval: number | null): HlsRendition {
+  if (frame.width !== frame.height * 2) {
+    throw new Error(`volumeAtlasRendition: a rung is 2:1, and ${frame.width}x${frame.height} is not`)
+  }
+  const maxBitrateKbps = Math.round(DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * (frame.width * frame.height) / (4096 * 2048))
+  return {
+    height: frame.height,
+    crf: VOLUME_ATLAS_CRF,
+    maxBitrateKbps,
+    ...(keyframeInterval != null ? { keyframeInterval } : {}),
+  }
+}
 
 export const DEFAULT_SEGMENT_SECONDS = 6
 export const DEFAULT_AUDIO_BITRATE_KBPS = 192
@@ -355,6 +391,15 @@ export function buildFfmpegArgs(
     args.push(`-keyint_min:v:${i}`, String(segmentSeconds * OUTPUT_FRAME_RATE))
     args.push(`-g:v:${i}`, String(segmentSeconds * OUTPUT_FRAME_RATE))
     args.push(`-sc_threshold:v:${i}`, '0')
+    if (r.keyframeInterval != null) {
+      // `n` counts output frames, held copies included, so frame 0 of
+      // every timestep is a multiple of the interval. `forced-idr`
+      // makes each an IDR rather than an I-frame a decoder cannot
+      // start from: x264's closed GOP does so already, and x265 does
+      // not without it (`docs/VOLUMETRIC_DATA_PLAN.md` §Transport).
+      args.push(`-force_key_frames:v:${i}`, `expr:eq(mod(n,${r.keyframeInterval}),0)`)
+      args.push(`-forced-idr:v:${i}`, '1')
+    }
   }
 
   // Audio mapping (only when the source has an audio stream).

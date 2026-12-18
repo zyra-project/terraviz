@@ -43,13 +43,21 @@
  * callback already cleared it, or a `/transcode-complete` won the race),
  * returns 200 `{ idempotent: true }` rather than erroring — a failure
  * callback must never itself fail the workflow's cleanup step.
+ *
+ * **A volume atlas** (`kind = 'volume'` on the upload row) holds no
+ * lock, so its failure only marks its upload `failed`
+ * (`failVolumeTranscode`), which stops a later report of its encode
+ * from landing and leaves the newest dispatched atlas to win. Always
+ * 200: `{ dataset, upload_failed }`, the flag false when there was
+ * nothing to mark (already failed, or its encode had already landed).
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
 import type { DatasetRow } from '../../../_lib/catalog-store'
 import { isPrivileged } from '../../../_lib/publisher-store'
-import { abandonTranscoding } from '../../../_lib/asset-uploads'
+import { abandonTranscoding, getAssetUpload } from '../../../_lib/asset-uploads'
+import { failVolumeTranscode } from '../../../_lib/volume-atlas'
 
 const CONTENT_TYPE = 'application/json; charset=utf-8'
 const MAX_ERROR_SUMMARY = 500
@@ -137,6 +145,14 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     .bind(id)
     .first<DatasetRow>()
   if (!existing) return jsonError(404, 'not_found', `Dataset ${id} not found.`)
+
+  const upload = await getAssetUpload(db, validated.upload_id)
+  if (upload && upload.dataset_id === id && upload.kind === 'volume') {
+    // The error summary is the Actions log's pointer, which the upload
+    // row has no column for; the run itself is the record.
+    const marked = await failVolumeTranscode(db, existing, upload, new Date().toISOString())
+    return ok({ dataset: existing, upload_failed: marked })
+  }
 
   // Idempotency: a failure callback that arrives after the lock is
   // already released (a prior failure callback, or a /transcode-complete

@@ -60,6 +60,7 @@ import {
   buildFrameSequencePrefix,
   buildFrameSourceFilenamesKey,
   buildVideoSourceKey,
+  buildVolumeFrameKey,
   presignPut,
   R2_PUT_TTL_SECONDS,
   R2_PUT_TTL_VIDEO_SECONDS,
@@ -76,6 +77,8 @@ import {
   validateImageSequenceInit,
 } from '../../../_lib/asset-uploads'
 import { newUlid } from '../../../_lib/ulid'
+import { planAtlasForRow } from '../../../_lib/volume-atlas'
+import { hasVolumeColumns, volumeMigrationMissing } from '../../../_lib/volume-publish'
 
 const CONTENT_TYPE = 'application/json; charset=utf-8'
 
@@ -437,7 +440,7 @@ interface ImageSequenceInitFrameResponse {
 
 interface ImageSequenceInitResponse {
   upload_id: string
-  kind: 'data'
+  kind: 'data' | 'volume'
   target: 'r2'
   /** Per-frame presigned PUTs, one per entry in the request's
    *  `frames` array, in the same order the publisher supplied. */
@@ -479,6 +482,16 @@ interface ImageSequenceInitResponse {
  * always an HLS bundle regardless of source kind; a publisher
  * who wants to publish individual images uses the existing
  * single-file path.
+ *
+ * **A volume atlas** (`kind: 'volume'`, PNG only) is checked against
+ * the volume instead (`planAtlasEncode`): the row must have a layout the
+ * transcode can encode (a 4096×2048 frame), a `playback_fps` that
+ * divides 30 with its frames per timestep, and a whole number of
+ * timesteps, as many as the companion has when that is known. It holds
+ * no lock and is not refused while the companion transcodes, since its
+ * encode writes `volume_ref`, not `data_ref`. Its frames go to their own
+ * content-addressed directory (`buildVolumeFrameKey`), out of the
+ * companion's frame GC's reach.
  */
 async function handleImageSequenceInit(
   context: Parameters<PagesFunction<CatalogEnv, 'id'>>[0],
@@ -494,7 +507,22 @@ async function handleImageSequenceInit(
       headers: { 'Content-Type': CONTENT_TYPE },
     })
   }
-  const { mime, extension, frames, totalSize, sourceFilenamesDigest } = validated.value
+  const { kind, mime, extension, frames, totalSize, sourceFilenamesDigest } = validated.value
+  if (kind === 'volume') {
+    if (!hasVolumeColumns(existing)) {
+      return new Response(JSON.stringify({ errors: [volumeMigrationMissing('volume_layout')] }), {
+        status: 503,
+        headers: { 'Content-Type': CONTENT_TYPE },
+      })
+    }
+    const planned = await planAtlasForRow(context.env.CATALOG_DB!, existing, frames.length)
+    if (!planned.ok) {
+      return new Response(JSON.stringify({ errors: planned.problems }), {
+        status: 400,
+        headers: { 'Content-Type': CONTENT_TYPE },
+      })
+    }
+  }
 
   // Image-sequence sources always encode to a video HLS bundle —
   // the dataset row's `format` therefore has to be `video/mp4`.
@@ -511,7 +539,7 @@ async function handleImageSequenceInit(
   // semantically different scenarios — but the `code` + `field`
   // are shared so a client that switches on `code` handles both
   // uniformly. Phase 3pf-review/E — Copilot discussion_r3263124301.
-  if (existing.format !== 'video/mp4') {
+  if (kind === 'data' && existing.format !== 'video/mp4') {
     return new Response(
       JSON.stringify({
         errors: [
@@ -531,8 +559,9 @@ async function handleImageSequenceInit(
 
   // Same transcoding-overlap guard the MP4 path uses. A row
   // mid-transcode would otherwise consume a multi-GB frame batch
-  // before /complete refuses it.
-  if (existing.transcoding) {
+  // before /complete refuses it. Not for an atlas, whose transcode
+  // writes the volume's columns and leaves the lock alone.
+  if (kind === 'data' && existing.transcoding) {
     return jsonError(
       409,
       'transcoding_in_progress',
@@ -582,7 +611,9 @@ async function handleImageSequenceInit(
       // re-publish therefore reuses unchanged frames — the runner
       // HEAD-skips keys already in R2 and PUTs only the delta — instead
       // of re-uploading the whole window to a fresh per-upload prefix.
-      const key = buildContentAddressedFrameKey(id, f.digest, extension)
+      const key = kind === 'volume'
+        ? buildVolumeFrameKey(id, f.digest, extension)
+        : buildContentAddressedFrameKey(id, f.digest, extension)
       const presigned = await presignPut(context.env, key, {
         contentType: mime,
         // Video-tier TTL covers multi-GB sequence uploads on a
@@ -662,7 +693,7 @@ async function handleImageSequenceInit(
     id: uploadId,
     dataset_id: id,
     publisher_id: publisher.id,
-    kind: 'data',
+    kind,
     target: 'r2',
     target_ref: targetRef,
     mime,
@@ -674,7 +705,7 @@ async function handleImageSequenceInit(
 
   const response: ImageSequenceInitResponse = {
     upload_id: uploadId,
-    kind: 'data',
+    kind,
     target: 'r2',
     frames: frameMints,
     source_filenames: sourceFilenamesMint,
