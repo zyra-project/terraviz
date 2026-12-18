@@ -921,7 +921,9 @@ state that one rule. The question as it was put:
   serializer writing `null` for absent would refuse every such layout.
 - Add a migration in the 0042 style.
 - Regenerate the three schemas, write a CHANGELOG entry, and move the
-  snapshot key.
+  snapshot key. (*As built, 4a:* the key stays, since no existing row
+  serializes differently; see `VOLUMETRIC_PHASE4_PLAN.md` §As built
+  (4a).)
 - Add a feed conformance fixture with a volume row.
 
 **For the volume manifest.**

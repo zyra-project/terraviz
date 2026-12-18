@@ -5,14 +5,18 @@ import { describe, expect, it } from 'vitest'
 import { isEarthBody } from '../services/datasetOverlayOptions'
 import { parseVolumeLayout } from './volume-layout'
 import {
+  isAtlasLink,
   isVolumeCodecString,
   parseWireVolume,
+  VOLUME_ATLAS_LINK_MAX_CHARS,
   volumeCodecFamily,
   volumeHeldCopies,
   volumeRowProblem,
+  volumeScaleProblem,
   type VolumeRowFacts,
   type WireVolume,
 } from './volume-wire'
+import { volumeScaleProblem as marchScaleProblem } from '../services/volumeRaymarch'
 import {
   twoFrameLayoutJson,
   VOLUME_ATLAS_URL,
@@ -22,7 +26,13 @@ import {
   volumeLayoutJson,
 } from './volume-wire.test-fixtures'
 
-const ROW: VolumeRowFacts = { boundingBox: { ...VOLUME_BOX }, playbackFps: undefined, celestialBody: undefined }
+const ROW: VolumeRowFacts = {
+  boundingBox: { ...VOLUME_BOX },
+  playbackFps: undefined,
+  celestialBody: undefined,
+  format: 'video/mp4',
+  renderEncoding: 'data-luma',
+}
 
 function wire(over: Partial<Record<keyof WireVolume, unknown>> = {}): Record<string, unknown> {
   return { atlasLink: VOLUME_ATLAS_URL, codec: VOLUME_CODEC, layout: volumeLayoutJson(), colorScale: VOLUME_SCALE, ...over }
@@ -53,6 +63,8 @@ describe('volumeHeldCopies', () => {
     ['a rate that is not finite', Infinity, 1],
     ['a fractional frame count', 3, 1.5],
     ['no frames', 3, 0],
+    ['a third of a frame a second typed to three places', 0.333, 1],
+    ['a rate a hair off a whole count', 30 / 7 + 1e-6, 1],
   ])('refuses %s', (_label, fps, frames) => {
     expect(volumeHeldCopies(fps, frames)).toBeNull()
   })
@@ -120,11 +132,51 @@ describe('volumeRowProblem', () => {
     }
   })
 
+  it('refuses a companion that is not a data-encoded video', () => {
+    expect(volumeRowProblem(layout, { ...ROW, renderEncoding: undefined })).toBe('companion')
+    expect(volumeRowProblem(layout, { ...ROW, renderEncoding: 'rgb' })).toBe('companion')
+    expect(volumeRowProblem(layout, { ...ROW, format: 'image/png' })).toBe('companion')
+    expect(volumeRowProblem(layout, { ...ROW, format: 'tour/json' })).toBe('companion')
+    expect(volumeRowProblem(layout, { ...ROW, format: undefined })).toBe('companion')
+    expect(volumeRowProblem(layout, { ...ROW, format: 'video/quicktime' })).toBeNull()
+  })
+
   it('refuses a rate that does not divide 30 over the frames of a timestep', () => {
     expect(twoFrames).not.toBeNull()
     expect(volumeRowProblem(twoFrames, ROW)).toBe('timing')
     expect(volumeRowProblem(twoFrames, { ...ROW, playbackFps: 15 })).toBeNull()
     expect(volumeRowProblem(layout, { ...ROW, playbackFps: 7 })).toBe('timing')
+  })
+})
+
+describe('volumeScaleProblem', () => {
+  it('is the one the march uses', () => {
+    expect(marchScaleProblem).toBe(volumeScaleProblem)
+  })
+})
+
+describe('isAtlasLink', () => {
+  it('takes an absolute http(s) link to an HLS playlist', () => {
+    expect(isAtlasLink(VOLUME_ATLAS_URL)).toBe(true)
+    expect(isAtlasLink('http://localhost:8788/videos/X/master.m3u8')).toBe(true)
+    expect(isAtlasLink('https://a.example/x/MASTER.M3U8?sig=abc')).toBe(true)
+  })
+
+  it.each([
+    ['no host', 'https:///master.m3u8'],
+    ['a port out of range', 'https://h:99999/master.m3u8'],
+    ['a scheme with no slashes', 'https:a.example/master.m3u8'],
+    ['backslashes', 'http:\\\\a.example\\master.m3u8'],
+    ['a quote that ends an attribute', 'https://a.example/x"onerror=1/master.m3u8'],
+    ['an apostrophe', "https://a.example/it's/master.m3u8"],
+    ['angle brackets', 'https://a.example/<img>/master.m3u8'],
+    ['surrounding whitespace', ' https://a.example/master.m3u8\n'],
+    ['an MP4, which is not a playlist', 'https://a.example/atlas.mp4'],
+    ['a playlist named only in the query', 'https://a.example/atlas?f=master.m3u8'],
+    ['a link past the cap', `https://a.example/${'x'.repeat(VOLUME_ATLAS_LINK_MAX_CHARS)}/master.m3u8`],
+    ['not a string', 7],
+  ])('refuses %s', (_label, link) => {
+    expect(isAtlasLink(link)).toBe(false)
   })
 })
 
@@ -171,11 +223,26 @@ describe('parseWireVolume', () => {
     ['a frame nobody measured', { layout: volumeLayoutJson({ frame: { width: 7680, height: 3840 } }) }],
     ['no scale', { colorScale: undefined }],
     ['a scale that does not parse', { colorScale: { stops: [], vmin: 0, vmax: 1 } }],
+    ['a value volume whose scale does not start at 0', { colorScale: { ...VOLUME_SCALE, vmin: 1e-9 } }],
+    ['a layout sent as a JSON string', { layout: JSON.stringify(volumeLayoutJson()) }],
+    ['a scale sent as a JSON string', { colorScale: JSON.stringify(VOLUME_SCALE) }],
+    ['a link to an MP4', { atlasLink: 'https://a.example/atlas.mp4' }],
   ])('refuses %s, and the reader shows the companion', (_label, over) => {
     expect(parseWireVolume(wire(over), ROW)).toBeNull()
   })
 
+  it('keeps a palette volume whose scale starts elsewhere', () => {
+    const scale = { ...VOLUME_SCALE, vmin: 200, vmax: 320, units: 'K' }
+    expect(parseWireVolume(wire({ layout: volumeLayoutJson({ extinction: 'palette' }), colorScale: scale }), ROW)).not.toBeNull()
+  })
+
+  it('hands the reader the link as the URL parser writes it', () => {
+    expect(parseWireVolume(wire({ atlasLink: 'HTTPS://Assets.Example.org/videos/VOL/atlas/master.m3u8' }), ROW)?.atlasLink)
+      .toBe(VOLUME_ATLAS_URL)
+  })
+
   it('refuses a volume the row disagrees with', () => {
+    expect(parseWireVolume(wire(), { ...ROW, format: 'image/png' })).toBeNull()
     expect(parseWireVolume(wire(), { ...ROW, boundingBox: undefined })).toBeNull()
     expect(parseWireVolume(wire(), { ...ROW, celestialBody: 'Moon' })).toBeNull()
     expect(parseWireVolume(wire({ layout: twoFrameLayoutJson() }), ROW)).toBeNull()

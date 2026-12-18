@@ -110,10 +110,14 @@ where a later sub-phase will read it:
   a reader resolves against the node, and its docstring's "absolute"
   was wrong too (corrected in the serializer). `volume.atlasLink` is
   resolved straight from `volume_ref` (`r2:` through the strict asset
-  resolver the feed and catalog already pass, `url:` as written) and
-  held to http(s) by the same check as every other link. A manifest
-  route earns its keep by choosing among variants, and the atlas has
-  exactly one, so 4a adds no route. **For 4b:** the URL is fixed when
+  resolver the feed and catalog already pass, `url:` as written), held
+  to http(s) by the same check as every other link, and then to the
+  reader's own `isAtlasLink` (a host, a path ending `.m3u8`, 2,048
+  characters, nothing a page could not quote), so the two sides cannot
+  disagree about a link. The atlas is an HLS master only, not an MP4,
+  so a reader knows its container from the record. A manifest route
+  earns its keep by choosing among variants, and the atlas has exactly
+  one, so 4a adds no route. **For 4b:** the URL is fixed when
   the catalog is serialized and lives as long as the KV snapshot. That
   is right for the public R2 URLs used today; an atlas behind a signed
   or expiring URL would need a route like `dataLink`'s instead.
@@ -127,30 +131,64 @@ where a later sub-phase will read it:
   every existing row reads the four new columns as NULL. No row carries
   a volume until a publisher writes one, and that write invalidates the
   snapshot. Recorded in the CHANGELOG entry.
-- **The row's rules include the celestial body.** `volume-layout.ts`
-  already said a reader refuses a volume on a body other than Earth;
-  the serializer now withholds one too. The box, body and timing rules
-  are one function, `volumeRowProblem`, which 4b's publish check is to
-  call, so nothing a node accepts is withheld on read.
+- **The row's rules include the companion and the celestial body.**
+  The record must be a data-encoded video (`video/*` with
+  `renderEncoding` as served, so only when its own scale parsed), since
+  the volume's timesteps are its frames and an old reader must be left
+  with a correct 2D field. `volume-layout.ts` already said a reader
+  refuses a volume on a body other than Earth; the serializer now
+  withholds one too. The companion, box, body and timing rules are one
+  function, `volumeRowProblem`, which 4b's publish check is to call,
+  so nothing a node accepts is withheld on read. The timing rule's
+  tolerance is absolute (10⁻⁶), since a relative one let every
+  absurdly small rate through.
+- **The `value`-scale rule moved to the record.** `volumeScaleProblem`
+  now lives in `volume-wire.ts` (the march re-exports it), and the
+  serializer withholds, and the reader refuses, a `value` volume whose
+  scale does not rise from 0, rather than the pass discovering it at
+  draw time.
 - **Four columns**, `volume_ref`, `volume_codec`, `volume_layout` and
   `volume_color_scale`, all nullable, none indexed. The plan named two;
   the codec and the volume's own scale are the other two, each read and
   checked on its own as 0042's are.
-- **What the schema requires inside `volume`.** The four members, and
-  the layout's non-optional members, are required in the published
-  schema. `VOLUME.md` §Version states the consequence: a later change
-  that removes one or changes its JSON type is a break of the record,
-  not only of the layout's `version`.
+- **The schema requires nothing inside `volume`.** The wire types
+  (`WireVolume`, `WireVolumeLayout`) type every member and make every
+  one optional, down to the last nested one, so a malformed volume or
+  a later layout of another shape leaves the record valid and only the
+  parser drops it; `colorScale` keeps the record's own `ColorScale`
+  shape. This extends the 3 December decision from the kinds to the
+  shape, at the reviewers' prompting, and was put to the maintainer
+  on 18 December 2026 (`VOLUME.md` §Version). The first draft required
+  every non-optional member, which would have made any later change of
+  shape a `schemaVersion` bump and a malformed volume a rejected
+  catalog.
 - **Pins.** The serializer test withholds the volume on each of
-  nineteen faults and serves the companion unchanged every time; the
+  twenty-five faults and serves the companion unchanged every time,
+  and on four companions that are not a data-encoded video; the
   feed conformance test validates a volume row against the v1 feed
-  schema and against one with no `volume` at all; the exhibit test pins
+  schema and against one with no `volume` at all, and a later layout
+  of another shape, a half-written volume and an empty one against v1; the exhibit test pins
   `volume` after `createdAt` and before `dataNotice`; the output page's
   test shows a volume row builds the same dataset as its companion.
-- **Left for 4b, as planned:** the 16 KB cap at write time, the `value`
-  scale and units checks at publish, the required surface tile, and the
-  asset itself. The reader's `value`-scale check stays where it is, at
-  draw time (`volumeScaleProblem`); 4d meets it there.
+- **Left for 4b, as planned:** the 16 KB caps on the layout and the
+  volume's scale at write time, a cap on `volume_ref`'s length, the
+  `value` scale and units checks at publish, the required surface
+  tile, and the asset itself, served with CORS headers. Two things the
+  review found for 4b to keep in view: `datasets` is now 83 columns,
+  and D1 allows 100 per table and per result, with the widest read
+  today (the feed's, 88) close to it and better-sqlite3 in CI allowing
+  2,000, so a migration that crosses it fails only on the remote D1;
+  and the feed pages by row count alone, so 250 volume rows at both
+  caps would pass the subscriber's 4 MiB page limit, where realistic
+  ones add about 1 MB a page.
+- **For 4d:** `loadFrameFromChat` now clears the parent's `volume` on
+  a single frame, as it clears `frames`.
+- **Considered and kept:** an unknown `heightSource` still refuses the
+  volume (`VOLUME.md` says why); `http:` atlas links are still taken,
+  as they are for every other link, since a local node serves over
+  http; and the layout's member names (`frame` as a size and as an
+  index, `box` beside the record's `boundingBox`) stay as Phase 1
+  published them in this repo, since 4c's producer reads them.
 
 ### 4b — publish path
 

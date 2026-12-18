@@ -22,6 +22,7 @@
 
 import { toServableLink } from './r2-public-url'
 import {
+  COLOR_SCALE_MAX_CHARS,
   parseColorScale,
   RENDER_ENCODING_DATA_LUMA,
   type ColorScale,
@@ -29,10 +30,12 @@ import {
 } from '../../../../src/types/color-scale'
 import type { DatasetRow, DecorationRows, NodeIdentityRow } from './catalog-store'
 import { parseDataNotice } from '../../../../src/types/data-notice'
-import { parseVolumeLayout } from '../../../../src/types/volume-layout'
+import { parseVolumeLayout, VOLUME_LAYOUT_MAX_CHARS } from '../../../../src/types/volume-layout'
 import {
+  isAtlasLink,
   isVolumeCodecString,
   volumeRowProblem,
+  volumeScaleProblem,
   type WireVolume,
 } from '../../../../src/types/volume-wire'
 
@@ -406,8 +409,9 @@ function resolveVolumeRef(
   resolver: AssetRefResolver | undefined,
 ): string | undefined {
   if (!ref) return undefined
-  if (ref.startsWith('r2:')) return resolveAsset(ref, resolver)
-  if (ref.startsWith('url:')) return ref.slice('url:'.length)
+  // An empty key would resolve to the bucket's root.
+  if (ref.startsWith('r2:')) return ref.length > 'r2:'.length ? resolveAsset(ref, resolver) : undefined
+  if (ref.startsWith('url:')) return ref.slice('url:'.length) || undefined
   return undefined
 }
 
@@ -428,21 +432,39 @@ function resolveVolumeRef(
  * on the federation feed, hold the whole row at every peer, where an
  * omitted volume costs only the 3D view.
  */
-function serializeVolume(row: DatasetRow, resolver: AssetRefResolver | undefined): WireVolume | undefined {
+function serializeVolume(
+  row: DatasetRow,
+  resolver: AssetRefResolver | undefined,
+  renderEncoding: RenderEncoding | undefined,
+): WireVolume | undefined {
   if (row.volume_layout == null && row.volume_ref == null) return undefined
   try {
     const layout = parseVolumeLayout(row.volume_layout)
     if (!layout) return undefined
-    const colorScale = parseColorScale(row.volume_color_scale)
+    // The cap again, on what goes out: the stored text is measured as
+    // stored, and a reader measures the parse as JSON writes it, which
+    // can be longer (an exponent written out in full).
+    if (JSON.stringify(layout).length > VOLUME_LAYOUT_MAX_CHARS) return undefined
+    const stored = row.volume_color_scale
+    if (typeof stored !== 'string' || stored.length > COLOR_SCALE_MAX_CHARS) return undefined
+    const colorScale = parseColorScale(stored)
     if (!colorScale) return undefined
+    if (volumeScaleProblem(layout, colorScale)) return undefined
+    // Any one RFC 6381 codec is served, a family this build does not
+    // know included, so a new family is additive: a reader that does
+    // not know it shows the companion (`docs/protocol/VOLUME.md`).
     const codec = row.volume_codec
     if (!isVolumeCodecString(codec)) return undefined
+    // The reader's own test, after the serializer's link rule, so no
+    // link goes out that a reader of this build would refuse.
     const atlasLink = httpLink(resolveVolumeRef(row.volume_ref, resolver))
-    if (!atlasLink) return undefined
+    if (!isAtlasLink(atlasLink)) return undefined
     const problem = volumeRowProblem(layout, {
       boundingBox: assembleBoundingBox(row),
       playbackFps: row.playback_fps,
       celestialBody: row.celestial_body,
+      format: row.format,
+      renderEncoding,
     })
     if (problem) return undefined
     return { atlasLink, codec, layout, colorScale }
@@ -677,7 +699,9 @@ export function serializeDataset(
   if (Object.keys(enriched).length) wire.enriched = enriched
 
   // After every other object, before the notice (`WireDataset.volume`).
-  const volume = serializeVolume(row, resolveAssetRef)
+  // Against the companion as served: data-encoded only when its own
+  // scale parsed, so a volume never sits over a picture.
+  const volume = serializeVolume(row, resolveAssetRef, wire.renderEncoding)
   if (volume) wire.volume = volume
 
   // Last, after every other field (see `WireDataset.dataNotice`).

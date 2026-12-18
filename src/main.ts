@@ -3383,6 +3383,9 @@ class InteractiveSphere {
       endTime: undefined,
       period: undefined,
       frames: undefined,
+      // And the parent's volume, whose timesteps are the parent's
+      // frames: one still has none of them.
+      volume: undefined,
     }
     const primary = this.viewports.getPrimary()
     if (!primary) {

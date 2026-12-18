@@ -902,6 +902,9 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
     // No resolver, or one with no public base bound: no URL, no volume.
     expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume).toBeUndefined()
     expect(serializeDataset(row, emptyDecoration, fakeIdentity, undefined, () => null).volume).toBeUndefined()
+    // An empty key would resolve to the bucket's root.
+    expect(serializeDataset(volumeRow({ volume_ref: 'r2:' }), emptyDecoration, fakeIdentity, undefined, r2Resolver).volume)
+      .toBeUndefined()
   })
 
   it.each([
@@ -911,6 +914,10 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
     ['a bare URL, outside data_ref’s vocabulary', { volume_ref: VOLUME_ATLAS_URL }],
     ['a url: ref to another scheme', { volume_ref: 'url:javascript:alert(1)' }],
     ['a url: ref a client could not quote', { volume_ref: 'url:https://a.example/x"onerror=1' }],
+    ['an atlas that is an MP4, not a playlist', { volume_ref: 'url:https://a.example/atlas.mp4' }],
+    ['a link with no host', { volume_ref: 'url:https:///master.m3u8' }],
+    ['a link with a port out of range', { volume_ref: 'url:https://h:99999/master.m3u8' }],
+    ['a link past the reader’s cap', { volume_ref: `url:https://a.example/${'x'.repeat(2048)}/master.m3u8` }],
     ['no codec', { volume_codec: null }],
     ['a codec list', { volume_codec: 'avc1.640033, mp4a.40.2' }],
     ['no layout', { volume_layout: null }],
@@ -919,6 +926,8 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
     ['a layout past the 16 KB cap', { volume_layout: JSON.stringify(volumeLayoutJson({ pad: 'x'.repeat(16_400) })) }],
     ['no scale', { volume_color_scale: null }],
     ['a scale that does not parse', { volume_color_scale: '{"stops":[],"vmin":0,"vmax":1}' }],
+    ['a scale past its cap', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, pad: 'x'.repeat(16_400) }) }],
+    ['a value volume whose scale does not start at 0', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 1e-9 }) }],
     ['a row with no box', { bbox_n: null }],
     ['a box edited after packing', { bbox_e: -61 }],
     ['a row on another body', { celestial_body: 'Mars' }],
@@ -932,9 +941,28 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
     expect(wire.dataLink).toBe('/api/v1/datasets/DS_TEST/manifest')
   })
 
+  it.each([
+    ['an image', { format: 'image/png' }],
+    ['a tour', { format: 'tour/json' }],
+    ['a picture video, not data-encoded', { render_encoding: null }],
+    ['a data-encoded video whose own scale does not parse', { color_scale: '{' }],
+  ])('omits the volume over a companion that is %s', (_label, over) => {
+    const wire = serializeDataset(volumeRow(over as Partial<DatasetRow>), emptyDecoration, fakeIdentity)
+    expect(wire.volume).toBeUndefined()
+    expect('volume' in json(wire)).toBe(false)
+  })
+
+  it('serves a palette volume whose scale does not start at 0', () => {
+    const row = volumeRow({
+      volume_layout: JSON.stringify(volumeLayoutJson({ extinction: 'palette' })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 200, vmax: 320, units: 'K' }),
+    })
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume?.layout?.extinction).toBe('palette')
+  })
+
   it('serves a volume over two frames once the rate divides 30 across them', () => {
     const row = volumeRow({ volume_layout: JSON.stringify(twoFrameLayoutJson()), playback_fps: 15 })
-    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume?.layout.framesPerStep).toBe(2)
+    expect(serializeDataset(row, emptyDecoration, fakeIdentity).volume?.layout?.framesPerStep).toBe(2)
   })
 
   it('reads an empty or Earth body as Earth, as the app does', () => {
@@ -945,6 +973,7 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
 
   it('serves the parse, never null: absent optionals are omitted and a bad block dropped', () => {
     const layout = volumeLayoutJson({ surfaceTile: { at: { frame: 0, slot: 15 }, vmin: 9, vmax: 1 } })
+    layout.tile = { ...(layout.tile as object), transposed: false }
     delete layout.nearSurface
     delete layout.defaultExaggeration
     delete layout.extinction

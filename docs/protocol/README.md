@@ -105,10 +105,12 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   A dataset's optional `volume` (a 3D field beside the 2D companion
   `dataLink` serves) types `projection`, `verticalDatum`,
   `heightSource`, `nearSurface`, `extinction` and `codec` as `string`
-  and its layout's `version` as `number`, so a later version or a new
-  kind validates and a reader shows the companion rather than
-  rejecting the record, or in a catalog the whole response (the
-  maintainer's decision of 3 December 2026). A reader draws the volume
+  and its layout's `version` as `number`, and requires none of its
+  members, so a later version, a new kind or a malformed volume
+  validates and a reader shows the companion rather than rejecting the
+  record, or in a catalog the whole response (the maintainer's
+  decision of 3 December 2026, applied to the volume's shape in 4a).
+  A reader draws the volume
   only when every rule in [`VOLUME.md`](VOLUME.md) holds, and
   otherwise ignores it. That page is the written semantics the schema
   cannot carry: units, image space, the interleave, the frame header's

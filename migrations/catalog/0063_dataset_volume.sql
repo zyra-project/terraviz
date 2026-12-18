@@ -15,8 +15,8 @@
 -- tiled across it, which is why it is not one.
 --
 --   volume_ref          TEXT — the atlas asset, in data_ref's vocabulary:
---                              `r2:<key>` (an HLS master playlist, or a
---                              single MP4) or `url:<https URL>`. One
+--                              `r2:<key>` or `url:<http(s) URL>` of an
+--                              HLS master playlist offering one
 --                              rendition at exactly the layout's frame
 --                              size; never an ABR ladder, since another
 --                              rung moves every tile.
@@ -39,11 +39,11 @@
 -- Four columns rather than one JSON blob for the 0042 reason: each is
 -- read and checked on its own, and the layout and the scale are the
 -- same shapes the code already parses. The serializer emits `volume`
--- only when all four are present and parse, the row's box equals the
--- layout's, the row is Earth's, and `playback_fps × framesPerStep`
--- divides 30 (src/types/volume-wire.ts `volumeRowProblem`), so a row
--- half written, or edited after its atlas was packed, serves its
--- companion alone.
+-- only when all four are present and parse, the row is a data-encoded
+-- video (the companion), its box equals the layout's, it is Earth's,
+-- and `playback_fps × framesPerStep` divides 30 (src/types/volume-wire.ts
+-- `volumeRowProblem`), so a row half written, or edited after its atlas
+-- was packed, serves its companion alone.
 --
 -- All nullable with no default and no backfill: every existing row
 -- reads NULL, which is "no volume", and serializes exactly as it did.

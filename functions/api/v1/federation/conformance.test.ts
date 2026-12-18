@@ -258,8 +258,11 @@ describe('federation conformance: a volume row', () => {
     properties: { datasets: { items: { properties: Record<string, unknown> } } }
   }
   const datasetSchema = feedSchema.properties.datasets.items
-  /** What a reader validating against v1 before `volume` existed held:
-   *  the same schema, without the property. */
+  /** A reader validating against v1 before `volume` existed: today's
+   *  schema without the property. Not the file as it was published,
+   *  which differs elsewhere too; what this shows is that the record
+   *  stays valid to a schema that has never heard of `volume`, because
+   *  v1 leaves additional properties open. */
   const { volume: _volume, ...olderProperties } = datasetSchema.properties
   const olderSchema = { ...datasetSchema, properties: olderProperties }
   const ajv = new Ajv({ strict: false })
@@ -308,7 +311,13 @@ describe('federation conformance: a volume row', () => {
     expect(rest).toEqual(companion)
     // A subscriber that renders it runs the same parse and box rule.
     const box = mirrored.boundingBox as { n: number; s: number; w: number; e: number }
-    expect(parseWireVolume(volume, { boundingBox: box, playbackFps: mirrored.playbackFps, celestialBody: mirrored.celestialBody })).not.toBeNull()
+    expect(parseWireVolume(volume, {
+      boundingBox: box,
+      playbackFps: mirrored.playbackFps,
+      celestialBody: mirrored.celestialBody,
+      format: mirrored.format,
+      renderEncoding: mirrored.renderEncoding,
+    })).not.toBeNull()
   })
 
   it('validates against the v1 schema, and against the v1 schema from before the field', async () => {
@@ -331,7 +340,7 @@ describe('federation conformance: a volume row', () => {
     await addPeer()
     expect(await pull({ pageLimit: 250 })).toMatchObject({ ok: true, complete: true })
     const mirrored = payloadOf(idOf(2))!
-    const volume = mirrored.volume as { layout: Record<string, unknown> }
+    const volume = mirrored.volume as { atlasLink: string; layout: Record<string, unknown> }
     const later = {
       ...mirrored,
       volume: {
@@ -351,6 +360,23 @@ describe('federation conformance: a volume row', () => {
     }
     expect(validates(later), JSON.stringify(validates.errors)).toBe(true)
     const box = mirrored.boundingBox as { n: number; s: number; w: number; e: number }
-    expect(parseWireVolume(later.volume, { boundingBox: box, playbackFps: undefined, celestialBody: undefined })).toBeNull()
+    const facts = { boundingBox: box, playbackFps: undefined, celestialBody: undefined, format: mirrored.format, renderEncoding: mirrored.renderEncoding }
+    expect(parseWireVolume(later.volume, facts)).toBeNull()
+
+    // Nor does a later *shape* fail the record: the schema requires no
+    // member inside `volume` (docs/protocol/VOLUME.md §Version), so a
+    // layout that drops the box and the levels, or a volume a producer
+    // left half written, is still a valid v1 record, and a reader shows
+    // its companion.
+    const { box: _box, levels: _levels, grid: _grid, ...rest } = volume.layout
+    for (const shape of [
+      { ...volume, layout: { ...rest, version: 2, tile: { native: true } } },
+      { atlasLink: volume.atlasLink },
+      {},
+    ]) {
+      const record = { ...mirrored, volume: shape }
+      expect(validates(record), JSON.stringify(validates.errors)).toBe(true)
+      expect(parseWireVolume(shape, facts)).toBeNull()
+    }
   })
 })

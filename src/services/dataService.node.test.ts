@@ -246,6 +246,9 @@ describe('DataService — node-mode', () => {
       title: id,
       format: 'video/mp4',
       dataLink: `/api/v1/datasets/${id}/manifest`,
+      // The companion: a data-encoded video of the column's total.
+      renderEncoding: 'data-luma',
+      colorScale: { ...VOLUME_SCALE, vmax: 5e-4, units: 'kg m-2' },
       boundingBox: { ...VOLUME_BOX },
       volume,
       ...over,
@@ -258,6 +261,8 @@ describe('DataService — node-mode', () => {
         record('MARS', { celestialBody: 'Mars' }),
         record('V2', { volume: { ...volume, layout: volumeLayoutJson({ version: 2 }) } }),
         record('AV1', { volume: { ...volume, codec: 'av01.0.12M.08' } }),
+        record('PICTURE', { renderEncoding: undefined }),
+        record('BADSCALE', { colorScale: { stops: [] } }),
         record('PLAIN', { volume: undefined }),
       ]),
     )
@@ -276,7 +281,7 @@ describe('DataService — node-mode', () => {
 
     // The record with no box still gets the whole-globe default, and no volume.
     expect(byId('NOBOX').boundingBox).toEqual({ n: 90, s: -90, w: -180, e: 180 })
-    for (const id of ['NOBOX', 'MARS', 'V2', 'AV1', 'PLAIN']) {
+    for (const id of ['NOBOX', 'MARS', 'V2', 'AV1', 'PICTURE', 'BADSCALE', 'PLAIN']) {
       expect('volume' in byId(id), id).toBe(false)
       expect(byId(id).dataLink, id).toBe(`/api/v1/datasets/${id}/manifest`)
     }

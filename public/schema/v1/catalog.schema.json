@@ -383,13 +383,7 @@
                       "e": {
                         "type": "number"
                       }
-                    },
-                    "required": [
-                      "n",
-                      "s",
-                      "w",
-                      "e"
-                    ]
+                    }
                   },
                   "frame": {
                     "type": "object",
@@ -400,11 +394,7 @@
                       "height": {
                         "type": "number"
                       }
-                    },
-                    "required": [
-                      "width",
-                      "height"
-                    ]
+                    }
                   },
                   "framesPerStep": {
                     "type": "number"
@@ -418,11 +408,7 @@
                       "rows": {
                         "type": "number"
                       }
-                    },
-                    "required": [
-                      "cols",
-                      "rows"
-                    ]
+                    }
                   },
                   "tile": {
                     "type": "object",
@@ -445,22 +431,12 @@
                           "height": {
                             "type": "number"
                           }
-                        },
-                        "required": [
-                          "width",
-                          "height"
-                        ]
+                        }
                       },
                       "transposed": {
                         "type": "boolean"
                       }
-                    },
-                    "required": [
-                      "width",
-                      "height",
-                      "gutter",
-                      "pitch"
-                    ]
+                    }
                   },
                   "projection": {
                     "type": "string"
@@ -482,17 +458,9 @@
                             "slot": {
                               "type": "number"
                             }
-                          },
-                          "required": [
-                            "frame",
-                            "slot"
-                          ]
+                          }
                         }
-                      },
-                      "required": [
-                        "heightM",
-                        "at"
-                      ]
+                      }
                     }
                   },
                   "verticalDatum": {
@@ -516,11 +484,7 @@
                           "slot": {
                             "type": "number"
                           }
-                        },
-                        "required": [
-                          "frame",
-                          "slot"
-                        ]
+                        }
                       },
                       "vmin": {
                         "type": "number"
@@ -528,12 +492,7 @@
                       "vmax": {
                         "type": "number"
                       }
-                    },
-                    "required": [
-                      "at",
-                      "vmin",
-                      "vmax"
-                    ]
+                    }
                   },
                   "pressure": {
                     "type": "object",
@@ -550,11 +509,7 @@
                               "slot": {
                                 "type": "number"
                               }
-                            },
-                            "required": [
-                              "frame",
-                              "slot"
-                            ]
+                            }
                           },
                           "vmin": {
                             "type": "number"
@@ -562,12 +517,7 @@
                           "vmax": {
                             "type": "number"
                           }
-                        },
-                        "required": [
-                          "at",
-                          "vmin",
-                          "vmax"
-                        ]
+                        }
                       },
                       "ratio": {
                         "type": "object",
@@ -581,11 +531,7 @@
                               "slot": {
                                 "type": "number"
                               }
-                            },
-                            "required": [
-                              "frame",
-                              "slot"
-                            ]
+                            }
                           },
                           "subGrid": {
                             "type": "object",
@@ -596,11 +542,7 @@
                               "rows": {
                                 "type": "number"
                               }
-                            },
-                            "required": [
-                              "cols",
-                              "rows"
-                            ]
+                            }
                           },
                           "ranges": {
                             "type": "array",
@@ -608,23 +550,12 @@
                               "type": "array",
                               "items": {
                                 "type": "number"
-                              },
-                              "minItems": 2,
-                              "maxItems": 2
+                              }
                             }
                           }
-                        },
-                        "required": [
-                          "at",
-                          "subGrid",
-                          "ranges"
-                        ]
+                        }
                       }
-                    },
-                    "required": [
-                      "surface",
-                      "ratio"
-                    ]
+                    }
                   },
                   "header": {
                     "type": "object",
@@ -638,12 +569,7 @@
                       "blocks": {
                         "type": "number"
                       }
-                    },
-                    "required": [
-                      "x",
-                      "y",
-                      "blocks"
-                    ]
+                    }
                   },
                   "defaultExaggeration": {
                     "type": "number"
@@ -651,19 +577,7 @@
                   "extinction": {
                     "type": "string"
                   }
-                },
-                "required": [
-                  "version",
-                  "box",
-                  "frame",
-                  "framesPerStep",
-                  "grid",
-                  "tile",
-                  "projection",
-                  "levels",
-                  "verticalDatum",
-                  "heightSource"
-                ]
+                }
               },
               "colorScale": {
                 "type": "object",
@@ -713,13 +627,7 @@
                   "vmax"
                 ]
               }
-            },
-            "required": [
-              "atlasLink",
-              "codec",
-              "layout",
-              "colorScale"
-            ]
+            }
           },
           "dataNotice": {
             "type": "object",

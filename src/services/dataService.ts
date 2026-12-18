@@ -453,7 +453,8 @@ function dataNoticeFromWire(value: unknown): { dataNotice?: DataNotice } {
  * nothing, so a dataset without one has no `volume` key at all.
  *
  * Fail-closed (`parseWireVolume`), and always against the wire's own
- * box, body and rate: a volume that does not parse, names a codec
+ * box, body and rate, over a companion this reader shows as data-encoded
+ * video: a volume that does not parse, names a codec
  * family this build does not know, or disagrees with the record is
  * dropped, and the dataset is the 2D companion it already was. Its scale
  * is restated in display units here, at the seam the companion's is
@@ -466,6 +467,10 @@ function volumeFromWire(d: WireDataset): { volume?: DatasetVolume } {
     boundingBox: d.boundingBox,
     playbackFps: d.playbackFps,
     celestialBody: d.celestialBody,
+    format: d.format,
+    // The companion as this reader will show it: data-encoded only when
+    // its own scale parses too, so a volume never sits over a picture.
+    renderEncoding: dataEncodingFromWire(d).renderEncoding,
   })
   return volume ? { volume: { ...volume, colorScale: toDisplayUnits(volume.colorScale) } } : {}
 }
