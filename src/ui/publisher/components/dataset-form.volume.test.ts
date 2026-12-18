@@ -3,6 +3,13 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetForm } from './dataset-form'
+import {
+  markVolumeCompanionSaved,
+  markVolumeSaved,
+  suggestedPlaybackRates,
+  volumeStateFromRow,
+  type VolumeCompanion,
+} from './volume-section'
 import { renderDatasetEditPage } from '../pages/dataset-edit'
 import type { PublisherDatasetDetail } from '../types'
 import { until } from '../../../test-utils'
@@ -55,14 +62,14 @@ function volumeRow(over: Partial<PublisherDatasetDetail> = {}): PublisherDataset
 
 async function mountEdit(
   row: PublisherDatasetDetail,
-  extra: { volume_url?: string | null; volume_errors?: unknown } = {},
+  extra: { volume_url?: string | null; volume_errors?: unknown; volume_warnings?: unknown } = {},
 ): Promise<{ root: HTMLElement; fetchFn: ReturnType<typeof vi.fn> }> {
   const root = document.createElement('div')
   document.body.appendChild(root)
   const fetchFn = vi.fn()
     .mockResolvedValueOnce(new Response(JSON.stringify({
       dataset: row, data_url: null, thumbnail_url: null, legend_url: null, keywords: [], tags: [],
-      volume_url: null, volume_errors: null, ...extra,
+      volume_url: null, volume_errors: null, volume_warnings: null, ...extra,
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     .mockResolvedValue(new Response(JSON.stringify({ dataset: { id: EDIT_ID } }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }))
@@ -83,8 +90,9 @@ function setField(root: HTMLElement, id: string, value: string): void {
   const control = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)
   if (!control) throw new Error(`no #${id}`)
   control.value = value
-  control.dispatchEvent(new Event('input'))
-  control.dispatchEvent(new Event('change'))
+  // As a browser fires them: both bubble.
+  control.dispatchEvent(new Event('input', { bubbles: true }))
+  control.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 async function save(root: HTMLElement, fetchFn: ReturnType<typeof vi.fn>): Promise<Record<string, unknown>> {
@@ -133,15 +141,15 @@ describe('dataset form: the 3D volume section', () => {
     const { root } = await mountEdit(volumeRow())
     openVolume(root)
     const rows = plan(root)
-    expect(rows.Frame).toBe('4096 × 2048')
-    expect(rows.Slots).toBe('4 × 4 grid of 1008 × 496 tiles')
+    expect(rows['Atlas frame size']).toBe('4096 × 2048 pixels')
+    expect(rows['Tile grid']).toBe('4 × 4 tiles, each 1008 × 496 pixels')
     expect(rows['Frames per timestep']).toBe('1')
     expect(rows.Heights).toBe('15 levels, from 0 m to 12,000 m above ground')
     // The CONUS example in VOLUMETRIC_DATA_PLAN.md: 6.5 × 7.2 km at 37°N.
-    expect(rows['Texel size']).toBe('about 6.5 × 7.2 km (east–west × north–south, at 37° latitude)')
+    expect(rows['Grid spacing on the ground']).toBe('about 6.5 × 7.2 km (east–west × north–south, at 37° N)')
     expect(rows['Ground height']).toBe('Included')
     expect(rows.Timing).toMatch(/^30 timesteps a second; each atlas frame is held for 1 of/)
-    expect(rows.Encoding).toMatch(/can encode this atlas/)
+    expect(rows.Encoding).toMatch(/can encode an atlas this size/)
   })
 
   it('says one timestep a second in the singular', async () => {
@@ -161,7 +169,19 @@ describe('dataset form: the 3D volume section', () => {
     area.value = '{"version": 2}'
     area.dispatchEvent(new Event('input'))
     expect(root.querySelector('.publisher-volume-plan-rows')).toBeNull()
-    expect(root.querySelector('#dataset-volume-layout-status')?.textContent).toMatch(/not a volume layout/)
+    expect(root.querySelector('#dataset-volume-layout-status')?.textContent)
+      .toMatch(/can't be read\. It must be a version 1 layout with a 4096 × 2048 or 8192 × 4096 frame/)
+    area.value = '{"version": 1,'
+    area.dispatchEvent(new Event('input'))
+    expect(root.querySelector('#dataset-volume-layout-status')?.textContent).toMatch(/not valid JSON/)
+  })
+
+  it('names a layout block the node would drop, as a save would refuse it', async () => {
+    const { root } = await mountEdit(volumeRow())
+    openVolume(root)
+    setField(root, 'dataset-volume-layout', JSON.stringify(volumeLayoutJson({ pressure: { nonsense: true } })))
+    expect(root.querySelector('#dataset-volume-layout-status')?.textContent).toMatch(/layout's pressure block can't be read/)
+    expect(readiness(root)['3D volume layout']).toBe(false)
   })
 
   it('names a missing surface tile, a scale not from zero and a mixing ratio', async () => {
@@ -171,11 +191,14 @@ describe('dataset form: the 3D volume section', () => {
       volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 5 }),
     }))
     openVolume(root)
-    expect(root.querySelector('#dataset-volume-layout-status')?.textContent).toMatch(/No ground height/)
-    expect(plan(root)['Ground height']).toMatch(/No ground height/)
-    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent).toMatch(/must start at 0/)
+    expect(root.querySelector('#dataset-volume-layout-status')?.textContent).toMatch(/no ground height \(surfaceTile\)/)
+    // Named in full once, beside the layout; the plan says it in a word.
+    expect(plan(root)['Ground height']).toBe('Not included')
+    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent)
+      .toMatch(/must start at 0 and rise; this one runs from 5 to /)
     setField(root, 'dataset-volume-color-scale', JSON.stringify({ ...VOLUME_SCALE, units: 'ug kg-1' }))
-    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent).toMatch(/not per mass of air/)
+    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent)
+      .toMatch(/units \(ug kg-1\) are per mass or per amount of air/)
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(false)
     expect(items['3D volume colour scale']).toBe(false)
@@ -184,32 +207,62 @@ describe('dataset form: the 3D volume section', () => {
   it('names what the dataset must change to carry the volume', async () => {
     const { root } = await mountEdit(volumeRow({ bbox_n: 50 }))
     openVolume(root)
+    // Signed and in full, as the box fields take them.
     expect(root.querySelector('.publisher-volume-fit')?.textContent)
-      .toMatch(/must be the box the atlas was packed for: 21° N to 53° N, 134° W to 60° W/)
+      .toMatch(/exactly the box the atlas was packed for: North 53, South 21, West -134, East -60\./)
     expect(readiness(root)['3D volume fits the dataset']).toBe(false)
   })
 
-  it('refuses an atlas ref that is neither r2: nor a url: playlist, and a codec viewers cannot decode', async () => {
+  it('names a timing the layout cannot keep, with rates that would', async () => {
+    const { root } = await mountEdit(volumeRow({ playback_fps: 4 }))
+    openVolume(root)
+    expect(plan(root).Timing).toBe('Not a whole number: 30 ÷ (4 × 1)')
+    expect(root.querySelector('.publisher-volume-fit')?.textContent)
+      .toMatch(/With a playback rate of 4 .* Try a playback rate of 10, 6, 5, or 3\./)
+  })
+
+  it('refuses an atlas ref the node would not store, and a codec viewers cannot decode', async () => {
     const { root } = await mountEdit(volumeRow())
     openVolume(root)
+    const status = () => root.querySelector('#dataset-volume-ref-status')?.textContent
     setField(root, 'dataset-volume-ref', 'url:https://example.org/atlas.mp4')
-    expect(root.querySelector('#dataset-volume-ref-status')?.textContent).toMatch(/ending \.m3u8/)
+    expect(status()).toMatch(/ending \.m3u8/)
+    // The r2: key rules and the user-name rule are the server's own.
+    setField(root, 'dataset-volume-ref', 'r2:videos/x/atlas.mp4')
+    expect(status()).toMatch(/ending \.m3u8/)
+    setField(root, 'dataset-volume-ref', 'r2:videos/../x/master.m3u8')
+    expect(status()).toMatch(/ending \.m3u8/)
+    setField(root, 'dataset-volume-ref', 'url:https://u:p@example.org/a/master.m3u8')
+    expect(status()).toMatch(/no user name or password/)
+    setField(root, 'dataset-volume-ref', 'r2:videos/x/master.m3u8')
+    expect(status()).toBe('')
     setField(root, 'dataset-volume-ref', `url:${VOLUME_ATLAS_URL}`)
     setField(root, 'dataset-volume-codec', 'vp09.00.10.08')
     expect(root.querySelector('#dataset-volume-codec-status')?.textContent).toMatch(/H\.264/)
     expect(readiness(root)['3D volume atlas and codec']).toBe(false)
   })
 
-  it("shows the node's check as saved, and the atlas link viewers load", async () => {
+  it("shows the node's check as saved, in the form's words where it has them, and the atlas link viewers load", async () => {
     const { root } = await mountEdit(volumeRow(), {
       volume_url: VOLUME_ATLAS_URL,
-      volume_errors: [{ field: 'volume_ref', code: 'volume_duration', message: 'The 2D companion has 26 timesteps.' }],
+      volume_errors: [
+        { field: 'volume_ref', code: 'unconfigured', message: 'volume_ref has no public link.' },
+        { field: 'bounding_box', code: 'volume_box', message: 'bounding_box must be the box.' },
+      ],
+      volume_warnings: [],
     })
     openVolume(root)
     const link = root.querySelector<HTMLAnchorElement>('.publisher-volume-atlas-link')
     expect(link?.href).toBe(VOLUME_ATLAS_URL)
     expect(link?.rel).toBe('noopener noreferrer')
-    expect(root.querySelector('.publisher-volume-check-list')?.textContent).toBe('The 2D companion has 26 timesteps.')
+    expect(link?.closest<HTMLElement>('.publisher-volume-atlas')?.hidden).toBe(false)
+    expect(link?.parentElement?.textContent).toMatch(/\(opens in a new tab\)$/)
+    const listed = Array.from(root.querySelectorAll('.publisher-volume-check-list li'))
+    expect(listed[0].textContent).toMatch(/This node has no public link for atlases/)
+    expect(listed[0].getAttribute('lang')).toBeNull()
+    // No words of its own for this one: the node's, marked English.
+    expect(listed[1].textContent).toBe('bounding_box must be the box.')
+    expect(listed[1].getAttribute('lang')).toBe('en')
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(true)
     expect(items['3D volume colour scale']).toBe(true)
@@ -218,17 +271,63 @@ describe('dataset form: the 3D volume section', () => {
     expect(items["3D volume passes the node's check"]).toBe(false)
   })
 
-  it("counts the node's check only while the volume is as saved", async () => {
-    const { root } = await mountEdit(volumeRow(), { volume_url: VOLUME_ATLAS_URL, volume_errors: [] })
+  it('lists what a publish would let through apart, without holding the node check back', async () => {
+    const { root } = await mountEdit(volumeRow(), {
+      volume_url: VOLUME_ATLAS_URL,
+      volume_errors: [],
+      volume_warnings: [{ field: 'volume_ref', code: 'volume_duration', message: "The dataset's 2D video has 26 timesteps." }],
+    })
+    openVolume(root)
+    const check = root.querySelector('.publisher-volume-check')!
+    expect(check.textContent).toMatch(/passes the node's checks and would publish/)
+    expect(check.textContent).toMatch(/Publishing would go ahead, but the atlas this node encoded no longer matches:/)
+    const warning = check.querySelector('.publisher-volume-warning')
+    expect(warning?.textContent).toBe("The dataset's 2D video has 26 timesteps.")
+    expect(warning?.getAttribute('lang')).toBe('en')
+    expect(readiness(root)["3D volume passes the node's check"]).toBe(true)
+  })
+
+  it("counts the node's check only while the volume and what it reads are as saved", async () => {
+    const { root } = await mountEdit(volumeRow(), { volume_url: VOLUME_ATLAS_URL, volume_errors: [], volume_warnings: [] })
     openVolume(root)
     expect(root.querySelector('.publisher-volume-check')?.textContent).toMatch(/would publish/)
     expect(readiness(root)["3D volume passes the node's check"]).toBe(true)
+    // The rest of the form counts too: the node read the playback rate.
+    setField(root, 'dataset-playback-fps', '5')
+    expect(readiness(root)["3D volume passes the node's check"]).toBe(false)
+    expect(plan(root).Timing).toMatch(/^5 timesteps a second/)
+    setField(root, 'dataset-playback-fps', '')
+    expect(readiness(root)["3D volume passes the node's check"]).toBe(true)
     setField(root, 'dataset-volume-codec', 'avc1.64002a')
     expect(readiness(root)["3D volume passes the node's check"]).toBe(false)
-    expect(root.querySelector('.publisher-volume-check')?.textContent).toMatch(/changed the volume since it was saved/)
-    // The link was the saved atlas's; it goes once the ref is edited.
+    expect(root.querySelector('.publisher-volume-check')?.textContent).toMatch(/You have changed the volume/)
+    // The link was the saved atlas's; it hides once the ref is edited.
     setField(root, 'dataset-volume-ref', 'url:https://example.org/other/master.m3u8')
-    expect(root.querySelector('.publisher-volume-atlas-link')).toBeNull()
+    expect(root.querySelector<HTMLElement>('.publisher-volume-atlas')?.hidden).toBe(true)
+  })
+
+  it('keeps the same atlas link while the other fields are typed in', async () => {
+    const { root } = await mountEdit(volumeRow(), { volume_url: VOLUME_ATLAS_URL, volume_errors: [], volume_warnings: [] })
+    openVolume(root)
+    const before = root.querySelector('.publisher-volume-atlas-link')
+    setField(root, 'dataset-volume-codec', 'avc1.64002a')
+    setField(root, 'dataset-volume-layout', JSON.stringify(volumeLayoutJson({ defaultExaggeration: 10 })))
+    expect(root.querySelector('.publisher-volume-atlas-link')).toBe(before)
+  })
+
+  it('shows no link with a user name or password in it', async () => {
+    const { root } = await mountEdit(volumeRow({ volume_ref: 'url:https://a.example@b.example/x/master.m3u8' }), {
+      volume_url: 'https://a.example@b.example/x/master.m3u8', volume_errors: [], volume_warnings: [],
+    })
+    openVolume(root)
+    expect(root.querySelector<HTMLElement>('.publisher-volume-atlas')?.hidden).toBe(true)
+  })
+
+  it('says the node checks the volume on save, until it has', async () => {
+    const { root } = await mountEdit(volumeRow())
+    openVolume(root)
+    expect(root.querySelector('.publisher-volume-check')?.textContent)
+      .toMatch(/The node checks the volume when you save the dataset\./)
   })
 
   it('sends no volume field back on a save that left the volume alone', async () => {
@@ -293,6 +392,49 @@ describe('dataset form: the 3D volume section', () => {
     expect(root.querySelector('#dataset-volume-layout')?.getAttribute('aria-invalid')).toBe('true')
     expect(root.querySelector('#dataset-volume-layout')?.getAttribute('aria-describedby'))
       .toContain('dataset-volume-layout-err')
-    expect(root.querySelector('#dataset-volume-layout-err')?.textContent).toBe('A volume needs a surface tile.')
+    // In the form's own words, which it has for this one.
+    expect(root.querySelector('#dataset-volume-layout-err')?.textContent).toMatch(/no ground height \(surfaceTile\)/)
+    expect(root.querySelector('#dataset-volume-layout-err')?.getAttribute('role')).toBe('alert')
+    // Once the field no longer holds what the save sent, the refusal
+    // and the invalid mark go.
+    setField(root, 'dataset-volume-layout', JSON.stringify(volumeLayoutJson({ defaultExaggeration: 10 })))
+    expect(root.querySelector<HTMLElement>('#dataset-volume-layout-err')?.hidden).toBe(true)
+    expect(root.querySelector('#dataset-volume-layout')?.hasAttribute('aria-invalid')).toBe(false)
+  })
+})
+
+describe('volume-section helpers', () => {
+  const companion: VolumeCompanion = {
+    format: 'video/mp4', dataEncoded: true, colorScale: COMPANION_SCALE,
+    bbox: { n: '53', s: '21', w: '-134', e: '-60' }, playbackFps: '', celestialBody: '',
+  }
+
+  it('drops the node check and the link once a save sends what they read', () => {
+    const v = volumeStateFromRow(volumeRow(), { url: VOLUME_ATLAS_URL, errors: [], warnings: [] })
+    markVolumeCompanionSaved(v, companion)
+    markVolumeSaved(v, { title: 'Smoke' }, companion)
+    expect(v.serverErrors).toEqual([])
+    markVolumeSaved(v, { volume_ref: 'url:https://example.org/b/master.m3u8' }, companion)
+    expect(v.serverErrors).toBeNull()
+    expect(v.serverWarnings).toBeNull()
+    expect(v.atlasUrl).toBeNull()
+    expect(v.saved.ref).toBe('url:https://example.org/b/master.m3u8')
+  })
+
+  it('drops the node check when a save changes what else it read', () => {
+    const v = volumeStateFromRow(volumeRow(), { url: VOLUME_ATLAS_URL, errors: [], warnings: [] })
+    markVolumeCompanionSaved(v, companion)
+    markVolumeSaved(v, {}, companion)
+    expect(v.serverErrors).toEqual([])
+    markVolumeSaved(v, { playback_fps: 5 }, { ...companion, playbackFps: '5' })
+    expect(v.serverErrors).toBeNull()
+    expect(v.atlasUrl).toBe(VOLUME_ATLAS_URL)
+  })
+
+  it('suggests whole playback rates where the layout has any, else the first few', () => {
+    expect(suggestedPlaybackRates(1)).toEqual([10, 6, 5, 3])
+    expect(suggestedPlaybackRates(2)).toEqual([5, 3, 1])
+    expect(suggestedPlaybackRates(3)).toEqual([10, 5, 2, 1])
+    expect(suggestedPlaybackRates(4)).toEqual([7.5, 3.75, 2.5, 1.5])
   })
 })

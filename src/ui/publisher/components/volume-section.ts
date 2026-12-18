@@ -10,13 +10,17 @@
  * **The checks are the catalog's own.** The layout and both scales go
  * through `parseVolumeLayout` and `parseColorScale`, the scale against
  * the layout through `volumeScaleProblem` and `volumeUnitsProblem`, the
- * codec through `isVolumeCodecString`, a `url:` atlas through
- * `isAtlasLink`, and the volume against the rest of the form through
+ * codec through `isVolumeCodecString`, the atlas through `isVolumeRef`,
+ * a layout member the parser would drop through `droppedLayoutMembers`,
+ * the length caps, and the volume against the rest of the form through
  * `volumeRowProblem`: the functions the serializer and the publish API
- * run, so the form cannot pass what they refuse. What only the node can
- * check, an `r2:` atlas resolving and a node-encoded atlas still as long
- * as its companion, arrives as the publisher GET's `volume_errors` and
- * is shown as of the last save.
+ * run. What only the node can check, an `r2:` atlas resolving, arrives
+ * as the publisher GET's `volume_errors`, and a node-encoded atlas that
+ * no longer matches the layout or the 2D video as its
+ * `volume_warnings`, both shown as of the last load. The form sends
+ * some of the rest only when it is set (a cleared celestial body or a
+ * half-cleared box keeps the row's), so its check of those is of what
+ * it shows rather than of what a save would store.
  *
  * **A field goes back only when it changed.** An edit that moves
  * `volume_ref` or changes the stored `volume_layout` text stops every
@@ -32,14 +36,26 @@
  */
 
 import { plural, t, type MessageKey } from '../../../i18n'
-import { formatNumber } from '../../../i18n/format'
+import { formatList, formatNumber } from '../../../i18n/format'
 import type { PublisherValidationError } from '../api'
 import type { PublisherDatasetDetail } from '../types'
-import { parseColorScale, RENDER_ENCODING_DATA_LUMA } from '../../../types/color-scale'
+import { COLOR_SCALE_MAX_CHARS, parseColorScale, RENDER_ENCODING_DATA_LUMA } from '../../../types/color-scale'
 import { TRANSCODED_ATLAS_SHAPES } from '../../../types/volume-atlas'
-import { boxWidthDeg, parseVolumeLayout, type VolumeBox, type VolumeLayout } from '../../../types/volume-layout'
 import {
-  isAtlasLink,
+  droppedLayoutMembers,
+  isAtlasLinkWithoutUserinfo,
+  isVolumeRef,
+  VOLUME_REF_MAX_CHARS,
+} from '../../../types/volume-fields'
+import {
+  boxWidthDeg,
+  MEASURED_FRAME_SHAPES,
+  parseVolumeLayout,
+  VOLUME_LAYOUT_MAX_CHARS,
+  type VolumeBox,
+  type VolumeLayout,
+} from '../../../types/volume-layout'
+import {
   isVolumeCodecString,
   volumeCodecFamily,
   volumeHeldCopies,
@@ -73,22 +89,32 @@ interface VolumeTexts {
 export interface VolumeFormState extends VolumeTexts {
   /** The four as the row last held them, `''` for none. */
   saved: VolumeTexts
+  /** The rest of the form as the node's check last read it
+   *  (`companionKey`), `''` until the form records it. */
+  savedCompanion: string
   /** Whether this node stores a volume: false on an edit of a row read
    *  from a database without migration 0063, where the section is not
    *  offered. A new dataset assumes it does. */
   supported: boolean
-  /** The atlas as the catalog links it, as of the last load. */
+  /** The link the catalog would give the atlas, as of the last load. */
   atlasUrl: string | null
   /** The node's check of the volume as of the last load
-   *  (`volume_errors`): null when the row had none. */
+   *  (`volume_errors`): null when the row had none, or since a save
+   *  the node has not checked. */
   serverErrors: ReadonlyArray<PublisherValidationError> | null
+  /** What a publish would let through but the publisher should fix
+   *  (`volume_warnings`), null as `serverErrors` is. */
+  serverWarnings: ReadonlyArray<PublisherValidationError> | null
 }
 
 /** The form's state for the section, from the row (edit) or empty. */
 export function volumeStateFromRow(
   row: PublisherDatasetDetail | undefined,
-  atlasUrl: string | null | undefined,
-  serverErrors: ReadonlyArray<PublisherValidationError> | null | undefined,
+  check: {
+    url?: string | null
+    errors?: ReadonlyArray<PublisherValidationError> | null
+    warnings?: ReadonlyArray<PublisherValidationError> | null
+  } = {},
 ): VolumeFormState {
   const texts: VolumeTexts = {
     layout: row?.volume_layout ?? '',
@@ -99,9 +125,11 @@ export function volumeStateFromRow(
   return {
     ...texts,
     saved: { ...texts },
+    savedCompanion: '',
     supported: row === undefined || 'volume_layout' in row,
-    atlasUrl: atlasUrl ?? null,
-    serverErrors: serverErrors ?? null,
+    atlasUrl: check.url ?? null,
+    serverErrors: check.errors ?? null,
+    serverWarnings: check.errors == null ? null : check.warnings ?? [],
   }
 }
 
@@ -128,6 +156,24 @@ export function volumeUnsaved(v: VolumeFormState): boolean {
   return FIELDS.some(f => !sameText(v[f.key], v.saved[f.key], f.json))
 }
 
+/** The rest of the form as one string, to tell whether it changed
+ *  since the node's check read it. */
+function companionKey(c: VolumeCompanion): string {
+  return JSON.stringify(c)
+}
+
+/** Record the rest of the form as the node's check read it: the row's
+ *  on load. */
+export function markVolumeCompanionSaved(v: VolumeFormState, c: VolumeCompanion): void {
+  v.savedCompanion = companionKey(c)
+}
+
+/** Whether the node's check no longer describes the form: the volume,
+ *  or the rest of the form its rules read, changed since. */
+export function volumeCheckStale(v: VolumeFormState, c: VolumeCompanion): boolean {
+  return volumeUnsaved(v) || (v.savedCompanion !== '' && companionKey(c) !== v.savedCompanion)
+}
+
 /**
  * The volume's part of a save's body: each field that changed, trimmed,
  * or `null` to clear one the row held. A field that did not change is
@@ -143,13 +189,26 @@ export function volumeBodyFields(v: VolumeFormState): Partial<Record<VolumeField
   return body
 }
 
-/** Record a save that sent `body`: what it sent is now the row's. */
-export function markVolumeSaved(v: VolumeFormState, body: Readonly<Record<string, unknown>>): void {
+/**
+ * Record a save that sent `body` with the rest of the form as `c`: what
+ * it sent is now the row's. The node's check and the atlas link are of
+ * the row before it, so they are dropped when the save changed anything
+ * they read, until the next load.
+ */
+export function markVolumeSaved(v: VolumeFormState, body: Readonly<Record<string, unknown>>, c: VolumeCompanion): void {
+  let sent = false
   for (const f of FIELDS) {
     if (!(f.field in body)) continue
-    const sent = body[f.field]
-    v.saved[f.key] = typeof sent === 'string' ? sent : ''
+    sent = true
+    const value = body[f.field]
+    v.saved[f.key] = typeof value === 'string' ? value : ''
   }
+  if ('volume_ref' in body) v.atlasUrl = null
+  if (sent || companionKey(c) !== v.savedCompanion) {
+    v.serverErrors = null
+    v.serverWarnings = null
+  }
+  v.savedCompanion = companionKey(c)
 }
 
 /** Whether a field the API names belongs to this section. */
@@ -184,7 +243,7 @@ function playbackFpsOf(c: VolumeCompanion): number | undefined {
   return Number.isFinite(n) ? n : Number.NaN
 }
 
-/** `volumeRowProblem` against the form as a save would send it. */
+/** `volumeRowProblem` against the form as it stands. */
 function rowProblem(layout: VolumeLayout, c: VolumeCompanion): VolumeRowProblem | null {
   const n = finite(c.bbox.n)
   const s = finite(c.bbox.s)
@@ -201,53 +260,104 @@ function rowProblem(layout: VolumeLayout, c: VolumeCompanion): VolumeRowProblem 
   })
 }
 
+/** A message the form shows, as its key and the values it names. */
+interface Problem {
+  key: MessageKey
+  params?: Record<string, string | number>
+}
+
+function say(p: Problem): string {
+  return t(p.key, p.params)
+}
+
+/** The frame sizes a reader takes, for the messages that name them. */
+function shapes(list: ReadonlyArray<Readonly<{ width: number; height: number }>>): string {
+  const sizes = [...list].sort((a, b) => a.width - b.width).map(s => `${s.width} × ${s.height}`) // i18n-exempt: frame sizes, not words
+  return formatList(sizes, { type: 'disjunction' })
+}
+
 /** The checks the form can make, each `null` when it passes. */
 interface VolumeChecks {
   layout: VolumeLayout | null
-  layoutProblem: MessageKey | null
-  scaleProblem: MessageKey | null
-  atlasProblem: MessageKey | null
+  layoutProblem: Problem | null
+  scaleProblem: Problem | null
+  refProblem: Problem | null
+  codecProblem: Problem | null
   rowProblem: VolumeRowProblem | null
 }
 
-function check(v: VolumeTexts, c: VolumeCompanion): VolumeChecks {
-  const layout = parseVolumeLayout(v.layout.trim())
-  let layoutProblem: MessageKey | null = null
-  if (v.layout.trim() === '') layoutProblem = 'publisher.datasetForm.volume.layoutRequired'
-  else if (!layout) layoutProblem = 'publisher.datasetForm.volume.layoutInvalid'
-  else if (!layout.surfaceTile) layoutProblem = 'publisher.datasetForm.volume.surfaceMissing'
-
-  const scale = parseColorScale(v.colorScale.trim())
-  let scaleProblem: MessageKey | null = null
-  if (v.colorScale.trim() === '') scaleProblem = 'publisher.datasetForm.volume.colorScaleRequired'
-  else if (!scale) scaleProblem = 'publisher.datasetForm.encoding.colorScaleInvalid'
-  else if (layout && volumeScaleProblem(layout, scale)) scaleProblem = 'publisher.datasetForm.volume.scaleFromZero'
-  else if (layout && volumeUnitsProblem(layout, scale)) scaleProblem = 'publisher.datasetForm.volume.mixingRatio'
-
-  let atlasProblem: MessageKey | null = null
-  const ref = v.ref.trim()
-  const codec = v.codec.trim()
-  if (ref === '') atlasProblem = 'publisher.datasetForm.volume.refRequired'
-  else if (!refShapeOk(ref)) atlasProblem = 'publisher.datasetForm.volume.refInvalid'
-  else if (codec === '') atlasProblem = 'publisher.datasetForm.volume.codecRequired'
-  else if (volumeCodecFamily(codec) === null) atlasProblem = 'publisher.datasetForm.volume.codecInvalid'
-
-  return { layout, layoutProblem, scaleProblem, atlasProblem, rowProblem: layout ? rowProblem(layout, c) : null }
+function checkLayout(text: string): { layout: VolumeLayout | null; problem: Problem | null } {
+  const raw = text.trim()
+  if (raw === '') return { layout: null, problem: { key: 'publisher.datasetForm.volume.layoutRequired' } }
+  if (raw.length > VOLUME_LAYOUT_MAX_CHARS) {
+    return { layout: null, problem: { key: 'publisher.datasetForm.volume.layoutTooLong', params: { max: VOLUME_LAYOUT_MAX_CHARS } } }
+  }
+  try {
+    JSON.parse(raw)
+  } catch {
+    return { layout: null, problem: { key: 'publisher.datasetForm.volume.layoutNotJson' } }
+  }
+  const layout = parseVolumeLayout(raw)
+  if (!layout) {
+    return {
+      layout: null,
+      problem: { key: 'publisher.datasetForm.volume.layoutInvalid', params: { shapes: shapes(MEASURED_FRAME_SHAPES) } },
+    }
+  }
+  // What is served is the parse, which the node measures again.
+  if (JSON.stringify(layout).length > VOLUME_LAYOUT_MAX_CHARS) {
+    return { layout, problem: { key: 'publisher.datasetForm.volume.layoutTooLong', params: { max: VOLUME_LAYOUT_MAX_CHARS } } }
+  }
+  const dropped = droppedLayoutMembers(raw, layout)
+  if (dropped.length > 0) {
+    return { layout, problem: { key: 'publisher.datasetForm.volume.layoutDropped', params: { member: dropped[0] } } }
+  }
+  if (!layout.surfaceTile) return { layout, problem: { key: 'publisher.datasetForm.volume.surfaceMissing' } }
+  return { layout, problem: null }
 }
 
-/** An `r2:` key, or a `url:` atlas link a reader would take. Whether an
- *  `r2:` key resolves is the node's to say. */
-function refShapeOk(ref: string): boolean {
-  if (ref.startsWith('r2:')) return ref.length > 'r2:'.length && !/\s/.test(ref)
-  if (ref.startsWith('url:')) return isAtlasLink(ref.slice('url:'.length))
-  return false
+function check(v: VolumeTexts, c: VolumeCompanion): VolumeChecks {
+  const { layout, problem: layoutProblem } = checkLayout(v.layout)
+
+  const scaleText = v.colorScale.trim()
+  const scale = scaleText.length > COLOR_SCALE_MAX_CHARS ? null : parseColorScale(scaleText)
+  let scaleProblem: Problem | null = null
+  if (scaleText === '') scaleProblem = { key: 'publisher.datasetForm.volume.colorScaleRequired' }
+  else if (scaleText.length > COLOR_SCALE_MAX_CHARS) {
+    scaleProblem = { key: 'publisher.datasetForm.volume.colorScaleTooLong', params: { max: COLOR_SCALE_MAX_CHARS } }
+  } else if (!scale) scaleProblem = { key: 'publisher.datasetForm.encoding.colorScaleInvalid' }
+  else if (layout && volumeScaleProblem(layout, scale)) {
+    scaleProblem = {
+      key: 'publisher.datasetForm.volume.scaleFromZero',
+      params: { vmin: String(scale.vmin), vmax: String(scale.vmax) },
+    }
+  } else if (layout && volumeUnitsProblem(layout, scale)) {
+    scaleProblem = { key: 'publisher.datasetForm.volume.mixingRatio', params: { units: scale.units ?? '' } }
+  }
+
+  const ref = v.ref.trim()
+  let refProblem: Problem | null = null
+  if (ref === '') refProblem = { key: 'publisher.datasetForm.volume.refRequired' }
+  else if (ref.length > VOLUME_REF_MAX_CHARS) {
+    refProblem = { key: 'publisher.datasetForm.volume.refTooLong', params: { max: VOLUME_REF_MAX_CHARS } }
+  } else if (!isVolumeRef(ref)) refProblem = { key: 'publisher.datasetForm.volume.refInvalid' }
+
+  const codec = v.codec.trim()
+  let codecProblem: Problem | null = null
+  if (codec === '') codecProblem = { key: 'publisher.datasetForm.volume.codecRequired' }
+  else if (!isVolumeCodecString(codec) || volumeCodecFamily(codec) === null) {
+    codecProblem = { key: 'publisher.datasetForm.volume.codecInvalid' }
+  }
+
+  return { layout, layoutProblem, scaleProblem, refProblem, codecProblem, rowProblem: layout ? rowProblem(layout, c) : null }
 }
 
 /**
  * The volume's items in the publish-readiness checklist, none when the
  * form holds no volume: each of the four checks the form makes, and the
  * node's check of the volume as saved, which a change since makes
- * pending until the next save.
+ * pending until the next save. Warnings do not hold it back: a publish
+ * goes ahead with them.
  */
 export function volumeReadinessItems(
   v: VolumeFormState,
@@ -258,16 +368,60 @@ export function volumeReadinessItems(
   return [
     { labelKey: 'publisher.datasetForm.readiness.volumeLayout', ready: checks.layoutProblem === null },
     { labelKey: 'publisher.datasetForm.readiness.volumeColorScale', ready: checks.scaleProblem === null },
-    { labelKey: 'publisher.datasetForm.readiness.volumeAtlas', ready: checks.atlasProblem === null },
+    {
+      labelKey: 'publisher.datasetForm.readiness.volumeAtlas',
+      ready: checks.refProblem === null && checks.codecProblem === null,
+    },
     {
       labelKey: 'publisher.datasetForm.readiness.volumeDataset',
       ready: checks.layout !== null && checks.rowProblem === null,
     },
     {
       labelKey: 'publisher.datasetForm.readiness.volumeChecked',
-      ready: v.serverErrors !== null && v.serverErrors.length === 0 && !volumeUnsaved(v),
+      ready: v.serverErrors !== null && v.serverErrors.length === 0 && !volumeCheckStale(v, c),
     },
   ]
+}
+
+// --- the node's words -------------------------------------------------------
+
+/**
+ * The form's own message for a problem the node reports, where it has
+ * one that needs nothing the node's check alone knows; else null, and
+ * the node's text is shown as it came (in English). Keyed by
+ * `field/code`.
+ */
+const SERVER_MESSAGES: Readonly<Record<string, MessageKey>> = {
+  'volume_layout/required': 'publisher.datasetForm.volume.layoutRequired',
+  'volume_color_scale/required': 'publisher.datasetForm.volume.colorScaleRequired',
+  'volume_ref/required': 'publisher.datasetForm.volume.refRequired',
+  'volume_codec/required': 'publisher.datasetForm.volume.codecRequired',
+  'volume_layout.surfaceTile/required': 'publisher.datasetForm.volume.surfaceMissing',
+  'volume_ref/invalid_ref': 'publisher.datasetForm.volume.refInvalid',
+  'volume_ref/unresolved': 'publisher.datasetForm.volume.refUnresolved',
+  'volume_ref/unconfigured': 'publisher.datasetForm.volume.refUnconfigured',
+  'volume_codec/invalid_value': 'publisher.datasetForm.volume.codecInvalid',
+  'volume_codec/unsupported': 'publisher.datasetForm.volume.codecInvalid',
+  'volume_color_scale/invalid_value': 'publisher.datasetForm.encoding.colorScaleInvalid',
+  'format/volume_companion': 'publisher.datasetForm.volume.rowCompanion',
+  'render_encoding/volume_companion': 'publisher.datasetForm.volume.rowCompanion',
+  'celestial_body/volume_body': 'publisher.datasetForm.volume.rowBody',
+}
+
+/** An element holding a problem the node reported, in the form's words
+ *  where it has them. */
+function serverMessage(tag: string, className: string, error: PublisherValidationError): HTMLElement {
+  const key = SERVER_MESSAGES[`${error.field}/${error.code}`]
+  if (key) return el(tag, className, t(key))
+  if (error.field === 'volume_layout' && error.code === 'invalid_value') {
+    return el(tag, className, t('publisher.datasetForm.volume.layoutInvalid', { shapes: shapes(MEASURED_FRAME_SHAPES) }))
+  }
+  if (error.field.startsWith('volume_layout.') && error.code === 'invalid_value') {
+    return el(tag, className, t('publisher.datasetForm.volume.layoutDropped', { member: error.field.slice('volume_layout.'.length) }))
+  }
+  const node = el(tag, className, error.message)
+  node.lang = 'en'
+  return node
 }
 
 // --- the card ----------------------------------------------------------------
@@ -290,8 +444,30 @@ function metres(value: number): string {
   return formatNumber(value, { maximumFractionDigits: 0 })
 }
 
-/** The plan the layout packs, as label and value rows. */
-function planRows(layout: VolumeLayout, c: VolumeCompanion): Array<{ label: MessageKey; value: string; problem?: boolean }> {
+function latitude(value: number): string {
+  return t(value < 0 ? 'publisher.datasetForm.volume.degreesSouth' : 'publisher.datasetForm.volume.degreesNorth', {
+    value: formatNumber(Math.abs(value), { maximumFractionDigits: 1 }),
+  })
+}
+
+/** Rates that hold each atlas frame a whole number of output frames
+ *  at `framesPerStep`: whole ones at most 10 a second where there are
+ *  any, else the first few with at most two decimals. */
+export function suggestedPlaybackRates(framesPerStep: number): number[] {
+  const rates: number[] = []
+  for (let k = 1; k <= 120; k++) {
+    const r = DATA_VIDEO_OUTPUT_FPS / (framesPerStep * k)
+    if (Math.abs(r * 100 - Math.round(r * 100)) < 1e-9 && r <= 10) rates.push(r)
+  }
+  const whole = rates.filter(r => Number.isInteger(r))
+  return (whole.length >= 2 ? whole : rates).slice(0, 4)
+}
+
+interface PlanRow { label: MessageKey; value: string; problem?: boolean }
+
+/** The plan the layout packs, as label and value rows. A problem the
+ *  card names in full elsewhere is named here in a word. */
+function planRows(layout: VolumeLayout, c: VolumeCompanion): PlanRow[] {
   const { frame, grid, tile, box, levels, framesPerStep } = layout
   const midLat = (box.n + box.s) / 2
   const ew = (boxWidthDeg(box) / tile.width) * KM_PER_DEGREE * Math.cos((midLat * Math.PI) / 180)
@@ -301,6 +477,7 @@ function planRows(layout: VolumeLayout, c: VolumeCompanion): Array<{ label: Mess
   const fps = playbackFpsOf(c)
   const copies = volumeHeldCopies(fps, framesPerStep)
   const encodable = TRANSCODED_ATLAS_SHAPES.some(s => s.width === frame.width && s.height === frame.height)
+  const rate = fps ?? DATA_VIDEO_OUTPUT_FPS
   return [
     {
       label: 'publisher.datasetForm.volume.plan.frame',
@@ -332,38 +509,30 @@ function planRows(layout: VolumeLayout, c: VolumeCompanion): Array<{ label: Mess
     },
     {
       label: 'publisher.datasetForm.volume.plan.texel',
-      value: t('publisher.datasetForm.volume.plan.texelValue', {
-        ew: km(ew),
-        ns: km(ns),
-        lat: formatNumber(midLat, { maximumFractionDigits: 1 }),
-      }),
+      value: t('publisher.datasetForm.volume.plan.texelValue', { ew: km(ew), ns: km(ns), lat: latitude(midLat) }),
     },
     {
       label: 'publisher.datasetForm.volume.plan.ground',
-      value: layout.surfaceTile
-        ? t('publisher.datasetForm.volume.plan.groundIncluded')
-        : t('publisher.datasetForm.volume.surfaceMissing'),
+      value: t(layout.surfaceTile
+        ? 'publisher.datasetForm.volume.plan.groundIncluded'
+        : 'publisher.datasetForm.volume.plan.groundMissing'),
       problem: !layout.surfaceTile,
     },
     {
       label: 'publisher.datasetForm.volume.plan.timing',
       value: copies !== null
         ? plural(
-          fps ?? DATA_VIDEO_OUTPUT_FPS,
+          rate,
           {
             one: 'publisher.datasetForm.volume.plan.timingValue.one',
             other: 'publisher.datasetForm.volume.plan.timingValue.other',
           },
-          {
-            fps: formatNumber(fps ?? DATA_VIDEO_OUTPUT_FPS),
-            copies: formatNumber(copies),
-            output: DATA_VIDEO_OUTPUT_FPS,
-          },
+          { fps: formatNumber(rate), copies: formatNumber(copies), output: DATA_VIDEO_OUTPUT_FPS },
         )
-        : t('publisher.datasetForm.volume.timingProblem', {
-          fps: Number.isNaN(fps) ? c.playbackFps.trim() : formatNumber(typeof fps === 'number' ? fps : DATA_VIDEO_OUTPUT_FPS),
-          frames: framesPerStep,
+        : t('publisher.datasetForm.volume.plan.timingNotWhole', {
           output: DATA_VIDEO_OUTPUT_FPS,
+          fps: Number.isNaN(fps) ? c.playbackFps.trim() : formatNumber(rate),
+          frames: framesPerStep,
         }),
       problem: copies === null,
     },
@@ -371,39 +540,44 @@ function planRows(layout: VolumeLayout, c: VolumeCompanion): Array<{ label: Mess
       label: 'publisher.datasetForm.volume.plan.encoding',
       value: encodable
         ? t('publisher.datasetForm.volume.plan.encodeHere')
-        : t('publisher.datasetForm.volume.plan.encodeElsewhere', {
-          shapes: TRANSCODED_ATLAS_SHAPES.map(s => `${s.width} × ${s.height}`).join(', '), // i18n-exempt: frame sizes, not words
-        }),
+        : t('publisher.datasetForm.volume.plan.encodeElsewhere', { shapes: shapes(TRANSCODED_ATLAS_SHAPES) }),
     },
   ]
 }
 
-const ROW_PROBLEM_KEYS: Readonly<Record<VolumeRowProblem, MessageKey>> = {
-  companion: 'publisher.datasetForm.volume.rowCompanion',
-  box: 'publisher.datasetForm.volume.rowBox',
-  'celestial-body': 'publisher.datasetForm.volume.rowBody',
-  timing: 'publisher.datasetForm.volume.rowTiming',
-}
-
-function formatBox(box: VolumeBox): string {
-  const lat = (v: number) => t(v < 0 ? 'publisher.datasetForm.volume.degreesSouth' : 'publisher.datasetForm.volume.degreesNorth', {
-    value: formatNumber(Math.abs(v), { maximumFractionDigits: 4 }),
-  })
-  const lon = (v: number) => t(v < 0 ? 'publisher.datasetForm.volume.degreesWest' : 'publisher.datasetForm.volume.degreesEast', {
-    value: formatNumber(Math.abs(v), { maximumFractionDigits: 4 }),
-  })
-  return t('publisher.datasetForm.volume.boxValue', { s: lat(box.s), n: lat(box.n), w: lon(box.w), e: lon(box.e) })
-}
-
-/** The write errors for one field, its dotted members included. */
-function fieldErrors(errors: ReadonlyArray<PublisherValidationError>, field: VolumeField): PublisherValidationError[] {
-  return errors.filter(e => e.field === field || e.field.startsWith(`${field}.`))
+/** What the dataset must change to carry the volume, in full. */
+function rowProblemText(problem: VolumeRowProblem, layout: VolumeLayout, c: VolumeCompanion): string {
+  switch (problem) {
+    case 'box':
+      // As typed into the box fields: signed, and in full, since the
+      // rule is exact equality.
+      return t('publisher.datasetForm.volume.rowBox', {
+        n: String(layout.box.n),
+        s: String(layout.box.s),
+        w: String(layout.box.w),
+        e: String(layout.box.e),
+      })
+    case 'timing':
+      return t('publisher.datasetForm.volume.rowTiming', {
+        output: DATA_VIDEO_OUTPUT_FPS,
+        fps: c.playbackFps.trim() === '' ? formatNumber(DATA_VIDEO_OUTPUT_FPS) : c.playbackFps.trim(),
+        frames: layout.framesPerStep,
+        examples: formatList(suggestedPlaybackRates(layout.framesPerStep).map(r => formatNumber(r)), { type: 'disjunction' }),
+      })
+    case 'companion':
+      return t('publisher.datasetForm.volume.rowCompanion')
+    case 'celestial-body':
+      return t('publisher.datasetForm.volume.rowBody')
+  }
 }
 
 interface FieldParts {
   wrap: HTMLElement
   control: HTMLTextAreaElement | HTMLInputElement
   status: HTMLElement
+  /** The refused save's errors for the field, or null; hidden once the
+   *  field no longer holds what that save sent. */
+  serverList: HTMLElement | null
 }
 
 function field(opts: {
@@ -411,9 +585,10 @@ function field(opts: {
   labelKey: MessageKey
   multiline: boolean
   value: string
-  placeholderKey: MessageKey
-  helpKey?: MessageKey
+  helpKey: MessageKey
   errors: PublisherValidationError[]
+  /** Placed after the status line, before the errors. */
+  extra?: HTMLElement
 }): FieldParts {
   const wrap = el('div', 'publisher-form-field')
   const label = document.createElement('label')
@@ -436,32 +611,35 @@ function field(opts: {
   }
   control.id = opts.id
   control.value = opts.value
-  control.placeholder = t(opts.placeholderKey)
   control.spellcheck = false
   control.setAttribute('autocomplete', 'off')
   wrap.appendChild(control)
 
-  const described: string[] = []
-  if (opts.helpKey) {
-    const help = el('p', 'publisher-form-help', t(opts.helpKey))
-    help.id = `${opts.id}-help`
-    described.push(help.id)
-    wrap.appendChild(help)
-  }
+  const help = el('p', 'publisher-form-help', t(opts.helpKey))
+  help.id = `${opts.id}-help`
+  wrap.appendChild(help)
   const status = el('p', 'publisher-form-help')
   status.id = `${opts.id}-status`
-  described.push(status.id)
   wrap.appendChild(status)
+  if (opts.extra) wrap.appendChild(opts.extra)
+  const described = [help.id, status.id]
+  let serverList: HTMLElement | null = null
   if (opts.errors.length > 0) {
-    control.setAttribute('aria-invalid', 'true')
-    const list = el('div')
-    list.id = `${opts.id}-err`
-    described.push(list.id)
-    for (const error of opts.errors) list.appendChild(el('p', 'publisher-form-error', error.message))
-    wrap.appendChild(list)
+    // As the form's other fields carry a save's errors.
+    serverList = el('div')
+    serverList.id = `${opts.id}-err`
+    serverList.setAttribute('role', 'alert')
+    described.push(serverList.id)
+    for (const error of opts.errors) serverList.appendChild(serverMessage('p', 'publisher-form-error', error))
+    wrap.appendChild(serverList)
   }
   control.setAttribute('aria-describedby', described.join(' '))
-  return { wrap, control, status }
+  return { wrap, control, status, serverList }
+}
+
+/** The write errors for one field, its dotted members included. */
+function fieldErrors(errors: ReadonlyArray<PublisherValidationError>, name: VolumeField): PublisherValidationError[] {
+  return errors.filter(e => e.field === name || e.field.startsWith(`${name}.`))
 }
 
 /** Paint a status line: a problem (error styling) or a note. */
@@ -473,15 +651,19 @@ function paintStatus(status: HTMLElement, problem: string | null, note: string):
 /**
  * The section's card. Typing repaints the card's own status lines and
  * plan in place (a re-render would take focus out of the field);
- * leaving a field calls `onCommit`, which repaints the readiness
- * checklist. `companion` is read at each paint, so the plan's timing
- * and the dataset checks follow the rest of the form.
+ * leaving a field also marks it invalid or not and calls `onCommit`,
+ * which repaints the readiness checklist. `companion` is read at each
+ * paint, so the plan's timing and the dataset checks follow the rest
+ * of the form.
  */
 export function volumeCard(opts: {
   state: VolumeFormState
   companion: () => VolumeCompanion
   errors: ReadonlyArray<PublisherValidationError>
   onCommit: () => void
+  /** Given the card's repaint, for the form to call when a field
+   *  outside the card that the volume's rules read changes. */
+  bindRepaint?: (repaint: () => void) => void
 }): HTMLElement {
   const { state } = opts
   const card = el('section', 'publisher-card publisher-glass publisher-form-card publisher-volume-card')
@@ -493,32 +675,42 @@ export function volumeCard(opts: {
     labelKey: 'publisher.datasetForm.volume.layoutLabel',
     multiline: true,
     value: state.layout,
-    placeholderKey: 'publisher.datasetForm.volume.layoutPlaceholder',
+    helpKey: 'publisher.datasetForm.volume.layoutHelp',
     errors: fieldErrors(opts.errors, 'volume_layout'),
   })
   card.appendChild(layoutField.wrap)
-
-  const plan = el('div', 'publisher-volume-plan')
-  card.appendChild(plan)
 
   const scaleField = field({
     id: 'dataset-volume-color-scale',
     labelKey: 'publisher.datasetForm.volume.colorScaleLabel',
     multiline: true,
     value: state.colorScale,
-    placeholderKey: 'publisher.datasetForm.volume.colorScalePlaceholder',
+    helpKey: 'publisher.datasetForm.volume.colorScaleHelp',
     errors: fieldErrors(opts.errors, 'volume_color_scale'),
   })
   card.appendChild(scaleField.wrap)
+
+  // The atlas link is built once and shown or hidden, never rebuilt: a
+  // link replaced under a click or a Shift+Tab loses it.
+  const atlasLine = el('p', 'publisher-form-help publisher-volume-atlas')
+  atlasLine.hidden = true
+  atlasLine.appendChild(document.createTextNode(`${t('publisher.datasetForm.volume.atlasLink')} `))
+  const atlasLink = document.createElement('a')
+  atlasLink.className = 'publisher-volume-atlas-link'
+  atlasLink.target = '_blank'
+  atlasLink.rel = 'noopener noreferrer'
+  atlasLine.appendChild(atlasLink)
+  const newTab = el('span', 'sr-only', ` ${t('chat.voiceNotice.newTab')}`)
+  atlasLine.appendChild(newTab)
 
   const refField = field({
     id: 'dataset-volume-ref',
     labelKey: 'publisher.datasetForm.volume.refLabel',
     multiline: false,
     value: state.ref,
-    placeholderKey: 'publisher.datasetForm.volume.refPlaceholder',
     helpKey: 'publisher.datasetForm.volume.refHelp',
     errors: fieldErrors(opts.errors, 'volume_ref'),
+    extra: atlasLine,
   })
   card.appendChild(refField.wrap)
 
@@ -527,26 +719,81 @@ export function volumeCard(opts: {
     labelKey: 'publisher.datasetForm.volume.codecLabel',
     multiline: false,
     value: state.codec,
-    placeholderKey: 'publisher.datasetForm.volume.codecPlaceholder',
     helpKey: 'publisher.datasetForm.volume.codecHelp',
     errors: fieldErrors(opts.errors, 'volume_codec'),
   })
   card.appendChild(codecField.wrap)
 
+  // After the fields, so the plan's heading does not take them in.
+  const plan = el('div', 'publisher-volume-plan')
+  card.appendChild(plan)
   const fit = el('div', 'publisher-volume-fit')
   card.appendChild(fit)
   const nodeCheck = el('div', 'publisher-volume-check')
   card.appendChild(nodeCheck)
 
+  const fields: Array<{ parts: FieldParts; key: keyof VolumeTexts; sent: string }> = [
+    { parts: layoutField, key: 'layout', sent: state.layout },
+    { parts: scaleField, key: 'colorScale', sent: state.colorScale },
+    { parts: refField, key: 'ref', sent: state.ref },
+    { parts: codecField, key: 'codec', sent: state.codec },
+  ]
+
+  /** Each field's own problem, as last painted. */
+  const problems: Record<keyof VolumeTexts, boolean> = { layout: false, colorScale: false, ref: false, codec: false }
+
   const paint = (): void => {
     const c = opts.companion()
     const checks = check(state, c)
     const has = hasVolumeInput(state)
+
+    const layoutProblem = has ? checks.layoutProblem : null
     paintStatus(
       layoutField.status,
-      has && checks.layoutProblem ? t(checks.layoutProblem) : null,
+      layoutProblem ? say(layoutProblem) : null,
       checks.layout ? t('publisher.datasetForm.volume.layoutValid') : '',
     )
+
+    const scale = parseColorScale(state.colorScale.trim())
+    const scaleProblem = has ? checks.scaleProblem : null
+    paintStatus(
+      scaleField.status,
+      scaleProblem ? say(scaleProblem) : null,
+      scale
+        ? t('publisher.datasetForm.encoding.colorScaleValid', {
+          stops: scale.stops.length,
+          vmin: String(scale.vmin),
+          vmax: String(scale.vmax),
+          units: scale.units ?? '—', // i18n-exempt: an em dash placeholder, not a word
+        })
+        : '',
+    )
+
+    const refProblem = has ? checks.refProblem : null
+    paintStatus(refField.status, refProblem ? say(refProblem) : null, '')
+    const url = state.atlasUrl
+    const showLink = checks.refProblem === null
+      && isAtlasLinkWithoutUserinfo(url)
+      && sameText(state.ref, state.saved.ref, false)
+    atlasLine.hidden = !showLink
+    if (showLink && atlasLink.getAttribute('href') !== url) {
+      atlasLink.href = url
+      atlasLink.textContent = url
+    }
+
+    const codecProblem = has ? checks.codecProblem : null
+    paintStatus(
+      codecField.status,
+      codecProblem ? say(codecProblem) : null,
+      isVolumeCodecString(state.codec.trim()) && volumeCodecFamily(state.codec.trim()) === 'hevc'
+        ? t('publisher.datasetForm.volume.codecHevc')
+        : '',
+    )
+    problems.layout = layoutProblem !== null
+    problems.colorScale = scaleProblem !== null
+    problems.ref = refProblem !== null
+    problems.codec = codecProblem !== null
+
     plan.replaceChildren()
     if (checks.layout) {
       plan.appendChild(el('h3', 'publisher-form-subheading', t('publisher.datasetForm.volume.plan.heading')))
@@ -559,94 +806,71 @@ export function volumeCard(opts: {
       plan.appendChild(dl)
     }
 
-    const scale = parseColorScale(state.colorScale.trim())
-    paintStatus(
-      scaleField.status,
-      has && checks.scaleProblem ? t(checks.scaleProblem) : null,
-      scale
-        ? t('publisher.datasetForm.encoding.colorScaleValid', {
-          stops: scale.stops.length,
-          vmin: String(scale.vmin),
-          vmax: String(scale.vmax),
-          units: scale.units ?? '—', // i18n-exempt: an em dash placeholder, not a word
-        })
-        : '',
-    )
-
-    const refProblem = checks.atlasProblem === 'publisher.datasetForm.volume.refRequired'
-      || checks.atlasProblem === 'publisher.datasetForm.volume.refInvalid'
-    paintStatus(refField.status, has && refProblem ? t(checks.atlasProblem!) : null, '')
-    if (!refProblem && state.atlasUrl && sameText(state.ref, state.saved.ref, false)) {
-      refField.status.replaceChildren(document.createTextNode(`${t('publisher.datasetForm.volume.atlasLink')} `))
-      const link = document.createElement('a')
-      link.href = state.atlasUrl
-      link.textContent = state.atlasUrl
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.className = 'publisher-volume-atlas-link'
-      refField.status.appendChild(link)
-    }
-    const codecProblem = !refProblem && checks.atlasProblem !== null
-    paintStatus(
-      codecField.status,
-      has && codecProblem ? t(checks.atlasProblem!) : null,
-      isVolumeCodecString(state.codec.trim()) && volumeCodecFamily(state.codec.trim()) === 'hevc'
-        ? t('publisher.datasetForm.volume.codecHevc')
-        : '',
-    )
-
     fit.replaceChildren()
     if (has && checks.layout && checks.rowProblem) {
       fit.appendChild(el('h3', 'publisher-form-subheading', t('publisher.datasetForm.volume.fitHeading')))
-      const text = checks.rowProblem === 'box'
-        ? t(ROW_PROBLEM_KEYS.box, { box: formatBox(checks.layout.box) })
-        : checks.rowProblem === 'timing'
-          ? t(ROW_PROBLEM_KEYS.timing, {
-            fps: c.playbackFps.trim() === '' ? formatNumber(DATA_VIDEO_OUTPUT_FPS) : c.playbackFps.trim(),
-            frames: checks.layout.framesPerStep,
-            output: DATA_VIDEO_OUTPUT_FPS,
-          })
-          : t(ROW_PROBLEM_KEYS[checks.rowProblem])
-      fit.appendChild(el('p', 'publisher-form-error', text))
+      fit.appendChild(el('p', 'publisher-form-error', rowProblemText(checks.rowProblem, checks.layout, c)))
     }
-    nodeCheck.replaceChildren(...nodeCheckParts(state))
+    nodeCheck.replaceChildren(...nodeCheckParts(state, c))
   }
 
-  const wire = (control: HTMLTextAreaElement | HTMLInputElement, key: keyof VolumeTexts): void => {
+  /** Mark each field invalid while it shows a problem, or still holds
+   *  what a refused save sent; a save's errors go once it does not. */
+  const markInvalid = (): void => {
+    for (const f of fields) {
+      const stillSent = f.parts.serverList !== null && state[f.key] === f.sent
+      if (f.parts.serverList) f.parts.serverList.hidden = !stillSent
+      if (problems[f.key] || stillSent) f.parts.control.setAttribute('aria-invalid', 'true')
+      else f.parts.control.removeAttribute('aria-invalid')
+    }
+  }
+
+  for (const f of fields) {
+    const control = f.parts.control
     control.addEventListener('input', () => {
-      state[key] = control.value
+      state[f.key] = control.value
       paint()
     })
     control.addEventListener('change', () => {
-      state[key] = control.value
+      state[f.key] = control.value
       paint()
+      markInvalid()
       opts.onCommit()
     })
   }
-  wire(layoutField.control, 'layout')
-  wire(scaleField.control, 'colorScale')
-  wire(refField.control, 'ref')
-  wire(codecField.control, 'codec')
 
   paint()
+  markInvalid()
+  opts.bindRepaint?.(paint)
   return card
 }
 
-/** The node's check of the volume as last saved, and whether the
- *  form has changed it since. */
-function nodeCheckParts(state: VolumeFormState): HTMLElement[] {
-  if (state.serverErrors === null) return []
+/** The node's check of the volume as last saved, whether the form has
+ *  changed what it read since, and what it would let through. */
+function nodeCheckParts(state: VolumeFormState, c: VolumeCompanion): HTMLElement[] {
+  if (state.serverErrors === null && !hasVolumeInput(state)) return []
   const parts = [el('h3', 'publisher-form-subheading', t('publisher.datasetForm.volume.checkHeading'))]
-  if (volumeUnsaved(state)) {
+  if (state.serverErrors === null) {
+    parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkPending')))
+    return parts
+  }
+  if (volumeCheckStale(state, c)) {
     parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkUnsaved')))
   }
   if (state.serverErrors.length === 0) {
     parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkPasses')))
-    return parts
+  } else {
+    parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkRefuses')))
+    const list = el('ul', 'publisher-volume-check-list')
+    for (const error of state.serverErrors) list.appendChild(serverMessage('li', 'publisher-form-error', error))
+    parts.push(list)
   }
-  parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkRefuses')))
-  const list = el('ul', 'publisher-volume-check-list')
-  for (const error of state.serverErrors) list.appendChild(el('li', 'publisher-form-error', error.message))
-  parts.push(list)
+  const warnings = state.serverWarnings ?? []
+  if (warnings.length > 0) {
+    parts.push(el('p', 'publisher-form-help', t('publisher.datasetForm.volume.checkWarns')))
+    const list = el('ul', 'publisher-volume-check-list')
+    for (const warning of warnings) list.appendChild(serverMessage('li', 'publisher-volume-warning', warning))
+    parts.push(list)
+  }
   return parts
 }

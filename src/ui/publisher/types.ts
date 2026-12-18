@@ -171,13 +171,19 @@ export interface DatasetDetailResponse {
    *  when unset or unresolvable. */
   thumbnail_url?: string | null
   legend_url?: string | null
-  /** The volume's atlas as the catalog links it, or null when it
-   *  would serve none. */
+  /** The link the catalog would give the volume's atlas, or null when
+   *  it has none; whether the catalog serves the volume at all is
+   *  `volume_errors`. */
   volume_url?: string | null
   /** Every reason a publish would refuse the volume as stored, in the
    *  write errors' shape: empty when it would publish, null when the
-   *  dataset has no volume. */
+   *  dataset has no volume (or the node has no volume columns, which
+   *  `volume_layout` missing from `dataset` tells apart). */
   volume_errors?: ReadonlyArray<{ field: string; code: string; message: string }> | null
+  /** What a publish would let through but the publisher should fix (an
+   *  atlas this node encoded that no longer matches the layout or the
+   *  2D video), in the same shape; null as `volume_errors` is. */
+  volume_warnings?: ReadonlyArray<{ field: string; code: string; message: string }> | null
   /** Decoration arrays sit alongside the row rather than inline
    *  because the server stores them in separate join tables; the
    *  edit form prefills its chip inputs from these. */

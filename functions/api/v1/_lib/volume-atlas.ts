@@ -126,41 +126,58 @@ export async function planAtlasForRow(
 /**
  * The frame count of the atlas the row names, when this node encoded
  * it: `volume_ref` is the bundle of one of the dataset's own atlas
- * uploads. Null for an atlas given as a link, or one whose upload row
- * is gone.
+ * uploads, and that upload landed. Null for an atlas given as a link,
+ * or one whose upload row is gone or never completed.
  */
 async function landedAtlasFrameCount(db: D1Database, row: DatasetRow): Promise<number | null> {
   const bundle = new RegExp(`^r2:videos/${row.id}/(${ULID})/master\\.m3u8$`).exec(row.volume_ref ?? '')
   if (!bundle) return null
   const upload = await getAssetUpload(db, bundle[1])
-  if (!upload || upload.dataset_id !== row.id || upload.kind !== 'volume') return null
+  if (!upload || upload.dataset_id !== row.id || upload.kind !== 'volume' || upload.status !== 'completed') return null
   return upload.frame_count ?? null
 }
 
+/** What the publisher portal shows beside a dataset's volume. */
+export interface VolumeProblems {
+  /** Every reason a publish, or a live edit, would refuse the volume as
+   *  it stands (`volumePublishErrors`), empty when there is none. */
+  errors: ValidationError[]
+  /** What a publish lets through but the publisher should fix: an
+   *  atlas this node encoded that no longer matches the layout or the
+   *  2D video. */
+  warnings: ValidationError[]
+}
+
 /**
- * What the publisher portal shows beside a dataset's volume
- * (`volume_errors` on the publisher GET): null when the row has no
- * volume, or the database has no volume columns; otherwise every reason
- * a publish, or a live edit, would refuse the volume as it stands
- * (`volumePublishErrors`), an empty list when there is none.
+ * The publisher GET's `volume_errors` and `volume_warnings`: null when
+ * the row has no volume, or the database has no volume columns.
  *
- * And one thing more, for an atlas this node encoded: whether it still
- * fits the layout and lasts as long as its 2D companion, the rule the
- * atlas was checked against when it landed and that nothing asks
- * again. A companion uploaded again after the atlas, a companion
- * transcode that failed after the atlas was planned against its
- * incoming upload, or a layout whose `framesPerStep` changed since,
- * each leaves the two apart, and only a new atlas closes it. The rule
- * is `planAtlasEncode`'s own; the messages say what to do about a
- * stored atlas rather than an upload. Not a publish refusal: a
- * companion given as an MP4 or a link has no length the node knows.
+ * `errors` is the publish check itself. `warnings` asks one thing more,
+ * of an atlas this node encoded: whether it is still a whole number of
+ * timesteps at the layout's `framesPerStep`, and as many timesteps as
+ * the 2D video, the rule the atlas was checked against when it landed
+ * and that nothing asks again. A video uploaded again after the atlas,
+ * a video transcode that failed after the atlas was planned against its
+ * incoming upload, or a `framesPerStep` changed since, each leaves the
+ * two apart, and only a new atlas closes it. The rule is
+ * `planAtlasEncode`'s own; the messages say what to do about a stored
+ * atlas rather than an upload.
+ *
+ * Not a publish refusal, so not an error: a 2D video given as an MP4
+ * or a link has no length the node knows, and a refusal that holds
+ * only for some videos would be one a publisher cannot predict. Nor is
+ * it the whole of whether the atlas fits: the frame size and tiling it
+ * was encoded at are not stored on the upload, so a layout edit that
+ * keeps `framesPerStep` and changes the frame or the tiling is not
+ * seen here.
  */
-export async function volumeErrorsForRow(env: CatalogEnv, row: DatasetRow): Promise<ValidationError[] | null> {
+export async function volumeProblemsForRow(env: CatalogEnv, row: DatasetRow): Promise<VolumeProblems | null> {
   if (!hasVolumeColumns(row) || !hasVolume(row)) return null
   const errors = volumePublishErrors(row, ref => resolveAssetRefStrict(env, ref))
+  const warnings: ValidationError[] = []
   const db = env.CATALOG_DB!
   const atlasFrames = await landedAtlasFrameCount(db, row)
-  if (atlasFrames === null) return errors
+  if (atlasFrames === null) return { errors, warnings }
   const companionFrames = await companionFrameCount(db, row)
   const planned = planAtlasEncode({
     volumeLayout: row.volume_layout,
@@ -168,31 +185,32 @@ export async function volumeErrorsForRow(env: CatalogEnv, row: DatasetRow): Prom
     atlasFrames,
     companionFrames,
   })
-  if (planned.ok) return errors
   const F = parseVolumeLayout(row.volume_layout)?.framesPerStep
-  if (F === undefined) return errors
+  if (planned.ok || F === undefined) return { errors, warnings }
   for (const problem of planned.problems) {
     if (problem.code === 'volume_frame_count') {
-      errors.push({
+      warnings.push({
         field: 'volume_ref',
         code: 'volume_frame_count',
         message:
           `The atlas this node encoded has ${atlasFrames} frames, which is not a whole number of timesteps at ` +
-          `the layout's ${F} frames each: the layout changed after the atlas was encoded. Upload the atlas ` +
-          'again, packed for this layout.',
+          `${F} frames per timestep: the layout's frames per timestep changed after the atlas was encoded. ` +
+          'Upload the atlas frames again, packed for this layout, or set frames per timestep back.',
       })
     } else if (problem.code === 'volume_duration' && companionFrames !== null) {
-      errors.push({
+      warnings.push({
         field: 'volume_ref',
         code: 'volume_duration',
         message:
-          `The 2D companion has ${companionFrames} timesteps and the atlas this node encoded has ` +
-          `${atlasFrames / F}, so the volume would not last as long as the video beneath it. One of the two was ` +
-          'uploaded again without the other; upload the atlas again to match.',
+          `The dataset's 2D video has ${companionFrames} timesteps, but the atlas this node encoded has ` +
+          `${atlasFrames / F} (${atlasFrames} frames at ${F} per timestep), so the two no longer line up. This ` +
+          'happens when the video is uploaded again without the atlas, a video upload fails after the atlas ' +
+          "was encoded, or the layout's frames per timestep changes. Upload the atlas frames again, packed " +
+          'for the current layout and video.',
       })
     }
   }
-  return errors
+  return { errors, warnings }
 }
 
 /** Whether a codec is one the transcode writes: H.264, which is all it

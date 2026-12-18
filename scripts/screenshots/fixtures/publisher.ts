@@ -243,6 +243,7 @@ const volumeDatasetDetail: DatasetDetailResponse = {
   },
   volume_url: `https://assets.example.org/videos/${VOLUME_DATASET_ID}/01HEXAMPLEATLAS0000000001/master.m3u8`,
   volume_errors: [],
+  volume_warnings: [],
   keywords: ['smoke', 'air quality'],
   tags: [],
 }

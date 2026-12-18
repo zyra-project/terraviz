@@ -55,6 +55,7 @@ import { toDisplayUnits } from '../../../types/unit-scale'
 import { ROUTE_CHANGE_START_EVENT } from '../router'
 import {
   isVolumeField,
+  markVolumeCompanionSaved,
   markVolumeSaved,
   volumeBodyFields,
   volumeCard,
@@ -88,11 +89,13 @@ export interface DatasetFormOptions {
    *  each alongside its uploader. Null/absent → no preview. */
   thumbnailUrl?: string | null
   legendUrl?: string | null
-  /** The 3D volume's atlas as the catalog links it, and the node's
-   *  check of the volume as stored (`volume_url` / `volume_errors` on
-   *  the publisher GET; edit mode). */
+  /** The link the catalog would give the 3D volume's atlas, and the
+   *  node's check of the volume as stored (`volume_url`,
+   *  `volume_errors` and `volume_warnings` on the publisher GET; edit
+   *  mode). */
   volumeUrl?: string | null
   volumeErrors?: ReadonlyArray<PublisherValidationError> | null
+  volumeWarnings?: ReadonlyArray<PublisherValidationError> | null
   /** Keyword chips to prefill in edit mode. Optional — server
    *  endpoints that don't yet ship keywords can pass an empty
    *  array and the chip input starts blank. */
@@ -2686,6 +2689,7 @@ function renderForm(
   catEl.dataset.section = 'ds-section-categorization'
   const cards = [identityCard, abstractEl, mediaEl, licensingEl, timeEl, geoEl, catEl]
   if (state.volume.supported) {
+    let repaintVolume = (): void => {}
     const volumeEl = volumeCard({
       state: state.volume,
       companion: () => volumeCompanion(state),
@@ -2693,10 +2697,22 @@ function renderForm(
       onCommit: () => {
         rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
       },
+      bindRepaint: repaint => {
+        repaintVolume = repaint
+      },
     })
     volumeEl.id = VOLUME_SECTION_ID
     volumeEl.dataset.section = VOLUME_SECTION_ID
     cards.push(volumeEl)
+    // The volume's plan and checks read the rest of the form (format,
+    // encoding, box, playback rate, body): leaving one of those fields
+    // repaints them, and the readiness checklist with them. A field's
+    // own listener has updated the state by then.
+    form.addEventListener('change', e => {
+      if (e.target instanceof Node && volumeEl.contains(e.target)) return
+      repaintVolume()
+      rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+    })
   }
   for (const card of cards) {
     // Stepper: only the active section's card(s) are shown. Use inline
@@ -2925,7 +2941,7 @@ function renderForm(
       state.dataEncodedWasSet = state.dataEncoded
       state.savedColorScale = state.dataEncoded ? state.colorScale : ''
       if (sentNotice !== null) state.noticeChoiceSaved = sentNotice
-      markVolumeSaved(state.volume, body)
+      markVolumeSaved(state.volume, body, volumeCompanion(state))
       if (opts.navigateOnSuccess) {
         // On create, send the publisher straight to the edit page
         // (which mounts the asset uploader) rather than the read-only
@@ -3055,8 +3071,11 @@ function initialState(
   dataUrl: string | null | undefined,
   thumbnailUrl: string | null | undefined,
   legendUrl: string | null | undefined,
-  volumeUrl?: string | null,
-  volumeErrors?: ReadonlyArray<PublisherValidationError> | null,
+  volumeCheck: {
+    url?: string | null
+    errors?: ReadonlyArray<PublisherValidationError> | null
+    warnings?: ReadonlyArray<PublisherValidationError> | null
+  } = {},
 ): FormState {
   if (mode === 'create' || !row) {
     return {
@@ -3113,7 +3132,7 @@ function initialState(
       noticeChoice: 'undecided',
       noticeChoiceSaved: 'undecided',
       noticeLibrary: null,
-      volume: volumeStateFromRow(undefined, null, null),
+      volume: volumeStateFromRow(undefined),
     }
   }
   const [startDate, startTime] = isoToDateTime(row.start_time)
@@ -3177,7 +3196,7 @@ function initialState(
     noticeChoice: dataNoticeChoiceOf(row) ?? 'undecided',
     noticeChoiceSaved: dataNoticeChoiceOf(row) ?? 'undecided',
     noticeLibrary: null,
-    volume: volumeStateFromRow(row, volumeUrl, volumeErrors),
+    volume: volumeStateFromRow(row, volumeCheck),
   }
 }
 
@@ -3199,9 +3218,10 @@ export function renderDatasetForm(
     options.dataUrl,
     options.thumbnailUrl,
     options.legendUrl,
-    options.volumeUrl,
-    options.volumeErrors,
+    { url: options.volumeUrl, errors: options.volumeErrors, warnings: options.volumeWarnings },
   )
+  // The rest of the form as the node's check of the volume read it.
+  markVolumeCompanionSaved(state.volume, volumeCompanion(state))
   // One lifecycle token per form mount, shared across every
   // renderForm call (internal re-renders included). Flipped to
   // disposed=true exactly once — when the router fires

@@ -30,7 +30,14 @@ import {
   RENDER_ENCODING_DATA_LUMA,
 } from '../../../../src/types/color-scale'
 import { parseVolumeLayout, VOLUME_LAYOUT_MAX_CHARS } from '../../../../src/types/volume-layout'
-import { isAtlasLink, isVolumeCodecString, volumeCodecFamily } from '../../../../src/types/volume-wire'
+import { isVolumeCodecString, volumeCodecFamily } from '../../../../src/types/volume-wire'
+import { hasControlChars, isValidAssetRef, looksLikeUrl } from '../../../../src/types/asset-ref'
+import { droppedLayoutMembers, isVolumeRef, VOLUME_REF_MAX_CHARS } from '../../../../src/types/volume-fields'
+
+// The ref rules live in `src/types/` so the portal checks a field the
+// way a save does; they are exported from here, as they always were.
+export { isValidAssetRef, looksLikeUrl } from '../../../../src/types/asset-ref'
+export { isVolumeRef, VOLUME_REF_MAX_CHARS } from '../../../../src/types/volume-fields'
 
 const RESERVED_SLUGS = new Set([
   'api',
@@ -254,29 +261,6 @@ function err(field: string, code: string, message: string): ValidationError {
   return { field, code, message }
 }
 
-function hasControlChars(s: string): boolean {
-  // Disallow C0 controls except CR (\x0D), LF (\x0A), and HT
-  // (\x09), plus DEL (\x7F). Written as explicit `\xHH` escapes
-  // (rather than embedded raw control bytes) for two reasons:
-  //   • CodeQL's "overly permissive regular expression range" rule
-  //     can't always tell from raw bytes that a `\x00-\x08` span is
-  //     intentional; spelling the bounds out hex-by-hex makes the
-  //     classification obvious and silences alert #21.
-  //   • A future editor that visualises the file with non-printables
-  //     hidden won't accidentally widen the range.
-  // eslint-disable-next-line no-control-regex
-  return /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(s)
-}
-
-export function looksLikeUrl(s: string): boolean {
-  try {
-    const u = new URL(s)
-    return u.protocol === 'http:' || u.protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
 /**
  * Turn a title into a default slug. The publisher can override.
  *
@@ -448,35 +432,6 @@ function validateUrlField(field: string, value: unknown, errors: ValidationError
   if (typeof value !== 'string' || !looksLikeUrl(value)) {
     errors.push(err(field, 'invalid_url', `${field} must be a well-formed http(s) URL.`))
   }
-}
-
-/** An `r2:` key as every server and CLI path mints one
- *  (`datasets/<ULID>/…`): segments of letters, digits, `.`, `_` and
- *  `-`, none empty. `.` and `..` segments are refused separately. */
-const R2_REF_KEY_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
-
-/** Characters refused in a stored ref because they could end the
- *  attribute or tag a client writes it into: whitespace, double quote,
- *  angle brackets, backtick and backslash. The serializer holds served
- *  links to the same set (`toServableLink`), so a ref that saves is a
- *  ref that is served; a single quote is allowed (a Wikimedia file name
- *  can carry one) and served percent-encoded. `| ^ { }` are allowed:
- *  real URLs carry them (an ERDDAP legend's
- *  `.vars=longitude|latitude|sst`), and none can break out of an
- *  escaped, quoted attribute. */
-const NOT_IN_A_URL_RE = /[\s"<>`\\]/
-
-/** Whether a value is an `r2:` reference or an http(s) URL a client can
- *  safely write into markup, within `maxLen` characters. */
-export function isValidAssetRef(value: string, maxLen = 1024): boolean {
-  if (value.length > maxLen || hasControlChars(value) || NOT_IN_A_URL_RE.test(value)) return false
-  if (value.startsWith('r2:')) {
-    const key = value.slice('r2:'.length)
-    return R2_REF_KEY_RE.test(key) && !key.split('/').some(s => s === '.' || s === '..')
-  }
-  // A literal `http://` or `https://`: the URL parser repairs
-  // `https:example.org/a.png`, which the served form would then drop.
-  return /^https?:\/\//i.test(value) && looksLikeUrl(value)
 }
 
 /**
@@ -691,43 +646,6 @@ function validateRenderEncoding(
   }
 }
 
-/** Longest `volume_ref` stored, as for every other ref column. An
- *  `r2:` ref resolves to the public base and the key, and a `url:` one
- *  to its URL, both well inside the atlas link's own cap
- *  (`VOLUME_ATLAS_LINK_MAX_CHARS`, 2,048). */
-export const VOLUME_REF_MAX_CHARS = 1024
-
-/**
- * Whether a value is a `volume_ref` this node stores: `r2:<key>` under
- * `isValidAssetRef`'s key rules, or `url:` and an atlas link
- * (`isAtlasLink`), each naming an HLS master playlist (`.m3u8`), the
- * only atlas there is (`docs/protocol/VOLUME.md` §The atlas). Another
- * scheme, a `vimeo:` or `stream:` above all, delivers an ABR ladder,
- * and a different rung moves every tile.
- *
- * A `url:` link with a user name or password is refused, though a
- * reader takes one: `https://node.example@elsewhere.example/a.m3u8`
- * reads as one host and loads from another, which is a trap for
- * whoever reviews the draft, and credentials have no place in a link
- * served to every reader. `http:` stays allowed, as for every other
- * ref, since a node on a local network serves over it.
- */
-export function isVolumeRef(value: string): boolean {
-  if (value.length > VOLUME_REF_MAX_CHARS) return false
-  if (value.startsWith('r2:')) return isValidAssetRef(value) && /\.m3u8$/i.test(value)
-  if (value.startsWith('url:')) {
-    const link = value.slice('url:'.length)
-    if (!isAtlasLink(link)) return false
-    const url = new URL(link)
-    return url.username === '' && url.password === ''
-  }
-  return false
-}
-
-/** The layout's optional members the parser drops when they are
- *  malformed rather than refusing the layout (`parseVolumeLayout`). */
-const DROPPABLE_LAYOUT_MEMBERS = ['surfaceTile', 'pressure', 'nearSurface', 'defaultExaggeration'] as const
-
 /**
  * The volume's four columns, each on its own: its type, its cap, and
  * that it parses. Whether they agree with each other and with the row
@@ -802,10 +720,7 @@ export function validateVolumeFields(body: DatasetDraftBody, errors: ValidationE
         // measures it again.
         errors.push(err('volume_layout', 'too_long', `volume_layout must be at most ${VOLUME_LAYOUT_MAX_CHARS} characters as served.`))
       } else {
-        // null is taken as absent, as JSON writers use it.
-        const raw = JSON.parse(layout) as Record<string, unknown>
-        for (const member of DROPPABLE_LAYOUT_MEMBERS) {
-          if (raw[member] == null || parsed[member] !== undefined) continue
+        for (const member of droppedLayoutMembers(layout, parsed)) {
           errors.push(err(
             `volume_layout.${member}`,
             'invalid_value',

@@ -38,6 +38,7 @@ export type DatasetEditPageOptions = Omit<
   | 'legendUrl'
   | 'volumeUrl'
   | 'volumeErrors'
+  | 'volumeWarnings'
   | 'initialKeywords'
   | 'initialTags'
 >
@@ -127,6 +128,7 @@ export async function renderDatasetEditPage(
     legendUrl: result.data.legend_url ?? null,
     volumeUrl: result.data.volume_url ?? null,
     volumeErrors: result.data.volume_errors ?? null,
+    volumeWarnings: result.data.volume_warnings ?? null,
     initialKeywords: result.data.keywords ?? [],
     initialTags: result.data.tags ?? [],
   })

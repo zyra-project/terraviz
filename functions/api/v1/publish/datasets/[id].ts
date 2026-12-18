@@ -9,9 +9,15 @@
  *       catalog is visible. 404 only when the row doesn't exist. The
  *       response carries `can_edit` so the portal knows whether to
  *       offer the mutation controls, and for a 3D volume
- *       `volume_url` (the atlas as the catalog links it, or null) and
- *       `volume_errors` (what a publish would refuse now; null when the
- *       row has no volume).
+ *       `volume_url` (the link the catalog would give the atlas, or
+ *       null; whether the catalog serves the volume at all is
+ *       `volume_errors`), `volume_errors` (every reason a publish
+ *       would refuse the volume now) and `volume_warnings` (what a
+ *       publish lets through but the publisher should fix: an atlas
+ *       this node encoded that no longer matches the layout or the
+ *       2D video). Both lists are null when the row has no volume or
+ *       the database has no volume columns; `volume_layout` absent
+ *       from `dataset` is the second.
  * PUT → Patch metadata. Owner-scoped: only the row's publisher (or a
  *       privileged caller) may write; others get 404 from the
  *       ownership gate. `data_notice_id` changes the dataset's data
@@ -68,7 +74,7 @@ import {
 import { canOwnOrAny } from '../../_lib/capabilities'
 import { volumeAtlasLink } from '../../_lib/dataset-serializer'
 import { resolveAssetRefStrict, resolveHttpAssetUrl } from '../../_lib/r2-public-url'
-import { volumeErrorsForRow } from '../../_lib/volume-atlas'
+import { volumeProblemsForRow } from '../../_lib/volume-atlas'
 import { type JobQueue, WaitUntilJobQueue } from '../../_lib/job-queue'
 
 /** Test injection point — middleware/tests can pre-populate `context.data.jobQueue`. */
@@ -111,13 +117,14 @@ export const onRequestGet: PagesFunction<CatalogEnv, 'id'> = async context => {
   // an actual preview (not just the `r2:` ref text) in the edit form.
   const thumbnailUrl = resolveHttpAssetUrl(context.env, row.thumbnail_ref)
   const legendUrl = resolveHttpAssetUrl(context.env, row.legend_ref)
-  // The volume's atlas as the catalog would link it, and every reason
-  // a publish would refuse the volume now (an empty list when none,
-  // null when the row has no volume), so the form's readiness checklist
-  // can show the checks only the node can make: an `r2:` atlas
-  // resolving, and a node-encoded atlas still as long as its companion.
+  // The link the catalog would give the volume's atlas, every reason a
+  // publish would refuse the volume now, and what it would let through
+  // that the publisher should fix (empty lists when none, null when
+  // the row has no volume), so the form can show the checks only the
+  // node can make: an `r2:` atlas resolving, and a node-encoded atlas
+  // still matching the layout and the 2D video.
   const volumeUrl = volumeAtlasLink(row.volume_ref, ref => resolveAssetRefStrict(context.env, ref))
-  const volumeErrors = await volumeErrorsForRow(context.env, row)
+  const volumeProblems = await volumeProblemsForRow(context.env, row)
   return new Response(
     JSON.stringify({
       // `can_edit` / `can_publish` ride on the dataset object so the
@@ -133,7 +140,8 @@ export const onRequestGet: PagesFunction<CatalogEnv, 'id'> = async context => {
       thumbnail_url: thumbnailUrl,
       legend_url: legendUrl,
       volume_url: volumeUrl,
-      volume_errors: volumeErrors,
+      volume_errors: volumeProblems?.errors ?? null,
+      volume_warnings: volumeProblems?.warnings ?? null,
       keywords: decorations?.keywords ?? [],
       tags: decorations?.tags ?? [],
     }),

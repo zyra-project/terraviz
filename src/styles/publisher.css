@@ -848,6 +848,13 @@
   margin-block-end: calc(1rem * var(--ui-scale));
 }
 
+/* Each is drawn only when it has something to say. */
+.publisher-volume-plan:empty,
+.publisher-volume-fit:empty,
+.publisher-volume-check:empty {
+  display: none;
+}
+
 .publisher-volume-plan-rows {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -873,6 +880,13 @@
 
 .publisher-volume-atlas-link {
   overflow-wrap: anywhere;
+}
+
+/* What a publish would let through but the publisher should fix: in
+   the asset uploader's warning tone, not the refusals' red. */
+.publisher-volume-warning {
+  font-size: calc(0.8125rem * var(--ui-scale));
+  color: var(--warning, #f0b429);
 }
 
 .publisher-form-markdown-preview {

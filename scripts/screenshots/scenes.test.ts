@@ -25,10 +25,13 @@ describe('screenshot scene manifest', () => {
   // it appears only after a conversation offers a noticed dataset, a
   // step no other scene takes, and its wording is what a visitor reads
   // beside the answer.
+  // Raised to 51 for the dataset form's 3D volume step (Phase 4b-3): a
+  // step behind a nav click no other scene takes, whose plan and checks
+  // are what a publisher reads before a volume goes live.
   // Raise it again deliberately, not to make room by default.
   it('covers the high-traffic surface within the scene budget', () => {
     expect(scenes.length).toBeGreaterThanOrEqual(15)
-    expect(scenes.length).toBeLessThanOrEqual(50)
+    expect(scenes.length).toBeLessThanOrEqual(51)
   })
 
   it('every scene has a unique name', () => {

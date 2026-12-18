@@ -43,7 +43,7 @@ order, scope per step, gates, and three questions the order raises.
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
-| Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url` and `volume_errors` |
+| Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url`, `volume_errors` and `volume_warnings` |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
@@ -411,7 +411,7 @@ additions:
   again when the companion is re-uploaded after the atlas: a companion
   that grows by a timestep leaves the atlas a timestep short until the
   atlas is uploaded again. The publish check does not ask it either.
-  Both are 4b-3's to show (`volume_errors`), and the producer (4c)
+  Both are 4b-3's to show (`volume_warnings`), and the producer (4c)
   uploads the two together.
 - **The encode is the data path with the three additions.** One rung
   at the layout's frame (the nearest-neighbour scaler is then a no-op),
@@ -540,7 +540,7 @@ additions:
   claim's dispatch then fails and is put back. And the duration rule
   read against an incoming companion moves the gap rather than closing
   it: if that companion's transcode then fails, the atlas no longer
-  matches the `data_ref` left in place, which 4b-3's `volume_errors`
+  matches the `data_ref` left in place, which 4b-3's `volume_warnings`
   is to show.
 - **An edit is newer than an encode.** A publisher's edit that moves
   `volume_ref` (a link pasted, the volume cleared) or changes
@@ -645,25 +645,36 @@ The dataset form has a **3D volume** step (`volume-section.ts`), and
 the publisher GET says what only the node can know about the volume.
 Departures and additions:
 
-- **Two fields on the publisher GET**, both additive: `volume_url`, the
-  atlas as the catalog links it (the serializer's own test, exported as
-  `volumeAtlasLink`; null when a reader would be given none), and
-  `volume_errors`: null when the row has no volume, else every reason a
-  publish would refuse it now (`volumePublishErrors`), an empty list
-  when it would publish.
-- **And the rule nothing asked again.** For an atlas this node encoded,
-  `volume_errors` also says when it no longer fits the layout
-  (`volume_frame_count`: its frames are not whole timesteps of the
-  current `framesPerStep`) or no longer lasts as long as its companion
+- **Three fields on the publisher GET**, all additive: `volume_url`,
+  the link the catalog would give the atlas (the serializer's own test,
+  exported as `volumeAtlasLink`; null when a reader would be given
+  none; whether the catalog serves the volume at all is the next
+  field), `volume_errors`, every reason a publish would refuse the
+  volume now (`volumePublishErrors`), and `volume_warnings`. Both lists
+  are null when the row has no volume or the node lacks 0063, and
+  empty when there is nothing to say. The shapes and codes are written
+  down in `CATALOG_PUBLISHING_TOOLS.md` §Validation rules.
+- **And the rule nothing asked again, as warnings.** For an atlas this
+  node encoded (its upload completed), `volume_warnings` says when it
+  is no longer whole timesteps of the current `framesPerStep`
+  (`volume_frame_count`) or no longer as many timesteps as the 2D video
   (`volume_duration`), both on `volume_ref`: the two gaps 4b-2 left to
-  show, a companion uploaded again after the atlas and a companion
-  transcode that failed after the atlas was planned against it. The
-  rule is `planAtlasEncode`'s, read against the atlas upload's own frame
-  count; the words are for a stored atlas. Not a publish refusal, as in
-  4b-2: a companion given as an MP4 or a link has no length the node
-  knows.
-- **The plan, as the main plan asked**: frame, slots (grid and tile),
-  frames per timestep, heights, texel size (east–west × north–south at
+  show, a video uploaded again after the atlas and a video transcode
+  that failed after the atlas was planned against it, and a
+  `framesPerStep` changed since. The rule is `planAtlasEncode`'s, read
+  against the atlas upload's own frame count; the words are for a
+  stored atlas. They are warnings, not errors, because a publish goes
+  ahead with them, as in 4b-2: a video given as an MP4 or a link has no
+  length the node knows. The first build put them in `volume_errors`,
+  under a heading that said a publish would refuse them; review found
+  that false. They do not cover the frame size, the tiling or the
+  playback rate the atlas was encoded at: those are not stored with the
+  upload, so a layout edit that keeps `framesPerStep`, or a playback
+  rate changed after the atlas landed (which leaves its held copies at
+  the old rate), is not seen. Storing the `encoded` report on the
+  upload row would close both; that is a migration, left for later.
+- **The plan, as the main plan asked**: frame, tile grid, frames per
+  timestep, heights, grid spacing on the ground (east–west × north–south at
   the box's middle latitude, the convention of
   `VOLUMETRIC_DATA_PLAN.md` §What a frame holds: 6.5 × 7.2 km for the
   first dataset's plan over CONUS), whether the layout carries the
@@ -672,12 +683,37 @@ Departures and additions:
 - **The checks are the catalog's.** The form runs the parsers and rules
   the serializer and the publish API run (`parseVolumeLayout`,
   `parseColorScale`, `volumeScaleProblem`, `volumeUnitsProblem`, the
-  codec family, `isAtlasLink` for a `url:` atlas, `volumeRowProblem`
-  against the rest of the form as a save would send it), so it cannot
-  pass what they refuse. Five readiness items appear once a volume is
+  codec family, the length caps, `volumeRowProblem` against the rest of
+  the form), and two write rules moved into `src/types/` so both sides
+  call the same code: `isVolumeRef` and `droppedLayoutMembers`
+  (`src/types/volume-fields.ts`), with the asset-ref rules they need
+  (`src/types/asset-ref.ts`; `validators.ts` re-exports them). The
+  first build checked a `url:` atlas only and an `r2:` one hardly at
+  all, so the form called ready a ref, a link with a user name, or a
+  malformed `pressure` block that any save refused. What the form
+  cannot match exactly: it sends a celestial body or a box only when
+  set, so clearing one keeps the row's, while its check reads the
+  field as shown. Five readiness items appear once a volume is
   entered: the layout (parses, with the ground), the volume's scale,
   the atlas and codec, the volume fitting the dataset, and the node's
-  check, which counts only while the four fields are as saved.
+  check, which counts only while the four fields and the rest of the
+  form its rules read are as the node checked them; warnings do not
+  hold it back. A save that sends what the check read drops it until
+  the next load.
+- **The node's words, mapped.** Where the form has its own message for
+  a code the node reports (the `required` ones, the surface tile, the
+  ref and codec, `unresolved`, `unconfigured`, the companion, the body),
+  it shows that, translated; otherwise the node's English text, marked
+  `lang="en"`. A save's refusal beside a field goes once the field no
+  longer holds what that save sent, and `aria-invalid` follows.
+- **Review fixes from the accessibility pass**: the atlas link is built
+  once and shown or hidden, since rebuilding it on every keystroke lost
+  focus and swallowed the first click; the plan comes after the four
+  fields, so its heading does not take them in; the two JSON fields
+  carry their instructions as help text rather than placeholders; a
+  problem the card names in full is named in a word in the plan; and
+  a field outside the card that the volume's rules read repaints the
+  plan and the readiness rail when it changes.
 - **A field goes back only when it changed**, as 4b-2 required: each
   is compared with the row as loaded, line endings and whitespace
   between JSON tokens aside, and left out of the body when it is the
@@ -689,19 +725,25 @@ Departures and additions:
 - **Not in 4b-3:** uploading an atlas from the portal (an image
   sequence of `kind: 'volume'` through the asset uploader, with the
   layout saved first), and the volume on the dataset's read-only detail
-  page. The server's messages in `volume_errors` are in English, as
-  every publish API message is.
+  page. The CLI's `get` prints the dataset only, so it does not show
+  the three new fields.
 - **Pins.** `functions/api/v1/_lib/volume-atlas.test.ts` reads the GET
   for a row without a volume and without 0063, a volume with no atlas,
   a node-encoded atlas that passes, a companion uploaded again (and one
-  still transcoding), an atlas no longer whole timesteps, a companion
-  the node cannot measure, a `url:` atlas, an `r2:` atlas with no public
-  link, and a row rule; `src/ui/publisher/components/dataset-form.volume
-  .test.ts` pins the step's offer, the plan and its rows, each named
-  problem, the readiness items and the node's check, and the body: no
-  volume field on an untouched save or a re-serialised layout, only the
-  changed ones, `null` for a cleared one, a volume on a new dataset, and
-  a refusal opening the step beside its field. The
+  still transcoding) and an atlas no longer whole timesteps as warnings
+  that leave the errors empty, a companion the node cannot measure, an
+  atlas upload that never landed, a `url:` atlas, an `r2:` atlas with
+  no public link, and a row rule; `src/types/volume-fields.test.ts`
+  pins the shared ref and dropped-member rules;
+  `src/ui/publisher/components/dataset-form.volume.test.ts` pins the
+  step's offer, the plan and its rows, each named problem (the `r2:`
+  and user-name refusals included), the node's words mapped or marked
+  English, warnings apart from errors, the check going stale on a
+  change outside the card, the atlas link surviving typing, and the
+  body: no volume field on an untouched save or a re-serialised layout,
+  only the changed ones, `null` for a cleared one, a volume on a new
+  dataset, and a refusal opening the step beside its field and going
+  once the field changes. The
   `publish-dataset-volume` screenshot scene shows the step.
 
 ### 4c — producer
