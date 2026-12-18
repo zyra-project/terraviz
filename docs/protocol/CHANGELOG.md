@@ -19,6 +19,14 @@ what they cannot read are in use. [`README.md`](README.md)
 
 ## v1 (additive) — unreleased
 
+- **A feed page can be shorter than `limit` while `has_more` is
+  true.** This node now stops a page at 3 MiB of records as well as
+  at `limit` rows (`docs/VOLUMETRIC_PHASE4_PLAN.md` 4b-1), always
+  carrying at least one, because 250 rows each near the 16 KB caps
+  on a volume's layout and scale would pass the 4 MiB body a
+  subscriber takes. The bound was always from above only and a reader
+  already keeps asking while `has_more` is true, so no schema or
+  reader changes; [`README.md`](README.md) now says so.
 - **The dataset record gains optional `volume`**, a 3D field carried
   beside the 2D field `dataLink` already serves
   (`docs/VOLUMETRIC_PHASE4_PLAN.md` 4a): `{ atlasLink, codec, layout,

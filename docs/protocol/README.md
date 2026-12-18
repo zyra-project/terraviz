@@ -356,6 +356,12 @@ here, because a schema cannot carry it.
   (1 to 128 characters, starting with an ASCII letter or digit).
   A page's datasets, tombstones and held ids together must not exceed
   the requested `limit`; the subscriber refuses the whole page otherwise.
+  A page may hold fewer, and a node may cut one short at any size it
+  chooses. This codebase stops a page once its records would pass
+  3 MiB, inside the 4 MiB body a subscriber takes (below), and always
+  carries at least one row, so the feed always moves forward even past
+  a record heavier than that. A short page is not the last one:
+  `has_more` alone says whether more is waiting.
 - **Settled, not live.** A page holds rows changed up to
   `generated_at`, which trails the clock by 30 seconds so a row
   stamped before commit is unlikely to slip behind the cursor. This
