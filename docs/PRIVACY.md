@@ -406,9 +406,9 @@ notice under a reply.
 What you say is turned into text, and that text becomes your Orbit
 message, handled like a typed one (see above), except that it is sent
 as soon as Orbit has it, without waiting for you to press Send. In
-open mic, that can include what other people nearby said. If you
-tapped the microphone button and it is still listening when you tap a
-reply's speaker button, listening stops. So does opening a data notice
+open mic, that can include what other people nearby said. If
+**Hands-free** is off and the microphone button is still listening when
+you tap a reply's speaker button, listening stops. So does opening a data notice
 under a reply, when Orbit reads it aloud (see above). The text so far
 then waits in the message box instead of being sent. **Our service does not store recordings of your voice**,
 and we use audio only to produce the text.
