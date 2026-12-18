@@ -572,6 +572,25 @@ export function createVrInteraction(
     return true
   }
 
+  /** The tour strip's action under a ray hit on it, or null on a gap
+   *  between its buttons. */
+  function tourStripAction(hit: THREE.Intersection | undefined): VrTourControlsAction | null {
+    if (!hit?.uv) return null
+    return ctx.tourControls.hitTest({ x: hit.uv.x, y: hit.uv.y })
+  }
+
+  /**
+   * Tour controls — checked before place button so the strip is
+   * tappable even if the place reticle happens to overlap it in the
+   * user's view. Gated by `isVisible()` so non-tour sessions skip the
+   * extra raycast entirely. Reads the raycaster `pickHit` has aimed.
+   */
+  function tourControlHit(): { kind: 'tour-control'; action: VrTourControlsAction } | null {
+    if (!ctx.tourControls.isVisible()) return null
+    const action = tourStripAction(raycaster.intersectObject(ctx.tourControls.mesh, false)[0])
+    return action ? { kind: 'tour-control', action } : null
+  }
+
   function pickHit(controller: THREE.XRTargetRaySpace):
     | { kind: 'hud'; action: VrHudAction }
     | { kind: 'browse'; action: VrBrowseAction; uv: THREE.Vector2 }
@@ -590,6 +609,21 @@ export function createVrInteraction(
       if (action) return { kind: 'hud', action }
     }
 
+    // The data notice (`vrDataNotice.ts`), taken before browse because
+    // both its meshes draw over the browse panel and neither is depth
+    // tested, so a press where they overlap is what the eye sees there:
+    // the open text panel (render order 11) over everything, the bar
+    // (10, against browse's 9) after only the tour strip, which the
+    // session keeps below the bar and which keeps a press the two could
+    // share. So the order is circular where all three meet (bar over
+    // browse, strip over bar, browse over strip), which the session's
+    // placement keeps from arising.
+    const noticeTargets = ctx.hud.noticeTargets()
+    const noticeHit = noticeTargets.length > 0 ? raycaster.intersectObjects(noticeTargets, false)[0] : undefined
+    const noticeAction = noticeHit ? ctx.hud.hitTestNotice(noticeHit.object) : null
+    if (noticeAction === 'notice-next') return { kind: 'hud', action: noticeAction }
+    if (noticeAction) return tourControlHit() ?? { kind: 'hud', action: noticeAction }
+
     // Browse panel — checked before globe so the user can interact
     // with the panel even when it overlaps the globe from their angle.
     if (ctx.browse.isVisible()) {
@@ -606,20 +640,8 @@ export function createVrInteraction(
       }
     }
 
-    // Tour controls — checked before place button so the strip is
-    // tappable even if the place reticle happens to overlap it in
-    // the user's view. Gated by `isVisible()` so non-tour sessions
-    // skip the extra raycast entirely.
-    if (ctx.tourControls.isVisible()) {
-      const tourHits = raycaster.intersectObject(ctx.tourControls.mesh, false)
-      if (tourHits.length > 0 && tourHits[0].uv) {
-        const action = ctx.tourControls.hitTest({
-          x: tourHits[0].uv.x,
-          y: tourHits[0].uv.y,
-        })
-        if (action) return { kind: 'tour-control', action }
-      }
-    }
+    const tourHit = tourControlHit()
+    if (tourHit) return tourHit
 
     // Tour overlay interactive surfaces — currently question panels
     // with answer / Continue regions. Checked after tourControls so
@@ -1379,6 +1401,8 @@ export function createVrInteraction(
     const allGlobes = ctx.getAllGlobes()
     for (let i = 0; i < allGlobes.length; i++) rayTargets.push(allGlobes[i])
     rayTargets.push(ctx.hud.mesh)
+    const noticeTargets = ctx.hud.noticeTargets()
+    for (let i = 0; i < noticeTargets.length; i++) rayTargets.push(noticeTargets[i])
     if (ctx.browse.isVisible()) {
       rayTargets.push(ctx.browse.mesh)
     }
@@ -1411,12 +1435,32 @@ export function createVrInteraction(
       // Closest hit across all interactive surfaces wins for the
       // ray-dot position + line length.
       const hits = raycaster.intersectObjects(rayTargets, false)
-      if (hits.length > 0 && hits[0].point) {
-        const distance = hits[0].distance
+      // Except the data notice, as `pickHit` orders it: its open text
+      // panel draws over every other panel, and its bar over all but
+      // the tour strip, so a ray through one ends on it.
+      let shown = hits[0]
+      let onNotice = false
+      let panelAt = -1
+      let barAt = -1
+      let onStrip = false
+      for (let h = 0; h < hits.length; h++) {
+        const notice = ctx.hud.hitTestNotice(hits[h].object)
+        if (notice === 'notice-next' && panelAt < 0) panelAt = h
+        else if (notice === 'notice' && barAt < 0) barAt = h
+        // The strip keeps the press only on a button, as in `pickHit`.
+        else if (hits[h].object === ctx.tourControls.mesh && tourStripAction(hits[h])) onStrip = true
+      }
+      const noticeAt = panelAt >= 0 ? panelAt : barAt >= 0 && !onStrip ? barAt : -1
+      if (noticeAt >= 0) {
+        shown = hits[noticeAt]
+        onNotice = true
+      }
+      if (shown?.point) {
+        const distance = shown.distance
         // Scale Z so the line ends exactly at the hit. Min clamp
         // avoids a degenerate zero-length scale on extreme close-up.
         rayLines[i].scale.z = Math.max(0.001, distance / RAY_LENGTH)
-        dots[i].position.copy(hits[0].point)
+        dots[i].position.copy(shown.point)
         dots[i].visible = true
       } else {
         rayLines[i].scale.z = 1
@@ -1430,9 +1474,11 @@ export function createVrInteraction(
       // panel and a globe behind it would scroll-route incorrectly
       // (closest hit is globe → rayOnBrowse false → zoom instead of
       // scroll, mismatching the click-route above).
+      // The notice over the browse panel takes the thumbstick too, so
+      // it does not scroll a list hidden under the notice.
       const browseMesh = ctx.browse.mesh
       let onBrowse = false
-      for (let h = 0; h < hits.length; h++) {
+      for (let h = 0; h < hits.length && !onNotice; h++) {
         if (hits[h].object === browseMesh) { onBrowse = true; break }
       }
       rayOnBrowse[i] = onBrowse
