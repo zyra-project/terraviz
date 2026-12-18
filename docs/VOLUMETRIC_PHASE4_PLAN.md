@@ -157,8 +157,8 @@ where a later sub-phase will read it:
   a later layout of another shape leaves the record valid and only the
   parser drops it; `colorScale` keeps the record's own `ColorScale`
   shape. This extends the 3 December decision from the kinds to the
-  shape, at the reviewers' prompting, and was put to the maintainer
-  on 18 December 2026 (`VOLUME.md` §Version). The first draft required
+  shape, at the reviewers' prompting, and the maintainer chose it on
+  18 December 2026 (`VOLUME.md` §Version). The first draft required
   every non-optional member, which would have made any later change of
   shape a `schemaVersion` bump and a malformed volume a rejected
   catalog.

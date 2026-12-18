@@ -55,7 +55,9 @@ for a missing member. Two things still fail validation, as they would
 anywhere in the record: a member of the wrong JSON type (a string
 where the schema says object), and a `colorScale` missing what the
 record's own `ColorScale` requires (`stops`, `vmin`, `vmax`), since
-that is one shape shared with the record's `colorScale`.
+that is one shape shared with the record's `colorScale`. (The
+maintainer's decision of 18 December 2026, extending the 3 December
+one from the kinds to the volume's shape.)
 
 ## The gate
 

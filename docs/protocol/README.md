@@ -109,7 +109,8 @@ SCHEMA_BASE_URL=https://terraviz.example.org/schema/v1 npm run gen:protocol-sche
   members, so a later version, a new kind or a malformed volume
   validates and a reader shows the companion rather than rejecting the
   record, or in a catalog the whole response (the maintainer's
-  decision of 3 December 2026, applied to the volume's shape in 4a).
+  decision of 3 December 2026, which the maintainer applied to the
+  volume's shape on 18 December 2026).
   A reader draws the volume
   only when every rule in [`VOLUME.md`](VOLUME.md) holds, and
   otherwise ignores it. That page is the written semantics the schema
