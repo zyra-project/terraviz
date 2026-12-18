@@ -932,6 +932,7 @@ describe('serializeDataset — the volume (Phase 4a)', () => {
     ['a box edited after packing', { bbox_e: -61 }],
     ['a row on another body', { celestial_body: 'Mars' }],
     ['a rate that does not divide 30', { playback_fps: 7 }],
+    ['a rate so small the hold count overflows', { playback_fps: 1e-307 }],
     ['two frames a timestep at the default 30 fps', { volume_layout: JSON.stringify(twoFrameLayoutJson()) }],
   ])('omits the volume for %s, and serves the companion unchanged', (_label, over) => {
     const wire = serializeDataset(volumeRow(over as Partial<DatasetRow>), emptyDecoration, fakeIdentity)

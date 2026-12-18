@@ -452,8 +452,11 @@ same four from the row (`volumeRowProblem`):
   `celestialBody` is absent, or a string that, once surrounding
   whitespace is trimmed, is empty or `Earth` in any case.
 - **Timing.** `30 / (playbackFps × framesPerStep)` is a whole number
-  of at least 1, within 10⁻⁶, with an absent `playbackFps` taken as
-  30, which is why a volume spanning several frames needs it set.
+  of at least 1 and at most 2⁵³ − 1 (the largest integer a double
+  holds exactly), within 10⁻⁶. The upper bound refuses a rate so small
+  that the division overflows to infinity. An absent `playbackFps` is
+  taken as 30, which is why a volume spanning several frames needs it
+  set.
   Above 30 the output drops frames, and for a volume a dropped frame
   is a dropped set of levels. A fraction holds one timestep's frames
   for different counts, so the companion and the atlas drift apart.

@@ -163,7 +163,7 @@ where a later sub-phase will read it:
   shape a `schemaVersion` bump and a malformed volume a rejected
   catalog.
 - **Pins.** The serializer test withholds the volume on each of
-  twenty-five faults and serves the companion unchanged every time,
+  twenty-six faults and serves the companion unchanged every time,
   and on four companions that are not a data-encoded video; the
   feed conformance test validates a volume row against the v1 feed
   schema and against one with no `volume` at all, and a later layout

@@ -159,7 +159,14 @@ export function volumeHeldCopies(playbackFps: unknown, framesPerStep: number): n
   // frame a hundred times) and far below any rate typed to a few
   // decimals (0.333 fps is 90.09 copies, refused). A relative one grew
   // with the count until every absurdly small rate passed.
-  if (whole < 1 || Math.abs(copies - whole) > HELD_COPIES_TOLERANCE) return null
+  //
+  // A rate small enough to overflow the division makes `copies`
+  // Infinity, and Infinity − Infinity is NaN, which no comparison
+  // refuses; a merely tiny rate gives a count past what a double holds
+  // exactly. Neither is a number of copies, so the count must be a safe
+  // integer before the tolerance is asked about it.
+  if (!Number.isSafeInteger(whole) || whole < 1) return null
+  if (Math.abs(copies - whole) > HELD_COPIES_TOLERANCE) return null
   return whole
 }
 

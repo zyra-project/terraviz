@@ -65,6 +65,8 @@ describe('volumeHeldCopies', () => {
     ['no frames', 3, 0],
     ['a third of a frame a second typed to three places', 0.333, 1],
     ['a rate a hair off a whole count', 30 / 7 + 1e-6, 1],
+    ['a rate so small the count overflows to Infinity', 1e-307, 1],
+    ['a rate whose count is past what a double holds exactly', 1e-300, 1],
   ])('refuses %s', (_label, fps, frames) => {
     expect(volumeHeldCopies(fps, frames)).toBeNull()
   })
