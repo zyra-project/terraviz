@@ -18,13 +18,28 @@
  *   reported. It never touches `data_ref` or the companion's
  *   `transcoding` lock, so an atlas and its companion can be uploaded
  *   and transcoded side by side.
- * - **The newest dispatched upload wins.** There is no lock column: an
- *   atlas upload's row is `completed` once its transcode is dispatched,
- *   and an encode lands only while no later atlas upload of the dataset
- *   has been dispatched and its own upload has not been reported failed,
- *   both checked in the write itself. The workflow cancels an older
- *   atlas run when a newer one starts, and the cancelled run's failure
- *   report marks its upload `failed` (`failVolumeTranscode`).
+ * - **The newest-minted dispatched upload wins.** There is no lock
+ *   column: an atlas upload's row is `completed` once `/complete` has
+ *   claimed it for dispatch (`claimAtlasUpload`), and an encode lands
+ *   only while no atlas upload of the dataset minted after it (a higher
+ *   ULID) has been claimed, and its own upload has not been marked
+ *   failed, both checked in the write itself. "Newest" is by mint, not
+ *   by dispatch: an upload minted first and completed last is still the
+ *   older one, and is refused at `/complete` if a newer one was already
+ *   dispatched, and one claimed after a newer one is failed there before
+ *   it is dispatched. The workflow cancels an atlas run when a later one
+ *   for the dataset starts, and a cancelled or failed run's report marks
+ *   its upload `failed` (`failVolumeTranscode`). Dispatch order can
+ *   still invert mint order (two `/complete` calls a moment apart), and
+ *   then that report is what lets the surviving run land: the cancelled
+ *   upload was the newer one, and failed, it no longer supersedes the
+ *   older. A publisher's edit of `volume_ref` marks
+ *   the dispatched uploads it would otherwise race failed
+ *   (`atlasUploadsSupersededByEdit`), so an encode still running does
+ *   not overwrite the edit.
+ * - **The playlist is read back.** The codec written is the one the
+ *   bundle's master playlist in R2 names, which must also be the one
+ *   the runner reported, at the planned size, with one rendition.
  * - **The encode must still be the one the dataset asks for.** The
  *   runner reports the frame size, frames per timestep and rate it
  *   encoded at; a dataset whose layout or rate changed while it ran is
@@ -62,20 +77,33 @@ export function volumeAtlasRef(datasetId: string, uploadId: string): string {
 }
 
 /**
- * The 2D companion's frame count, when this node knows it: its
- * `data_ref` is the bundle of an image-sequence upload of this dataset,
- * whose frame count is that upload's. Null otherwise (an MP4 source, a
- * link the publisher pasted), and the duration rule is skipped. The
- * row's own `frame_count` is not used: a later MP4 upload leaves it
- * holding the previous sequence's count.
+ * The 2D companion's frame count, when this node knows it. While a
+ * companion transcode runs, it is the incoming upload's: the companion
+ * the atlas will sit beside once that lands (an incoming MP4 has no
+ * count, so null). Otherwise `data_ref` is the bundle of an
+ * image-sequence upload of this dataset, whose frame count is that
+ * upload's. Null otherwise (an MP4 source, a link the publisher
+ * pasted), and the duration rule is skipped. The row's own
+ * `frame_count` is not used: a later MP4 upload leaves it holding the
+ * previous sequence's count.
  */
 export async function companionFrameCount(db: D1Database, row: DatasetRow): Promise<number | null> {
-  const bundle = new RegExp(`^r2:videos/${row.id}/(${ULID})/master\\.m3u8$`).exec(row.data_ref ?? '')
-  if (!bundle) return null
-  const upload = await getAssetUpload(db, bundle[1])
+  let uploadId: string | null = null
+  if (row.transcoding && row.active_transcode_upload_id) {
+    uploadId = row.active_transcode_upload_id
+  } else {
+    const bundle = new RegExp(`^r2:videos/${row.id}/(${ULID})/master\\.m3u8$`).exec(row.data_ref ?? '')
+    uploadId = bundle ? bundle[1] : null
+  }
+  if (!uploadId) return null
+  const upload = await getAssetUpload(db, uploadId)
   if (!upload || upload.dataset_id !== row.id || upload.kind !== 'data') return null
   return upload.frame_count ?? null
 }
+
+/** The columns {@link companionFrameCount} reads, which an atlas's
+ *  write is guarded on beside the volume rules' own. */
+const COMPANION_COLUMNS = ['data_ref', 'transcoding', 'active_transcode_upload_id'] as const
 
 /** Plan an atlas of `atlasFrames` frames against the row as it stands. */
 export async function planAtlasForRow(
@@ -154,8 +182,9 @@ function refusal(status: number, error: string, message: string): VolumeComplete
   return { ok: false, status, error, message }
 }
 
-/** True while no atlas upload of the dataset newer than `?` (the
- *  dataset, then the upload) has had its transcode dispatched. */
+/** True while no atlas upload of the dataset minted after `?` (the
+ *  dataset, then the upload; ULIDs sort by mint time) has been claimed
+ *  for dispatch. */
 const NOT_SUPERSEDED_SQL =
   `NOT EXISTS (SELECT 1 FROM asset_uploads AS newer WHERE newer.dataset_id = ? AND newer.kind = 'volume' ` +
   `AND newer.status = 'completed' AND newer.id > ?)`
@@ -163,14 +192,189 @@ const NOT_SUPERSEDED_SQL =
 /** True while upload `?` has not been reported failed. */
 const NOT_FAILED_SQL = `EXISTS (SELECT 1 FROM asset_uploads AS own WHERE own.id = ? AND own.status != 'failed')`
 
-/** Whether an atlas upload of the dataset newer than `upload` has had
- *  its transcode dispatched, so `upload`'s encode would not land. */
+/** Whether an atlas upload of the dataset minted after `upload` has
+ *  been claimed for dispatch, so `upload`'s encode would not land. */
 export async function isSuperseded(db: D1Database, upload: AssetUploadRow): Promise<boolean> {
   const held = await db
     .prepare(`SELECT 1 AS held WHERE ${NOT_SUPERSEDED_SQL}`)
     .bind(upload.dataset_id, upload.id)
     .first()
   return held === null
+}
+
+/**
+ * Claim a pending atlas upload for dispatch: `completed` is what
+ * "dispatched" means for one. True for the one call that moved it, so
+ * two `/complete` calls racing on the same upload dispatch one runner,
+ * not two. The claim comes before the dispatch, so the newest-wins
+ * check sees it at once; {@link releaseAtlasClaim} puts it back when
+ * the dispatch fails.
+ */
+export async function claimAtlasUpload(db: D1Database, uploadId: string, now: string): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE asset_uploads SET status = 'completed', completed_at = ?, failure_reason = NULL
+       WHERE id = ? AND kind = 'volume' AND status = 'pending'`,
+    )
+    .bind(now, uploadId)
+    .run()
+  return (result.meta?.changes ?? 0) === 1
+}
+
+/** Mark a claimed atlas upload failed because a newer one was claimed
+ *  first; it is not dispatched. */
+export async function supersedeAtlasClaim(db: D1Database, uploadId: string, claimedAt: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE asset_uploads SET status = 'failed', failure_reason = 'volume_upload_superseded'
+       WHERE id = ? AND kind = 'volume' AND status = 'completed' AND completed_at = ?`,
+    )
+    .bind(uploadId, claimedAt)
+    .run()
+}
+
+/** Put back a claim whose dispatch failed, so a retry dispatches again.
+ *  Only the claim's own state is undone: an upload marked failed since
+ *  stays failed. */
+export async function releaseAtlasClaim(db: D1Database, uploadId: string, claimedAt: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE asset_uploads SET status = 'pending', completed_at = NULL
+       WHERE id = ? AND kind = 'volume' AND status = 'completed' AND completed_at = ?`,
+    )
+    .bind(uploadId, claimedAt)
+    .run()
+}
+
+/** Where an atlas upload stands, for `/complete`'s answers:
+ *  `encoding` once dispatched, `applied` once its encode is the row's
+ *  volume, `superseded` once a newer upload or an edit took its place,
+ *  `failed` once its transcode failed or it was refused. */
+export type AtlasUploadState = 'pending' | 'encoding' | 'applied' | 'superseded' | 'failed'
+
+const SUPERSEDED_REASONS: ReadonlySet<string> = new Set(['volume_upload_superseded', 'superseded_by_edit'])
+
+export async function atlasUploadState(
+  db: D1Database,
+  row: DatasetRow,
+  upload: AssetUploadRow,
+): Promise<AtlasUploadState> {
+  if (row.volume_ref === volumeAtlasRef(row.id, upload.id)) return 'applied'
+  if (upload.status === 'pending') return 'pending'
+  if (upload.status === 'failed') {
+    return SUPERSEDED_REASONS.has(upload.failure_reason ?? '') ? 'superseded' : 'failed'
+  }
+  return (await isSuperseded(db, upload)) ? 'superseded' : 'encoding'
+}
+
+/**
+ * The statement, for a publisher's edit that changes `volume_ref` from
+ * `before` to `after`, that marks failed (`superseded_by_edit`) every
+ * dispatched atlas upload of the dataset whose encode could still land
+ * and overwrite the edit: newer than the atlas `before` names, when it
+ * names one of this dataset's, and naming neither. Runs in the edit's
+ * batch under `written`, so only an edit that landed does this.
+ *
+ * When `before` is not an atlas (a link, or none), every dispatched
+ * upload is a candidate, including one whose encode landed and was
+ * later replaced by an edit: that one is marked too, which only says
+ * what is true of it now.
+ */
+export function atlasUploadsSupersededByEdit(
+  db: D1Database,
+  datasetId: string,
+  before: string | null,
+  after: string | null,
+  now: string,
+  written: { sql: string; binds: unknown[] },
+): D1PreparedStatement {
+  const ownAtlas = new RegExp(`^r2:videos/${datasetId}/(${ULID})/master\\.m3u8$`).exec(before ?? '')
+  return db
+    .prepare(
+      `UPDATE asset_uploads
+         SET status = 'failed', failure_reason = 'superseded_by_edit', completed_at = ?
+       WHERE dataset_id = ? AND kind = 'volume' AND status = 'completed' AND id > ?
+         AND ('r2:videos/' || dataset_id || '/' || id || '/master.m3u8') IS NOT ?
+         AND ('r2:videos/' || dataset_id || '/' || id || '/master.m3u8') IS NOT ?
+         AND ${written.sql}`,
+    )
+    .bind(now, datasetId, ownAtlas ? ownAtlas[1] : '', before, after, ...written.binds)
+}
+
+/** Read back what the atlas bundle's master playlist in R2 holds. */
+export type AtlasMasterReading =
+  | { ok: true; codec: string }
+  | { ok: false; status: number; error: string; message: string }
+
+/** A master playlist is a few hundred bytes; anything this size is not
+ *  one the runner wrote. */
+const MAX_MASTER_BYTES = 64 * 1024
+
+/**
+ * Read the master playlist of an atlas bundle from R2 and check it is
+ * the encode the plan asked for: one rendition, at the planned size,
+ * naming one H.264 codec. Answers that codec, which is what the
+ * dataset's `volume_codec` is set to.
+ */
+export async function readAtlasMaster(
+  env: CatalogEnv,
+  datasetId: string,
+  uploadId: string,
+  plan: Pick<AtlasEncodePlan, 'width' | 'height'>,
+): Promise<AtlasMasterReading> {
+  if (!env.CATALOG_R2) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'r2_unconfigured',
+      message: 'The CATALOG_R2 binding is not configured, so the atlas bundle cannot be read back.',
+    }
+  }
+  const key = buildVideoBundleMasterKey(datasetId, uploadId)
+  const object = await env.CATALOG_R2.get(key)
+  if (!object) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'volume_bundle_missing',
+      message: `The atlas bundle's master playlist (${key}) is not in R2. The transcode did not upload it.`,
+    }
+  }
+  if (object.size > MAX_MASTER_BYTES) {
+    return { ok: false, status: 409, error: 'volume_bundle_mismatch', message: `${key} is too large to be a master playlist.` }
+  }
+  const text = await object.text()
+  const streams = text.split(/\r?\n/).filter(line => line.startsWith('#EXT-X-STREAM-INF:'))
+  if (streams.length !== 1) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'volume_bundle_mismatch',
+      message: `${key} lists ${streams.length} renditions; an atlas has exactly one.`,
+    }
+  }
+  const resolution = /[:,]RESOLUTION=(\d+)x(\d+)(?:,|$)/.exec(streams[0])
+  if (!resolution || Number(resolution[1]) !== plan.width || Number(resolution[2]) !== plan.height) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'volume_bundle_mismatch',
+      message:
+        `${key}'s rendition is ${resolution ? `${resolution[1]}×${resolution[2]}` : 'of no stated size'}; ` +
+        `the atlas was planned at ${plan.width}×${plan.height}.`,
+    }
+  }
+  const codecs = /[:,]CODECS="([^"]*)"/.exec(streams[0])
+  const codec = codecs?.[1] ?? ''
+  if (!isTranscodedAtlasCodec(codec)) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'volume_bundle_mismatch',
+      message: `${key} names ${codec ? `codec "${codec}"` : 'no codec'}; an atlas bundle names one H.264 codec.`,
+    }
+  }
+  return { ok: true, codec }
 }
 
 /**
@@ -243,9 +447,26 @@ export async function completeVolumeTranscode(
     }
   }
 
-  const after = { ...row, volume_ref: volumeRef, volume_codec: body.codec } as DatasetRow
+  // The codec written is the one the bundle names; the runner's report
+  // must agree with it. Mock R2 has no bundle to read, so it trusts the
+  // report.
+  let codec = body.codec
+  if (env.MOCK_R2 !== 'true') {
+    const master = await readAtlasMaster(env, row.id, upload.id, planned.plan)
+    if (!master.ok) return master
+    if (master.codec !== body.codec) {
+      return refusal(
+        409,
+        'volume_codec_mismatch',
+        `The runner reported codec "${body.codec}", but the bundle's master playlist names "${master.codec}".`,
+      )
+    }
+    codec = master.codec
+  }
+
+  const after = { ...row, volume_ref: volumeRef, volume_codec: codec } as DatasetRow
   const fieldErrors: ValidationError[] = []
-  validateVolumeFields({ volume_ref: volumeRef, volume_codec: body.codec }, fieldErrors)
+  validateVolumeFields({ volume_ref: volumeRef, volume_codec: codec }, fieldErrors)
   if (fieldErrors.length) return { ok: false, status: 409, errors: fieldErrors }
   const live = row.published_at != null && row.retracted_at == null
   if (live) {
@@ -254,14 +475,16 @@ export async function completeVolumeTranscode(
   }
 
   // Guarded on every column the check read and the row's publication,
-  // as a publisher's volume edit is, and on the upload's standing: not
-  // superseded, not reported failed. The audit row is selected under
-  // the same condition in the same batch, so it exists exactly when the
-  // atlas lands, with the atlas it replaced.
+  // as a publisher's volume edit is, on the columns the plan read the
+  // companion from, and on the upload's standing: not superseded, not
+  // marked failed. The audit row is selected under the same condition
+  // in the same batch, so it exists exactly when the atlas lands, with
+  // the atlas it replaced.
   const rules = volumeRulesGuard(row, { publication: true })
+  const companion = COMPANION_COLUMNS.map(column => `${column} IS ?`).join(' AND ')
   const guard = {
-    sql: `${rules.sql} AND ${NOT_SUPERSEDED_SQL} AND ${NOT_FAILED_SQL}`,
-    binds: [...rules.binds, row.id, upload.id, upload.id],
+    sql: `${rules.sql} AND ${companion} AND ${NOT_SUPERSEDED_SQL} AND ${NOT_FAILED_SQL}`,
+    binds: [...rules.binds, ...COMPANION_COLUMNS.map(column => row[column] ?? null), row.id, upload.id, upload.id],
   }
   const results = await withDataNotices(async withNotices => {
     const audit = datasetAuditStatement(db, {
@@ -273,7 +496,7 @@ export async function completeVolumeTranscode(
         fields: ['volume_ref', 'volume_codec'],
         reason: 'volume_transcode_complete',
         upload_id: upload.id,
-        volume_codec: body.codec,
+        volume_codec: codec,
       },
       fromRow: [changedValue('volume_ref', volumeRef)],
       notice: withNotices,
@@ -283,7 +506,7 @@ export async function completeVolumeTranscode(
       .prepare(
         `UPDATE datasets SET volume_ref = ?, volume_codec = ?, updated_at = ? WHERE id = ? AND ${guard.sql}`,
       )
-      .bind(volumeRef, body.codec, now, row.id, ...guard.binds)
+      .bind(volumeRef, codec, now, row.id, ...guard.binds)
     return db.batch([audit, write])
   })
   if ((results[1].meta?.changes ?? 0) === 0) {
@@ -316,12 +539,14 @@ export async function completeVolumeTranscode(
 }
 
 /**
- * Record an atlas transcode's failure (the workflow's failure step, a
- * failed or cancelled run): the upload becomes `failed`, which takes it
- * out of the running for "newest dispatched", and a later report of its
- * encode is refused. No dataset column changes, since an atlas holds no
- * lock on the row. A report for an encode that already landed changes
- * nothing. Returns whether the upload was marked.
+ * Record an atlas transcode's failure (the workflow's failure step):
+ * the upload becomes `failed`, which takes it out of the running for
+ * "newest dispatched", and a later report of its encode is refused. No
+ * dataset column changes, since an atlas holds no lock on the row, so
+ * no audit row is written either; the Actions run is the record of
+ * why. A report for an encode that already landed, or for an upload of
+ * another dataset, changes nothing. Returns whether the upload was
+ * marked.
  */
 export async function failVolumeTranscode(
   db: D1Database,
@@ -334,10 +559,10 @@ export async function failVolumeTranscode(
     .prepare(
       `UPDATE asset_uploads
          SET status = 'failed', completed_at = ?, failure_reason = 'transcode_failed'
-       WHERE id = ? AND kind = 'volume' AND status IN ('pending', 'completed')
+       WHERE id = ? AND dataset_id = ? AND kind = 'volume' AND status IN ('pending', 'completed')
          AND NOT EXISTS (SELECT 1 FROM datasets WHERE datasets.id = ? AND datasets.volume_ref IS ?)`,
     )
-    .bind(now, upload.id, row.id, volumeAtlasRef(row.id, upload.id))
+    .bind(now, upload.id, row.id, row.id, volumeAtlasRef(row.id, upload.id))
     .run()
   return (result.meta?.changes ?? 0) > 0
 }

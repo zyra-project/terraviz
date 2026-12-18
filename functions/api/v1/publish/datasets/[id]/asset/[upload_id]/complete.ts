@@ -13,7 +13,8 @@
  *      completed row → 200 with the existing dataset; re-attempt on
  *      a failed row → 409, the publisher must mint a fresh upload).
  *   2. Authorise: caller must own the dataset (same scope rule as
- *      the rest of `/publish/`).
+ *      the rest of `/publish/`), and hold a role that may edit it
+ *      (403 `forbidden_role` otherwise, the same rule as PUT).
  *   3. Verify the digest:
  *        - R2 uploads:    fetch the object via the R2 binding and
  *                         recompute SHA-256. Mismatch → mark failed,
@@ -48,7 +49,7 @@
 import type { CatalogEnv } from '../../../../../_lib/env'
 import type { PublisherData } from '../../../../_middleware'
 import type { DatasetRow } from '../../../../../_lib/catalog-store'
-import { getDatasetForPublisher } from '../../../../../_lib/dataset-mutations'
+import { canMutateDataset, getDatasetForPublisher } from '../../../../../_lib/dataset-mutations'
 import { isConfigurationError, isUpstreamError, safeErrorReason } from '../../../../../_lib/errors'
 import { isLoopbackHost } from '../../../../../_lib/loopback'
 import {
@@ -86,7 +87,14 @@ import {
   type JobQueue,
   WaitUntilJobQueue,
 } from '../../../../../_lib/job-queue'
-import { isSuperseded, planAtlasForRow, volumeAtlasRef } from '../../../../../_lib/volume-atlas'
+import {
+  atlasUploadState,
+  claimAtlasUpload,
+  isSuperseded,
+  planAtlasForRow,
+  releaseAtlasClaim,
+  supersedeAtlasClaim,
+} from '../../../../../_lib/volume-atlas'
 import { hasVolumeColumns, volumeMigrationMissing } from '../../../../../_lib/volume-publish'
 import {
   generateSphereThumbnail,
@@ -127,6 +135,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
 
   const dataset = await getDatasetForPublisher(context.env.CATALOG_DB!, publisher, datasetId)
   if (!dataset) return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+  // Checked again here, not only at mint: a role can be lowered
+  // between the two calls.
+  if (!canMutateDataset(publisher, dataset)) {
+    return jsonError(403, 'forbidden_role', 'Uploading to this dataset requires an authoring role.')
+  }
 
   const upload = await getAssetUpload(context.env.CATALOG_DB!, uploadId)
   if (!upload) return jsonError(404, 'not_found', `Upload ${uploadId} not found.`)
@@ -907,9 +920,18 @@ async function handleFrameSourceComplete(
  * companion transcodes, since its encode writes `volume_ref` and
  * `volume_codec`. Instead the atlas is planned again against the row as
  * it is now (a layout, rate or companion changed since the mint answers
- * 409 with the same codes the mint answered 400 with), and the newest
- * dispatched atlas wins when encodes land (`volume-atlas.ts`). A failed
- * dispatch leaves the upload pending, so a retry dispatches again.
+ * 409 with the same codes the mint answered 400 with), and the
+ * newest-minted dispatched atlas wins when encodes land
+ * (`volume-atlas.ts`).
+ *
+ * The upload is claimed (`completed`) before the dispatch, so two calls
+ * racing on it dispatch once: the loser is answered as a retry. A claim
+ * that finds a newer upload already claimed is failed undispatched. A
+ * failed dispatch puts the claim back, so a retry dispatches again.
+ *
+ * Answers 202 with `volume_transcoding: true`, `volume_atlas_state:
+ * 'encoding'` and `transcoding: false` (the companion's lock, which an
+ * atlas never takes, so a client polling `transcoding` stops at once).
  */
 async function handleVolumeAtlasComplete(
   context: Parameters<PagesFunction<CatalogEnv, keyof RouteParams>>[0],
@@ -943,11 +965,7 @@ async function handleVolumeAtlasComplete(
     // A later atlas upload was dispatched first; this one's encode could
     // never land, so it is not worth a runner.
     await markAssetUploadFailed(db, uploadId, 'volume_upload_superseded', new Date().toISOString())
-    return jsonError(
-      409,
-      'volume_upload_superseded',
-      `A later atlas upload of dataset ${datasetId} has already been dispatched, so upload ${uploadId} is not.`,
-    )
+    return supersededAnswer(datasetId, uploadId)
   }
 
   // Mock-mode loopback refusals, as the frame-sequence path makes them.
@@ -969,6 +987,22 @@ async function handleVolumeAtlasComplete(
   )
   if (unverified) return unverified
 
+  // Claim, then check again: a newer upload claimed between the check
+  // above and this claim would otherwise race this one to the runner.
+  const now = new Date().toISOString()
+  if (!(await claimAtlasUpload(db, uploadId, now))) {
+    // Another call claimed or failed it first: answer as its retry.
+    const settled = await getAssetUpload(db, uploadId)
+    if (!settled || settled.status === 'pending') {
+      return jsonError(409, 'concurrent_update', `Upload ${uploadId} changed while it was being completed; retry.`)
+    }
+    return answerSettledUpload(db, (context.data as unknown as PublisherData).publisher, dataset, settled)
+  }
+  if (await isSuperseded(db, upload)) {
+    await supersedeAtlasClaim(db, uploadId, now)
+    return supersededAnswer(datasetId, uploadId)
+  }
+
   try {
     await dispatchTranscode(context.env, {
       kind: 'volume',
@@ -979,28 +1013,37 @@ async function handleVolumeAtlasComplete(
       source_digest: upload.claimed_digest,
     })
   } catch (err) {
+    await releaseAtlasClaim(db, uploadId, now)
     if (isConfigurationError(err)) {
       return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
     }
     return jsonError(502, 'github_dispatch_upstream_error', safeErrorReason(err, 'GitHub dispatch failed.'))
   }
 
-  // `completed` is what "dispatched" means for an atlas upload: the
-  // newest such upload is the one whose encode may land.
-  const now = new Date().toISOString()
-  await markTranscodingUploadCompleted(db, uploadId, now)
   const updated = await db.prepare(`SELECT * FROM datasets WHERE id = ?`).bind(datasetId).first<DatasetRow>()
   return new Response(
     JSON.stringify({
       dataset: updated,
       upload: { ...upload, status: 'completed', completed_at: now },
       verified_digest: upload.claimed_digest,
+      transcoding: false,
       volume_transcoding: true,
+      volume_atlas_state: 'encoding',
     }),
     {
       status: 202,
       headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
     },
+  )
+}
+
+/** The 409 for an atlas upload that a newer one has replaced. */
+function supersededAnswer(datasetId: string, uploadId: string): Response {
+  return jsonError(
+    409,
+    'volume_upload_superseded',
+    `A later atlas upload of dataset ${datasetId} has already been dispatched, so upload ${uploadId} is not.`,
+    { volume_atlas_state: 'superseded' },
   )
 }
 
@@ -1157,6 +1200,7 @@ async function answerSettledUpload(
       409,
       'upload_failed',
       `Upload ${upload.id} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
+      upload.kind === 'volume' ? { volume_atlas_state: await atlasUploadState(db, dataset, upload) } : undefined,
     )
   }
   if (upload.status !== 'completed') {
@@ -1168,9 +1212,10 @@ async function answerSettledUpload(
   }
   const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
   // An atlas's encode never sets `transcoding`, so it says instead
-  // whether the encode has landed: whether the volume is this atlas.
-  const state = upload.kind === 'volume'
-    ? { volume_atlas_applied: currentDataset.volume_ref === volumeAtlasRef(dataset.id, upload.id) }
+  // where the atlas stands: still encoding, landed, or replaced.
+  const atlasState = upload.kind === 'volume' ? await atlasUploadState(db, currentDataset, upload) : null
+  const state = atlasState
+    ? { transcoding: false, volume_transcoding: atlasState === 'encoding', volume_atlas_state: atlasState }
     : { transcoding: currentDataset.transcoding === 1 }
   return new Response(
     JSON.stringify({

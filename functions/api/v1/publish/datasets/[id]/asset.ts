@@ -27,12 +27,15 @@
  * Authorization: same publisher-API rules as the rest of `/publish/`.
  * Community publishers can only initiate uploads for rows they own;
  * staff see everything. 404 — same as `GET .../{id}` — when the row
- * isn't visible.
+ * isn't visible; 403 `forbidden_role` when it is visible but the
+ * caller's role cannot edit it (the same rule as PUT).
  *
  * Failure modes:
  *   - 400 invalid_json / invalid_body — body shape problems.
  *   - 400 with `{errors: [...]}` — per-field validation failures
  *     (kind, mime, size cap, content_digest shape).
+ *   - 403 forbidden_role — the row is visible but not editable by
+ *     the caller's role.
  *   - 404 not_found — dataset id not visible to caller.
  *   - 503 binding_missing — CATALOG_DB / CATALOG_KV not wired (the
  *     middleware catches CATALOG_DB; CATALOG_R2 only matters at
@@ -46,7 +49,7 @@ import type { CatalogEnv } from '../../../_lib/env'
 import type { PublisherData } from '../../_middleware'
 import type { DatasetRow } from '../../../_lib/catalog-store'
 import type { PublisherRow } from '../../../_lib/publisher-store'
-import { getDatasetForPublisher } from '../../../_lib/dataset-mutations'
+import { canMutateDataset, getDatasetForPublisher } from '../../../_lib/dataset-mutations'
 import { isConfigurationError, safeErrorReason } from '../../../_lib/errors'
 import { isLoopbackHost } from '../../../_lib/loopback'
 import { RENDER_ENCODING_DATA_LUMA } from '../../../../../../src/types/color-scale'
@@ -147,6 +150,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
 
   const existing = await getDatasetForPublisher(context.env.CATALOG_DB!, publisher, id)
   if (!existing) return jsonError(404, 'not_found', `Dataset ${id} not found.`)
+  // An upload ends in a write to the row, so it takes the same role as
+  // PUT: a reviewer can see every row and change none.
+  if (!canMutateDataset(publisher, existing)) {
+    return jsonError(403, 'forbidden_role', 'Uploading to this dataset requires an authoring role.')
+  }
 
   let body: unknown
   try {

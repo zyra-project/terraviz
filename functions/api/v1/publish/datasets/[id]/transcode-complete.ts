@@ -58,11 +58,24 @@
  * writes `volume_ref` and `volume_codec` and never reads or clears
  * `transcoding`. Its body also carries `codec`, the RFC 6381 codec the
  * encode wrote, and `encoded`, the frame size, frames per timestep and
- * rate it encoded at. Its refusals: 409 `upload_failed`,
- * `volume_upload_superseded` (a later atlas upload was dispatched), and
- * `{ errors }` when the dataset no longer takes the encode (its layout
- * or rate changed, `volume_encode_stale`; or, on a live row, the volume
- * with this atlas fails the publish check); 503 `migration_missing`.
+ * rate it encoded at. The codec written is the one the bundle's master
+ * playlist in R2 names, which the reported one must match. Its
+ * refusals, each with a top-level `error` and `message`:
+ *   - 409 `upload_kind_mismatch`, `source_digest_mismatch`,
+ *     `upload_failed` (marked failed: its run failed, or an edit or a
+ *     newer upload replaced it), `volume_upload_superseded` (a newer
+ *     atlas upload was dispatched)
+ *   - 409 `volume_bundle_missing` / `volume_bundle_mismatch` (the master
+ *     playlist is not in R2, or is not one rendition at the planned size
+ *     naming one H.264 codec), `volume_codec_mismatch` (it names
+ *     another codec than the runner reported)
+ *   - 409 `volume_rejected` with `errors: [{field, code, message}]`
+ *     when the dataset no longer takes the encode: its layout or rate
+ *     changed (`volume_encode_stale`), the plan no longer holds, the
+ *     row changed under the write (`volume/concurrent_update`), or, on
+ *     a live row, the volume with this atlas fails the publish check
+ *   - 503 `r2_unconfigured`; 503 `volume_rejected` with
+ *     `migration_missing` when the node lacks migration 0063
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
@@ -159,7 +172,13 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     if ('error' in volumeBody) return jsonError(400, 'invalid_body', volumeBody.error)
     const result = await completeVolumeTranscode(context.env, publisher.id, existing, upload, volumeBody)
     if (!result.ok) {
-      const payload = 'errors' in result ? { errors: result.errors } : { error: result.error, message: result.message }
+      const payload = 'errors' in result
+        ? {
+          error: 'volume_rejected',
+          message: `The atlas encode was not applied: ${result.errors.map(e => e.message).join(' ')}`,
+          errors: result.errors,
+        }
+        : { error: result.error, message: result.message }
       return new Response(JSON.stringify(payload), {
         status: result.status,
         headers: { 'Content-Type': CONTENT_TYPE },

@@ -17,9 +17,17 @@ import { onRequestPost as assetInit } from '../publish/datasets/[id]/asset'
 import { onRequestPost as assetComplete } from '../publish/datasets/[id]/asset/[upload_id]/complete'
 import { onRequestPost as transcodeComplete } from '../publish/datasets/[id]/transcode-complete'
 import { onRequestPost as transcodeFailed } from '../publish/datasets/[id]/transcode-failed'
+import { onRequestPut as datasetPut } from '../publish/datasets/[id]'
 import type { PublisherRow } from './publisher-store'
 import { asD1, makeKV, seedFixtures } from './test-helpers'
-import { companionFrameCount, failVolumeTranscode, isTranscodedAtlasCodec, parseVolumeCompleteBody, volumeAtlasRef } from './volume-atlas'
+import {
+  atlasUploadState,
+  companionFrameCount,
+  failVolumeTranscode,
+  isTranscodedAtlasCodec,
+  parseVolumeCompleteBody,
+  volumeAtlasRef,
+} from './volume-atlas'
 import type { DatasetRow } from './catalog-store'
 import type { AssetUploadRow } from './asset-uploads'
 import {
@@ -43,6 +51,8 @@ const ADMIN: PublisherRow = {
 }
 const SERVICE: PublisherRow = { ...ADMIN, id: 'PUB-SERVICE', email: 'transcode@service', role: 'service', is_admin: 0 }
 const PUBLISHER: PublisherRow = { ...ADMIN, id: 'PUB-PUBLISHER', email: 'p@example.com', role: 'publisher', is_admin: 0 }
+/** May edit nothing; sees only the rows they own. */
+const REVIEWER: PublisherRow = { ...ADMIN, id: 'PUB-REVIEWER', email: 'r@example.com', role: 'reviewer', is_admin: 0 }
 
 const DS = 'DS000' + 'A'.repeat(21)
 /** The companion's image-sequence upload, 24 frames. */
@@ -63,7 +73,7 @@ type Sqlite = Database.Database
  *  and no atlas yet. */
 function setup(opts: { live?: boolean; env?: Record<string, unknown> } = {}) {
   const sqlite = seedFixtures({ count: 1 }) as Sqlite
-  for (const p of [ADMIN, SERVICE, PUBLISHER]) {
+  for (const p of [ADMIN, SERVICE, PUBLISHER, REVIEWER]) {
     sqlite
       .prepare(
         `INSERT INTO publishers (id, email, display_name, role, is_admin, status, created_at)
@@ -122,11 +132,12 @@ function insertUpload(
 function context(env: Record<string, unknown>, path: string, params: Record<string, string>, opts: {
   publisher?: PublisherRow
   body?: unknown
+  method?: string
 } = {}) {
   const url = `https://localhost/api/v1/publish/datasets/${DS}${path}`
   return {
     request: new Request(url, {
-      method: 'POST',
+      method: opts.method ?? 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     }),
@@ -177,6 +188,71 @@ const complete = (env: Record<string, unknown>, uploadId: string, body: Record<s
     publisher,
     body: { upload_id: uploadId, source_digest: DIGEST, codec: CODEC, encoded: ENCODED, ...body },
   }))
+
+/** The atlas bundle's master playlist, as the runner's encode writes
+ *  it, unless told otherwise. */
+function masterPlaylist(over: { resolution?: string; codecs?: string; renditions?: number } = {}): string {
+  const inf = `#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=${over.resolution ?? '4096x2048'},CODECS="${over.codecs ?? CODEC}"`
+  const lines = ['#EXTM3U', '#EXT-X-VERSION:3']
+  for (let i = 0; i < (over.renditions ?? 1); i++) lines.push(inf, `stream_${i}/playlist.m3u8`)
+  return lines.join('\n') + '\n'
+}
+
+const masterKey = (uploadId: string) => `videos/${DS}/${uploadId}/master.m3u8`
+
+/** A fake CATALOG_R2 holding `objects` by key, with the two reads the
+ *  routes make. */
+function bucket(objects: Record<string, string>) {
+  return {
+    async get(key: string) {
+      return key in objects ? { size: objects[key].length, text: async () => objects[key] } : null
+    },
+    async head(key: string) {
+      return key in objects ? { size: objects[key].length } : null
+    },
+  }
+}
+
+/** The real-R2 env for `/transcode-complete`: the bundle `objects` in a
+ *  bucket, and no mock flag. */
+function realR2(objects: Record<string, string>) {
+  return { MOCK_R2: undefined, CATALOG_R2: bucket(objects) }
+}
+
+/** A D1 that runs `after` once a statement matching `match` has run,
+ *  and `beforeBatch` before each batch: a writer arriving in between. */
+function interleaved(
+  db: D1Database,
+  hooks: { match?: RegExp; after?: () => void; beforeBatch?: () => void },
+): D1Database {
+  return {
+    ...db,
+    prepare(sql: string) {
+      const stmt = db.prepare(sql)
+      if (!hooks.match?.test(sql)) return stmt
+      return {
+        ...stmt,
+        bind(...values: unknown[]) {
+          const bound = stmt.bind(...values)
+          return {
+            ...bound,
+            async run() {
+              const result = await bound.run()
+              hooks.after?.()
+              return result
+            },
+          } as D1PreparedStatement
+        },
+      } as D1PreparedStatement
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      hooks.beforeBatch?.()
+      return db.batch(statements)
+    },
+  } as D1Database
+}
+
+const DISPATCH_ENV = { MOCK_GITHUB_DISPATCH: undefined, GITHUB_OWNER: 'o', GITHUB_REPO: 'r', GITHUB_DISPATCH_TOKEN: 't' }
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -229,6 +305,25 @@ describe('POST .../asset (kind: volume)', () => {
     expect(codes(await json(res))).toContain('mime/mime_not_allowed')
   })
 
+  it('refuses a role that can see the dataset but not edit it', async () => {
+    // A publisher demoted to reviewer still sees the rows they own.
+    const { sqlite, env } = setup()
+    sqlite.prepare('UPDATE datasets SET publisher_id = ? WHERE id = ?').run(REVIEWER.id, DS)
+    const res = await assetInit(context(env, '/asset', {}, { body: seqBody(48), publisher: REVIEWER }))
+    expect(res.status).toBe(403)
+    expect((await json(res)).error).toBe('forbidden_role')
+    expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM asset_uploads WHERE kind = 'volume'`).get()).toEqual({ n: 0 })
+  })
+
+  it('refuses an atlas longer than a runner can encode', async () => {
+    const { env } = setup()
+    // 3 fps, two frames a timestep: each frame held 5, so 7202 frames
+    // make 36,010 output frames, past the 36,000 cap.
+    const res = await assetInit(context(env, '/asset', {}, { body: seqBody(7202) }))
+    expect(res.status).toBe(400)
+    expect(codes(await json(res))).toContain('frames/volume_too_long')
+  })
+
   it('answers 503 on a database without migration 0063', async () => {
     const { sqlite, env } = setup()
     for (const c of ['volume_ref', 'volume_codec', 'volume_layout', 'volume_color_scale']) {
@@ -250,7 +345,13 @@ describe('POST .../asset/{upload_id}/complete (atlas)', () => {
     insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
     const res = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
     expect(res.status).toBe(202)
-    expect(await json(res)).toMatchObject({ volume_transcoding: true, verified_digest: DIGEST })
+    // `transcoding` is the companion's lock, which an atlas never takes.
+    expect(await json(res)).toMatchObject({
+      transcoding: false,
+      volume_transcoding: true,
+      volume_atlas_state: 'encoding',
+      verified_digest: DIGEST,
+    })
     const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body))
     expect(sent).toEqual({
       event_type: 'transcode-hls',
@@ -266,6 +367,79 @@ describe('POST .../asset/{upload_id}/complete (atlas)', () => {
     expect(upload(sqlite, ATLAS).status).toBe('completed')
     // No companion lock, no data_ref change.
     expect(row(sqlite)).toMatchObject({ transcoding: null, data_ref: `r2:videos/${DS}/${COMPANION_UP}/master.m3u8` })
+  })
+
+  it('dispatches once when two calls complete the same upload at once', async () => {
+    const { sqlite, env } = setup({ env: DISPATCH_ENV })
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const [a, b] = await Promise.all([1, 2].map(() =>
+      assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS })),
+    ))
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect([a.status, b.status].sort()).toEqual([200, 202])
+    const settled = a.status === 200 ? a : b
+    expect(await json(settled)).toMatchObject({
+      idempotent: true,
+      transcoding: false,
+      volume_transcoding: true,
+      volume_atlas_state: 'encoding',
+    })
+  })
+
+  it('fails its claim undispatched when a newer upload is claimed in between', async () => {
+    const { sqlite, env } = setup({ env: DISPATCH_ENV })
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchSpy)
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const db = interleaved(env.CATALOG_DB, {
+      match: /SET status = 'completed'.*status = 'pending'/s,
+      after: () => insertUpload(sqlite, { id: ATLAS_NEW, kind: 'volume', status: 'completed', frameCount: 48 }),
+    })
+    const res = await assetComplete(context({ ...env, CATALOG_DB: db }, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
+    expect(res.status).toBe(409)
+    expect(await json(res)).toMatchObject({ error: 'volume_upload_superseded', volume_atlas_state: 'superseded' })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'volume_upload_superseded' })
+  })
+
+  it('refuses a role that can see the dataset but not edit it', async () => {
+    // Minted before the role was lowered.
+    const { sqlite, env } = setup()
+    sqlite.prepare('UPDATE datasets SET publisher_id = ? WHERE id = ?').run(REVIEWER.id, DS)
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const res = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }, { publisher: REVIEWER }))
+    expect(res.status).toBe(403)
+    expect((await json(res)).error).toBe('forbidden_role')
+    expect(upload(sqlite, ATLAS).status).toBe('pending')
+  })
+
+  it('checks the frames landed in R2 before dispatching', async () => {
+    const manifest = Array.from({ length: 48 }, (_, i) => ({
+      index: i,
+      filename: `atlas_${String(i).padStart(5, '0')}.png`,
+      digest: `sha256:${String(i).padStart(64, '0')}`,
+    }))
+    const objects: Record<string, string> = {
+      [`uploads/${DS}/${ATLAS}/source_filenames.json`]: JSON.stringify(manifest),
+    }
+    for (const m of manifest) objects[`videos/${DS}/volume-frames/sha256/${m.digest.slice(7)}.png`] = 'png'
+    const { sqlite, env } = setup({ env: { MOCK_R2: undefined, CATALOG_R2: bucket(objects) } })
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    const res = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
+    expect(res.status).toBe(202)
+
+    // The companion's frame store is not the atlas's: frames there do
+    // not count.
+    const elsewhere: Record<string, string> = { [`uploads/${DS}/${ATLAS_NEW}/source_filenames.json`]: JSON.stringify(manifest) }
+    for (const m of manifest) elsewhere[`videos/${DS}/frames/sha256/${m.digest.slice(7)}.png`] = 'png'
+    const missing = setup({ env: { MOCK_R2: undefined, CATALOG_R2: bucket(elsewhere) } })
+    insertUpload(missing.sqlite, { id: ATLAS_NEW, kind: 'volume', status: 'pending', frameCount: 48 })
+    const refused = await assetComplete(context(missing.env, `/asset/${ATLAS_NEW}/complete`, { upload_id: ATLAS_NEW }))
+    expect(refused.status).toBe(409)
+    expect((await json(refused)).error).toBe('asset_missing')
+    expect(upload(missing.sqlite, ATLAS_NEW).status).toBe('failed')
   })
 
   it('leaves the upload pending when the dispatch fails, so it can be retried', async () => {
@@ -294,6 +468,21 @@ describe('POST .../asset/{upload_id}/complete (atlas)', () => {
     expect(res.status).toBe(409)
     expect((await json(res)).error).toBe('volume_upload_superseded')
     expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'volume_upload_superseded' })
+    // A retry is told the same, with where the atlas stands.
+    const retry = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
+    expect(retry.status).toBe(409)
+    expect(await json(retry)).toMatchObject({ error: 'upload_failed', volume_atlas_state: 'superseded' })
+  })
+
+  it("answers a retry with where the atlas stands: encoding, then applied", async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'pending', frameCount: 48 })
+    expect((await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))).status).toBe(202)
+    const encoding = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
+    expect(await json(encoding)).toMatchObject({ idempotent: true, volume_transcoding: true, volume_atlas_state: 'encoding' })
+    expect((await complete(env, ATLAS)).status).toBe(200)
+    const applied = await assetComplete(context(env, `/asset/${ATLAS}/complete`, { upload_id: ATLAS }))
+    expect(await json(applied)).toMatchObject({ idempotent: true, volume_transcoding: false, volume_atlas_state: 'applied' })
   })
 
   it('fails an atlas upload with no frame count', async () => {
@@ -389,7 +578,11 @@ describe('POST .../transcode-complete (atlas)', () => {
     sqlite.prepare('UPDATE datasets SET playback_fps = 5 WHERE id = ?').run(DS)
     const res = await complete(env, ATLAS)
     expect(res.status).toBe(409)
-    expect(codes(await json(res))).toEqual(['volume_layout/volume_encode_stale'])
+    const body = await json<{ error: string; message: string; errors: Array<{ field: string; code: string }> }>(res)
+    expect(codes(body)).toEqual(['volume_layout/volume_encode_stale'])
+    // A top-level code beside the list, so the runner's log names it.
+    expect(body.error).toBe('volume_rejected')
+    expect(body.message).toMatch(/^The atlas encode was not applied: The atlas was encoded at 4096×2048/)
     expect(row(sqlite).volume_ref).toBeNull()
   })
 
@@ -417,8 +610,11 @@ describe('POST .../transcode-complete (atlas)', () => {
       SELECT 'DS001' || substr(id, 6), slug || '-2', origin_node, title, format, data_ref, visibility, schema_version, created_at, updated_at
       FROM datasets WHERE id = ?`).run(DS)
     sqlite.prepare('UPDATE asset_uploads SET dataset_id = ? WHERE id = ?').run('DS001' + 'A'.repeat(21), ATLAS)
+    // The route does not treat it as an atlas of this dataset at all:
+    // it falls to the companion path, which finds no transcode running.
     const res = await complete(env, ATLAS)
-    expect(res.status).not.toBe(200)
+    expect(res.status).toBe(409)
+    expect((await json(res)).error).toBe('not_transcoding')
     expect(row(sqlite).volume_ref).toBeNull()
   })
 
@@ -433,12 +629,127 @@ describe('POST .../transcode-complete (atlas)', () => {
   })
 
   it('on a live row, refuses an atlas the publish check refuses', async () => {
-    const { sqlite, env } = setup({ live: true, env: { R2_PUBLIC_BASE: undefined, MOCK_R2: undefined } })
+    const { sqlite, env } = setup({
+      live: true,
+      env: { R2_PUBLIC_BASE: undefined, ...realR2({ [masterKey(ATLAS)]: masterPlaylist() }) },
+    })
     insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
     const res = await complete(env, ATLAS)
     expect(res.status).toBe(409)
     expect(codes(await json(res))).toEqual(['volume_ref/unconfigured'])
     expect(row(sqlite).volume_ref).toBeNull()
+  })
+
+  it('reads the codec back from the bundle in R2', async () => {
+    const { sqlite, env } = setup({ env: realR2({ [masterKey(ATLAS)]: masterPlaylist() }) })
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    expect((await complete(env, ATLAS)).status).toBe(200)
+    expect(row(sqlite)).toMatchObject({ volume_ref: volumeAtlasRef(DS, ATLAS), volume_codec: CODEC })
+  })
+
+  it('refuses a report whose codec is not the one the bundle names', async () => {
+    const { sqlite, env } = setup({ env: realR2({ [masterKey(ATLAS)]: masterPlaylist({ codecs: 'avc1.640033' }) }) })
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const res = await complete(env, ATLAS)
+    expect(res.status).toBe(409)
+    expect((await json(res)).error).toBe('volume_codec_mismatch')
+    expect(row(sqlite).volume_ref).toBeNull()
+  })
+
+  it('refuses a bundle that is missing, or is not one rendition at the planned size naming one H.264 codec', async () => {
+    const cases: Array<[Record<string, string>, string, RegExp]> = [
+      [{}, 'volume_bundle_missing', /is not in R2/],
+      [{ [masterKey(ATLAS)]: masterPlaylist({ renditions: 2 }) }, 'volume_bundle_mismatch', /lists 2 renditions/],
+      [{ [masterKey(ATLAS)]: masterPlaylist({ resolution: '2048x1024' }) }, 'volume_bundle_mismatch', /2048×1024; the atlas was planned at 4096×2048/],
+      [{ [masterKey(ATLAS)]: masterPlaylist({ codecs: `${CODEC},mp4a.40.2` }) }, 'volume_bundle_mismatch', /an atlas bundle names one H\.264 codec/],
+      [{ [masterKey(ATLAS)]: masterPlaylist({ codecs: 'hvc1.1.6.L150.90' }) }, 'volume_bundle_mismatch', /hvc1/],
+    ]
+    for (const [objects, error, message] of cases) {
+      const { sqlite, env } = setup({ env: realR2(objects) })
+      insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+      const res = await complete(env, ATLAS)
+      expect(res.status).toBe(409)
+      const body = await json<{ error: string; message: string }>(res)
+      expect(body.error).toBe(error)
+      expect(body.message).toMatch(message)
+      expect(row(sqlite).volume_ref).toBeNull()
+    }
+  })
+
+  it('answers 503 when R2 is not bound and not mocked', async () => {
+    const { sqlite, env } = setup({ env: { MOCK_R2: undefined } })
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const res = await complete(env, ATLAS)
+    expect(res.status).toBe(503)
+    expect((await json(res)).error).toBe('r2_unconfigured')
+  })
+
+  it('does not land when a newer upload is dispatched between the checks and the write', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const db = interleaved(env.CATALOG_DB, {
+      beforeBatch: () => insertUpload(sqlite, { id: ATLAS_NEW, kind: 'volume', status: 'completed', frameCount: 48 }),
+    })
+    const res = await complete({ ...env, CATALOG_DB: db }, ATLAS)
+    expect(res.status).toBe(409)
+    expect((await json(res)).error).toBe('volume_upload_superseded')
+    expect(row(sqlite).volume_ref).toBeNull()
+    expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE subject_id = ?`).get(DS)).toEqual({ n: 0 })
+  })
+
+  it('does not land when the companion changes between the plan and the write', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const db = interleaved(env.CATALOG_DB, {
+      beforeBatch: () => {
+        sqlite.prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`).run(COMPANION_UP, DS)
+      },
+    })
+    const res = await complete({ ...env, CATALOG_DB: db }, ATLAS)
+    expect(res.status).toBe(409)
+    expect(codes(await json(res))).toEqual(['volume/concurrent_update'])
+    expect(row(sqlite).volume_ref).toBeNull()
+  })
+})
+
+describe('a publisher edit of volume_ref while an atlas encodes', () => {
+  const put = (env: Record<string, unknown>, body: Record<string, unknown>) =>
+    datasetPut(context(env, '', {}, { body, method: 'PUT' }))
+
+  it('wins: the encode still running is marked superseded and does not land', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const link = 'url:https://example.org/atlas/master.m3u8'
+    const res = await put(env, { volume_ref: link })
+    expect(res.status).toBe(200)
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'superseded_by_edit' })
+    expect(await atlasUploadState(env.CATALOG_DB, row(sqlite), upload(sqlite, ATLAS))).toBe('superseded')
+    const landed = await complete(env, ATLAS)
+    expect(landed.status).toBe(409)
+    expect((await json(landed)).error).toBe('upload_failed')
+    expect(row(sqlite).volume_ref).toBe(link)
+  })
+
+  it('leaves the atlas the row held, and an edit that does not move volume_ref changes nothing', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS_OLD, kind: 'volume', status: 'completed', frameCount: 48 })
+    expect((await complete(env, ATLAS_OLD)).status).toBe(200)
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    // A form save sends volume_ref back unchanged.
+    expect((await put(env, { volume_ref: volumeAtlasRef(DS, ATLAS_OLD), title: 'Renamed' })).status).toBe(200)
+    expect(upload(sqlite, ATLAS).status).toBe('completed')
+    // A real change fails the one in flight and keeps the landed one's record.
+    expect((await put(env, { volume_ref: 'url:https://example.org/other/master.m3u8' })).status).toBe(200)
+    expect(upload(sqlite, ATLAS).status).toBe('failed')
+    expect(upload(sqlite, ATLAS_OLD).status).toBe('completed')
+  })
+
+  it('does nothing when the edit is refused', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const res = await put(env, { volume_ref: 'vimeo:123' })
+    expect(res.status).toBe(400)
+    expect(upload(sqlite, ATLAS).status).toBe('completed')
   })
 })
 
@@ -457,7 +768,7 @@ describe('POST .../transcode-failed (atlas)', () => {
     insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
     const res = await failed(env, ATLAS)
     expect(res.status).toBe(200)
-    expect((await json(res)).upload_failed).toBe(true)
+    expect(await json(res)).toMatchObject({ upload_failed: true, idempotent: false })
     expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'transcode_failed' })
     expect(row(sqlite)).toMatchObject({
       transcoding: 1,
@@ -474,7 +785,7 @@ describe('POST .../transcode-failed (atlas)', () => {
     expect((await complete(env, ATLAS)).status).toBe(200)
     const res = await failed(env, ATLAS)
     expect(res.status).toBe(200)
-    expect((await json(res)).upload_failed).toBe(false)
+    expect(await json(res)).toMatchObject({ upload_failed: false, idempotent: true })
     expect(upload(sqlite, ATLAS).status).toBe('completed')
   })
 })
@@ -511,6 +822,25 @@ describe('the helpers', () => {
     for (const encoded of [{ ...ENCODED, height: 0 }, { ...ENCODED, frames_per_step: 1.5 }, { ...ENCODED, playback_fps: -1 }, [1]]) {
       expect('error' in parseVolumeCompleteBody({ codec: CODEC, encoded }, base)).toBe(true)
     }
+  })
+
+  it("counts the incoming companion's frames while a companion transcode runs", async () => {
+    const { sqlite, env } = setup()
+    const incoming = '01HW' + 'C'.repeat(22)
+    insertUpload(sqlite, { id: incoming, kind: 'data', status: 'completed', frameCount: 30 })
+    sqlite.prepare(`UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?`).run(incoming, DS)
+    expect(await companionFrameCount(env.CATALOG_DB, row(sqlite))).toBe(30)
+    // An incoming MP4 has no count: the rule is skipped.
+    sqlite.prepare('UPDATE asset_uploads SET frame_count = NULL WHERE id = ?').run(incoming)
+    expect(await companionFrameCount(env.CATALOG_DB, row(sqlite))).toBeNull()
+  })
+
+  it("failVolumeTranscode does not fail another dataset's upload", async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const other = { ...row(sqlite), id: 'DS001' + 'A'.repeat(21) }
+    expect(await failVolumeTranscode(env.CATALOG_DB, other, upload(sqlite, ATLAS), '2026-12-18T00:00:00.000Z')).toBe(false)
+    expect(upload(sqlite, ATLAS).status).toBe('completed')
   })
 
   it('failVolumeTranscode does not fail a companion upload', async () => {

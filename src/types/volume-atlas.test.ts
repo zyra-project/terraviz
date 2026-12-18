@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import {
   atlasEncodedAs,
   encodedAsPlanned,
+  MAX_ATLAS_OUTPUT_FRAMES,
   planAtlasEncode,
   TRANSCODED_ATLAS_SHAPES,
   type AtlasPlanInput,
@@ -146,6 +147,15 @@ describe('planAtlasEncode', () => {
   it('skips the duration rule when the companion length is unknown', () => {
     const r = planAtlasEncode(input({ atlasFrames: 7, companionFrames: null }))
     expect(r.ok).toBe(true)
+  })
+
+  it('refuses an atlas longer than a runner can encode, and plans one at the limit', () => {
+    // At 2 fps each frame is held 15: 2400 frames make exactly the limit.
+    expect(MAX_ATLAS_OUTPUT_FRAMES).toBe(36_000)
+    expect(planAtlasEncode(input({ atlasFrames: 2400, companionFrames: null })).ok).toBe(true)
+    const r = planAtlasEncode(input({ atlasFrames: 2401, companionFrames: null }))
+    expect(codes(r)).toEqual(['frames/volume_too_long'])
+    expect(r.ok ? '' : r.problems[0].message).toMatch(/36015 frames at 30 fps; the transcode encodes at most 36000 \(20 minutes\)/)
   })
 
   it('reports every problem it finds at once', () => {

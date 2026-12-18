@@ -44,6 +44,16 @@ export const TRANSCODED_ATLAS_SHAPES: ReadonlyArray<Readonly<{ width: number; he
 ]
 
 /** How the transcode encodes one atlas. */
+/**
+ * The longest atlas encode planned, in output frames at 30 fps (20
+ * minutes of playback). The runner has 90 minutes for the encode and the
+ * decode check after it; a 4096×2048 encode at CRF 12, preset slow, ran
+ * at about 22 frames a second on 4 cores with held copies, so this
+ * leaves room for distinct frames, which cost more. Refused at the mint,
+ * rather than found by a run that times out.
+ */
+export const MAX_ATLAS_OUTPUT_FRAMES = 36_000
+
 export interface AtlasEncodePlan {
   /** The layout's frame, which the encode keeps: never a ladder, never
    *  rescaled, since a different size moves every tile. */
@@ -162,6 +172,17 @@ export function planAtlasEncode(
       message:
         `The 2D companion has ${input.companionFrames} timesteps, so the atlas needs ` +
         `${input.companionFrames * F} frames (${F} each) to last as long; this one has ${frames}.`,
+    })
+  }
+
+  if (heldCopies !== null && frames * heldCopies > MAX_ATLAS_OUTPUT_FRAMES) {
+    problems.push({
+      field: 'frames',
+      code: 'volume_too_long',
+      message:
+        `${frames} atlas frames, each held ${heldCopies} output frames, make ${frames * heldCopies} frames at ` +
+        `${DATA_VIDEO_OUTPUT_FPS} fps; the transcode encodes at most ${MAX_ATLAS_OUTPUT_FRAMES} ` +
+        `(${MAX_ATLAS_OUTPUT_FRAMES / DATA_VIDEO_OUTPUT_FPS / 60} minutes). Split the volume, or raise playback_fps.`,
     })
   }
 

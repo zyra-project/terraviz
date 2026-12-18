@@ -48,8 +48,10 @@
  * lock, so its failure only marks its upload `failed`
  * (`failVolumeTranscode`), which stops a later report of its encode
  * from landing and leaves the newest dispatched atlas to win. Always
- * 200: `{ dataset, upload_failed }`, the flag false when there was
- * nothing to mark (already failed, or its encode had already landed).
+ * 200: `{ dataset, idempotent, upload_failed }`, `upload_failed` false
+ * and `idempotent` true when there was nothing to mark (already failed,
+ * or its encode had already landed). No audit row, since no dataset
+ * column changes.
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
@@ -149,9 +151,10 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   const upload = await getAssetUpload(db, validated.upload_id)
   if (upload && upload.dataset_id === id && upload.kind === 'volume') {
     // The error summary is the Actions log's pointer, which the upload
-    // row has no column for; the run itself is the record.
+    // row has no column for; the run itself is the record. Nothing on
+    // the dataset changes, so there is no audit row.
     const marked = await failVolumeTranscode(db, existing, upload, new Date().toISOString())
-    return ok({ dataset: existing, upload_failed: marked })
+    return ok({ dataset: existing, idempotent: !marked, upload_failed: marked })
   }
 
   // Idempotency: a failure callback that arrives after the lock is

@@ -90,6 +90,7 @@ import {
   volumeRulesGuard,
   type VolumeGuard,
 } from './volume-publish'
+import { atlasUploadsSupersededByEdit } from './volume-atlas'
 
 /**
  * Optional dependencies the mutation functions accept so the route
@@ -1413,6 +1414,9 @@ export async function updateDataset(
     ...auditedDraftFields(body as Record<string, unknown>),
     ...(noticeChoice.change ? { dataNotice: noticeChoice.change } : {}),
   }
+  // An edit that moves `volume_ref` is newer than any atlas encode
+  // still running, which would otherwise overwrite it when it lands.
+  const volumeRefMoves = 'volume_ref' in written && (written.volume_ref ?? null) !== (currentMetadata.volume_ref ?? null)
 
   if (sets.length) {
     let result: D1Result
@@ -1441,6 +1445,16 @@ export async function updateDataset(
             .bind(...binds, id, ...(guard?.binds ?? [])),
           ...(withNotices ? [datasetAuditNoticeStatement(db, audit.id, id)] : []),
           ...decorationStatements(db, id, body, auditRowWritten(audit.id)),
+          ...(volumeRefMoves
+            ? [atlasUploadsSupersededByEdit(
+              db,
+              id,
+              currentMetadata.volume_ref ?? null,
+              (written.volume_ref as string | null) ?? null,
+              now,
+              auditRowWritten(audit.id),
+            )]
+            : []),
         ])
         return updated
       })
