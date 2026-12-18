@@ -1,9 +1,10 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
 **Status: draft for review; open question 1 decided; 4a built** (the
-wire contract, §As built (4a)); **4b's first step built** (the
-publisher API's volume fields and checks, §As built (4b-1)); the rest
-is not built. It
+wire contract, §As built (4a)); **4b's first two steps built** (the
+publisher API's volume fields and checks, §As built (4b-1), and the
+atlas upload and transcode, §As built (4b-2)); the rest is not built.
+It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
@@ -13,7 +14,7 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-18 (4a and 4b-1 built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-18 (4a, 4b-1 and 4b-2 built; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
@@ -41,7 +42,8 @@ order, scope per step, gates, and three questions the order raises.
 | Offline atlas production (HRRR, heights, packing, encode) | A spike script, not a pipeline | `scripts/volume-spike/` |
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
-| Atlas upload, transcode, portal | Not built (4b-2, 4b-3) | — |
+| Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
+| Portal volume plan and checklist | Not built (4b-3) | — |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
@@ -360,6 +362,130 @@ what the serializer would withhold on read. Departures and additions:
   `federation-feed.test.ts` pins the byte budget, including the weight
   of a tombstone's id, a cut between rows that share a time, and 250
   rows of about 36 KB cut under the subscriber's limit.
+
+#### As built (4b-2)
+
+A node now encodes an atlas itself: the producer uploads the PNG
+frames, the transcode workflow encodes them with the three additions,
+and the encode lands as the row's `volume_ref` and `volume_codec`. A
+hand-encoded atlas given as `url:` or `r2:` through 4b-1's fields
+still works, and is still the only route for an 8K one. Departures and
+additions:
+
+- **The atlas is an image sequence, PNG only.** It goes through the
+  routes a companion's frames do (`POST .../asset` with
+  `kind: 'volume'` and a `frames` list, then
+  `.../asset/{upload_id}/complete`), not a new asset kind with its own
+  routes, so the frame manifest, the digest checks and the dispatch
+  are the ones already reviewed. PNG is required because it is
+  lossless: a JPEG frame would arrive with its luma codes already moved
+  by a first lossy pass. A single-file atlas upload (an MP4 the
+  producer encoded) is not offered, since the node could not check its
+  keyframes or its frame size before serving it; such an atlas is
+  given by reference, as in 4b-1.
+- **One plan, read by both sides.** `planAtlasEncode`
+  (`src/types/volume-atlas.ts`) is what the API checks an atlas upload
+  against when it is minted, when it completes and when its encode
+  lands, and what the runner plans its encode from, so the two cannot
+  disagree. It refuses, all at once: a layout not saved yet or that
+  does not parse (`volume_layout`), a frame other than 4096×2048
+  (`volume_layout.frame` / `not_transcoded`, since 8K waits on HEVC), a
+  rate where `30 / (playback_fps × F)` is not whole (`volume_timing`, an
+  unset rate meaning 30), a frame count that leaves part of a timestep
+  (`volume_frame_count`) and an atlas that would not last as long as
+  its companion (`volume_duration`). The layout must be saved before
+  the atlas is uploaded, which the portal's order (4b-3) will follow.
+- **The duration rule knows the companion only when this node made
+  it.** The companion's length is the frame count of the image-sequence
+  upload whose bundle is its `data_ref`, not the row's `frame_count`,
+  which a later MP4 upload leaves holding the previous sequence's
+  count. A companion uploaded as an MP4 or given as a link has no
+  length the node knows, and the rule is skipped. Nor is the rule asked
+  again when the companion is re-uploaded after the atlas: a companion
+  that grows by a timestep leaves the atlas a timestep short until the
+  atlas is uploaded again. The publish check does not ask it either.
+  Both are 4b-3's to show (`volume_errors`), and the producer (4c)
+  uploads the two together.
+- **The encode is the data path with the three additions.** One rung
+  at the layout's frame (the nearest-neighbour scaler is then a no-op),
+  CRF 12, an input rate of `30 / heldCopies` given to ffmpeg as that
+  ratio rather than as `playback_fps × F` in decimal, which a float
+  such as 0.1 × 3 would hand it as 0.30000000000000004, and when `F > 1`
+  an IDR on every `30 / playback_fps`-th output frame
+  (`-force_key_frames expr:eq(mod(n,K),0)` with `-forced-idr`), which
+  counts output frames, held copies included, so it lands on frame 0
+  of each timestep. The range stays **untagged**, not the full-range
+  tags this section's first draft named: the data path dropped them
+  when Firefox's video-to-WebGL path expanded tagged streams as limited
+  range (`ffmpeg-hls.ts`), and the atlas follows the path it shares.
+- **The bitrate cap is the 2D rung's, scaled by pixels** (25 Mbps at
+  4096×2048, the spike's rule). A cap that binds changes values, so
+  the runner logs the encode's mean rate against it and warns when the
+  mean passes half. The first real HRRR encode should be read against
+  that warning before the cap is trusted.
+- **The runner checks what it cannot leave to ffmpeg.** Every frame's
+  PNG header must be 8-bit grayscale at exactly the layout's frame,
+  since a colour frame has its luma recomputed on the way into YUV and
+  a different size is rescaled, moving every tile. After the encode,
+  `ffprobe` lists its packets: their number must be the atlas frames
+  times the held copies, so the atlas lasts as long as its companion,
+  and when `F > 1` frame 0 of every timestep must be a keyframe. The
+  runner's ffmpeg is 4.4 (ubuntu-22.04) and this was built against 6.1,
+  so the check is of the output, not of a flag's documented behaviour.
+  The codec is read from the master playlist and reported.
+- **The server writes the ref, and the runner reports its plan.**
+  `volume_ref` is `r2:videos/{id}/{upload}/master.m3u8`, built from the
+  route's ids, never taken from the caller, as `data_ref` is. The
+  runner sends the codec (H.264 only, since that is all it encodes)
+  and the frame size, `F` and rate it encoded at; when the row's layout
+  or rate changed during the run the encode is refused
+  (`volume_encode_stale`) rather than landing an atlas planned for
+  another volume.
+- **No lock: the newest dispatched upload wins.** The companion's
+  `transcoding` lock stamps and blanks `data_ref`, which an atlas never
+  touches, so the atlas takes no lock and an atlas and its companion
+  can be uploaded and encoded side by side. An atlas upload's row is
+  `completed` once its transcode is dispatched, and an encode lands
+  only while no later atlas upload of the dataset (by id, the order
+  they were minted) has been dispatched and its own has not been
+  reported failed, checked at dispatch, before the write and in the
+  write's own condition. The workflow's concurrency group gives atlas
+  runs their own lane per dataset (`transcode-hls-volume-{id}`), so a
+  companion run and an atlas run never cancel each other while two
+  atlas runs still do; a cancelled or failed run's report marks its
+  upload `failed` and changes no dataset column.
+- **A landed atlas is a volume write like any other.** On a live row
+  the volume with its new atlas passes `volumePublishErrors` first, the
+  write holds `volumeRulesGuard` with the publication and the upload's
+  standing, its `dataset.update` audit row is in the same batch, and
+  the catalog snapshot is dropped. On a draft only the two fields are
+  checked, as in 4b-1.
+- **Frames have their own store.** Atlas frames are content-addressed
+  like a companion's, under `videos/{id}/volume-frames/sha256/`, not
+  the companion's `frames/sha256/`: the Zyra publish path's frame GC
+  sweeps that prefix keeping only the companion's manifests, and would
+  delete an atlas's frames sharing it. Nothing sweeps the atlas's
+  store yet, so a sliding window's old frames stay until the dataset
+  is deleted (which removes `videos/{id}/`). A GC for it belongs with
+  the producer (4c), which is what will upload a window.
+- **Limits it inherits.** The image-sequence cap of 10,000 frames
+  applies to an atlas, so a companion longer than `10,000 / F`
+  timesteps cannot have a transcoded atlas, and the 90-minute job
+  timeout applies to one encode with no incremental reuse: the atlas
+  is encoded whole each time, which at the first dataset's 19
+  timesteps is seconds.
+- **No portal yet.** Until 4b-3 an atlas is uploaded through the API
+  directly; the dataset form shows the four columns as text.
+- **Pins.** `src/types/volume-atlas.test.ts` pins the plan and each
+  refusal; `functions/api/v1/_lib/volume-atlas.test.ts` runs an atlas
+  through the four routes (mint, dispatch payload, landing with its
+  audit row, a retry, a publisher-role caller, a superseded and a
+  failed upload, a stale plan, a live row passing and failing the
+  check, a failure report leaving the companion's lock alone);
+  `cli/transcode-from-dispatch.test.ts` pins `--target=volume`, the PNG
+  header check and the packet check; `cli/lib/ffmpeg-hls.test.ts` pins
+  the rung and the keyframe flags. A six-frame `F = 2` encode at 3 fps
+  through the real argv gave 30 packets with keyframes on 0, 10 and 20.
 
 ### 4c — producer
 

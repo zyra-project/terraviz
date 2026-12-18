@@ -58,6 +58,22 @@ transcode from the portal instead of running the CLI by hand).
 > `<<LOAD_FRAME:...>>` marker, search time-range filter,
 > per-frame addressing for the SPA) lands later as Phase 3pg.
 
+> **Volume atlases (Phase 4b-2 — built).** A 3D volume's atlas
+> rides the image-sequence path with `kind: 'volume'` on the
+> `/asset` init and on the dispatch: PNG frames only, kept in their
+> own content-addressed store (`videos/{id}/volume-frames/sha256/`,
+> which the companion frame GC never lists), encoded as one rung at
+> the layout's frame with CRF 12, an input rate of
+> `playback_fps × framesPerStep` and a keyframe on every timestep,
+> and landed by `/transcode-complete` as the row's `volume_ref` and
+> `volume_codec` rather than its `data_ref`. It takes no
+> `transcoding` lock and runs in its own workflow concurrency group,
+> so an atlas and its companion encode side by side; the newest
+> dispatched atlas upload is the one that lands. Design and every
+> refusal in
+> [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md) §As built
+> (4b-2).
+
 ### What ffmpeg actually produces
 
 Three renditions at the 2:1 spherical aspect the SPA's globe
