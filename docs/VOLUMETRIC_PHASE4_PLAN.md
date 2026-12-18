@@ -465,7 +465,16 @@ additions:
   logs Phase 0's measure, the share of smoke texels more than one code
   off, and warns when it passes Phase 0's 1 in 17. A settings fetch
   that fails exits 8, apart from a plan the dataset refuses (7). The
-  codec is read from the master playlist and reported.
+  runner writes the master playlist itself: ffmpeg's HLS muxer lists
+  a rendition in the master only when it knows a bit rate for it, from
+  a rate cap or an audio stream, and the atlas has neither, so on 4.4
+  and 6.1 alike ffmpeg's master names no rendition at all. The
+  runner's gives the one rung its planned size, the peak segment bit
+  rate measured from the files as RFC 8216bis defines it (the highest
+  rate over runs of segments lasting half to one and a half target
+  durations, so a short last segment is judged with the one before
+  it), and the codec read from the stream's own sequence parameter set
+  at the start of the first segment, which is the codec reported.
 - **The server writes the ref, and the runner reports its plan.**
   `volume_ref` is `r2:videos/{id}/{upload}/master.m3u8`, built from the
   route's ids, never taken from the caller, as `data_ref` is. The
@@ -501,14 +510,27 @@ additions:
   the row as it now is, since a companion stamped or landed in between
   usually leaves the plan as it was. "Newest" is by mint, so an upload minted first
   and completed last is the older one. The workflow's concurrency
-  group gives atlas runs their own lane per dataset
-  (`transcode-hls-volume-{id}`), so a companion run and an atlas run
-  never cancel each other while two atlas runs still do, and a
-  cancelled or failed run's report marks its upload `failed` and
-  changes no dataset column. That report is what keeps the narrow case
-  where two dispatches arrive out of mint order from landing nothing:
-  the cancelled run is then the newer upload's, and failed, it stops
-  superseding the older one, whose run is the survivor.
+  group gives each atlas upload's run a lane of its own
+  (`transcode-hls-volume-{id}-{upload}`), so no run is cancelled for
+  another's: a companion run and an atlas run never cancel each other,
+  and nor do two atlas runs. A run cancelled while still queued runs
+  no step, not even the failure report, so sharing a lane per dataset
+  (the first build) could leave a newer upload claimed with no run,
+  and the older one's encode refused as superseded by it. Each now
+  runs, the older one's encode is refused when it reports, which costs
+  a runner, and an upload refused as superseded is marked so
+  (`volume_upload_superseded`), so it reads as superseded rather than
+  still encoding and its run's failure report changes nothing. A
+  failed run's report marks its upload `failed` and changes no dataset
+  column. Within one upload's lane a second dispatch (a claim put back
+  and taken again) cancels the first, whose report carries the old
+  claim and so fails nothing. **The cost**: a superseded run encodes
+  and uploads its whole bundle before its report is refused, and that
+  bundle is left in R2 under its upload's prefix with nothing naming
+  it, as a stale plan's already was; and N uploads in quick succession
+  are N runs in parallel. A check of the upload's standing before the
+  encode and before the upload, and a sweep of unlanded atlas
+  prefixes, are follow-ups.
 - **Left open in the claim.** A Worker that dies between the claim and
   the dispatch leaves the upload claimed with no run, answering
   `encoding`, until a newer upload replaces it; uploading again is the
@@ -521,13 +543,28 @@ additions:
   matches the `data_ref` left in place, which 4b-3's `volume_errors`
   is to show.
 - **An edit is newer than an encode.** A publisher's edit that moves
-  `volume_ref` (a link pasted, the volume cleared) marks the dispatched
-  atlas uploads it would race `failed` with `superseded_by_edit`, in
-  the edit's own batch, so an encode still running does not overwrite
-  the edit when it lands. The atlas the row held before the edit, and
-  older ones, are left as they were when that atlas is one of this
-  node's; when the row held a link, a landed atlas the link replaced
-  is marked too, which only says what is true of it now.
+  `volume_ref` (a link pasted, the volume cleared) or changes
+  `volume_layout` marks every claimed atlas upload of the dataset but
+  the one the row names after it `failed` with `superseded_by_edit`,
+  in the edit's own batch. So an encode still running does not
+  overwrite the edit when it lands, and nor does a late report of one
+  that already landed (a runner retrying a report whose answer was
+  lost): the atlas the edit replaced, and older ones that failing it
+  would otherwise leave newest, are marked too. A layout change counts
+  because an atlas's frames were packed for the layout it was claimed
+  under, and the size, frames per timestep and rate the report is
+  checked against do not show two levels trading slots or a header
+  moved. A save that sends both back unchanged marks nothing. The
+  first build marked only uploads newer than the atlas the row held,
+  which Copilot found let a replaced atlas come back. Two things 4b-3's
+  form must respect: save a new layout before completing the atlas
+  packed for it (a layout saved after fails that upload, and it must be
+  uploaded again, cheaply, since the frames are content-addressed), and
+  send the stored layout string back as it came, since the comparison
+  is of the stored text and a form that re-serialises the JSON would
+  fail whatever atlas is encoding on every save. The atlas the row
+  keeps is served under the new layout: that is the publisher's own
+  edit.
 - **Uploads take an editing role.** Minting and completing an upload,
   of any kind, now take the role PUT takes (403 `forbidden_role`):
   before, a publisher demoted to reviewer could still upload to the
@@ -581,17 +618,24 @@ additions:
   and the codec read back, each bundle refusal, a retry, a superseded
   and a failed upload, a newer upload or a companion change arriving
   between the checks and the write, a stale plan, a live row passing
-  and failing the check, an edit beating an encode, a failure report
-  leaving the companion's lock alone); `cli/transcode-from-dispatch.test.ts`
-  pins `--target=volume`, the PNG header check, the packet check (a
-  150,000-packet run included) and the decode check's measures;
-  `cli/lib/ffmpeg-hls.test.ts` pins the rung, the filter graph, the GOP
-  and segment sizes and the keyframe flags. Through the real argv on
-  ffmpeg 6.1 and on a 4.4 build: a six-frame `F = 2` encode at 3 fps
-  gave 30 packets mapping each atlas frame to five, keyframes on 0, 10
-  and 20, and passed the decode check; two frames swapped in the PNGs
-  failed it, naming the output frame and the atlas frame it decodes
-  closer to.
+  and failing the check, an edit beating an encode, an edit failing
+  the atlas it replaced so a late report cannot bring it back, a layout
+  change failing the encode in flight, a save that sends both back
+  unchanged failing nothing, a failure report leaving the companion's
+  lock alone); `cli/transcode-from-dispatch.test.ts` pins
+  `--target=volume`, the PNG header check, the packet check (a
+  150,000-packet run included), the decode check's measures, the
+  master playlist the runner writes (its windowed peak rate, the SPS
+  read, the transport stream walk) and, when an ffmpeg is on hand, the
+  master written for a real encode (`ATLAS_FFMPEG` names another build,
+  such as 4.4); `cli/lib/ffmpeg-hls.test.ts` pins the rung, the filter
+  graph, the GOP and segment sizes and the keyframe flags. Through the
+  real argv on ffmpeg 6.1 and on a 4.4 build: a six-frame `F = 2`
+  encode at 3 fps gave 30 packets mapping each atlas frame to five,
+  keyframes on 0, 10 and 20, and passed the decode check; two frames
+  swapped in the PNGs failed it, naming the output frame and the atlas
+  frame it decodes closer to. Neither build's own master named the
+  rung, which the first build's test did not look at and Copilot found.
 
 ### 4c — producer
 

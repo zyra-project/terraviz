@@ -163,8 +163,12 @@ export function volumeAtlasRendition(frame: { width: number; height: number }, k
   return {
     height: frame.height,
     crf: VOLUME_ATLAS_CRF,
-    // Not applied (`uncapped`); kept as the 2D data rung's, scaled by
-    // pixels, for the master playlist's BANDWIDTH hint and the log.
+    // Not applied (`uncapped`), and no BANDWIDTH hint either: ffmpeg
+    // lists no rendition in the master for an uncapped rung with no
+    // audio, so the runner writes the atlas's master itself, from the
+    // measured segments (`atlasMasterPlaylist` in
+    // `cli/transcode-from-dispatch.ts`). The type asks for a cap, so
+    // this is the 2D data rung's, scaled by pixels.
     maxBitrateKbps: Math.round(DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * (frame.width * frame.height) / (4096 * 2048)),
     uncapped: true,
     holdInGraph: true,

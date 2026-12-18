@@ -114,6 +114,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -141,6 +143,7 @@ import {
 } from './lib/r2-upload'
 import { isoDurationToSeconds } from './lib/r2-frames'
 import {
+  buildMasterPlaylist,
   DATA_ENCODED_RENDITION_DESCRIPTORS,
   DEFAULT_RENDITION_DESCRIPTORS,
   gridOffset,
@@ -1220,9 +1223,173 @@ export async function checkAtlasDecode(opts: {
   return { problem, fidelity: fidelity() }
 }
 
-/** The codec ffmpeg's master playlist names for the atlas's one rung. */
-export function atlasCodecFromMaster(masterText: string): string | null {
-  return parseMasterCodecs(masterText)?.stream_0 ?? null
+/**
+ * The RFC 6381 name of an H.264 stream, from the first sequence
+ * parameter set in its Annex B bytes: `avc1.` and the SPS's profile,
+ * constraint flags and level as hex, which is how ffmpeg's HLS muxer
+ * names one. Null when the bytes hold no SPS. The three bytes are read
+ * as they stand: an emulation prevention byte cannot fall among them,
+ * since one follows two zero bytes and `profile_idc` is never zero.
+ */
+export function h264CodecFromAnnexB(bytes: Uint8Array): string | null {
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (bytes[i] !== 0 || bytes[i + 1] !== 0 || bytes[i + 2] !== 1) continue
+    if ((bytes[i + 3] & 0x1f) !== 7) continue
+    if (i + 7 > bytes.length) return null
+    return `avc1.${Array.from(bytes.subarray(i + 4, i + 7), b => b.toString(16).padStart(2, '0')).join('')}`
+  }
+  return null
+}
+
+/**
+ * The master playlist for the atlas's one rung, written by the runner
+ * rather than kept from ffmpeg. ffmpeg's HLS muxer writes a rendition
+ * into the master only when it knows a bit rate for it, from the
+ * encoder's rate cap or the audio's: an uncapped CRF encode with no
+ * audio has neither, so on 4.4 and on 6.1 alike its master lists no
+ * rendition and names no codec. `BANDWIDTH` here is the peak segment
+ * bit rate measured from the files as RFC 8216bis defines it: the
+ * highest rate of any run of consecutive segments lasting half to one
+ * and a half times the target duration, so a short last segment that
+ * opens on a keyframe is judged with the one before it. The codec is
+ * read from the stream itself.
+ */
+export function atlasMasterPlaylist(args: {
+  /** The rung's variant playlist (`stream_0/playlist.m3u8`). */
+  variant: string
+  /** Bytes of each segment the variant names, by its URI. */
+  segmentBytes: (uri: string) => number
+  width: number
+  height: number
+  codec: string
+}): string {
+  const lines = args.variant.split(/\r?\n/)
+  const segments: { seconds: number; bytes: number }[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const extinf = /^#EXTINF:([0-9.]+)/.exec(lines[i])
+    if (!extinf) continue
+    const uri = (lines[i + 1] ?? '').trim()
+    const seconds = Number(extinf[1])
+    const bytes = uri && !uri.startsWith('#') ? args.segmentBytes(uri) : NaN
+    if (!(seconds > 0) || !(bytes > 0)) {
+      throw new Error(`the atlas variant playlist has a segment entry with no usable length or file at line ${i + 1}`)
+    }
+    segments.push({ seconds, bytes })
+  }
+  if (segments.length === 0) throw new Error('the atlas variant playlist lists no segments')
+  const target = Number(/^#EXT-X-TARGETDURATION:(\d+)/m.exec(args.variant)?.[1]) ||
+    Math.max(...segments.map(s => s.seconds))
+  let peak = 0
+  for (let i = 0; i < segments.length; i++) {
+    let bytes = 0
+    let seconds = 0
+    for (let j = i; j < segments.length; j++) {
+      bytes += segments[j].bytes
+      seconds += segments[j].seconds
+      if (seconds > 1.5 * target) break
+      if (seconds >= 0.5 * target) peak = Math.max(peak, (bytes * 8) / seconds)
+    }
+  }
+  if (peak === 0) {
+    // Shorter in all than half the target: the whole is the only run.
+    const bytes = segments.reduce((sum, s) => sum + s.bytes, 0)
+    const seconds = segments.reduce((sum, s) => sum + s.seconds, 0)
+    peak = (bytes * 8) / seconds
+  }
+  return buildMasterPlaylist([{
+    id: 'stream_0',
+    bandwidth: Math.ceil(peak),
+    width: args.width,
+    height: args.height,
+    codecs: args.codec,
+  }])
+}
+
+/**
+ * The start of the H.264 elementary stream in an MPEG-TS segment, as
+ * Annex B bytes: the payload of the first PES packet on the PID the
+ * program map names for stream type 0x1B, with its PES header taken
+ * off. Read here rather than by an ffmpeg muxer or parser, which a
+ * build can leave out. Empty when the segment has no H.264 stream.
+ */
+export function h264StartFromTs(ts: Uint8Array): Uint8Array {
+  const PACKET = 188
+  /** The payload of one packet, and whether a unit starts in it. */
+  const payloadOf = (at: number): { pid: number; start: boolean; payload: Uint8Array } | null => {
+    if (ts[at] !== 0x47) return null
+    const pid = ((ts[at + 1] & 0x1f) << 8) | ts[at + 2]
+    const control = (ts[at + 3] >> 4) & 3
+    if (!(control & 1)) return { pid, start: false, payload: new Uint8Array(0) }
+    const offset = 4 + (control & 2 ? 1 + ts[at + 4] : 0)
+    if (offset >= PACKET) return { pid, start: false, payload: new Uint8Array(0) }
+    return { pid, start: (ts[at + 1] & 0x40) !== 0, payload: ts.subarray(at + offset, at + PACKET) }
+  }
+  /** A PSI section's bytes, past its pointer field. */
+  const section = (payload: Uint8Array): Uint8Array => payload.subarray(1 + payload[0])
+
+  let pmtPid = -1
+  let videoPid = -1
+  const es: number[] = []
+  let collecting = false
+  for (let at = 0; at + PACKET <= ts.length; at += PACKET) {
+    const packet = payloadOf(at)
+    if (!packet) break
+    const { pid, start, payload } = packet
+    if (pid === 0 && start && pmtPid < 0) {
+      const pat = section(payload)
+      const end = Math.min(pat.length, 3 + (((pat[1] & 0x0f) << 8) | pat[2]) - 4)
+      for (let i = 8; i + 4 <= end; i += 4) {
+        if (((pat[i] << 8) | pat[i + 1]) !== 0) {
+          pmtPid = ((pat[i + 2] & 0x1f) << 8) | pat[i + 3]
+          break
+        }
+      }
+    } else if (pid === pmtPid && start && videoPid < 0) {
+      const pmt = section(payload)
+      const end = Math.min(pmt.length, 3 + (((pmt[1] & 0x0f) << 8) | pmt[2]) - 4)
+      for (let i = 12 + (((pmt[10] & 0x0f) << 8) | pmt[11]); i + 5 <= end; i += 5 + (((pmt[i + 3] & 0x0f) << 8) | pmt[i + 4])) {
+        if (pmt[i] === 0x1b) {
+          videoPid = ((pmt[i + 1] & 0x1f) << 8) | pmt[i + 2]
+          break
+        }
+      }
+    } else if (pid === videoPid && videoPid >= 0) {
+      if (start) {
+        if (collecting) break
+        collecting = true
+        // 00 00 01, stream id, length (2), flags (2), header length.
+        es.push(...payload.subarray(9 + payload[8]))
+      } else if (collecting) {
+        es.push(...payload)
+      }
+      // The parameter sets come first in an access unit; a few
+      // kilobytes always reach past them.
+      if (es.length >= 4096) break
+    }
+  }
+  return new Uint8Array(es)
+}
+
+/** Write the atlas's master playlist into the bundle and answer the
+ *  codec it names. */
+export function writeAtlasMaster(outputDir: string, plan: Pick<AtlasEncodePlan, 'width' | 'height'>): string {
+  const variantDir = join(outputDir, 'stream_0')
+  const variant = readFileSync(join(variantDir, 'playlist.m3u8'), 'utf-8')
+  const first = variant.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#'))
+  if (!first) throw new Error('the atlas variant playlist lists no segments')
+  const codec = h264CodecFromAnnexB(h264StartFromTs(readFileSync(join(variantDir, first))))
+  if (!codec) throw new Error(`the atlas's first segment (${first}) holds no H.264 sequence parameter set`)
+  writeFileSync(
+    join(outputDir, 'master.m3u8'),
+    atlasMasterPlaylist({
+      variant,
+      segmentBytes: uri => statSync(join(variantDir, uri)).size,
+      width: plan.width,
+      height: plan.height,
+      codec,
+    }),
+  )
+  return codec
 }
 
 /**
@@ -1524,7 +1691,7 @@ async function runVolumeAtlas(
 
   // 3. Encode the one rung, then probe it and decode it back.
   const ffmpegBin = args.ffmpegBin ?? 'ffmpeg'
-  let codec: string | null
+  let codec: string
   try {
     const rendition = volumeAtlasRendition(plan, plan.keyframeInterval)
     const encodeStart = Date.now()
@@ -1566,13 +1733,10 @@ async function runVolumeAtlas(
           'more than Phase 0 measured at CRF 12 (one in seventeen). See docs/VOLUMETRIC_PHASE4_PLAN.md §As built (4b-2).',
       )
     }
-    codec = atlasCodecFromMaster(readFileSync(join(outputDir, 'master.m3u8'), 'utf-8'))
+    codec = writeAtlasMaster(outputDir, plan)
+    console.error(`[transcode] atlas master playlist written: ${codec}`)
   } catch (err) {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
-    return 3
-  }
-  if (!codec) {
-    console.error('error: the atlas master playlist names no CODECS, so the volume cannot declare its codec')
     return 3
   }
 

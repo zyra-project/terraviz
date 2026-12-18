@@ -31,20 +31,27 @@ on:
 # encoders racing to land bundles at different per-upload R2
 # prefixes. Different datasets transcode in parallel.
 #
-# A 3D volume's atlas (`kind: volume`) runs in its own group: it is a
-# separate stream from the companion video, uploaded and encoded on its
-# own, and the companion's lock does not cover it. Sharing one group
-# would let a companion upload cancel an atlas encode mid-run (and the
-# reverse), leaving the cancelled one to report a failure it did not
-# have. Two atlas runs for one dataset still cancel each other: the
-# server lands only the newest-minted dispatched atlas, so the older
-# run's encode is wasted anyway. The cancelled run still reports its
-# failure below, which marks its upload failed. That matters when two
-# dispatches arrive out of mint order: the cancelled run was then the
-# newer upload's, and once it is marked failed it no longer
-# supersedes the older one, whose run is the one still going.
+# A 3D volume's atlas (`kind: volume`) runs in a group of its own
+# upload: it is a separate stream from the companion video, uploaded
+# and encoded on its own, and the companion's lock does not cover it.
+# Sharing the companion's group would let a companion upload cancel an
+# atlas encode mid-run (and the reverse).
+#
+# Two atlas uploads of one dataset do not share a group either, and so
+# never cancel each other. A run cancelled while still queued runs no
+# step at all, not even the failure report below, so it would leave its
+# upload claimed: if that was the newer upload (dispatches can arrive
+# out of mint order), the older one's encode would then be refused as
+# superseded by an upload that never encodes. Instead each runs, and
+# the server lands only the newest-minted dispatched atlas; an older
+# run's encode is refused when it reports, which costs no correctness
+# but costs a runner and leaves that run's bundle in R2 with nothing
+# naming it (docs/VOLUMETRIC_PHASE4_PLAN.md, As built (4b-2)). Within
+# one upload's group, a second dispatch (a claim put back and taken
+# again) cancels the first, whose failure report carries the old
+# claim's time and so changes nothing.
 concurrency:
-  group: transcode-hls-${{ github.event.client_payload.kind == 'volume' && 'volume-' || '' }}${{ github.event.client_payload.dataset_id }}
+  group: transcode-hls-${{ github.event.client_payload.kind == 'volume' && format('volume-{0}-{1}', github.event.client_payload.dataset_id, github.event.client_payload.upload_id) || github.event.client_payload.dataset_id }}
   cancel-in-progress: true
 
 # Lock the GITHUB_TOKEN to the minimum the workflow needs. The

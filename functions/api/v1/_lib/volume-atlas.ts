@@ -27,17 +27,19 @@
  *   by dispatch: an upload minted first and completed last is still the
  *   older one, and is refused at `/complete` if a newer one was already
  *   dispatched, and one claimed after a newer one is failed there before
- *   it is dispatched. The workflow cancels an atlas run when a later one
- *   for the dataset starts, and a cancelled or failed run's report marks
- *   its upload `failed` (`failVolumeTranscode`), but only under the
- *   claim the run was dispatched with (`claimed_at`). Dispatch order can
- *   still invert mint order (two `/complete` calls a moment apart), and
- *   then that report is what lets the surviving run land: the cancelled
- *   upload was the newer one, and failed, it no longer supersedes the
- *   older. A publisher's edit of `volume_ref` marks
- *   the dispatched uploads it would otherwise race failed
- *   (`atlasUploadsSupersededByEdit`), so an encode still running does
- *   not overwrite the edit.
+ *   it is dispatched. Each atlas upload's run has a workflow
+ *   concurrency group of its own, so no run is cancelled for another
+ *   upload's: one cancelled while queued reports nothing, and would
+ *   leave its upload claimed. An older run's encode is refused when it
+ *   reports, and its upload marked superseded then
+ *   (`volume_upload_superseded`); a failed run's report marks its
+ *   upload `failed`
+ *   (`failVolumeTranscode`), but only under the claim the run was
+ *   dispatched with (`claimed_at`). A publisher's edit that moves
+ *   `volume_ref` or changes `volume_layout` marks every claimed upload
+ *   but the one the row then names failed
+ *   (`atlasUploadsSupersededByEdit`), so neither an encode still
+ *   running nor a late report of one that landed overwrites the edit.
  * - **The playlist is read back.** The codec written is the one the
  *   bundle's master playlist in R2 names, which must also be the one
  *   the runner reported, at the planned size, with one rendition.
@@ -238,6 +240,22 @@ export async function supersedeAtlasClaim(db: D1Database, uploadId: string, clai
     .run()
 }
 
+/** Mark an upload whose encode was refused as superseded. Its run is
+ *  over, and each atlas upload's run has a lane of its own, so an older
+ *  upload's encode is refused here as a matter of course: marked, it
+ *  reads as superseded rather than still encoding, and the failure
+ *  report the refusal sets off finds it no longer claimed and changes
+ *  nothing. Only the claim the upload holds now is marked. */
+async function markRefusedAsSuperseded(db: D1Database, upload: AssetUploadRow): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE asset_uploads SET status = 'failed', failure_reason = 'volume_upload_superseded'
+       WHERE id = ? AND kind = 'volume' AND status = 'completed' AND completed_at IS ?`,
+    )
+    .bind(upload.id, upload.completed_at)
+    .run()
+}
+
 /** Put back a claim whose dispatch failed, so a retry dispatches again.
  *  Only the claim's own state is undone: an upload marked failed since
  *  stays failed. */
@@ -273,37 +291,39 @@ export async function atlasUploadState(
 }
 
 /**
- * The statement, for a publisher's edit that changes `volume_ref` from
- * `before` to `after`, that marks failed (`superseded_by_edit`) every
- * dispatched atlas upload of the dataset whose encode could still land
- * and overwrite the edit: newer than the atlas `before` names, when it
- * names one of this dataset's, and naming neither. Runs in the edit's
- * batch under `written`, so only an edit that landed does this.
+ * The statement, for a publisher's edit that moves `volume_ref` or
+ * changes `volume_layout`, that marks failed (`superseded_by_edit`)
+ * every claimed atlas upload of the dataset but the one the row names
+ * after the edit (`kept`, when it names one). Runs in the edit's batch
+ * under `written`, so only an edit that landed does this.
  *
- * When `before` is not an atlas (a link, or none), every dispatched
- * upload is a candidate, including one whose encode landed and was
- * later replaced by an edit: that one is marked too, which only says
- * what is true of it now.
+ * Every one, not only those newer than the atlas the row held. An
+ * encode lands while its upload is claimed and no newer one is, so a
+ * report that arrives late (a runner retrying one whose first answer
+ * was lost) could otherwise bring back the atlas the edit replaced, or
+ * one older than it, which failing the replaced atlas would leave
+ * newest. A layout change counts because an atlas's frames were packed
+ * for the layout it was claimed under: one changed under its encode
+ * (levels swapped, the header moved) would let it land under a layout
+ * that reads it wrongly, and the plan's size and rate, which the
+ * report is checked against, do not show that.
  */
 export function atlasUploadsSupersededByEdit(
   db: D1Database,
   datasetId: string,
-  before: string | null,
-  after: string | null,
+  kept: string | null,
   now: string,
   written: { sql: string; binds: unknown[] },
 ): D1PreparedStatement {
-  const ownAtlas = new RegExp(`^r2:videos/${datasetId}/(${ULID})/master\\.m3u8$`).exec(before ?? '')
   return db
     .prepare(
       `UPDATE asset_uploads
          SET status = 'failed', failure_reason = 'superseded_by_edit', completed_at = ?
-       WHERE dataset_id = ? AND kind = 'volume' AND status = 'completed' AND id > ?
-         AND ('r2:videos/' || dataset_id || '/' || id || '/master.m3u8') IS NOT ?
+       WHERE dataset_id = ? AND kind = 'volume' AND status = 'completed'
          AND ('r2:videos/' || dataset_id || '/' || id || '/master.m3u8') IS NOT ?
          AND ${written.sql}`,
     )
-    .bind(now, datasetId, ownAtlas ? ownAtlas[1] : '', before, after, ...written.binds)
+    .bind(now, datasetId, kept, ...written.binds)
 }
 
 /** Read back what the atlas bundle's master playlist in R2 holds. */
@@ -435,6 +455,7 @@ export async function completeVolumeTranscode(
     )
   }
   if (await isSuperseded(db, upload)) {
+    await markRefusedAsSuperseded(db, upload)
     return refusal(
       409,
       'volume_upload_superseded',
@@ -525,6 +546,7 @@ export async function completeVolumeTranscode(
   })
   if ((results[1].meta?.changes ?? 0) === 0) {
     if (await isSuperseded(db, upload)) {
+      await markRefusedAsSuperseded(db, upload)
       return refusal(
         409,
         'volume_upload_superseded',

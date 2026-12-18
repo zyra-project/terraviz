@@ -12,13 +12,21 @@
  * already-tested helpers in `cli/lib/`.
  */
 
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodeHls, segmentSecondsFor, volumeAtlasRendition } from './lib/ffmpeg-hls'
 import {
-  atlasCodecFromMaster,
   atlasEncodeProblem,
+  atlasMasterPlaylist,
   atlasPngProblem,
   compareCopy,
   ffprobeBeside,
+  h264CodecFromAnnexB,
+  h264StartFromTs,
   isCloudflareChallenge,
   loadServerEnv,
   parseArgs,
@@ -27,6 +35,7 @@ import {
   readsAsNeighbour,
   sampledMae,
   shown,
+  writeAtlasMaster,
 } from './transcode-from-dispatch'
 
 const GOOD_DS = '01HXAAAAAAAAAAAAAAAAAAAAAA'
@@ -660,21 +669,208 @@ describe('atlasEncodeProblem', () => {
   })
 })
 
-describe('atlasCodecFromMaster', () => {
-  it("reads the one rung's CODECS", () => {
-    const master = [
-      '#EXTM3U',
-      '#EXT-X-VERSION:3',
-      '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=4096x2048,CODECS="avc1.4d4033"',
-      'stream_0/playlist.m3u8',
-      '',
-    ].join('\n')
-    expect(atlasCodecFromMaster(master)).toBe('avc1.4d4033')
+describe('h264CodecFromAnnexB', () => {
+  it("names the stream from its SPS's profile, constraint flags and level", () => {
+    // An access unit delimiter, then a High 5.1 SPS (64 00 33), as x264 writes them.
+    const bytes = new Uint8Array([0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0xac, 0xd9])
+    expect(h264CodecFromAnnexB(bytes)).toBe('avc1.640033')
   })
 
-  it('answers null for a master that names none', () => {
-    expect(atlasCodecFromMaster('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nstream_0/playlist.m3u8\n')).toBeNull()
+  it('answers null when there is no SPS', () => {
+    expect(h264CodecFromAnnexB(new Uint8Array([0, 0, 1, 0x65, 0x88, 0x84, 0x00]))).toBeNull()
+    expect(h264CodecFromAnnexB(new Uint8Array([0, 0, 1, 0x67, 0x64]))).toBeNull()
   })
+})
+
+describe('h264StartFromTs', () => {
+  /** One 188-byte packet; a short payload is padded by adaptation-field stuffing. */
+  function packet(pid: number, start: boolean, payload: number[]): number[] {
+    const head = [0x47, (start ? 0x40 : 0) | (pid >> 8), pid & 0xff]
+    if (payload.length >= 184) return [...head, 0x10, ...payload.slice(0, 184)]
+    const stuffing = 183 - payload.length
+    const adaptation = stuffing === 0 ? [0] : [stuffing, 0x00, ...new Array(stuffing - 1).fill(0xff)]
+    return [...head, 0x30, ...adaptation, ...payload]
+  }
+  const CRC = [0, 0, 0, 0]
+  // A pointer field of 2 (two filler bytes before the section), and a
+  // program 0 entry (the network PID) before the program.
+  const pat = [2, 0xff, 0xff, 0x00, 0xb0, 17, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0x00, 0x00, 0xe0, 0x10, 0x00, 0x01, 0xf0, 0x00, ...CRC]
+  // Three bytes of program descriptors, then an audio stream with two
+  // bytes of its own before the one asked about.
+  const pmt = (streamType: number) =>
+    [0, 0x02, 0xb0, 28, 0x00, 0x01, 0xc1, 0x00, 0x00, 0xe1, 0x00, 0xf0, 0x03, 0x0a, 0x01, 0x00,
+      0x0f, 0xe1, 0x01, 0xf0, 0x02, 0x0a, 0x00, streamType, 0xe1, 0x00, 0xf0, 0x00, ...CRC]
+  const PES_HEADER = [0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 0x05, 0x21, 0, 1, 0, 1]
+  const AUD = [0, 0, 0, 1, 0x09, 0xf0]
+  // Filler so the SPS's start code ends one packet and its body begins the next.
+  const SEI = [0, 0, 0, 1, 0x06, ...new Array(155).fill(0x55)]
+  const SPS = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0xac, 0xd9]
+
+  it('reads the first PES of the H.264 stream across packets, past its header', () => {
+    const es = [...AUD, ...SEI, ...SPS]
+    const pes = [...PES_HEADER, ...es]
+    const ts = new Uint8Array([
+      ...packet(0, true, pat),
+      ...packet(0x1000, true, pmt(0x1b)),
+      ...packet(0x100, true, pes.slice(0, 184)),
+      ...packet(0x100, false, pes.slice(184)),
+      ...packet(0x100, true, [...PES_HEADER, 0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x0c]),
+    ])
+    expect(Array.from(h264StartFromTs(ts))).toEqual(es)
+    expect(h264CodecFromAnnexB(h264StartFromTs(ts))).toBe('avc1.640033')
+  })
+
+  it('answers nothing for a segment with no H.264 stream', () => {
+    const ts = new Uint8Array([
+      ...packet(0, true, pat),
+      ...packet(0x1000, true, pmt(0x0f)),
+      ...packet(0x100, true, [...PES_HEADER, ...AUD, ...SPS]),
+    ])
+    expect(h264StartFromTs(ts)).toHaveLength(0)
+    expect(h264StartFromTs(new Uint8Array(10))).toHaveLength(0)
+  })
+})
+
+describe('atlasMasterPlaylist', () => {
+  const variant = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXT-X-MEDIA-SEQUENCE:0',
+    '#EXTINF:6.000000,',
+    'segment_000.ts',
+    '#EXTINF:2.000000,',
+    'segment_001.ts',
+    '#EXT-X-ENDLIST',
+    '',
+  ].join('\n')
+  const sizes: Record<string, number> = { 'segment_000.ts': 3_000_000, 'segment_001.ts': 1_500_000 }
+
+  it('lists the one rung with its peak segment rate, planned size and codec', () => {
+    const master = atlasMasterPlaylist({
+      variant,
+      segmentBytes: uri => sizes[uri],
+      width: 4096,
+      height: 2048,
+      codec: 'avc1.640033',
+    })
+    // Runs of 3 to 9 s (half to one and a half times the 6 s target):
+    // the first segment alone is 4 Mbit/s and both together 4.5. The
+    // short last one, 6 Mbit/s on its own, is no run by itself.
+    expect(master).toBe([
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=4096x2048,CODECS="avc1.640033"',
+      'stream_0/playlist.m3u8',
+      '',
+    ].join('\n'))
+  })
+
+  it('takes the whole as the run when it is shorter than half the target', () => {
+    const short = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:1.000000,\nsegment_000.ts\n#EXT-X-ENDLIST\n'
+    const master = atlasMasterPlaylist({
+      variant: short,
+      segmentBytes: () => 250_000,
+      width: 4096,
+      height: 2048,
+      codec: 'avc1.640033',
+    })
+    expect(master).toContain('BANDWIDTH=2000000,')
+  })
+
+  it('refuses a variant with no segments, or a segment with no length or no bytes', () => {
+    const args = { segmentBytes: () => 1, width: 4096, height: 2048, codec: 'avc1.640033' }
+    expect(() => atlasMasterPlaylist({ ...args, variant: '#EXTM3U\n#EXT-X-ENDLIST\n' })).toThrow(/no segments/)
+    expect(() => atlasMasterPlaylist({ ...args, variant: '#EXTM3U\n#EXTINF:0,\nsegment_000.ts\n' })).toThrow(
+      /no usable length/,
+    )
+    expect(() =>
+      atlasMasterPlaylist({ ...args, segmentBytes: () => Number.NaN, variant: '#EXTM3U\n#EXTINF:2,\nsegment_000.ts\n' }),
+    ).toThrow(/no usable length or file/)
+  })
+})
+
+// A real encode, when an ffmpeg is on hand: ffmpeg's own master lists
+// no rendition for the atlas's uncapped, audio-less rung, which unit
+// tests of the parsers alone could not show. `ATLAS_FFMPEG` points it at
+// another build, such as the workflow runner's 4.4.
+const atlasFfmpeg = process.env.ATLAS_FFMPEG ?? 'ffmpeg'
+const haveFfmpeg = spawnSync(atlasFfmpeg, ['-version'], { stdio: 'ignore' }).status === 0
+
+/** An 8-bit grayscale PNG, written here so the test needs no image tool. */
+function grayPng(width: number, height: number, texel: (x: number, y: number) => number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc = (bytes: Buffer): number => {
+    let c = 0xffffffff
+    for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+    const out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length, 0)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc(body), body.length + 4)
+    return out
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  const rows = Buffer.alloc((width + 1) * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) rows[y * (width + 1) + 1 + x] = texel(x, y)
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+describe.skipIf(!haveFfmpeg)('writeAtlasMaster, on a real encode', () => {
+  it('writes a master that lists the one rung with its size, rate and codec', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-master-'))
+    try {
+      const frames = join(dir, 'frames')
+      const out = join(dir, 'out')
+      mkdirSync(frames)
+      for (let f = 0; f < 6; f++) {
+        writeFileSync(
+          join(frames, `${String(f).padStart(5, '0')}.png`),
+          grayPng(256, 128, (x, y) => (x * 7 + y * 3 + f * 40) & 0xff),
+        )
+      }
+      const rendition = volumeAtlasRendition({ width: 256, height: 128 }, 10)
+      await encodeHls({
+        inputPath: join(frames, '%05d.png'),
+        outputDir: out,
+        ffmpegBin: atlasFfmpeg,
+        inputArgs: ['-framerate', '30/5'],
+        hasAudio: false,
+        dataEncoded: true,
+        segmentSeconds: segmentSecondsFor(rendition),
+        renditions: [rendition],
+      })
+      const codec = writeAtlasMaster(out, { width: 256, height: 128 })
+      // The encode asks for Main (`-profile:v main`).
+      expect(codec).toMatch(/^avc1\.4d[0-9a-f]{4}$/)
+      const streams = readFileSync(join(out, 'master.m3u8'), 'utf-8')
+        .split('\n')
+        .filter(line => line.startsWith('#EXT-X-STREAM-INF:'))
+      expect(streams).toHaveLength(1)
+      expect(streams[0]).toMatch(/^#EXT-X-STREAM-INF:BANDWIDTH=[1-9]\d*,RESOLUTION=256x128,CODECS="avc1\.4d[0-9a-f]{4}"$/)
+      expect(streams[0]).toContain(`CODECS="${codec}"`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })
 
 describe('ffprobeBeside', () => {

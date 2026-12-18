@@ -580,6 +580,10 @@ describe('POST .../transcode-complete (atlas)', () => {
     expect(old.status).toBe(409)
     expect((await json(old)).error).toBe('volume_upload_superseded')
     expect(row(sqlite).volume_ref).toBeNull()
+    // Its run is over: it reads as superseded, not still encoding, and
+    // the failure report the refusal sets off changes nothing.
+    expect(upload(sqlite, ATLAS_OLD)).toMatchObject({ status: 'failed', failure_reason: 'volume_upload_superseded' })
+    expect(await atlasUploadState(env.CATALOG_DB, row(sqlite), upload(sqlite, ATLAS_OLD))).toBe('superseded')
     expect((await complete(env, ATLAS)).status).toBe(200)
   })
 
@@ -721,6 +725,7 @@ describe('POST .../transcode-complete (atlas)', () => {
     expect(res.status).toBe(409)
     expect((await json(res)).error).toBe('volume_upload_superseded')
     expect(row(sqlite).volume_ref).toBeNull()
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'volume_upload_superseded' })
     expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM audit_events WHERE subject_id = ?`).get(DS)).toEqual({ n: 0 })
   })
 
@@ -783,7 +788,7 @@ describe('POST .../transcode-complete (atlas)', () => {
   })
 })
 
-describe('a publisher edit of volume_ref while an atlas encodes', () => {
+describe('a publisher edit of volume_ref or volume_layout and the atlas uploads', () => {
   const put = (env: Record<string, unknown>, body: Record<string, unknown>) =>
     datasetPut(context(env, '', {}, { body, method: 'PUT' }))
 
@@ -801,18 +806,61 @@ describe('a publisher edit of volume_ref while an atlas encodes', () => {
     expect(row(sqlite).volume_ref).toBe(link)
   })
 
-  it('leaves the atlas the row held, and an edit that does not move volume_ref changes nothing', async () => {
+  it('fails the atlas it replaced and older claimed ones, so a late report brings none back', async () => {
+    const { sqlite, env } = setup()
+    const ATLAS_OLDER = '01HQ' + 'A'.repeat(22)
+    insertUpload(sqlite, { id: ATLAS_OLDER, kind: 'volume', status: 'completed', frameCount: 48 })
+    insertUpload(sqlite, { id: ATLAS_OLD, kind: 'volume', status: 'completed', frameCount: 48 })
+    expect((await complete(env, ATLAS_OLD)).status).toBe(200)
+    const link = 'url:https://example.org/other/master.m3u8'
+    expect((await put(env, { volume_ref: link })).status).toBe(200)
+    for (const id of [ATLAS_OLD, ATLAS_OLDER]) {
+      expect(upload(sqlite, id)).toMatchObject({ status: 'failed', failure_reason: 'superseded_by_edit' })
+      // The runner retrying a report whose first answer was lost.
+      const late = await complete(env, id)
+      expect(late.status).toBe(409)
+      expect((await json(late)).error).toBe('upload_failed')
+    }
+    expect(row(sqlite).volume_ref).toBe(link)
+  })
+
+  it('changes nothing for a save that sends volume_ref and the layout back unchanged', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
+    const res = await put(env, { volume_ref: '', volume_layout: JSON.stringify(twoFrameLayoutJson()), title: 'Renamed' })
+    expect(res.status).toBe(200)
+    expect(upload(sqlite, ATLAS).status).toBe('completed')
+    // And on a row that names its own atlas, with a newer one encoding.
+    sqlite.prepare('UPDATE asset_uploads SET status = ? WHERE id = ?').run('failed', ATLAS)
+    insertUpload(sqlite, { id: ATLAS_OLD, kind: 'volume', status: 'completed', frameCount: 48 })
+    expect((await complete(env, ATLAS_OLD)).status).toBe(200)
+    insertUpload(sqlite, { id: ATLAS_NEW, kind: 'volume', status: 'completed', frameCount: 48 })
+    const again = await put(env, {
+      volume_ref: volumeAtlasRef(DS, ATLAS_OLD),
+      volume_layout: JSON.stringify(twoFrameLayoutJson()),
+      title: 'Renamed again',
+    })
+    expect(again.status).toBe(200)
+    expect(upload(sqlite, ATLAS_NEW).status).toBe('completed')
+    expect(upload(sqlite, ATLAS_OLD).status).toBe('completed')
+  })
+
+  it('fails the encode in flight when the layout changes under it, and keeps the atlas the row names', async () => {
     const { sqlite, env } = setup()
     insertUpload(sqlite, { id: ATLAS_OLD, kind: 'volume', status: 'completed', frameCount: 48 })
     expect((await complete(env, ATLAS_OLD)).status).toBe(200)
     insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'completed', frameCount: 48 })
-    // A form save sends volume_ref back unchanged.
-    expect((await put(env, { volume_ref: volumeAtlasRef(DS, ATLAS_OLD), title: 'Renamed' })).status).toBe(200)
-    expect(upload(sqlite, ATLAS).status).toBe('completed')
-    // A real change fails the one in flight and keeps the landed one's record.
-    expect((await put(env, { volume_ref: 'url:https://example.org/other/master.m3u8' })).status).toBe(200)
-    expect(upload(sqlite, ATLAS).status).toBe('failed')
+    // Two levels of frame 0 trade slots: the size, frames per timestep
+    // and rate the encode is checked against are all as they were.
+    const layout = twoFrameLayoutJson() as { levels: Array<{ at: unknown }> }
+    ;[layout.levels[0].at, layout.levels[2].at] = [layout.levels[2].at, layout.levels[0].at]
+    expect((await put(env, { volume_layout: JSON.stringify(layout) })).status).toBe(200)
+    expect(upload(sqlite, ATLAS)).toMatchObject({ status: 'failed', failure_reason: 'superseded_by_edit' })
     expect(upload(sqlite, ATLAS_OLD).status).toBe('completed')
+    const late = await complete(env, ATLAS)
+    expect(late.status).toBe(409)
+    expect((await json(late)).error).toBe('upload_failed')
+    expect(row(sqlite).volume_ref).toBe(volumeAtlasRef(DS, ATLAS_OLD))
   })
 
   it('does nothing when the edit does not land', async () => {

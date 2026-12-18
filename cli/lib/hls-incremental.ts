@@ -445,7 +445,8 @@ export function buildVariantPlaylist(segments: readonly SegmentRef[]): string {
 export interface MasterVariant {
   /** `stream_0` etc. — the variant playlist lives at `{id}/playlist.m3u8`. */
   id: string
-  /** Average bitrate in bits/sec for `BANDWIDTH`. */
+  /** Bit rate in bits/sec for `BANDWIDTH`: the incremental runner
+   *  passes each rung's cap, the volume atlas its measured peak. */
   bandwidth: number
   width: number
   height: number
