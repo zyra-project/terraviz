@@ -362,19 +362,51 @@ export function buildContentAddressedFrameKey(
   digest: string,
   ext: string,
 ): string {
-  assertUlid('buildContentAddressedFrameKey: datasetId', datasetId)
+  return contentAddressedKey('buildContentAddressedFrameKey', 'frames', datasetId, digest, ext)
+}
+
+/** The directory under `videos/{datasetId}/` a volume atlas's frames
+ *  live in. */
+export const VOLUME_FRAMES_DIR = 'volume-frames'
+
+/**
+ * Content-addressed R2 key for one frame of a volume atlas:
+ * `videos/{datasetId}/volume-frames/sha256/{hex}.{ext}`
+ * (`docs/VOLUMETRIC_PHASE4_PLAN.md` §As built (4b-2)).
+ *
+ * Content-addressed like the companion's frames, so a re-upload of a
+ * sliding window PUTs only the frames that changed, but under a
+ * directory of its own: the Zyra publish's frame GC sweeps
+ * `frames/sha256/` and keeps only the companion's frames, so an atlas
+ * frame stored there would be deleted by the next scheduled publish,
+ * under a transcode still reading it. Nothing collects these yet; they
+ * go with the dataset's `videos/{id}/` prefix when it is deleted. The
+ * runner builds the same key (`volumeFrameKey` in `cli/lib/frame-store.ts`).
+ */
+export function buildVolumeFrameKey(datasetId: string, digest: string, ext: string): string {
+  return contentAddressedKey('buildVolumeFrameKey', VOLUME_FRAMES_DIR, datasetId, digest, ext)
+}
+
+function contentAddressedKey(
+  caller: string,
+  dir: string,
+  datasetId: string,
+  digest: string,
+  ext: string,
+): string {
+  assertUlid(`${caller}: datasetId`, datasetId)
   const hex = digest.replace(/^sha256:/, '')
   if (!/^[0-9a-f]{64}$/.test(hex)) {
     throw new Error(
-      `buildContentAddressedFrameKey: digest must be sha256:<64 lowercase hex>, got "${digest}"`,
+      `${caller}: digest must be sha256:<64 lowercase hex>, got "${digest}"`,
     )
   }
   if (!/^[a-z0-9]+$/.test(ext)) {
     throw new Error(
-      `buildContentAddressedFrameKey: ext must be a lowercase-alphanumeric extension, got "${ext}"`,
+      `${caller}: ext must be a lowercase-alphanumeric extension, got "${ext}"`,
     )
   }
-  return `${VIDEO_BUNDLE_KEY_PREFIX}/${datasetId}/frames/sha256/${hex}.${ext}`
+  return `${VIDEO_BUNDLE_KEY_PREFIX}/${datasetId}/${dir}/sha256/${hex}.${ext}`
 }
 
 /** Prefix that holds all content-addressed frames for a dataset:

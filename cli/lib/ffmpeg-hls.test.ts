@@ -33,6 +33,9 @@ import {
   encodeHls,
   FfmpegError,
   MASTER_PLAYLIST_NAME,
+  segmentSecondsFor,
+  VOLUME_ATLAS_CRF,
+  volumeAtlasRendition,
   type HlsRendition,
 } from './ffmpeg-hls'
 
@@ -223,6 +226,73 @@ describe('buildFfmpegArgs', () => {
       }
       // …and the scaler keeps ffmpeg's default (no `flags=`).
       expect(legacy[legacy.indexOf('-filter_complex') + 1]).not.toContain('flags=')
+    })
+  })
+
+  // --- volume atlas (docs/VOLUMETRIC_PHASE4_PLAN.md §4b) ---
+
+  describe('volume atlas rung', () => {
+    it('keeps the frame at CRF 12, uncapped, held and untagged in the graph', () => {
+      expect(VOLUME_ATLAS_CRF).toBe(12)
+      expect(volumeAtlasRendition({ width: 4096, height: 2048 }, null)).toEqual({
+        height: 2048,
+        crf: 12,
+        maxBitrateKbps: DATA_ENCODED_RENDITIONS[0].maxBitrateKbps,
+        uncapped: true,
+        holdInGraph: true,
+        clearColourTags: true,
+      })
+      expect(volumeAtlasRendition({ width: 8192, height: 4096 }, null).maxBitrateKbps).toBe(
+        DATA_ENCODED_RENDITIONS[0].maxBitrateKbps * 4,
+      )
+    })
+
+    it('refuses a frame that is not 2:1, since the rung scales by height', () => {
+      expect(() => volumeAtlasRendition({ width: 4096, height: 4096 }, null)).toThrow(/2:1/)
+    })
+
+    it('makes the GOP a multiple of the keyframe interval, and a segment one GOP', () => {
+      const gop = (k: number) => volumeAtlasRendition({ width: 4096, height: 2048 }, k).gopFrames
+      expect(gop(10)).toBe(180)
+      expect(gop(120)).toBe(120)
+      expect(gop(300)).toBe(300)
+      expect(gop(7)).toBe(175)
+      expect(segmentSecondsFor(volumeAtlasRendition({ width: 4096, height: 2048 }, 300))).toBe(10)
+      expect(segmentSecondsFor(volumeAtlasRendition({ width: 4096, height: 2048 }, null))).toBe(6)
+      expect(segmentSecondsFor(DATA_ENCODED_RENDITIONS[0])).toBe(6)
+    })
+
+    it('forces an IDR on every multiple of the interval, holds frames in the graph and caps nothing', () => {
+      const rung = volumeAtlasRendition({ width: 4096, height: 2048 }, 120)
+      const args = buildFfmpegArgs('/in/%05d.png', '/out', [rung], segmentSecondsFor(rung), 192, false, ['-framerate', '30/60'], true)
+      expect(args[args.indexOf('-force_key_frames:v:0') + 1]).toBe('expr:eq(mod(n,120),0)')
+      expect(args[args.indexOf('-forced-idr:v:0') + 1]).toBe('1')
+      expect(args[args.indexOf('-crf:v:0') + 1]).toBe('12')
+      expect(args[args.indexOf('-g:v:0') + 1]).toBe('120')
+      expect(args[args.indexOf('-keyint_min:v:0') + 1]).toBe('120')
+      expect(args[args.indexOf('-hls_time') + 1]).toBe('4')
+      expect(args.some(a => a.startsWith('-maxrate') || a.startsWith('-bufsize'))).toBe(false)
+      expect(args[args.indexOf('-filter_complex') + 1]).toBe(
+        '[0:v]split=1[s0];[s0]scale=4096:2048:flags=neighbor,fps=30,' +
+          'setparams=color_primaries=unknown:color_trc=unknown:colorspace=unknown[v0]',
+      )
+      // The input rate goes before -i, as a ratio.
+      expect(args.indexOf('-framerate')).toBeLessThan(args.indexOf('-i'))
+      expect(args[args.indexOf('-framerate') + 1]).toBe('30/60')
+    })
+
+    it('adds no keyframe flags when a timestep is one frame', () => {
+      const rung = volumeAtlasRendition({ width: 4096, height: 2048 }, null)
+      const args = buildFfmpegArgs('/in/%05d.png', '/out', [rung], 6, 192, false, [], true)
+      expect(args.some(a => a.startsWith('-force_key_frames'))).toBe(false)
+      expect(args.some(a => a.startsWith('-forced-idr'))).toBe(false)
+      expect(args[args.indexOf('-g:v:0') + 1]).toBe('180')
+    })
+
+    it('leaves the 2D data rung as it was: capped, held by -r, untouched graph', () => {
+      const twoD = buildFfmpegArgs('/in/%05d.png', '/out', DATA_ENCODED_RENDITIONS, 6, 192, false, [], true)
+      expect(twoD[twoD.indexOf('-maxrate:v:0') + 1]).toBe('25000k')
+      expect(twoD[twoD.indexOf('-filter_complex') + 1]).toBe('[0:v]split=1[s0];[s0]scale=4096:2048:flags=neighbor[v0]')
     })
   })
 })

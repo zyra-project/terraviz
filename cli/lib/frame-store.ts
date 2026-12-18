@@ -45,6 +45,20 @@ export function frameContentKey(datasetId: string, digest: string, ext: string):
   return `${frameStorePrefix(datasetId)}${hex}.${ext}`
 }
 
+/** Shared content-addressed key for one frame of a volume atlas:
+ *  `videos/{datasetId}/volume-frames/sha256/{hex}.{ext}`, the server's
+ *  `buildVolumeFrameKey`. A directory apart from the companion's
+ *  `frames/sha256/`, which `frameStorePrefix` scopes the frame GC to,
+ *  so the GC never sees an atlas frame. Same validation as
+ *  `frameContentKey`. */
+export function volumeFrameKey(datasetId: string, digest: string, ext: string): string {
+  if (!ULID_RE.test(datasetId)) throw new Error(`frame-store: datasetId must be a ULID, got "${datasetId}"`)
+  const hex = frameHexFromDigest(digest)
+  if (!hex) throw new Error(`frame-store: bad digest "${digest}"`)
+  if (!/^[a-z0-9]+$/.test(ext)) throw new Error(`frame-store: bad extension "${ext}"`)
+  return `videos/${datasetId}/volume-frames/sha256/${hex}.${ext}`
+}
+
 /** Prefix holding all content-addressed frames for a dataset:
  *  `videos/{datasetId}/frames/sha256/` (trailing slash). Scopes the
  *  GC's R2 list to exactly the frame objects. Throws on a non-ULID

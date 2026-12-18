@@ -13,7 +13,8 @@
  *      completed row → 200 with the existing dataset; re-attempt on
  *      a failed row → 409, the publisher must mint a fresh upload).
  *   2. Authorise: caller must own the dataset (same scope rule as
- *      the rest of `/publish/`).
+ *      the rest of `/publish/`), and hold a role that may edit it
+ *      (403 `forbidden_role` otherwise, the same rule as PUT).
  *   3. Verify the digest:
  *        - R2 uploads:    fetch the object via the R2 binding and
  *                         recompute SHA-256. Mismatch → mark failed,
@@ -48,7 +49,7 @@
 import type { CatalogEnv } from '../../../../../_lib/env'
 import type { PublisherData } from '../../../../_middleware'
 import type { DatasetRow } from '../../../../../_lib/catalog-store'
-import { getDatasetForPublisher } from '../../../../../_lib/dataset-mutations'
+import { canMutateDataset, getDatasetForPublisher } from '../../../../../_lib/dataset-mutations'
 import { isConfigurationError, isUpstreamError, safeErrorReason } from '../../../../../_lib/errors'
 import { isLoopbackHost } from '../../../../../_lib/loopback'
 import {
@@ -59,6 +60,7 @@ import { invalidateSnapshot } from '../../../../../_lib/snapshot'
 import {
   buildContentAddressedFrameKey,
   buildFrameSourceFilenamesKey,
+  buildVolumeFrameKey,
   isVideoSourceKey,
   verifyContentDigest,
   verifyObjectExists,
@@ -85,6 +87,15 @@ import {
   type JobQueue,
   WaitUntilJobQueue,
 } from '../../../../../_lib/job-queue'
+import {
+  atlasUploadState,
+  claimAtlasUpload,
+  isSuperseded,
+  planAtlasForRow,
+  releaseAtlasClaim,
+  supersedeAtlasClaim,
+} from '../../../../../_lib/volume-atlas'
+import { hasVolumeColumns, volumeMigrationMissing } from '../../../../../_lib/volume-publish'
 import {
   generateSphereThumbnail,
   type SphereThumbnailJobPayload,
@@ -124,6 +135,11 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
 
   const dataset = await getDatasetForPublisher(context.env.CATALOG_DB!, publisher, datasetId)
   if (!dataset) return jsonError(404, 'not_found', `Dataset ${datasetId} not found.`)
+  // Checked again here, not only at mint: a role can be lowered
+  // between the two calls.
+  if (!canMutateDataset(publisher, dataset)) {
+    return jsonError(403, 'forbidden_role', 'Uploading to this dataset requires an authoring role.')
+  }
 
   const upload = await getAssetUpload(context.env.CATALOG_DB!, uploadId)
   if (!upload) return jsonError(404, 'not_found', `Upload ${uploadId} not found.`)
@@ -138,6 +154,12 @@ export const onRequestPost: PagesFunction<CatalogEnv, keyof RouteParams> = async
 
   if (upload.status === 'completed' || upload.status === 'failed') {
     return answerSettledUpload(context.env.CATALOG_DB!, publisher, dataset, upload)
+  }
+
+  // A volume atlas is an image sequence too, but its transcode writes
+  // the volume's columns, not `data_ref`, and holds no lock.
+  if (upload.kind === 'volume') {
+    return handleVolumeAtlasComplete(context, datasetId, uploadId, dataset, upload)
   }
 
   // Phase 3pf image-sequence branch: a non-NULL `frame_count` on
@@ -799,104 +821,11 @@ async function handleFrameSourceComplete(
     }
   }
 
-  // HEAD every frame + the source-filenames blob in parallel.
-  // Mock mode skips R2 access (no real bytes were uploaded; the
-  // mock-r2.localhost URLs aren't reachable). For real R2 a
-  // missing object fails the upload — the publisher's PUTs either
-  // didn't all land or didn't reach R2 at all.
-  if (!mockR2) {
-    // Pre-check the R2 binding once before issuing N+1 parallel
-    // HEADs. The prior shape ran every HEAD against a missing
-    // binding before the first one's `'binding_missing'` reason
-    // surfaced as 503 — that's ~10001 amplified errors in the
-    // request log at the 10 000-frame cap for what's a single
-    // operator misconfiguration. Phase 3pf-review/E —
-    // Copilot suppressed-confidence #4.
-    if (!context.env.CATALOG_R2) {
-      return jsonError(
-        503,
-        'r2_binding_missing',
-        'CATALOG_R2 binding is not configured on this deployment.',
-      )
-    }
-    // Frames are content-addressed (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`),
-    // so the per-frame R2 keys are derived from each frame's digest —
-    // which lives in the source-filenames manifest, not from the index.
-    // Read + parse that blob first (it also confirms the blob landed),
-    // then HEAD the distinct content-addressed frame keys.
-    const sourceFilenamesKey = buildFrameSourceFilenamesKey(datasetId, uploadId)
-    const blobObj = await context.env.CATALOG_R2.get(sourceFilenamesKey)
-    if (!blobObj) {
-      const failedAt = new Date().toISOString()
-      await markAssetUploadFailed(context.env.CATALOG_DB!, uploadId, 'asset_missing', failedAt)
-      return jsonError(
-        409,
-        'asset_missing',
-        `Object at ${sourceFilenamesKey} is not present in R2. The publisher likely never ` +
-          `uploaded the source-filenames manifest; mint a fresh upload to retry.`,
-      )
-    }
-    const manifest = parseFrameManifest(await blobObj.text())
-    if (!manifest || manifest.length !== frameCount) {
-      const failedAt = new Date().toISOString()
-      await markAssetUploadFailed(context.env.CATALOG_DB!, uploadId, 'asset_missing', failedAt)
-      return jsonError(
-        409,
-        'asset_missing',
-        `Source-filenames manifest at ${sourceFilenamesKey} is missing, malformed, or its length ` +
-          `(${manifest?.length ?? 'unparseable'}) disagrees with frame_count ${frameCount}. ` +
-          `Mint a fresh upload to retry.`,
-      )
-    }
-    // HEAD a SAMPLE of the frames, not all of them. Verifying every
-    // frame here is thousands of server-side R2 HEADs at the window
-    // ceiling (minutes of `/complete` latency, near the Workers
-    // subrequest budget); the transcode re-downloads and re-hashes
-    // every frame against the manifest digest anyway, so this only
-    // needs to catch a broadly-failed upload fast. The sample always
-    // covers the first + last frame plus a spread of the interior, and
-    // a deduped key set drops identical-byte frames
-    // (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`).
-    const frameKeys = [
-      ...new Set(
-        sampleFrameIndices(frameCount).map(i =>
-          buildContentAddressedFrameKey(datasetId, manifest[i].digest, extension),
-        ),
-      ),
-    ]
-    const existences = await runBoundedPool(
-      frameKeys.map(key => () => verifyObjectExists(context.env, key)),
-      FRAME_OPERATION_CONCURRENCY,
-    )
-    for (let i = 0; i < existences.length; i++) {
-      const result = existences[i]
-      if (!result.ok) {
-        if (result.reason === 'binding_missing') {
-          return jsonError(
-            503,
-            'r2_binding_missing',
-            'CATALOG_R2 binding is not configured on this deployment.',
-          )
-        }
-        // 'missing' — one of the keys never landed. Mark the
-        // upload failed and surface the offending key so the
-        // publisher's client can highlight which frame to retry.
-        const failedAt = new Date().toISOString()
-        await markAssetUploadFailed(
-          context.env.CATALOG_DB!,
-          uploadId,
-          'asset_missing',
-          failedAt,
-        )
-        return jsonError(
-          409,
-          'asset_missing',
-          `Object at ${frameKeys[i]} is not present in R2. The publisher likely never ` +
-            `uploaded the bytes; mint a fresh upload to retry.`,
-        )
-      }
-    }
-  }
+  // HEAD the source-filenames blob and a sample of the frames.
+  const unverified = await verifyFrameSequence(context, datasetId, uploadId, frameCount, digest =>
+    buildContentAddressedFrameKey(datasetId, digest, extension),
+  )
+  if (unverified) return unverified
 
   // The stamp returns the pre-stamp snapshot the revert path puts
   // back, read in its own batch (see the video path); none means the
@@ -983,6 +912,277 @@ async function handleFrameSourceComplete(
 }
 
 /**
+ * Phase 4b-2 — finalise a volume atlas's upload and dispatch its
+ * transcode (`docs/VOLUMETRIC_PHASE4_PLAN.md` §As built (4b-2)).
+ *
+ * The frame-sequence path's checks and dispatch, without its stamp: an
+ * atlas holds no `transcoding` lock and is not refused while the
+ * companion transcodes, since its encode writes `volume_ref` and
+ * `volume_codec`. Instead the atlas is planned again against the row as
+ * it is now (a layout, rate or companion changed since the mint answers
+ * 409 with the same codes the mint answered 400 with), and the
+ * newest-minted dispatched atlas wins when encodes land
+ * (`volume-atlas.ts`).
+ *
+ * The upload is claimed (`completed`) before the dispatch, so two calls
+ * racing on it dispatch once: the loser is answered as a retry. A claim
+ * that finds a newer upload already claimed is failed undispatched. A
+ * failed dispatch, or anything else that throws before it, puts the
+ * claim back, so a retry dispatches again; the dispatch carries the
+ * claim (`claimed_at`), so a run whose dispatch errored though GitHub
+ * had taken it cannot fail a later claim's run, and does not land
+ * (only a claimed upload lands).
+ *
+ * Not covered: a Worker that dies between the claim and the dispatch
+ * leaves the upload claimed with no run, answering `encoding`, until a
+ * newer upload replaces it; and while a claim is held, an older upload
+ * completed or landing then is failed as superseded, even if this
+ * claim's dispatch then fails and is put back.
+ *
+ * Answers 202 with `volume_transcoding: true`, `volume_atlas_state:
+ * 'encoding'` and `transcoding: false` (the companion's lock, which an
+ * atlas never takes, so a client polling `transcoding` stops at once).
+ */
+async function handleVolumeAtlasComplete(
+  context: Parameters<PagesFunction<CatalogEnv, keyof RouteParams>>[0],
+  datasetId: string,
+  uploadId: string,
+  dataset: DatasetRow,
+  upload: AssetUploadRow,
+): Promise<Response> {
+  const db = context.env.CATALOG_DB!
+  if (upload.frame_count == null) {
+    // The mint writes every atlas upload as a sequence; one without a
+    // count was written some other way and cannot be encoded.
+    await markAssetUploadFailed(db, uploadId, 'malformed_upload', new Date().toISOString())
+    return jsonError(409, 'malformed_upload', `Atlas upload ${uploadId} has no frame count. Mint a fresh upload.`)
+  }
+  const frameCount = upload.frame_count
+  if (!hasVolumeColumns(dataset)) {
+    return new Response(JSON.stringify({ errors: [volumeMigrationMissing('volume_layout')] }), {
+      status: 503,
+      headers: { 'Content-Type': CONTENT_TYPE },
+    })
+  }
+  const planned = await planAtlasForRow(db, dataset, frameCount)
+  if (!planned.ok) {
+    return new Response(JSON.stringify({ errors: planned.problems }), {
+      status: 409,
+      headers: { 'Content-Type': CONTENT_TYPE },
+    })
+  }
+  if (await isSuperseded(db, upload)) {
+    // A later atlas upload was dispatched first; this one's encode could
+    // never land, so it is not worth a runner.
+    await markAssetUploadFailed(db, uploadId, 'volume_upload_superseded', new Date().toISOString())
+    return supersededAnswer(datasetId, uploadId)
+  }
+
+  // Mock-mode loopback refusals, as the frame-sequence path makes them.
+  if (context.env.MOCK_R2 === 'true' || context.env.MOCK_GITHUB_DISPATCH === 'true') {
+    const url = new URL(context.request.url)
+    if (!isLoopbackHost(url.hostname)) {
+      const flag = context.env.MOCK_R2 === 'true' ? 'MOCK_R2' : 'MOCK_GITHUB_DISPATCH'
+      return jsonError(
+        500,
+        flag === 'MOCK_R2' ? 'mock_r2_unsafe' : 'mock_github_dispatch_unsafe',
+        `${flag}=true refuses to honor a non-loopback hostname (got "${url.hostname}").`,
+      )
+    }
+  }
+
+  const extension = extForMime(upload.mime)
+  const unverified = await verifyFrameSequence(context, datasetId, uploadId, frameCount, digest =>
+    buildVolumeFrameKey(datasetId, digest, extension),
+  )
+  if (unverified) return unverified
+
+  // Claim, then check again: a newer upload claimed between the check
+  // above and this claim would otherwise race this one to the runner.
+  const now = new Date().toISOString()
+  if (!(await claimAtlasUpload(db, uploadId, now))) {
+    // Another call claimed or failed it first: answer as its retry.
+    const settled = await getAssetUpload(db, uploadId)
+    if (!settled || settled.status === 'pending') {
+      return jsonError(409, 'concurrent_update', `Upload ${uploadId} changed while it was being completed; retry.`)
+    }
+    return answerSettledUpload(db, (context.data as unknown as PublisherData).publisher, dataset, settled)
+  }
+  // Anything that throws between the claim and the dispatch puts the
+  // claim back, so the upload is not left claimed with no run.
+  let dispatching = false
+  try {
+    if (await isSuperseded(db, upload)) {
+      await supersedeAtlasClaim(db, uploadId, now)
+      return supersededAnswer(datasetId, uploadId)
+    }
+    dispatching = true
+    await dispatchTranscode(context.env, {
+      kind: 'volume',
+      dataset_id: datasetId,
+      upload_id: uploadId,
+      frame_count: frameCount,
+      extension,
+      source_digest: upload.claimed_digest,
+      claimed_at: now,
+    })
+  } catch (err) {
+    await releaseAtlasClaim(db, uploadId, now).catch(releaseErr =>
+      console.error('[asset/complete] releasing an atlas claim failed', { uploadId, err: String(releaseErr) }),
+    )
+    if (!dispatching) throw err
+    if (isConfigurationError(err)) {
+      return jsonError(503, 'github_dispatch_unconfigured', safeErrorReason(err, 'GitHub dispatch is not configured.'))
+    }
+    return jsonError(502, 'github_dispatch_upstream_error', safeErrorReason(err, 'GitHub dispatch failed.'))
+  }
+
+  const updated = await db.prepare(`SELECT * FROM datasets WHERE id = ?`).bind(datasetId).first<DatasetRow>()
+  return new Response(
+    JSON.stringify({
+      dataset: updated,
+      upload: { ...upload, status: 'completed', completed_at: now },
+      verified_digest: upload.claimed_digest,
+      transcoding: false,
+      volume_transcoding: true,
+      volume_atlas_state: 'encoding',
+    }),
+    {
+      status: 202,
+      headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' },
+    },
+  )
+}
+
+/** The 409 for an atlas upload that a newer one has replaced. */
+function supersededAnswer(datasetId: string, uploadId: string): Response {
+  return jsonError(
+    409,
+    'volume_upload_superseded',
+    `A later atlas upload of dataset ${datasetId} has already been dispatched, so upload ${uploadId} is not.`,
+    { volume_atlas_state: 'superseded' },
+  )
+}
+
+/**
+ * Check an image-sequence upload landed before its transcode is
+ * dispatched: the source-filenames manifest is present and as long as
+ * the upload, and a sample of its frames is in R2 (`frameKey` places a
+ * frame by its digest: the companion's store or the atlas's). Marks the
+ * upload failed and answers 409 when not, 503 when R2 is not bound, and
+ * null when it landed. Mock R2 (loopback only, checked by the caller)
+ * skips it, since no bytes were written.
+ */
+async function verifyFrameSequence(
+  context: Parameters<PagesFunction<CatalogEnv, keyof RouteParams>>[0],
+  datasetId: string,
+  uploadId: string,
+  frameCount: number,
+  frameKey: (digest: string) => string,
+): Promise<Response | null> {
+  const mockR2 = context.env.MOCK_R2 === 'true'
+  // HEAD every frame + the source-filenames blob in parallel.
+  // Mock mode skips R2 access (no real bytes were uploaded; the
+  // mock-r2.localhost URLs aren't reachable). For real R2 a
+  // missing object fails the upload — the publisher's PUTs either
+  // didn't all land or didn't reach R2 at all.
+  if (!mockR2) {
+    // Pre-check the R2 binding once before issuing N+1 parallel
+    // HEADs. The prior shape ran every HEAD against a missing
+    // binding before the first one's `'binding_missing'` reason
+    // surfaced as 503 — that's ~10001 amplified errors in the
+    // request log at the 10 000-frame cap for what's a single
+    // operator misconfiguration. Phase 3pf-review/E —
+    // Copilot suppressed-confidence #4.
+    if (!context.env.CATALOG_R2) {
+      return jsonError(
+        503,
+        'r2_binding_missing',
+        'CATALOG_R2 binding is not configured on this deployment.',
+      )
+    }
+    // Frames are content-addressed (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`),
+    // so the per-frame R2 keys are derived from each frame's digest —
+    // which lives in the source-filenames manifest, not from the index.
+    // Read + parse that blob first (it also confirms the blob landed),
+    // then HEAD the distinct content-addressed frame keys.
+    const sourceFilenamesKey = buildFrameSourceFilenamesKey(datasetId, uploadId)
+    const blobObj = await context.env.CATALOG_R2.get(sourceFilenamesKey)
+    if (!blobObj) {
+      const failedAt = new Date().toISOString()
+      await markAssetUploadFailed(context.env.CATALOG_DB!, uploadId, 'asset_missing', failedAt)
+      return jsonError(
+        409,
+        'asset_missing',
+        `Object at ${sourceFilenamesKey} is not present in R2. The publisher likely never ` +
+          `uploaded the source-filenames manifest; mint a fresh upload to retry.`,
+      )
+    }
+    const manifest = parseFrameManifest(await blobObj.text())
+    if (!manifest || manifest.length !== frameCount) {
+      const failedAt = new Date().toISOString()
+      await markAssetUploadFailed(context.env.CATALOG_DB!, uploadId, 'asset_missing', failedAt)
+      return jsonError(
+        409,
+        'asset_missing',
+        `Source-filenames manifest at ${sourceFilenamesKey} is missing, malformed, or its length ` +
+          `(${manifest?.length ?? 'unparseable'}) disagrees with frame_count ${frameCount}. ` +
+          `Mint a fresh upload to retry.`,
+      )
+    }
+    // HEAD a SAMPLE of the frames, not all of them. Verifying every
+    // frame here is thousands of server-side R2 HEADs at the window
+    // ceiling (minutes of `/complete` latency, near the Workers
+    // subrequest budget); the transcode re-downloads and re-hashes
+    // every frame against the manifest digest anyway, so this only
+    // needs to catch a broadly-failed upload fast. The sample always
+    // covers the first + last frame plus a spread of the interior, and
+    // a deduped key set drops identical-byte frames
+    // (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`).
+    const frameKeys = [
+      ...new Set(
+        sampleFrameIndices(frameCount).map(i =>
+          frameKey(manifest[i].digest),
+        ),
+      ),
+    ]
+    const existences = await runBoundedPool(
+      frameKeys.map(key => () => verifyObjectExists(context.env, key)),
+      FRAME_OPERATION_CONCURRENCY,
+    )
+    for (let i = 0; i < existences.length; i++) {
+      const result = existences[i]
+      if (!result.ok) {
+        if (result.reason === 'binding_missing') {
+          return jsonError(
+            503,
+            'r2_binding_missing',
+            'CATALOG_R2 binding is not configured on this deployment.',
+          )
+        }
+        // 'missing' — one of the keys never landed. Mark the
+        // upload failed and surface the offending key so the
+        // publisher's client can highlight which frame to retry.
+        const failedAt = new Date().toISOString()
+        await markAssetUploadFailed(
+          context.env.CATALOG_DB!,
+          uploadId,
+          'asset_missing',
+          failedAt,
+        )
+        return jsonError(
+          409,
+          'asset_missing',
+          `Object at ${frameKeys[i]} is not present in R2. The publisher likely never ` +
+            `uploaded the bytes; mint a fresh upload to retry.`,
+        )
+      }
+    }
+  }
+  return null
+}
+
+/**
  * The answer for an upload another call has already settled: a
  * completed one is an idempotent success, a failed one a 409, and one
  * not settled at all a 409 `concurrent_update`. Used
@@ -1017,6 +1217,7 @@ async function answerSettledUpload(
       409,
       'upload_failed',
       `Upload ${upload.id} previously failed (${upload.failure_reason ?? 'unknown'}). Mint a fresh upload to retry.`,
+      upload.kind === 'volume' ? { volume_atlas_state: await atlasUploadState(db, dataset, upload) } : undefined,
     )
   }
   if (upload.status !== 'completed') {
@@ -1027,12 +1228,18 @@ async function answerSettledUpload(
     return jsonError(409, 'concurrent_update', `Upload ${upload.id} was not applied; retry the completion.`)
   }
   const currentDataset = (await getDatasetForPublisher(db, publisher, dataset.id)) ?? dataset
+  // An atlas's encode never sets `transcoding`, so it says instead
+  // where the atlas stands: still encoding, landed, or replaced.
+  const atlasState = upload.kind === 'volume' ? await atlasUploadState(db, currentDataset, upload) : null
+  const state = atlasState
+    ? { transcoding: false, volume_transcoding: atlasState === 'encoding', volume_atlas_state: atlasState }
+    : { transcoding: currentDataset.transcoding === 1 }
   return new Response(
     JSON.stringify({
       dataset: currentDataset,
       upload,
       idempotent: true,
-      transcoding: currentDataset.transcoding === 1,
+      ...state,
     }),
     {
       status: 200,

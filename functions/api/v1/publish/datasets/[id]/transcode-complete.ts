@@ -52,6 +52,30 @@
  *   - 409 upload_kind_mismatch — the upload row isn't a video
  *     source (`kind != 'data'` or target_ref doesn't live under
  *     `uploads/`)
+ *
+ * **A volume atlas** (`kind = 'volume'` on the upload row) is completed
+ * by `completeVolumeTranscode` (`_lib/volume-atlas.ts`) instead: it
+ * writes `volume_ref` and `volume_codec` and never reads or clears
+ * `transcoding`. Its body also carries `codec`, the RFC 6381 codec the
+ * encode wrote, and `encoded`, the frame size, frames per timestep and
+ * rate it encoded at. The codec written is the one the bundle's master
+ * playlist in R2 names, which the reported one must match. Its
+ * refusals, each with a top-level `error` and `message`:
+ *   - 409 `upload_kind_mismatch`, `source_digest_mismatch`,
+ *     `upload_failed` (marked failed: its run failed, or an edit or a
+ *     newer upload replaced it), `volume_upload_superseded` (a newer
+ *     atlas upload was dispatched)
+ *   - 409 `volume_bundle_missing` / `volume_bundle_mismatch` (the master
+ *     playlist is not in R2, or is not one rendition at the planned size
+ *     naming one H.264 codec), `volume_codec_mismatch` (it names
+ *     another codec than the runner reported)
+ *   - 409 `volume_rejected` with `errors: [{field, code, message}]`
+ *     when the dataset no longer takes the encode: its layout or rate
+ *     changed (`volume_encode_stale`), the plan no longer holds, the
+ *     row changed under the write (`volume/concurrent_update`), or, on
+ *     a live row, the volume with this atlas fails the publish check
+ *   - 503 `r2_unconfigured`; 503 `volume_rejected` with
+ *     `migration_missing` when the node lacks migration 0063
  */
 
 import type { CatalogEnv } from '../../../_lib/env'
@@ -66,6 +90,7 @@ import {
   markTranscodingUploadCompleted,
 } from '../../../_lib/asset-uploads'
 import { invalidateSnapshot } from '../../../_lib/snapshot'
+import { completeVolumeTranscode, parseVolumeCompleteBody } from '../../../_lib/volume-atlas'
 import {
   buildFrameSourceFilenamesKey,
   buildVideoBundleMasterKey,
@@ -139,6 +164,32 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
     .first<DatasetRow>()
   if (!existing) return jsonError(404, 'not_found', `Dataset ${id} not found.`)
 
+  // An atlas holds no `transcoding` lock, so it is told apart before
+  // anything below reads one.
+  const upload = await getAssetUpload(db, validated.upload_id)
+  if (upload && upload.dataset_id === id && upload.kind === 'volume') {
+    const volumeBody = parseVolumeCompleteBody(body as Record<string, unknown>, validated)
+    if ('error' in volumeBody) return jsonError(400, 'invalid_body', volumeBody.error)
+    const result = await completeVolumeTranscode(context.env, publisher.id, existing, upload, volumeBody)
+    if (!result.ok) {
+      const payload = 'errors' in result
+        ? {
+          error: 'volume_rejected',
+          message: `The atlas encode was not applied: ${result.errors.map(e => e.message).join(' ')}`,
+          errors: result.errors,
+        }
+        : { error: result.error, message: result.message }
+      return new Response(JSON.stringify(payload), {
+        status: result.status,
+        headers: { 'Content-Type': CONTENT_TYPE },
+      })
+    }
+    return new Response(
+      JSON.stringify(result.idempotent ? { dataset: result.dataset, idempotent: true } : { dataset: result.dataset }),
+      { status: 200, headers: { 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store' } },
+    )
+  }
+
   if (!existing.transcoding) {
     // Idempotency check before returning the 409: if the row is
     // already in the post-transcode steady state for THIS upload
@@ -206,7 +257,7 @@ export const onRequestPost: PagesFunction<CatalogEnv, 'id'> = async context => {
   // points at a `source.mp4` key) or an image-sequence (target_ref
   // points at the `frames/` prefix). Anything else with the same
   // upload_id namespace (thumbnails, future asset kinds) is refused.
-  const upload = await getAssetUpload(db, validated.upload_id)
+  // (Read above, before the atlas branch.)
   if (!upload || upload.dataset_id !== id) {
     return jsonError(
       404,

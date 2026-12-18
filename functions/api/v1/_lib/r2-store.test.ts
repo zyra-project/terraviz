@@ -33,6 +33,7 @@ import {
   buildFrameSequencePrefix,
   buildFrameSourceFilenamesKey,
   buildFramesContentPrefix,
+  buildVolumeFrameKey,
   isContentAddressedFrameKey,
   isFrameKey,
   isFrameSequencePrefix,
@@ -270,6 +271,16 @@ describe('buildContentAddressedFrameKey + buildFramesContentPrefix + isContentAd
     expect(() => buildContentAddressedFrameKey('NOTAULID', DIGEST, 'jpg')).toThrow(/datasetId/)
     expect(() => buildContentAddressedFrameKey(DS, DIGEST, '.jpg')).toThrow(/ext/)
     expect(() => buildContentAddressedFrameKey(DS, DIGEST, 'JPG')).toThrow(/ext/)
+  })
+
+  it('keys a volume atlas frame in its own store, outside the prefix the frame GC lists', () => {
+    expect(buildVolumeFrameKey(DS, DIGEST, 'png')).toBe(`videos/${DS}/volume-frames/sha256/${HEX}.png`)
+    expect(buildVolumeFrameKey(DS, DIGEST, 'png').startsWith(buildFramesContentPrefix(DS))).toBe(false)
+    expect(isContentAddressedFrameKey(buildVolumeFrameKey(DS, DIGEST, 'png'))).toBe(false)
+    // The same refusals, naming the caller.
+    expect(() => buildVolumeFrameKey(DS, 'sha256:nothex', 'png')).toThrow(/buildVolumeFrameKey.*digest/)
+    expect(() => buildVolumeFrameKey('NOTAULID', DIGEST, 'png')).toThrow(/datasetId/)
+    expect(() => buildVolumeFrameKey(DS, DIGEST, '.png')).toThrow(/ext/)
   })
 
   it('prefix ends with a trailing slash for list-scoped GC', () => {

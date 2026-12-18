@@ -65,6 +65,23 @@
  *   --cleanup-on-failure        Optional. Remove the workdir even
  *                                on failure.
  *   --ffmpeg-bin=<path>         Optional. ffmpeg binary override.
+ *   --target=volume             Optional, with --source-kind=frames and
+ *                                --frame-extension=png: the frames are a
+ *                                volume atlas (`docs/VOLUMETRIC_PHASE4_PLAN.md`
+ *                                §As built (4b-2)). The encode is planned
+ *                                from the row's `volume_layout` and
+ *                                `playback_fps` (`planAtlasEncode`): one
+ *                                rung at the layout's frame, CRF 12, input
+ *                                rate `playback_fps × framesPerStep`, a
+ *                                keyframe on frame 0 of every timestep
+ *                                when a timestep spans several frames.
+ *                                Every frame must be an 8-bit grayscale
+ *                                PNG of exactly that frame; the encode is
+ *                                probed for its keyframes and length, and
+ *                                decoded back against the PNGs, before
+ *                                upload; and `transcode-complete` is told
+ *                                the codec and what was encoded, and
+ *                                writes `volume_ref`, not `data_ref`.
  *
  * Exit codes:
  *
@@ -74,6 +91,12 @@
  *   3 — encode failure (`encodeHls` threw)
  *   4 — upload failure (`uploadHlsBundle` threw)
  *   5 — transcode-complete PATCH failure (publisher API non-2xx)
+ *   6 — frame-sequence fetch, digest or (atlas) frame-format failure
+ *   7 — the dataset does not take this atlas (no layout, a frame the
+ *       transcode does not encode, a rate or frame count that does not
+ *       fit), read from the row before anything is downloaded
+ *   8 — the row's volume settings could not be read (network, a non-2xx
+ *       answer, a body without a dataset)
  *
  * The exit code maps onto the workflow's job status so an operator
  * skimming the GitHub Actions UI sees which stage broke without
@@ -81,7 +104,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { open, readFile } from 'node:fs/promises'
 import {
   copyFileSync,
   createWriteStream,
@@ -90,15 +114,20 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { AwsClient } from 'aws4fetch'
 import {
   DATA_ENCODED_RENDITIONS,
   DEFAULT_RENDITIONS,
   encodeHls,
   OUTPUT_FRAME_RATE,
+  segmentSecondsFor,
+  volumeAtlasRendition,
 } from './lib/ffmpeg-hls'
 import { RENDER_ENCODING_DATA_LUMA } from '../src/types/color-scale'
 import { MAX_IMAGE_SEQUENCE_FRAMES } from '../src/types/image-sequence-constants'
@@ -114,6 +143,7 @@ import {
 } from './lib/r2-upload'
 import { isoDurationToSeconds } from './lib/r2-frames'
 import {
+  buildMasterPlaylist,
   DATA_ENCODED_RENDITION_DESCRIPTORS,
   DEFAULT_RENDITION_DESCRIPTORS,
   gridOffset,
@@ -122,7 +152,13 @@ import {
   type SegmentManifest,
 } from './lib/hls-incremental'
 import { runIncremental, type IncrementalDeps } from './lib/hls-incremental-runner'
-import { frameContentKey } from './lib/frame-store'
+import { frameContentKey, volumeFrameKey } from './lib/frame-store'
+import {
+  atlasEncodedAs,
+  planAtlasEncode,
+  VOLUME_ATLAS_EXTENSION,
+  type AtlasEncodePlan,
+} from '../src/types/volume-atlas'
 
 const R2_REGION = 'auto'
 
@@ -153,6 +189,8 @@ export type Args =
       workdir: string
       cleanupOnFailure: boolean
       ffmpegBin: string | null
+      /** The frames are a volume atlas (`--target=volume`). */
+      volume: boolean
     }
 
 const FRAME_EXTENSION_ALLOWLIST = new Set(['png', 'jpg', 'webp'])
@@ -204,6 +242,16 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
   }
   const sourceKind = sourceKindRaw as SourceKind
 
+  // `--target=volume` makes a frame sequence a volume atlas; `data`,
+  // the default, is the dataset's own frames.
+  const target = get('target') ?? 'data'
+  if (target !== 'data' && target !== 'volume') {
+    return { error: `--target must be 'data' or 'volume'; got ${shown(target)}` }
+  }
+  if (target === 'volume' && sourceKind !== 'frames') {
+    return { error: `--target=volume needs --source-kind=frames; got ${shown(sourceKind)}` }
+  }
+
   if (sourceKind === 'video') {
     const sourceKey = get('source-key')
     // Match the full shape and pin the embedded ids to the route
@@ -248,6 +296,9 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
       error: `--frame-extension must be one of ${[...FRAME_EXTENSION_ALLOWLIST].join(', ')}; got ${shown(frameExtension)}`,
     }
   }
+  if (target === 'volume' && frameExtension !== VOLUME_ATLAS_EXTENSION) {
+    return { error: `--target=volume needs --frame-extension=${VOLUME_ATLAS_EXTENSION}; got ${shown(frameExtension)}` }
+  }
   return {
     sourceKind: 'frames',
     datasetId,
@@ -258,6 +309,7 @@ export function parseArgs(argv: readonly string[]): Args | { error: string } {
     workdir,
     cleanupOnFailure,
     ffmpegBin,
+    volume: target === 'volume',
   }
 }
 
@@ -399,6 +451,7 @@ async function downloadFrames(
   framesDir: string,
   args: { datasetId: string; uploadId: string; frameCount: number; frameExtension: string },
   manifest: SourceFilenameEntry[],
+  keyFor: (datasetId: string, digest: string, ext: string) => string = frameContentKey,
 ): Promise<void> {
   if (manifest.length !== args.frameCount) {
     throw new Error(
@@ -421,7 +474,7 @@ async function downloadFrames(
       // `videos/{ds}/frames/sha256/{hex}.{ext}` key from the manifest
       // digest, not a per-upload index key
       // (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`).
-      const key = frameContentKey(args.datasetId, entry.digest, args.frameExtension)
+      const key = keyFor(args.datasetId, entry.digest, args.frameExtension)
       const destPath = join(framesDir, `${padded}.${args.frameExtension}`)
       try {
         // Re-assert the index↔position invariant so a future refactor
@@ -523,6 +576,8 @@ export async function postTranscodeComplete(
   datasetId: string,
   uploadId: string,
   sourceDigest: string,
+  /** More of the body: an atlas's `codec` and `encoded`. */
+  extra: Record<string, unknown> = {},
 ): Promise<void> {
   const url = `${server.server}/api/v1/publish/datasets/${datasetId}/transcode-complete`
   const res = await fetch(url, {
@@ -538,7 +593,7 @@ export async function postTranscodeComplete(
     // finalises; the path convention is fixed
     // (`r2:videos/{datasetId}/{uploadId}/master.m3u8`) so neither
     // side has to negotiate it.
-    body: JSON.stringify({ upload_id: uploadId, source_digest: sourceDigest }),
+    body: JSON.stringify({ ...extra, upload_id: uploadId, source_digest: sourceDigest }),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
@@ -633,6 +688,7 @@ export async function postTranscodeFailed(
   datasetId: string,
   uploadId: string,
   errorSummary: string,
+  claimedAt: string | null = null,
 ): Promise<void> {
   const url = `${server.server}/api/v1/publish/datasets/${datasetId}/transcode-failed`
   const res = await fetch(url, {
@@ -643,7 +699,11 @@ export async function postTranscodeFailed(
       'CF-Access-Client-Id': server.accessClientId,
       'CF-Access-Client-Secret': server.accessClientSecret,
     },
-    body: JSON.stringify({ upload_id: uploadId, error_summary: errorSummary }),
+    body: JSON.stringify({
+      upload_id: uploadId,
+      error_summary: errorSummary,
+      ...(claimedAt ? { claimed_at: claimedAt } : {}),
+    }),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => '')
@@ -778,6 +838,558 @@ async function fetchDatasetGrid(
     return null
   }
   return { startTime, period, startTimeMs, periodMs: periodSeconds * 1000 }
+}
+
+/** What an atlas encode needs from the row: its layout and rate. */
+interface VolumeSettings {
+  volumeLayout: string | null
+  playbackFps: number | null
+}
+
+/**
+ * Read the row's `volume_layout` and `playback_fps` for an atlas
+ * encode. Unlike the companion's render settings this fails closed:
+ * an atlas planned from a guess would be encoded at the wrong rate or
+ * keyframed in the wrong places, and nothing about a wrong one looks
+ * wrong until its levels are read back in the wrong timesteps.
+ */
+async function fetchVolumeSettings(server: ServerEnv, datasetId: string): Promise<VolumeSettings> {
+  const url = `${server.server}/api/v1/publish/datasets/${datasetId}`
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'CF-Access-Client-Id': server.accessClientId,
+      'CF-Access-Client-Secret': server.accessClientSecret,
+    },
+  })
+  if (!res.ok) throw new Error(`volume settings fetch returned ${res.status}`)
+  const parsed = (await res.json()) as { dataset?: { volume_layout?: unknown; playback_fps?: unknown } }
+  const dataset = parsed?.dataset
+  if (typeof dataset !== 'object' || dataset === null) throw new Error('volume settings fetch returned no dataset')
+  return {
+    volumeLayout: typeof dataset.volume_layout === 'string' ? dataset.volume_layout : null,
+    playbackFps: typeof dataset.playback_fps === 'number' ? dataset.playback_fps : null,
+  }
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+/**
+ * Why a PNG's header does not make it an atlas frame of `plan`, or null.
+ * Reads the signature and the IHDR chunk (the first 26 bytes): an atlas
+ * frame is an 8-bit grayscale PNG of exactly the layout's frame. A
+ * different size would be rescaled by the encode's scaler, moving every
+ * tile; a colour frame would have its luma recomputed from RGB on the
+ * way into YUV, changing the codes the levels and the header blocks
+ * are made of.
+ */
+export function atlasPngProblem(header: Uint8Array, plan: Pick<AtlasEncodePlan, 'width' | 'height'>): string | null {
+  if (header.length < 26 || PNG_SIGNATURE.some((b, i) => header[i] !== b)) return 'is not a PNG'
+  if (String.fromCharCode(header[12], header[13], header[14], header[15]) !== 'IHDR') return 'has no IHDR chunk first'
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength)
+  const width = view.getUint32(16)
+  const height = view.getUint32(20)
+  const bitDepth = header[24]
+  const colourType = header[25]
+  if (width !== plan.width || height !== plan.height) {
+    return `is ${width}x${height}, not the layout's ${plan.width}x${plan.height}`
+  }
+  if (colourType !== 0 || bitDepth !== 8) {
+    return `is PNG colour type ${colourType} at ${bitDepth} bits, not 8-bit grayscale (colour type 0)`
+  }
+  return null
+}
+
+/** Check every downloaded atlas frame's PNG header against the plan. */
+async function checkAtlasFrames(framesDir: string, frameCount: number, plan: AtlasEncodePlan): Promise<void> {
+  for (let i = 0; i < frameCount; i++) {
+    const path = join(framesDir, `${String(i).padStart(5, '0')}.${VOLUME_ATLAS_EXTENSION}`)
+    const file = await open(path, 'r')
+    try {
+      const header = new Uint8Array(26)
+      const { bytesRead } = await file.read(header, 0, 26, 0)
+      const problem = atlasPngProblem(header.subarray(0, bytesRead), plan)
+      if (problem) throw new Error(`atlas frame ${i} ${problem}`)
+    } finally {
+      await file.close()
+    }
+  }
+}
+
+/**
+ * Why an atlas encode, given as ffprobe's `pts,flags` packet lines for
+ * its one rendition, is not the one planned, or null: it must hold
+ * every atlas frame for `heldCopies` output frames (so it lasts as long
+ * as its companion), and when the plan asks for keyframes, have one on
+ * frame 0 of every timestep. Checked after the encode because the
+ * keyframe expression counts output frames, held copies included, and
+ * that is ffmpeg's behaviour to keep, not this repo's.
+ */
+export function atlasEncodeProblem(
+  packetLines: readonly string[],
+  plan: Pick<AtlasEncodePlan, 'heldCopies' | 'keyframeInterval'>,
+  atlasFrames: number,
+): string | null {
+  const ticksPerFrame = 90_000 / OUTPUT_FRAME_RATE
+  const packets: { pts: number; key: boolean }[] = []
+  for (const line of packetLines) {
+    const [pts, flags] = line.trim().split(',')
+    if (!pts) continue
+    const value = Number(pts)
+    if (!Number.isFinite(value)) return `ffprobe gave an unreadable pts "${pts.slice(0, 32)}"`
+    packets.push({ pts: value, key: (flags ?? '').startsWith('K') })
+  }
+  const expected = atlasFrames * plan.heldCopies
+  if (packets.length !== expected) {
+    return `the encode has ${packets.length} frames; ${atlasFrames} atlas frames held ${plan.heldCopies} each is ${expected}`
+  }
+  if (plan.keyframeInterval == null) return null
+  // A loop, not Math.min(...): spread passes every packet as an argument
+  // and overflows the stack past about 125,000 of them.
+  let first = Infinity
+  for (const p of packets) if (p.pts < first) first = p.pts
+  const keyframes = new Set(packets.filter(p => p.key).map(p => Math.round((p.pts - first) / ticksPerFrame)))
+  for (let n = 0; n < expected; n += plan.keyframeInterval) {
+    if (!keyframes.has(n)) return `output frame ${n}, the first of timestep ${n / plan.keyframeInterval}, is not a keyframe`
+  }
+  return null
+}
+
+/** Probe an encoded rendition's packets (pts and flags, no decode). */
+async function probePackets(playlistPath: string, ffprobeBin: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffprobeBin, [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'packet=pts,flags', '-of', 'csv=p=0', playlistPath,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.stderr.on('data', chunk => { err = (err + chunk).slice(-2048) })
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code === 0) resolve(out.split('\n').filter(Boolean))
+      else reject(new Error(`ffprobe exited ${code} on ${playlistPath}: ${err.trim()}`))
+    })
+  })
+}
+
+/**
+ * The ffprobe beside an `--ffmpeg-bin` override, so a run pinned to one
+ * build probes with the same build; the one on PATH otherwise.
+ */
+export function ffprobeBeside(ffmpegBin: string | null): string {
+  if (!ffmpegBin) return 'ffprobe'
+  const name = basename(ffmpegBin).replace(/ffmpeg/, 'ffprobe')
+  // Kept as a path when it was one (`./ffmpeg` → `./ffprobe`), since a
+  // bare name is looked up on PATH instead.
+  return ffmpegBin.includes('/') ? `${dirname(ffmpegBin)}/${name}` : name
+}
+
+/** Raw frames of `frameBytes` each from a stream, in order. Throws on a
+ *  partial frame at the end. */
+async function* rawFrames(stream: Readable, frameBytes: number): AsyncGenerator<Buffer> {
+  let pending: Buffer[] = []
+  let have = 0
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    pending.push(chunk)
+    have += chunk.length
+    while (have >= frameBytes) {
+      const all = pending.length === 1 ? pending[0] : Buffer.concat(pending, have)
+      yield all.subarray(0, frameBytes)
+      const rest = all.subarray(frameBytes)
+      pending = rest.length > 0 ? [rest] : []
+      have = rest.length
+    }
+  }
+  if (have > 0) throw new Error(`a partial frame of ${have} bytes at the end of the stream`)
+}
+
+/** Spawn ffmpeg writing raw 8-bit gray frames to stdout. */
+function grayFrames(ffmpegBin: string, inputArgs: readonly string[], filter: string | null) {
+  const child = spawn(ffmpegBin, [
+    '-v', 'error', ...inputArgs,
+    ...(filter ? ['-vf', filter] : []),
+    '-vsync', 'passthrough', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let err = ''
+  child.stderr.on('data', chunk => { err = (err + chunk).slice(-2048) })
+  const exited = new Promise<void>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', code => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${err.trim()}`))))
+  })
+  // Handled here as well, since a check that stops early kills the
+  // process and never awaits its exit.
+  exited.catch(() => {})
+  return { frames: child.stdout, exited, kill: () => child.kill('SIGKILL') }
+}
+
+/** How one decoded copy of an atlas frame compares with its PNG. */
+export interface CopyError {
+  /** Sum of absolute differences, in codes. */
+  sumAbs: number
+  /** Texels more than one code off, and more than two. */
+  overOne: number
+  overTwo: number
+  /** Texels whose PNG code is above 0 (smoke, not clear air), and of
+   *  those, how many are more than one code off: Phase 0's measure. */
+  smoke: number
+  smokeOverOne: number
+  maxError: number
+}
+
+/** Compare a decoded copy with its source PNG, both 8-bit gray. The
+ *  decode is already expanded to full range by ffmpeg's YUV→gray. */
+export function compareCopy(decoded: Uint8Array, source: Uint8Array): CopyError {
+  let sumAbs = 0, overOne = 0, overTwo = 0, smoke = 0, smokeOverOne = 0, maxError = 0
+  for (let i = 0; i < source.length; i++) {
+    const e = Math.abs(decoded[i] - source[i])
+    sumAbs += e
+    if (e > 1) overOne++
+    if (e > 2) overTwo++
+    if (e > maxError) maxError = e
+    if (source[i] > 0) {
+      smoke++
+      if (e > 1) smokeOverOne++
+    }
+  }
+  return { sumAbs, overOne, overTwo, smoke, smokeOverOne, maxError }
+}
+
+/** Mean absolute difference over every `stride`-th texel: the cheap
+ *  measure the identity check compares between neighbours. */
+export function sampledMae(a: Uint8Array, b: Uint8Array, stride = 16): number {
+  let sum = 0, n = 0
+  for (let i = 0; i < a.length; i += stride) {
+    sum += Math.abs(a[i] - b[i])
+    n++
+  }
+  return n === 0 ? 0 : sum / n
+}
+
+/** A decoded copy whose mean error, in codes, passes this is not the
+ *  encode the plan asked for: a wrong frame, or a rate the encoder
+ *  could not hold. Far above Phase 0's CRF 12 measurement, so it is a
+ *  check for a broken encode, not a quality bar. */
+export const MAX_ATLAS_COPY_MAE = 2
+
+/**
+ * How far apart, in mean codes over the sample, two atlas frames must be
+ * before a copy decoding closer to the neighbour than to its own frame
+ * counts as the wrong frame. Below it the codec may drop the change as
+ * noise, a copy then reads as its neighbour, and the copy is still
+ * within a code of its own frame; above it, a copy that reads as its
+ * neighbour is a code or more off, which CRF 12 (about half a code) does
+ * not do to a frame it was given.
+ */
+export const MIN_NEIGHBOUR_APART = 1
+
+/**
+ * Whether a decoded copy reads as a neighbouring atlas frame rather
+ * than its own: clearly closer to the neighbour (under half its
+ * distance from its own frame), with the two frames far enough apart
+ * that the codec could not have merged them as noise.
+ */
+export function readsAsNeighbour(copy: Uint8Array, own: Uint8Array, neighbour: Uint8Array): boolean {
+  if (sampledMae(own, neighbour) < MIN_NEIGHBOUR_APART) return false
+  return sampledMae(copy, neighbour) < sampledMae(copy, own) / 2
+}
+
+/** Phase 0's measure at CRF 12 (near-native 8K HEVC): one smoke texel
+ *  in seventeen more than a code off. A 4K H.264 atlas worse than this
+ *  is logged as a warning, for the first real encode to settle. */
+export const PHASE0_SMOKE_OVER_ONE = 1 / 17
+
+/** What an atlas decodes back to, over every copy compared. */
+export interface AtlasFidelity {
+  copies: number
+  meanAbsError: number
+  fracOverOne: number
+  fracOverTwo: number
+  smokeOverOne: number
+  maxError: number
+  worstCopyMae: number
+}
+
+/**
+ * Decode the encoded atlas and compare it with its PNGs: the first and
+ * the last output copy of every atlas frame must decode closer to its
+ * own PNG than to its neighbours' (so every frame sits on its own
+ * output frames, which a packet count alone cannot see), and within
+ * `MAX_ATLAS_COPY_MAE`. Answers the problem, or null, and the measure,
+ * which the runner logs.
+ */
+export async function checkAtlasDecode(opts: {
+  framesDir: string
+  frameCount: number
+  playlist: string
+  plan: Pick<AtlasEncodePlan, 'width' | 'height' | 'heldCopies'>
+  ffmpegBin: string
+}): Promise<{ problem: string | null; fidelity: AtlasFidelity }> {
+  const { plan } = opts
+  const frameBytes = plan.width * plan.height
+  const held = plan.heldCopies
+  const copiesPerFrame = held > 1 ? 2 : 1
+  const source = grayFrames(opts.ffmpegBin, ['-framerate', '1', '-i', join(opts.framesDir, `%05d.${VOLUME_ATLAS_EXTENSION}`)], null)
+  const decoded = grayFrames(
+    opts.ffmpegBin,
+    ['-i', opts.playlist],
+    held > 1 ? `select='eq(mod(n,${held}),0)+eq(mod(n,${held}),${held - 1})'` : null,
+  )
+  const sources = rawFrames(source.frames, frameBytes)
+  const copies = rawFrames(decoded.frames, frameBytes)
+  const total: CopyError = { sumAbs: 0, overOne: 0, overTwo: 0, smoke: 0, smokeOverOne: 0, maxError: 0 }
+  let compared = 0
+  let worstCopyMae = 0
+  let problem: string | null = null
+  // Set once both streams were read to their end with no problem; until
+  // then, leaving this function (a problem, or a throw) kills both.
+  let finished = false
+  /** Why an ffmpeg stopped early, from its exit, for the message. */
+  const why = (p: { exited: Promise<void> }) =>
+    Promise.race([
+      p.exited.then(() => '', (err: unknown) => ` (${err instanceof Error ? err.message : String(err)})`),
+      new Promise<string>(resolve => setTimeout(() => resolve(''), 2000)),
+    ])
+  const fidelity = (): AtlasFidelity => {
+    const texels = compared * frameBytes || 1
+    return {
+      copies: compared,
+      meanAbsError: total.sumAbs / texels,
+      fracOverOne: total.overOne / texels,
+      fracOverTwo: total.overTwo / texels,
+      smokeOverOne: total.smoke ? total.smokeOverOne / total.smoke : 0,
+      maxError: total.maxError,
+      worstCopyMae,
+    }
+  }
+  try {
+    // A copy of each PNG is kept, since the stream's buffer is reused.
+    const next = async (): Promise<Uint8Array | null> => {
+      const r = await sources.next()
+      return r.done ? null : Uint8Array.from(r.value)
+    }
+    let prev: Uint8Array | null = null
+    let cur = await next()
+    let after = cur ? await next() : null
+    for (let i = 0; i < opts.frameCount && problem === null; i++) {
+      if (!cur) {
+        problem = `the PNGs ran out at atlas frame ${i} of ${opts.frameCount}${await why(source)}`
+        break
+      }
+      for (let c = 0; c < copiesPerFrame; c++) {
+        const output = i * held + (c === 0 ? 0 : held - 1)
+        const r = await copies.next()
+        if (r.done) {
+          problem = `the encode decoded to fewer frames than planned: output frame ${output} is missing${await why(decoded)}`
+          break
+        }
+        const e = compareCopy(r.value, cur)
+        const mae = e.sumAbs / frameBytes
+        compared++
+        total.sumAbs += e.sumAbs
+        total.overOne += e.overOne
+        total.overTwo += e.overTwo
+        total.smoke += e.smoke
+        total.smokeOverOne += e.smokeOverOne
+        total.maxError = Math.max(total.maxError, e.maxError)
+        worstCopyMae = Math.max(worstCopyMae, mae)
+        for (const [neighbour, at] of [[prev, i - 1], [after, i + 1]] as const) {
+          if (problem === null && neighbour && readsAsNeighbour(r.value, cur, neighbour)) {
+            problem = `output frame ${output}, a copy of atlas frame ${i}, decodes closer to atlas frame ${at}`
+          }
+        }
+        if (problem === null && mae > MAX_ATLAS_COPY_MAE) {
+          problem = `output frame ${output}, a copy of atlas frame ${i}, is ${mae.toFixed(2)} codes off on average`
+        }
+        if (problem !== null) break
+      }
+      prev = cur
+      cur = after
+      after = cur ? await next() : null
+    }
+    if (problem === null && !(await copies.next()).done) {
+      problem = 'the encode decoded to more frames than planned'
+    }
+    finished = problem === null
+  } finally {
+    if (!finished) {
+      source.kill()
+      decoded.kill()
+    }
+  }
+  if (finished) await Promise.all([source.exited, decoded.exited])
+  return { problem, fidelity: fidelity() }
+}
+
+/**
+ * The RFC 6381 name of an H.264 stream, from the first sequence
+ * parameter set in its Annex B bytes: `avc1.` and the SPS's profile,
+ * constraint flags and level as hex, which is how ffmpeg's HLS muxer
+ * names one. Null when the bytes hold no SPS. The three bytes are read
+ * as they stand: an emulation prevention byte cannot fall among them,
+ * since one follows two zero bytes and `profile_idc` is never zero.
+ */
+export function h264CodecFromAnnexB(bytes: Uint8Array): string | null {
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (bytes[i] !== 0 || bytes[i + 1] !== 0 || bytes[i + 2] !== 1) continue
+    if ((bytes[i + 3] & 0x1f) !== 7) continue
+    if (i + 7 > bytes.length) return null
+    return `avc1.${Array.from(bytes.subarray(i + 4, i + 7), b => b.toString(16).padStart(2, '0')).join('')}`
+  }
+  return null
+}
+
+/**
+ * The master playlist for the atlas's one rung, written by the runner
+ * rather than kept from ffmpeg. ffmpeg's HLS muxer writes a rendition
+ * into the master only when it knows a bit rate for it, from the
+ * encoder's rate cap or the audio's: an uncapped CRF encode with no
+ * audio has neither, so on 4.4 and on 6.1 alike its master lists no
+ * rendition and names no codec. `BANDWIDTH` here is the peak segment
+ * bit rate measured from the files as RFC 8216bis defines it: the
+ * highest rate of any run of consecutive segments lasting half to one
+ * and a half times the target duration, so a short last segment that
+ * opens on a keyframe is judged with the one before it. The codec is
+ * read from the stream itself.
+ */
+export function atlasMasterPlaylist(args: {
+  /** The rung's variant playlist (`stream_0/playlist.m3u8`). */
+  variant: string
+  /** Bytes of each segment the variant names, by its URI. */
+  segmentBytes: (uri: string) => number
+  width: number
+  height: number
+  codec: string
+}): string {
+  const lines = args.variant.split(/\r?\n/)
+  const segments: { seconds: number; bytes: number }[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const extinf = /^#EXTINF:([0-9.]+)/.exec(lines[i])
+    if (!extinf) continue
+    const uri = (lines[i + 1] ?? '').trim()
+    const seconds = Number(extinf[1])
+    const bytes = uri && !uri.startsWith('#') ? args.segmentBytes(uri) : NaN
+    if (!(seconds > 0) || !(bytes > 0)) {
+      throw new Error(`the atlas variant playlist has a segment entry with no usable length or file at line ${i + 1}`)
+    }
+    segments.push({ seconds, bytes })
+  }
+  if (segments.length === 0) throw new Error('the atlas variant playlist lists no segments')
+  const target = Number(/^#EXT-X-TARGETDURATION:(\d+)/m.exec(args.variant)?.[1]) ||
+    Math.max(...segments.map(s => s.seconds))
+  let peak = 0
+  for (let i = 0; i < segments.length; i++) {
+    let bytes = 0
+    let seconds = 0
+    for (let j = i; j < segments.length; j++) {
+      bytes += segments[j].bytes
+      seconds += segments[j].seconds
+      if (seconds > 1.5 * target) break
+      if (seconds >= 0.5 * target) peak = Math.max(peak, (bytes * 8) / seconds)
+    }
+  }
+  if (peak === 0) {
+    // Shorter in all than half the target: the whole is the only run.
+    const bytes = segments.reduce((sum, s) => sum + s.bytes, 0)
+    const seconds = segments.reduce((sum, s) => sum + s.seconds, 0)
+    peak = (bytes * 8) / seconds
+  }
+  return buildMasterPlaylist([{
+    id: 'stream_0',
+    bandwidth: Math.ceil(peak),
+    width: args.width,
+    height: args.height,
+    codecs: args.codec,
+  }])
+}
+
+/**
+ * The start of the H.264 elementary stream in an MPEG-TS segment, as
+ * Annex B bytes: the payload of the first PES packet on the PID the
+ * program map names for stream type 0x1B, with its PES header taken
+ * off. Read here rather than by an ffmpeg muxer or parser, which a
+ * build can leave out. Empty when the segment has no H.264 stream.
+ */
+export function h264StartFromTs(ts: Uint8Array): Uint8Array {
+  const PACKET = 188
+  /** The payload of one packet, and whether a unit starts in it. */
+  const payloadOf = (at: number): { pid: number; start: boolean; payload: Uint8Array } | null => {
+    if (ts[at] !== 0x47) return null
+    const pid = ((ts[at + 1] & 0x1f) << 8) | ts[at + 2]
+    const control = (ts[at + 3] >> 4) & 3
+    if (!(control & 1)) return { pid, start: false, payload: new Uint8Array(0) }
+    const offset = 4 + (control & 2 ? 1 + ts[at + 4] : 0)
+    if (offset >= PACKET) return { pid, start: false, payload: new Uint8Array(0) }
+    return { pid, start: (ts[at + 1] & 0x40) !== 0, payload: ts.subarray(at + offset, at + PACKET) }
+  }
+  /** A PSI section's bytes, past its pointer field. */
+  const section = (payload: Uint8Array): Uint8Array => payload.subarray(1 + payload[0])
+
+  let pmtPid = -1
+  let videoPid = -1
+  const es: number[] = []
+  let collecting = false
+  for (let at = 0; at + PACKET <= ts.length; at += PACKET) {
+    const packet = payloadOf(at)
+    if (!packet) break
+    const { pid, start, payload } = packet
+    if (pid === 0 && start && pmtPid < 0) {
+      const pat = section(payload)
+      const end = Math.min(pat.length, 3 + (((pat[1] & 0x0f) << 8) | pat[2]) - 4)
+      for (let i = 8; i + 4 <= end; i += 4) {
+        if (((pat[i] << 8) | pat[i + 1]) !== 0) {
+          pmtPid = ((pat[i + 2] & 0x1f) << 8) | pat[i + 3]
+          break
+        }
+      }
+    } else if (pid === pmtPid && start && videoPid < 0) {
+      const pmt = section(payload)
+      const end = Math.min(pmt.length, 3 + (((pmt[1] & 0x0f) << 8) | pmt[2]) - 4)
+      for (let i = 12 + (((pmt[10] & 0x0f) << 8) | pmt[11]); i + 5 <= end; i += 5 + (((pmt[i + 3] & 0x0f) << 8) | pmt[i + 4])) {
+        if (pmt[i] === 0x1b) {
+          videoPid = ((pmt[i + 1] & 0x1f) << 8) | pmt[i + 2]
+          break
+        }
+      }
+    } else if (pid === videoPid && videoPid >= 0) {
+      if (start) {
+        if (collecting) break
+        collecting = true
+        // 00 00 01, stream id, length (2), flags (2), header length.
+        es.push(...payload.subarray(9 + payload[8]))
+      } else if (collecting) {
+        es.push(...payload)
+      }
+      // The parameter sets come first in an access unit; a few
+      // kilobytes always reach past them.
+      if (es.length >= 4096) break
+    }
+  }
+  return new Uint8Array(es)
+}
+
+/** Write the atlas's master playlist into the bundle and answer the
+ *  codec it names. */
+export function writeAtlasMaster(outputDir: string, plan: Pick<AtlasEncodePlan, 'width' | 'height'>): string {
+  const variantDir = join(outputDir, 'stream_0')
+  const variant = readFileSync(join(variantDir, 'playlist.m3u8'), 'utf-8')
+  const first = variant.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#'))
+  if (!first) throw new Error('the atlas variant playlist lists no segments')
+  const codec = h264CodecFromAnnexB(h264StartFromTs(readFileSync(join(variantDir, first))))
+  if (!codec) throw new Error(`the atlas's first segment (${first}) holds no H.264 sequence parameter set`)
+  writeFileSync(
+    join(outputDir, 'master.m3u8'),
+    atlasMasterPlaylist({
+      variant,
+      segmentBytes: uri => statSync(join(variantDir, uri)).size,
+      width: plan.width,
+      height: plan.height,
+      codec,
+    }),
+  )
+  return codec
 }
 
 /**
@@ -1017,6 +1629,145 @@ async function runFramesIncremental(
   return true
 }
 
+/**
+ * The volume atlas path (`--target=volume`), start to finish: plan the
+ * encode from the row, fetch and verify the frames from the atlas's own
+ * store, check every frame is a grayscale PNG of the layout's frame,
+ * encode the one rung, probe it for its length and keyframes, upload it
+ * to the upload's own prefix, and report the codec and the plan to
+ * `transcode-complete`, which writes `volume_ref` and `volume_codec`.
+ * Returns the exit code.
+ */
+async function runVolumeAtlas(
+  args: Extract<Args, { sourceKind: 'frames' }>,
+  r2Config: R2UploadConfig,
+  serverEnv: ServerEnv,
+  outputDir: string,
+): Promise<number> {
+  // 1. Plan from the row before anything is downloaded: a dataset that
+  //    does not take this atlas should not cost a multi-GB fetch.
+  let settings: VolumeSettings
+  try {
+    settings = await fetchVolumeSettings(serverEnv, args.datasetId)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    return 8
+  }
+  let plan: AtlasEncodePlan
+  {
+    const planned = planAtlasEncode({
+      volumeLayout: settings.volumeLayout,
+      playbackFps: settings.playbackFps,
+      atlasFrames: args.frameCount,
+      // The companion's length is the server's to check (it alone knows
+      // where the companion came from); it checked at mint and dispatch
+      // and checks again when the encode is reported.
+      companionFrames: null,
+    })
+    if (!planned.ok) {
+      for (const p of planned.problems) console.error(`error: ${p.field}: ${p.message}`)
+      return 7
+    }
+    plan = planned.plan
+  }
+  console.error(
+    `[transcode] atlas ${plan.width}x${plan.height}, ${plan.framesPerStep} frame(s) a timestep, ` +
+      `${plan.timesteps} timesteps at ${plan.playbackFps}/s: input ${plan.inputFps} fps, each frame held ` +
+      `${plan.heldCopies}, ${plan.keyframeInterval ? `a keyframe every ${plan.keyframeInterval} frames` : 'no forced keyframes'}`,
+  )
+
+  // 2. Frames: the manifest, then every frame against its digest, from
+  //    the atlas's store, then every frame's PNG header.
+  const framesDir = join(args.workdir, 'frames')
+  mkdirSync(framesDir, { recursive: true })
+  try {
+    const manifest = await verifySourceFilenamesBlob(r2Config, args)
+    await downloadFrames(r2Config, framesDir, args, manifest, volumeFrameKey)
+    await checkAtlasFrames(framesDir, args.frameCount, plan)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    return 6
+  }
+
+  // 3. Encode the one rung, then probe it and decode it back.
+  const ffmpegBin = args.ffmpegBin ?? 'ffmpeg'
+  let codec: string
+  try {
+    const rendition = volumeAtlasRendition(plan, plan.keyframeInterval)
+    const encodeStart = Date.now()
+    const encoded = await encodeHls({
+      inputPath: join(framesDir, `%05d.${VOLUME_ATLAS_EXTENSION}`),
+      outputDir,
+      ffmpegBin: args.ffmpegBin ?? undefined,
+      onProgress: line => process.stderr.write(`[ffmpeg] ${line}\n`),
+      // As a ratio, 30 over the held copies: exactly `inputFps`, where a
+      // decimal such as 0.1 × 3 would reach ffmpeg as 0.30000000000000004
+      // and be rounded to a rational that holds a frame once too often.
+      inputArgs: ['-framerate', `${OUTPUT_FRAME_RATE}/${plan.heldCopies}`],
+      hasAudio: false,
+      dataEncoded: true,
+      segmentSeconds: segmentSecondsFor(rendition),
+      renditions: [rendition],
+    })
+    const seconds = (args.frameCount * plan.heldCopies) / OUTPUT_FRAME_RATE
+    console.error(
+      `[transcode] atlas encode done in ${Date.now() - encodeStart} ms: ${encoded.files.length} files, ` +
+        `mean ${Math.round((encoded.outputBytes * 8) / seconds / 1000)} kbps (CRF ${rendition.crf}, uncapped)`,
+    )
+    const playlist = join(outputDir, 'stream_0', 'playlist.m3u8')
+    const packetProblem = atlasEncodeProblem(await probePackets(playlist, ffprobeBeside(args.ffmpegBin)), plan, args.frameCount)
+    if (packetProblem) throw new Error(`atlas encode is not the one planned: ${packetProblem}`)
+    const decodeStart = Date.now()
+    const { problem, fidelity } = await checkAtlasDecode({ framesDir, frameCount: args.frameCount, playlist, plan, ffmpegBin })
+    console.error(
+      `[transcode] atlas decoded back in ${Date.now() - decodeStart} ms over ${fidelity.copies} copies: ` +
+        `mean error ${fidelity.meanAbsError.toFixed(3)} codes, ${(fidelity.fracOverOne * 100).toFixed(2)}% of texels ` +
+        `more than a code off (${(fidelity.smokeOverOne * 100).toFixed(2)}% of smoke texels), ` +
+        `${(fidelity.fracOverTwo * 100).toFixed(2)}% more than two, worst ${fidelity.maxError}, ` +
+        `worst copy ${fidelity.worstCopyMae.toFixed(3)}`,
+    )
+    if (problem) throw new Error(`atlas does not decode to its frames: ${problem}`)
+    if (fidelity.smokeOverOne > PHASE0_SMOKE_OVER_ONE) {
+      console.error(
+        `::warning::${(fidelity.smokeOverOne * 100).toFixed(1)}% of smoke texels decode more than a code off, ` +
+          'more than Phase 0 measured at CRF 12 (one in seventeen). See docs/VOLUMETRIC_PHASE4_PLAN.md §As built (4b-2).',
+      )
+    }
+    codec = writeAtlasMaster(outputDir, plan)
+    console.error(`[transcode] atlas master playlist written: ${codec}`)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    return 3
+  }
+
+  // 4. Upload to the upload's own prefix, beside no other bundle.
+  const bundlePrefix = `videos/${args.datasetId}/${args.uploadId}`
+  try {
+    console.error(`[transcode] uploading atlas → r2://${bundlePrefix}/`)
+    const uploaded = await uploadHlsBundle(r2Config, outputDir, bundlePrefix, {
+      onProgress: info => console.error(`[r2] PUT ${info.key} (${info.bytes} B; ${info.done}/${info.total})`),
+    })
+    console.error(`[transcode] atlas upload done; ${uploaded.totalBytes} bytes total`)
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    return 4
+  }
+
+  // 5. Report. The server builds `volume_ref` from the route's ids and
+  //    refuses the encode if the row no longer asks for this plan.
+  try {
+    await postTranscodeComplete(serverEnv, args.datasetId, args.uploadId, args.sourceDigest, {
+      codec,
+      encoded: atlasEncodedAs(plan),
+    })
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`)
+    return 5
+  }
+  console.error(`[transcode] done: volume_ref set, codec ${codec}`)
+  return 0
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
   const parsedArgs = parseArgs(argv)
@@ -1047,6 +1798,25 @@ async function main(): Promise<number> {
   mkdirSync(args.workdir, { recursive: true })
   const outputDir = join(args.workdir, 'hls')
   mkdirSync(outputDir, { recursive: true })
+
+  if (args.sourceKind === 'frames' && args.volume) {
+    // Stays non-zero if the path throws rather than returning a code.
+    let exitCode = 1
+    try {
+      exitCode = await runVolumeAtlas(args, r2Config, serverEnv, outputDir)
+    } finally {
+      if (exitCode === 0 || args.cleanupOnFailure) {
+        try {
+          rmSync(args.workdir, { recursive: true, force: true })
+        } catch {
+          /* best-effort */
+        }
+      } else {
+        console.error(`[transcode] keeping workdir at ${args.workdir} for post-mortem`)
+      }
+    }
+    return exitCode
+  }
 
   let exitCode = 0
   let ffmpegInputPath: string

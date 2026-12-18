@@ -30,8 +30,28 @@ on:
 # workflow finishes) — cancelling the older run avoids two
 # encoders racing to land bundles at different per-upload R2
 # prefixes. Different datasets transcode in parallel.
+#
+# A 3D volume's atlas (`kind: volume`) runs in a group of its own
+# upload: it is a separate stream from the companion video, uploaded
+# and encoded on its own, and the companion's lock does not cover it.
+# Sharing the companion's group would let a companion upload cancel an
+# atlas encode mid-run (and the reverse).
+#
+# Two atlas uploads of one dataset do not share a group either, and so
+# never cancel each other. A run cancelled while still queued runs no
+# step at all, not even the failure report below, so it would leave its
+# upload claimed: if that was the newer upload (dispatches can arrive
+# out of mint order), the older one's encode would then be refused as
+# superseded by an upload that never encodes. Instead each runs, and
+# the server lands only the newest-minted dispatched atlas; an older
+# run's encode is refused when it reports, which costs no correctness
+# but costs a runner and leaves that run's bundle in R2 with nothing
+# naming it (docs/VOLUMETRIC_PHASE4_PLAN.md, As built (4b-2)). Within
+# one upload's group, a second dispatch (a claim put back and taken
+# again) cancels the first, whose failure report carries the old
+# claim's time and so changes nothing.
 concurrency:
-  group: transcode-hls-${{ github.event.client_payload.dataset_id }}
+  group: transcode-hls-${{ github.event.client_payload.kind == 'volume' && format('volume-{0}-{1}', github.event.client_payload.dataset_id, github.event.client_payload.upload_id) || github.event.client_payload.dataset_id }}
   cancel-in-progress: true
 
 # Lock the GITHUB_TOKEN to the minimum the workflow needs. The
@@ -74,6 +94,7 @@ jobs:
           PAYLOAD_SOURCE_DIGEST: ${{ github.event.client_payload.source_digest }}
           PAYLOAD_FRAME_COUNT: ${{ github.event.client_payload.frame_count }}
           PAYLOAD_EXTENSION: ${{ github.event.client_payload.extension }}
+          PAYLOAD_CLAIMED_AT: ${{ github.event.client_payload.claimed_at }}
         run: |
           set -e
           # Default `kind` to `video` so legacy dispatches that
@@ -96,18 +117,25 @@ jobs:
               echo "::error::client_payload.source_key is missing for kind=video"
               exit 1
             fi
-          elif [ "$PAYLOAD_KIND" = "frames" ]; then
+          elif [ "$PAYLOAD_KIND" = "frames" ] || [ "$PAYLOAD_KIND" = "volume" ]; then
             if [ -z "$PAYLOAD_FRAME_COUNT" ]; then
-              echo "::error::client_payload.frame_count is missing for kind=frames"
+              echo "::error::client_payload.frame_count is missing for kind=$PAYLOAD_KIND"
               exit 1
             fi
             if [ -z "$PAYLOAD_EXTENSION" ]; then
-              echo "::error::client_payload.extension is missing for kind=frames"
+              echo "::error::client_payload.extension is missing for kind=$PAYLOAD_KIND"
+              exit 1
+            fi
+            # An atlas dispatch carries the claim it was made under, which
+            # the failure report sends back. Optional, for a dispatch made
+            # before the field; checked here since it reaches an argv.
+            if [ -n "$PAYLOAD_CLAIMED_AT" ] && ! [[ "$PAYLOAD_CLAIMED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]; then
+              echo "::error::client_payload.claimed_at is not an ISO timestamp"
               exit 1
             fi
           else
             # %q, so a newline in the value cannot start a workflow command.
-            echo "::error::client_payload.kind must be 'video' or 'frames' (got $(printf '%q' "$PAYLOAD_KIND"))"
+            echo "::error::client_payload.kind must be 'video', 'frames' or 'volume' (got $(printf '%q' "$PAYLOAD_KIND"))"
             exit 1
           fi
 
@@ -182,9 +210,22 @@ jobs:
           # Two argv shapes: the legacy MP4 path passes
           # --source-key; the image-sequence path (Phase 3pf)
           # passes --source-kind=frames + --frame-count +
-          # --frame-extension. The runner's parseArgs validates
-          # whichever set arrived.
-          if [ "$PAYLOAD_KIND" = "frames" ]; then
+          # --frame-extension. A volume atlas (`kind: volume`) is the
+          # image-sequence shape plus --target=volume, which encodes
+          # the atlas and posts it as the row's volume_ref rather than
+          # its data_ref. The runner's parseArgs validates whichever
+          # set arrived.
+          if [ "$PAYLOAD_KIND" = "volume" ]; then
+            npx tsx cli/transcode-from-dispatch.ts \
+              --dataset-id="$PAYLOAD_DATASET_ID" \
+              --upload-id="$PAYLOAD_UPLOAD_ID" \
+              --source-kind=frames \
+              --target=volume \
+              --frame-count="$PAYLOAD_FRAME_COUNT" \
+              --frame-extension="$PAYLOAD_EXTENSION" \
+              --source-digest="$PAYLOAD_SOURCE_DIGEST" \
+              --cleanup-on-failure
+          elif [ "$PAYLOAD_KIND" = "frames" ]; then
             npx tsx cli/transcode-from-dispatch.ts \
               --dataset-id="$PAYLOAD_DATASET_ID" \
               --upload-id="$PAYLOAD_UPLOAD_ID" \
@@ -222,6 +263,9 @@ jobs:
       # `transcode-complete`. `failure() || cancelled()` covers both and
       # never fires on success. The server leaves `data_ref` on the
       # prior good bundle and is idempotent, so this is safe to run.
+      # For a volume atlas the same call marks the atlas upload failed
+      # and leaves `volume_ref` on the prior good atlas; the atlas never
+      # held the companion's lock, so there is no lock to release.
       # Not when validation rejected the payload, as zyra-run.yml does:
       # the node never sent those ids. `--no-install`, so this step never
       # fetches the registry's latest tsx into a step holding the Access
@@ -234,11 +278,13 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           PAYLOAD_DATASET_ID: ${{ github.event.client_payload.dataset_id }}
           PAYLOAD_UPLOAD_ID: ${{ github.event.client_payload.upload_id }}
+          PAYLOAD_CLAIMED_AT: ${{ github.event.client_payload.claimed_at }}
         run: |
           set -euo pipefail
           npx --no-install tsx cli/report-transcode-failure.ts \
             --dataset-id="$PAYLOAD_DATASET_ID" \
             --upload-id="$PAYLOAD_UPLOAD_ID" \
+            --claimed-at="${PAYLOAD_CLAIMED_AT:-}" \
             --error-summary="Transcode failed or timed out in GitHub Actions run ${{ github.run_id }} — see the Actions log."
 
       - name: Summarise outcome
