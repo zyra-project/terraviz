@@ -1,7 +1,9 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
 **Status: draft for review; open question 1 decided; 4a built** (the
-wire contract, §As built (4a)); the rest is not built. It
+wire contract, §As built (4a)); **4b's first step built** (the
+publisher API's volume fields and checks, §As built (4b-1)); the rest
+is not built. It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
@@ -11,7 +13,7 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-18 (4a built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-18 (4a and 4b-1 built; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
@@ -38,7 +40,8 @@ order, scope per step, gates, and three questions the order raises.
 | Pass on the globe, controls, chip, tilt, terrain lift, readout | Built (2c–2f) | `volumePass.ts`, `volumeControlsUI.ts`, `volumeView.ts` |
 | Offline atlas production (HRRR, heights, packing, encode) | A spike script, not a pipeline | `scripts/volume-spike/` |
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
-| Publish path for an atlas asset | Not built | — |
+| Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
+| Atlas upload, transcode, portal | Not built (4b-2, 4b-3) | — |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
@@ -219,6 +222,144 @@ where a later sub-phase will read it:
 **Gate:** a publish of the Phase 0 spike's atlas through the real API
 on a preview deploy, read back through the catalog, draws the same
 volume the fixture path draws, and each refusal above has a test.
+
+4b is three PRs, in this order, since each later one reads the one
+before: **4b-1** the publisher API's fields and checks, which the
+other two write through; **4b-2** the atlas asset (upload and the
+transcode's three additions); **4b-3** the portal's volume plan and
+checklist. The gate is 4b's as a whole: 4b-1 alone is enough to
+publish a hand-uploaded atlas with `url:` or `r2:` and read it back,
+which is how the gate's preview deploy can start before 4b-2 lands.
+
+#### As built (4b-1)
+
+The publisher API takes the four columns 4a added, as JSON strings
+the way `color_scale` is sent, and refuses at write and at publish
+what the serializer would withhold on read. Departures and additions:
+
+- **Two stages, not one.** Each field is checked on its own at every
+  write, drafts included (`validateVolumeFields`): its type, its cap
+  (the layout and the volume's scale at 16,384 characters as written,
+  the layout again as it will be served, and `volume_ref` at 1,024
+  characters, well inside the 2,048 a reader's `isAtlasLink` takes),
+  and that it parses. The four *together* are checked against the row
+  only when it goes live: at publish, and on an edit to a published,
+  unretracted dataset that **changes** a volume column or a field the
+  rules read (the box, `playback_fps`, the body, the format, the
+  encoding and the companion's scale). A draft is a place to build a
+  volume a field at a time, so a half-written one is not refused there;
+  at publish each missing column is `required`. On a live dataset a new
+  box and the layout packed over it go in one request.
+- **Changing, not naming.** The portal re-sends `format` and
+  `playback_fps` on every save, so a check keyed on the fields a body
+  names would refuse a title edit whenever the stored volume had
+  stopped passing (an R2 origin unbound since, a rule tightened since),
+  with errors on fields the form has no input for. The check runs only
+  when a value moves (`volumeRuleChanged`), as `validateAssetRef` keeps
+  a stricter rule from blocking unrelated edits.
+- **The publish check is the serializer's own.** The serializer's
+  inspection is exported as `inspectVolume`, which says *why* it
+  would withhold a volume, and `volumePublishErrors` turns each reason
+  into an error on the field to fix (`scale_not_from_zero`,
+  `unresolved`, `volume_companion` on `format` or `render_encoding`,
+  `volume_box`, `volume_body`, `volume_timing`), and an `r2:` atlas
+  the node cannot place at all into `unconfigured`, the node's to fix
+  rather than the publisher's. A test runs seven accepted variants
+  through both, so the property is pinned in the accepted direction
+  for those; each refusal has its own test.
+- **Guarded on what was judged, both ways.** A write naming a rule
+  field holds every column the rules read (and, for an edit, the row's
+  publication) when the row or the write has a volume, and that the
+  four are still empty when neither does. The second guard is the one
+  review found missing: a draft's edit is not checked, so without it a
+  volume written between a publish's read and its write went live
+  unchecked, and one written between a live edit's read and its write
+  was left beside a box or rate it was never checked against. Either
+  now answers 409 `concurrent_update` on `volume`, asked before the
+  metadata guard's own 409, which shares the box and the format. A
+  publish's guard leaves out the publication, which it sets itself.
+  The volume guard drops the columns the metadata guard already holds,
+  since D1 takes at most 100 binds a statement and a full form save of
+  a live volume came to 93; a test holds every statement of one to 100.
+- **The mixing-ratio rule reads the units string.** A `value`
+  volume's scale `units` is refused when it is per mass of air: a
+  mass per mass (`µg kg-1`, `kg/kg`, `kg kg**-1`), another amount per
+  mass (`mol kg-1`, a bare `kg-1`), an amount per amount
+  (`mol mol-1`), or a parts-per notation (`ppb`, `ppmv`)
+  (`isMixingRatioUnit`, `volumeUnitsProblem` in `volume-wire.ts`). A
+  spelling it cannot read in full (`# kg-1`) passes rather than being
+  refused on a guess, and absent units pass. `ppt`, parts per thousand
+  or per trillion, is refused either way, since both are per mass or
+  amount of air. The rule is the publish API's only: a reader cannot
+  convert the field, so refusing there would only hide a volume
+  another node chose to serve. **For a science reviewer:** whether the
+  per-mass rule should reach further (a number concentration per
+  standard volume, say) is a call this build did not make.
+- **Refusals the plan did not list.** A codec family the client does
+  not decode (anything but H.264 and HEVC) is refused at write, though
+  the serializer serves one on purpose for peers; a node should not
+  accept a volume its own viewers could never draw. A layout member
+  the parser would drop as malformed (`surfaceTile`, `pressure`,
+  `nearSurface`, `defaultExaggeration`) is refused on its own path,
+  since the volume would otherwise publish without what its producer
+  sent. And a `url:` atlas with a user name or password is refused,
+  though a reader takes one: it names one host and loads from another.
+  `http:` stays allowed, as for every other ref.
+- **The atlas ref is `r2:` or `url:` and names an `.m3u8`.** A
+  `vimeo:` or `stream:` ref delivers an ABR ladder, and a different
+  rung moves every tile.
+- **A node without 0063 keeps working.** No volume column is named in
+  SQL unless a body writes a value; a clear sent to such a node asks
+  nothing of it, and a value answers 503 `migration_missing`, as a
+  notice does without 0062. A test drops the four columns and runs
+  create, a form save, a clear and publish against that schema.
+- **The feed pages by size as well as count.** A page stops at
+  `FEED_PAGE_MAX_BYTES` (3 MiB) of records, each weighed as its JSON
+  (a tombstone or held row by its id), always carrying at least one
+  row and setting `has_more` when it stops early. 250 rows at both
+  16 KB caps now come out as several pages under the subscriber's
+  4 MiB body limit instead of one page it refuses. A page shorter than
+  the limit with `has_more` true was already legal (the protocol bounds
+  a page by `limit` from above only, and a reader keeps asking while
+  `has_more` is true), so no reader changes; `docs/protocol/README.md`
+  now says so outright, and that a node may cut a page at any size. A
+  full sync takes more pages, which the reference subscriber already
+  carries across pulls.
+- **CORS needs no change here.** The bucket's read rule
+  (`scripts/lib/setup/r2-config.ts`, applied by `npm run setup`)
+  already admits GET and HEAD with any request header and exposes
+  `Content-Range` to the node's own site, `localhost` in dev and the
+  Tauri webviews, which is what an `r2:` atlas needs, as its data-
+  encoded companion already does. What it does not cover is the same
+  as for every companion today: a `url:` atlas on another host serves
+  its own headers (`VOLUME.md` §The atlas), and a peer's atlas is read
+  under the peer's bucket rule, which admits the peer's origins, not
+  a subscriber's. Federated playback of data-encoded video is a gap
+  for both and is not 4b's to close.
+- **For 4b-3:** the publisher GET returns the four columns as stored,
+  like `color_scale`, but neither the atlas's resolved link nor whether
+  the volume would pass. The portal's checklist needs the second, so
+  4b-3 adds `volume_url` and `volume_errors` (the check's answer for
+  the row) to that response, both additive.
+- **Not in 4b-1:** the companion and the atlas sharing a duration (a
+  check on the uploaded assets, so 4b-2's), the transcode, and the
+  portal. `datasets` stays at 83 columns: 4b-1 adds none.
+- **Found in review, not 4b's:** a contributor who may edit but not
+  publish can edit a dataset they own after it is published, and the
+  edit goes live at once; with a volume that now includes the atlas
+  every 3D reader fetches. `r2:` refs are not held to the dataset's own
+  prefix either, as `data_ref`'s are not. Both predate this work.
+- **Pins.** `volume-publish.test.ts` refuses each malformed field on
+  create and on update, each whole-volume fault at publish and on a
+  live edit, and four races (a publish and an edit landing mid-check,
+  a volume written under a publish or an edit of a row without one,
+  and a form save racing a codec change); takes a form save of a live
+  volume whose stored atlas no longer resolves; holds a full form save
+  to 100 binds; and runs without 0063. `volume-wire.test.ts` pins the
+  unit reader, including linear time on an unclosed parenthesis;
+  `federation-feed.test.ts` pins the byte budget, including the weight
+  of a tombstone's id, a cut between rows that share a time, and 250
+  rows of about 36 KB cut under the subscriber's limit.
 
 ### 4c — producer
 

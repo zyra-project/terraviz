@@ -51,6 +51,17 @@ export const FEED_MAX_LIMIT = 250
 /** How far behind now the scan stops, so a late-committing write
  *  stamped a little earlier is still ahead of the cursor. */
 export const FEED_SETTLE_SECONDS = 30
+/**
+ * The most a page's records may weigh, as UTF-8 JSON, before the page
+ * is cut short. A page is also bounded by its row count, which was
+ * enough while a row was a few kilobytes; a volume (Phase 4a) can add
+ * 32 KB to one, its layout and its scale at their caps, so 250 such
+ * rows would pass a subscriber's 4 MiB page limit
+ * (`federation-subscriber.ts`, `PULL_MAX_BODY_BYTES`) and every pull
+ * of that page would fail. Three quarters of it leaves the envelope,
+ * the id lists and a peer's own limit room.
+ */
+export const FEED_PAGE_MAX_BYTES = 3 * 1024 * 1024
 
 const CURSOR_PREFIX = 'v1.'
 const MAX_CURSOR_LENGTH = 512
@@ -201,6 +212,15 @@ export interface BuildFeedPageOptions {
   limit: number
   nowMs: number
   serialize: FeedSerializer
+  /** {@link FEED_PAGE_MAX_BYTES} unless a test says otherwise. */
+  maxBytes?: number
+}
+
+/** UTF-8 bytes of a value as JSON, which is what the page's records
+ *  weigh on the wire: the signed text is canonical JSON, which writes
+ *  every member as `JSON.stringify` does, only in another order. */
+function jsonBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength
 }
 
 export async function buildFeedPage(
@@ -209,24 +229,52 @@ export async function buildFeedPage(
 ): Promise<FederationFeedBody> {
   const until = new Date(opts.nowMs - FEED_SETTLE_SECONDS * 1000).toISOString()
   const rows = await store.listFederatedRows({ nodeId: opts.identity.node_id, after: opts.after, until, limit: opts.limit + 1 })
-  const hasMore = rows.length > opts.limit
-  const page = rows.slice(0, opts.limit)
+  const listed = rows.slice(0, opts.limit)
 
-  const visible = page.filter(r => r.visible).map(r => r.row)
+  const visible = listed.filter(r => r.visible).map(r => r.row)
   const decorations = await store.getDecorations(visible.map(r => r.id))
+  const maxBytes = opts.maxBytes ?? FEED_PAGE_MAX_BYTES
   const datasets: WireDataset[] = []
   const held: string[] = []
+  const tombstones: string[] = []
   let failure = ''
-  for (const row of visible) {
-    try {
-      datasets.push(opts.serialize(row, decorations.get(row.id)!, opts.identity))
-    } catch (error) {
-      held.push(row.id)
-      // The error's name, not its message: a parse error's message can
-      // quote the stored value it failed on.
-      failure ||= error instanceof Error ? error.name : 'UnknownError'
+  // Rows are taken in feed order until the next would take the page's
+  // records past `maxBytes`; the page then ends there, says it has more,
+  // and its cursor sits on the last row it carries, so the next pull
+  // starts with the row left out. The first row is always taken, or a
+  // row heavier than the budget would hold the feed at it for good. No
+  // row comes near it today (a volume adds about 50 KB served); one
+  // past the subscriber's 1 MiB per-row limit would fail its page
+  // there, without its id, which is the subscriber's existing rule and
+  // not this budget's.
+  let bytes = 0
+  let taken = 0
+  for (const entry of listed) {
+    let record: WireDataset | null = null
+    let error = ''
+    if (entry.visible) {
+      try {
+        record = opts.serialize(entry.row, decorations.get(entry.row.id)!, opts.identity)
+      } catch (thrown) {
+        // The error's name, not its message: a parse error's message can
+        // quote the stored value it failed on.
+        error = thrown instanceof Error ? thrown.name : 'UnknownError'
+      }
+    }
+    // A tombstone or a held row goes out as its id alone.
+    const weight = jsonBytes(record ?? entry.row.id)
+    if (taken > 0 && bytes + weight > maxBytes) break
+    bytes += weight
+    taken++
+    if (!entry.visible) tombstones.push(entry.row.id)
+    else if (record) datasets.push(record)
+    else {
+      held.push(entry.row.id)
+      failure ||= error
     }
   }
+  const page = listed.slice(0, taken)
+  const hasMore = rows.length > opts.limit || taken < listed.length
   // Every row that cannot be serialized is held, however many there are
   // on the page, and the page still advances past them. Refusing a page
   // instead was tried, and any rule for when to refuse trades a stall
@@ -245,8 +293,6 @@ export async function buildFeedPage(
       failure,
     )
   }
-  const tombstones = page.filter(r => !r.visible).map(r => r.row.id)
-
   const last = page.length > 0 ? page[page.length - 1].row : null
   let next: FeedPosition
   if (hasMore || (last && last.updated_at >= until)) {

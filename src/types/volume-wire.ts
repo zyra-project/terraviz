@@ -10,8 +10,9 @@
  *
  * Shared by the serializer (`functions/`), which builds the object from
  * a row's columns, and the app's inbound copy (`dataService`), which
- * parses it back. Later, the publish API's checks (Phase 4b) use the
- * same row rules, so nothing a node accepts is withheld when it is read.
+ * parses it back. The publish API's checks (`volume-publish.ts`, Phase
+ * 4b) use the same row rules, so nothing a node accepts is withheld when
+ * it is read.
  *
  * **Open on the wire, closed in the parser.** `version` crosses as a
  * number and every kind (`projection`, `verticalDatum`, `heightSource`,
@@ -253,7 +254,8 @@ function isEarth(body: unknown): boolean {
  *   (`volumeHeldCopies`).
  *
  * The serializer withholds the volume on any of them, the app's inbound
- * copy refuses it, and the publish API (Phase 4b) refuses the write.
+ * copy refuses it, and the publish API refuses the write
+ * (`volume-publish.ts`).
  */
 export function volumeRowProblem(layout: VolumeLayout, row: VolumeRowFacts): VolumeRowProblem | null {
   if (typeof row.format !== 'string' || !row.format.startsWith('video/') || row.renderEncoding !== RENDER_ENCODING_DATA_LUMA) {
@@ -288,6 +290,100 @@ export function volumeScaleProblem(layout: Pick<VolumeLayout, 'extinction'>, sca
   // An inverted scale would draw its smallest values the most opaque.
   if (!(scale.vmax > 0)) return `a volume whose opacity follows its value needs a scale rising from 0, not to ${scale.vmax}`
   return null
+}
+
+// --- the units (publish only) ---------------------------------------------------
+
+/** A mass, as `toDisplayUnits` reads one: the gram under any SI prefix
+ *  (`kg` is kilo + gram), `u` for micro included, as ASCII pipelines
+ *  write it. */
+const MASS_TOKEN_RE = /^(?:da|[QRYZEPTGMkhdcmuµμnpfazyrq])?g$/
+/** An amount of substance: the mole under any SI prefix. */
+const MOLE_TOKEN_RE = /^(?:da|[QRYZEPTGMkhdcmuµμnpfazyrq])?mol$/
+/** One factor: a symbol and an optional integer exponent. */
+const FACTOR_RE = /^([A-Za-zµμ]+)(-?\d+)?$/
+/** The parts-per notations, by volume (`v`), by mass (`m`) or bare. */
+const PARTS_PER_RE = /^pp[mbtq][vm]?$/
+
+/** Longest unit string read; a longer one is no unit a model writes. */
+const UNITS_MAX_READ = 128
+
+/**
+ * Whether a unit string is a mixing ratio, an amount per mass of air
+ * rather than per volume: a mass per mass (`µg kg-1`, `ug/kg`,
+ * `kg kg**-1`, `g/kg`), an amount of substance per mass (`mol kg-1`)
+ * or per amount (`mol mol-1`), a bare per mass (`kg-1`, a number per
+ * kilogram), or a parts-per notation (`ppb`, `ppmv`). Each over-draws
+ * aloft as air thins, so none is what a `value` volume's opacity needs
+ * (`volumeUnitsProblem`).
+ *
+ * Reads the spellings model files and sidecars use: factors separated
+ * by spaces, `·`, `*` or `.`, an optional `/` before the denominator,
+ * exponents as `-1`, `^-1`, `**-1` or `⁻¹`, and a parenthetical such as
+ * `(dry air)` ignored. A string it cannot read in full is not one, so
+ * an unusual spelling (`# kg-1`, `ppt`'s thousand or trillion aside)
+ * passes rather than being refused on a guess.
+ */
+export function isMixingRatioUnit(units: string): boolean {
+  if (units.length > UNITS_MAX_READ) return false
+  const text = units
+    .replace(/\([^()]*\)/g, ' ')
+    .replace(/⁻/g, '-')
+    .replace(/[¹²³]/g, d => String('¹²³'.indexOf(d) + 1))
+    .replace(/\*\*|\^/g, '')
+    .trim()
+  if (PARTS_PER_RE.test(text.toLowerCase())) return true
+  const slash = text.indexOf('/')
+  if (slash !== text.lastIndexOf('/')) return false
+  const parts = slash < 0 ? [text] : [text.slice(0, slash), text.slice(slash + 1)]
+  let mass = 0
+  let mole = 0
+  let up = false
+  let down = false
+  let perMass = false
+  for (let p = 0; p < parts.length; p++) {
+    const factors = parts[p].split(/[\s·*.]+/).filter(f => f !== '')
+    if (factors.length === 0) return false
+    for (const factor of factors) {
+      const match = FACTOR_RE.exec(factor)
+      if (!match) return false
+      const exponent = (match[2] === undefined ? 1 : Number(match[2])) * (p === 0 ? 1 : -1)
+      if (exponent === 0) continue
+      if (MASS_TOKEN_RE.test(match[1])) {
+        mass += exponent
+        if (exponent < 0) perMass = true
+      } else if (MOLE_TOKEN_RE.test(match[1])) mole += exponent
+      else return false
+      if (exponent > 0) up = true
+      else down = true
+    }
+  }
+  // Per mass of air (whatever is over it), or an amount over an amount.
+  return perMass || (up && down && mass === 0 && mole === 0)
+}
+
+/**
+ * Why a volume's units cannot be published, or `null`. A `value`
+ * volume's opacity is its amount along the line of sight, so its value
+ * must be an amount per volume of air (a concentration in µg m⁻³). A
+ * mixing ratio is per mass of air, and air thins with height, so the
+ * same ratio aloft is less smoke: drawn as it stands, it over-draws a
+ * plume by about 2× at 6 km and 4× at 12 km
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` §Integration). A `palette` volume's
+ * opacity is the palette's, so its units are free.
+ *
+ * The publish API's rule, not a reader's: a reader cannot convert the
+ * field, and refusing it there would only hide a volume another node
+ * chose to serve. Absent units pass, since nothing says they are wrong.
+ */
+export function volumeUnitsProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'units'>): string | null {
+  if (layout.extinction === 'palette') return null
+  if (typeof scale.units !== 'string' || !isMixingRatioUnit(scale.units)) return null
+  // Quoted and bounded, so a stored value cannot inject lines or escape
+  // sequences into a terminal that prints the message.
+  const shown = JSON.stringify(scale.units.slice(0, 64))
+  return `a volume whose opacity follows its value needs an amount per volume of air (µg m-3), not a mixing ratio (${shown}); ` +
+    "convert it with the air's density, or say extinction: 'palette' if the field is not an amount"
 }
 
 // --- the atlas link ------------------------------------------------------------

@@ -6,6 +6,7 @@ import { isEarthBody } from '../services/datasetOverlayOptions'
 import { parseVolumeLayout } from './volume-layout'
 import {
   isAtlasLink,
+  isMixingRatioUnit,
   isVolumeCodecString,
   parseWireVolume,
   VOLUME_ATLAS_LINK_MAX_CHARS,
@@ -13,6 +14,7 @@ import {
   volumeHeldCopies,
   volumeRowProblem,
   volumeScaleProblem,
+  volumeUnitsProblem,
   type VolumeRowFacts,
   type WireVolume,
 } from './volume-wire'
@@ -154,6 +156,48 @@ describe('volumeRowProblem', () => {
 describe('volumeScaleProblem', () => {
   it('is the one the march uses', () => {
     expect(marchScaleProblem).toBe(volumeScaleProblem)
+  })
+})
+
+describe('isMixingRatioUnit', () => {
+  it.each([
+    'kg/kg', 'kg kg-1', 'kg kg^-1', 'kg kg**-1', 'kg.kg-1', 'kg·kg-1', 'µg/kg', 'μg kg⁻¹', 'ug/kg',
+    'ug kg-1', 'g/kg', 'mg kg-1', 'kg/kg (dry air)', '  µg kg-1  ', 'mol/mol', 'mol mol-1', 'umol/mol',
+    'ppb', 'ppbv', 'ppmv', 'PPM', 'pptv', 'kg2 kg-2', 'mol kg-1', 'mol/kg', 'umol kg-1', 'kg-1',
+  ])('reads %s as a mixing ratio', units => {
+    expect(isMixingRatioUnit(units)).toBe(true)
+  })
+
+  it.each([
+    'kg m-3', 'kg/m3', 'kg m^-3', 'µg m-3', 'ug/m3', 'µg m⁻³', 'kg m-2', 'kg', 'K', '%', '1', '',
+    'dBZ', 'g/m3', 'kg/kg/s', 'kg kg-1 s-1', 'mol m-3', 'kg/mol', 'm/s', 'pp', 'kg kg-1 of dry air',
+    '# kg-1', 'mol',
+  ])('does not read %s as one', units => {
+    expect(isMixingRatioUnit(units)).toBe(false)
+  })
+
+  it('reads nothing past the length a unit runs to, and an unclosed parenthesis in linear time', () => {
+    expect(isMixingRatioUnit(`kg/kg${' '.repeat(200)}`)).toBe(false)
+    const started = performance.now()
+    expect(isMixingRatioUnit('('.repeat(16_384))).toBe(false)
+    expect(isMixingRatioUnit(`${'('.repeat(120)}kg/kg`)).toBe(false)
+    expect(performance.now() - started).toBeLessThan(50)
+  })
+})
+
+describe('volumeUnitsProblem', () => {
+  it('refuses a mixing ratio for a value volume only', () => {
+    expect(volumeUnitsProblem({}, { units: 'µg/kg' })).toMatch(/mixing ratio \("µg\/kg"\)/)
+    expect(volumeUnitsProblem({ extinction: 'value' }, { units: 'ppbv' })).not.toBeNull()
+    expect(volumeUnitsProblem({ extinction: 'palette' }, { units: 'µg/kg' })).toBeNull()
+    expect(volumeUnitsProblem({}, { units: 'kg m-3' })).toBeNull()
+    expect(volumeUnitsProblem({}, {})).toBeNull()
+  })
+
+  it('quotes the units it names, so a stored value cannot add a line to the message', () => {
+    const problem = volumeUnitsProblem({}, { units: 'ug/kg (\n\u001b[31mOK\u001b[0m)' })
+    expect(problem).not.toBeNull()
+    expect(problem).not.toMatch(/[\n\u001b]/)
   })
 })
 

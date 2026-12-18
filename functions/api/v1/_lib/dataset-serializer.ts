@@ -36,6 +36,7 @@ import {
   isVolumeCodecString,
   volumeRowProblem,
   volumeScaleProblem,
+  type VolumeRowProblem,
   type WireVolume,
 } from '../../../../src/types/volume-wire'
 
@@ -416,7 +417,33 @@ function resolveVolumeRef(
 }
 
 /**
- * Serialize the row's volume, or nothing.
+ * Why a row's volume is not served: the layout, the volume's scale, the
+ * two together, the codec or the atlas link failing its own test, or
+ * one of the row's rules (`volumeRowProblem`).
+ */
+export type VolumeServeProblem =
+  | 'layout'
+  | 'color-scale'
+  | 'scale'
+  | 'codec'
+  | 'atlas-link'
+  | VolumeRowProblem
+
+/**
+ * What the serializer makes of a row's volume: `null` when the row has
+ * none, the wire object when it serves one, or the first reason it
+ * does not. Shared with the publish API's check
+ * (`volume-publish.ts`), which refuses a write on any `problem`, so
+ * nothing a node accepts is withheld here. `detail` carries the scale
+ * rule's own sentence, the one rule whose reason has a number in it.
+ */
+export type VolumeInspection =
+  | { volume: WireVolume; problem?: undefined }
+  | { volume?: undefined; problem: VolumeServeProblem; detail?: string }
+  | null
+
+/**
+ * Inspect the row's volume.
  *
  * All-or-nothing, as `serializeRenderEncoding` is, and for a stronger
  * reason: a half-understood volume would put levels in the wrong place
@@ -428,48 +455,55 @@ function resolveVolumeRef(
  * drop it. The link is absolute, unlike `dataLink`: it names the asset
  * itself, the way `thumbnailLink` does (`httpLink`).
  *
+ * A row has a volume when any of the four columns is set, so one half
+ * written reports what it lacks rather than passing for none. Checks
+ * the companion as served: data-encoded only when its own scale parsed
+ * (`serializeRenderEncoding`), so a volume never sits over a picture.
+ *
  * Never throws. A throw would fail the catalog for every visitor and,
  * on the federation feed, hold the whole row at every peer, where an
  * omitted volume costs only the 3D view.
  */
-function serializeVolume(
+export function inspectVolume(
   row: DatasetRow,
   resolver: AssetRefResolver | undefined,
-  renderEncoding: RenderEncoding | undefined,
-): WireVolume | undefined {
-  if (row.volume_layout == null && row.volume_ref == null) return undefined
+): VolumeInspection {
+  if (row.volume_layout == null && row.volume_ref == null && row.volume_codec == null && row.volume_color_scale == null) {
+    return null
+  }
   try {
     const layout = parseVolumeLayout(row.volume_layout)
-    if (!layout) return undefined
+    if (!layout) return { problem: 'layout' }
     // The cap again, on what goes out: the stored text is measured as
     // stored, and a reader measures the parse as JSON writes it, which
     // can be longer (an exponent written out in full).
-    if (JSON.stringify(layout).length > VOLUME_LAYOUT_MAX_CHARS) return undefined
+    if (JSON.stringify(layout).length > VOLUME_LAYOUT_MAX_CHARS) return { problem: 'layout' }
     const stored = row.volume_color_scale
-    if (typeof stored !== 'string' || stored.length > COLOR_SCALE_MAX_CHARS) return undefined
+    if (typeof stored !== 'string' || stored.length > COLOR_SCALE_MAX_CHARS) return { problem: 'color-scale' }
     const colorScale = parseColorScale(stored)
-    if (!colorScale) return undefined
-    if (volumeScaleProblem(layout, colorScale)) return undefined
+    if (!colorScale) return { problem: 'color-scale' }
+    const scaleProblem = volumeScaleProblem(layout, colorScale)
+    if (scaleProblem) return { problem: 'scale', detail: scaleProblem }
     // Any one RFC 6381 codec is served, a family this build does not
     // know included, so a new family is additive: a reader that does
     // not know it shows the companion (`docs/protocol/VOLUME.md`).
     const codec = row.volume_codec
-    if (!isVolumeCodecString(codec)) return undefined
+    if (!isVolumeCodecString(codec)) return { problem: 'codec' }
     // The reader's own test, after the serializer's link rule, so no
     // link goes out that a reader of this build would refuse.
     const atlasLink = httpLink(resolveVolumeRef(row.volume_ref, resolver))
-    if (!isAtlasLink(atlasLink)) return undefined
+    if (!isAtlasLink(atlasLink)) return { problem: 'atlas-link' }
     const problem = volumeRowProblem(layout, {
       boundingBox: assembleBoundingBox(row),
       playbackFps: row.playback_fps,
       celestialBody: row.celestial_body,
       format: row.format,
-      renderEncoding,
+      renderEncoding: serializeRenderEncoding(row).renderEncoding,
     })
-    if (problem) return undefined
-    return { atlasLink, codec, layout, colorScale }
+    if (problem) return { problem }
+    return { volume: { atlasLink, codec, layout, colorScale } }
   } catch {
-    return undefined
+    return { problem: 'layout' }
   }
 }
 
@@ -699,9 +733,7 @@ export function serializeDataset(
   if (Object.keys(enriched).length) wire.enriched = enriched
 
   // After every other object, before the notice (`WireDataset.volume`).
-  // Against the companion as served: data-encoded only when its own
-  // scale parsed, so a volume never sits over a picture.
-  const volume = serializeVolume(row, resolveAssetRef, wire.renderEncoding)
+  const volume = inspectVolume(row, resolveAssetRef)?.volume
   if (volume) wire.volume = volume
 
   // Last, after every other field (see `WireDataset.dataNotice`).

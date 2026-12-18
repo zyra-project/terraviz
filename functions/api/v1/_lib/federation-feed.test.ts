@@ -15,6 +15,7 @@ import type { WireDataset } from './dataset-serializer'
 import {
   FEED_DEFAULT_LIMIT,
   FEED_MAX_LIMIT,
+  FEED_PAGE_MAX_BYTES,
   FEED_SETTLE_SECONDS,
   buildFeedPage,
   decodeFeedCursor,
@@ -24,6 +25,7 @@ import {
   type FederationFeedStore,
   type FeedPosition,
 } from './federation-feed'
+import { PULL_MAX_BODY_BYTES } from './federation-subscriber'
 
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64url')
 
@@ -248,5 +250,107 @@ describe('buildFeedPage', () => {
     expect(second.datasets).toEqual([])
     expect(second.tombstones).toEqual([])
     expect(decodeFeedCursor(second.cursor)).toEqual({ updatedAt: UNTIL, id: '' })
+  })
+})
+
+describe('buildFeedPage — the byte budget', () => {
+  // A record of about `kb` kilobytes, as a volume row's layout and scale
+  // make one heavier than the rest.
+  const heavy = (kb: number) => (r: DatasetRow) => ({ id: r.id, pad: 'x'.repeat(kb * 1024) }) as unknown as WireDataset
+
+  it('cuts a page short before its records pass the budget, and resumes at the row it left out', async () => {
+    const ids = ['A', 'B', 'C', 'D', 'E']
+    const { store } = fakeStore(ids.map((id, i) => row(id, `2026-01-0${i + 1}T00:00:00.000Z`)))
+    const opts = { identity: IDENTITY, limit: 10, nowMs: NOW_MS, serialize: heavy(40), maxBytes: 100 * 1024 }
+    const first = await buildFeedPage(store, { ...opts, after: null })
+    expect(first.datasets.map(d => d.id)).toEqual(['A', 'B'])
+    expect(first.has_more).toBe(true)
+    expect(decodeFeedCursor(first.cursor)).toEqual({ updatedAt: '2026-01-02T00:00:00.000Z', id: 'B' })
+    const seen = [...first.datasets.map(d => d.id)]
+    let after = decodeFeedCursor(first.cursor)
+    for (let i = 0; i < 5; i++) {
+      const body = await buildFeedPage(store, { ...opts, after })
+      seen.push(...body.datasets.map(d => d.id))
+      after = decodeFeedCursor(body.cursor)
+      if (!body.has_more) break
+    }
+    expect(seen).toEqual(ids)
+  })
+
+  it('always carries the first row, however heavy, so the feed never stalls on one', async () => {
+    const { store } = fakeStore([row('A', '2026-01-01T00:00:00.000Z'), row('B', '2026-01-02T00:00:00.000Z')])
+    const body = await buildFeedPage(store, {
+      identity: IDENTITY, after: null, limit: 10, nowMs: NOW_MS, serialize: heavy(200), maxBytes: 100 * 1024,
+    })
+    expect(body.datasets.map(d => d.id)).toEqual(['A'])
+    expect(body.has_more).toBe(true)
+    expect(decodeFeedCursor(body.cursor)?.id).toBe('A')
+  })
+
+  it('counts tombstones and held rows by their ids, and keeps them in order with the rest', async () => {
+    const { store } = fakeStore([
+      row('A', '2026-01-01T00:00:00.000Z'),
+      row('B', '2026-01-02T00:00:00.000Z', false),
+      row('C', '2026-01-03T00:00:00.000Z'),
+      row('D', '2026-01-04T00:00:00.000Z'),
+    ])
+    const serialize = (r: DatasetRow) => {
+      if (r.id === 'C') throw new TypeError('bad row')
+      return heavy(40)(r)
+    }
+    // A's record, then 3 bytes each for "B" and "C": a budget with room
+    // for both ids carries them, and one a byte short of that leaves C
+    // to the next page, which only a weight for the ids can do.
+    const weightA = JSON.stringify(heavy(40)(row('A', '2026-01-01T00:00:00.000Z').row)).length
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const body = await buildFeedPage(store, {
+      identity: IDENTITY, after: null, limit: 10, nowMs: NOW_MS, maxBytes: weightA + 6, serialize,
+    })
+    const short = await buildFeedPage(store, {
+      identity: IDENTITY, after: null, limit: 10, nowMs: NOW_MS, maxBytes: weightA + 5, serialize,
+    })
+    errors.mockRestore()
+    expect(body.datasets.map(d => d.id)).toEqual(['A'])
+    expect(body.tombstones).toEqual(['B'])
+    expect(body.held).toEqual(['C'])
+    expect(body.has_more).toBe(true)
+    expect(decodeFeedCursor(body.cursor)?.id).toBe('C')
+    expect(short.tombstones).toEqual(['B'])
+    expect(short.held).toBeUndefined()
+    expect(decodeFeedCursor(short.cursor)?.id).toBe('B')
+  })
+
+  it('cuts a page between rows that share a time, and resumes at the next id', async () => {
+    const at = '2026-01-01T00:00:00.000Z'
+    const { store } = fakeStore(['A', 'B', 'C', 'D'].map(id => row(id, at)))
+    const opts = { identity: IDENTITY, limit: 10, nowMs: NOW_MS, serialize: heavy(40), maxBytes: 100 * 1024 }
+    const first = await buildFeedPage(store, { ...opts, after: null })
+    expect(first.datasets.map(d => d.id)).toEqual(['A', 'B'])
+    expect(decodeFeedCursor(first.cursor)).toEqual({ updatedAt: at, id: 'B' })
+    const second = await buildFeedPage(store, { ...opts, after: decodeFeedCursor(first.cursor) })
+    expect(second.datasets.map(d => d.id)).toEqual(['C', 'D'])
+    expect(second.has_more).toBe(false)
+  })
+
+  it('keeps a page of ordinary rows whole under the default budget', async () => {
+    const ids = Array.from({ length: FEED_MAX_LIMIT }, (_, i) => `DS${String(i).padStart(4, '0')}`)
+    const { store } = fakeStore(ids.map(id => row(id, '2026-01-01T00:00:00.000Z')))
+    const body = await buildFeedPage(store, {
+      identity: IDENTITY, after: null, limit: FEED_MAX_LIMIT, nowMs: NOW_MS, serialize: heavy(8),
+    })
+    expect(body.datasets).toHaveLength(FEED_MAX_LIMIT)
+    expect(body.has_more).toBe(false)
+  })
+
+  it('cuts a full page of rows at both volume caps under a subscriber’s page limit', async () => {
+    const ids = Array.from({ length: FEED_MAX_LIMIT }, (_, i) => `DS${String(i).padStart(4, '0')}`)
+    const { store } = fakeStore(ids.map(id => row(id, '2026-01-01T00:00:00.000Z')))
+    const body = await buildFeedPage(store, {
+      identity: IDENTITY, after: null, limit: FEED_MAX_LIMIT, nowMs: NOW_MS, serialize: heavy(36),
+    })
+    expect(body.datasets.length).toBeLessThan(FEED_MAX_LIMIT)
+    expect(body.has_more).toBe(true)
+    expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBeLessThanOrEqual(FEED_PAGE_MAX_BYTES + 64 * 1024)
+    expect(FEED_PAGE_MAX_BYTES + 64 * 1024).toBeLessThan(PULL_MAX_BODY_BYTES)
   })
 })

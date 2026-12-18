@@ -118,7 +118,9 @@ CREATE TABLE datasets (
   -- already is: all four set, or the row has no volume. Served as
   -- `WireDataset.volume` only when every one parses, the row is a
   -- data-encoded video, and its own box, body and rate agree; see
-  -- docs/protocol/VOLUME.md.
+  -- docs/protocol/VOLUME.md. The publisher API checks each on every
+  -- write and the four together when the row goes public
+  -- (functions/api/v1/_lib/volume-publish.ts).
   volume_ref         TEXT,                    -- the atlas: r2:<key> or url:<url> of an HLS master playlist, one rendition
   volume_codec       TEXT,                    -- RFC 6381, e.g. avc1.640033, hvc1.1.6.H180.90
   volume_layout      TEXT,                    -- JSON VolumeLayout (src/types/volume-layout.ts), ≤ 16 KB
