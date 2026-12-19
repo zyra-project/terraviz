@@ -526,6 +526,42 @@ describe('VolumeStream: a paused clock', () => {
     expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
   })
 
+  it('gives up on a paused timestep whose seek never lands', async () => {
+    vi.useFakeTimers()
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000 })
+    await h.stream.start()
+    expect(h.atlas.seeks).toHaveLength(1)
+    vi.advanceTimersByTime(999)
+    expect(h.failures).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('does not blame a hidden page for a seek it held back, and assembles again when it shows', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000, pageHidden: () => hidden })
+    await h.stream.start()
+    hidden = true
+    vi.advanceTimersByTime(1000)
+    expect(h.failures).toEqual([])
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(h.atlas.seeks).toHaveLength(2)
+    h.stream.dispose()
+  })
+
+  it('stops the deadline once the timestep is shown', async () => {
+    vi.useFakeTimers()
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000 })
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.land()
+    vi.advanceTimersByTime(5000)
+    expect(h.failures).toEqual([])
+  })
+
   it('shows a timestep whose second try assembles', async () => {
     const h = harness(twoFrames())
     h.offer
@@ -790,6 +826,33 @@ describe('VolumeStream: handing frames over', () => {
     expect(h.failures).toEqual([])
     for (; n <= 144; n++) step(n)
     expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('is not reset by timesteps that complete behind the clock', async () => {
+    const h = await playing({ ...twoFrames() })
+    h.ms.now = 5000
+    // Caught up at timestep 1, then the atlas falls a few timesteps
+    // behind and keeps completing old ones.
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    let n = 0
+    for (; n <= 10; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    let k = 0
+    h.offer.mockImplementation(() => copy(k++ % 2 === 1))
+    for (; n <= 30 * 6; n++) {
+      h.clock.at(n / 30)
+      // Three timesteps (a second) behind the clock, and never seeking.
+      const at = Math.max(0, n / 30 - 1)
+      h.atlas.at(at).frame(at)
+      if (h.atlas.seeking) h.atlas.at(at).land()
+      if (h.failures.length) break
+    }
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+    // Four seconds after it fell behind, give or take a timestep.
+    expect(n / 30).toBeGreaterThan(4)
+    expect(n / 30).toBeLessThan(5.5)
   })
 
   it('waits out the load deadline before the first timestep shows, while the companion still draws', async () => {

@@ -837,7 +837,10 @@ decisions:
   the timestep the label names; so does a playing clock in the last
   timestep, where the lead would aim past the atlas's end. A frame
   refused on the way starts the timestep again once, then ends the
-  stream. A clock that stalls pauses the atlas, and so does a hidden
+  stream, and so does an assembly whose seeks have not landed by the
+  load deadline (unless a VR session or a hidden page held them back,
+  when it is assembled again later). A clock that stalls pauses the
+  atlas, and so does a hidden
   page, whose frame callbacks stop while its clock may not. Handing the
   panel to the atlas instead would have put every 2D consumer above in
   front of a picture of tiles.
@@ -846,10 +849,12 @@ decisions:
   volume whose atlas would pass that keeps its companion, with the
   notice; a video loading on another panel first takes back an atlas's
   decoder, newest panel first, before its own load begins, since a
-  phone dies on its third decoder while it is still loading, and a
-  load under way counts as a decoder until it ends. The multi-monitor
-  decoder budget counts live atlases too. A companion that died while
-  loading gets no atlas. On a phone the atlas loads with the phone's
+  phone dies on its third decoder while it is still loading, and every
+  load under way counts as a decoder until it ends, a superseded one
+  included. With multi-monitor outputs up, the machine's budget, which
+  counts every panel and output window, must hold the atlas too, and
+  that budget counts live atlases when an output is added. A companion
+  that died while loading gets no atlas. On a phone the atlas loads with the phone's
   smaller buffer but never a lower rung, which would move every tile.
 - **Frames go to the globe at `requestVideoFrameCallback`**, and when
   a seek lands, never while one is pending. A frame whose atlas index
@@ -884,10 +889,12 @@ decisions:
   four seconds) of media time while the globe shows another timestep
   than the one the label names. That count runs through the atlas's own
   seeks, so it covers an atlas that never assembles, one starved of
-  data and one that decodes slower than real time; the clock's seeks,
-  pauses and waits, a hidden page and a pass still being built restart
-  it, and before the first timestep shows, while the companion still
-  draws, it runs to the load deadline. A companion that dies takes its
+  data and one that decodes slower than real time. Only the clock's own
+  timestep ends it, not one completed behind the clock; the clock's
+  seeks, pauses and waits, a hidden page and a pass still being built
+  restart it; and until the globe first shows the clock's own timestep
+  (the first seeks are cold, and before that the companion may still
+  draw) it runs to the load deadline. A companion that dies takes its
   volume with it, under the stream's own notice.
   The panel then says
   "3D view unavailable. Showing 2D map.", read aloud once, and ranked below

@@ -455,6 +455,9 @@ class InteractiveSphere {
    * Held as a field only so `dispose()` can detach it.
    */
   private multiOutput: MultiOutputBootHandle | null = null
+  /** The multi-output manager once built, for its decoder budget when
+   *  outputs are up (`armDatasetVolume`). */
+  private outputManager: Awaited<MultiOutputBootHandle['ready']> = null
 
   /**
    * Fullscreen + decorations for this window (§3.6). Held so the Tools
@@ -614,6 +617,7 @@ class InteractiveSphere {
         // A published volume's atlas is a second decoder on its panel.
         controlPanels: () => this.viewports.getPanelCount() + this.liveAtlasCount(),
       })
+      void this.multiOutput.ready.then((manager) => { this.outputManager = manager })
       initOutputUI({ manager: () => this.multiOutput?.ready ?? Promise.resolve(null) })
       // Outputs follow the primary globe's camera (§3, rung 7). After
       // `startMultiOutput` so the subscription that forwards this is
@@ -1179,6 +1183,18 @@ class InteractiveSphere {
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
+    // With outputs up, the machine's budget counts every panel and every
+    // output window (`MultiOutputManager.decoderLoad`), and the atlas is
+    // one more; refusing an output later would not undo this.
+    const outputs = this.outputManager
+    if (outputs && outputs.outputs().length > 0) {
+      const { used, budget } = outputs.decoderLoad()
+      if (used + 1 > budget) {
+        logger.info(`[main] ${dataset.id}: showing the 2D companion; ${used} of ${budget} video decoders are in use with outputs up`)
+        this.viewports.setPanelVolumeNotice(slot, true)
+        return
+      }
+    }
     const spec: VolumeSpec = { layout: volume.layout, scale: volume.colorScale }
     // The dev fixture on this globe gives way: the renderer holds one
     // volume, and its chip would name the one replaced.
@@ -1225,14 +1241,23 @@ class InteractiveSphere {
     if (renderer.volumeState() !== 'failed') void stream.start()
   }
 
-  /** Video decoders on every panel but `slot`: each panel's video,
-   *  loaded or loading, and each published volume's atlas, armed or
-   *  shown. */
-  private videoDecodersBesides(slot: number): number {
+  /**
+   * Video decoders besides `slot`'s own video and atlas: each other
+   * panel's video, each published volume's atlas, armed or shown, and
+   * every video load under way, one each, a superseded one on `slot`
+   * included, since its element holds a decoder until it ends. With
+   * `ownLoad`, one load on `slot` is the caller's own and not counted.
+   */
+  private videoDecodersBesides(slot: number, options: { ownLoad?: boolean } = {}): number {
     let count = 0
     for (let i = 0; i < this.panelStates.length; i++) {
-      if (i === slot) continue
-      if (this.panelStates[i]?.hlsService || this.videoLoads.get(i)) count++
+      const loads = this.videoLoads.get(i) ?? 0
+      if (i === slot) {
+        count += Math.max(0, loads - (options.ownLoad ? 1 : 0))
+        continue
+      }
+      count += loads
+      if (this.panelStates[i]?.hlsService) count++
       if (this.armedVolumes.has(i) || this.panelVolumes.get(i)?.stream) count++
     }
     return count
@@ -1258,7 +1283,7 @@ class InteractiveSphere {
     this.videoLoads.set(slot, (this.videoLoads.get(slot) ?? 0) + 1)
     const budget = maxVideoPanels()
     for (let i = this.panelStates.length - 1; i >= 0; i--) {
-      if (this.videoDecodersBesides(slot) + 1 <= budget) return
+      if (this.videoDecodersBesides(slot, { ownLoad: true }) + 1 <= budget) return
       if (i === slot) continue
       if (!this.armedVolumes.has(i) && !this.panelVolumes.get(i)?.stream) continue
       logger.info(`[main] panel ${i}: showing the 2D companion; another panel's video needs its decoder`)

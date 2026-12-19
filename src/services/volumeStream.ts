@@ -425,6 +425,12 @@ export class VolumeStream {
   private lastOffered: number | null = null
   /** The timestep last seen to complete. */
   private shownStep: number | null = null
+  /** Whether the globe has ever shown the timestep the clock was in:
+   *  until then the stall limit is the load deadline. */
+  private caughtUp = false
+  /** The deadline on a timestep assembled on demand, whose seeks may
+   *  never land. */
+  private stepTimer: ReturnType<typeof setTimeout> | null = null
   /** A paused timestep being assembled. */
   private stepping: Stepping | null = null
   /** When the stream last wrote a seek, and whether it is landing. */
@@ -565,7 +571,7 @@ export class VolumeStream {
   private unfollow(): void {
     if (this.retryTimer !== null) clearTimeout(this.retryTimer)
     this.retryTimer = null
-    this.stepping = null
+    this.endStepping()
     if (!this.following) return
     this.following = false
     const { clock } = this.options
@@ -615,7 +621,7 @@ export class VolumeStream {
         if (clock.paused) this.settlePaused()
         else {
           this.mustSeek = true
-          this.stepping = null
+          this.endStepping()
           video.pause()
         }
         return
@@ -630,7 +636,7 @@ export class VolumeStream {
         // From a paused timestep, assembled where the clock stood, to the
         // lead the playing atlas keeps.
         this.mustSeek = true
-        this.stepping = null
+        this.endStepping()
         this.correct()
         return
       case 'playing':
@@ -704,8 +710,38 @@ export class VolumeStream {
     if (!this.stepping && this.shownStep === step) return
     if (this.retryTimer !== null) clearTimeout(this.retryTimer)
     this.retryTimer = null
+    this.endStepping()
     this.stepping = { step, frame: 0, retried: false }
+    // A seek that never lands (a segment that never arrives) would leave
+    // the last timestep under the label for good. Held as long as a load:
+    // a paused seek may fetch a cold segment.
+    this.stepTimer = setTimeout(() => {
+      this.stepTimer = null
+      if (!this.stepping || !this.following) return
+      // A VR session or a hidden page may hold seeks back: assembled
+      // again when it ends (`onVisibility`, the next correction).
+      if (this.options.suspended?.() || this.pageHidden()) {
+        this.endStepping()
+        return
+      }
+      const { step: late } = this.stepping
+      this.endStepping()
+      this.fail('stalled', `timestep ${late} was not assembled in ${this.loadTimeoutMs} ms`)
+    }, this.loadTimeoutMs)
     this.seekTo(atlasFrameTime(step * this.F, this.H), { reset: true, measure: false })
+  }
+
+  /** No timestep is being assembled on demand any more. */
+  private endStepping(): void {
+    if (this.stepTimer !== null) clearTimeout(this.stepTimer)
+    this.stepTimer = null
+    this.stepping = null
+  }
+
+  /** The timestep the clock is in now. */
+  private clockStep(): number {
+    const { clock } = this.options
+    return this.stepAt(clock.currentTime, clock.duration)
   }
 
   /** After a stepping seek lands and its frame was offered: the next
@@ -715,13 +751,13 @@ export class VolumeStream {
     if (!stepping) return
     // Nothing to show it on: the globe reports its own state.
     if (result === null) {
-      this.stepping = null
+      this.endStepping()
       return
     }
     if (result?.kind === 'held') {
       // The pass is still being built and keeps only the latest frame,
       // so a timestep cannot be assembled into it yet: try again later.
-      this.stepping = null
+      this.endStepping()
       const delay = Math.min(HELD_RETRY_MS * 2 ** this.heldRetries, HELD_RETRY_MAX_MS)
       this.heldRetries++
       this.retryTimer = setTimeout(() => {
@@ -733,7 +769,7 @@ export class VolumeStream {
     }
     if (result?.kind === 'copy') {
       if (result.completes) {
-        this.stepping = null
+        this.endStepping()
         return
       }
       if (stepping.frame + 1 < this.F) {
@@ -751,7 +787,7 @@ export class VolumeStream {
       this.seekTo(atlasFrameTime(stepping.step * this.F, this.H), { reset: true, measure: false })
       return
     }
-    this.stepping = null
+    this.endStepping()
     this.fail('stalled', `timestep ${stepping.step} could not be assembled on demand`)
   }
 
@@ -771,15 +807,17 @@ export class VolumeStream {
     // The stall rule looks at what the globe shows against what the
     // clock names, so the atlas's own seeks, however long, do not hide
     // an atlas that never catches up.
-    const clockStep = this.stepAt(clock.currentTime, clock.duration)
+    const clockStep = this.clockStep()
     if (this.shownStep === clockStep) {
       this.stallFrom = null
+      this.caughtUp = true
     } else if (this.stallFrom === null || clock.currentTime < this.stallFrom) {
       this.stallFrom = clock.currentTime
     } else {
-      // Before the first timestep shows, the companion still draws and
-      // nothing on screen is wrong: the load deadline is the limit.
-      const limit = this.shownStep === null ? Math.max(this.limitS, this.loadTimeoutMs / 1000) : this.limitS
+      // Until the globe first shows the clock's own timestep (the first
+      // seeks are cold, and before the reveal the companion still draws)
+      // the load deadline is the limit.
+      const limit = this.caughtUp ? this.limitS : Math.max(this.limitS, this.loadTimeoutMs / 1000)
       if (clock.currentTime - this.stallFrom > limit) {
         this.fail('stalled', `${(clock.currentTime - this.stallFrom).toFixed(1)} s of playback without the clock's timestep`)
         return
@@ -897,7 +935,13 @@ export class VolumeStream {
       // The header's timestep, which the assembly checked; the index,
       // read from media time, only where there is no header (F = 1).
       this.shownStep = result.step ?? Math.floor(index / this.F)
-      this.stallFrom = null
+      // Only the clock's own timestep ends a stall: an atlas that keeps
+      // completing timesteps behind the clock is still showing the wrong
+      // time (the correction measures the rest).
+      if (this.shownStep === this.clockStep()) {
+        this.stallFrom = null
+        this.caughtUp = true
+      }
     }
     return result
   }
