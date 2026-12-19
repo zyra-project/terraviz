@@ -70,10 +70,44 @@ export function frameStorePrefix(datasetId: string): string {
 }
 
 /** Extract the `{hex}` from a content-addressed frame key (the value
- *  the GC's R2 list yields), or null when the key isn't one. */
+ *  the GC's R2 list yields), or null when the key isn't one. An atlas
+ *  frame's key (`volume-frames/`) is not one: the slash before
+ *  `frames/` is what keeps the two stores apart. */
 export function frameHexFromKey(key: string): string | null {
   const m = /\/frames\/sha256\/([0-9a-f]{64})\.[a-z0-9]+$/.exec(key)
   return m ? m[1] : null
+}
+
+/** Prefix holding all of a dataset's volume atlas frames:
+ *  `videos/{datasetId}/volume-frames/sha256/` (trailing slash), the
+ *  atlas GC's list scope, as `frameStorePrefix` is the companion's.
+ *  Throws on a non-ULID datasetId. */
+export function volumeFrameStorePrefix(datasetId: string): string {
+  if (!ULID_RE.test(datasetId)) throw new Error(`frame-store: datasetId must be a ULID, got "${datasetId}"`)
+  return `videos/${datasetId}/volume-frames/sha256/`
+}
+
+/** Extract the `{hex}` from an atlas frame's key, or null when the key
+ *  isn't one. */
+export function volumeFrameHexFromKey(key: string): string | null {
+  const m = /\/volume-frames\/sha256\/([0-9a-f]{64})\.[a-z0-9]+$/.exec(key)
+  return m ? m[1] : null
+}
+
+/**
+ * The key of the `source_filenames.json` manifest behind the atlas a
+ * `volume_ref` names, when it names one this node encoded:
+ * `r2:videos/{datasetId}/{uploadId}/master.m3u8` gives
+ * `uploads/{datasetId}/{uploadId}/source_filenames.json`, the server's
+ * `buildFrameSourceFilenamesKey`, which the transcode leaves in place.
+ * Null for any other ref (none, a `url:` link, another dataset's
+ * bundle), which leaves the atlas GC no prior window to keep.
+ */
+export function atlasManifestKey(datasetId: string, volumeRef: string | null | undefined): string | null {
+  if (!ULID_RE.test(datasetId) || !volumeRef) return null
+  const m = /^r2:videos\/([0-9A-HJKMNP-TV-Z]{26})\/([0-9A-HJKMNP-TV-Z]{26})\/master\.m3u8$/.exec(volumeRef)
+  if (!m || m[1] !== datasetId) return null
+  return `uploads/${datasetId}/${m[2]}/source_filenames.json`
 }
 
 /**

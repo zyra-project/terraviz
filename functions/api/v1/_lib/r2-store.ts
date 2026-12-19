@@ -379,9 +379,13 @@ export const VOLUME_FRAMES_DIR = 'volume-frames'
  * directory of its own: the Zyra publish's frame GC sweeps
  * `frames/sha256/` and keeps only the companion's frames, so an atlas
  * frame stored there would be deleted by the next scheduled publish,
- * under a transcode still reading it. Nothing collects these yet; they
- * go with the dataset's `videos/{id}/` prefix when it is deleted. The
- * runner builds the same key (`volumeFrameKey` in `cli/lib/frame-store.ts`).
+ * under a transcode still reading it. The Zyra publish sweeps this
+ * directory too, only once the run's own atlas has landed (never when
+ * a newer upload superseded it), keeping that atlas's frames and the
+ * one it replaced (4c); an atlas uploaded only
+ * through the portal is never swept, and its frames go with the
+ * dataset's `videos/{id}/` prefix when it is deleted. The runner builds
+ * the same key (`volumeFrameKey` in `cli/lib/frame-store.ts`).
  */
 export function buildVolumeFrameKey(datasetId: string, digest: string, ext: string): string {
   return contentAddressedKey('buildVolumeFrameKey', VOLUME_FRAMES_DIR, datasetId, digest, ext)

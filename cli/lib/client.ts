@@ -33,6 +33,10 @@ export type Result<T> =
       error: string
       message?: string
       errors?: Array<{ field: string; code: string; message: string }>
+      /** The error envelope as the server sent it, for the members a
+       *  route adds beside `error` and `message` (an atlas upload's
+       *  `volume_atlas_state`). Absent when the body was not JSON. */
+      envelope?: Record<string, unknown>
     }
 
 export interface ClientOptions {
@@ -103,6 +107,10 @@ export class TerravizClient {
       message: env.message,
       errors: (env as { errors?: Array<{ field: string; code: string; message: string }> })
         .errors,
+      envelope:
+        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : undefined,
     }
   }
 
@@ -421,7 +429,7 @@ export class TerravizClient {
   initImageSequenceUpload<T = unknown>(
     datasetId: string,
     body: {
-      kind: 'data'
+      kind: 'data' | 'volume'
       mime: string
       size: number
       frames: Array<{ filename: string; digest: string; size: number }>
