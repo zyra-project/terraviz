@@ -2672,6 +2672,11 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       // inherit it and render its values through a stranger's ramp.
       if (datasetColorLut && glRef) glRef.deleteTexture(datasetColorLut)
       datasetColorLut = null
+      // The picture goes too: a full-size frame (32 MiB at 4096x2048)
+      // held while nothing draws it, as under a published volume, whose
+      // own atlas wants the memory. The next dataset makes a new one.
+      if (datasetTex && glRef) glRef.deleteTexture(datasetTex)
+      datasetTex = null
       mapRef?.triggerRepaint()
     },
     setVolume(volume) {

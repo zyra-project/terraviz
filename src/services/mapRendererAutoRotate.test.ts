@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { emitCameraSettled } = vi.hoisted(() => ({ emitCameraSettled: vi.fn() }))
 vi.mock('../analytics', () => ({ emitCameraSettled, emit: vi.fn(), reportError: vi.fn() }))
 
-import { CAMERA_SYNC_EVENT, MapRenderer } from './mapRenderer'
+import { CAMERA_SYNC_EVENT, MapRenderer, cameraSyncEventFor } from './mapRenderer'
 
 type Listener = (e: { originalEvent?: unknown; terravizCameraSync?: boolean }) => void
 
@@ -167,6 +167,17 @@ describe('camera settles', () => {
       fire('moveend', CAMERA_SYNC_EVENT)
     }
     expect(emitCameraSettled).not.toHaveBeenCalled()
+  })
+
+  it('does not report a spin carried on to a panel kept in step, nor count it as a chosen view', () => {
+    const { r, fire, camera } = startRotating({ rotate: false })
+    const before = r.cameraSettles()
+    for (let frame = 0; frame < 5; frame++) {
+      camera.lng -= 1
+      fire('moveend', cameraSyncEventFor({ terravizAutoRotate: true }) as Parameters<Listener>[0])
+    }
+    expect(emitCameraSettled).not.toHaveBeenCalled()
+    expect(r.cameraSettles()).toBe(before)
   })
 
   it('counts the camera the globe opens at as a rest', () => {

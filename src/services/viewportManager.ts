@@ -34,7 +34,7 @@
  * primary.
  */
 
-import { CAMERA_SYNC_EVENT, MapRenderer, setActiveMapRenderer } from './mapRenderer'
+import { CAMERA_SYNC_EVENT, MapRenderer, cameraSyncEventFor, setActiveMapRenderer } from './mapRenderer'
 import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
@@ -249,7 +249,7 @@ interface Viewport {
    *  wholesale rather than mutated, because a display change alters the
    *  gradient, the ticks and the accessible name together. */
   colorbar: HTMLElement | null
-  onMove: () => void
+  onMove: (e?: object) => void
   /** Removes the listeners that stop auto-rotate when a person moves
    *  this panel (`watchForPerson`). */
   unwatchPerson: () => void
@@ -864,7 +864,7 @@ export class ViewportManager {
       }
     }
 
-    const onMove = () => this.syncCameras(index)
+    const onMove = (e?: object) => this.syncCameras(index, e)
     renderer.getMap()?.on('move', onMove)
     const unwatchPerson = this.watchForPerson(index, renderer)
 
@@ -931,7 +931,7 @@ export class ViewportManager {
    * and a re-entrancy guard so the mirrored `move` events don't
    * re-enter this function and recurse.
    */
-  private syncCameras(sourceIdx: number): void {
+  private syncCameras(sourceIdx: number, sourceEvent?: object): void {
     if (this.syncLock) return
     if (this.viewports.length <= 1) return
 
@@ -942,6 +942,8 @@ export class ViewportManager {
     const zoom = sourceMap.getZoom()
     const bearing = sourceMap.getBearing()
     const pitch = sourceMap.getPitch()
+    // The source's auto-rotation stays marked as spin on its siblings.
+    const eventData = cameraSyncEventFor(sourceEvent)
 
     this.syncLock = true
     try {
@@ -951,7 +953,7 @@ export class ViewportManager {
         if (!siblingMap) continue
         // Marked, so the sibling does not report this as a settle of
         // its own: the panel that moved reports once, when it rests.
-        siblingMap.jumpTo({ center, zoom, bearing, pitch }, CAMERA_SYNC_EVENT)
+        siblingMap.jumpTo({ center, zoom, bearing, pitch }, eventData)
       }
     } finally {
       this.syncLock = false

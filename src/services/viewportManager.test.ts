@@ -29,7 +29,7 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       bearing: 0,
       pitch: 0,
     }
-    moveListeners: Array<() => void> = []
+    moveListeners: Array<(e?: unknown) => void> = []
     /** Every other listener, by event, so a test can fire a person's
      *  press or move the way MapLibre would. */
     listeners = new Map<string, Array<(e: unknown) => void>>()
@@ -37,7 +37,7 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
     jumpEventData: unknown[] = []
 
     on(event: string, cb: (e?: unknown) => void): FakeMap {
-      if (event === 'move') this.moveListeners.push(cb as () => void)
+      if (event === 'move') this.moveListeners.push(cb)
       else this.listeners.set(event, [...(this.listeners.get(event) ?? []), cb])
       return this
     }
@@ -78,7 +78,7 @@ const { FakeMapRenderer, mockState } = vi.hoisted(() => {
       if (typeof state.pitch === 'number') this.camera.pitch = state.pitch
       // jumpTo fires 'move' — real-world behaviour that
       // ViewportManager's syncLock must guard against.
-      for (const cb of this.moveListeners) cb()
+      for (const cb of this.moveListeners) cb(eventData)
     }
     resize() {}
     remove() {}
@@ -128,6 +128,10 @@ vi.mock('../ui/domUtils', () => ({ announcePolite }))
 
 vi.mock('./mapRenderer', () => ({
   CAMERA_SYNC_EVENT: { terravizCameraSync: true },
+  // As the real one: the spin mark carried on beside the sync mark.
+  cameraSyncEventFor: (source?: Record<string, unknown>) => source?.terravizAutoRotate === true
+    ? { terravizCameraSync: true, terravizAutoRotate: true }
+    : { terravizCameraSync: true },
   MapRenderer: FakeMapRenderer,
   setActiveMapRenderer: vi.fn((r: FakeMapRendererInstance | null) => {
     mockState.activeRenderer = r
@@ -391,6 +395,22 @@ describe('ViewportManager auto-rotate and camera sync', () => {
     for (const r of siblings) {
       expect(r.getMap().jumpEventData).toEqual([{ terravizCameraSync: true }])
     }
+    vm.dispose()
+  })
+
+  it('carries auto-rotation’s mark on to the panels kept in step, so none counts the spin as a chosen view', () => {
+    const vm = new ViewportManager()
+    vm.init(makeGrid(), '2h')
+    const [first, second] = renderers(vm)
+    second.getMap().jumpEventData.length = 0
+    first.getMap().camera.center = { lng: -40, lat: 10 }
+    for (const cb of first.getMap().moveListeners) cb({ terravizAutoRotate: true })
+    expect(second.getMap().jumpEventData).toEqual([{ terravizCameraSync: true, terravizAutoRotate: true }])
+    // A person's or a tour's move after it carries the sync mark alone.
+    second.getMap().jumpEventData.length = 0
+    first.getMap().camera.center = { lng: -50, lat: 10 }
+    for (const cb of first.getMap().moveListeners) cb({ originalEvent: {} })
+    expect(second.getMap().jumpEventData).toEqual([{ terravizCameraSync: true }])
     vm.dispose()
   })
 
@@ -796,10 +816,10 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     vm.setPanelVolumeNotice(1, true)
     const panel = grid.querySelectorAll('.map-viewport')[1]
     const notice = panel.querySelector('.panel-time-notice')!
-    expect(notice.textContent).toBe('3D view unavailable. Showing 2D.')
+    expect(notice.textContent).toBe('3D view unavailable. Showing 2D map.')
     expect(notice.classList.contains('hidden')).toBe(false)
     expect(announcePolite.mock.calls).toEqual([
-      ['Panel 2: The 3D view could not be shown here. This globe shows the 2D version of the data instead.'],
+      ["Panel 2: The 3D view could not be shown. Showing the dataset's 2D map instead."],
     ])
     vm.setPanelVolumeNotice(1, true)
     expect(announcePolite).toHaveBeenCalledOnce()
@@ -808,7 +828,7 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     vm.setPanelTimeNotice(1, 'Mar 2, 2026')
     expect(notice.textContent).toContain('Mar 2, 2026')
     vm.setPanelTimeNotice(1, null)
-    expect(notice.textContent).toBe('3D view unavailable. Showing 2D.')
+    expect(notice.textContent).toBe('3D view unavailable. Showing 2D map.')
 
     vm.setPanelVolumeNotice(1, false)
     expect(notice.classList.contains('hidden')).toBe(true)

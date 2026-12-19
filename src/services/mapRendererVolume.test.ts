@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MapRenderer } from './mapRenderer'
+import { MapRenderer, cameraSyncEventFor } from './mapRenderer'
 import { DEFAULT_VOLUME_VIEW } from './volumeView'
 import type { VolumeSpec } from './volumePass'
 import type { VolumeState } from './earthTileLayer'
@@ -288,6 +288,21 @@ describe('the volume’s state, for its owner', () => {
     expect(told).toEqual(['building', 'ready', 'failed'])
   })
 
+  it('builds nothing on a globe whose context was lost, and lets the layer go of the last volume', () => {
+    const r = rendererWith(fakeMap())
+    const layer = withLayer(r)
+    r.setVolume(spec)
+    ;(r as unknown as { graphicsLost: boolean }).graphicsLost = true
+    const told: VolumeState[] = []
+    r.setVolume(other, undefined, s => told.push(s))
+    expect(layer.setVolume).toHaveBeenLastCalledWith(null)
+    expect(told).toEqual(['failed'])
+    expect(r.addVolumeFrame({} as never)).toEqual({ kind: 'skip', reason: 'context-lost' })
+    layer.setVolumeView.mockClear()
+    r.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
+    expect(layer.setVolumeView).not.toHaveBeenCalled()
+  })
+
   it('hands a seek’s reset to the layer', () => {
     const r = rendererWith(fakeMap())
     expect(() => r.resetVolumeAssembly()).not.toThrow()
@@ -312,7 +327,8 @@ describe('the camera someone chose', () => {
     map.isMoving = () => map.moving
     return map
   }
-  const settle = (r: MapRenderer) => (r as unknown as { onMoveEnd(e?: object): void }).onMoveEnd()
+  const settle = (r: MapRenderer, e?: object) => (r as unknown as { onMoveEnd(e?: object): void }).onMoveEnd(e)
+  const move = (r: MapRenderer, e?: object) => (r as unknown as { noteMove(e?: object): void }).noteMove(e)
 
   it('counts moves that came to rest somewhere new, and not one that changed nothing', () => {
     const map = movingMap()
@@ -334,13 +350,41 @@ describe('the camera someone chose', () => {
       settle(r)
       const before = r.cameraSettles()
       r.toggleAutoRotate()
+      // The rotation's ease carries its mark, which its events repeat.
+      const spin = map.easeTo.mock.calls.at(-1)?.[1] as object
+      expect(spin).toEqual({ terravizAutoRotate: true })
       map.at = { lng: -80, lat: 38 }
-      settle(r)
+      settle(r, spin)
+      expect(r.cameraSettles()).toBe(before)
+      // As on a panel kept in step with a spinning one.
+      map.at = { lng: -70, lat: 38 }
+      settle(r, cameraSyncEventFor(spin))
       expect(r.cameraSettles()).toBe(before)
       map.moving = true
+      move(r, spin)
       expect(r.isMovingByChoice()).toBe(false)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts a tour’s or Orbit’s move while the globe spins, and calls it a choice', () => {
+    vi.useFakeTimers()
+    try {
+      const map = movingMap()
+      const r = rendererWith(map)
+      settle(r)
+      const before = r.cameraSettles()
       r.toggleAutoRotate()
+      // A flight that carries no mark: auto-rotation is still on, since
+      // only a person's own input stops it.
+      map.moving = true
+      move(r)
       expect(r.isMovingByChoice()).toBe(true)
+      map.at = { lng: 20, lat: 45 }
+      settle(r)
+      expect(r.cameraSettles()).toBe(before + 1)
       r.dispose()
     } finally {
       vi.useRealTimers()

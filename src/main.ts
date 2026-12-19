@@ -50,7 +50,7 @@ import type { VolumeSpec } from './services/volumePass'
 import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import type { VolumeState } from './services/earthTileLayer'
-import { canDecodeVolumeCodec, VolumeStream, type VolumeStreamFailure } from './services/volumeStream'
+import { VolumeStream, type VolumeStreamFailure } from './services/volumeStream'
 import { volumeHeldCopies } from './types/volume-wire'
 import {
   initAnalyzeUI,
@@ -97,7 +97,7 @@ import type { PublicEvent } from './services/eventsService'
 import { TourEngine, type TourTelemetryMeta } from './services/tourEngine'
 import { showTourControls, hideTourControls, tourRunning, toggleTourPlayback, hideAllTourTextBoxes, hideAllTourImages, hideAllTourVideos, hideAllTourPopups, hideAllTourQuestions } from './ui/tourUI'
 import { initLegendForDataset, clearLegendCache, loadConfig, readCurrentTime } from './services/docentService'
-import { isMobile, IS_MOBILE_NATIVE, getCloudTextureUrl } from './utils/deviceCapability'
+import { isMobile, IS_MOBILE_NATIVE, getCloudTextureUrl, maxVideoPanels } from './utils/deviceCapability'
 import { hasWebGL2 } from './utils/webglSupport'
 import { isPublisherPortalPath } from './utils/publisherPath'
 import { initDeepLinks } from './services/deepLinkService'
@@ -509,6 +509,14 @@ class InteractiveSphere {
   private panelVolumes = new Map<number, PanelVolume>()
   /** Published volumes still loading, by slot: see `ArmedVolume`. */
   private armedVolumes = new Map<number, ArmedVolume>()
+  /** Video loads under way, by panel: decoders the budget counts before
+   *  the panel holds its stream (`makeRoomForVideo`). A count, since a
+   *  superseded load can still be ending while the next one runs. */
+  private videoLoads = new Map<number, number>()
+  /** Companion streams that died, so no volume is armed on a dead clock:
+   *  a stream that dies while loading reports it as its handler is set,
+   *  before the volume would be armed (`HLSService.onFatalError`). */
+  private deadStreams = new WeakSet<HLSService>()
   /** Each volume panel's chip, the element focus returns to when the
    *  3D view controls close; rebuilt with the legends. */
   private volumeChips = new Map<number, HTMLElement>()
@@ -603,7 +611,8 @@ class InteractiveSphere {
         // video, and `maxVideoPanels()` — which the manager seeds from
         // — answers per window, so nothing but this can tell it that
         // four globes and an output are five decoders on one GPU.
-        controlPanels: () => this.viewports.getPanelCount(),
+        // A published volume's atlas is a second decoder on its panel.
+        controlPanels: () => this.viewports.getPanelCount() + this.liveAtlasCount(),
       })
       initOutputUI({ manager: () => this.multiOutput?.ready ?? Promise.resolve(null) })
       // Outputs follow the primary globe's camera (§3, rung 7). After
@@ -1103,8 +1112,9 @@ class InteractiveSphere {
     this.panelVolumes.set(slot, { spec, title, initialView, view, still, stream: null })
     renderer.setVolume(spec, view, options.onState)
     if (still) renderer.addVolumeFrame(still)
-    // A pass that failed before any of this has no chip to show.
-    if (!this.panelVolumes.has(slot)) return renderer
+    // A pass that failed at once has no chip to show, and is taken off
+    // a moment later by the owner's deferred drop.
+    if (renderer.volumeState() === 'failed') return renderer
     // Disclosure first, so the chip never depends on the camera.
     this.refreshPanelLegends()
     if (options.frame !== false) renderer.frameVolume(spec.layout.box)
@@ -1135,47 +1145,70 @@ class InteractiveSphere {
    * (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4d). Nothing is disclosed yet:
    * the companion draws while the atlas loads and assembles, and the
    * volume replaces it on screen at its first timestep
-   * (`revealDatasetVolume`). A device that says it cannot decode the
-   * atlas's codec never fetches it, and keeps the companion with a
-   * notice, as every later failure does (`dropDatasetVolume`).
+   * (`revealDatasetVolume`). The companion stays, with a notice, when the
+   * atlas would put the device past its video decoders
+   * (`maxVideoPanels`), when its timing does not resolve, and on every
+   * later failure (`dropDatasetVolume`), the stream's codec question
+   * included, which is asked before the playlist is fetched.
    *
    * `frame` is false for a tour's load, whose own camera a framing ease
-   * would cancel.
+   * would cancel; `settles` is the globe's settled-move count when the
+   * load began (`MapRenderer.cameraSettles`), before the companion's
+   * fetch, so a view chosen during that wait is not undone.
    */
-  private armDatasetVolume(slot: number, dataset: Dataset, options: { frame: boolean }): void {
+  private armDatasetVolume(slot: number, dataset: Dataset, options: { frame: boolean; settles?: number }): void {
     this.dropDatasetVolume(slot, { restoreCompanion: true })
     this.viewports.setPanelVolumeNotice(slot, false)
     const volume = dataset.volume
     if (!volume) return
     const renderer = this.viewports.getRendererAt(slot)
-    const clock = this.panelStates[slot]?.hlsService?.getVideo() ?? null
-    if (!renderer || !clock) return
+    const service = this.panelStates[slot]?.hlsService ?? null
+    const clock = service?.getVideo() ?? null
+    if (!renderer || !service || !clock) return
+    // A companion that already died shows its frame under the stream's
+    // notice; a volume following it would never move.
+    if (this.deadStreams.has(service)) return
     const heldCopies = volumeHeldCopies(dataset.playbackFps, volume.layout.framesPerStep)
-    if (heldCopies === null || !canDecodeVolumeCodec(volume.codec)) {
-      logger.info(`[main] ${dataset.id}: showing the 2D companion; this device does not decode ${volume.codec}`)
+    if (heldCopies === null) {
+      logger.info(`[main] ${dataset.id}: showing the 2D companion; its playback rate gives no whole number of copies a frame`)
+      this.viewports.setPanelVolumeNotice(slot, true)
+      return
+    }
+    if (this.videoDecodersBesides(slot) + 2 > maxVideoPanels()) {
+      logger.info(`[main] ${dataset.id}: showing the 2D companion; its atlas would be one video decoder more than this device holds`)
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
     const spec: VolumeSpec = { layout: volume.layout, scale: volume.colorScale }
+    // The dev fixture on this globe gives way: the renderer holds one
+    // volume, and its chip would name the one replaced.
+    if (this.panelVolumes.get(slot)?.stream === null) {
+      this.panelVolumes.delete(slot)
+      this.refreshPanelLegends()
+    }
     // `armed` is filled in below; the callbacks only run after that.
     let armed: ArmedVolume | null = null
     const stream = new VolumeStream({
       clock,
       atlasLink: volume.atlasLink,
+      codec: volume.codec,
       layout: volume.layout,
       heldCopies,
+      mobile: this.isMobile,
       offer: (video) => renderer.addVolumeFrame(video),
       resetAssembly: () => renderer.resetVolumeAssembly(),
       onFailure: (reason, detail) => {
         if (armed) this.datasetVolumeFailed(slot, armed.stream, reason, detail)
       },
+      // A VR session shows the companion and stops frame callbacks.
+      suspended: () => isVrActive(),
     })
     armed = {
       dataset,
       spec,
       stream,
       frame: options.frame,
-      settles: renderer.cameraSettles(),
+      settles: options.settles ?? renderer.cameraSettles(),
     }
     this.armedVolumes.set(slot, armed)
     const onState = (state: VolumeState) => {
@@ -1187,7 +1220,58 @@ class InteractiveSphere {
       })
     }
     renderer.setVolume(spec, volumeViewFor(spec.layout), onState)
-    void stream.start()
+    // A pass that failed at once (a lost context, a refused scale) is
+    // dropped by the deferred report; nothing is fetched for it.
+    if (renderer.volumeState() !== 'failed') void stream.start()
+  }
+
+  /** Video decoders on every panel but `slot`: each panel's video,
+   *  loaded or loading, and each published volume's atlas, armed or
+   *  shown. */
+  private videoDecodersBesides(slot: number): number {
+    let count = 0
+    for (let i = 0; i < this.panelStates.length; i++) {
+      if (i === slot) continue
+      if (this.panelStates[i]?.hlsService || this.videoLoads.get(i)) count++
+      if (this.armedVolumes.has(i) || this.panelVolumes.get(i)?.stream) count++
+    }
+    return count
+  }
+
+  /** Atlases playing now: decoders the multi-output budget counts. */
+  private liveAtlasCount(): number {
+    let count = this.armedVolumes.size
+    for (const volume of this.panelVolumes.values()) if (volume.stream) count++
+    return count
+  }
+
+  /**
+   * Make room for a video about to load on `slot`: if it and the
+   * decoders on the other panels would pass the device's budget
+   * (`maxVideoPanels`), the other panels' atlases give way, newest slot
+   * first, each to its companion with the notice. A phone dies on its
+   * third decoder while it is still loading (terraviz#230), so this runs
+   * before the load, not after; the load is counted from here until it
+   * ends (`videoLoads`), which its caller marks in a `finally`.
+   */
+  private makeRoomForVideo(slot: number): void {
+    this.videoLoads.set(slot, (this.videoLoads.get(slot) ?? 0) + 1)
+    const budget = maxVideoPanels()
+    for (let i = this.panelStates.length - 1; i >= 0; i--) {
+      if (this.videoDecodersBesides(slot) + 1 <= budget) return
+      if (i === slot) continue
+      if (!this.armedVolumes.has(i) && !this.panelVolumes.get(i)?.stream) continue
+      logger.info(`[main] panel ${i}: showing the 2D companion; another panel's video needs its decoder`)
+      this.dropDatasetVolume(i, { restoreCompanion: true })
+      this.viewports.setPanelVolumeNotice(i, true)
+    }
+  }
+
+  /** A video load `makeRoomForVideo` counted has ended, either way. */
+  private videoLoadEnded(slot: number): void {
+    const left = (this.videoLoads.get(slot) ?? 1) - 1
+    if (left > 0) this.videoLoads.set(slot, left)
+    else this.videoLoads.delete(slot)
   }
 
   /**
@@ -1567,6 +1651,10 @@ class InteractiveSphere {
     const targetSlot = this.viewports.getPrimaryIndex()
     const targetRenderer = this.viewports.getRendererAt(targetSlot)
     if (!targetRenderer) throw new Error('Renderer not initialized')
+    // The camera's settle count as this load begins. A volume frames its
+    // region on reveal only if the camera has not settled since: a deep
+    // link's camera or a hand on the globe during the load both count.
+    const settlesAtStart = targetRenderer instanceof MapRenderer ? targetRenderer.cameraSettles() : undefined
 
     this.appState.currentDataset = dataset
     if (this.panelStates[targetSlot]) {
@@ -1641,9 +1729,15 @@ class InteractiveSphere {
         // dataset, the old decoded image is no longer referenced and
         // should be released so its backing bytes can be GC'd.
         if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = null
-        const result = await loadVideoDataset(
-          dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks
-        )
+        this.makeRoomForVideo(targetSlot)
+        let result: Awaited<ReturnType<typeof loadVideoDataset>>
+        try {
+          result = await loadVideoDataset(
+            dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks
+          )
+        } finally {
+          this.videoLoadEnded(targetSlot)
+        }
         // If a newer load started while we were awaiting, discard these results.
         // Don't dispose videoTexture here — setVideoTexture already placed it on
         // the sphere material, so the next load's setVideoTexture will replace it.
@@ -1654,7 +1748,8 @@ class InteractiveSphere {
         this.storePanelVideoResult(targetSlot, result, dataset.id)
         this.attachPrimaryVideoSync()
         this.doStartPlaybackLoop()
-        this.armDatasetVolume(targetSlot, dataset, { frame: true })
+        // A dataset that starts its own tour gives the camera to the tour.
+        this.armDatasetVolume(targetSlot, dataset, { frame: !dataset.runTourOnLoad, settles: settlesAtStart })
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'hls', Date.now() - loadStartWall)
       } else {
         throw new Error(`Unsupported format: ${dataset.format}`)
@@ -1869,10 +1964,16 @@ class InteractiveSphere {
       // dataset, the old decoded image is no longer referenced and
       // should be released so its backing bytes can be GC'd.
       if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = null
-      const result = await loadVideoDataset(
-        dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
-        { isPrimary: isPrimarySlot },
-      )
+      this.makeRoomForVideo(targetSlot)
+      let result: Awaited<ReturnType<typeof loadVideoDataset>>
+      try {
+        result = await loadVideoDataset(
+          dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
+          { isPrimary: isPrimarySlot },
+        )
+      } finally {
+        this.videoLoadEnded(targetSlot)
+      }
       this.storePanelVideoResult(targetSlot, result, dataset.id)
       if (isPrimarySlot) {
         this.attachPrimaryVideoSync()
@@ -3874,8 +3975,13 @@ class InteractiveSphere {
     result.hlsService.onFatalError((error) => {
       // Guard against a late callback for a dataset this slot no
       // longer holds — the tour swaps sibling datasets repeatedly.
+      this.deadStreams.add(result.hlsService)
       if (this.panelStates[slot]?.hlsService !== result.hlsService) return
       logger.error(`[App] Panel ${slot} stream failed terminally: ${error.type}/${error.details}`)
+      // A published volume follows this video as its clock, so it stops
+      // with it; the panel shows the companion's last frame, as any
+      // stream that died, under the stream's own notice.
+      this.dropDatasetVolume(slot, { restoreCompanion: true })
       this.viewports.setPanelStreamNotice(slot, true)
     })
   }
