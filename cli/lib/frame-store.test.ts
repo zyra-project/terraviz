@@ -8,12 +8,15 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  atlasManifestKey,
   frameContentKey,
   frameHexFromDigest,
   frameHexFromKey,
   frameStorePrefix,
   selectFrameOrphans,
+  volumeFrameHexFromKey,
   volumeFrameKey,
+  volumeFrameStorePrefix,
 } from './frame-store'
 
 const DS = '01HXAAAAAAAAAAAAAAAAAAAAAA'
@@ -71,6 +74,43 @@ describe('frameHexFromKey', () => {
     expect(frameHexFromKey(`uploads/${DS}/UP/frames/00000.jpg`)).toBeNull()
     expect(frameHexFromKey(`videos/${DS}/segments/sha256/${HEX}.ts`)).toBeNull()
     expect(frameHexFromKey(`videos/${DS}/frames/sha256/${'A'.repeat(64)}.jpg`)).toBeNull()
+  })
+})
+
+describe('the atlas store: volumeFrameStorePrefix + volumeFrameHexFromKey', () => {
+  it('scopes the atlas GC to the atlas frames, and the companion GC never matches them', () => {
+    const key = volumeFrameKey(DS, `sha256:${HEX}`, 'png')
+    expect(volumeFrameStorePrefix(DS)).toBe(`videos/${DS}/volume-frames/sha256/`)
+    expect(key.startsWith(volumeFrameStorePrefix(DS))).toBe(true)
+    expect(volumeFrameHexFromKey(key)).toBe(HEX)
+    // Each store's extractor refuses the other's keys, so neither GC
+    // can count, or delete, the other's frames.
+    expect(frameHexFromKey(key)).toBeNull()
+    expect(volumeFrameHexFromKey(frameContentKey(DS, `sha256:${HEX}`, 'png'))).toBeNull()
+  })
+
+  it('throws on a non-ULID datasetId', () => {
+    expect(() => volumeFrameStorePrefix('NOTAULID')).toThrow(/ULID/)
+  })
+})
+
+describe('atlasManifestKey', () => {
+  const UP = '01HXBBBBBBBBBBBBBBBBBBBBBB'
+
+  it("names the manifest behind this node's own atlas bundle", () => {
+    // Must match functions/api/v1/_lib/r2-store.ts:buildFrameSourceFilenamesKey.
+    expect(atlasManifestKey(DS, `r2:videos/${DS}/${UP}/master.m3u8`)).toBe(
+      `uploads/${DS}/${UP}/source_filenames.json`,
+    )
+  })
+
+  it('is null for no atlas, a link, or a bundle that is not this dataset\'s', () => {
+    expect(atlasManifestKey(DS, null)).toBeNull()
+    expect(atlasManifestKey(DS, '')).toBeNull()
+    expect(atlasManifestKey(DS, 'url:https://example.org/atlas/master.m3u8')).toBeNull()
+    expect(atlasManifestKey(DS, `r2:videos/${UP}/${UP}/master.m3u8`)).toBeNull()
+    expect(atlasManifestKey(DS, `r2:videos/${DS}/${UP}/rendition.m3u8`)).toBeNull()
+    expect(atlasManifestKey('NOTAULID', `r2:videos/${DS}/${UP}/master.m3u8`)).toBeNull()
   })
 })
 

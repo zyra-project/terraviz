@@ -1,10 +1,11 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
 **Status: draft for review; open question 1 decided; 4a built** (the
-wire contract, §As built (4a)); **4b's first two steps built** (the
-publisher API's volume fields and checks, §As built (4b-1), and the
-atlas upload and transcode, §As built (4b-2)); the rest is not built.
-It
+wire contract, §As built (4a)); **4b built** (the publisher API's
+volume fields and checks, the atlas upload and transcode, and the
+portal's volume step, §As built (4b-1) to (4b-3)); **4c written** (the
+zyra command, in upstream review, and the runner, §As built (4c)); the
+rest is not built. It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
@@ -14,7 +15,7 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-18 (4a, 4b-1 and 4b-2 built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-19 (4a, 4b and 4c's two halves built; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
@@ -44,7 +45,8 @@ order, scope per step, gates, and three questions the order raises.
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
 | Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url`, `volume_errors` and `volume_warnings` |
-| zyra command | Not built; lives upstream | NOAA-GSL/zyra |
+| zyra command | Built on a branch, in upstream review (4c) | NOAA-GSL/zyra, `zyra visualize volume-atlas` |
+| Dispatch runner carrying a volume | Built (4c) | `cli/zyra-publish-from-dispatch.ts`, `cli/lib/zyra-volume.ts` |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
@@ -589,7 +591,8 @@ additions:
   delete an atlas's frames sharing it. Nothing sweeps the atlas's
   store yet, so a sliding window's old frames stay until the dataset
   is deleted (which removes `videos/{id}/`). A GC for it belongs with
-  the producer (4c), which is what will upload a window.
+  the producer (4c), which is what will upload a window. (4c's runner
+  now sweeps it: see §As built (4c).)
 - **Limits it inherits.** The image-sequence cap of 10,000 frames
   applies to an atlas, so a companion longer than `10,000 / F`
   timesteps cannot have a transcoded atlas, and the 90-minute job
@@ -780,6 +783,94 @@ the planner's refusals, and the spike caches by hand.
 a preview node, the per-level round-trip error matches Phase 0's, and
 the run's wall time and bytes fetched are recorded for open
 question 3.
+
+#### As built (4c)
+
+Both halves are written; the gate waits on the command reaching a
+zyra image this repo can pin. Departures and decisions:
+
+- **The command is `zyra visualize volume-atlas`**, on a branch for
+  NOAA-GSL/zyra, in review there. One invocation turns a run of model
+  files (local with a `.idx` beside each, or `http(s)://` / `s3://`,
+  fetched by byte range) into the atlas frames, `--layout-file` and
+  `--color-scale-file`; the companion is the existing data-encoded
+  `heatmap` of the column integral (HRRR's `COLMD`), not a second
+  output of this command, so the 2D path stays the one every dataset
+  already takes. It is wired the way every zyra command is: parser,
+  handler, the domain API's model and `POST /visualize`, and the
+  regenerated manifest and OpenAPI snapshot.
+- **Decisions taken in the build, not by a person:** records are
+  found by their `.idx` label (`MASSDEN:12 hybrid level`), since
+  ecCodes has no short name for HRRR's smoke and the label is what the
+  byte ranges come from anyway; geometric height from `HGT` by the
+  Smithsonian gravity formula, as the spike did; no extrapolation above
+  the model top (those texels are 0); the regrid is nearest neighbour
+  on unit vectors, and a texel farther than 0.55 of a source cell's
+  diagonal from any source point is outside the domain (0); the near-
+  surface record (`8 m above ground`) is reported `held` when it
+  repeats the lowest level within the packing step, which HRRR's does;
+  the planner takes the fewest frames per timestep whose busiest frame
+  fits a square grid of at most 4×4, with the header at `(0, H−64)`
+  when `F > 1`; the surface tile's range is the terrain's, floored and
+  ceilinged to 100 m; `--scale-factor` converts units (HRRR's
+  `kg m-3` × 1e9 = `µg m-3`); the box defaults to the source's extent
+  rounded out to whole degrees. Frame names must sort into time order,
+  and the output directory must hold only this run's frames, since the
+  runner publishes the directory.
+- **Checked against the spike**, on Phase 0's case (15Z 7 June 2023,
+  f01–f02, vmax 335 µg m-3): 99.98% of level texels are identical,
+  and every difference is a texel where the two regridders picked a
+  different source point (548 at the domain's edge, 4 ties); the
+  interpolated columns are otherwise bit-identical. The layout passes
+  `parseVolumeLayout`, and the header bits match `encodeVolumeHeader`
+  over 28 cases.
+- **Open question 3's numbers.** Two forecast hours took 27 s in a
+  4-core cloud container, fetching 102 records and about 146 MB an
+  hour from NODD's S3: so 18 hours is about 2.6 GB and four minutes
+  before encoding, which leaves the six-hourly cadence comfortable.
+- **The runner carries both outputs** (`zyra-publish-from-dispatch
+  --phase=publish`, its volume checks in `cli/lib/zyra-volume.ts`). A
+  pipeline with a `volume-atlas` stage (`--output-dir`, `--layout-file`
+  and `--color-scale-file` all required, all under `/work`) has its
+  layout, colour scale and `bounding_box` (the layout's box) ride the
+  metadata PATCH, then the companion uploads as before, then the atlas
+  as an image sequence of kind `volume`: after the companion, because
+  the node holds the atlas to the companion's frame count, which is
+  the incoming upload's once its transcode is dispatched. The wait
+  polls for both `data_ref` and `volume_ref`, and asks `/complete`
+  after the atlas once a minute, since a failed atlas encode changes
+  nothing on the row.
+- **Checked whole before anything moves** (exit 6, with the reason
+  posted as the run's error summary): the stage itself, its frames
+  (PNG, the layout's size, whole timesteps), the sidecars by the
+  node's own parsers and its units and scale rules, a surface tile, a
+  data-encoded companion, a template `bounding_box` other than the
+  atlas's, and `planAtlasEncode` with the sidecar's `playback_fps` or
+  the row's. A half-published run (a companion uploaded, then an atlas
+  refused) would leave the dataset's 2D and 3D out of step, which is
+  why the companion's fall-back to a picture has no volume
+  counterpart.
+- **A first volume goes on a draft.** A live dataset with no
+  `volume_ref` refuses the layout PATCH (`volume_ref/required`), since
+  a live row's volume must be whole; the runner says so before the
+  PATCH. Once a dataset has a volume, each run replaces it in place.
+- **Outcomes.** An atlas encode that fails fails the run, its summary
+  saying the companion published; one a newer upload superseded does
+  not; one still encoding at the end of the wait is reported as
+  success, as the companion's is.
+- **The atlas store is swept.** After a successful run the runner
+  marks and sweeps `videos/{id}/volume-frames/sha256/` as it does the
+  companion's store, keeping this run's atlas frames and those of the
+  atlas the row named when the run began (found from its upload's
+  `source_filenames.json`, since the row has no manifest column for
+  an atlas). Each store's key matcher refuses the other's keys.
+- **Not yet.** The command on the `visualize` allowlist in
+  `src/types/zyra-workflow-constants.ts`, the workflow template and the
+  pinned digest in `zyra-run.yml` all wait for a zyra image with the
+  command in it, since `validatePipeline` would otherwise accept a
+  stage the pinned image cannot run. Until then no stored pipeline can
+  reach the runner's volume path, so it lands inert. The gate's
+  dispatched run follows the image bump.
 
 ### 4d — client from the wire
 

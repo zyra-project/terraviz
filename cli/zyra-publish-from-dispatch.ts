@@ -23,7 +23,12 @@
  *                    the asset init → presigned PUT → complete
  *                    sequence (the existing transcode pipeline
  *                    takes over), poll until `data_ref` flips, and
- *                    POST `succeeded` with the upload id.
+ *                    POST `succeeded` with the upload id. A pipeline
+ *                    with a `volume-atlas` stage also carries a 3D
+ *                    volume: its layout and colour scale ride the
+ *                    same PATCH, and its atlas is uploaded after the
+ *                    companion and waited for beside it
+ *                    (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4c).
  *   --phase=report-failure
  *                    POST `failed` with a sanitized, truncated
  *                    error summary. The workflow calls this from an
@@ -50,7 +55,11 @@
  *   1 — argument / env validation error
  *   2 — publisher API call failed (fetch / status / PATCH)
  *   3 — SOS spec preflight failed (hard failures)
- *   4 — asset init / PUT / complete failed
+ *   4 — asset init / PUT / complete failed, or a volume atlas's
+ *       transcode failed
+ *   6 — the pipeline's volume cannot be published as it stands (its
+ *       atlas, layout or colour scale, or the dataset it targets);
+ *       checked before anything is uploaded
  *
  * (A transcode that outlasts the --wait-seconds window is NOT a
  * failure: the asset published and the encode finalizes
@@ -61,7 +70,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, writeFile, stat, mkdir, readdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { resolveConfig } from './lib/config'
 import { TerravizClient } from './lib/client'
 import { assessSosSpec, runFfprobe } from './lib/sos-spec'
@@ -78,7 +87,14 @@ import {
   r2ObjectExists,
   type R2UploadConfig,
 } from './lib/r2-upload'
-import { frameHexFromKey, frameStorePrefix, selectFrameOrphans } from './lib/frame-store'
+import {
+  atlasManifestKey,
+  frameHexFromKey,
+  frameStorePrefix,
+  selectFrameOrphans,
+  volumeFrameHexFromKey,
+  volumeFrameStorePrefix,
+} from './lib/frame-store'
 import { renderPipelineJson } from '../src/types/zyra-pipeline-args'
 import {
   COLOR_SCALE_MAX_CHARS,
@@ -92,7 +108,15 @@ import {
   saveFramesToR2,
   windowFrameBudget,
 } from './lib/r2-frames'
-import { publishFrameSequence } from './lib/frames-publish'
+import { listFrameNames, publishFrameSequence } from './lib/frames-publish'
+import {
+  checkVolumeAgainstRow,
+  describeVolume,
+  listAtlasFrames,
+  readVolumeSidecars,
+  type PreparedVolume,
+  type VolumeStage,
+} from './lib/zyra-volume'
 import {
   assessBundleFreshness,
   classifyZyraFailure,
@@ -237,6 +261,14 @@ interface DatasetEnvelope {
     end_time?: string | null
     updated_at?: string | null
     frame_source_filenames_ref?: string | null
+    published_at?: string | null
+    retracted_at?: string | null
+    playback_fps?: number | null
+    bbox_n?: number | null
+    bbox_s?: number | null
+    bbox_w?: number | null
+    bbox_e?: number | null
+    volume_ref?: string | null
   }
 }
 
@@ -297,10 +329,11 @@ export async function findFramesMeta(workdir: string): Promise<string | null> {
 /**
  * Materialize inline palettes before `zyra run` sees the pipeline.
  *
- * A `visualize heatmap` stage may carry its colour palette inline as a
- * `cmap_inline` string — the same JSON `--cmap-file` would otherwise
- * load from a URL — so a publisher can colour a data-encoded dataset
- * without hosting a palette file. For each such stage we write the JSON
+ * A `visualize heatmap` or `visualize volume-atlas` stage may carry its
+ * colour palette inline as a `cmap_inline` string — the same JSON
+ * `--cmap-file` would otherwise load from a URL — so a publisher can
+ * colour a data-encoded dataset, or its volume, without hosting a
+ * palette file. For each such stage we write the JSON
  * to `{workdir}/cmap-<stageIndex>.json` — the zero-based index of the
  * stage in `stages[]`, so a workdir listing maps straight back to the
  * pipeline (the container sees the workdir at `/work`) — point
@@ -311,13 +344,14 @@ export async function findFramesMeta(workdir: string): Promise<string | null> {
  * Throws, rather than warning or skipping, on three authoring mistakes,
  * because each one otherwise surfaces far from its cause:
  *
- *   - `cmap_inline` on a stage that is not `heatmap`. Only the
- *     data-encoded heatmap path consumes a palette file, so rewriting it
- *     into `cmap_file` elsewhere would hand zyra an arg that command does
- *     not accept and fail the run with an unrelated "unrecognized
- *     arguments" message. Silently ignoring it is worse still: the
- *     heatmap then has no palette and publishes a grayscale globe, which
- *     is the hardest data-encoded symptom to trace back.
+ *   - `cmap_inline` on a stage that is neither. Only the data-encoded
+ *     heatmap and the volume atlas read a palette file into the colour
+ *     scale they write, so rewriting it into `cmap_file` elsewhere would
+ *     hand zyra an arg that command does not accept and fail the run
+ *     with an unrelated "unrecognized arguments" message. Silently
+ *     ignoring it is worse still: the heatmap then has no palette and
+ *     publishes a grayscale globe, which is the hardest data-encoded
+ *     symptom to trace back.
  *   - a `cmap_inline` that is not valid JSON, which would otherwise fail
  *     deep inside zyra's `load_palette_spec` after a container spin-up.
  *   - a `cmap_inline` that is neither a JSON string nor an object.
@@ -345,11 +379,11 @@ export async function materializeInlinePalettes(
     const inline = a['cmap_inline'] ?? a['cmap-inline']
     if (inline === undefined) continue
     const command = (stage as { command?: unknown }).command
-    if (command !== 'heatmap') {
+    if (command !== 'heatmap' && command !== 'volume-atlas') {
       throw new Error(
-        `stages[${i}].args.cmap_inline is only supported on a "heatmap" stage ` +
+        `stages[${i}].args.cmap_inline is only supported on a "heatmap" or "volume-atlas" stage ` +
           `(this stage is "${String(command)}") — only the data-encoded heatmap ` +
-          `path reads a palette file`,
+          `and the volume atlas read a palette file`,
       )
     }
     let text: string
@@ -441,13 +475,16 @@ async function phaseFetch(client: TerravizClient, args: Args): Promise<number> {
  * Render the metadata sidecar from the workflow template +
  * frames-meta and PATCH the dataset. Shared by the video and
  * frame-sequence publish paths (the frame path needs it for the
- * `start_time` / `period` the `/frames` surface reads). Returns an
- * exit code on failure, or null on success.
+ * `start_time` / `period` the `/frames` surface reads). With a
+ * volume, its layout, colour scale and box ride the same PATCH, after
+ * `checkVolumeAgainstRow` has checked them against the dataset and the
+ * template. Returns an exit code on failure, or null on success.
  */
 async function applyMetadataSidecar(
   client: TerravizClient,
   args: Args,
   workflow: WorkflowEnvelope['workflow'],
+  volume: PreparedVolume | null,
 ): Promise<number | null> {
   let framesMeta: unknown
   const metaPath = await findFramesMeta(args.workdir)
@@ -468,9 +505,27 @@ async function applyMetadataSidecar(
   // `render_encoding` off the row to decide how to encode. Patching it
   // afterwards would race — the encode would already have run with the
   // picture argv.
-  const fields: Record<string, unknown> = {
-    ...sidecar.fields,
-    ...(await readColorScaleFields(deriveColorScalePath(workflow.pipeline_json, args.workdir))),
+  const colorScaleFields = await readColorScaleFields(
+    deriveColorScalePath(workflow.pipeline_json, args.workdir),
+  )
+  const fields: Record<string, unknown> = { ...sidecar.fields, ...colorScaleFields }
+  if (volume) {
+    // A companion that falls back to a picture (its scale unusable,
+    // warned above) cannot carry a volume, which rides on the data.
+    if (!('color_scale' in colorScaleFields)) {
+      return await failRun(client, args, 6, "volume: the companion's colour scale is unusable, so it would publish as a picture, which cannot carry a volume")
+    }
+    const row = await client.get<DatasetEnvelope>(workflow.target_dataset_id)
+    if (!row.ok) {
+      log(`FAIL: dataset GET → ${row.status} ${row.error}`)
+      return 2
+    }
+    const checked = checkVolumeAgainstRow({ volume, row: row.body.dataset, sidecarFields: sidecar.fields })
+    if (!checked.ok) {
+      return await failRun(client, args, 6, `volume: ${checked.problems.join('; ')}`)
+    }
+    for (const w of checked.warnings) log(`WARN: volume: ${w}`)
+    Object.assign(fields, checked.fields)
   }
   if (Object.keys(fields).length > 0) {
     const patched = await client.updateDataset(workflow.target_dataset_id, fields)
@@ -484,21 +539,78 @@ async function applyMetadataSidecar(
 }
 
 /**
- * Poll until the transcode flips `data_ref` to the expected bundle,
- * then POST the succeeded status. The expected ref is identical for
- * the MP4 and frame-sequence paths — both transcode to
- * `videos/{dataset}/{upload}/master.m3u8`.
+ * Fail the run with a summary the author can act on: log it, POST
+ * `failed` with it (the workflow's own failure step then finds the run
+ * terminal and stands down, rather than storing its generic "see the
+ * Actions log"), and return `code`. A failed POST is logged and the
+ * code still returned, so the failure step reports instead.
+ */
+async function failRun(client: TerravizClient, args: Args, code: number, summary: string): Promise<number> {
+  log(`FAIL: ${summary}`)
+  const status = await client.postWorkflowRunStatus(args.workflowId, args.runId, {
+    status: 'failed',
+    gha_run_id: args.ghaRunId,
+    error_summary: sanitizeErrorSummary(summary),
+  })
+  if (!status.ok) log(`WARN: failed callback → ${status.status} ${status.error}`)
+  return code
+}
+
+/** Where an atlas upload stands, as the node's `/complete` says. */
+export type AtlasState = 'encoding' | 'applied' | 'superseded' | 'failed'
+
+const ATLAS_STATES: ReadonlySet<string> = new Set(['encoding', 'applied', 'superseded', 'failed'])
+
+/**
+ * Ask the node where an atlas upload stands. An atlas's encode never
+ * sets the row's `transcoding`, so a failed one leaves nothing on the
+ * row to poll; `/complete` on a settled upload is the node's read of it
+ * instead (it re-dispatches nothing, `answerSettledUpload`), answering
+ * `volume_atlas_state` on a 200, or beside a 409 for a failed or
+ * superseded upload. Null when the answer names no state (a network
+ * blip, a node too old to say), which the caller treats as "still
+ * encoding".
+ */
+export async function atlasUploadState(
+  client: TerravizClient,
+  datasetId: string,
+  uploadId: string,
+): Promise<AtlasState | null> {
+  const result = await client.completeAssetUpload<{ volume_atlas_state?: unknown }>(datasetId, uploadId)
+  const state = result.ok ? result.body.volume_atlas_state : result.envelope?.volume_atlas_state
+  if (typeof state === 'string' && ATLAS_STATES.has(state)) return state as AtlasState
+  if (!result.ok && result.error === 'volume_upload_superseded') return 'superseded'
+  return null
+}
+
+/**
+ * Poll until the transcode flips `data_ref` to the expected bundle
+ * (and, with an atlas upload, `volume_ref` to its), then POST the
+ * succeeded status. The expected ref is identical for the MP4 and
+ * frame-sequence paths — both transcode to
+ * `videos/{dataset}/{upload}/master.m3u8`; an atlas's is the same shape
+ * under its own upload id.
+ *
+ * An atlas whose transcode fails fails the run (with a summary saying
+ * the companion still published), since the run was asked for both;
+ * one a newer upload superseded does not, since the newer one is what
+ * the dataset will show.
  */
 async function waitAndReportSucceeded(
   client: TerravizClient,
   args: Args,
   datasetId: string,
   uploadId: string,
+  atlasUploadId: string | null = null,
 ): Promise<number> {
+  let atlasFailed = false
   if (args.waitSeconds > 0) {
     const started = Date.now()
     const deadline = started + args.waitSeconds * 1000
     const expectedRef = `r2:videos/${datasetId}/${uploadId}/master.m3u8`
+    const expectedAtlasRef = atlasUploadId ? `r2:videos/${datasetId}/${atlasUploadId}/master.m3u8` : null
+    let companionLanded = false
+    let atlasSettled = atlasUploadId === null
     // Heartbeat so the step doesn't look dead while the (silent)
     // transcode runs — throttled to ~once a minute.
     let lastHeartbeat = 0
@@ -511,8 +623,11 @@ async function waitAndReportSucceeded(
         // false-fail the run. Report success; the transcode finalizes
         // `data_ref` asynchronously and reports its own status. Tune
         // the window via --wait-seconds (0 = fire-and-forget).
+        const pending = [companionLanded ? null : 'transcode', atlasSettled ? null : 'atlas transcode']
+          .filter(Boolean)
+          .join(' and ')
         log(
-          `transcode still running after ${args.waitSeconds}s — asset published and transcode dispatched; reporting success (it finalizes asynchronously)`,
+          `${pending} still running after ${args.waitSeconds}s — asset published and transcode dispatched; reporting success (it finalizes asynchronously)`,
         )
         break
       }
@@ -522,16 +637,48 @@ async function waitAndReportSucceeded(
         log(`WARN: poll → ${row.status} ${row.error}`)
         continue
       }
-      if (row.body.dataset.data_ref === expectedRef && !row.body.dataset.transcoding) {
+      if (!companionLanded && row.body.dataset.data_ref === expectedRef && !row.body.dataset.transcoding) {
+        companionLanded = true
         log(`transcode landed — data_ref=${expectedRef}`)
-        break
       }
+      if (!atlasSettled && row.body.dataset.volume_ref === expectedAtlasRef) {
+        atlasSettled = true
+        log(`atlas transcode landed — volume_ref=${expectedAtlasRef}`)
+      }
+      if (companionLanded && atlasSettled) break
       const elapsed = Math.round((Date.now() - started) / 1000)
       if (elapsed - lastHeartbeat >= 60) {
         lastHeartbeat = elapsed
-        log(`waiting on transcode… (${elapsed}s elapsed, transcoding=${row.body.dataset.transcoding ? 1 : 0})`)
+        log(`waiting on transcode… (${elapsed}s elapsed, transcoding=${row.body.dataset.transcoding ? 1 : 0}${atlasSettled ? '' : ', atlas encoding'})`)
+        // Once a minute, ask after the atlas too: a failed encode
+        // never flips anything on the row.
+        if (!atlasSettled && atlasUploadId) {
+          const state = await atlasUploadState(client, datasetId, atlasUploadId)
+          if (state === 'failed') {
+            atlasFailed = true
+            break
+          }
+          if (state === 'superseded') {
+            atlasSettled = true
+            log(`WARN: atlas upload ${atlasUploadId} was superseded by a newer atlas upload; that one is what the dataset will show`)
+          } else if (state === 'applied') {
+            atlasSettled = true
+            log(`atlas transcode landed — upload ${atlasUploadId}`)
+          }
+          if (companionLanded && atlasSettled) break
+        }
       }
     }
+  }
+
+  if (atlasFailed) {
+    return await failRun(
+      client,
+      args,
+      4,
+      `the volume atlas's transcode failed (upload ${atlasUploadId}); the 2D companion published (upload ${uploadId}) ` +
+        'and the dataset keeps the atlas it had, if any. See the atlas transcode run for why.',
+    )
   }
 
   const status = await client.postWorkflowRunStatus(args.workflowId, args.runId, {
@@ -547,7 +694,9 @@ async function waitAndReportSucceeded(
   return 0
 }
 
-async function phasePublish(client: TerravizClient, args: Args): Promise<number> {
+/** The publish phase. Exported for tests, which drive it with a stubbed
+ *  client; the CLI reaches it through `main`. */
+export async function phasePublish(client: TerravizClient, args: Args): Promise<number> {
   const workflow = JSON.parse(
     await readFile(join(args.workdir, 'workflow.json'), 'utf-8'),
   ) as WorkflowEnvelope['workflow']
@@ -556,14 +705,24 @@ async function phasePublish(client: TerravizClient, args: Args): Promise<number>
   // almost always exist, so a video pipeline whose compose-video
   // silently failed must NOT fall through to publishing stale frames
   // and reporting success — it has to fail.
-  if (expectedOutputKind(workflow.pipeline_json) === 'video') {
-    if (!existsSync(args.video)) {
-      log(`FAIL: pipeline declares MP4 output but ${args.video} is missing — compose-video did not produce it`)
-      return 4
-    }
-    return await publishVideo(client, args, workflow)
+  const kind = expectedOutputKind(workflow.pipeline_json)
+  if (kind === 'video' && !existsSync(args.video)) {
+    log(`FAIL: pipeline declares MP4 output but ${args.video} is missing — compose-video did not produce it`)
+    return 4
   }
-  return await publishFrames(client, args, workflow)
+  // A volume is checked whole before anything moves: a run that
+  // uploaded the companion and then found its atlas unusable would
+  // leave the dataset's 2D and 3D out of step.
+  let volume: PreparedVolume | null
+  try {
+    volume = await prepareVolume(workflow.pipeline_json, args.workdir, kind)
+  } catch (err) {
+    return await failRun(client, args, 6, `volume: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (volume) log(`volume: ${describeVolume(volume)}`)
+  return kind === 'video'
+    ? await publishVideo(client, args, workflow, volume)
+    : await publishFrames(client, args, workflow, volume)
 }
 
 /** What artifact the pipeline declares: an MP4 (a stage writes
@@ -591,6 +750,7 @@ async function publishVideo(
   client: TerravizClient,
   args: Args,
   workflow: WorkflowEnvelope['workflow'],
+  volume: PreparedVolume | null,
 ): Promise<number> {
   const datasetId = workflow.target_dataset_id
 
@@ -602,8 +762,13 @@ async function publishVideo(
   for (const f of spec.failures) log(`FAIL: ${f}`)
   if (spec.failures.length > 0) return 3
 
+  // The atlas's prior window, read before anything changes the row
+  // (see `fetchAdvertisedAtlasDigests`).
+  const r2 = volume ? frameCacheConfig() : null
+  const priorAtlasDigests = r2 ? await fetchAdvertisedAtlasDigests(client, r2, datasetId) : []
+
   // 2. Sidecar → dataset PATCH.
-  const sidecarCode = await applyMetadataSidecar(client, args, workflow)
+  const sidecarCode = await applyMetadataSidecar(client, args, workflow, volume)
   if (sidecarCode !== null) return sidecarCode
 
   // 3. Asset init → PUT → complete (overwrite-in-place: same
@@ -654,8 +819,53 @@ async function publishVideo(
   }
   log('complete ok — transcode dispatch fired')
 
-  // 4. Wait for the transcode to flip data_ref, then report.
-  return await waitAndReportSucceeded(client, args, datasetId, uploadId)
+  // 4. The volume's atlas, after the companion it rides on.
+  const atlas = volume ? await publishAtlas(client, args, datasetId, volume, r2) : null
+  if (typeof atlas === 'number') return atlas
+
+  // 5. Wait for the transcode(s) to land, then report.
+  const code = await waitAndReportSucceeded(client, args, datasetId, uploadId, atlas?.uploadId ?? null)
+  if (code === 0 && r2 && atlas) {
+    await gcFrameStore(r2, datasetId, [...atlas.digests, ...priorAtlasDigests], 'volume')
+  }
+  return code
+}
+
+/**
+ * Upload the volume's atlas as an image sequence of kind `volume`, after
+ * its companion: the node checks the atlas against the companion's
+ * frame count (`planAtlasEncode`), which is the incoming upload's once
+ * its transcode has been dispatched. HEAD-skips atlas frames already in
+ * the atlas store when R2 credentials are present, as the companion's
+ * frames are. Returns the upload, or an exit code (4) when the node
+ * refuses it or a PUT fails.
+ */
+async function publishAtlas(
+  client: TerravizClient,
+  args: Args,
+  datasetId: string,
+  volume: PreparedVolume,
+  r2: R2UploadConfig | null,
+): Promise<{ uploadId: string; digests: string[] } | number> {
+  try {
+    const result = await publishFrameSequence(client, datasetId, volume.stage.outputDir, {
+      log,
+      kind: 'volume',
+      exists: r2 ? key => r2ObjectExists(r2, key) : undefined,
+    })
+    log(
+      `atlas upload ${result.uploadId} (${result.frameCount} frames: ` +
+        `${result.uploaded} uploaded, ${result.reused} reused, mock=${result.mock}) — atlas transcode dispatch fired`,
+    )
+    return { uploadId: result.uploadId, digests: result.digests }
+  } catch (err) {
+    return await failRun(
+      client,
+      args,
+      4,
+      `volume atlas upload: ${err instanceof Error ? err.message : String(err)} (the 2D companion was uploaded)`,
+    )
+  }
 }
 
 /**
@@ -670,14 +880,20 @@ async function publishFrames(
   client: TerravizClient,
   args: Args,
   workflow: WorkflowEnvelope['workflow'],
+  volume: PreparedVolume | null,
 ): Promise<number> {
   const datasetId = workflow.target_dataset_id
   const { framesDir } = deriveFrameParams(workflow.pipeline_json, args.workdir)
   log(`no MP4 at ${args.video} — publishing frame sequence from ${framesDir}`)
 
+  // The atlas's prior window, read before anything changes the row
+  // (see `fetchAdvertisedAtlasDigests`).
+  const r2 = frameCacheConfig()
+  const priorAtlasDigests = volume && r2 ? await fetchAdvertisedAtlasDigests(client, r2, datasetId) : []
+
   // 1. Sidecar first — sets the start_time / period the /frames
   //    surface needs to render per-frame timestamps.
-  const sidecarCode = await applyMetadataSidecar(client, args, workflow)
+  const sidecarCode = await applyMetadataSidecar(client, args, workflow, volume)
   if (sidecarCode !== null) return sidecarCode
 
   // 2. Hash → init → PUT frames + manifest → complete (fires the
@@ -686,7 +902,6 @@ async function publishFrames(
   //    present we HEAD-skip frames already in the shared store and PUT
   //    only the delta — a scheduled re-publish uploads the day's new
   //    frames, not the whole window.
-  const r2 = frameCacheConfig()
   // Capture the digests of the manifest the row advertises RIGHT NOW —
   // before this run's transcode swaps it — as the GC grace set. This is
   // the prior window the live `/frames` recall is still serving; reading
@@ -713,14 +928,20 @@ async function publishFrames(
     return 4
   }
 
-  // 3. Wait for the transcode to flip data_ref, then report.
-  const code = await waitAndReportSucceeded(client, args, datasetId, uploadId)
+  // 3. The volume's atlas, after the companion it rides on.
+  const atlas = volume ? await publishAtlas(client, args, datasetId, volume, r2) : null
+  if (typeof atlas === 'number') return atlas
 
-  // 4. GC the content-addressed frame store (best-effort — never
+  // 4. Wait for the transcode(s) to land, then report.
+  const code = await waitAndReportSucceeded(client, args, datasetId, uploadId, atlas?.uploadId ?? null)
+
+  // 5. GC the content-addressed frame stores (best-effort — never
   //    changes the run's outcome). Keep this run's frames ∪ the prior
-  //    window captured above (the one-run grace window).
+  //    window captured above (the one-run grace window); the atlas's
+  //    store the same way, from its own manifests.
   if (code === 0 && r2) {
     await gcFrameStore(r2, datasetId, [...currentDigests, ...priorDigests])
+    if (atlas) await gcFrameStore(r2, datasetId, [...atlas.digests, ...priorAtlasDigests], 'volume')
   }
   return code
 }
@@ -760,8 +981,41 @@ async function fetchAdvertisedFrameDigests(
 }
 
 /**
- * Mark-and-sweep the shared content-addressed frame store
- * (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md` §GC). `keepDigests` is this
+ * The atlas's counterpart of {@link fetchAdvertisedFrameDigests}: the
+ * digests of the atlas the row's `volume_ref` names, read at publish
+ * start so they are the prior atlas (the one readers are served until
+ * this run's lands), the atlas GC's grace set. The row carries no
+ * manifest ref for an atlas, so the manifest is found from the bundle's
+ * upload id (`atlasManifestKey`). Best-effort, returning [] on any
+ * miss: no atlas yet, one given as a link, an unreadable manifest.
+ */
+async function fetchAdvertisedAtlasDigests(
+  client: TerravizClient,
+  r2: R2UploadConfig,
+  datasetId: string,
+): Promise<string[]> {
+  try {
+    const row = await client.get<DatasetEnvelope>(datasetId)
+    const manifestKey = row.ok ? atlasManifestKey(datasetId, row.body.dataset.volume_ref) : null
+    if (!manifestKey) return []
+    const blob = await getR2ObjectText(r2, manifestKey)
+    if (!blob) return []
+    const entries = JSON.parse(blob) as Array<{ digest?: unknown }>
+    return entries
+      .filter((e): e is { digest: string } => typeof e.digest === 'string')
+      .map(e => e.digest)
+  } catch (err) {
+    log(`WARN: atlas frame GC — could not read the prior atlas manifest for the grace set (${err instanceof Error ? err.message : String(err)})`)
+    return []
+  }
+}
+
+/**
+ * Mark-and-sweep a shared content-addressed frame store
+ * (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md` §GC): the companion's
+ * (`frames`, the default) or the volume atlas's (`volume`, its own
+ * `volume-frames/` directory, which the companion's sweep never lists,
+ * `docs/VOLUMETRIC_PHASE4_PLAN.md` §4b-2). `keepDigests` is this
  * run's frames ∪ the prior window captured at publish start, so every
  * frame either the new bundle or the still-serving prior bundle
  * references survives; the rest (frames that slid off ≥2 windows ago)
@@ -772,17 +1026,21 @@ async function gcFrameStore(
   r2: R2UploadConfig,
   datasetId: string,
   keepDigests: string[],
+  store: 'frames' | 'volume' = 'frames',
 ): Promise<void> {
+  const label = store === 'volume' ? 'atlas frame GC' : 'frame GC'
   try {
-    const keys = await listR2KeysPaginated(r2, frameStorePrefix(datasetId))
+    const prefix = store === 'volume' ? volumeFrameStorePrefix(datasetId) : frameStorePrefix(datasetId)
+    const hexOf = store === 'volume' ? volumeFrameHexFromKey : frameHexFromKey
+    const keys = await listR2KeysPaginated(r2, prefix)
     const hexToKey = new Map<string, string>()
     for (const k of keys) {
-      const hex = frameHexFromKey(k)
+      const hex = hexOf(k)
       if (hex) hexToKey.set(hex, k)
     }
     const orphanHexes = selectFrameOrphans([...hexToKey.keys()], keepDigests)
     if (orphanHexes.length === 0) {
-      log(`frame GC: nothing to prune (${hexToKey.size} frame(s) all referenced)`)
+      log(`${label}: nothing to prune (${hexToKey.size} frame(s) all referenced)`)
       return
     }
     let deleted = 0
@@ -793,12 +1051,12 @@ async function gcFrameStore(
         await deleteR2Object(r2, key)
         deleted++
       } catch (err) {
-        log(`WARN: frame GC delete ${key} failed (continuing) — ${err instanceof Error ? err.message : String(err)}`)
+        log(`WARN: ${label} delete ${key} failed (continuing) — ${err instanceof Error ? err.message : String(err)}`)
       }
     }
-    log(`frame GC: pruned ${deleted}/${orphanHexes.length} orphaned frame(s), kept ${hexToKey.size - deleted}`)
+    log(`${label}: pruned ${deleted}/${orphanHexes.length} orphaned frame(s), kept ${hexToKey.size - deleted}`)
   } catch (err) {
-    log(`WARN: frame GC failed (continuing) — ${err instanceof Error ? err.message : String(err)}`)
+    log(`WARN: ${label} failed (continuing) — ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -977,6 +1235,107 @@ export function deriveColorScalePath(pipelineJson: string, workdir: string): str
     return null
   }
   return mapWorkFile(scalePath, workdir)
+}
+
+/**
+ * Locate the volume atlas the pipeline declares — its `visualize
+ * volume-atlas` stage (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4c) — or null
+ * when it declares none.
+ *
+ * The fourth scraper over the stored pipeline, beside
+ * `expectedOutputKind`, `deriveFrameParams` and `deriveColorScalePath`,
+ * and for the same reason: the stage that wrote the atlas says where.
+ * `--output-dir`, `--layout-file` and `--color-scale-file` are all
+ * required here, though zyra makes the last optional, because a volume
+ * the node can publish needs its colour scale.
+ *
+ * Throws, rather than returning null, on a stage the runner cannot
+ * publish from (two of them, or an output missing or outside the
+ * mounted workdir): a pipeline that declares a volume and publishes
+ * only its companion would leave the author looking for a 3D view that
+ * was never sent.
+ */
+export function deriveVolumeStage(pipelineJson: string, workdir: string): VolumeStage | null {
+  let stages: Array<Record<string, unknown>> = []
+  try {
+    const parsed = JSON.parse(pipelineJson) as { stages?: unknown }
+    if (Array.isArray(parsed.stages)) stages = parsed.stages as Array<Record<string, unknown>>
+  } catch {
+    return null
+  }
+  const found = stages
+    .map((stage, index) => ({ stage, index }))
+    .filter(({ stage }) => typeof stage === 'object' && stage !== null && stage.command === 'volume-atlas')
+  if (found.length === 0) return null
+  if (found.length > 1) {
+    throw new Error(
+      `the pipeline has ${found.length} volume-atlas stages (stages ${found.map(f => f.index).join(', ')}), ` +
+        'and a dataset has one volume',
+    )
+  }
+  const { stage, index } = found[0]
+  const args = (stage.args ?? {}) as Record<string, unknown>
+  const where = (name: string): string => {
+    const raw = pipelineArgString(args, name)
+    if (!raw) throw new Error(`stages[${index}] (volume-atlas) has no --${name}, which the runner publishes from`)
+    const host = mapWorkFile(raw, workdir)
+    if (!host || raw === '/work') {
+      throw new Error(
+        `stages[${index}] (volume-atlas) --${name} must be a path inside /work, the directory the runner ` +
+          `publishes from; got ${JSON.stringify(raw)}`,
+      )
+    }
+    return host
+  }
+  return {
+    stageIndex: index,
+    outputDir: where('output-dir'),
+    layoutPath: where('layout-file'),
+    colorScalePath: where('color-scale-file'),
+  }
+}
+
+/**
+ * Read and check the pipeline's volume before anything is uploaded, or
+ * return null when it has none. Throws (the caller exits 6) on any
+ * problem: the stage itself (`deriveVolumeStage`), its atlas sharing a
+ * directory with the companion's frames (the frame listing would take
+ * each for the other's), a companion that is not data-encoded (a
+ * volume rides on a data-encoded video, `docs/protocol/VOLUME.md`), and
+ * the sidecars and frames (`readVolumeSidecars`, `listAtlasFrames`).
+ */
+export async function prepareVolume(
+  pipelineJson: string,
+  workdir: string,
+  kind: 'video' | 'frames',
+): Promise<PreparedVolume | null> {
+  const stage = deriveVolumeStage(pipelineJson, workdir)
+  if (!stage) return null
+  const companionDir = kind === 'frames' ? deriveFrameParams(pipelineJson, workdir).framesDir : null
+  if (companionDir && resolve(companionDir) === resolve(stage.outputDir)) {
+    throw new Error(
+      `the volume-atlas stage writes its frames to ${stage.outputDir}, the directory the companion's frames are ` +
+        'published from; give it a directory of its own',
+    )
+  }
+  if (deriveColorScalePath(pipelineJson, workdir) === null) {
+    throw new Error(
+      'a volume rides on a data-encoded 2D companion, and the heatmap stage is not data-encoded ' +
+        '(--data-encoded with --color-scale-file)',
+    )
+  }
+  const sidecars = await readVolumeSidecars(stage)
+  const atlasFrames = await listAtlasFrames(stage.outputDir, sidecars.layout)
+  let companionFrames: number | null = null
+  if (companionDir) {
+    try {
+      companionFrames = (await listFrameNames(companionDir)).length || null
+    } catch {
+      // The frames publish reports a missing or empty directory itself.
+      companionFrames = null
+    }
+  }
+  return { stage, ...sidecars, atlasFrames, companionFrames }
 }
 
 /**

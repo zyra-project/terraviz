@@ -89,7 +89,11 @@ describe('buildSourceFilenames', () => {
 /** Minimal stub of the TerravizClient surface publishFrameSequence
  *  touches, recording calls for assertions. */
 function makeStubClient(
-  opts: { mock?: boolean; onUpload?: (url: string) => { ok: boolean; status: number; message?: string } } = {},
+  opts: {
+    mock?: boolean
+    onUpload?: (url: string) => { ok: boolean; status: number; message?: string }
+    complete?: unknown
+  } = {},
 ) {
   const calls = {
     init: [] as unknown[],
@@ -137,7 +141,7 @@ function makeStubClient(
     },
     completeAssetUpload: (datasetId: string, uploadId: string) => {
       calls.complete.push([datasetId, uploadId])
-      return Promise.resolve({ ok: true, status: 200, body: {} })
+      return Promise.resolve(opts.complete ?? { ok: true, status: 200, body: {} })
     },
   } as unknown as TerravizClient
   return { client, calls }
@@ -249,5 +253,43 @@ describe('publishFrameSequence', () => {
       publishFrameSequence(client, 'DATASET01', dir, { concurrency: 1, putAttempts: 0, retryDelayMs: 0 }),
     ).rejects.toThrow(/after 1 attempt/)
     expect(calls.putUrls).toHaveLength(1) // clamped to 1, not 0
+  })
+
+  it("uploads a volume atlas as kind 'volume'", async () => {
+    const dir = tmpFrames({ 'a_f0.png': 'a', 'a_f1.png': 'b' })
+    const { client, calls } = makeStubClient()
+    const result = await publishFrameSequence(client, 'DATASET01', dir, { concurrency: 1, kind: 'volume' })
+    expect(result.frameCount).toBe(2)
+    expect((calls.init[0] as { kind: string; mime: string })).toMatchObject({ kind: 'volume', mime: 'image/png' })
+  })
+
+  it('defaults to the dataset\'s own frames', async () => {
+    const { client, calls } = makeStubClient()
+    await publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), { concurrency: 1 })
+    expect((calls.init[0] as { kind: string }).kind).toBe('data')
+  })
+
+  it('refuses a volume atlas that is not PNG before minting anything', async () => {
+    const { client, calls } = makeStubClient()
+    await expect(
+      publishFrameSequence(client, 'DATASET01', tmpFrames({ 'a.jpg': 'a' }), { kind: 'volume' }),
+    ).rejects.toThrow(/PNG sequence/)
+    expect(calls.init).toHaveLength(0)
+  })
+
+  it("carries the node's refusals from a failed complete", async () => {
+    // An atlas's /complete re-plans it against the row, so its refusal
+    // names the rule; the error must say which.
+    const { client } = makeStubClient({
+      complete: {
+        ok: false,
+        status: 409,
+        error: 'http_error',
+        errors: [{ field: 'frames', code: 'volume_duration', message: 'too short' }],
+      },
+    })
+    await expect(
+      publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), { concurrency: 1, kind: 'volume' }),
+    ).rejects.toThrow(/complete failed \(409\).*\[frames:volume_duration\]/)
   })
 })

@@ -28,6 +28,7 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Result, TerravizClient } from './client'
+import { VOLUME_ATLAS_MIME } from '../../src/types/volume-atlas'
 
 /** Frame extensions we publish, mapped to the image-sequence mime
  *  allow-list the API enforces. */
@@ -72,7 +73,7 @@ interface InitFrame {
 }
 interface ImageSequenceInitResponse {
   upload_id: string
-  kind: 'data'
+  kind: 'data' | 'volume'
   target: 'r2'
   frames: InitFrame[]
   source_filenames: { method: 'PUT'; url: string; headers: Record<string, string>; key: string }
@@ -96,6 +97,11 @@ export interface FramesPublishResult {
 
 export interface FramesPublishOptions {
   log?: (line: string) => void
+  /** What the frames are: the dataset's own (`data`, the default,
+   *  encoded to `data_ref`) or its volume atlas's (`volume`, a PNG
+   *  sequence encoded to `volume_ref`, whose frames the server keys
+   *  under `volume-frames/`). */
+  kind?: 'data' | 'volume'
   /** Override the per-frame PUT concurrency (tests pin it to 1). */
   concurrency?: number
   /** Total attempts per R2 PUT before giving up. R2 returns sporadic
@@ -158,6 +164,12 @@ function mimeForName(name: string): string | null {
   return ext ? MIME_BY_EXT[ext] ?? null : null
 }
 
+/** The frame files in `framesDir`, sorted by name: encode order, since
+ *  the date-stamped, zero-padded scheduler names sort into it. */
+export async function listFrameNames(framesDir: string): Promise<string[]> {
+  return (await readdir(framesDir)).filter(n => FRAME_EXT_RE.test(n)).sort()
+}
+
 /**
  * Read every frame in `framesDir` (sorted by name — the date-
  * stamped, zero-padded scheduler names sort into encode order),
@@ -165,7 +177,7 @@ function mimeForName(name: string): string | null {
  * directory has no frames or mixes extensions.
  */
 export async function hashFramesDir(framesDir: string): Promise<HashedFrames> {
-  const names = (await readdir(framesDir)).filter(n => FRAME_EXT_RE.test(n)).sort()
+  const names = await listFrameNames(framesDir)
   if (names.length === 0) {
     throw new Error(`frames-publish: no frames found in ${framesDir}`)
   }
@@ -263,8 +275,9 @@ async function putFrames(
  * Publish `framesDir` as an image-sequence asset on `datasetId`:
  * hash → init → PUT frames + manifest → complete. Returns the
  * upload id so the caller can wait for the transcode to flip
- * `data_ref` (the wait + status callback stay with the runner, as
- * they do for the MP4 path). Throws on any API/upload failure.
+ * `data_ref` (or `volume_ref`, for `kind: 'volume'`; the wait +
+ * status callback stay with the runner, as they do for the MP4
+ * path). Throws on any API/upload failure.
  */
 export async function publishFrameSequence(
   client: TerravizClient,
@@ -273,12 +286,18 @@ export async function publishFrameSequence(
   options: FramesPublishOptions = {},
 ): Promise<FramesPublishResult> {
   const log = options.log ?? (() => {})
+  const kind = options.kind ?? 'data'
   const { frames, mime, totalSize } = await hashFramesDir(framesDir)
+  if (kind === 'volume' && mime !== VOLUME_ATLAS_MIME) {
+    // The server refuses it too; saying so here spares the hashing
+    // round trip and names the directory.
+    throw new Error(`frames-publish: a volume atlas is a PNG sequence, and ${framesDir} holds ${mime} frames`)
+  }
   const { json: manifestJson, digest: sourceFilenamesDigest } = buildSourceFilenames(frames)
-  log(`frames-publish: ${frames.length} ${mime} frame(s), ${totalSize} bytes total`)
+  log(`frames-publish: ${frames.length} ${mime} ${kind === 'volume' ? 'atlas ' : ''}frame(s), ${totalSize} bytes total`)
 
   const init = (await client.initImageSequenceUpload(datasetId, {
-    kind: 'data',
+    kind,
     mime,
     size: totalSize,
     frames,
@@ -337,7 +356,12 @@ export async function publishFrameSequence(
 
   const complete = await client.completeAssetUpload<{ upload_id?: string }>(datasetId, body.upload_id)
   if (!complete.ok) {
-    throw new Error(`frames-publish: complete failed (${complete.status}) ${complete.error}`)
+    // An atlas's /complete re-plans it against the row and answers
+    // with the plan's refusals, so carry them, as the init does.
+    const detail = complete.errors?.map(e => `${e.field}:${e.code}`).join(', ')
+    throw new Error(
+      `frames-publish: complete failed (${complete.status}) ${complete.error}${detail ? ` [${detail}]` : ''}`,
+    )
   }
   return {
     uploadId: body.upload_id,
