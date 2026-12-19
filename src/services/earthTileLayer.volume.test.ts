@@ -15,6 +15,8 @@ import { until } from '../test-utils'
 const fake = vi.hoisted(() => ({
   log: [] as string[],
   failConstruction: false,
+  failOnVolume: null as string | null,
+  decision: { kind: 'copy', completes: true } as unknown,
   drawn: [] as ArrayLike<number>[],
   terrain: [] as number[],
 }))
@@ -41,12 +43,16 @@ vi.mock('./volumePass', () => {
     }
     setVolume(s: unknown) {
       this.spec = s
+      this.failure = s ? fake.failOnVolume : null
       fake.log.push(`setVolume ${name(s)}`)
+    }
+    resetAtlas() {
+      fake.log.push('resetAtlas')
     }
     addFrame(f: unknown) {
       if ((f as { closed?: boolean }).closed) throw new TypeError('the frame is closed')
       fake.log.push(`addFrame ${name(f)} into ${name(this.spec)}`)
-      return { kind: 'copy', completes: true }
+      return fake.decision
     }
     draw(matrix: ArrayLike<number>) {
       fake.drawn.push(matrix)
@@ -108,6 +114,8 @@ describe('earthTileLayer volume', () => {
     fake.drawn.length = 0
     fake.terrain.length = 0
     fake.failConstruction = false
+    fake.failOnVolume = null
+    fake.decision = { kind: 'copy', completes: true }
   })
 
   it('holds the latest frame until the pass exists, then offers it into the volume', async () => {
@@ -243,5 +251,80 @@ describe('earthTileLayer volume', () => {
     ctl.setTerrainExaggeration(5)
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
+  })
+  describe('volume state', () => {
+    it('reads building until a timestep is assembled, then ready, and none once cleared', async () => {
+      const ctl = createEarthTileLayer()
+      const told: string[] = []
+      ctl.onVolumeState(state => told.push(state))
+      expect(ctl.volumeState()).toBe('none')
+      ctl.setVolume(A)
+      expect(ctl.volumeState()).toBe('building')
+      fake.decision = { kind: 'copy', completes: false }
+      expect(ctl.addVolumeFrame(frame('f1'))).toEqual({ kind: 'held' })
+      await added(ctl)
+      await until(() => fake.log.includes('addFrame f1 into A'), 'the held frame')
+      expect(ctl.volumeState()).toBe('building')
+      fake.decision = { kind: 'copy', completes: true }
+      ctl.addVolumeFrame(frame('f2'))
+      expect(ctl.volumeState()).toBe('ready')
+      ctl.setVolume(null)
+      expect(told).toEqual(['building', 'ready', 'none'])
+    })
+
+    it('reads ready when the held frame completes the first timestep', async () => {
+      const ctl = createEarthTileLayer()
+      ctl.setVolume(A)
+      ctl.addVolumeFrame(frame('f1'))
+      await added(ctl)
+      await until(() => fake.log.includes('addFrame f1 into A'), 'the held frame')
+      expect(ctl.volumeState()).toBe('ready')
+    })
+
+    it('reads failed for a pass that would not build, and building again for the next volume', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      fake.failConstruction = true
+      const { ctl } = await added()
+      ctl.setVolume(A)
+      await until(() => ctl.volumeState() === 'failed', 'the failed build')
+      fake.failConstruction = false
+      ctl.setVolume(B)
+      expect(ctl.volumeState()).toBe('building')
+      warn.mockRestore()
+    })
+
+    it('reads failed for a volume the pass refused, told to a listener set first', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { ctl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      const told: string[] = []
+      ctl.onVolumeState(state => told.push(state))
+      fake.failOnVolume = 'OUT_OF_MEMORY'
+      ctl.setVolume(B)
+      expect(ctl.volumeState()).toBe('failed')
+      // A was still building, so B's building is no change to tell.
+      expect(told).toEqual(['failed'])
+      warn.mockRestore()
+    })
+
+    it('reads failed once a frame finds the context lost', async () => {
+      const { ctl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      fake.decision = { kind: 'skip', reason: 'context-lost' }
+      ctl.addVolumeFrame(frame('f1'))
+      expect(ctl.volumeState()).toBe('failed')
+    })
+
+    it('forgets the timestep in progress when asked, and does nothing with no pass', async () => {
+      const ctl = createEarthTileLayer()
+      ctl.resetVolumeAssembly()
+      await added(ctl)
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      ctl.resetVolumeAssembly()
+      expect(fake.log).toEqual(['construct', 'setVolume A', 'resetAtlas'])
+    })
   })
 })

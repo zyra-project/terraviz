@@ -34,7 +34,7 @@
  * primary.
  */
 
-import { CAMERA_SYNC_EVENT, MapRenderer, setActiveMapRenderer } from './mapRenderer'
+import { CAMERA_SYNC_EVENT, MapRenderer, cameraSyncEventFor, setActiveMapRenderer } from './mapRenderer'
 import type { ColorScaleDisplay } from './colorScaleDisplay'
 import { logger } from '../utils/logger'
 import { emit } from '../analytics'
@@ -166,7 +166,7 @@ export function globeLabel(subject: PanelSubject, index: number, count: number):
 }
 
 /** The notices a panel can show, most explanatory first. */
-type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch'
+type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch' | 'volumeFallback'
 
 /**
  * What each notice says on screen, and what is read aloud (`null`: not
@@ -187,6 +187,7 @@ const NOTICE_TEXT = {
     // "Showing <date>" would sound like ordinary status.
     spoken: t('viewport.panel.timeMismatchSpoken', { date }),
   }),
+  volumeFallback: () => ({ shown: t('viewport.panel.volumeFallback'), spoken: t('viewport.panel.volumeFallbackSpoken') }),
 } satisfies Record<NoticeKind, (date: string) => { shown: string; spoken: string | null }>
 
 /**
@@ -234,6 +235,9 @@ interface Viewport {
   /** True once this panel's WebGL context has been lost. Never unset
    *  while there is no repair — see `markPanelDisplayLost`. */
   displayLost: boolean
+  /** True while this panel's dataset offers a 3D volume it shows as
+   *  the 2D companion instead (`setPanelVolumeNotice`). */
+  volumeFallback: boolean
   /** True while this panel's dataset does not cover the labelled date. */
   outOfRange: boolean
   /** The notice text last read aloud, so the same notice found again
@@ -245,7 +249,7 @@ interface Viewport {
    *  wholesale rather than mutated, because a display change alters the
    *  gradient, the ticks and the accessible name together. */
   colorbar: HTMLElement | null
-  onMove: () => void
+  onMove: (e?: object) => void
   /** Removes the listeners that stop auto-rotate when a person moves
    *  this panel (`watchForPerson`). */
   unwatchPerson: () => void
@@ -550,6 +554,21 @@ export class ViewportManager {
   }
 
   /**
+   * Mark a panel whose dataset offers a 3D volume that is shown as its
+   * 2D companion instead (`docs/VOLUMETRIC_DATA_PLAN.md` Part 7: "better
+   * a correct 2D field than a slideshow", with a notice): the device
+   * cannot decode the atlas, it would not load, or the pass could not
+   * draw. Ranked last: it describes what the panel draws, correctly,
+   * where every other notice says the panel is wrong.
+   */
+  setPanelVolumeNotice(slot: number, on: boolean): void {
+    const vp = this.viewports[slot]
+    if (!vp || vp.volumeFallback === on) return
+    vp.volumeFallback = on
+    this.renderPanelNotice(slot)
+  }
+
+  /**
    * Paint whichever notice this panel has earned.
    *
    * A failed stream outranks a time mismatch. Both describe the same
@@ -575,7 +594,9 @@ export class ViewportManager {
           ? 'outOfRange'
           : vp.noticeDate
             ? 'timeMismatch'
-            : null
+            : vp.volumeFallback
+              ? 'volumeFallback'
+              : null
 
     if (!kind) {
       if (vp.timeNotice) vp.timeNotice.classList.add('hidden')
@@ -843,14 +864,14 @@ export class ViewportManager {
       }
     }
 
-    const onMove = () => this.syncCameras(index)
+    const onMove = (e?: object) => this.syncCameras(index, e)
     renderer.getMap()?.on('move', onMove)
     const unwatchPerson = this.watchForPerson(index, renderer)
 
     this.viewports.push({
       index, container, renderer, indicator,
       legend: null, colorbar: null, timeNotice: null, noticeDate: null,
-      streamFailed: false, displayLost: false, outOfRange: false, announcedNotice: null,
+      streamFailed: false, displayLost: false, volumeFallback: false, outOfRange: false, announcedNotice: null,
       subject: { surface: null, volume: null },
       onMove, unwatchPerson,
     })
@@ -910,7 +931,7 @@ export class ViewportManager {
    * and a re-entrancy guard so the mirrored `move` events don't
    * re-enter this function and recurse.
    */
-  private syncCameras(sourceIdx: number): void {
+  private syncCameras(sourceIdx: number, sourceEvent?: object): void {
     if (this.syncLock) return
     if (this.viewports.length <= 1) return
 
@@ -921,6 +942,8 @@ export class ViewportManager {
     const zoom = sourceMap.getZoom()
     const bearing = sourceMap.getBearing()
     const pitch = sourceMap.getPitch()
+    // The source's auto-rotation stays marked as spin on its siblings.
+    const eventData = cameraSyncEventFor(sourceEvent)
 
     this.syncLock = true
     try {
@@ -930,7 +953,7 @@ export class ViewportManager {
         if (!siblingMap) continue
         // Marked, so the sibling does not report this as a settle of
         // its own: the panel that moved reports once, when it rests.
-        siblingMap.jumpTo({ center, zoom, bearing, pitch }, CAMERA_SYNC_EVENT)
+        siblingMap.jumpTo({ center, zoom, bearing, pitch }, eventData)
       }
     } finally {
       this.syncLock = false

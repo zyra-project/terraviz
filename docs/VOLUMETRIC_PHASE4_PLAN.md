@@ -1,20 +1,22 @@
 # Volumetric Phase 4: from a fixture to a published volume
 
 **Status: draft for review; open question 1 decided; 4a built** (the
-wire contract, §As built (4a)); **4b's first two steps built** (the
-publisher API's volume fields and checks, §As built (4b-1), and the
-atlas upload and transcode, §As built (4b-2)); the rest is not built.
+wire contract, §As built (4a)); **4b built** (the publisher API's
+volume fields and checks, §As built (4b-1), the atlas upload and
+transcode, §As built (4b-2), and the portal's volume step, §As built
+(4b-3)); **4d's first step built** (the client's load path, §As built
+(4d-1)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
 Phase 4 into an order of sub-phases, each one a PR or a short run of
-them, with its own gate. Today a volume draws only over the dev
-server's synthetic `?volumeFixture`. At the end of this plan a node
+them, with its own gate. A catalog row with a `volume` now draws one
+(4d-1), but no node publishes one yet. At the end of this plan a node
 publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-18 (4a, 4b-1 and 4b-2 built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-19 (4a, 4b and 4d-1 built; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
@@ -44,6 +46,7 @@ order, scope per step, gates, and three questions the order raises.
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
 | Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url`, `volume_errors` and `volume_warnings` |
+| Client: a catalog volume loaded, drawn and fallen back from | Built (4d-1) | `src/services/volumeStream.ts`, `main.ts` (`armDatasetVolume`), `MapRenderer.volumeState` |
 | zyra command | Not built; lives upstream | NOAA-GSL/zyra |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
@@ -801,6 +804,142 @@ question 3.
 
 **Gate:** a volume row from the conformance fixture loads in the app
 with no dev flag, and every surface in Part 7 shows its companion.
+
+#### As built (4d-1)
+
+4d is two PRs, a split made in the build rather than by a person:
+**4d-1** is the load path, the chip's honesty and the framing rule;
+**4d-2** is Orbit's view context and Part 7's surfaces with their
+tests. A catalog row whose `volume` parses now loads its atlas and
+draws it on the flat globe, with no dev flag. Departures and
+decisions:
+
+- **The companion stays the panel's video and its clock.** The plan's
+  "through the same path the fixture takes" is `MapRenderer.setVolume`
+  and `addVolumeFrame`, the chip, the legend and the controls; what
+  feeds frames is new. The row loads as the 2D data-encoded video it
+  always was, through the ordinary video path, and that element stays
+  the panel's: the transport, the time label, a VR session's 2D globe,
+  captions and the multi-monitor outputs all read a 2D field. The
+  atlas plays in a second, hidden element
+  (`src/services/volumeStream.ts`) on one shared time line, since the
+  protocol gives both videos the same start, period and duration. It
+  runs `(F − 1)·H / 30` s ahead, so a timestep completes as the clock
+  enters it rather than trailing it by most of one. Playing, it follows
+  by the multi-globe sibling's law (`computeSiblingSyncCorrection`),
+  with the seek threshold raised as a multi-monitor output raises it,
+  to at least what the last seek cost, and each seek aimed ahead by
+  that cost: at the sibling's 0.15 s every landing behind a moving
+  clock earned another seek. A seek or resume of the clock is followed
+  by a seek of the atlas whatever the threshold, or a small scrub would
+  be closed by the rate trim over seconds. Paused, it assembles the
+  clock's timestep on demand, frame by frame, so a paused scrub shows
+  the timestep the label names; so does a playing clock in the last
+  timestep, where the lead would aim past the atlas's end. A frame
+  refused on the way starts the timestep again once, then ends the
+  stream. A clock that stalls pauses the atlas, and so does a hidden
+  page, whose frame callbacks stop while its clock may not. Handing the
+  panel to the atlas instead would have put every 2D consumer above in
+  front of a picture of tiles.
+- **A second decoder, counted.** The atlas is a video decoder, and a
+  phone holds two (`maxVideoPanels`; elsewhere the layout's four). A
+  volume whose atlas would pass that keeps its companion, with the
+  notice; a video loading on another panel first takes back an atlas's
+  decoder, newest panel first, before its own load begins, since a
+  phone dies on its third decoder while it is still loading, and a
+  load under way counts as a decoder until it ends. The multi-monitor
+  decoder budget counts live atlases too. A companion that died while
+  loading gets no atlas. On a phone the atlas loads with the phone's
+  smaller buffer but never a lower rung, which would move every tile.
+- **Frames go to the globe at `requestVideoFrameCallback`**, and when
+  a seek lands, never while one is pending. A frame whose atlas index
+  matches the last one offered is a held copy and is not offered again
+  (each atlas frame is held `volumeHeldCopies` output frames). A seek
+  resets the assembly, except the steps of a paused assembly after its
+  first. An engine with no frame callback keeps the companion.
+- **The volume replaces the companion at its first assembled
+  timestep, not before.** Until then the companion draws, and nothing
+  names a volume: no chip, legend or globe name. Then the chip, the
+  legend and the name describe the volume, and the companion is hidden
+  so the Earth shows beneath (imagery, day and night, clouds), as the
+  main plan's Part 4 has it; its probe goes with it, so the readout
+  reads only what is drawn, and Analyze finds no 2D field to measure
+  while the volume shows (a volume's own readout is 4e's, its analysis
+  Phase 5's). The legend's surface bar and the name's
+  surface half are dropped while it shows, since they would describe
+  the hidden companion.
+- **Every failure shows the companion again, with a notice.** A codec
+  the device says it cannot decode is refused before the playlist is
+  fetched: `MediaSource.isTypeSupported` where MSE exists, else a
+  native player's `canPlayType`, then `mediaCapabilities.decodingInfo`
+  at the layout's frame size, since a codec string says nothing of
+  4096×2048, and on a phone a decoder that is not `powerEfficient`, a
+  software one. After that: a playlist or first frame that would not
+  load in time (a fatal HLS error included; under hls.js a host with
+  no CORS headers fails here, at the playlist), a decoded size that is
+  not `layout.frame`, an upload that threw (on a native player, an
+  element tainted by such a host), a lost context, playback refused,
+  the pass failing (its module, `OUT_OF_MEMORY`, a scale its opacity
+  rule refuses), or the clock playing on eight timesteps (and at least
+  four seconds) of media time while the globe shows another timestep
+  than the one the label names. That count runs through the atlas's own
+  seeks, so it covers an atlas that never assembles, one starved of
+  data and one that decodes slower than real time; the clock's seeks,
+  pauses and waits, a hidden page and a pass still being built restart
+  it, and before the first timestep shows, while the companion still
+  draws, it runs to the load deadline. A companion that dies takes its
+  volume with it, under the stream's own notice.
+  The panel then says
+  "3D view unavailable. Showing 2D map.", read aloud once, and ranked below
+  every notice that says a panel is wrong, since this one describes a
+  correct picture.
+- **The chip is withheld until the pass draws.** `MapRenderer` and the
+  globe's layer report a `volumeState` (`building`, `ready`, `failed`),
+  and the chip appears only at `ready`. The dev fixture listens too:
+  a fixture whose pass failed is taken off, with its chip. That is the
+  third of the 2d reviews' leftovers.
+- **Framing is skipped when someone else set the camera.** A tour's
+  load never frames, nor a dataset that starts its own tour, and
+  neither does a reveal while a tour runs, while the camera is moving
+  by anyone's choice, or after it came to rest somewhere new since the
+  load began (Orbit's "fly to", an event's "View on globe", a drag).
+  Auto-rotation's spin does not count: its eases carry a mark, which a
+  panel kept in step carries on, so a tour's or Orbit's flight while
+  the globe spins still counts as a choice. This
+  app has no camera deep link: `lat`, `rotation` and `zoom` belong to
+  the output page, and a poster's `?tour=` is a tour.
+- **No step-budget fallback.** The plan has the companion stay "if the
+  device misses the step budget at the lowest tier". No tiers exist
+  yet: 4f sets them from the device runs. What is built is the stall
+  rule above, which catches a device whose frames arrive and never
+  complete a timestep.
+- **Not built, and said:** a VR session shows a published volume's
+  companion, not its atlas (the atlas pauses), with no strip naming a
+  volume it cannot draw. The multi-globe time check reads a hidden
+  companion's own clock, and the volume can differ from it by up to
+  the raised seek threshold while playing. The Earth's day and night
+  under a volume is the sun at the moment of the reveal, as on an
+  empty globe, not at the data's time. An atlas that fails is reported
+  through the existing `hls` error report, not told apart from the
+  companion's, and the log; no new telemetry event. Orbit's "show
+  analysis" can still open Analyze over a hidden companion (4d-2). The
+  notice keeps the warning ribbon's colours, though it describes a
+  correct picture. An atlas encoded with no keyframe per timestep seeks
+  slowly at `F = 1` too (4b's transcode keys only `F > 1` atlases per
+  timestep, and cuts 6 s segments), which the raised threshold absorbs
+  rather than fixes; the encode is 4b's and 4c's. The atlas takes
+  `HLSService`'s buffer (on a desktop 600 s ahead, capped by hls.js's
+  60 MB, with no limit behind), and pausing it does not stop its
+  downloads. There is no fallback for a missed frame callback, which
+  with one copy a frame (`H = 1`) costs a timestep.
+- **The delivery path is not measured on a device.** Phase 0's device
+  numbers came from a plain MP4 in an element outside the page; this
+  is hls.js over Media Source in `HLSService`'s hidden element. Frame
+  callback cadence and seek time on Safari, iOS and the Quest belong
+  in the live check, on a throttled link as well.
+- **The gate is not yet run against a real atlas.** The stream is
+  tested against a stand-in loader and element. A live check needs an
+  atlas on a node, which 4c's producer makes.
 
 ### 4e — the readout's owed list
 

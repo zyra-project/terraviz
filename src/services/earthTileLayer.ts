@@ -1340,6 +1340,13 @@ export interface EarthTileLayerControl {
    * then (a `VideoFrame` closed sooner is logged and skipped).
    */
   addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult
+  /** Forget the timestep the atlas is assembling, after the frames'
+   *  source seeks; what is shown stays (`VolumeAtlas.reset`). */
+  resetVolumeAssembly(): void
+  /** Where the volume stands (`VolumeState`). */
+  volumeState(): VolumeState
+  /** Be told of every change of `volumeState`, or of none. */
+  onVolumeState(listener: ((state: VolumeState) => void) | null): void
   /** Exaggeration, density, steps and voxels for the volume. A view the
    *  pass would refuse (`volumeViewProblem`) is logged and ignored,
    *  keeping the last one accepted. */
@@ -1356,6 +1363,23 @@ export interface EarthTileLayerControl {
 
 /** What `addVolumeFrame` did with a frame. */
 export type VolumeFrameResult = AssemblyDecision | { kind: 'held' } | null
+
+/**
+ * Where a globe's volume stands, so its owner can tell a volume on
+ * screen from one that is not (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4d: the
+ * chip is withheld when the pass could not draw).
+ *
+ * - `none`: no volume set.
+ * - `building`: set, and nothing to draw yet: the pass's module is
+ *   loading or its first timestep is not assembled.
+ * - `ready`: a timestep is assembled, so the pass draws whenever the
+ *   volume is in view.
+ * - `failed`: it will not draw: the module would not load, the pass or
+ *   its atlas would not build (`OUT_OF_MEMORY`, no WebGL2), the scale
+ *   does not fit its opacity rule, or the context was lost. Only a new
+ *   `setVolume` leaves it.
+ */
+export type VolumeState = 'none' | 'building' | 'ready' | 'failed'
 
 /**
  * Create a MapLibre CustomLayerInterface that composites day/night shading,
@@ -1439,6 +1463,19 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   let volumeTerrain = 0
   const UNLIFTED = '[EarthTileLayer] the volume has no surface tile, so its floor stays at sea level and its levels are drawn too low near mountains'
   let volumePendingFrame: VolumeFrameSource | null = null
+  let volumeState: VolumeState = 'none'
+  let volumeStateListener: ((state: VolumeState) => void) | null = null
+  const setVolumeState = (state: VolumeState) => {
+    if (state === volumeState) return
+    volumeState = state
+    volumeStateListener?.(state)
+  }
+  /** What a frame's decision says of the volume: a completed timestep
+   *  puts it on screen, a lost context ends it. */
+  const noteVolumeDecision = (decision: AssemblyDecision | null) => {
+    if (decision?.kind === 'copy' && decision.completes) setVolumeState('ready')
+    else if (decision?.kind === 'skip' && decision.reason === 'context-lost') setVolumeState('failed')
+  }
   /** Whether the pass would take `view`; a refusal is logged. */
   const acceptVolumeView = (view: VolumeView): boolean => {
     const problem = volumeViewProblem(view)
@@ -1466,6 +1503,7 @@ export function createEarthTileLayer(): EarthTileLayerControl {
             volumeUnavailable = true
             volumePendingFrame = null
             logger.warn('[EarthTileLayer] volume pass did not load:', e)
+            if (volumeSpec) setVolumeState('failed')
           },
         )
         return
@@ -1476,6 +1514,7 @@ export function createEarthTileLayer(): EarthTileLayerControl {
         volumeUnavailable = true
         volumePendingFrame = null
         logger.warn('[EarthTileLayer] volume pass unavailable:', e)
+        setVolumeState('failed')
         return
       }
     }
@@ -1484,10 +1523,12 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       if (volumeView) volumePass.setView(volumeView)
       volumePass.setTerrainExaggeration(volumeTerrain)
       volumePass.setVolume(volumeSpec)
-      if (volumePass.failure) logger.warn('[EarthTileLayer] volume not shown:', volumePass.failure)
-      else {
+      if (volumePass.failure) {
+        logger.warn('[EarthTileLayer] volume not shown:', volumePass.failure)
+        if (volumeSpec) setVolumeState('failed')
+      } else {
         if (volumePass.floorUnlifted) logger.warn(UNLIFTED)
-        if (volumePendingFrame && volumeSpec) volumePass.addFrame(volumePendingFrame)
+        if (volumePendingFrame && volumeSpec) noteVolumeDecision(volumePass.addFrame(volumePendingFrame))
       }
     } catch (e) {
       // A held frame whose source went away (a closed VideoFrame), say.
@@ -2631,6 +2672,11 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       // inherit it and render its values through a stranger's ramp.
       if (datasetColorLut && glRef) glRef.deleteTexture(datasetColorLut)
       datasetColorLut = null
+      // The picture goes too: a full-size frame (32 MiB at 4096x2048)
+      // held while nothing draws it, as under a published volume, whose
+      // own atlas wants the memory. The next dataset makes a new one.
+      if (datasetTex && glRef) glRef.deleteTexture(datasetTex)
+      datasetTex = null
       mapRef?.triggerRepaint()
     },
     setVolume(volume) {
@@ -2638,6 +2684,9 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       volumeSpec = volume
       volumePendingFrame = null
       volumeUnavailable = false
+      // Before the pass is asked, so a failure it reports at once
+      // (a refused scale, an atlas the GPU could not hold) wins.
+      setVolumeState(volume ? 'building' : 'none')
       if (volume || volumePass) applyVolume()
       mapRef?.triggerRepaint()
     },
@@ -2650,8 +2699,18 @@ export function createEarthTileLayer(): EarthTileLayerControl {
         return { kind: 'held' }
       }
       const decision = volumePass.addFrame(source)
+      noteVolumeDecision(decision)
       if (decision?.kind === 'copy' && decision.completes) mapRef?.triggerRepaint()
       return decision
+    },
+    resetVolumeAssembly() {
+      volumePass?.resetAtlas()
+    },
+    volumeState() {
+      return volumeState
+    },
+    onVolumeState(listener) {
+      volumeStateListener = listener
     },
     setVolumeView(view) {
       if (!acceptVolumeView(view)) return

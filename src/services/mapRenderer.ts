@@ -19,7 +19,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, VisibilitySpecification } from 'maplibre-gl'
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
-import type { VolumeFrameResult } from './earthTileLayer'
+import type { VolumeFrameResult, VolumeState } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
 import type { VolumeReadout, VolumeSpec } from './volumePass'
 import { VOLUME_WHOLE_GLOBE_DEG } from '../types/volume-layout'
@@ -154,6 +154,32 @@ export const CAMERA_SYNC_EVENT = Object.freeze({ [CAMERA_SYNC_KEY]: true } as co
 /** Whether a MapLibre event came from a move marked `CAMERA_SYNC_EVENT`. */
 function isCameraSync(event: object | undefined): boolean {
   return (event as Record<string, unknown> | undefined)?.[CAMERA_SYNC_KEY] === true
+}
+
+/**
+ * Marks auto-rotation's own eases, so their events say so whatever else
+ * moves the camera meanwhile: a tour's or Orbit's flight while the globe
+ * spins is a view someone chose, the spin is not. A panel kept in step
+ * carries the mark on (`cameraSyncEventFor`).
+ */
+const AUTO_ROTATE_KEY = 'terravizAutoRotate'
+const AUTO_ROTATE_EVENT = Object.freeze({ [AUTO_ROTATE_KEY]: true } as const)
+const SPIN_SYNC_EVENT = Object.freeze({ [CAMERA_SYNC_KEY]: true, [AUTO_ROTATE_KEY]: true } as const)
+
+/** Whether a MapLibre event came from auto-rotation's spin, on this
+ *  globe or on the panel it is kept in step with. */
+function isAutoRotateMove(event: object | undefined): boolean {
+  return (event as Record<string, unknown> | undefined)?.[AUTO_ROTATE_KEY] === true
+}
+
+/**
+ * The `eventData` for a move that keeps a panel in step with another,
+ * given the event of the other's move: the sync mark, and the spin mark
+ * when the other was spinning, so neither panel counts the spin as a
+ * view someone chose (`MapRenderer.cameraSettles`).
+ */
+export function cameraSyncEventFor(source?: object): object {
+  return isAutoRotateMove(source) ? SPIN_SYNC_EVENT : CAMERA_SYNC_EVENT
 }
 
 /**
@@ -426,6 +452,10 @@ export class MapRenderer implements GlobeRenderer {
    *  layer exists. */
   private volume: { spec: VolumeSpec; view: VolumeView } | null = null
   private pendingVolumeFrame: VolumeFrameSource | null = null
+  /** Told of every change of `volumeState` for the volume set now. */
+  private volumeStateListener: ((state: VolumeState) => void) | null = null
+  /** The state last told, so a repeat is not. */
+  private volumeStateTold: VolumeState = 'none'
   /** A readout that threw is logged once, not on every pointer move. */
   private volumePickFailed = false
   /** Whether the Earth's own effects are showing (no surface dataset):
@@ -610,6 +640,8 @@ export class MapRenderer implements GlobeRenderer {
       this.markGraphicsLost()
       logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
       options?.onContextLost?.()
+      // A volume's atlas went with the context, and nothing rebuilds it.
+      this.tellVolumeState()
     })
     this.map.on('webglcontextrestored', () => {
       // A warning rather than info, and deliberately **not** a signal
@@ -628,6 +660,10 @@ export class MapRenderer implements GlobeRenderer {
     // camera here". The shared throttle in analytics/camera.ts
     // caps the emit rate to ≤ 30/min per session across 2D + VR.
     this.map.on('moveend', this.onMoveEnd)
+    // `movestart` as well as `move`: an ease's first `move` waits a frame,
+    // and its `movestart` already carries its mark.
+    this.map.on('movestart', this.noteMove)
+    this.map.on('move', this.noteMove)
     // The camera it opens at is a rest, so a first move that changes
     // nothing (+ at a zoom already at the limit) is not reported.
     this.lastRest = this.cameraKey()
@@ -776,6 +812,7 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    this.earthLayer.onVolumeState(() => this.tellVolumeState())
     // Terrain turned on before this layer existed (the style parses a
     // frame after construction, the layer waits for `load` or its
     // deadline), so its effects sphere and a volume's floor are lifted
@@ -803,8 +840,8 @@ export class MapRenderer implements GlobeRenderer {
     // the ground a column covers on screen lies behind it.
     this.map!.addLayer(this.earthLayer.volumeLayer as unknown as maplibregl.LayerSpecification)
 
-    // A volume set before the layer existed.
-    if (this.volume) {
+    // A volume set before the layer existed, unless the context is gone.
+    if (this.volume && !this.graphicsLost) {
       this.earthLayer.setVolumeView(this.volume.view)
       this.earthLayer.setVolume(this.volume.spec)
       if (this.pendingVolumeFrame) this.earthLayer.addVolumeFrame(this.pendingVolumeFrame)
@@ -1224,8 +1261,11 @@ export class MapRenderer implements GlobeRenderer {
 
   /**
    * A settled camera, reported when a person moved it, or a tour or
-   * Orbit did. Not reported: auto-rotate's motion, a panel kept in
-   * step with another (below), and a move that changed nothing.
+   * Orbit did. Not reported: auto-rotate's motion, and any move that
+   * settles while auto-rotation is still on (a tour's or Orbit's
+   * included, since only a person's input stops it), a panel kept in
+   * step with another (below), and a move that changed nothing. Counted
+   * for `cameraSettles` by its own rule, below.
    */
   private onMoveEnd = (e?: object): void => {
     if (!this.map) return
@@ -1239,6 +1279,13 @@ export class MapRenderer implements GlobeRenderer {
     const unchanged = rest === this.lastRest
     this.lastRest = rest
     if (unchanged) return
+    // Counted before the reporting filters, a panel kept in step
+    // included: whoever moved it, the view is one someone chose. Not the
+    // spin's, which its eases mark (on a panel in step too), wherever it
+    // was stopped; but a tour's or Orbit's move while the globe spins
+    // counts, which `autoRotating` alone would hide, and so does one a
+    // press stopped, since the camera stays where the person stopped it.
+    if (!isAutoRotateMove(e)) this.settles++
     // A panel kept in step with another moves by `jumpTo` on every
     // frame of the other's motion, and each `jumpTo` ends with a
     // `moveend`, so a drag on one of four globes sent three settles a
@@ -1266,6 +1313,33 @@ export class MapRenderer implements GlobeRenderer {
       pitch: this.map.getPitch(),
       layer_id: this.getLayerId?.() ?? '',
     })
+  }
+
+  /** Camera moves that came to rest somewhere new, auto-rotation's
+   *  aside (`onMoveEnd`). */
+  private settles = 0
+  /** Whether the camera's latest motion was auto-rotation's spin, read
+   *  from each `move` event's mark (`isMovingByChoice`). */
+  private moveSpun = false
+  private noteMove = (e?: object): void => {
+    this.moveSpun = isAutoRotateMove(e)
+  }
+
+  /**
+   * How many times the camera has come to rest somewhere new by anyone's
+   * choice: a person, a tour, Orbit, a panel it is kept in step with.
+   * Auto-rotation's spin does not count. Compared across an await, it
+   * tells whether someone chose a view meanwhile, which a volume framed
+   * on arrival must not undo (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4d).
+   */
+  cameraSettles(): number {
+    return this.settles
+  }
+
+  /** The camera is moving, and not by auto-rotation's spin: a person, a
+   *  tour or Orbit is choosing a view now, spinning globe or not. */
+  isMovingByChoice(): boolean {
+    return !!this.map?.isMoving() && !this.moveSpun
   }
 
   /** The camera as one string, to tell a move that changed nothing. */
@@ -1328,7 +1402,7 @@ export class MapRenderer implements GlobeRenderer {
         center: [center.lng - degreesPerCycle, center.lat],
         duration: 10000,
         easing: (t: number) => t, // linear
-      })
+      }, AUTO_ROTATE_EVENT)
     }
     rotate()
     this.autoRotateInterval = window.setInterval(rotate, 10000)
@@ -2124,22 +2198,64 @@ export class MapRenderer implements GlobeRenderer {
    * Show a volume on this globe, or none, at `view` or the view its
    * layout opens at (`volumeViewFor`). Held until the globe's layer
    * exists, as a dataset is.
+   *
+   * `onState` hears this volume's `VolumeState` each time it moves, and
+   * may hear it from inside this call (a pass that fails at once) or
+   * from inside the layer's draw. So it only notes the state: an owner
+   * that acts on it, by setting another volume or dropping this one,
+   * does so after the call has returned (`main.ts` defers to a
+   * microtask).
    */
-  setVolume(spec: VolumeSpec | null, view?: VolumeView): void {
+  setVolume(spec: VolumeSpec | null, view?: VolumeView, onState?: (state: VolumeState) => void): void {
     this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
     this.pendingVolumeFrame = null
     // A readout that failed on the last volume says nothing of this one.
     this.volumePickFailed = false
+    // The last volume's listener hears nothing of this one, not even
+    // its going; this one's hears a failure the layer reports at once.
+    this.volumeStateListener = spec ? onState ?? null : null
+    this.volumeStateTold = 'none'
+    // A globe whose context was lost builds nothing new, and lets go of
+    // what it had: the volume is held here, `volumeState` says `failed`,
+    // and the listener hears it below.
     if (this.earthLayer) {
-      if (this.volume) this.earthLayer.setVolumeView(this.volume.view)
-      this.earthLayer.setVolume(spec)
+      if (this.volume && !this.graphicsLost) this.earthLayer.setVolumeView(this.volume.view)
+      this.earthLayer.setVolume(this.graphicsLost ? null : spec)
     }
     this.applySkyGlow()
+    this.tellVolumeState()
+  }
+
+  /**
+   * Where this globe's volume stands (`VolumeState`): `failed` on a
+   * globe whose context was lost, whatever the layer last said, since
+   * the layer is not rebuilt; `building` while the layer does not exist
+   * yet. The owner withholds a volume's chip until it is `ready`.
+   */
+  volumeState(): VolumeState {
+    if (!this.volume) return 'none'
+    if (this.graphicsLost) return 'failed'
+    return this.earthLayer?.volumeState() ?? 'building'
+  }
+
+  /** Tell the volume's owner its state, when it moved. */
+  private tellVolumeState(): void {
+    const state = this.volumeState()
+    if (state === this.volumeStateTold) return
+    this.volumeStateTold = state
+    this.volumeStateListener?.(state)
+  }
+
+  /** Forget the timestep the volume's atlas is assembling, as its
+   *  frames' source seeks (`VolumeAtlas.reset`). */
+  resetVolumeAssembly(): void {
+    this.earthLayer?.resetVolumeAssembly()
   }
 
   /** Offer the volume one decoded frame (`EarthTileLayerControl.addVolumeFrame`). */
   addVolumeFrame(source: VolumeFrameSource): VolumeFrameResult {
     if (!this.volume) return null
+    if (this.graphicsLost) return { kind: 'skip', reason: 'context-lost' }
     if (!this.earthLayer) {
       this.pendingVolumeFrame = source
       return { kind: 'held' }
@@ -2151,7 +2267,7 @@ export class MapRenderer implements GlobeRenderer {
   setVolumeView(view: VolumeView): void {
     if (!this.volume) return
     this.volume.view = { ...view }
-    this.earthLayer?.setVolumeView(view)
+    if (!this.graphicsLost) this.earthLayer?.setVolumeView(view)
   }
 
   /** Whether the camera is tilted enough to show heights. */
@@ -2414,6 +2530,7 @@ export class MapRenderer implements GlobeRenderer {
     // reachable for as long as anything holds this renderer.
     this.volume = null
     this.pendingVolumeFrame = null
+    this.volumeStateListener = null
     if (this.map) {
       this.map.remove()
       this.map = null
