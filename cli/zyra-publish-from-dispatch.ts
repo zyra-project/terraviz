@@ -1154,8 +1154,11 @@ async function fetchAdvertisedAtlasDigests(
  * the atlas the dataset showed when it started). So the row is read
  * again just before the sweep, and when it names another atlas, or
  * cannot be read, nothing is swept: the run whose atlas the dataset
- * shows sweeps instead. A newer atlas landing between this read and
- * the deletes is the race the companion's store has too.
+ * shows sweeps instead. What the read cannot see is a newer atlas
+ * whose upload is completed and still encoding, or that lands between
+ * this read and the deletes: its frames can go while its transcode
+ * still reads them, and it fails, the race the companion's store has
+ * too. The read narrows that window; it does not close it.
  */
 async function sweepAtlasStore(
   client: TerravizClient,

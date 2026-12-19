@@ -864,6 +864,8 @@ describe('phasePublish with a volume', () => {
     atlasFirstComplete?: Result<unknown>
     atlasAfterComplete?: Result<unknown>
     land?: (poll: number) => { data?: boolean; atlas?: boolean; newerAtlas?: boolean }
+    /** Polls whose GET fails, counted as `land` counts them. */
+    getFails?: (poll: number) => boolean
   }) {
     const calls: string[] = []
     const patches: Array<Record<string, unknown>> = []
@@ -895,6 +897,9 @@ describe('phasePublish with a volume', () => {
       get: (id: string) => {
         calls.push(`get ${id}`)
         if (completedData) polls++
+        if (completedData && opts.getFails?.(polls)) {
+          return Promise.resolve({ ok: false, status: 503, error: 'unavailable' })
+        }
         return Promise.resolve({ ok: true, status: 200, body: { dataset: row() } })
       },
       updateDataset: (id: string, body: Record<string, unknown>) => {
@@ -1152,6 +1157,23 @@ describe('phasePublish with a volume', () => {
     expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
   })
 
+  it('sweeps no atlas frames when it cannot read the dataset again', async () => {
+    fastPolls()
+    withR2()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const dir = await workdir()
+    // As the 'applied' case, but the sweep's own read (poll 5) fails.
+    const node = fakeNode({
+      land: () => ({ data: true }),
+      atlasAfterComplete: { ok: true, status: 200, body: { idempotent: true, volume_atlas_state: 'applied' } },
+      getFails: poll => poll >= 5,
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
+    expect(node.calls.at(-1)).toBe(`get ${DS}`)
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
+    expect(errors.mock.calls.map(c => String(c[0])).join('\n')).toMatch(/atlas frame GC skipped — could not read/)
+  })
+
   it('reports success at the deadline without sweeping an atlas still encoding', async () => {
     fastPolls()
     withR2()
@@ -1162,7 +1184,9 @@ describe('phasePublish with a volume', () => {
     expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
   })
 
-  it('publishes a volume beside an MP4 companion, whose frame count the node does not know', async () => {
+  /** A volume workdir whose companion is an MP4, with the args to
+   *  publish it. */
+  async function mp4Run(waitSeconds: number) {
     const dir = await workdir()
     const video = join(dir, 'out.mp4')
     await writeFile(video, 'not really an mp4')
@@ -1172,8 +1196,12 @@ describe('phasePublish with a volume', () => {
     await writeFile(join(dir, 'workflow.json'), JSON.stringify({ ...workflow, pipeline_json: JSON.stringify(mp4Pipeline) }))
     const probe = join(dir, 'ffprobe.sh')
     await writeFile(probe, `#!/bin/sh\necho '${JSON.stringify(SOS_PROBE)}'\n`, { mode: 0o755 })
+    return { ...argsFor(dir, waitSeconds), video, ffprobeBin: probe }
+  }
+
+  it('publishes a volume beside an MP4 companion, whose frame count the node does not know', async () => {
     const node = fakeNode({})
-    const args = { ...argsFor(dir, 0), video, ffprobeBin: probe }
+    const args = await mp4Run(0)
     expect(await phasePublish(node.client, args)).toBe(0)
     expect(node.calls).toEqual([
       `get ${DS}`,
@@ -1184,5 +1212,20 @@ describe('phasePublish with a volume', () => {
       'complete atlas',
       'status succeeded',
     ])
+  })
+
+  it('sweeps the atlas store beside an MP4 companion only while the atlas is still the dataset\'s', async () => {
+    fastPolls()
+    withR2()
+    // Landed and kept: swept.
+    const kept = fakeNode({ land: poll => ({ data: poll >= 3, atlas: poll >= 1 }) })
+    expect(await phasePublish(kept.client, await mp4Run(600))).toBe(0)
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/volume-frames/sha256/`])
+    r2.listR2KeysPaginated.mockClear()
+    // Landed, then replaced by a newer run's while the companion encoded.
+    const replaced = fakeNode({ land: poll => ({ data: poll >= 3, atlas: poll === 1, newerAtlas: poll >= 2 }) })
+    expect(await phasePublish(replaced.client, await mp4Run(600))).toBe(0)
+    expect(replaced.calls.at(-1)).toBe(`get ${DS}`) // the sweep's own read
+    expect(sweptPrefixes()).toEqual([])
   })
 })

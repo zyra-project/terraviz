@@ -37,7 +37,12 @@ import {
   type VolumeLayout,
 } from '../../src/types/volume-layout'
 import { droppedLayoutMembers } from '../../src/types/volume-fields'
-import { volumeRowProblem, volumeScaleProblem, volumeUnitsProblem } from '../../src/types/volume-wire'
+import {
+  volumeRowProblem,
+  volumeScaleProblem,
+  volumeUnitsProblem,
+  type VolumeRowFacts,
+} from '../../src/types/volume-wire'
 import { listFrameNames } from './frames-publish'
 
 /** Where a pipeline's `volume-atlas` stage leaves its outputs, as host
@@ -267,6 +272,8 @@ function isBox(value: unknown): value is VolumeBox {
  *   companion that is not a data-encoded video. The publish check
  *   applies it only when a dataset goes live, so a draft would
  *   otherwise take both uploads and then serve no volume.
+ * - **A template that sets a `volume_*` column**, which the run writes
+ *   itself and these checks read off the row.
  *
  * `sidecarFields` is everything the PATCH will send besides the
  * volume's own fields: the template's, and the companion's colour
@@ -302,6 +309,17 @@ export function checkVolumeAgainstRow(input: {
     )
   }
 
+  // The run writes the volume's columns itself, and the checks here
+  // read them off the row: a template that set one (volume_ref above
+  // all) would ride the PATCH past them.
+  const templateVolumeKeys = Object.keys(sidecarFields).filter(k => k.startsWith('volume_'))
+  if (templateVolumeKeys.length > 0) {
+    problems.push(
+      `the metadata template sets ${templateVolumeKeys.join(', ')}, which a volume run writes itself; ` +
+        'leave the volume_* fields out of the template',
+    )
+  }
+
   if ('bounding_box' in sidecarFields) {
     const templateBox = sidecarFields.bounding_box
     if (!isBox(templateBox) || !boxesEqual(templateBox, box)) {
@@ -334,7 +352,8 @@ export function checkVolumeAgainstRow(input: {
 
   const after = (column: keyof VolumeRowState): unknown => (column in sidecarFields ? sidecarFields[column] : row[column])
   const companionScale = after('color_scale')
-  const rowProblem = volumeRowProblem(volume.layout, {
+  const scaleParses = typeof companionScale === 'string' && parseColorScale(companionScale) !== null
+  const facts: VolumeRowFacts = {
     // The PATCH writes the atlas's box, so the box rule holds by
     // construction; a template that set another box is refused above.
     boundingBox: box,
@@ -343,22 +362,27 @@ export function checkVolumeAgainstRow(input: {
     format: after('format'),
     // As the serializer serves it: data-encoded only when the
     // companion's own scale parses too.
-    renderEncoding:
-      after('render_encoding') === RENDER_ENCODING_DATA_LUMA &&
-      typeof companionScale === 'string' &&
-      parseColorScale(companionScale) !== null
-        ? RENDER_ENCODING_DATA_LUMA
-        : null,
-  })
+    renderEncoding: after('render_encoding') === RENDER_ENCODING_DATA_LUMA && scaleParses ? RENDER_ENCODING_DATA_LUMA : null,
+  }
+  // The rule names only its first problem, and the companion comes
+  // before the body: read again as if the companion were right, so a
+  // row with both is told both at once.
+  let rowProblem = volumeRowProblem(volume.layout, facts)
+  if (rowProblem === 'companion') {
+    const encoding = after('render_encoding')
+    problems.push(
+      encoding === RENDER_ENCODING_DATA_LUMA && !scaleParses
+        ? `the dataset would have render_encoding "${RENDER_ENCODING_DATA_LUMA}" with no colour scale that parses, ` +
+            'so the node serves it as a picture, and a volume rides only on a data-encoded video companion'
+        : `the dataset would be ${JSON.stringify(after('format'))} with render_encoding ${JSON.stringify(encoding)}, ` +
+            'and a volume rides only on a data-encoded video companion',
+    )
+    rowProblem = volumeRowProblem(volume.layout, { ...facts, format: 'video/mp4', renderEncoding: RENDER_ENCODING_DATA_LUMA })
+  }
   if (rowProblem === 'celestial-body') {
     problems.push(
       `the dataset's celestial_body is ${JSON.stringify(after('celestial_body'))}, and a volume is drawn over ` +
         "Earth's radius and terrain, so the node serves none on another body; leave it empty or set Earth",
-    )
-  } else if (rowProblem === 'companion') {
-    problems.push(
-      `the dataset would be ${JSON.stringify(after('format'))} with render_encoding ` +
-        `${JSON.stringify(after('render_encoding'))}, and a volume rides only on a data-encoded video companion`,
     )
   } else if (rowProblem === 'box' || (rowProblem === 'timing' && planned.ok)) {
     // Neither can happen past the checks above; said plainly if one does.

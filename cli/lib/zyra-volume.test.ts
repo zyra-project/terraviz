@@ -20,7 +20,7 @@ import {
   readVolumeSidecars,
   type PreparedVolume,
 } from './zyra-volume'
-import { parseVolumeLayout } from '../../src/types/volume-layout'
+import { parseVolumeLayout, VOLUME_LAYOUT_MAX_CHARS } from '../../src/types/volume-layout'
 import { parseColorScale } from '../../src/types/color-scale'
 import { MAX_IMAGE_SEQUENCE_BYTES, MAX_IMAGE_SEQUENCE_FRAMES } from '../../src/types/image-sequence-constants'
 
@@ -131,6 +131,23 @@ describe('readVolumeSidecars', () => {
       raw.surfaceTile = { at: { frame: 0, slot: 15 }, vmin: 4000, vmax: -100 }
     })
     await expect(readVolumeSidecars(sidecars(badTile, scaleJson()))).rejects.toThrow(/malformed surfaceTile/)
+  })
+
+  it('measures the layout as the node serves it, not as written', async () => {
+    // 300 levels on a 20 x 20 grid, each height written as an exponent
+    // that serves as 18 or more digits: under the cap as text, over it
+    // as the parse the node stores.
+    const raw = JSON.parse(HRRR_LAYOUT) as Record<string, unknown>
+    raw.grid = { cols: 20, rows: 20 }
+    raw.tile = { width: 112, height: 48, gutter: 8, pitch: { width: 128, height: 64 } }
+    raw.levels = Array.from({ length: 300 }, (_, i) => ({ heightM: `H${i}`, at: { frame: 0, slot: i } }))
+    raw.surfaceTile = { at: { frame: 0, slot: 399 }, vmin: -100, vmax: 4000 }
+    const text = JSON.stringify(raw).replace(/"H(\d+)"/g, (_, i: string) => `${Number(i) + 1}e17`)
+    expect(text.length).toBeLessThanOrEqual(VOLUME_LAYOUT_MAX_CHARS)
+    const parsed = parseVolumeLayout(text)
+    expect(parsed).not.toBeNull()
+    expect(JSON.stringify(parsed).length).toBeGreaterThan(VOLUME_LAYOUT_MAX_CHARS)
+    await expect(readVolumeSidecars(sidecars(text, scaleJson()))).rejects.toThrow(/as the node serves it/)
   })
 
   it('refuses a scale that does not rise from 0 under value extinction', async () => {
@@ -433,6 +450,28 @@ describe('checkVolumeAgainstRow', () => {
       sidecarFields: { render_encoding: 'data-luma', color_scale: scaleJson({ vmax: 2 }) },
     })
     expect(patched.ok).toBe(true)
+    // Data-encoded in name only: the serializer serves it as a picture.
+    const unparsed = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, color_scale: 'not a scale' }, sidecarFields: {} })
+    expect(!unparsed.ok && unparsed.problems.join(' ')).toMatch(/"data-luma" with no colour scale that parses/)
+  })
+
+  it('names both a picture companion and another body at once', () => {
+    const result = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...draft, format: 'image/png', celestial_body: 'Mars' },
+      sidecarFields: {},
+    })
+    expect(!result.ok && result.problems).toHaveLength(2)
+    expect(!result.ok && result.problems.join(' ')).toMatch(/data-encoded video companion.*celestial_body is "Mars"/)
+  })
+
+  it('refuses a template that sets a volume column the run writes', () => {
+    const result = checkVolumeAgainstRow({
+      volume: volume(),
+      row: draft,
+      sidecarFields: { volume_ref: 'r2:videos/x/y/master.m3u8', volume_codec: 'avc1.640033' },
+    })
+    expect(!result.ok && result.problems.join(' ')).toMatch(/template sets volume_ref, volume_codec/)
   })
 
   it('reports every problem at once', () => {

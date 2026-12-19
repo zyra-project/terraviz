@@ -856,7 +856,9 @@ zyra image this repo can pin. Departures and decisions:
   (`volumeRowProblem`) on the row as the PATCH will leave it: a body
   other than Earth, or a companion that is not a data-encoded video.
   The publish check applies that rule only when a dataset goes live,
-  so without it a draft would take both uploads and serve no volume. A half-published run (a companion uploaded, then an atlas
+  so without it a draft would take both uploads and serve no volume.
+  A template that sets a `volume_*` column is refused too: the run
+  writes those itself, and these checks read them off the row. A half-published run (a companion uploaded, then an atlas
   refused) would leave the dataset's 2D and 3D out of step, which is
   why the companion's fall-back to a picture has no volume
   counterpart.
