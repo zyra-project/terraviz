@@ -53,6 +53,19 @@ import type { DatasetOverlayOptions } from '../../../types'
 import { parseColorScale, RENDER_ENCODING_DATA_LUMA } from '../../../types/color-scale'
 import { toDisplayUnits } from '../../../types/unit-scale'
 import { ROUTE_CHANGE_START_EVENT } from '../router'
+import {
+  isVolumeField,
+  markVolumeCompanionSaved,
+  markVolumeCompanionUploaded,
+  markVolumeSaved,
+  volumeBodyFields,
+  volumeCard,
+  volumeReadinessItems,
+  volumeStateFromRow,
+  VOLUME_SECTION_ID,
+  type VolumeCompanion,
+  type VolumeFormState,
+} from './volume-section'
 
 export type DatasetFormMode = 'create' | 'edit'
 
@@ -77,6 +90,13 @@ export interface DatasetFormOptions {
    *  each alongside its uploader. Null/absent → no preview. */
   thumbnailUrl?: string | null
   legendUrl?: string | null
+  /** The link the catalog would give the 3D volume's atlas, and the
+   *  node's check of the volume as stored (`volume_url`,
+   *  `volume_errors` and `volume_warnings` on the publisher GET; edit
+   *  mode). */
+  volumeUrl?: string | null
+  volumeErrors?: ReadonlyArray<PublisherValidationError> | null
+  volumeWarnings?: ReadonlyArray<PublisherValidationError> | null
   /** Keyword chips to prefill in edit mode. Optional — server
    *  endpoints that don't yet ship keywords can pass an empty
    *  array and the chip input starts blank. */
@@ -260,6 +280,8 @@ interface FormState {
    *  Null until then, and for good on a node without notices: the
    *  field appears only once the library holds an entry. */
   noticeLibrary: DataNoticeLibrary | null
+  /** The 3D volume section (`volume-section.ts`). */
+  volume: VolumeFormState
 }
 
 const FORMATS: ReadonlyArray<{ value: string; labelKey: FormatLabelKey }> = [
@@ -344,6 +366,7 @@ const FORM_SECTIONS: ReadonlyArray<{
     | 'publisher.datasetForm.section.licensing'
     | 'publisher.datasetForm.section.timeSpace'
     | 'publisher.datasetForm.section.categorization'
+    | 'publisher.datasetForm.section.volume'
 }> = [
   { id: 'ds-section-identity', labelKey: 'publisher.datasetForm.section.identity' },
   { id: 'ds-section-abstract', labelKey: 'publisher.datasetForm.section.abstract' },
@@ -351,6 +374,9 @@ const FORM_SECTIONS: ReadonlyArray<{
   { id: 'ds-section-licensing', labelKey: 'publisher.datasetForm.section.licensing' },
   { id: 'ds-section-timespace', labelKey: 'publisher.datasetForm.section.timeSpace' },
   { id: 'ds-section-categorization', labelKey: 'publisher.datasetForm.section.categorization' },
+  // Last, as it is optional: most datasets have no volume. Offered only
+  // where the node stores one (`VolumeFormState.supported`).
+  { id: VOLUME_SECTION_ID, labelKey: 'publisher.datasetForm.section.volume' },
 ]
 
 /** Map a server validation-error field to the section that holds it,
@@ -359,6 +385,7 @@ const FORM_SECTIONS: ReadonlyArray<{
  *  (a `concurrent_update` from the metadata validation) names no one
  *  field, so it stays in the summary above the sections. */
 function sectionForField(field: string): string | null {
+  if (isVolumeField(field)) return VOLUME_SECTION_ID
   if (field === 'abstract') return 'ds-section-abstract'
   if (field === 'data_notice_id') return 'ds-section-licensing'
   if (field === 'thumbnail_ref' || field === 'legend_ref'
@@ -378,11 +405,16 @@ function sectionForField(field: string): string | null {
 
 /** Left-rail section nav. The form is a stepper — clicking a section
  *  shows only that section's card(s); the active one is highlighted. */
-function buildSectionNav(activeSection: string, onSelect: (id: string) => void): HTMLElement {
+function buildSectionNav(
+  activeSection: string,
+  onSelect: (id: string) => void,
+  offered: (id: string) => boolean,
+): HTMLElement {
   const nav = document.createElement('nav')
   nav.className = 'publisher-form-nav'
   nav.setAttribute('aria-label', t('publisher.datasetForm.nav.aria'))
   for (const section of FORM_SECTIONS) {
+    if (!offered(section.id)) continue
     const a = document.createElement('button')
     a.type = 'button'
     a.className =
@@ -429,7 +461,21 @@ function readinessItems(state: FormState): Array<{ labelKey: string; ready: bool
       ready: state.licenseSpdx.trim() !== '' || state.licenseStatement.trim() !== '',
     },
     ...noticeItem,
+    ...volumeReadinessItems(state.volume, volumeCompanion(state)),
   ]
+}
+
+/** The rest of the form, as the volume's rules read it. */
+function volumeCompanion(state: FormState): VolumeCompanion {
+  return {
+    format: state.format,
+    dataEncoded: state.dataEncoded,
+    colorScale: state.colorScale,
+    bbox: { n: state.bboxN, s: state.bboxS, w: state.bboxW, e: state.bboxE },
+    playbackFps: state.playbackFps,
+    celestialBody: state.celestialBody,
+    dataRef: state.dataRef,
+  }
 }
 
 function isReadable(entry: DataNoticeEntry | null): boolean {
@@ -1776,6 +1822,10 @@ interface RenderContext {
      *  the library read calls it when it lands, so a field the user is
      *  typing in is never rebuilt under them. */
     paintNotice?: () => void
+    /** Paints the volume's plan and checks and the readiness checklist
+     *  into the current render in place. Set by each `renderForm`; a
+     *  data upload calls it when it lands, as `paintNotice` is called. */
+    paintVolume?: () => void
     /** Single-flight latch for the create-form draft mint. Holds the
      *  in-flight (or resolved) `ensureDraftId` promise so concurrent
      *  first-file picks across the data / thumbnail / legend slots
@@ -2269,10 +2319,14 @@ function renderForm(
   const rail = document.createElement('aside')
   rail.className = 'publisher-dataset-form-rail'
   rail.appendChild(
-    buildSectionNav(state.activeSection, id => {
-      state.activeSection = id
-      update()
-    }),
+    buildSectionNav(
+      state.activeSection,
+      id => {
+        state.activeSection = id
+        update()
+      },
+      id => id !== VOLUME_SECTION_ID || state.volume.supported,
+    ),
   )
   rail.appendChild(buildReadiness(state))
   layout.appendChild(rail)
@@ -2469,17 +2523,22 @@ function renderForm(
       // are replaced by the read-only transcoding notice. (Extended
       // from PR #112 to cover the create single-step path, where `ctx`
       // has just been flipped into edit mode by `ensureDraftId`.)
+      // Either way the row's 2D video changed outside a save, so the
+      // node's check of the volume, which reads it, is out of date.
       if (outcome.mode === 'direct') {
         state.dataRef = outcome.dataRef
         const manual = content.querySelector<HTMLInputElement>('#dataset-data-ref')
         if (manual) manual.value = outcome.dataRef
         ctx.lifecycle.uploader = undefined
         ctx.lifecycle.uploaderFormat = undefined
+        markVolumeCompanionUploaded(state.volume)
+        ctx.lifecycle.paintVolume?.()
       } else if (outcome.mode === 'transcoding') {
         state.dataRef = ''
         ctx.isTranscoding = true
         ctx.lifecycle.uploader = undefined
         ctx.lifecycle.uploaderFormat = undefined
+        markVolumeCompanionUploaded(state.volume)
         update()
       }
     }
@@ -2640,6 +2699,35 @@ function renderForm(
   catEl.id = 'ds-section-categorization'
   catEl.dataset.section = 'ds-section-categorization'
   const cards = [identityCard, abstractEl, mediaEl, licensingEl, timeEl, geoEl, catEl]
+  let repaintVolume = (): void => {}
+  ctx.lifecycle.paintVolume = () => {
+    repaintVolume()
+    rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+  }
+  if (state.volume.supported) {
+    const volumeEl = volumeCard({
+      state: state.volume,
+      companion: () => volumeCompanion(state),
+      errors: state.errors,
+      onCommit: () => {
+        rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+      },
+      bindRepaint: repaint => {
+        repaintVolume = repaint
+      },
+    })
+    volumeEl.id = VOLUME_SECTION_ID
+    volumeEl.dataset.section = VOLUME_SECTION_ID
+    cards.push(volumeEl)
+    // The volume's plan and checks read the rest of the form (format,
+    // encoding, box, playback rate, body): leaving one of those fields
+    // repaints them, and the readiness checklist with them. A field's
+    // own listener has updated the state by then.
+    form.addEventListener('change', e => {
+      if (e.target instanceof Node && volumeEl.contains(e.target)) return
+      ctx.lifecycle.paintVolume?.()
+    })
+  }
   for (const card of cards) {
     // Stepper: only the active section's card(s) are shown. Use inline
     // display (not the `hidden` attribute) because the card classes
@@ -2811,6 +2899,9 @@ function renderForm(
     if (state.noticeLibrary && state.noticeChoice !== state.noticeChoiceSaved && state.noticeChoice !== 'undecided') {
       body.data_notice_id = state.noticeChoice
     }
+    // Only the volume fields that changed: an unchanged layout or atlas
+    // re-sent would stop an atlas encode still running.
+    if (state.volume.supported) Object.assign(body, volumeBodyFields(state.volume))
     return body
   }
 
@@ -2864,6 +2955,7 @@ function renderForm(
       state.dataEncodedWasSet = state.dataEncoded
       state.savedColorScale = state.dataEncoded ? state.colorScale : ''
       if (sentNotice !== null) state.noticeChoiceSaved = sentNotice
+      markVolumeSaved(state.volume, body, volumeCompanion(state))
       if (opts.navigateOnSuccess) {
         // On create, send the publisher straight to the edit page
         // (which mounts the asset uploader) rather than the read-only
@@ -2993,6 +3085,11 @@ function initialState(
   dataUrl: string | null | undefined,
   thumbnailUrl: string | null | undefined,
   legendUrl: string | null | undefined,
+  volumeCheck: {
+    url?: string | null
+    errors?: ReadonlyArray<PublisherValidationError> | null
+    warnings?: ReadonlyArray<PublisherValidationError> | null
+  } = {},
 ): FormState {
   if (mode === 'create' || !row) {
     return {
@@ -3049,6 +3146,7 @@ function initialState(
       noticeChoice: 'undecided',
       noticeChoiceSaved: 'undecided',
       noticeLibrary: null,
+      volume: volumeStateFromRow(undefined),
     }
   }
   const [startDate, startTime] = isoToDateTime(row.start_time)
@@ -3112,6 +3210,7 @@ function initialState(
     noticeChoice: dataNoticeChoiceOf(row) ?? 'undecided',
     noticeChoiceSaved: dataNoticeChoiceOf(row) ?? 'undecided',
     noticeLibrary: null,
+    volume: volumeStateFromRow(row, volumeCheck),
   }
 }
 
@@ -3133,7 +3232,10 @@ export function renderDatasetForm(
     options.dataUrl,
     options.thumbnailUrl,
     options.legendUrl,
+    { url: options.volumeUrl, errors: options.volumeErrors, warnings: options.volumeWarnings },
   )
+  // The rest of the form as the node's check of the volume read it.
+  markVolumeCompanionSaved(state.volume, volumeCompanion(state))
   // One lifecycle token per form mount, shared across every
   // renderForm call (internal re-renders included). Flipped to
   // disposed=true exactly once — when the router fires

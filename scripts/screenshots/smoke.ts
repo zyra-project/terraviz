@@ -36,7 +36,14 @@ import {
   dataNoticeFixtures,
   outputNoticeFixtures,
 } from './fixtures/catalog'
-import { DATA_NOTICE_ID, blogPublicFixtures, publisherConflictFixtures, publisherFixtures } from './fixtures/publisher'
+import {
+  DATA_NOTICE_ID,
+  VOLUME_DATASET_ID,
+  blogPublicFixtures,
+  publisherConflictFixtures,
+  publisherFixtures,
+  publisherVolumeFixtures,
+} from './fixtures/publisher'
 
 const BASE_URL = process.env.SCREENSHOT_BASE_URL ?? 'http://localhost:4173'
 const VIEWPORT = { width: 1440, height: 900 }
@@ -978,6 +985,35 @@ const checks: Check[] = [
       // explicitly, which is what a publisher leaving the field does.
       await scale.blur()
       await page.locator('.publisher-form-data-upload .publisher-asset-uploader').waitFor({ state: 'visible', timeout: 15_000 })
+    },
+  },
+  {
+    name: 'publisher 3D volume step checks as typed and keeps the atlas link reachable',
+    fixtures: publisherVolumeFixtures(),
+    async run(page) {
+      await gotoApp(page, `/publish/datasets/${VOLUME_DATASET_ID}/edit`)
+      await page.locator('#publisher-root .publisher-sidebar').waitFor({ state: 'visible' })
+      await page.locator('.publisher-form-nav-link[data-section="ds-section-volume"]').click()
+      await page.locator('#ds-section-volume .publisher-volume-plan-rows').waitFor({ state: 'visible', timeout: 15_000 })
+      const link = page.locator('.publisher-volume-atlas-link')
+      await link.waitFor({ state: 'visible' })
+      // A codec viewers cannot decode is named as it is left.
+      const codec = page.locator('#dataset-volume-codec')
+      await codec.fill('vp09.00.10.08')
+      await page.locator('#dataset-volume-codec-status', { hasText: 'H.264' }).waitFor({ timeout: 5_000 })
+      // Leaving the field repaints the card; Shift+Tab must still land
+      // on the link above it, which an earlier build rebuilt under the
+      // keystroke, dropping focus on the page.
+      await codec.focus()
+      await page.keyboard.press('Shift+Tab')
+      assert(
+        await link.evaluate(node => document.activeElement === node),
+        'Shift+Tab from the codec field must reach the atlas link after an edit',
+      )
+      assert(
+        (await page.locator('#dataset-volume-codec').getAttribute('aria-invalid')) === 'true',
+        'a codec the form refuses must be marked invalid',
+      )
     },
   },
   {

@@ -187,6 +187,76 @@ const datasetDetail: DatasetDetailResponse = {
   tags: ['featured'],
 }
 
+/** A dataset carrying a 3D volume, for the form's 3D volume step: the
+ *  first dataset's plan (4096×2048, 15 levels and the ground in a 4×4
+ *  grid) over CONUS, as `src/types/volume-wire.test-fixtures.ts` writes
+ *  it, written out here so this module stays free of runtime imports. */
+export const VOLUME_DATASET_ID = '01HEXAMPLEV0LUME000000001'
+const VOLUME_HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
+const volumeBox = { n: 53, s: 21, w: -134, e: -60 }
+const volumeLayout = {
+  version: 1,
+  box: volumeBox,
+  frame: { width: 4096, height: 2048 },
+  framesPerStep: 1,
+  grid: { cols: 4, rows: 4 },
+  tile: { width: 1008, height: 496, gutter: 8, pitch: { width: 1024, height: 512 } },
+  projection: 'equirect',
+  levels: VOLUME_HEIGHTS.map((heightM, i) => ({ heightM, at: { frame: 0, slot: i } })),
+  verticalDatum: 'agl',
+  heightSource: 'model-geopotential',
+  nearSurface: 'field',
+  surfaceTile: { at: { frame: 0, slot: VOLUME_HEIGHTS.length }, vmin: -100, vmax: 4400 },
+  defaultExaggeration: 20,
+  extinction: 'value',
+}
+const smokeScale = (vmax: number, units: string) => ({
+  stops: [
+    { t: 0, rgba: [0, 0, 0, 0] },
+    { t: 0.4, rgba: [70, 110, 220, 120] },
+    { t: 1, rgba: [255, 230, 120, 255] },
+  ],
+  vmin: 0,
+  vmax,
+  units,
+  transparentRange: 12 / 256,
+})
+const volumeDatasetDetail: DatasetDetailResponse = {
+  dataset: {
+    ...datasetDetail.dataset,
+    id: VOLUME_DATASET_ID,
+    slug: 'hrrr-smoke-3d',
+    title: 'Wildfire smoke, near the surface and aloft (HRRR)',
+    abstract: 'Hourly smoke concentration from NOAA HRRR, from the ground to 12 km.',
+    data_ref: `r2:videos/${VOLUME_DATASET_ID}/01HEXAMPLEC0MPANI0N000001/master.m3u8`,
+    render_encoding: 'data-luma',
+    color_scale: JSON.stringify(smokeScale(5e-4, 'kg m-2')),
+    bbox_n: volumeBox.n,
+    bbox_s: volumeBox.s,
+    bbox_w: volumeBox.w,
+    bbox_e: volumeBox.e,
+    playback_fps: 1,
+    volume_ref: `r2:videos/${VOLUME_DATASET_ID}/01HEXAMPLEATLAS0000000001/master.m3u8`,
+    volume_codec: 'avc1.4d4033',
+    volume_layout: JSON.stringify(volumeLayout, null, 2),
+    volume_color_scale: JSON.stringify(smokeScale(2e-7, 'kg m-3'), null, 2),
+  },
+  volume_url: `https://assets.example.org/videos/${VOLUME_DATASET_ID}/01HEXAMPLEATLAS0000000001/master.m3u8`,
+  volume_errors: [],
+  volume_warnings: [],
+  keywords: ['smoke', 'air quality'],
+  tags: [],
+}
+
+/** {@link publisherFixtures} with the volume dataset's detail ahead of
+ *  the generic one. */
+export function publisherVolumeFixtures(): FixtureRule[] {
+  return [
+    { url: new RegExp(`/publish/datasets/${VOLUME_DATASET_ID}(\\?|$)`), json: volumeDatasetDetail },
+    ...publisherFixtures(),
+  ]
+}
+
 const workflow = (over: Partial<PublisherWorkflow> = {}): PublisherWorkflow => ({
   id: '01HEXAMPLEWORKFLOW0000001',
   publisher_id: 'PUB_DEMO',

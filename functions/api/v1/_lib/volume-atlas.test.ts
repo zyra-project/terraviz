@@ -17,7 +17,7 @@ import { onRequestPost as assetInit } from '../publish/datasets/[id]/asset'
 import { onRequestPost as assetComplete } from '../publish/datasets/[id]/asset/[upload_id]/complete'
 import { onRequestPost as transcodeComplete } from '../publish/datasets/[id]/transcode-complete'
 import { onRequestPost as transcodeFailed } from '../publish/datasets/[id]/transcode-failed'
-import { onRequestPut as datasetPut } from '../publish/datasets/[id]'
+import { onRequestGet as datasetGet, onRequestPut as datasetPut } from '../publish/datasets/[id]'
 import type { PublisherRow } from './publisher-store'
 import { asD1, makeKV, seedFixtures } from './test-helpers'
 import {
@@ -32,6 +32,7 @@ import type { DatasetRow } from './catalog-store'
 import type { AssetUploadRow } from './asset-uploads'
 import {
   twoFrameLayoutJson,
+  VOLUME_ATLAS_URL,
   VOLUME_BOX,
   VOLUME_SCALE,
   volumeColumns,
@@ -1007,5 +1008,141 @@ describe('the helpers', () => {
     const marked = await failVolumeTranscode(env.CATALOG_DB, row(sqlite), upload(sqlite, COMPANION_UP), '2026-12-18T00:00:00.000Z')
     expect(marked).toBe(false)
     expect(upload(sqlite, COMPANION_UP).status).toBe('completed')
+  })
+})
+
+describe('GET /publish/datasets/{id}: the volume link and its problems', () => {
+  const read = async (env: Record<string, unknown>) => {
+    const res = await datasetGet(context(env, '', {}, { method: 'GET' }))
+    expect(res.status).toBe(200)
+    type Problems = Array<{ field: string; code: string; message: string }> | null
+    return json<{ volume_url: string | null; volume_errors: Problems; volume_warnings: Problems }>(res)
+  }
+  const land = (sqlite: Sqlite, uploadId: string, frames: number) => {
+    insertUpload(sqlite, { id: uploadId, kind: 'volume', status: 'completed', frameCount: frames })
+    sqlite.prepare('UPDATE datasets SET volume_ref = ?, volume_codec = ? WHERE id = ?')
+      .run(volumeAtlasRef(DS, uploadId), CODEC, DS)
+  }
+
+  it('answers null for all three on a dataset without a volume', async () => {
+    const { sqlite, env } = setup()
+    sqlite.prepare('UPDATE datasets SET volume_layout = NULL, volume_color_scale = NULL WHERE id = ?').run(DS)
+    const body = await read(env)
+    expect(body.volume_url).toBeNull()
+    expect(body.volume_errors).toBeNull()
+    expect(body.volume_warnings).toBeNull()
+  })
+
+  it('answers null for all three on a database without migration 0063', async () => {
+    const { sqlite, env } = setup()
+    for (const c of ['volume_ref', 'volume_codec', 'volume_layout', 'volume_color_scale']) {
+      sqlite.prepare(`ALTER TABLE datasets DROP COLUMN ${c}`).run()
+    }
+    const body = await read(env)
+    expect(body.volume_url).toBeNull()
+    expect(body.volume_errors).toBeNull()
+    expect(body.volume_warnings).toBeNull()
+  })
+
+  it('lists what a publish would refuse: a volume with no atlas yet', async () => {
+    const { env } = setup()
+    const body = await read(env)
+    expect(body.volume_url).toBeNull()
+    expect(codes({ errors: body.volume_errors ?? [] })).toEqual(['volume_ref/required', 'volume_codec/required'])
+    expect(body.volume_warnings).toEqual([])
+  })
+
+  it('links an atlas this node encoded, and answers no problems when the volume would publish', async () => {
+    const { sqlite, env } = setup()
+    land(sqlite, ATLAS, 48)
+    const body = await read(env)
+    expect(body.volume_url).toBe(`${R2_BASE}/videos/${DS}/${ATLAS}/master.m3u8`)
+    expect(body.volume_errors).toEqual([])
+    expect(body.volume_warnings).toEqual([])
+  })
+
+  it('warns, without refusing, when the companion was uploaded again and the atlas no longer lasts as long', async () => {
+    const { sqlite, env } = setup()
+    land(sqlite, ATLAS, 48)
+    // A new companion of 26 timesteps; the atlas holds 24 (48 frames, 2 each).
+    const NEXT = '01HV' + 'C'.repeat(22)
+    insertUpload(sqlite, { id: NEXT, kind: 'data', status: 'completed', frameCount: 26 })
+    sqlite.prepare('UPDATE datasets SET data_ref = ? WHERE id = ?').run(`r2:videos/${DS}/${NEXT}/master.m3u8`, DS)
+    const body = await read(env)
+    // A publish lets it through: the warning is not one of the errors.
+    expect(body.volume_errors).toEqual([])
+    const warnings = body.volume_warnings ?? []
+    expect(codes({ errors: warnings })).toEqual(['volume_ref/volume_duration'])
+    expect(warnings[0].message).toContain('has 26 timesteps')
+    expect(warnings[0].message).toContain('encoded has 24 (48 frames at 2 per timestep)')
+  })
+
+  it('measures against the incoming companion while its transcode runs', async () => {
+    const { sqlite, env } = setup()
+    land(sqlite, ATLAS, 48)
+    const NEXT = '01HV' + 'C'.repeat(22)
+    insertUpload(sqlite, { id: NEXT, kind: 'data', status: 'completed', frameCount: 26 })
+    sqlite.prepare('UPDATE datasets SET transcoding = 1, active_transcode_upload_id = ? WHERE id = ?').run(NEXT, DS)
+    expect(codes({ errors: (await read(env)).volume_warnings ?? [] })).toEqual(['volume_ref/volume_duration'])
+  })
+
+  it('warns when the atlas is no longer whole timesteps of the layout', async () => {
+    const { sqlite, env } = setup()
+    land(sqlite, ATLAS, 47)
+    const body = await read(env)
+    expect(body.volume_errors).toEqual([])
+    const warnings = body.volume_warnings ?? []
+    expect(codes({ errors: warnings })).toEqual(['volume_ref/volume_frame_count'])
+    expect(warnings[0].message).toContain('47 frames')
+  })
+
+  it('skips the duration rule for a companion whose length the node does not know', async () => {
+    const { sqlite, env } = setup()
+    // 25 timesteps: the seeded 24-timestep companion would fail it.
+    land(sqlite, ATLAS, 50)
+    sqlite.prepare('UPDATE datasets SET data_ref = ? WHERE id = ?').run('https://video.example.org/master.m3u8', DS)
+    expect((await read(env)).volume_warnings).toEqual([])
+  })
+
+  it("measures only the dataset's own atlas upload", async () => {
+    const { sqlite, env } = setup()
+    // The bundle names a data upload, not an atlas.
+    insertUpload(sqlite, { id: ATLAS, kind: 'data', status: 'completed', frameCount: 47 })
+    sqlite.prepare('UPDATE datasets SET volume_ref = ?, volume_codec = ? WHERE id = ?')
+      .run(volumeAtlasRef(DS, ATLAS), CODEC, DS)
+    expect((await read(env)).volume_warnings).toEqual([])
+  })
+
+  it('measures only an atlas upload that landed', async () => {
+    const { sqlite, env } = setup()
+    insertUpload(sqlite, { id: ATLAS, kind: 'volume', status: 'failed', frameCount: 47 })
+    sqlite.prepare('UPDATE datasets SET volume_ref = ?, volume_codec = ? WHERE id = ?')
+      .run(volumeAtlasRef(DS, ATLAS), CODEC, DS)
+    expect((await read(env)).volume_warnings).toEqual([])
+  })
+
+  it('links a url: atlas as written, and never measures it', async () => {
+    const { sqlite, env } = setup()
+    sqlite.prepare('UPDATE datasets SET volume_ref = ?, volume_codec = ? WHERE id = ?')
+      .run(`url:${VOLUME_ATLAS_URL}`, CODEC, DS)
+    const body = await read(env)
+    expect(body.volume_url).toBe(VOLUME_ATLAS_URL)
+    expect(body.volume_errors).toEqual([])
+  })
+
+  it('names the node, not the ref, when an r2: atlas has no public link here', async () => {
+    const { sqlite, env } = setup({ env: { R2_PUBLIC_BASE: undefined, MOCK_R2: undefined } })
+    land(sqlite, ATLAS, 48)
+    const body = await read(env)
+    expect(body.volume_url).toBeNull()
+    expect(codes({ errors: body.volume_errors ?? [] })).toEqual(['volume_ref/unconfigured'])
+  })
+
+  it('reports the row rules a publish would refuse, beside the atlas checks', async () => {
+    const { sqlite, env } = setup()
+    land(sqlite, ATLAS, 48)
+    sqlite.prepare('UPDATE datasets SET playback_fps = 4 WHERE id = ?').run(DS)
+    const errors = codes({ errors: (await read(env)).volume_errors ?? [] })
+    expect(errors).toContain('playback_fps/volume_timing')
   })
 })

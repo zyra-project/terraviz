@@ -139,6 +139,16 @@ export interface PublisherDatasetDetail extends PublisherDataset {
    *  it so debugging from devtools is straightforward.
    *  Migration 0012. */
   active_transcode_upload_id?: string | null
+  /** The 3D volume's four columns as stored (migration 0063; absent on
+   *  a node without it): the atlas ref (`r2:` or `url:`), its RFC 6381
+   *  codec, and the layout and the volume's own colour scale, both
+   *  JSON text. The form sends each back only when it changed, since an
+   *  edit that moves `volume_ref` or changes `volume_layout` stops any
+   *  atlas encode still running (`docs/VOLUMETRIC_PHASE4_PLAN.md`). */
+  volume_ref?: string | null
+  volume_codec?: string | null
+  volume_layout?: string | null
+  volume_color_scale?: string | null
 }
 
 export interface ListDatasetsResponse {
@@ -161,6 +171,19 @@ export interface DatasetDetailResponse {
    *  when unset or unresolvable. */
   thumbnail_url?: string | null
   legend_url?: string | null
+  /** The link the catalog would give the volume's atlas, or null when
+   *  it has none; whether the catalog serves the volume at all is
+   *  `volume_errors`. */
+  volume_url?: string | null
+  /** Every reason a publish would refuse the volume as stored, in the
+   *  write errors' shape: empty when it would publish, null when the
+   *  dataset has no volume (or the node has no volume columns, which
+   *  `volume_layout` missing from `dataset` tells apart). */
+  volume_errors?: ReadonlyArray<{ field: string; code: string; message: string }> | null
+  /** What a publish would let through but the publisher should fix (an
+   *  atlas this node encoded that no longer matches the layout or the
+   *  2D video), in the same shape; null as `volume_errors` is. */
+  volume_warnings?: ReadonlyArray<{ field: string; code: string; message: string }> | null
   /** Decoration arrays sit alongside the row rather than inline
    *  because the server stores them in separate join tables; the
    *  edit form prefills its chip inputs from these. */

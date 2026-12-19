@@ -31,7 +31,16 @@ import type { DatasetDetailResponse } from '../types'
 
 export type DatasetEditPageOptions = Omit<
   DatasetFormOptions,
-  'mode' | 'initial' | 'dataUrl' | 'thumbnailUrl' | 'legendUrl' | 'initialKeywords' | 'initialTags'
+  | 'mode'
+  | 'initial'
+  | 'dataUrl'
+  | 'thumbnailUrl'
+  | 'legendUrl'
+  | 'volumeUrl'
+  | 'volumeErrors'
+  | 'volumeWarnings'
+  | 'initialKeywords'
+  | 'initialTags'
 >
 
 function endpoint(id: string): string {
@@ -117,6 +126,9 @@ export async function renderDatasetEditPage(
     dataUrl: result.data.data_url ?? null,
     thumbnailUrl: result.data.thumbnail_url ?? null,
     legendUrl: result.data.legend_url ?? null,
+    volumeUrl: result.data.volume_url ?? null,
+    volumeErrors: result.data.volume_errors ?? null,
+    volumeWarnings: result.data.volume_warnings ?? null,
     initialKeywords: result.data.keywords ?? [],
     initialTags: result.data.tags ?? [],
   })
