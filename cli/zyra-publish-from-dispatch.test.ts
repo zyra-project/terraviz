@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { afterEach, describe, it, expect, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -20,6 +20,19 @@ import {
   readPaddedFrameNames,
 } from './zyra-publish-from-dispatch'
 import type { Result, TerravizClient } from './lib/client'
+
+// The R2 calls the publish phase makes when the runner has R2
+// credentials: the HEAD gate, the prior-manifest read and the frame
+// GC. Stubbed so a test can give the phase credentials and see which
+// store it sweeps without a bucket; every other test runs with the
+// credentials stubbed empty, so the phase never reaches them.
+const r2 = vi.hoisted(() => ({
+  listR2KeysPaginated: vi.fn<(cfg: unknown, prefix: string) => Promise<string[]>>(async () => []),
+  getR2ObjectText: vi.fn<(cfg: unknown, key: string) => Promise<string | null>>(async () => null),
+  deleteR2Object: vi.fn<(cfg: unknown, key: string) => Promise<void>>(async () => {}),
+  r2ObjectExists: vi.fn<(cfg: unknown, key: string) => Promise<boolean>>(async () => false),
+}))
+vi.mock('./lib/r2-upload', async importOriginal => ({ ...(await importOriginal<object>()), ...r2 }))
 
 const ULID = '01HX0000000000000000000000'
 
@@ -563,10 +576,17 @@ describe('deriveVolumeStage', () => {
     expect(() => deriveVolumeStage(pipeline(atlas({ ...outputs, output_dir: '/work' })), '/tmp/zw')).toThrow(
       /inside \/work/,
     )
+    expect(() => deriveVolumeStage(pipeline(atlas({ ...outputs, output_dir: '/work/' })), '/tmp/zw')).toThrow(
+      /inside \/work/,
+    )
+    expect(() =>
+      deriveVolumeStage(pipeline(atlas({ ...outputs, layout_file: '/work/../etc/layout.json' })), '/tmp/zw'),
+    ).toThrow(/--layout-file must be a path inside \/work/)
   })
 })
 
-/** The first 33 bytes of a 4096×2048 PNG: what the frame check reads. */
+/** The first 33 bytes of an 8-bit grayscale 4096×2048 PNG: what the
+ *  frame check reads. */
 function atlasPngHead(): Buffer {
   const b = Buffer.alloc(33)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
@@ -574,6 +594,7 @@ function atlasPngHead(): Buffer {
   b.write('IHDR', 12, 'latin1')
   b.writeUInt32BE(4096, 16)
   b.writeUInt32BE(2048, 20)
+  b[24] = 8
   return b
 }
 
@@ -665,6 +686,16 @@ describe('prepareVolume', () => {
     const workdir = await workdirWith(0, 2)
     await expect(prepareVolume(pipeline(dataEncoded), workdir, 'frames')).rejects.toThrow(/left no frames/)
   })
+
+  it('refuses a frame companion with no frames, before the PATCH could land the layout', async () => {
+    const empty = await workdirWith(2, 0)
+    await expect(prepareVolume(pipeline(dataEncoded), empty, 'frames')).rejects.toThrow(/no companion frames/)
+    const missing = await workdirWith(2, 0)
+    await rm(join(missing, 'images', 'frames'), { recursive: true })
+    await expect(prepareVolume(pipeline(dataEncoded), missing, 'frames')).rejects.toThrow(
+      /companion's frame directory .* is missing/,
+    )
+  })
 })
 
 describe('atlasUploadState', () => {
@@ -695,6 +726,15 @@ describe('atlasUploadState', () => {
     expect(await atlasUploadState(failed.client, 'DS', 'UP')).toBe('failed')
     const superseded = answering({ ok: false, status: 409, error: 'volume_upload_superseded' })
     expect(await atlasUploadState(superseded.client, 'DS', 'UP')).toBe('superseded')
+    // A superseded upload the node has since marked failed answers
+    // upload_failed, with the state that says why beside it.
+    const marked = answering({
+      ok: false,
+      status: 409,
+      error: 'upload_failed',
+      envelope: { error: 'upload_failed', volume_atlas_state: 'superseded' },
+    })
+    expect(await atlasUploadState(marked.client, 'DS', 'UP')).toBe('superseded')
   })
 
   it('is null when the answer names no state', async () => {
@@ -741,9 +781,36 @@ describe('phasePublish with a volume', () => {
     ],
   })
 
+  beforeEach(() => {
+    // No R2 unless a test gives it: the runner's own environment must
+    // not decide whether the phase HEADs, reads manifests or sweeps.
+    vi.stubEnv('R2_S3_ENDPOINT', '')
+    vi.stubEnv('R2_ACCESS_KEY_ID', '')
+    vi.stubEnv('R2_SECRET_ACCESS_KEY', '')
+    for (const fn of Object.values(r2)) fn.mockClear()
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
   })
+
+  /** What ffprobe says of a 4096×2048, 30 fps H.264 MP4. */
+  const SOS_PROBE = {
+    streams: [{ codec_type: 'video', codec_name: 'h264', width: 4096, height: 2048, r_frame_rate: '30/1' }],
+    format: { duration: '2.0' },
+  }
+
+  function withR2(): void {
+    vi.stubEnv('R2_S3_ENDPOINT', 'https://r2.example')
+    vi.stubEnv('R2_ACCESS_KEY_ID', 'id')
+    vi.stubEnv('R2_SECRET_ACCESS_KEY', 'secret')
+  }
+
+  /** The prefixes the frame GC listed, one per store it swept. */
+  function sweptPrefixes(): string[] {
+    return r2.listR2KeysPaginated.mock.calls.map(([, prefix]) => prefix)
+  }
 
   /**
    * Run the wait's 15 s polls at once, on a clock that moves 15 s per
@@ -790,6 +857,8 @@ describe('phasePublish with a volume', () => {
    *  answers; `land` says, per poll, which transcodes have landed. */
   function fakeNode(opts: {
     row?: Record<string, unknown>
+    /** The atlas's first /complete, when not the usual 202. */
+    atlasFirstComplete?: Result<unknown>
     atlasAfterComplete?: Result<unknown>
     land?: (poll: number) => { data?: boolean; atlas?: boolean }
   }) {
@@ -845,10 +914,16 @@ describe('phasePublish with a volume', () => {
           return Promise.resolve({ ok: true, status: 202, body: { transcoding: true } })
         }
         const first = !calls.slice(0, -1).includes('complete atlas')
+        if (first && opts.atlasFirstComplete) return Promise.resolve(opts.atlasFirstComplete)
         if (first || !opts.atlasAfterComplete) {
           return Promise.resolve({ ok: true, status: 202, body: { volume_atlas_state: 'encoding' } })
         }
         return Promise.resolve(opts.atlasAfterComplete)
+      },
+      initAssetUpload: (_id: string, body: Record<string, unknown>) => {
+        calls.push(`init ${String(body.kind)} mp4`)
+        inits.push(body)
+        return Promise.resolve({ ok: true, status: 201, body: { upload_id: UP_DATA, mock: true } })
       },
       postWorkflowRunStatus: (_w: string, _r: string, body: Record<string, unknown>) => {
         calls.push(`status ${String(body.status)}`)
@@ -941,17 +1016,112 @@ describe('phasePublish with a volume', () => {
     })
     expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(4)
     expect(node.calls.at(-1)).toBe('status failed')
-    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(/atlas's transcode failed.*2D companion published/)
+    expect(node.statuses.at(-1)).toMatchObject({ status: 'failed', upload_id: UP_DATA })
+    const summary = String(node.statuses.at(-1)?.error_summary)
+    expect(summary).toMatch(/^volume atlas transcode failed \(atlas upload 01HXF+\)\. The 2D companion was uploaded/)
+    expect(summary).toMatch(/keeps its previous atlas, if it had one/)
   })
 
-  it('reports success when a newer atlas upload superseded this one', async () => {
+  it('says the previous atlas is read with the new layout when the failed run changed it', async () => {
+    fastPolls()
+    const dir = await workdir()
+    const node = fakeNode({
+      row: {
+        volume_ref: `r2:videos/${DS}/01HXGGGGGGGGGGGGGGGGGGGGGG/master.m3u8`,
+        volume_layout: LAYOUT.replace('"vmax":4000', '"vmax":3900'),
+        volume_color_scale: scale(335, 'ug m-3'),
+      },
+      land: () => ({ data: true }),
+      atlasAfterComplete: {
+        ok: false,
+        status: 409,
+        error: 'upload_failed',
+        envelope: { error: 'upload_failed', volume_atlas_state: 'failed' },
+      },
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(4)
+    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(/now read with the layout or colour scale this run replaced/)
+  })
+
+  it('reports success, and sweeps no atlas frames, when a newer upload superseded this one', async () => {
+    fastPolls()
+    withR2()
+    const dir = await workdir()
+    // The node's own answer to a settled, superseded atlas: a 200.
+    const node = fakeNode({
+      land: () => ({ data: true }),
+      atlasAfterComplete: {
+        ok: true,
+        status: 200,
+        body: { idempotent: true, transcoding: false, volume_transcoding: false, volume_atlas_state: 'superseded' },
+      },
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
+    expect(node.calls.at(-1)).toBe('status succeeded')
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
+  })
+
+  it('takes a superseded refusal at the first complete as superseded, not as a failure', async () => {
     fastPolls()
     const dir = await workdir()
     const node = fakeNode({
       land: () => ({ data: true }),
-      atlasAfterComplete: { ok: false, status: 409, error: 'volume_upload_superseded' },
+      atlasFirstComplete: {
+        ok: false,
+        status: 409,
+        error: 'volume_upload_superseded',
+        envelope: { error: 'volume_upload_superseded', volume_atlas_state: 'superseded' },
+      },
     })
     expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
+    // Nothing to wait for: the companion's landing ends the wait.
+    expect(node.calls.filter(c => c === 'complete atlas')).toHaveLength(1)
     expect(node.calls.at(-1)).toBe('status succeeded')
+  })
+
+  it('sweeps the atlas store once the atlas is reported applied', async () => {
+    fastPolls()
+    withR2()
+    const dir = await workdir()
+    const node = fakeNode({
+      land: () => ({ data: true }),
+      atlasAfterComplete: { ok: true, status: 200, body: { idempotent: true, volume_atlas_state: 'applied' } },
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`, `videos/${DS}/volume-frames/sha256/`])
+  })
+
+  it('reports success at the deadline without sweeping an atlas still encoding', async () => {
+    fastPolls()
+    withR2()
+    const dir = await workdir()
+    const node = fakeNode({ land: () => ({ data: true }) })
+    expect(await phasePublish(node.client, argsFor(dir, 120))).toBe(0)
+    expect(node.calls.at(-1)).toBe('status succeeded')
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
+  })
+
+  it('publishes a volume beside an MP4 companion, whose frame count the node does not know', async () => {
+    const dir = await workdir()
+    const video = join(dir, 'out.mp4')
+    await writeFile(video, 'not really an mp4')
+    const mp4Pipeline = JSON.parse(PIPELINE) as { stages: Array<Record<string, unknown>> }
+    mp4Pipeline.stages.push({ stage: 'visualize', command: 'compose-video', args: { output: '/work/output/dataset.mp4' } })
+    const workflow = JSON.parse(await readFile(join(dir, 'workflow.json'), 'utf-8')) as Record<string, unknown>
+    await writeFile(join(dir, 'workflow.json'), JSON.stringify({ ...workflow, pipeline_json: JSON.stringify(mp4Pipeline) }))
+    const probe = join(dir, 'ffprobe.sh')
+    await writeFile(probe, `#!/bin/sh\necho '${JSON.stringify(SOS_PROBE)}'\n`, { mode: 0o755 })
+    const node = fakeNode({})
+    const args = { ...argsFor(dir, 0), video, ffprobeBin: probe }
+    expect(await phasePublish(node.client, args)).toBe(0)
+    expect(node.calls).toEqual([
+      `get ${DS}`,
+      `patch ${DS}`,
+      'init data mp4',
+      'complete data',
+      'init volume',
+      'complete atlas',
+      'status succeeded',
+    ])
   })
 })

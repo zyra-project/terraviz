@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   atlasEncodedAs,
+  atlasPngProblem,
   encodedAsPlanned,
   MAX_ATLAS_OUTPUT_FRAMES,
   planAtlasEncode,
@@ -189,5 +190,54 @@ describe('atlasEncodedAs / encodedAsPlanned', () => {
     expect(encodedAsPlanned({ ...encoded, frames_per_step: 2 }, r.plan)).toBe(false)
     expect(encodedAsPlanned({ ...encoded, width: 8192 }, r.plan)).toBe(false)
     expect(encodedAsPlanned({ ...encoded, height: 4096 }, r.plan)).toBe(false)
+  })
+})
+
+/** A PNG's first 26 bytes: signature, IHDR length and type, size, depth, colour type. */
+function pngHeader(width: number, height: number, bitDepth = 8, colourType = 0): Uint8Array {
+  const out = new Uint8Array(26)
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+  const view = new DataView(out.buffer)
+  view.setUint32(8, 13)
+  out.set([0x49, 0x48, 0x44, 0x52], 12)
+  view.setUint32(16, width)
+  view.setUint32(20, height)
+  out[24] = bitDepth
+  out[25] = colourType
+  return out
+}
+
+describe('atlasPngProblem', () => {
+  const PLAN = { width: 4096, height: 2048 }
+
+  it('accepts an 8-bit grayscale PNG of the layout frame', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048), PLAN)).toBeNull()
+  })
+
+  it('refuses a short read, a non-PNG and a PNG without IHDR first', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048).subarray(0, 20), PLAN)).toBe('is not a PNG')
+    const jpeg = pngHeader(4096, 2048)
+    jpeg[0] = 0xff
+    expect(atlasPngProblem(jpeg, PLAN)).toBe('is not a PNG')
+    const noIhdr = pngHeader(4096, 2048)
+    noIhdr.set([0x74, 0x45, 0x58, 0x74], 12)
+    expect(atlasPngProblem(noIhdr, PLAN)).toBe('has no IHDR chunk first')
+  })
+
+  it('refuses a frame of another size, which the scaler would resample', () => {
+    expect(atlasPngProblem(pngHeader(2048, 1024), PLAN)).toMatch(/2048x1024, not the layout's 4096x2048/)
+  })
+
+  it('refuses colour, alpha and 16-bit frames, whose luma the encoder would recompute', () => {
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 2), PLAN)).toMatch(/colour type 2/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 4), PLAN)).toMatch(/colour type 4/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 16, 0), PLAN)).toMatch(/16 bits/)
+    expect(atlasPngProblem(pngHeader(4096, 2048, 8, 3), PLAN)).toMatch(/colour type 3/)
+  })
+
+  it('reads a header that sits inside a larger buffer', () => {
+    const big = new Uint8Array(64)
+    big.set(pngHeader(4096, 2048), 10)
+    expect(atlasPngProblem(big.subarray(10, 36), PLAN)).toBeNull()
   })
 })

@@ -11,18 +11,18 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   checkVolumeAgainstRow,
   listAtlasFrames,
-  pngSize,
   readVolumeSidecars,
   type PreparedVolume,
 } from './zyra-volume'
 import { parseVolumeLayout } from '../../src/types/volume-layout'
 import { parseColorScale } from '../../src/types/color-scale'
+import { MAX_IMAGE_SEQUENCE_BYTES, MAX_IMAGE_SEQUENCE_FRAMES } from '../../src/types/image-sequence-constants'
 
 const HRRR_LAYOUT =
   '{"version":1,"box":{"n":53.0,"s":21.0,"w":-134.0,"e":-60.0},"frame":{"width":4096,"height":2048},' +
@@ -64,15 +64,17 @@ function sidecars(layout: string, scale: string): { layoutPath: string; colorSca
   return { layoutPath: join(dir, 'layout.json'), colorScalePath: join(dir, 'scale.json') }
 }
 
-/** The first 33 bytes of a PNG: signature and IHDR, 8-bit grayscale. */
-function pngHead(width: number, height: number): Buffer {
+/** The first 33 bytes of a PNG: signature and IHDR, 8-bit grayscale
+ *  unless told otherwise. */
+function pngHead(width: number, height: number, bitDepth = 8, colourType = 0): Buffer {
   const b = Buffer.alloc(33)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0)
   b.writeUInt32BE(13, 8)
   b.write('IHDR', 12, 'latin1')
   b.writeUInt32BE(width, 16)
   b.writeUInt32BE(height, 20)
-  b[24] = 8
+  b[24] = bitDepth
+  b[25] = colourType
   return b
 }
 
@@ -151,17 +153,6 @@ describe('readVolumeSidecars', () => {
   })
 })
 
-describe('pngSize', () => {
-  it('reads the IHDR size', () => {
-    expect(pngSize(pngHead(4096, 2048))).toEqual({ width: 4096, height: 2048 })
-  })
-
-  it('is null for anything else', () => {
-    expect(pngSize(Buffer.from('GIF89a and then some bytes, enough of them'))).toBeNull()
-    expect(pngSize(pngHead(4096, 2048).subarray(0, 20))).toBeNull()
-  })
-})
-
 describe('listAtlasFrames', () => {
   const layout = parseVolumeLayout(HRRR_LAYOUT)!
 
@@ -177,7 +168,29 @@ describe('listAtlasFrames', () => {
 
   it('refuses a frame of another size', async () => {
     const dir = framesDir({ 'a.png': pngHead(4096, 2048), 'b.png': pngHead(8192, 4096) })
-    await expect(listAtlasFrames(dir, layout)).rejects.toThrow(/b\.png is 8192×4096, and the layout's frame is 4096×2048/)
+    await expect(listAtlasFrames(dir, layout)).rejects.toThrow(/b\.png is 8192x4096, not the layout's 4096x2048/)
+  })
+
+  it('refuses colour and 16-bit frames, which the transcode refuses too', async () => {
+    const colour = framesDir({ 'a.png': pngHead(4096, 2048), 'b.png': pngHead(4096, 2048, 8, 2) })
+    await expect(listAtlasFrames(colour, layout)).rejects.toThrow(/b\.png is PNG colour type 2 at 8 bits/)
+    const deep = framesDir({ 'a.png': pngHead(4096, 2048, 16, 0) })
+    await expect(listAtlasFrames(deep, layout)).rejects.toThrow(/a\.png is PNG colour type 0 at 16 bits/)
+  })
+
+  it("refuses more frames than the node's upload cap, before reading any", async () => {
+    const dir = join(tmp(), 'many')
+    mkdirSync(dir)
+    for (let i = 0; i <= MAX_IMAGE_SEQUENCE_FRAMES; i++) writeFileSync(join(dir, `f${String(i).padStart(5, '0')}.png`), '')
+    await expect(listAtlasFrames(dir, layout)).rejects.toThrow(/10001 frames, and the node takes at most 10000/)
+  })
+
+  it("refuses frames larger in all than the node's upload cap", async () => {
+    const dir = framesDir({ 'a.png': pngHead(4096, 2048), 'b.png': pngHead(4096, 2048) })
+    // Sparse: the size is what the check reads, and no disk is used.
+    truncateSync(join(dir, 'a.png'), MAX_IMAGE_SEQUENCE_BYTES / 2 + 1)
+    truncateSync(join(dir, 'b.png'), MAX_IMAGE_SEQUENCE_BYTES / 2)
+    await expect(listAtlasFrames(dir, layout)).rejects.toThrow(/10\.00 GiB in all, and the node takes at most 10\.00 GiB/)
   })
 
   it('refuses a file that only claims to be a PNG', async () => {
@@ -239,7 +252,38 @@ describe('checkVolumeAgainstRow', () => {
         bounding_box: { n: 53, s: 21, w: -134, e: -60 },
       },
       warnings: [],
+      replacesLayout: false,
     })
+  })
+
+  it("flags a run that changes an existing atlas's layout or colour scale, and not one that keeps them", () => {
+    const withAtlas = {
+      ...draft,
+      ...box,
+      volume_ref: 'r2:videos/01HXAAAAAAAAAAAAAAAAAAAAAA/01HXBBBBBBBBBBBBBBBBBBBBBB/master.m3u8',
+      volume_layout: HRRR_LAYOUT,
+      volume_color_scale: scaleJson(),
+    }
+    const same = checkVolumeAgainstRow({ volume: volume(), row: withAtlas, sidecarFields: {} })
+    expect(same.ok && same.replacesLayout).toBe(false)
+    const moved = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...withAtlas, volume_layout: HRRR_LAYOUT.replace('"vmax":4000.0', '"vmax":3900.0') },
+      sidecarFields: {},
+    })
+    expect(moved.ok && moved.replacesLayout).toBe(true)
+    expect(moved.ok && moved.warnings).toEqual([
+      expect.stringMatching(/changes the volume's layout; until its atlas lands .* read with the new layout$/),
+    ])
+    const rescaled = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...withAtlas, volume_color_scale: scaleJson({ vmax: 300 }) },
+      sidecarFields: {},
+    })
+    expect(rescaled.ok && rescaled.warnings[0]).toMatch(/changes the volume's colour scale/)
+    // A first volume replaces no atlas, whatever the row held.
+    const first = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, ...box, volume_layout: 'old' }, sidecarFields: {} })
+    expect(first.ok && first.replacesLayout).toBe(false)
   })
 
   it("warns when the PATCH moves the dataset's box", () => {
@@ -305,6 +349,16 @@ describe('checkVolumeAgainstRow', () => {
     expect(fixed.ok).toBe(true)
     const broken = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, playback_fps: 10 }, sidecarFields: { playback_fps: 7 } })
     expect(broken.ok).toBe(false)
+  })
+
+  it("reads a template's null rate as the node does, 30, over the row's", () => {
+    const cleared = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, playback_fps: 7 }, sidecarFields: { playback_fps: null } })
+    expect(cleared.ok).toBe(true)
+  })
+
+  it('refuses a template rate that is not a number', () => {
+    const text = checkVolumeAgainstRow({ volume: volume(), row: draft, sidecarFields: { playback_fps: '10' } })
+    expect(!text.ok && text.problems).toEqual(['the metadata template sets playback_fps "10", which is not a number'])
   })
 
   it('refuses an atlas shorter than its frame-sequence companion, and skips the rule for an MP4 one', () => {

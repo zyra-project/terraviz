@@ -111,6 +111,15 @@ export interface FramesPublishOptions {
   /** Base backoff between PUT retries (ms); doubles each attempt.
    *  Default 500. Tests pass 0. */
   retryDelayMs?: number
+  /** Total attempts at `/complete` before giving up, retrying only a
+   *  network failure (status 0) or a 5xx: the handler's dispatch to
+   *  GitHub can 5xx transiently, and a retry of a completed upload is
+   *  answered from the settled row rather than dispatched again.
+   *  Default 3. */
+  completeAttempts?: number
+  /** Backoff between `/complete` attempts (ms), times the attempt
+   *  number. Default 10 000. Tests pass 0. */
+  completeDelayMs?: number
   /**
    * Optional content-addressed HEAD gate
    * (`docs/INCREMENTAL_FRAME_UPLOAD_PLAN.md`). When supplied, each
@@ -125,6 +134,43 @@ export interface FramesPublishOptions {
 
 const DEFAULT_PUT_ATTEMPTS = 4
 const DEFAULT_RETRY_DELAY_MS = 500
+const DEFAULT_COMPLETE_ATTEMPTS = 3
+const DEFAULT_COMPLETE_DELAY_MS = 10_000
+
+/**
+ * `/complete` refused the upload after its frames were PUT. Carries
+ * what the caller needs to tell the refusals apart (the status, the
+ * error code, the envelope, where an atlas's answer puts
+ * `volume_atlas_state`) and the upload it refused, so a caller for
+ * whom a refusal is not a failure (an atlas a newer upload
+ * superseded) can still name it.
+ */
+export class CompleteRefusedError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly envelope: Record<string, unknown> | undefined
+  readonly uploadId: string
+  readonly digests: string[]
+
+  constructor(
+    message: string,
+    detail: {
+      status: number
+      code: string
+      envelope: Record<string, unknown> | undefined
+      uploadId: string
+      digests: string[]
+    },
+  ) {
+    super(message)
+    this.name = 'CompleteRefusedError'
+    this.status = detail.status
+    this.code = detail.code
+    this.envelope = detail.envelope
+    this.uploadId = detail.uploadId
+    this.digests = detail.digests
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve()
@@ -287,12 +333,15 @@ export async function publishFrameSequence(
 ): Promise<FramesPublishResult> {
   const log = options.log ?? (() => {})
   const kind = options.kind ?? 'data'
-  const { frames, mime, totalSize } = await hashFramesDir(framesDir)
-  if (kind === 'volume' && mime !== VOLUME_ATLAS_MIME) {
-    // The server refuses it too; saying so here spares the hashing
-    // round trip and names the directory.
-    throw new Error(`frames-publish: a volume atlas is a PNG sequence, and ${framesDir} holds ${mime} frames`)
+  if (kind === 'volume') {
+    // The server refuses it too; saying so here, from the names alone,
+    // spares hashing every frame and names the directory.
+    const notPng = (await listFrameNames(framesDir)).find(n => mimeForName(n) !== VOLUME_ATLAS_MIME)
+    if (notPng) {
+      throw new Error(`frames-publish: a volume atlas is a PNG sequence, and ${framesDir} holds ${notPng}`)
+    }
   }
+  const { frames, mime, totalSize } = await hashFramesDir(framesDir)
   const { json: manifestJson, digest: sourceFilenamesDigest } = buildSourceFilenames(frames)
   log(`frames-publish: ${frames.length} ${mime} ${kind === 'volume' ? 'atlas ' : ''}frame(s), ${totalSize} bytes total`)
 
@@ -354,13 +403,29 @@ export async function publishFrameSequence(
     )
   }
 
-  const complete = await client.completeAssetUpload<{ upload_id?: string }>(datasetId, body.upload_id)
-  if (!complete.ok) {
+  const completeAttempts = Math.max(1, Math.floor(options.completeAttempts ?? DEFAULT_COMPLETE_ATTEMPTS))
+  const completeDelayMs = Math.max(0, options.completeDelayMs ?? DEFAULT_COMPLETE_DELAY_MS)
+  for (let attempt = 1; ; attempt++) {
+    const complete = await client.completeAssetUpload<{ upload_id?: string }>(datasetId, body.upload_id)
+    if (complete.ok) break
+    const retryable = complete.status === 0 || complete.status >= 500
+    if (retryable && attempt < completeAttempts) {
+      log(`frames-publish: WARN complete attempt ${attempt} → ${complete.status} ${complete.error}; retrying`)
+      await sleep(attempt * completeDelayMs)
+      continue
+    }
     // An atlas's /complete re-plans it against the row and answers
     // with the plan's refusals, so carry them, as the init does.
     const detail = complete.errors?.map(e => `${e.field}:${e.code}`).join(', ')
-    throw new Error(
+    throw new CompleteRefusedError(
       `frames-publish: complete failed (${complete.status}) ${complete.error}${detail ? ` [${detail}]` : ''}`,
+      {
+        status: complete.status,
+        code: complete.error,
+        envelope: complete.envelope,
+        uploadId: body.upload_id,
+        digests: frames.map(f => f.digest),
+      },
     )
   }
   return {

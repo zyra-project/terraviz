@@ -32,6 +32,40 @@ import { DATA_VIDEO_OUTPUT_FPS, volumeHeldCopies } from './volume-wire'
 export const VOLUME_ATLAS_MIME = 'image/png'
 export const VOLUME_ATLAS_EXTENSION = 'png'
 
+/** The first eight bytes of every PNG. */
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+/**
+ * Why a PNG's header does not make it an atlas frame of `plan`, or null.
+ * Reads the signature and the IHDR chunk (the first 26 bytes): an atlas
+ * frame is an 8-bit grayscale PNG of exactly the layout's frame. A
+ * different size would be rescaled by the encode's scaler, moving every
+ * tile; a colour frame would have its luma recomputed from RGB on the
+ * way into YUV, changing the codes the levels and the header blocks
+ * are made of. The transcode checks every frame it downloads with it,
+ * and the dispatch runner every frame before it uploads one, so a run
+ * cannot upload frames the encode will refuse.
+ */
+export function atlasPngProblem(
+  header: Uint8Array,
+  plan: Readonly<{ width: number; height: number }>,
+): string | null {
+  if (header.length < 26 || PNG_SIGNATURE.some((b, i) => header[i] !== b)) return 'is not a PNG'
+  if (String.fromCharCode(header[12], header[13], header[14], header[15]) !== 'IHDR') return 'has no IHDR chunk first'
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength)
+  const width = view.getUint32(16)
+  const height = view.getUint32(20)
+  const bitDepth = header[24]
+  const colourType = header[25]
+  if (width !== plan.width || height !== plan.height) {
+    return `is ${width}x${height}, not the layout's ${plan.width}x${plan.height}`
+  }
+  if (colourType !== 0 || bitDepth !== 8) {
+    return `is PNG colour type ${colourType} at ${bitDepth} bits, not 8-bit grayscale (colour type 0)`
+  }
+  return null
+}
+
 /**
  * The frame shapes the transcode encodes: H.264 at 4096×2048 only, the
  * first dataset's (decided 14 December 2026). 8192×4096 is a measured

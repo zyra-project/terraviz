@@ -841,12 +841,16 @@ zyra image this repo can pin. Departures and decisions:
   after the atlas once a minute, since a failed atlas encode changes
   nothing on the row.
 - **Checked whole before anything moves** (exit 6, with the reason
-  posted as the run's error summary): the stage itself, its frames
-  (PNG, the layout's size, whole timesteps), the sidecars by the
-  node's own parsers and its units and scale rules, a surface tile, a
-  data-encoded companion, a template `bounding_box` other than the
-  atlas's, and `planAtlasEncode` with the sidecar's `playback_fps` or
-  the row's. A half-published run (a companion uploaded, then an atlas
+  posted as the run's error summary): the stage itself (its outputs
+  under `/work`, none of them `/work` itself or through `..`), its
+  frames (8-bit grayscale PNG of the layout's size, by the
+  transcode's own `atlasPngProblem`; whole timesteps; the mint's
+  10,000-frame and 10 GB caps), the sidecars by the node's own
+  parsers and its units and scale rules, a surface tile, a
+  data-encoded companion with frames to publish, a template
+  `bounding_box` other than the atlas's, and `planAtlasEncode` with
+  the sidecar's `playback_fps` (a null one read as 30, as the node
+  reads it) or the row's. A half-published run (a companion uploaded, then an atlas
   refused) would leave the dataset's 2D and 3D out of step, which is
   why the companion's fall-back to a picture has no volume
   counterpart.
@@ -854,16 +858,32 @@ zyra image this repo can pin. Departures and decisions:
   `volume_ref` refuses the layout PATCH (`volume_ref/required`), since
   a live row's volume must be whole; the runner says so before the
   PATCH. Once a dataset has a volume, each run replaces it in place.
-- **Outcomes.** An atlas encode that fails fails the run, its summary
-  saying the companion published; one a newer upload superseded does
-  not; one still encoding at the end of the wait is reported as
-  success, as the companion's is.
-- **The atlas store is swept.** After a successful run the runner
-  marks and sweeps `videos/{id}/volume-frames/sha256/` as it does the
-  companion's store, keeping this run's atlas frames and those of the
-  atlas the row named when the run began (found from its upload's
-  `source_filenames.json`, since the row has no manifest column for
-  an atlas). Each store's key matcher refuses the other's keys.
+- **A changed layout is warned, not refused.** The PATCH has to land
+  before the atlas can be minted (the mint plans the atlas against
+  the stored layout), so a run that changes the layout or colour
+  scale of a dataset that already has an atlas leaves readers the old
+  atlas under the new layout until the new atlas lands, and for good
+  if its encode fails. A recurring run writes the same layout every
+  time, so the runner warns, and the failure summary says the 3D view
+  is wrong until a run lands an atlas or the layout is restored.
+  Whether a live dataset should refuse such a change is open for a
+  person.
+- **Outcomes.** An atlas encode that fails fails the run (exit 4), its
+  summary leading with the atlas, saying the companion was uploaded,
+  and naming its upload; one a newer upload or an edit superseded
+  does not, whether the node says so at the first `/complete` or
+  later; one still encoding at the end of the wait is reported as
+  success, as the companion's is. `/complete` is retried on a network
+  failure or a 5xx, for the companion's frames as well as the atlas.
+- **The atlas store is swept, once this run's atlas has landed.** The
+  runner marks and sweeps `videos/{id}/volume-frames/sha256/` as it
+  does the companion's store, keeping this run's atlas frames and
+  those of the atlas the row named when the run began (found from its
+  upload's `source_filenames.json`, since the row has no manifest
+  column for an atlas), but only when the row's `volume_ref` is this
+  run's or the node reports it `applied`: a superseded or
+  still-encoding atlas's sweep could take frames the newer upload
+  relies on. Each store's key matcher refuses the other's keys.
 - **Not yet.** The command on the `visualize` allowlist in
   `src/types/zyra-workflow-constants.ts`, the workflow template and the
   pinned digest in `zyra-run.yml` all wait for a zyra image with the

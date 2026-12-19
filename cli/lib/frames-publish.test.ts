@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildSourceFilenames,
+  CompleteRefusedError,
   hashFramesDir,
   publishFrameSequence,
   type FrameDigest,
@@ -92,6 +93,8 @@ function makeStubClient(
   opts: {
     mock?: boolean
     onUpload?: (url: string) => { ok: boolean; status: number; message?: string }
+    /** One answer for every /complete, or a list taken in turn (the
+     *  last repeats). */
     complete?: unknown
   } = {},
 ) {
@@ -141,7 +144,9 @@ function makeStubClient(
     },
     completeAssetUpload: (datasetId: string, uploadId: string) => {
       calls.complete.push([datasetId, uploadId])
-      return Promise.resolve(opts.complete ?? { ok: true, status: 200, body: {} })
+      const answers = Array.isArray(opts.complete) ? opts.complete : [opts.complete]
+      const answer = answers[Math.min(calls.complete.length, answers.length) - 1]
+      return Promise.resolve(answer ?? { ok: true, status: 200, body: {} })
     },
   } as unknown as TerravizClient
   return { client, calls }
@@ -291,5 +296,50 @@ describe('publishFrameSequence', () => {
     await expect(
       publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), { concurrency: 1, kind: 'volume' }),
     ).rejects.toThrow(/complete failed \(409\).*\[frames:volume_duration\]/)
+  })
+
+  it('retries a complete that failed on the network or a 5xx', async () => {
+    const { client, calls } = makeStubClient({
+      complete: [
+        { ok: false, status: 0, error: 'network_error' },
+        { ok: false, status: 502, error: 'http_error' },
+        { ok: true, status: 202, body: {} },
+      ],
+    })
+    const result = await publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), {
+      concurrency: 1,
+      completeDelayMs: 0,
+    })
+    expect(result.uploadId).toBe('UPLOAD01')
+    expect(calls.complete).toHaveLength(3)
+  })
+
+  it('gives up on a 5xx after its attempts', async () => {
+    const { client, calls } = makeStubClient({ complete: { ok: false, status: 503, error: 'http_error' } })
+    await expect(
+      publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), {
+        concurrency: 1,
+        completeAttempts: 2,
+        completeDelayMs: 0,
+      }),
+    ).rejects.toThrow(/complete failed \(503\)/)
+    expect(calls.complete).toHaveLength(2)
+  })
+
+  it('refuses a 4xx at once, with what the caller needs to tell refusals apart', async () => {
+    const envelope = { error: 'volume_upload_superseded', volume_atlas_state: 'superseded' }
+    const { client, calls } = makeStubClient({
+      complete: { ok: false, status: 409, error: 'volume_upload_superseded', envelope },
+    })
+    const err = await publishFrameSequence(client, 'DATASET01', tmpFrames({ 'f_1.png': 'a' }), {
+      concurrency: 1,
+      kind: 'volume',
+      completeDelayMs: 0,
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CompleteRefusedError)
+    const refused = err as CompleteRefusedError
+    expect(refused).toMatchObject({ status: 409, code: 'volume_upload_superseded', uploadId: 'UPLOAD01', envelope })
+    expect(refused.digests).toEqual([`sha256:${sha256Hex('a')}`])
+    expect(calls.complete).toHaveLength(1)
   })
 })
