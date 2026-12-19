@@ -27,7 +27,7 @@
 
 import { open, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { COLOR_SCALE_MAX_CHARS, parseColorScale, type ColorScale } from '../../src/types/color-scale'
+import { COLOR_SCALE_MAX_CHARS, parseColorScale, RENDER_ENCODING_DATA_LUMA, type ColorScale } from '../../src/types/color-scale'
 import { MAX_IMAGE_SEQUENCE_BYTES, MAX_IMAGE_SEQUENCE_FRAMES } from '../../src/types/image-sequence-constants'
 import { atlasPngProblem, planAtlasEncode } from '../../src/types/volume-atlas'
 import {
@@ -36,7 +36,8 @@ import {
   type VolumeBox,
   type VolumeLayout,
 } from '../../src/types/volume-layout'
-import { volumeScaleProblem, volumeUnitsProblem } from '../../src/types/volume-wire'
+import { droppedLayoutMembers } from '../../src/types/volume-fields'
+import { volumeRowProblem, volumeScaleProblem, volumeUnitsProblem } from '../../src/types/volume-wire'
 import { listFrameNames } from './frames-publish'
 
 /** Where a pipeline's `volume-atlas` stage leaves its outputs, as host
@@ -92,14 +93,35 @@ async function readSidecar(path: string, what: string, maxChars: number): Promis
  * mixing ratio (`volumeUnitsProblem`, which lets absent units pass, as
  * the node does; the producer is what insists on them), and the layout
  * carries a surface tile, without which this node publishes no volume
- * (`docs/VOLUMETRIC_DATA_PLAN.md` open question 15). Throws, naming the
- * file, on the first problem.
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` open question 15). The layout is held
+ * to the node's write rules too (`validateVolumeFields`), not only the
+ * reader's: no optional member the parser would drop as malformed
+ * (`droppedLayoutMembers`), and the parse, as it is served, within the
+ * length cap. Throws, naming the file, on the first problem.
  */
 export async function readVolumeSidecars(stage: Pick<VolumeStage, 'layoutPath' | 'colorScalePath'>): Promise<VolumeSidecars> {
   const layoutText = await readSidecar(stage.layoutPath, 'layout file', VOLUME_LAYOUT_MAX_CHARS)
   const layout = parseVolumeLayout(layoutText)
   if (!layout) {
     throw new Error(`the layout ${stage.layoutPath} does not parse as a volume layout (docs/protocol/VOLUME.md)`)
+  }
+  // The parser drops a malformed optional member rather than refusing
+  // the layout, and the node refuses a layout that would lose one.
+  const dropped = droppedLayoutMembers(layoutText, layout)
+  if (dropped.length > 0) {
+    throw new Error(
+      `the layout ${stage.layoutPath} has a malformed ${dropped.join(', ')}, which the node refuses rather than ` +
+        'publish the volume without it (docs/protocol/VOLUME.md)',
+    )
+  }
+  // What is served is the parse, which can be longer than the text (an
+  // exponent written out in full); the node measures it again.
+  const served = JSON.stringify(layout).length
+  if (served > VOLUME_LAYOUT_MAX_CHARS) {
+    throw new Error(
+      `the volume's layout file is ${served} characters as the node serves it, and the node stores at most ` +
+        `${VOLUME_LAYOUT_MAX_CHARS}`,
+    )
   }
   if (!layout.surfaceTile) {
     throw new Error(
@@ -192,6 +214,10 @@ export interface VolumeRowState {
   bbox_s?: number | null
   bbox_w?: number | null
   bbox_e?: number | null
+  celestial_body?: string | null
+  format?: string | null
+  render_encoding?: string | null
+  color_scale?: string | null
 }
 
 function boxesEqual(a: VolumeBox, b: VolumeBox): boolean {
@@ -235,6 +261,16 @@ function isBox(value: unknown): value is VolumeBox {
  *   sets one, null included, which the node reads as 30; else the
  *   row's), or an atlas that does not last as long as a frame-sequence
  *   companion.
+ * - **A row that cannot carry a volume** (`volumeRowProblem`, the
+ *   serializer's own rule), read on the row as this run will leave it:
+ *   the template's fields over the row's. A body other than Earth, or a
+ *   companion that is not a data-encoded video. The publish check
+ *   applies it only when a dataset goes live, so a draft would
+ *   otherwise take both uploads and then serve no volume.
+ *
+ * `sidecarFields` is everything the PATCH will send besides the
+ * volume's own fields: the template's, and the companion's colour
+ * scale pair when it has one.
  *
  * `replacesLayout` says the dataset has an atlas and this run changes
  * its layout or colour scale. The PATCH lands before the new atlas can
@@ -295,6 +331,39 @@ export function checkVolumeAgainstRow(input: {
     companionFrames: volume.companionFrames,
   })
   if (!planned.ok) for (const p of planned.problems) problems.push(p.message)
+
+  const after = (column: keyof VolumeRowState): unknown => (column in sidecarFields ? sidecarFields[column] : row[column])
+  const companionScale = after('color_scale')
+  const rowProblem = volumeRowProblem(volume.layout, {
+    // The PATCH writes the atlas's box, so the box rule holds by
+    // construction; a template that set another box is refused above.
+    boundingBox: box,
+    playbackFps,
+    celestialBody: after('celestial_body'),
+    format: after('format'),
+    // As the serializer serves it: data-encoded only when the
+    // companion's own scale parses too.
+    renderEncoding:
+      after('render_encoding') === RENDER_ENCODING_DATA_LUMA &&
+      typeof companionScale === 'string' &&
+      parseColorScale(companionScale) !== null
+        ? RENDER_ENCODING_DATA_LUMA
+        : null,
+  })
+  if (rowProblem === 'celestial-body') {
+    problems.push(
+      `the dataset's celestial_body is ${JSON.stringify(after('celestial_body'))}, and a volume is drawn over ` +
+        "Earth's radius and terrain, so the node serves none on another body; leave it empty or set Earth",
+    )
+  } else if (rowProblem === 'companion') {
+    problems.push(
+      `the dataset would be ${JSON.stringify(after('format'))} with render_encoding ` +
+        `${JSON.stringify(after('render_encoding'))}, and a volume rides only on a data-encoded video companion`,
+    )
+  } else if (rowProblem === 'box' || (rowProblem === 'timing' && planned.ok)) {
+    // Neither can happen past the checks above; said plainly if one does.
+    problems.push(`the node would serve no volume on this dataset (${rowProblem})`)
+  }
 
   if (problems.length > 0) return { ok: false, problems }
 

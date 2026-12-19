@@ -863,7 +863,7 @@ describe('phasePublish with a volume', () => {
     /** The atlas's first /complete, when not the usual 202. */
     atlasFirstComplete?: Result<unknown>
     atlasAfterComplete?: Result<unknown>
-    land?: (poll: number) => { data?: boolean; atlas?: boolean }
+    land?: (poll: number) => { data?: boolean; atlas?: boolean; newerAtlas?: boolean }
   }) {
     const calls: string[] = []
     const patches: Array<Record<string, unknown>> = []
@@ -878,6 +878,7 @@ describe('phasePublish with a volume', () => {
         published_at: null,
         retracted_at: null,
         playback_fps: null,
+        format: 'video/mp4',
         bbox_n: null,
         bbox_s: null,
         bbox_w: null,
@@ -887,6 +888,7 @@ describe('phasePublish with a volume', () => {
         data_ref: landed.data ? `r2:videos/${DS}/${UP_DATA}/master.m3u8` : null,
         transcoding: landed.data ? 0 : 1,
         ...(landed.atlas ? { volume_ref: `r2:videos/${DS}/${UP_ATLAS}/master.m3u8` } : {}),
+        ...(landed.newerAtlas ? { volume_ref: `r2:videos/${DS}/01HXHHHHHHHHHHHHHHHHHHHHHH/master.m3u8` } : {}),
       }
     }
     const client = {
@@ -1123,12 +1125,31 @@ describe('phasePublish with a volume', () => {
     fastPolls()
     withR2()
     const dir = await workdir()
+    // The node answers 'applied' at the once-a-minute check (poll 4)
+    // before this fake's row shows it; the sweep's own read (poll 5)
+    // finds the row naming this run's atlas.
     const node = fakeNode({
-      land: () => ({ data: true }),
+      land: poll => ({ data: true, atlas: poll >= 5 }),
       atlasAfterComplete: { ok: true, status: 200, body: { idempotent: true, volume_atlas_state: 'applied' } },
     })
     expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
     expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`, `videos/${DS}/volume-frames/sha256/`])
+  })
+
+  it('sweeps no atlas frames when a newer atlas replaced this one while the companion encoded', async () => {
+    fastPolls()
+    withR2()
+    const dir = await workdir()
+    // This run's atlas lands on poll 1, a newer run's replaces it on
+    // poll 2, and the companion lands on poll 3. The newer atlas's
+    // frames are in neither half of this run's keep set.
+    const node = fakeNode({
+      land: poll => ({ data: poll >= 3, atlas: poll === 1, newerAtlas: poll >= 2 }),
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(0)
+    expect(node.calls.at(-2)).toBe('status succeeded')
+    expect(node.calls.at(-1)).toBe(`get ${DS}`) // the sweep's own read
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
   })
 
   it('reports success at the deadline without sweeping an atlas still encoding', async () => {

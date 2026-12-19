@@ -120,6 +120,19 @@ describe('readVolumeSidecars', () => {
     await expect(readVolumeSidecars(sidecars(bare, scaleJson()))).rejects.toThrow(/no surfaceTile/)
   })
 
+  it('refuses a malformed optional member the parser would drop, as the node does', async () => {
+    const odd = layoutWith(raw => {
+      raw.pressure = { nonsense: true }
+    })
+    // The reader takes it, without the member; the node's PATCH would not.
+    expect(parseVolumeLayout(odd)?.pressure).toBeUndefined()
+    await expect(readVolumeSidecars(sidecars(odd, scaleJson()))).rejects.toThrow(/malformed pressure/)
+    const badTile = layoutWith(raw => {
+      raw.surfaceTile = { at: { frame: 0, slot: 15 }, vmin: 4000, vmax: -100 }
+    })
+    await expect(readVolumeSidecars(sidecars(badTile, scaleJson()))).rejects.toThrow(/malformed surfaceTile/)
+  })
+
   it('refuses a scale that does not rise from 0 under value extinction', async () => {
     const scale = scaleJson({ vmin: 5 })
     expect(parseColorScale(scale)).not.toBeNull()
@@ -241,7 +254,18 @@ describe('checkVolumeAgainstRow', () => {
     companionFrames: 2,
     ...over,
   })
-  const draft = { published_at: null, retracted_at: null, volume_ref: null, playback_fps: null }
+  /** A draft whose companion is a data-encoded video: a video format
+   *  (the node takes a frame upload only on one) and the pair the
+   *  run's PATCH sends beside the volume. */
+  const draft = {
+    published_at: null,
+    retracted_at: null,
+    volume_ref: null,
+    playback_fps: null,
+    format: 'video/mp4',
+    render_encoding: 'data-luma',
+    color_scale: scaleJson({ vmax: 2, units: 'mg m-2' }),
+  }
   const box = { bbox_n: 53, bbox_s: 21, bbox_w: -134, bbox_e: -60 }
 
   it("gives the layout, the scale and the atlas's box for the PATCH", () => {
@@ -382,6 +406,33 @@ describe('checkVolumeAgainstRow', () => {
       sidecarFields: {},
     })
     expect(!result.ok && result.problems.join(' ')).toMatch(/4096×2048 \(H\.264\) only/)
+  })
+
+  it("refuses a body other than Earth, the template's over the row's", () => {
+    const mars = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, celestial_body: 'Mars' }, sidecarFields: {} })
+    expect(!mars.ok && mars.problems.join(' ')).toMatch(/celestial_body is "Mars".*Earth's radius and terrain/)
+    const fixed = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...draft, celestial_body: 'Mars' },
+      sidecarFields: { celestial_body: 'Earth' },
+    })
+    expect(fixed.ok).toBe(true)
+    const moved = checkVolumeAgainstRow({ volume: volume(), row: draft, sidecarFields: { celestial_body: 'Moon' } })
+    expect(moved.ok).toBe(false)
+  })
+
+  it('refuses a companion that is not a data-encoded video, as the row will be after the PATCH', () => {
+    const picture = checkVolumeAgainstRow({ volume: volume(), row: { ...draft, format: 'image/png' }, sidecarFields: {} })
+    expect(!picture.ok && picture.problems.join(' ')).toMatch(/"image\/png".*data-encoded video companion/)
+    const noScale = { ...draft, render_encoding: null, color_scale: null }
+    expect(checkVolumeAgainstRow({ volume: volume(), row: noScale, sidecarFields: {} }).ok).toBe(false)
+    // The PATCH's own pair makes it one.
+    const patched = checkVolumeAgainstRow({
+      volume: volume(),
+      row: noScale,
+      sidecarFields: { render_encoding: 'data-luma', color_scale: scaleJson({ vmax: 2 }) },
+    })
+    expect(patched.ok).toBe(true)
   })
 
   it('reports every problem at once', () => {

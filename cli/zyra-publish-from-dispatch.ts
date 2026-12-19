@@ -271,6 +271,10 @@ interface DatasetEnvelope {
     volume_ref?: string | null
     volume_layout?: string | null
     volume_color_scale?: string | null
+    celestial_body?: string | null
+    format?: string | null
+    render_encoding?: string | null
+    color_scale?: string | null
   }
 }
 
@@ -536,7 +540,7 @@ async function applyMetadataSidecar(
       log(`FAIL: dataset GET → ${row.status} ${row.error}`)
       return { exitCode: 2 }
     }
-    const checked = checkVolumeAgainstRow({ volume, row: row.body.dataset, sidecarFields: sidecar.fields })
+    const checked = checkVolumeAgainstRow({ volume, row: row.body.dataset, sidecarFields: fields })
     if (!checked.ok) {
       return { exitCode: await failRun(client, args, 6, `volume: ${checked.problems.join('; ')}`) }
     }
@@ -667,13 +671,14 @@ interface AtlasUpload {
 }
 
 /** How the wait ended: the run's exit code, and whether this run's own
- *  atlas is the one the dataset now shows, which is what lets the
- *  atlas GC sweep. A superseded atlas means a newer upload exists whose
- *  frames are in neither half of the keep set; one whose state the run
- *  never learned (still encoding at the deadline, or `--wait-seconds=0`)
- *  might be the same, so it is not swept either, and the next run that
- *  waits sweeps instead. A newer upload whose frames are PUT but not yet
- *  completed is invisible to the runner whatever it does, the race the
+ *  atlas landed during it, the first condition for the atlas GC sweep
+ *  (`sweepAtlasStore` checks again that it is still the dataset's). A
+ *  superseded atlas means a newer upload exists whose frames are in
+ *  neither half of the keep set; one whose state the run never learned
+ *  (still encoding at the deadline, or `--wait-seconds=0`) might be the
+ *  same, so it is not swept either, and the next run that waits sweeps
+ *  instead. A newer upload whose frames are PUT but not yet completed
+ *  is invisible to the runner whatever it does, the race the
  *  companion's store has too. */
 interface WaitOutcome {
   code: number
@@ -931,10 +936,10 @@ async function publishVideo(
   if (typeof atlas === 'number') return atlas
 
   // 5. Wait for the transcode(s) to land, then report. The atlas store
-  //    is swept only once this run's atlas is the dataset's.
+  //    is swept only while this run's atlas is the dataset's.
   const { code, atlasLanded } = await waitAndReportSucceeded(client, args, datasetId, uploadId, atlas)
   if (code === 0 && r2 && atlas && atlasLanded) {
-    await gcFrameStore(r2, datasetId, [...atlas.digests, ...priorAtlasDigests], 'volume')
+    await sweepAtlasStore(client, r2, datasetId, atlas, priorAtlasDigests)
   }
   return code
 }
@@ -1070,7 +1075,7 @@ async function publishFrames(
   if (code === 0 && r2) {
     await gcFrameStore(r2, datasetId, [...currentDigests, ...priorDigests])
     if (atlas && atlasLanded) {
-      await gcFrameStore(r2, datasetId, [...atlas.digests, ...priorAtlasDigests], 'volume')
+      await sweepAtlasStore(client, r2, datasetId, atlas, priorAtlasDigests)
     }
   }
   return code
@@ -1138,6 +1143,39 @@ async function fetchAdvertisedAtlasDigests(
     log(`WARN: atlas frame GC — could not read the prior atlas manifest for the grace set (${err instanceof Error ? err.message : String(err)})`)
     return []
   }
+}
+
+/**
+ * Sweep the atlas store, if this run's atlas is still the dataset's.
+ *
+ * Its landing during the wait is not enough: while the run waits on its
+ * companion, a newer run's atlas can land over this one, and that
+ * atlas's frames are in neither half of the keep set (this run's and
+ * the atlas the dataset showed when it started). So the row is read
+ * again just before the sweep, and when it names another atlas, or
+ * cannot be read, nothing is swept: the run whose atlas the dataset
+ * shows sweeps instead. A newer atlas landing between this read and
+ * the deletes is the race the companion's store has too.
+ */
+async function sweepAtlasStore(
+  client: TerravizClient,
+  r2: R2UploadConfig,
+  datasetId: string,
+  atlas: AtlasUpload,
+  priorAtlasDigests: string[],
+): Promise<void> {
+  const row = await client.get<DatasetEnvelope>(datasetId)
+  if (!row.ok) {
+    log(`WARN: atlas frame GC skipped — could not read the dataset again (${row.status} ${row.error})`)
+    return
+  }
+  const ours = `r2:videos/${datasetId}/${atlas.uploadId}/master.m3u8`
+  const shown = row.body.dataset.volume_ref ?? null
+  if (shown !== ours) {
+    log(`atlas frame GC skipped — the dataset now shows another atlas (${shown ?? 'none'}), whose run sweeps`)
+    return
+  }
+  await gcFrameStore(r2, datasetId, [...atlas.digests, ...priorAtlasDigests], 'volume')
 }
 
 /**

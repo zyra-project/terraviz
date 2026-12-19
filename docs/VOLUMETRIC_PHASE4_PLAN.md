@@ -846,11 +846,17 @@ zyra image this repo can pin. Departures and decisions:
   frames (8-bit grayscale PNG of the layout's size, by the
   transcode's own `atlasPngProblem`; whole timesteps; the mint's
   10,000-frame and 10 GB caps), the sidecars by the node's own
-  parsers and its units and scale rules, a surface tile, a
-  data-encoded companion with frames to publish, a template
-  `bounding_box` other than the atlas's, and `planAtlasEncode` with
-  the sidecar's `playback_fps` (a null one read as 30, as the node
-  reads it) or the row's. A half-published run (a companion uploaded, then an atlas
+  parsers and its units and scale rules, the layout by the node's
+  write rules too (no optional member the parser would drop as
+  malformed, and the parse within the length cap as served), a
+  surface tile, a data-encoded companion with frames to publish, a
+  template `bounding_box` other than the atlas's, `planAtlasEncode`
+  with the sidecar's `playback_fps` (a null one read as 30, as the
+  node reads it) or the row's, and the serializer's own row rule
+  (`volumeRowProblem`) on the row as the PATCH will leave it: a body
+  other than Earth, or a companion that is not a data-encoded video.
+  The publish check applies that rule only when a dataset goes live,
+  so without it a draft would take both uploads and serve no volume. A half-published run (a companion uploaded, then an atlas
   refused) would leave the dataset's 2D and 3D out of step, which is
   why the companion's fall-back to a picture has no volume
   counterpart.
@@ -882,7 +888,10 @@ zyra image this repo can pin. Departures and decisions:
   those of the atlas the row named when the run began (found from its
   upload's `source_filenames.json`, since the row has no manifest
   column for an atlas), but only when the row's `volume_ref` is this
-  run's or the node reports it `applied`. A superseded atlas means a
+  run's or the node reports it `applied`, and the row, read again just
+  before the sweep, still names it: a newer run's atlas can land while
+  this run waits on its companion, and an earlier landing is no
+  permission to delete that atlas's frames. A superseded atlas means a
   newer upload whose frames neither half of the keep set holds; an
   atlas whose state the run never learned (still encoding at the
   deadline, or `--wait-seconds=0`) might be the same, so it is left
