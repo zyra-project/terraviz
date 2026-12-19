@@ -556,6 +556,12 @@ export class VolumePass {
     return this.atlas ? this.atlas.addFrame(source) : null
   }
 
+  /** Forget the timestep the atlas is assembling (`VolumeAtlas.reset`),
+   *  as after its frames' source seeks; what is shown stays. */
+  resetAtlas(): void {
+    this.atlas?.reset()
+  }
+
   /** How the volume is drawn; throws on a view `volumeViewProblem` refuses. */
   setView(view: VolumeView): void {
     const problem = volumeViewProblem(view)

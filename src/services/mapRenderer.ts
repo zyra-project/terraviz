@@ -19,7 +19,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, VisibilitySpecification } from 'maplibre-gl'
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
-import type { VolumeFrameResult } from './earthTileLayer'
+import type { VolumeFrameResult, VolumeState } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
 import type { VolumeReadout, VolumeSpec } from './volumePass'
 import { VOLUME_WHOLE_GLOBE_DEG } from '../types/volume-layout'
@@ -426,6 +426,10 @@ export class MapRenderer implements GlobeRenderer {
    *  layer exists. */
   private volume: { spec: VolumeSpec; view: VolumeView } | null = null
   private pendingVolumeFrame: VolumeFrameSource | null = null
+  /** Told of every change of `volumeState` for the volume set now. */
+  private volumeStateListener: ((state: VolumeState) => void) | null = null
+  /** The state last told, so a repeat is not. */
+  private volumeStateTold: VolumeState = 'none'
   /** A readout that threw is logged once, not on every pointer move. */
   private volumePickFailed = false
   /** Whether the Earth's own effects are showing (no surface dataset):
@@ -610,6 +614,8 @@ export class MapRenderer implements GlobeRenderer {
       this.markGraphicsLost()
       logger.error(`[Map] WebGL context lost on panel ${this.slotIndex} — every GPU resource for this globe is now invalid`)
       options?.onContextLost?.()
+      // A volume's atlas went with the context, and nothing rebuilds it.
+      this.tellVolumeState()
     })
     this.map.on('webglcontextrestored', () => {
       // A warning rather than info, and deliberately **not** a signal
@@ -776,6 +782,7 @@ export class MapRenderer implements GlobeRenderer {
     }
 
     this.earthLayer = createEarthTileLayer()
+    this.earthLayer.onVolumeState(() => this.tellVolumeState())
     // Terrain turned on before this layer existed (the style parses a
     // frame after construction, the layer waits for `load` or its
     // deadline), so its effects sphere and a volume's floor are lifted
@@ -1239,6 +1246,9 @@ export class MapRenderer implements GlobeRenderer {
     const unchanged = rest === this.lastRest
     this.lastRest = rest
     if (unchanged) return
+    // Counted before the reporting filters, a panel kept in step
+    // included: whoever moved it, the view is one someone chose.
+    if (!this.autoRotating && !this.cancellingRotation) this.settles++
     // A panel kept in step with another moves by `jumpTo` on every
     // frame of the other's motion, and each `jumpTo` ends with a
     // `moveend`, so a drag on one of four globes sent three settles a
@@ -1266,6 +1276,27 @@ export class MapRenderer implements GlobeRenderer {
       pitch: this.map.getPitch(),
       layer_id: this.getLayerId?.() ?? '',
     })
+  }
+
+  /** Camera moves that came to rest somewhere new, auto-rotation's
+   *  aside (`onMoveEnd`). */
+  private settles = 0
+
+  /**
+   * How many times the camera has come to rest somewhere new by anyone's
+   * choice: a person, a tour, Orbit, a panel it is kept in step with.
+   * Auto-rotation's spin does not count. Compared across an await, it
+   * tells whether someone chose a view meanwhile, which a volume framed
+   * on arrival must not undo (`docs/VOLUMETRIC_PHASE4_PLAN.md` §4d).
+   */
+  cameraSettles(): number {
+    return this.settles
+  }
+
+  /** The camera is moving, and not by auto-rotation: a person, a tour or
+   *  Orbit is choosing a view now. */
+  isMovingByChoice(): boolean {
+    return !!this.map?.isMoving() && !this.autoRotating
   }
 
   /** The camera as one string, to tell a move that changed nothing. */
@@ -2125,16 +2156,47 @@ export class MapRenderer implements GlobeRenderer {
    * layout opens at (`volumeViewFor`). Held until the globe's layer
    * exists, as a dataset is.
    */
-  setVolume(spec: VolumeSpec | null, view?: VolumeView): void {
+  setVolume(spec: VolumeSpec | null, view?: VolumeView, onState?: (state: VolumeState) => void): void {
     this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
     this.pendingVolumeFrame = null
     // A readout that failed on the last volume says nothing of this one.
     this.volumePickFailed = false
+    // The last volume's listener hears nothing of this one, not even
+    // its going; this one's hears a failure the layer reports at once.
+    this.volumeStateListener = spec ? onState ?? null : null
+    this.volumeStateTold = 'none'
     if (this.earthLayer) {
       if (this.volume) this.earthLayer.setVolumeView(this.volume.view)
       this.earthLayer.setVolume(spec)
     }
     this.applySkyGlow()
+    this.tellVolumeState()
+  }
+
+  /**
+   * Where this globe's volume stands (`VolumeState`): `failed` on a
+   * globe whose context was lost, whatever the layer last said, since
+   * the layer is not rebuilt; `building` while the layer does not exist
+   * yet. The owner withholds a volume's chip until it is `ready`.
+   */
+  volumeState(): VolumeState {
+    if (!this.volume) return 'none'
+    if (this.graphicsLost) return 'failed'
+    return this.earthLayer?.volumeState() ?? 'building'
+  }
+
+  /** Tell the volume's owner its state, when it moved. */
+  private tellVolumeState(): void {
+    const state = this.volumeState()
+    if (state === this.volumeStateTold) return
+    this.volumeStateTold = state
+    this.volumeStateListener?.(state)
+  }
+
+  /** Forget the timestep the volume's atlas is assembling, as its
+   *  frames' source seeks (`VolumeAtlas.reset`). */
+  resetVolumeAssembly(): void {
+    this.earthLayer?.resetVolumeAssembly()
   }
 
   /** Offer the volume one decoded frame (`EarthTileLayerControl.addVolumeFrame`). */

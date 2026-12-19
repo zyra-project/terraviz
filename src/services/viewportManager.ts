@@ -166,7 +166,7 @@ export function globeLabel(subject: PanelSubject, index: number, count: number):
 }
 
 /** The notices a panel can show, most explanatory first. */
-type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch'
+type NoticeKind = 'displayLost' | 'streamFailed' | 'outOfRange' | 'timeMismatch' | 'volumeFallback'
 
 /**
  * What each notice says on screen, and what is read aloud (`null`: not
@@ -187,6 +187,7 @@ const NOTICE_TEXT = {
     // "Showing <date>" would sound like ordinary status.
     spoken: t('viewport.panel.timeMismatchSpoken', { date }),
   }),
+  volumeFallback: () => ({ shown: t('viewport.panel.volumeFallback'), spoken: t('viewport.panel.volumeFallbackSpoken') }),
 } satisfies Record<NoticeKind, (date: string) => { shown: string; spoken: string | null }>
 
 /**
@@ -234,6 +235,9 @@ interface Viewport {
   /** True once this panel's WebGL context has been lost. Never unset
    *  while there is no repair — see `markPanelDisplayLost`. */
   displayLost: boolean
+  /** True while this panel's dataset offers a 3D volume it shows as
+   *  the 2D companion instead (`setPanelVolumeNotice`). */
+  volumeFallback: boolean
   /** True while this panel's dataset does not cover the labelled date. */
   outOfRange: boolean
   /** The notice text last read aloud, so the same notice found again
@@ -550,6 +554,21 @@ export class ViewportManager {
   }
 
   /**
+   * Mark a panel whose dataset offers a 3D volume that is shown as its
+   * 2D companion instead (`docs/VOLUMETRIC_DATA_PLAN.md` Part 7: "better
+   * a correct 2D field than a slideshow", with a notice): the device
+   * cannot decode the atlas, it would not load, or the pass could not
+   * draw. Ranked last: it describes what the panel draws, correctly,
+   * where every other notice says the panel is wrong.
+   */
+  setPanelVolumeNotice(slot: number, on: boolean): void {
+    const vp = this.viewports[slot]
+    if (!vp || vp.volumeFallback === on) return
+    vp.volumeFallback = on
+    this.renderPanelNotice(slot)
+  }
+
+  /**
    * Paint whichever notice this panel has earned.
    *
    * A failed stream outranks a time mismatch. Both describe the same
@@ -575,7 +594,9 @@ export class ViewportManager {
           ? 'outOfRange'
           : vp.noticeDate
             ? 'timeMismatch'
-            : null
+            : vp.volumeFallback
+              ? 'volumeFallback'
+              : null
 
     if (!kind) {
       if (vp.timeNotice) vp.timeNotice.classList.add('hidden')
@@ -850,7 +871,7 @@ export class ViewportManager {
     this.viewports.push({
       index, container, renderer, indicator,
       legend: null, colorbar: null, timeNotice: null, noticeDate: null,
-      streamFailed: false, displayLost: false, outOfRange: false, announcedNotice: null,
+      streamFailed: false, displayLost: false, volumeFallback: false, outOfRange: false, announcedNotice: null,
       subject: { surface: null, volume: null },
       onMove, unwatchPerson,
     })

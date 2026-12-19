@@ -391,6 +391,7 @@ describe('the readout over a volume', () => {
     const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
     layer.setVolume = vi.fn()
     layer.setVolumeView = vi.fn()
+    layer.volumeState = () => 'building'
     renderer.setVolume({} as never, DEFAULT_VOLUME_VIEW)
     map.fire('mousemove', at(14, 36))
     expect(warned()).toBe(2)

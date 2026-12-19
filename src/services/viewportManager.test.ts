@@ -789,6 +789,32 @@ describe('ViewportManager.setPanelTimeNotice', () => {
     vm.dispose()
   })
 
+  it('says a panel shows a volume\'s 2D companion, read once, below every notice that says the panel is wrong', () => {
+    const grid = makeGrid()
+    const vm = new ViewportManager()
+    vm.init(grid, '2h')
+    vm.setPanelVolumeNotice(1, true)
+    const panel = grid.querySelectorAll('.map-viewport')[1]
+    const notice = panel.querySelector('.panel-time-notice')!
+    expect(notice.textContent).toBe('3D view unavailable. Showing 2D.')
+    expect(notice.classList.contains('hidden')).toBe(false)
+    expect(announcePolite.mock.calls).toEqual([
+      ['Panel 2: The 3D view could not be shown here. This globe shows the 2D version of the data instead.'],
+    ])
+    vm.setPanelVolumeNotice(1, true)
+    expect(announcePolite).toHaveBeenCalledOnce()
+
+    // A wrong date outranks it, and it comes back once that clears.
+    vm.setPanelTimeNotice(1, 'Mar 2, 2026')
+    expect(notice.textContent).toContain('Mar 2, 2026')
+    vm.setPanelTimeNotice(1, null)
+    expect(notice.textContent).toBe('3D view unavailable. Showing 2D.')
+
+    vm.setPanelVolumeNotice(1, false)
+    expect(notice.classList.contains('hidden')).toBe(true)
+    vm.dispose()
+  })
+
   it('reads a panel out of range once when playback pauses, and again after it leaves and returns', () => {
     const vm = new ViewportManager()
     vm.init(makeGrid(), '2h')
