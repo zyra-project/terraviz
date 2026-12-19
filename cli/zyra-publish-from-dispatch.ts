@@ -473,6 +473,12 @@ async function phaseFetch(client: TerravizClient, args: Args): Promise<number> {
   return 0
 }
 
+/** How the metadata PATCH went: an exit code when the run stops, or
+ *  whether the run changes an existing atlas's layout or colour scale
+ *  (`checkVolumeAgainstRow`'s `replacesLayout`), which every failure
+ *  summary after the PATCH has to mention (`afterPatchNote`). */
+type SidecarOutcome = { exitCode: number } | { exitCode: null; replacesLayout: boolean }
+
 /**
  * Render the metadata sidecar from the workflow template +
  * frames-meta and PATCH the dataset. Shared by the video and
@@ -480,14 +486,8 @@ async function phaseFetch(client: TerravizClient, args: Args): Promise<number> {
  * `start_time` / `period` the `/frames` surface reads). With a
  * volume, its layout, colour scale and box ride the same PATCH, after
  * `checkVolumeAgainstRow` has checked them against the dataset and the
- * template. Returns an exit code on failure, or null on success.
+ * template.
  */
-/** How the metadata PATCH went: an exit code when the run stops, or
- *  whether the run changes an existing atlas's layout or colour scale
- *  (`checkVolumeAgainstRow`'s `replacesLayout`), which the atlas's
- *  failure summary has to mention. */
-type SidecarOutcome = { exitCode: number } | { exitCode: null; replacesLayout: boolean }
-
 async function applyMetadataSidecar(
   client: TerravizClient,
   args: Args,
@@ -553,6 +553,50 @@ async function applyMetadataSidecar(
     log(`dataset ${workflow.target_dataset_id} metadata updated (${Object.keys(fields).join(', ')})`)
   }
   return { exitCode: null, replacesLayout }
+}
+
+/** `message` with the runner's mount of the workdir written as the
+ *  pipeline writes it (`/work`): shorter, and what the author wrote.
+ *  Only a whole path segment is replaced, so `my_work.png` stays. */
+function workPaths(message: string, workdir: string): string {
+  if (!workdir || workdir === '/') return message
+  const root = workdir.replace(/\/+$/, '')
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return message.replace(new RegExp(`${escaped}(?=/|$|[\\s'"),;:])`, 'g'), '/work')
+}
+
+/**
+ * What a volume run's failure after the metadata PATCH leaves behind,
+ * for its summary: the PATCH has put this run's layout and colour
+ * scale on the row, and its atlas never landed, so the dataset keeps
+ * its previous atlas, and when this run changed the layout that atlas
+ * is now read with the new one (`replacesLayout`).
+ */
+function afterPatchNote(replacesLayout: boolean): string {
+  return replacesLayout
+    ? 'The dataset keeps its previous atlas, now read with the layout or colour scale this run wrote, ' +
+        'so its 3D view is wrong until a run lands an atlas or the layout is restored.'
+    : 'The dataset keeps its previous atlas, if it had one.'
+}
+
+/**
+ * Fail a publish step that came after the metadata PATCH. A volume run
+ * posts a summary saying what the dataset is left with
+ * (`afterPatchNote`); any other run logs and returns `code` as it
+ * always has, and the workflow's failure step reports it.
+ */
+async function failAfterPatch(
+  client: TerravizClient,
+  args: Args,
+  code: number,
+  summary: string,
+  volume: { replacesLayout: boolean } | null,
+): Promise<number> {
+  if (!volume) {
+    log(`FAIL: ${summary}`)
+    return code
+  }
+  return await failRun(client, args, code, `${summary}. ${afterPatchNote(volume.replacesLayout)}`)
 }
 
 /**
@@ -624,8 +668,13 @@ interface AtlasUpload {
 
 /** How the wait ended: the run's exit code, and whether this run's own
  *  atlas is the one the dataset now shows, which is what lets the
- *  atlas GC sweep (a superseded or still-encoding atlas's sweep could
- *  take frames a newer upload is relying on). */
+ *  atlas GC sweep. A superseded atlas means a newer upload exists whose
+ *  frames are in neither half of the keep set; one whose state the run
+ *  never learned (still encoding at the deadline, or `--wait-seconds=0`)
+ *  might be the same, so it is not swept either, and the next run that
+ *  waits sweeps instead. A newer upload whose frames are PUT but not yet
+ *  completed is invisible to the runner whatever it does, the race the
+ *  companion's store has too. */
 interface WaitOutcome {
   code: number
   atlasLanded: boolean
@@ -727,16 +776,12 @@ async function waitAndReportSucceeded(
   }
 
   if (atlasFailed) {
-    const kept = atlas?.replacesLayout
-      ? 'The dataset keeps its previous atlas, now read with the layout or colour scale this run replaced, ' +
-        'so its 3D view is wrong until a run lands an atlas or the layout is restored.'
-      : 'The dataset keeps its previous atlas, if it had one.'
     const code = await failRun(
       client,
       args,
       4,
       `volume atlas transcode failed (atlas upload ${atlasUploadId}). The 2D companion was uploaded ` +
-        `(upload ${uploadId}). ${kept} See the atlas transcode run for why.`,
+        `(upload ${uploadId}). ${afterPatchNote(atlas?.replacesLayout ?? false)} See the atlas transcode run for why.`,
       uploadId,
     )
     return { code, atlasLanded: false }
@@ -780,7 +825,7 @@ export async function phasePublish(client: TerravizClient, args: Args): Promise<
   } catch (err) {
     // The summary names paths as the pipeline does (`/work/...`), not
     // as the runner mounted them: shorter, and what the author wrote.
-    const message = (err instanceof Error ? err.message : String(err)).split(args.workdir).join('/work')
+    const message = workPaths(err instanceof Error ? err.message : String(err), args.workdir)
     return await failRun(client, args, 6, `volume: ${message}`)
   }
   if (volume) log(`volume: ${describeVolume(volume)}`)
@@ -850,8 +895,7 @@ async function publishVideo(
     content_digest: digest,
   })
   if (!init.ok) {
-    log(`FAIL: asset init → ${init.status} ${init.error}`)
-    return 4
+    return await failAfterPatch(client, args, 4, `asset init → ${init.status} ${init.error}`, volume ? { replacesLayout: sidecar.replacesLayout } : null)
   }
   const uploadId = init.body.upload_id
   log(`upload ${uploadId} initiated (mock=${init.body.mock === true})`)
@@ -868,18 +912,15 @@ async function publishVideo(
       'dataset.mp4',
     )
     if (!put.ok) {
-      log(`FAIL: presigned PUT → ${put.status} ${put.message ?? ''}`)
-      return 4
+      return await failAfterPatch(client, args, 4, `presigned PUT → ${put.status} ${put.message ?? ''}`, volume ? { replacesLayout: sidecar.replacesLayout } : null)
     }
   } else {
-    log('FAIL: init response carried no r2 target')
-    return 4
+    return await failAfterPatch(client, args, 4, 'init response carried no r2 target', volume ? { replacesLayout: sidecar.replacesLayout } : null)
   }
 
   const complete = await completeWithRetry(client, datasetId, uploadId)
   if (!complete.ok) {
-    log(`FAIL: complete → ${complete.status} ${complete.error ?? ''}`)
-    return 4
+    return await failAfterPatch(client, args, 4, `complete → ${complete.status} ${complete.error ?? ''}`, volume ? { replacesLayout: sidecar.replacesLayout } : null)
   }
   log('complete ok — transcode dispatch fired')
 
@@ -935,17 +976,18 @@ async function publishAtlas(
       (err.code === 'volume_upload_superseded' || err.envelope?.volume_atlas_state === 'superseded')
     ) {
       log(
-        `WARN: atlas upload ${err.uploadId} was superseded by a newer upload or an edit before its encode ` +
+        `WARN: atlas upload ${err.uploadId} was superseded by a newer atlas upload before its encode ` +
           "started; the dataset shows that one, not this run's",
       )
       return { uploadId: err.uploadId, digests: err.digests, superseded: true, replacesLayout }
     }
-    const message = (err instanceof Error ? err.message : String(err)).split(args.workdir).join('/work')
+    const message = workPaths(err instanceof Error ? err.message : String(err), args.workdir)
     return await failRun(
       client,
       args,
       4,
-      `volume atlas upload failed: ${message}. The 2D companion was uploaded (upload ${companionUploadId}).`,
+      `volume atlas upload failed: ${message}. The 2D companion was uploaded (upload ${companionUploadId}). ` +
+        afterPatchNote(replacesLayout),
       companionUploadId,
     )
   }
@@ -1007,8 +1049,8 @@ async function publishFrames(
         `${result.uploaded} uploaded, ${result.reused} reused, mock=${result.mock}) — transcode dispatch fired`,
     )
   } catch (err) {
-    log(`FAIL: frame-sequence publish → ${err instanceof Error ? err.message : String(err)}`)
-    return 4
+    const message = workPaths(err instanceof Error ? err.message : String(err), args.workdir)
+    return await failAfterPatch(client, args, 4, `frame-sequence publish → ${message}`, volume ? { replacesLayout: sidecar.replacesLayout } : null)
   }
 
   // 3. The volume's atlas, after the companion it rides on.
@@ -1024,8 +1066,7 @@ async function publishFrames(
   //    changes the run's outcome). Keep this run's frames ∪ the prior
   //    window captured above (the one-run grace window); the atlas's
   //    store the same way, from its own manifests, and only once this
-  //    run's atlas is the dataset's: a superseded or still-encoding
-  //    atlas's sweep could take frames the newer upload relies on.
+  //    run's atlas is the dataset's (`WaitOutcome`).
   if (code === 0 && r2) {
     await gcFrameStore(r2, datasetId, [...currentDigests, ...priorDigests])
     if (atlas && atlasLanded) {
@@ -1368,8 +1409,7 @@ export function deriveVolumeStage(pipelineJson: string, workdir: string): Volume
     const raw = pipelineArgString(args, name)
     if (!raw) throw new Error(`stages[${index}] (volume-atlas) has no --${name}, which the runner publishes from`)
     const host = mapWorkFile(raw, workdir)
-    const inside = raw.replace(/\/+$/, '')
-    if (!host || inside === '/work' || inside.split('/').includes('..')) {
+    if (!host || raw.split('/').includes('..') || resolve(host) === resolve(workdir)) {
       throw new Error(
         `stages[${index}] (volume-atlas) --${name} must be a path inside /work, the directory the runner ` +
           `publishes from; got ${JSON.stringify(raw)}`,

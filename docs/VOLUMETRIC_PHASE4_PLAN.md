@@ -863,9 +863,10 @@ zyra image this repo can pin. Departures and decisions:
   the stored layout), so a run that changes the layout or colour
   scale of a dataset that already has an atlas leaves readers the old
   atlas under the new layout until the new atlas lands, and for good
-  if its encode fails. A recurring run writes the same layout every
-  time, so the runner warns, and the failure summary says the 3D view
-  is wrong until a run lands an atlas or the layout is restored.
+  if the run fails after the PATCH. A recurring run writes the same
+  layout every time, so the runner warns, and every failure summary
+  after the PATCH (companion or atlas) says the 3D view is wrong until
+  a run lands an atlas or the layout is restored.
   Whether a live dataset should refuse such a change is open for a
   person.
 - **Outcomes.** An atlas encode that fails fails the run (exit 4), its
@@ -881,9 +882,14 @@ zyra image this repo can pin. Departures and decisions:
   those of the atlas the row named when the run began (found from its
   upload's `source_filenames.json`, since the row has no manifest
   column for an atlas), but only when the row's `volume_ref` is this
-  run's or the node reports it `applied`: a superseded or
-  still-encoding atlas's sweep could take frames the newer upload
-  relies on. Each store's key matcher refuses the other's keys.
+  run's or the node reports it `applied`. A superseded atlas means a
+  newer upload whose frames neither half of the keep set holds; an
+  atlas whose state the run never learned (still encoding at the
+  deadline, or `--wait-seconds=0`) might be the same, so it is left
+  for the next run that waits. A newer upload whose frames are PUT but
+  not yet completed is invisible to the runner either way, the race
+  the companion's store has too. Each store's key matcher refuses the
+  other's keys.
 - **Not yet.** The command on the `visualize` allowlist in
   `src/types/zyra-workflow-constants.ts`, the workflow template and the
   pinned digest in `zyra-run.yml` all wait for a zyra image with the

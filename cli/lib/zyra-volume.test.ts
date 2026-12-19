@@ -185,7 +185,9 @@ describe('listAtlasFrames', () => {
     await expect(listAtlasFrames(dir, layout)).rejects.toThrow(/10001 frames, and the node takes at most 10000/)
   })
 
-  it("refuses frames larger in all than the node's upload cap", async () => {
+  // Sparse files read as large without using the disk on Linux's
+  // filesystems; elsewhere the truncate could allocate 10 GB.
+  it.runIf(process.platform === 'linux')("refuses frames larger in all than the node's upload cap", async () => {
     const dir = framesDir({ 'a.png': pngHead(4096, 2048), 'b.png': pngHead(4096, 2048) })
     // Sparse: the size is what the check reads, and no disk is used.
     truncateSync(join(dir, 'a.png'), MAX_IMAGE_SEQUENCE_BYTES / 2 + 1)

@@ -582,6 +582,9 @@ describe('deriveVolumeStage', () => {
     expect(() =>
       deriveVolumeStage(pipeline(atlas({ ...outputs, layout_file: '/work/../etc/layout.json' })), '/tmp/zw'),
     ).toThrow(/--layout-file must be a path inside \/work/)
+    expect(() => deriveVolumeStage(pipeline(atlas({ ...outputs, output_dir: '/work/.' })), '/tmp/zw')).toThrow(
+      /--output-dir must be a path inside \/work/,
+    )
   })
 })
 
@@ -1040,7 +1043,44 @@ describe('phasePublish with a volume', () => {
       },
     })
     expect(await phasePublish(node.client, argsFor(dir, 600))).toBe(4)
-    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(/now read with the layout or colour scale this run replaced/)
+    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(/now read with the layout or colour scale this run wrote/)
+  })
+
+  it('says what the dataset is left with when the atlas upload itself is refused', async () => {
+    const dir = await workdir()
+    const node = fakeNode({
+      atlasFirstComplete: {
+        ok: false,
+        status: 409,
+        error: 'http_error',
+        errors: [{ field: 'frames', code: 'volume_duration', message: 'too short' }],
+      },
+    })
+    expect(await phasePublish(node.client, argsFor(dir, 0))).toBe(4)
+    expect(node.statuses.at(-1)).toMatchObject({ status: 'failed', upload_id: UP_DATA })
+    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(
+      /^volume atlas upload failed: .*\[frames:volume_duration\]\. The 2D companion was uploaded .*keeps its previous atlas/,
+    )
+  })
+
+  it('fails a companion upload after the PATCH with a summary for a volume run', async () => {
+    const dir = await workdir()
+    const node = fakeNode({})
+    const client = Object.assign(Object.create(null) as object, node.client, {
+      completeAssetUpload: () => Promise.resolve({ ok: false, status: 409, error: 'transcoding_in_progress' }),
+    }) as TerravizClient
+    expect(await phasePublish(client, argsFor(dir, 0))).toBe(4)
+    expect(String(node.statuses.at(-1)?.error_summary)).toMatch(
+      /^frame-sequence publish → .*complete failed \(409\).*keeps its previous atlas, if it had one\.$/,
+    )
+  })
+
+  it('sweeps the companion store but not the atlas store when it does not wait', async () => {
+    withR2()
+    const dir = await workdir()
+    const node = fakeNode({})
+    expect(await phasePublish(node.client, argsFor(dir, 0))).toBe(0)
+    expect(sweptPrefixes()).toEqual([`videos/${DS}/frames/sha256/`])
   })
 
   it('reports success, and sweeps no atlas frames, when a newer upload superseded this one', async () => {

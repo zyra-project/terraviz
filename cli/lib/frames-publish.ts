@@ -114,7 +114,11 @@ export interface FramesPublishOptions {
   /** Total attempts at `/complete` before giving up, retrying only a
    *  network failure (status 0) or a 5xx: the handler's dispatch to
    *  GitHub can 5xx transiently, and a retry of a completed upload is
-   *  answered from the settled row rather than dispatched again.
+   *  answered from the settled row rather than dispatched again. For
+   *  an atlas, completed means claimed, not dispatched: a Worker that
+   *  died between the claim and the dispatch leaves an upload the
+   *  retry is told is `encoding` and that never encodes (the handler's
+   *  own uncovered case), so the run waits it out to its deadline.
    *  Default 3. */
   completeAttempts?: number
   /** Backoff between `/complete` attempts (ms), times the attempt
