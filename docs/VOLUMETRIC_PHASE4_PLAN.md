@@ -739,7 +739,8 @@ Departures and additions:
   step's offer, the plan and its rows, each named problem (the `r2:`
   and user-name refusals included), the node's words mapped or marked
   English, warnings apart from errors, the check going stale on a
-  change outside the card, the atlas link surviving typing, and the
+  change outside the card (the 2D video's ref included) and dropped
+  by an upload of the 2D video, the atlas link surviving typing, and the
   body: no volume field on an untouched save or a re-serialised layout,
   only the changed ones, `null` for a cleared one, a volume on a new
   dataset, and a refusal opening the step beside its field and going

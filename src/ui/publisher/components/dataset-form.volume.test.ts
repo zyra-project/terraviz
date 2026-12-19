@@ -5,8 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderDatasetForm } from './dataset-form'
 import {
   markVolumeCompanionSaved,
+  markVolumeCompanionUploaded,
   markVolumeSaved,
   suggestedPlaybackRates,
+  volumeCheckStale,
   volumeStateFromRow,
   type VolumeCompanion,
 } from './volume-section'
@@ -298,6 +300,12 @@ describe('dataset form: the 3D volume section', () => {
     expect(plan(root).Timing).toMatch(/^5 timesteps a second/)
     setField(root, 'dataset-playback-fps', '')
     expect(readiness(root)["3D volume passes the node's check"]).toBe(true)
+    // And the 2D video's ref, whose frame count the duration warning reads.
+    setField(root, 'dataset-data-ref', 'r2:videos/Y/master.m3u8')
+    expect(readiness(root)["3D volume passes the node's check"]).toBe(false)
+    expect(root.querySelector('.publisher-volume-check')?.textContent).toMatch(/You have changed the volume/)
+    setField(root, 'dataset-data-ref', 'r2:videos/X/master.m3u8')
+    expect(readiness(root)["3D volume passes the node's check"]).toBe(true)
     setField(root, 'dataset-volume-codec', 'avc1.64002a')
     expect(readiness(root)["3D volume passes the node's check"]).toBe(false)
     expect(root.querySelector('.publisher-volume-check')?.textContent).toMatch(/You have changed the volume/)
@@ -396,10 +404,18 @@ describe('dataset form: the 3D volume section', () => {
     expect(root.querySelector('#dataset-volume-layout-err')?.textContent).toMatch(/no ground height \(surfaceTile\)/)
     expect(root.querySelector('#dataset-volume-layout-err')?.getAttribute('role')).toBe('alert')
     // Once the field no longer holds what the save sent, the refusal
-    // and the invalid mark go.
+    // and the invalid mark go, from what a screen reader reads out too.
+    const sent = root.querySelector<HTMLTextAreaElement>('#dataset-volume-layout')!.value
     setField(root, 'dataset-volume-layout', JSON.stringify(volumeLayoutJson({ defaultExaggeration: 10 })))
     expect(root.querySelector<HTMLElement>('#dataset-volume-layout-err')?.hidden).toBe(true)
     expect(root.querySelector('#dataset-volume-layout')?.hasAttribute('aria-invalid')).toBe(false)
+    expect(root.querySelector('#dataset-volume-layout')?.getAttribute('aria-describedby'))
+      .toBe('dataset-volume-layout-help dataset-volume-layout-status')
+    // Back to what the save sent, and the refusal is back with it.
+    setField(root, 'dataset-volume-layout', sent)
+    expect(root.querySelector<HTMLElement>('#dataset-volume-layout-err')?.hidden).toBe(false)
+    expect(root.querySelector('#dataset-volume-layout')?.getAttribute('aria-describedby'))
+      .toContain('dataset-volume-layout-err')
   })
 })
 
@@ -407,6 +423,7 @@ describe('volume-section helpers', () => {
   const companion: VolumeCompanion = {
     format: 'video/mp4', dataEncoded: true, colorScale: COMPANION_SCALE,
     bbox: { n: '53', s: '21', w: '-134', e: '-60' }, playbackFps: '', celestialBody: '',
+    dataRef: 'r2:videos/X/master.m3u8',
   }
 
   it('drops the node check and the link once a save sends what they read', () => {
@@ -428,6 +445,21 @@ describe('volume-section helpers', () => {
     expect(v.serverErrors).toEqual([])
     markVolumeSaved(v, { playback_fps: 5 }, { ...companion, playbackFps: '5' })
     expect(v.serverErrors).toBeNull()
+    expect(v.atlasUrl).toBe(VOLUME_ATLAS_URL)
+  })
+
+  it('drops the node check when an upload changes the 2D video outside a save', () => {
+    const v = volumeStateFromRow(volumeRow(), {
+      url: VOLUME_ATLAS_URL,
+      errors: [],
+      warnings: [{ field: 'volume_ref', code: 'volume_duration', message: 'No longer lines up.' }],
+    })
+    markVolumeCompanionSaved(v, companion)
+    expect(volumeCheckStale(v, { ...companion, dataRef: 'r2:videos/Y/master.m3u8' })).toBe(true)
+    markVolumeCompanionUploaded(v)
+    expect(v.serverErrors).toBeNull()
+    expect(v.serverWarnings).toBeNull()
+    // The atlas did not move.
     expect(v.atlasUrl).toBe(VOLUME_ATLAS_URL)
   })
 

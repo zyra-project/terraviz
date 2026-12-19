@@ -56,6 +56,7 @@ import { ROUTE_CHANGE_START_EVENT } from '../router'
 import {
   isVolumeField,
   markVolumeCompanionSaved,
+  markVolumeCompanionUploaded,
   markVolumeSaved,
   volumeBodyFields,
   volumeCard,
@@ -473,6 +474,7 @@ function volumeCompanion(state: FormState): VolumeCompanion {
     bbox: { n: state.bboxN, s: state.bboxS, w: state.bboxW, e: state.bboxE },
     playbackFps: state.playbackFps,
     celestialBody: state.celestialBody,
+    dataRef: state.dataRef,
   }
 }
 
@@ -1820,6 +1822,10 @@ interface RenderContext {
      *  the library read calls it when it lands, so a field the user is
      *  typing in is never rebuilt under them. */
     paintNotice?: () => void
+    /** Paints the volume's plan and checks and the readiness checklist
+     *  into the current render in place. Set by each `renderForm`; a
+     *  data upload calls it when it lands, as `paintNotice` is called. */
+    paintVolume?: () => void
     /** Single-flight latch for the create-form draft mint. Holds the
      *  in-flight (or resolved) `ensureDraftId` promise so concurrent
      *  first-file picks across the data / thumbnail / legend slots
@@ -2517,17 +2523,22 @@ function renderForm(
       // are replaced by the read-only transcoding notice. (Extended
       // from PR #112 to cover the create single-step path, where `ctx`
       // has just been flipped into edit mode by `ensureDraftId`.)
+      // Either way the row's 2D video changed outside a save, so the
+      // node's check of the volume, which reads it, is out of date.
       if (outcome.mode === 'direct') {
         state.dataRef = outcome.dataRef
         const manual = content.querySelector<HTMLInputElement>('#dataset-data-ref')
         if (manual) manual.value = outcome.dataRef
         ctx.lifecycle.uploader = undefined
         ctx.lifecycle.uploaderFormat = undefined
+        markVolumeCompanionUploaded(state.volume)
+        ctx.lifecycle.paintVolume?.()
       } else if (outcome.mode === 'transcoding') {
         state.dataRef = ''
         ctx.isTranscoding = true
         ctx.lifecycle.uploader = undefined
         ctx.lifecycle.uploaderFormat = undefined
+        markVolumeCompanionUploaded(state.volume)
         update()
       }
     }
@@ -2688,8 +2699,12 @@ function renderForm(
   catEl.id = 'ds-section-categorization'
   catEl.dataset.section = 'ds-section-categorization'
   const cards = [identityCard, abstractEl, mediaEl, licensingEl, timeEl, geoEl, catEl]
+  let repaintVolume = (): void => {}
+  ctx.lifecycle.paintVolume = () => {
+    repaintVolume()
+    rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+  }
   if (state.volume.supported) {
-    let repaintVolume = (): void => {}
     const volumeEl = volumeCard({
       state: state.volume,
       companion: () => volumeCompanion(state),
@@ -2710,8 +2725,7 @@ function renderForm(
     // own listener has updated the state by then.
     form.addEventListener('change', e => {
       if (e.target instanceof Node && volumeEl.contains(e.target)) return
-      repaintVolume()
-      rail.querySelector(':scope > .publisher-form-readiness')?.replaceWith(buildReadiness(state))
+      ctx.lifecycle.paintVolume?.()
     })
   }
   for (const card of cards) {

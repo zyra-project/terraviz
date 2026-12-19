@@ -211,6 +211,17 @@ export function markVolumeSaved(v: VolumeFormState, body: Readonly<Record<string
   v.savedCompanion = companionKey(c)
 }
 
+/**
+ * Record an upload of the 2D video, which changed the row outside a
+ * save: an image wrote `data_ref`, a video started the transcode whose
+ * frame count the duration warning reads. The node's check is of the
+ * row before it, so it is dropped until the next load.
+ */
+export function markVolumeCompanionUploaded(v: VolumeFormState): void {
+  v.serverErrors = null
+  v.serverWarnings = null
+}
+
 /** Whether a field the API names belongs to this section. */
 export function isVolumeField(field: string): boolean {
   return field === 'volume' || field.startsWith('volume_')
@@ -225,6 +236,9 @@ export interface VolumeCompanion {
   bbox: { n: string; s: string; w: string; e: string }
   playbackFps: string
   celestialBody: string
+  /** The 2D video's `data_ref`: the node's duration warning reads its
+   *  frame count. */
+  dataRef: string
 }
 
 function finite(text: string): number | null {
@@ -578,6 +592,9 @@ interface FieldParts {
   /** The refused save's errors for the field, or null; hidden once the
    *  field no longer holds what that save sent. */
   serverList: HTMLElement | null
+  /** The ids that always describe the control (help, status); the
+   *  errors' id joins them only while they show. */
+  describedBy: string[]
 }
 
 function field(opts: {
@@ -634,7 +651,7 @@ function field(opts: {
     wrap.appendChild(serverList)
   }
   control.setAttribute('aria-describedby', described.join(' '))
-  return { wrap, control, status, serverList }
+  return { wrap, control, status, serverList, describedBy: [help.id, status.id] }
 }
 
 /** The write errors for one field, its dotted members included. */
@@ -815,11 +832,18 @@ export function volumeCard(opts: {
   }
 
   /** Mark each field invalid while it shows a problem, or still holds
-   *  what a refused save sent; a save's errors go once it does not. */
+   *  what a refused save sent; a save's errors go once it does not,
+   *  from the field's description too, since a hidden element that
+   *  `aria-describedby` names is still read out. */
   const markInvalid = (): void => {
     for (const f of fields) {
-      const stillSent = f.parts.serverList !== null && state[f.key] === f.sent
-      if (f.parts.serverList) f.parts.serverList.hidden = !stillSent
+      const list = f.parts.serverList
+      const stillSent = list !== null && state[f.key] === f.sent
+      if (list) {
+        list.hidden = !stillSent
+        const ids = stillSent ? [...f.parts.describedBy, list.id] : f.parts.describedBy
+        f.parts.control.setAttribute('aria-describedby', ids.join(' '))
+      }
       if (problems[f.key] || stillSent) f.parts.control.setAttribute('aria-invalid', 'true')
       else f.parts.control.removeAttribute('aria-invalid')
     }
