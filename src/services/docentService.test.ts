@@ -2992,6 +2992,47 @@ describe('processMessage — §A6 value tools', () => {
     expect(names).toEqual(expect.arrayContaining(['probe_value', 'summarize_region', 'find_extremum']))
   })
 
+  it('reads the 3D layer in the same step as the gate, not when the turn was asked', async () => {
+    // A published volume shows when the visitor sends, then fails back to
+    // its companion before the prompt is built. Captured at send time,
+    // the prompt said a 3D layer was up and no tool reads it while the
+    // gate, read later, offered the companion's tools. Read together,
+    // the prompt and the tools agree on the globe as it is now.
+    let shown = true
+    const src = frameSource()
+    const { registerAnalysisSource } = await import('./docentAnalysisTools')
+    registerAnalysisSource({ ...src, frame: () => (shown ? null : src.frame()) })
+    const reads: boolean[] = []
+    const getView = () => {
+      reads.push(shown)
+      return {
+        center: { lat: 39, lng: -105 }, zoom: 4, bearing: 0, pitch: 50,
+        bounds: { west: -134, south: 21, east: -60, north: 53 },
+        visibleCountries: ['United States'], visibleOceans: [],
+        ...(shown ? { volume: { exaggeration: 50, bottomM: 0, topM: 12000, opacityGain: 1, terrainFactor: 0, lifted: true } } : {}),
+      }
+    }
+    const { streamChat } = await import('./llmProvider')
+    let system = ''
+    let toolNames: string[] = []
+    vi.mocked(streamChat).mockImplementation(async function* (msgs, tools: any) {
+      const sys = msgs.find(m => m.role === 'system')
+      system = typeof sys?.content === 'string' ? sys.content : ''
+      toolNames = ((tools ?? []) as any[]).map(t => t.function.name)
+      yield { type: 'delta' as const, text: 'Reply.' }
+      yield { type: 'done' as const }
+    })
+
+    const stream = processMessage('how bad is it?', [], datasets, null, baseConfig, null, undefined, getView)
+    shown = false // the volume fails after the send, before the prompt is built
+    for await (const _ of stream) { /* drain */ }
+
+    expect(reads).toEqual([false])
+    expect(system).toContain('## Geographic Context')
+    expect(system).not.toContain('## 3D Layer')
+    expect(toolNames).toContain('probe_value')
+  })
+
   it('feeds real statistics back to the model, already written out', async () => {
     const { registerAnalysisSource } = await import('./docentAnalysisTools')
     registerAnalysisSource(frameSource())

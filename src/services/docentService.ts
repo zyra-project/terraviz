@@ -1467,7 +1467,10 @@ export async function* processMessage(
   config?: DocentConfig,
   screenshotDataUrl?: string | null,
   viewContext?: string,
-  mapViewContext?: MapViewContext | null,
+  // A getter, not a value: read beside the value-tool gate below, after
+  // the Q&A load's await, so a 3D layer revealed or failed during that
+  // wait cannot leave the prompt saying one thing and the tools another.
+  getMapViewContext?: () => MapViewContext | null | undefined,
 ): AsyncGenerator<DocentStreamChunk> {
   const cfg = config ?? await loadConfigWithKey()
 
@@ -1545,6 +1548,10 @@ export async function* processMessage(
     // stating what came back.
     const analysisAvail = analysisAvailability()
     const analysisToolsActive = analysisAvail.available
+    // Read in the same step as the gate, with no await between: the view
+    // context's 3D-layer section says no tool reads the layer, and the
+    // gate closes on that same fact, so the two must see one moment.
+    const mapViewContext = getMapViewContext?.() ?? null
     // Say which way the gate went, every turn.
     //
     // When it closes, Orbit answers about values anyway — from the

@@ -13,6 +13,7 @@ import {
   type VolumeCompanion,
 } from './volume-section'
 import { renderDatasetEditPage } from '../pages/dataset-edit'
+import { renderAssetUploader } from './asset-uploader'
 import type { PublisherDatasetDetail } from '../types'
 import { until } from '../../../test-utils'
 import { primeFeatures } from '../test-helpers'
@@ -32,6 +33,13 @@ import {
  * edit that moves `volume_ref` or changes the stored layout text stops
  * any atlas encode still running.
  */
+
+// The real uploader, watched: the thumbnail test reads what the form
+// hands its globe-thumbnail generator.
+vi.mock('./asset-uploader', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./asset-uploader')>()
+  return { ...real, renderAssetUploader: vi.fn(real.renderAssetUploader) }
+})
 
 beforeEach(() => {
   primeFeatures()
@@ -64,7 +72,7 @@ function volumeRow(over: Partial<PublisherDatasetDetail> = {}): PublisherDataset
 
 async function mountEdit(
   row: PublisherDatasetDetail,
-  extra: { volume_url?: string | null; volume_errors?: unknown; volume_warnings?: unknown } = {},
+  extra: { data_url?: string | null; volume_url?: string | null; volume_errors?: unknown; volume_warnings?: unknown } = {},
 ): Promise<{ root: HTMLElement; fetchFn: ReturnType<typeof vi.fn> }> {
   const root = document.createElement('div')
   document.body.appendChild(root)
@@ -416,6 +424,28 @@ describe('dataset form: the 3D volume section', () => {
     expect(root.querySelector<HTMLElement>('#dataset-volume-layout-err')?.hidden).toBe(false)
     expect(root.querySelector('#dataset-volume-layout')?.getAttribute('aria-describedby'))
       .toContain('dataset-volume-layout-err')
+  })
+})
+
+describe('the publisher thumbnail of a dataset with a 3D volume', () => {
+  it('is generated from the 2D companion, never the atlas', async () => {
+    // docs/VOLUMETRIC_DATA_PLAN.md Part 7: a thumbnail is a 2D globe,
+    // so it shows the companion, in the companion's palette over the
+    // row's box. The row's `data_ref` resolves to the companion's
+    // stream; the atlas has its own URL, which the generator must not
+    // be handed even though the edit page holds it.
+    const companionStream = 'https://assets.example.org/videos/X/master.m3u8'
+    vi.mocked(renderAssetUploader).mockClear()
+    const { root } = await mountEdit(volumeRow(), { data_url: companionStream, volume_url: VOLUME_ATLAS_URL })
+    root.querySelector<HTMLElement>('.publisher-form-nav-link[data-section="ds-section-media"]')?.click()
+    const thumbnailUploader = () =>
+      vi.mocked(renderAssetUploader).mock.calls.map(c => c[0]).find(o => o.kind === 'thumbnail')
+    await until(() => thumbnailUploader() !== undefined, 'the thumbnail uploader to mount')
+    const options = thumbnailUploader()!
+    expect(options.dataAssetUrl).toBe(companionStream)
+    expect(options.dataAssetUrl).not.toBe(VOLUME_ATLAS_URL)
+    expect(options.dataAssetOverlay?.colorScale?.units).toBe('kg m-2')
+    expect(options.dataAssetOverlay?.boundingBox).toEqual(VOLUME_BOX)
   })
 })
 

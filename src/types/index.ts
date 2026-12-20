@@ -362,6 +362,31 @@ export interface MapViewContext {
   bounds: { west: number; south: number; east: number; north: number }
   visibleCountries: string[]
   visibleOceans: string[]
+  /**
+   * The 3D volume drawn on the globe, as its chip discloses it; absent
+   * with none. A capture of the canvas carries no chip, so without this
+   * a model reading the picture takes stretched heights for true ones
+   * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). Numbers only: nothing from the
+   * record's text reaches the prompt through it.
+   */
+  volume?: MapViewVolume
+}
+
+/** A volume's vertical scale and span, for Orbit's view context: the
+ *  numbers its chip prints (`volumeControlsUI.ts`). */
+export interface MapViewVolume {
+  /** The factor heights are drawn at; 1 is true scale. */
+  exaggeration: number
+  /** The heights that factor applies to, in metres above the ground. */
+  bottomM: number
+  topM: number
+  /** How opaque the layer is drawn against its own default; 1 is its own. */
+  opacityGain: number
+  /** The factor the globe draws its 3D terrain at; 0 with terrain off. */
+  terrainFactor: number
+  /** Whether the volume's floor stands on that terrain. False under
+   *  terrain means its heights are drawn from sea level instead. */
+  lifted: boolean
 }
 
 /**
