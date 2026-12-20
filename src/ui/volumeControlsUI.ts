@@ -38,6 +38,7 @@
 
 import { plural, t } from '../i18n'
 import { formatNumber } from '../i18n/format'
+import { isolate } from '../i18n/rtl'
 import type { VolumeExtinction, VolumeLayout } from '../types/volume-layout'
 import { VOLUME_EXAGGERATION_RANGE, twoFigures, type VolumeView } from '../services/volumeView'
 import { formatProbeReading } from '../services/datasetProbe'
@@ -143,6 +144,89 @@ export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximat
   }
   const height = formatNumber(m / 1000, { maximumFractionDigits: 2 })
   return t(pick.approximate ? 'volume.readout.heightKmAbout' : 'volume.readout.heightKm', { height })
+}
+
+/** What a readout says of the 3D layer (`formatReadout`): one cell of
+ *  it; that it could not be read; at the center of the view, that it
+ *  draws nothing visible there; or nothing of it (the surface). */
+export type ReadoutKind = 'volume' | 'unread' | 'none-visible' | 'surface'
+
+/** A readout as the strip shows it (`text`, its place and value each
+ *  isolated for bidi) and as a screen reader is told it (`spoken`, in
+ *  words, with commas where the strip has middle dots). */
+export interface Readout {
+  text: string
+  spoken: string
+  kind: ReadoutKind
+}
+
+/** A place as the strip writes it: one decimal, hemisphere letters. */
+function stripCoords(lat: number, lng: number): string {
+  const ns = lat >= 0 ? 'N' : 'S'
+  const ew = lng >= 0 ? 'E' : 'W'
+  return `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}` // i18n-exempt: coordinate notation, said in words by spokenCoords
+}
+
+/** A place as a screen reader is told it: degrees and hemispheres in
+ *  words, which a symbol and a letter are not reliably read as. */
+function spokenCoords(lat: number, lng: number): string {
+  const degrees = (x: number) => formatNumber(Math.abs(x), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  return t('volume.readout.spoken.coords', {
+    lat: t(lat >= 0 ? 'volume.readout.spoken.north' : 'volume.readout.spoken.south', { degrees: degrees(lat) }),
+    lon: t(lng >= 0 ? 'volume.readout.spoken.east' : 'volume.readout.spoken.west', { degrees: degrees(lng) }),
+  })
+}
+
+/**
+ * What the readout strip says (`main.ts`): the place and, over a volume,
+ * the voxel's height and value (`formatVolumeReading`); `'unread'`
+ * without a place (`formatVolumeUnread`); otherwise the place and what
+ * the 2D data says there, which `surfaceValue` words or leaves out.
+ *
+ * A keyboard reading, taken at the center of the view (`at` is
+ * `'center'`), says so first, since a screen reader hears it with
+ * nothing on screen to point at. Where the 3D layer draws nothing
+ * visible on the center's line of sight it says that, and no value of
+ * the 2D map: a place alone would not say why it has no value, and the
+ * layer showing nothing is not a reading of zero (the line may miss the
+ * layer, or what it crosses is too faint to show). `kind` says which,
+ * for the strip's tag (Orbit's picture of the screen).
+ */
+export function formatReadout(
+  lat: number,
+  lng: number,
+  volume: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'> | 'unread' | null | undefined,
+  at: 'pointer' | 'center' | undefined,
+  surfaceValue: (lat: number, lng: number) => string | null,
+): Readout {
+  let kind: ReadoutKind
+  let text: string
+  let spoken: string
+  if (volume === 'unread') {
+    kind = 'unread'
+    text = spoken = formatVolumeUnread()
+  } else if (volume) {
+    kind = 'volume'
+    const level = formatVolumeLevel(volume)
+    const value = formatProbeReading(volume.reading)
+    text = t('volume.readout.reading', { coords: isolate(stripCoords(lat, lng)), level, value: isolate(value) })
+    spoken = t('volume.readout.spoken.reading', { coords: spokenCoords(lat, lng), level, value })
+  } else if (at === 'center') {
+    kind = 'none-visible'
+    text = t('volume.readout.nothingShown', { coords: isolate(stripCoords(lat, lng)) })
+    spoken = t('volume.readout.spoken.nothingShown', { coords: spokenCoords(lat, lng) })
+  } else {
+    kind = 'surface'
+    const coords = stripCoords(lat, lng)
+    const value = surfaceValue(lat, lng)
+    text = value ? `${isolate(coords)} · ${isolate(value)}` : isolate(coords) // i18n-exempt: separator only
+    spoken = value ? `${spokenCoords(lat, lng)}, ${value}` : spokenCoords(lat, lng) // i18n-exempt: separator only
+  }
+  if (at === 'center') {
+    text = t('volume.readout.atCenter', { reading: text })
+    spoken = t('volume.readout.atCenter', { reading: spoken })
+  }
+  return { text, spoken, kind }
 }
 
 /**

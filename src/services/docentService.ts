@@ -56,6 +56,42 @@ const VISION_TIMEOUT_MS = 60000
 export const isLocalDev = typeof window !== 'undefined'
   && ['localhost', '127.0.0.1'].includes(window.location.hostname)
 
+/** The bidi isolates the strip wraps its place and value in
+ *  (`formatReadout`), which say nothing to a model. */
+const BIDI_ISOLATES = /[\u2066-\u2069]/g
+
+/**
+ * The readout strip as Orbit's picture of the screen gets it
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6, "What Orbit is told"), from
+ * the strip's own tags (`main.ts`). The label says where the reading
+ * was taken and when: where the visitor last pointed, or the center of
+ * the view after their last keyboard move, so a reading the visitor has
+ * since moved away from is not taken for what is under them now. Over a
+ * 3D layer it says what the reading is and is not: one cell, at the most
+ * visible point along the line of sight, whose place and height are
+ * that cell's (not the air at the ground, unless it says so), chosen by
+ * how the layer is drawn, and not the column's total, its highest value
+ * or how high the layer reaches. Where the layer showed nothing on the
+ * line of sight (it missed the layer, or what it crossed was too faint
+ * to see), that is not a reading of zero. The ground's own words come
+ * from the strip's language, since the strip is translated.
+ */
+function readoutStripContext(): string {
+  const el = document.getElementById('latlng-display')
+  if (!el || el.classList.contains('hidden')) return ''
+  const text = el.textContent?.replace(BIDI_ISOLATES, '').trim()
+  if (!text) return ''
+  const where = el.dataset.readAt === 'center'
+    ? "Readout at the center of the view, taken after the visitor's last keyboard move or Enter press"
+    : 'Last readout, where the visitor last pointed'
+  const what = el.dataset.reading === 'volume'
+    ? ` (one cell of the 3D layer, at the most visible point along the line of sight; its place and height are that cell's, so it is not the air at the ground unless its height reads "${t('volume.readout.ground')}", and its place can differ from the Globe center line; which cell depends on opacity, vertical exaggeration and tilt; not the total through the air, the highest value along it, or how high anything in the layer reaches)`
+    : el.dataset.reading === 'none-visible'
+      ? " (the 3D layer shows nothing on this line of sight: the line misses the layer's area, or what it crosses is drawn too faint to see; not a reading of zero, and it says nothing about the value there)"
+      : ''
+  return `${where}${what}: ${text}`
+}
+
 /**
  * Read overlay context that the canvas screenshot doesn't capture
  * (coordinates, time label, dataset title, playback state, etc.)
@@ -71,12 +107,12 @@ export function captureViewContext(): string {
     parts.push(`Dataset loaded: ${titleText}`)
   }
 
-  // Lat/lon coordinates shown on the globe overlay
-  const coordEl = document.getElementById('latlng-display')
-  const coordText = coordEl?.textContent?.trim()
-  if (coordText) {
-    parts.push(`Globe center: ${coordText}`)
-  }
+  // The readout strip: where the visitor last pointed (or, after a key
+  // moved the globe, the center of the view) and what the data says
+  // there. Not the globe's center, which it was once labeled, and not
+  // while hidden, when its text is a reading nobody sees any more.
+  const readout = readoutStripContext()
+  if (readout) parts.push(readout)
 
   const timeLabelEl = document.getElementById('time-label')
   if (timeLabelEl && !timeLabelEl.classList.contains('hidden')) {

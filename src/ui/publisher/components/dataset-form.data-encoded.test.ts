@@ -150,7 +150,7 @@ describe('dataset form — data-encoded controls', () => {
     // Assert the specific message, not merely that *an* error element
     // exists — a required-title error would satisfy that and the test
     // would pass without the sidecar ever being validated.
-    expect(root.textContent ?? '').toMatch(/not a valid colour scale/i)
+    expect(root.textContent ?? '').toMatch(/not a valid color scale/i)
   })
 
   it('reveals the uploader once a valid sidecar lands', () => {

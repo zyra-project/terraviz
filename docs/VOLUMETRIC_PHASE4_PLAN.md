@@ -1065,6 +1065,150 @@ Part 6's "Not yet", all client-side, so none of it waits on the wire:
 **Gate:** the 508 specialist finds no blocking item, and the
 Scientific Visualization Reviewer accepts the wording.
 
+Split in the build, not by a person: **4e-1** the keyboard reading,
+the strip's room and what Orbit is told (the items that change how a
+reading is reached and where it shows); **4e-2** the wording
+(saturation, the transparent band, the quantisation step, the held
+level, the chip's hedge, the dependence on the drawing); **4e-3** the
+readback that does not stall playback, which wants a native atlas to
+measure against.
+
+#### As built (4e-1)
+
+- **A keyboard reads the center of the view.** Over a volume that is
+  drawn, a move the arrow or zoom keys made reads the center of the
+  view (`getCenter()`, always on the globe, its longitude folded into
+  −180..180 since MapLibre's keeps counting as the globe turns) through
+  the same march as a pointer, once the camera is still and no key is
+  held, so a held key reads where it stops, once, on its release, with
+  or without reduced motion. The march reads by the frame last drawn,
+  so the reading waits for the frame painted after the move: a key let
+  go, or Enter pressed, between `moveend` and that frame asks for a
+  frame and reads by it. Enter on the canvas reads it again, at once or
+  where the camera next rests (stopping auto-rotation, which never
+  would). Keys
+  pressed with Ctrl, Alt or Cmd are not counted as held, since macOS
+  sends no keyup for a key pressed with Cmd. The strip shows "Center
+  of the view: …"; it is hidden from assistive technology, which would
+  hear every pointer move, so the reading is said once through the
+  page's announcer, 400 ms after it is taken and only the last of a
+  run of taps (a screen reader queues polite announcements), in words ("38.2 degrees north, 97.5 degrees west, 2.5 km above ground,
+  …") with commas where the strip has middle dots, since a symbol, a
+  hemisphere letter and a middle dot are not read alike by every
+  screen reader. Where nothing of the 3D layer shows on the center's
+  line of sight the reading says so, and why it may not ("too faint to
+  show, or outside the layer": the march returns nothing both where the
+  line misses the layer's box and where what it crosses stays under
+  4/255 opacity), and gives no value of the 2D map: showing nothing is
+  not a reading of zero. While a volume is drawn on the primary globe,
+  whose readout this is, the canvas's description adds a sentence
+  saying all of this (`viewport.globe.volumeKeyHint`); a sibling panel
+  gets none, and the sentence goes with the volume.
+  Only over a volume: a 2D dataset's values already reach the keyboard
+  through Analyze and Orbit's tools, neither of which reads a volume.
+- **A reading the view has left is put away.** A move is the
+  keyboard's when its `movestart` carries a `KeyboardEvent`. Every
+  move takes the center elsewhere, so each clears a center reading
+  (strip text, tags and ring, and the announcement still waiting)
+  rather than leave a place the view has left in the strip, in Orbit's
+  picture of the screen, or in what is about to be said; a keyboard
+  move's own resting place is then read, and other moves (a tour's
+  flight, auto-rotation, Orbit framing the volume, a panel kept in
+  step, a wheel or a drag) read nothing at the center. A volume set or
+  dropped clears a reading of the last one.
+- **A picture that changes under a center reading is read again.** A
+  new timestep, a new opacity, stretch or mode, or terrain turned on or
+  off can change the cell read at the center with the camera still, so
+  the center is read again from the next frame drawn. Cleared instead,
+  as the first cut did, a reading would stand for a third of a second
+  while playing at 3 timesteps a second, and be gone before it was
+  said. A reading taken again says nothing new: one still waiting to
+  be said says the newest, as the strip does, and none is said for each
+  timestep. Each one costs a read back from the GPU, at most once a
+  timestep; 4e-3 is the readback that does not stall. Pointer readings
+  have the same gap, from before (4e-3). A pointer that moves takes the readout back, also between a
+  key's last frame and its paint; a `mousemove` that moved nothing (a
+  browser's, under a resting pointer) and the pointer leaving the
+  canvas do not take it from the keyboard.
+- **The ring.** Marks the spot read, shown only once the reading is in
+  the strip and only while it is the one shown: a light ring between
+  two dark ones (2 px at 85 % black), so it holds 3:1 over bright smoke
+  and dark space alike, sized with the UI scale.
+- **The strip's room.** Its style moved out of the markup into
+  `playback.css`, with `inset-inline-start` in place of `left`, and so
+  did the home button's side (inline), which `.viewport-indicator`
+  already assumed was logical; a right-to-left page now mirrors the top
+  row, strip with home button and time label with help, instead of
+  laying the strip over the time label at every width. Above 768 px it
+  wraps inside the room the time label leaves (a 21rem reserve, scaled
+  with `--ui-scale` as the time label is, and so are the strip's text
+  and padding); at 768 px and below it takes the row under the top
+  controls, full width. Its place and value are bidi-isolated, so an
+  Arabic sentence keeps a reading's order, and its text takes its
+  direction from its first word (`unicode-bidi: plaintext`, so an
+  English fallback on an Arabic page reads left to right). Not
+  `dir="auto"`: that also turns the side an inset is measured from,
+  and put the strip back over the time label on a right-to-left page.
+  Measured with the longest reading (120 characters, a center where
+  nothing shows) and a time label of "Dec 20, 2026, 06:00 PM" from 390
+  to 1280 px, both directions, at UI scale 1 and 1.5: no overlap with
+  the time label, the home button or the help trigger. At 1.5 between 769 and about 900 px the strip
+  wraps to several lines in the room the time label leaves.
+- **What Orbit is told.** The vision prefix copied the strip under
+  "Globe center", which was wrong for a pointer's place before a volume
+  and then carried a voxel's height and value. It now says "Last
+  readout, where the visitor last pointed" or "Readout at the center of
+  the view, taken after the visitor's last keyboard move", from tags
+  `main.ts` puts on the strip (`data-read-at`, and `data-reading`:
+  `volume`, `unread`, `none-visible` or `surface`); skips a hidden
+  strip; and strips the bidi isolates. Over a 3D layer it adds that the
+  reading is one cell at the most visible point along the line of
+  sight, whose place and height are that cell's (not the air at the
+  ground unless its height reads as the strip's "near the ground", and
+  its place can differ from the prompt's `Globe center`), chosen by
+  opacity, vertical exaggeration and tilt, and not the total through
+  the air, the highest value along it, or how high anything in the
+  layer reaches; where nothing showed, that the line missed the layer
+  or what it crossed was too faint, which is not a reading of zero. The system prompt's `Globe center`
+  line, built from the camera, is the globe's center and stays. The
+  prompt's rules on stating numbers are unchanged: letting Orbit repeat
+  an on-screen 3D reading would widen what Orbit says for the node, and
+  waits for the Communications Clearance Officer.
+- **Checked:** driven end to end on the dev fixture in headless
+  Chromium (Arrow Down and Enter on the focused canvas: the reading in
+  the strip and the announcer, the ring at the canvas center; a held
+  key read once; the pointer moving took it back) at 1280, 700 and
+  390 px and with `lang=ar`. Seven AI reviewers ran on the first cut
+  (508, Scientific Visualization, Science Communicator, Web GIS,
+  Internationalization, AI-Generated Code Security, Code Reviewer);
+  this section is what their findings left. The 508 specialist and the
+  Scientific Visualization Reviewer then reread the fixes: no 508
+  blocker; two wording and staleness blockers from the second, fixed
+  here.
+- **Owed:** a run with real screen readers (JAWS with Chrome, NVDA with
+  Firefox, VoiceOver with Safari). It should check: a move is said
+  once, and a burst of five taps says one reading, not a queue; the key
+  hint is read on focus, gone once the volume is dropped and absent on
+  a sibling panel; Enter reaches the canvas in `application` role, the
+  first Enter from NVDA or JAWS browse mode included (it can arrive as
+  a simulated click); VoiceOver with Quick Nav on; Cmd+= on macOS, then
+  a move; how each says units (µg m-3, m⁻³, km, m); Dragon's "press
+  Enter"; ZoomText or Magnifier at 400 %, where the strip is far from
+  the ring; the ring in Windows High Contrast. The 508 specialist's
+  gate stays open until then. Sibling panels' keyboard moves are not
+  read (only the primary's strip exists).
+- **Follow-ups:** a "Read value at center" button in the 3D controls,
+  for VoiceOver on iOS, TalkBack, switch access and voice control,
+  which have no keyboard to press Enter with; spoken units (a color
+  scale's units are said as written); one shared, localised coordinate
+  format for the strip and the spoken form (the strip's is `toFixed(1)`
+  with letters, as before); a cap on a color scale's `units`, which
+  reaches Orbit's context through the strip; at UI scale 2 a desktop
+  window between 769 and about 850 px has no room for the strip beside
+  the time label, so it keeps 8rem and meets it (measured with the
+  longest reading, 120 characters; scales 1 and 1.5 clear at every
+  width from 390 to 1280 px).
+
 ### 4f — first dataset
 
 HRRR smoke over CONUS, on the node, opened from the catalog. Before it

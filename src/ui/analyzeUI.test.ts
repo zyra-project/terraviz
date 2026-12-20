@@ -1326,7 +1326,7 @@ describe('contours', () => {
       display: () => ({ ...DEFAULT_DISPLAY, threshold: { min: 100.4, max: 100.6 } }),
     }))
     openAnalyzeUI()
-    expect(bodyText()).toContain('colour bar')
+    expect(bodyText()).toContain('color bar')
     expect(contourButton()).toBeUndefined()
     expect(c.shown()).toHaveLength(0)
   })

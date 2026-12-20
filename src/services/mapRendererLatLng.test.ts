@@ -23,11 +23,12 @@ const REAL_MAP_EVENTS = new Set([
   'click', 'contextmenu', 'dblclick',
   'mousemove', 'mouseup', 'mousedown', 'mouseout', 'mouseover',
   'touchstart', 'touchmove', 'touchend', 'touchcancel',
-  'moveend', 'render',
+  'movestart', 'moveend', 'render',
 ])
 
 interface FakeMap {
   on: ReturnType<typeof vi.fn>
+  canvas: HTMLCanvasElement
   off: ReturnType<typeof vi.fn>
   project: (lngLat: { lng: number; lat: number }) => { x: number; y: number }
   unproject: (p: [number, number]) => { lng: number; lat: number }
@@ -35,12 +36,22 @@ interface FakeMap {
   fire: (type: string, e: unknown) => void
   container: HTMLElement
   moving: boolean
+  getCenter: () => { lng: number; lat: number }
+  triggerRepaint: ReturnType<typeof vi.fn>
 }
 
 function fakeMap(): FakeMap {
   const handlers = new Map<string, Set<(e: unknown) => void>>()
   const container = document.createElement('div')
+  // A 400 × 200 canvas inside the container, as MapLibre's is: the
+  // keyboard's events reach the container from it.
+  const canvas = document.createElement('canvas')
+  Object.defineProperty(canvas, 'clientWidth', { value: 400 })
+  Object.defineProperty(canvas, 'clientHeight', { value: 200 })
+  canvas.tabIndex = 0
+  container.appendChild(canvas)
   const map = {
+    canvas,
     handlers,
     on: vi.fn((type: string, fn: (e: unknown) => void) => {
       if (!handlers.has(type)) handlers.set(type, new Set())
@@ -56,9 +67,13 @@ function fakeMap(): FakeMap {
     fire: (type: string, e: unknown) => {
       for (const fn of handlers.get(type) ?? []) fn(e)
     },
-    getCanvas: () => ({ clientWidth: 400, clientHeight: 200 }),
+    getCanvas: () => canvas,
+    // The center of the canvas, unprojected as above.
+    getCenter: () => ({ lng: 200, lat: 100 }),
     container,
     getCanvasContainer: () => container,
+    getContainer: () => container,
+    triggerRepaint: vi.fn(),
     moving: false,
     isMoving(this: FakeMap) {
       return this.moving
@@ -94,12 +109,12 @@ describe('setLatLngCallbacks', () => {
     rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
 
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null, 'pointer')
 
     // A finger drag has to read out too — it is the only way to probe
     // a value on a phone.
     map.fire('touchmove', at(-5, 40))
-    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5, null)
+    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5, null, 'pointer')
   })
 
   it('clears when the cursor leaves the canvas or the sphere', () => {
@@ -149,7 +164,7 @@ describe('the readout over a volume', () => {
     const renderer = rendererWith(map)
     const inner = renderer as unknown as { volume: unknown; earthLayer: unknown }
     inner.volume = { spec: {}, view: {} }
-    inner.earthLayer = { pickVolume: vi.fn(pickVolume) }
+    inner.earthLayer = { pickVolume: vi.fn(pickVolume), volumeState: () => 'ready' }
     return { map, renderer, pickVolume: (inner.earthLayer as { pickVolume: ReturnType<typeof vi.fn> }).pickVolume }
   }
 
@@ -165,7 +180,7 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'pointer')
   })
 
   it('reports a voxel off the globe, where a column rises past the limb', () => {
@@ -175,7 +190,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, onClear)
     // A corner of the canvas, beside the sphere.
     map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 395, y: 5 } })
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'pointer')
     expect(onClear).not.toHaveBeenCalled()
   })
 
@@ -198,7 +213,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
     expect(onUpdate).toHaveBeenCalledTimes(1)
-    expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread')
+    expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread', 'pointer')
   })
 
   /** The end of a camera move, then the frame MapLibre paints after it. */
@@ -287,15 +302,17 @@ describe('the readout over a volume', () => {
     expect(pickVolume).toHaveBeenCalledTimes(5)
   })
 
-  it('stops listening for pointer events with the rest', () => {
+  it('stops listening for pointer and key events with the rest', () => {
     const map = fakeMap()
     const add = vi.spyOn(map.container, 'addEventListener')
     const remove = vi.spyOn(map.container, 'removeEventListener')
     const renderer = rendererWith(map)
     renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    // Pointer down and move, key down and up, focus leaving.
+    expect(add).toHaveBeenCalledTimes(5)
     renderer.setLatLngCallbacks(vi.fn(), vi.fn())
-    expect(add).toHaveBeenCalledTimes(4)
-    expect(remove).toHaveBeenCalledTimes(2)
+    expect(add).toHaveBeenCalledTimes(10)
+    expect(remove).toHaveBeenCalledTimes(5)
     for (const [type, fn] of remove.mock.calls) expect(add.mock.calls.some(([t, f]) => t === type && f === fn)).toBe(true)
   })
 
@@ -370,7 +387,7 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null, 'pointer')
   })
 
   it('reads a readout that throws as unread, and says so once a volume', async () => {
@@ -383,8 +400,8 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
     map.fire('mousemove', at(13, 35))
-    expect(onUpdate).toHaveBeenNthCalledWith(1, NaN, NaN, 'unread')
-    expect(onUpdate).toHaveBeenNthCalledWith(2, NaN, NaN, 'unread')
+    expect(onUpdate).toHaveBeenNthCalledWith(1, NaN, NaN, 'unread', 'pointer')
+    expect(onUpdate).toHaveBeenNthCalledWith(2, NaN, NaN, 'unread', 'pointer')
     const warned = () => warn.mock.calls.filter(c => String(c[0]).includes('volume readout')).length
     expect(warned()).toBe(1)
     // The next volume's failure is its own, and is logged.
@@ -396,6 +413,535 @@ describe('the readout over a volume', () => {
     map.fire('mousemove', at(14, 36))
     expect(warned()).toBe(2)
     warn.mockRestore()
+  })
+
+  const key = (type: 'keydown' | 'keyup', k = 'ArrowLeft', init: KeyboardEventInit = {}) =>
+    new KeyboardEvent(type, { key: k, code: k, bubbles: true, ...init })
+  /** A move the arrow keys made, from its start to its end; the frame
+   *  after it is the test's to paint. */
+  const keyMove = (map: FakeMap, k = 'ArrowLeft') => {
+    const e = key('keydown', k)
+    map.moving = true
+    map.fire('movestart', { originalEvent: e })
+    map.moving = false
+    map.fire('moveend', { originalEvent: e })
+  }
+  /** A move with no event: a tour's flight, auto-rotation, Orbit
+   *  framing the volume, a panel kept in step. */
+  const otherMove = (map: FakeMap, eventData: object = {}) => {
+    map.moving = true
+    map.fire('movestart', eventData)
+    map.moving = false
+    map.fire('moveend', eventData)
+  }
+  const press = (map: FakeMap, type: 'keydown' | 'keyup', k = 'ArrowLeft', init: KeyboardEventInit = {}) =>
+    map.canvas.dispatchEvent(key(type, k, init))
+  const mark = (map: FakeMap) => map.container.querySelector<HTMLElement>('.volume-center-mark')
+
+  it('reads the center of the view once a keyboard move is painted, and says where', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    expect(pickVolume).not.toHaveBeenCalled()
+    expect(mark(map)).toBeNull()
+    map.fire('render', {})
+    // The middle of the 400 × 200 canvas.
+    expect(pickVolume).toHaveBeenCalledWith(0, 0)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+    // Once: later frames of a still camera read nothing more.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the center where the 3D layer shows nothing there, as the center’s', () => {
+    // The center of the view is always on the globe: its place is read
+    // with nothing of the volume, and no check of the sphere.
+    const { map, renderer } = withVolume(() => null)
+    map.unproject = () => ({ lng: 999, lat: 999 })
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    // The fake's center, 200° east, folded into −180..180.
+    expect(onUpdate).toHaveBeenCalledWith(100, -160, null, 'center')
+    expect(onClear).not.toHaveBeenCalled()
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
+  it('reads where a held key stops, once, on its release', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown')
+    keyMove(map)
+    // The repeat's ease has begun before the frame is painted.
+    map.moving = true
+    map.fire('render', {})
+    press(map, 'keydown', 'ArrowLeft', { repeat: true })
+    map.fire('moveend', { originalEvent: key('keydown') })
+    map.fire('movestart', { originalEvent: key('keydown') })
+    map.fire('render', {})
+    map.moving = false
+    map.fire('moveend', { originalEvent: key('keydown') })
+    // The last ease ended with the key still down: nothing yet.
+    map.fire('render', {})
+    expect(pickVolume).not.toHaveBeenCalled()
+    // A still map paints no other frame: the release asks for one, and
+    // reads by it.
+    press(map, 'keyup')
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads by the frame after the move when the key comes up before it is painted', () => {
+    // The readout reads by the frame last drawn: read on the release
+    // itself, it would read the frame before the move ended.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown')
+    keyMove(map)
+    press(map, 'keyup')
+    expect(pickVolume).not.toHaveBeenCalled()
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads by the next frame on Enter between a move’s end and its frame', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    // A tour's flight has ended; its last frame is not painted yet.
+    otherMove(map)
+    press(map, 'keydown', 'Enter')
+    expect(pickVolume).not.toHaveBeenCalled()
+    press(map, 'keyup', 'Enter')
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+  })
+
+  it('puts the last center reading away when the next keyboard move starts', () => {
+    // Left up, it would stand while the view moves on, and the reading
+    // still waiting to be said would be said of a place the view left.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    press(map, 'keydown', 'ArrowRight')
+    map.moving = true
+    map.fire('movestart', { originalEvent: key('keydown', 'ArrowRight') })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+    map.moving = false
+    map.fire('moveend', { originalEvent: key('keydown', 'ArrowRight') })
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    press(map, 'keyup', 'ArrowRight')
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
+  it('folds the center’s longitude into −180..180', () => {
+    // MapLibre's camera center keeps counting past ±180 as the globe
+    // turns; with no voxel there, the center's own place is read.
+    const { map, renderer } = withVolume(() => null)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    for (const [lng, folded] of [[190, -170], [-190, 170], [540, 180], [-540, 180], [-180, 180], [45, 45]]) {
+      map.getCenter = () => ({ lng, lat: 10 })
+      keyMove(map)
+      map.fire('render', {})
+      expect(onUpdate).toHaveBeenLastCalledWith(10, folded, null, 'center')
+    }
+  })
+
+  it('reads once with reduced motion, where each repeat lands at once', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    press(map, 'keydown')
+    for (let i = 0; i < 4; i++) {
+      if (i) press(map, 'keydown', 'ArrowLeft', { repeat: true })
+      keyMove(map)
+      map.fire('render', {})
+    }
+    expect(pickVolume).not.toHaveBeenCalled()
+    press(map, 'keyup')
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
+  })
+
+  it('does not wait for a held modifier: Shift with an arrow turns the view', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown', 'Shift')
+    press(map, 'keydown', 'ArrowLeft', { shiftKey: true })
+    press(map, 'keyup', 'ArrowLeft', { shiftKey: true })
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets keys held when focus leaves the canvas', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    // Tab: down on the canvas, up wherever focus went.
+    press(map, 'keydown', 'Tab')
+    map.canvas.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the center again on Enter, and where a move stops if one is under way', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    press(map, 'keydown', 'Enter')
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    press(map, 'keyup', 'Enter')
+    // A held Enter reads once; Enter with a modifier is not this key.
+    press(map, 'keydown', 'Enter', { repeat: true })
+    press(map, 'keydown', 'Enter', { ctrlKey: true })
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    press(map, 'keyup', 'Enter')
+    // During a tour's flight: read once it rests.
+    map.moving = true
+    map.fire('movestart', {})
+    press(map, 'keydown', 'Enter')
+    press(map, 'keyup', 'Enter')
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.moving = false
+    map.fire('moveend', {})
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+  })
+
+  it('reads nothing on Enter from a control beside the canvas', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    const button = document.createElement('button')
+    map.container.appendChild(button)
+    button.dispatchEvent(key('keydown', 'Enter'))
+    expect(pickVolume).not.toHaveBeenCalled()
+  })
+
+  it('puts a center reading away when another move takes the center elsewhere', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    expect(mark(map)?.hidden).toBe(false)
+    // A tour's flight, auto-rotation, Orbit framing the volume: no
+    // event of the visitor's, and the center is somewhere else now.
+    otherMove(map)
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+    // With no pointer resting on the canvas, nothing is read in its place.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a pointer reading to be read again after such a move, as before', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    map.fire('mousemove', at(100, 50))
+    otherMove(map, { terravizCameraSync: true })
+    expect(onClear).not.toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+  })
+
+  it('goes back to the pointer for a move the pointer made, and takes the mark away', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(100, 50))
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    // A wheel notch: its move carries a wheel event, and the pointer is
+    // where the person is looking again.
+    otherMove(map, { originalEvent: new Event('wheel') })
+    expect(mark(map)?.hidden).toBe(true)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(100, 50))
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'pointer')
+  })
+
+  it('takes the mark away when the pointer moves', () => {
+    const { map, renderer } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    expect(mark(map)?.hidden).toBe(false)
+    map.fire('mousemove', at(100, 50))
+    expect(mark(map)?.hidden).toBe(true)
+  })
+
+  it('reads the pointer, not the center, when it moves between the key’s end and the paint', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('mousemove', at(100, 50))
+    map.fire('render', {})
+    expect(onUpdate.mock.calls.map((c) => c[3])).toEqual(['pointer', 'pointer'])
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(100, 50))
+    expect(mark(map)?.hidden ?? true).toBe(true)
+  })
+
+  it('keeps the keyboard’s reading through a mousemove that moved nothing', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(100, 50))
+    keyMove(map)
+    map.fire('render', {})
+    // A browser's mousemove under a resting pointer: same place.
+    map.fire('mousemove', at(100, 50))
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+
+    // Or, with no place seen yet, a mouse event that moved by nothing.
+    const fresh = withVolume(() => pick)
+    const onFresh = vi.fn()
+    fresh.renderer.setLatLngCallbacks(onFresh, vi.fn())
+    keyMove(fresh.map)
+    fresh.map.fire('render', {})
+    fresh.map.fire('mousemove', { ...at(100, 50), originalEvent: new MouseEvent('mousemove') })
+    expect(onFresh).toHaveBeenCalledTimes(1)
+    fresh.map.fire('mousemove', { ...at(100, 50), originalEvent: new MouseEvent('mousemove', { movementX: 3 }) })
+    expect(onFresh).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'pointer')
+  })
+
+  it('keeps the keyboard’s reading when the pointer leaves the canvas', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    keyMove(map)
+    map.fire('render', {})
+    map.fire('mouseout', {})
+    expect(onClear).not.toHaveBeenCalled()
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
+  it('reads nothing at the center without a volume, or before it is drawn', () => {
+    const map = fakeMap()
+    const onUpdate = vi.fn()
+    rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    press(map, 'keydown', 'Enter')
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(mark(map)).toBeNull()
+
+    const shown = withVolume(() => pick)
+    ;(shown.renderer as unknown as { earthLayer: { volumeState: () => string } }).earthLayer.volumeState = () => 'building'
+    shown.renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(shown.map)
+    shown.map.fire('render', {})
+    press(shown.map, 'keydown', 'Enter')
+    expect(shown.pickVolume).not.toHaveBeenCalled()
+  })
+
+  it('puts away a reading of the volume when it is dropped or replaced, and the mark with it', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolume = vi.fn()
+    layer.setVolumeView = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    keyMove(map)
+    map.fire('render', {})
+    renderer.setVolume(null)
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+    // A reading of the surface says nothing of the volume, and stays.
+    map.fire('mousemove', at(100, 50))
+    renderer.setVolume({} as never, DEFAULT_VOLUME_VIEW)
+    expect(onClear).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads on Enter where the camera rests, through a tour\u2019s next flight, and stops the spin', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const interrupt = vi.spyOn(renderer, 'interruptAutoRotate')
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.moving = true
+    map.fire('movestart', {})
+    press(map, 'keydown', 'Enter')
+    press(map, 'keyup', 'Enter')
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    // The flight ends and the next begins before the frame is painted.
+    map.fire('moveend', {})
+    map.fire('movestart', {})
+    map.fire('render', {})
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.moving = false
+    map.fire('moveend', {})
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a key pressed with Cmd, Ctrl or Alt as held: macOS sends it no keyup', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown', 'Meta', { metaKey: true })
+    press(map, 'keydown', '=', { metaKey: true })
+    press(map, 'keyup', 'Meta')
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets every held key when Cmd comes up, or the window loses focus', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown', 'a')
+    press(map, 'keyup', 'Meta')
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    press(map, 'keydown', 'a')
+    window.dispatchEvent(new Event('blur'))
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    renderer.clearLatLngCallbacks()
+  })
+
+  it('reads a center reading again, from the next frame, when the volume is drawn differently there', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    let next: unknown = { kind: 'copy', frame: 0, step: 3, completes: true }
+    layer.addVolumeFrame = vi.fn(() => next)
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    const readAgain = () => onUpdate.mock.calls.filter((c) => c[4] === true).length
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+
+    // The same view sent again changes nothing; a new opacity does, read
+    // by the frame drawn with it, not before.
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center', true)
+    expect(mark(map)?.hidden).toBe(false)
+    // Once: later frames read nothing more.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+
+    // A new timestep shown; the same one assembled again is not new.
+    renderer.addVolumeFrame({} as never)
+    map.fire('render', {})
+    expect(readAgain()).toBe(2)
+    renderer.addVolumeFrame({} as never)
+    next = { kind: 'copy', frame: 1, step: 4, completes: false }
+    renderer.addVolumeFrame({} as never)
+    map.fire('render', {})
+    expect(readAgain()).toBe(2)
+    next = { kind: 'copy', frame: 0, step: 4, completes: true }
+    renderer.addVolumeFrame({} as never)
+    map.fire('render', {})
+    expect(readAgain()).toBe(3)
+
+    // Terrain turned on moves the volume's floor.
+    let terrain: unknown = null
+    Object.assign(map, {
+      setTerrain: (spec: unknown) => {
+        terrain = spec
+      },
+      getTerrain: () => terrain,
+    })
+    layer.setTerrainExaggeration = vi.fn()
+    renderer.toggleTerrain(true)
+    map.fire('render', {})
+    expect(readAgain()).toBe(4)
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('puts a center reading away when the volume it was read again from no longer draws', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    keyMove(map)
+    map.fire('render', {})
+    layer.volumeState = () => 'failed'
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    map.fire('render', {})
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+  })
+
+  it('reads nothing again under a pointer reading, or once a move has taken the center away', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    // A view change, then a tour's flight before the frame.
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    otherMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a pointer reading when the volume is drawn differently, as before', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    map.fire('mousemove', at(100, 50))
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('takes the mark away with the handlers', () => {
+    const { map, renderer } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    renderer.clearLatLngCallbacks()
+    expect(mark(map)?.hidden).toBe(true)
+    // And the keyboard's listeners: Enter reads nothing now.
+    press(map, 'keydown', 'Enter')
+    expect(mark(map)?.hidden).toBe(true)
   })
 
   it('asks nothing of the layer with no volume shown', () => {

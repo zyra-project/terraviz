@@ -45,7 +45,7 @@ import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, opacityGain, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatReadout, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, opacityGain, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
@@ -209,6 +209,9 @@ const EARTH_TEXTURE_WEIGHT = 0.8
 const CLOUD_TEXTURE_WEIGHT = 0.2
 const LOADING_BASE_PROGRESS = 20
 const LOADING_TEXTURE_RANGE = 70
+/** How long a keyboard reading of the 3D layer waits before it is said,
+ *  so only the last of a run of taps is (`bindLatLngReadout`). */
+const READOUT_SAY_DELAY_MS = 400
 const LOADING_HIDE_DELAY_MS = 300
 
 /**
@@ -4265,12 +4268,21 @@ class InteractiveSphere {
   /** The panel whose pointer the lat/lng display follows. */
   private latLngRenderer: MapRenderer | null = null
 
+  /** A keyboard reading waiting to be said (`bindLatLngReadout`). */
+  private readoutSayTimer: ReturnType<typeof setTimeout> | null = null
+
   /**
    * Bind the lat/lng display to the primary panel's pointer: its
    * coordinates, and what the data says there. Over a volume, the voxel
    * the pointer is on (its place, height and value), or that the 3D
    * value could not be read; otherwise a data-encoded dataset can say
    * what the value is, and everything else reports coordinates only.
+   * Over a volume a keyboard move (or Enter on the globe) reads the
+   * center of the view instead (`MapRenderer.setLatLngCallbacks`), and
+   * that reading is said once through the page's announcer, in words,
+   * since the strip is hidden from assistive technology, which would
+   * otherwise hear every pointer move. Cleared, the strip keeps no text
+   * or tags, so nothing reads a reading nobody sees.
    *
    * Called again on promotion, since a volume shown on the new primary
    * would otherwise get no readout, and the demoted panel's pointer
@@ -4282,32 +4294,64 @@ class InteractiveSphere {
     this.latLngRenderer?.clearLatLngCallbacks()
     this.latLngRenderer = null
     const latlngEl = document.getElementById('latlng-display')
-    latlngEl?.classList.add('hidden')
+    const hush = () => {
+      if (this.readoutSayTimer) clearTimeout(this.readoutSayTimer)
+      this.readoutSayTimer = null
+    }
+    // Said a moment after the reading, and only the last of a run: a
+    // reading takes seconds to say, and a screen reader queues polite
+    // announcements, so quick taps would leave a queue of places the
+    // view has already left.
+    let toSay = ''
+    const say = (text: string) => {
+      hush()
+      toSay = text
+      this.readoutSayTimer = setTimeout(() => {
+        this.readoutSayTimer = null
+        announcePolite(toSay)
+      }, READOUT_SAY_DELAY_MS)
+    }
+    // The same place read again for a new picture (a timestep, the
+    // view, the terrain): a reading still waiting says the newest, as
+    // the strip does, and nothing new is said. Playing, timesteps come
+    // faster than the wait, and each would otherwise put the reading
+    // off again, or say one every step.
+    const sayAgain = (text: string) => {
+      if (this.readoutSayTimer) toSay = text
+    }
+    const clear = () => {
+      hush()
+      if (!latlngEl) return
+      latlngEl.classList.add('hidden')
+      latlngEl.textContent = ''
+      delete latlngEl.dataset.readAt
+      delete latlngEl.dataset.reading
+    }
+    clear()
     const renderer = this.viewports.getPrimary()
     if (!latlngEl || !renderer) return
     this.latLngRenderer = renderer
     renderer.setLatLngCallbacks(
-      (lat, lng, volume) => {
+      (lat, lng, volume, at, again) => {
         latlngEl.classList.remove('hidden')
-        // No coordinates for a volume that could not be read: the
-        // surface point under the pointer is not where the smoke is.
-        if (volume === 'unread') {
-          latlngEl.textContent = formatVolumeUnread()
-          return
-        }
-        const ns = lat >= 0 ? 'N' : 'S'
-        const ew = lng >= 0 ? 'E' : 'W'
-        const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-        if (volume) {
-          latlngEl.textContent = formatVolumeReading(volume, coords)
-          return
-        }
-        const reading = renderer.probeValueAt(lat, lng)
-        latlngEl.textContent = reading ? `${coords} · ${formatProbeReading(reading)}` : coords
+        const readout = formatReadout(lat, lng, volume, at, (la, ln) => {
+          const reading = renderer.probeValueAt(la, ln)
+          return reading ? formatProbeReading(reading) : null
+        })
+        latlngEl.textContent = readout.text
+        // What the strip shows, for Orbit's picture of the screen
+        // (`captureViewContext`): where the reading was taken, and what
+        // it says of the 3D layer.
+        latlngEl.dataset.readAt = at ?? 'pointer'
+        latlngEl.dataset.reading = readout.kind
+        // The strip is hidden from assistive technology, which would
+        // hear every pointer move; a keyboard reading is said once, in
+        // words rather than the strip's symbols.
+        if (at !== 'center') hush()
+        else if (again) sayAgain(readout.spoken)
+        else say(readout.spoken)
       },
-      () => {
-        latlngEl.classList.add('hidden')
-      }
+      clear
     )
   }
 

@@ -211,7 +211,7 @@ describe('dataset form: the 3D volume section', () => {
       .toMatch(/units \(ug kg-1\) are per mass or per amount of air/)
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(false)
-    expect(items['3D volume colour scale']).toBe(false)
+    expect(items['3D volume color scale']).toBe(false)
   })
 
   it('names what the dataset must change to carry the volume', async () => {
@@ -275,7 +275,7 @@ describe('dataset form: the 3D volume section', () => {
     expect(listed[1].getAttribute('lang')).toBe('en')
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(true)
-    expect(items['3D volume colour scale']).toBe(true)
+    expect(items['3D volume color scale']).toBe(true)
     expect(items['3D volume atlas and codec']).toBe(true)
     expect(items['3D volume fits the dataset']).toBe(true)
     expect(items["3D volume passes the node's check"]).toBe(false)

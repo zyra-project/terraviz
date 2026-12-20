@@ -8,6 +8,7 @@ import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
 import { steppedVolumeView, VOLUME_HEIGHT_STOPS, VOLUME_OPACITY_STOPS } from '../services/vrVolumeStrip'
 import {
   closeVolumeControls,
+  formatReadout,
   formatVolumeLevel,
   formatVolumeReading,
   formatVolumeUnread,
@@ -606,6 +607,60 @@ describe('the readout over a volume', () => {
 
   it('says when a volume is drawn but could not be read, with no place', () => {
     expect(formatVolumeUnread()).toBe('3D value not available here')
+  })
+
+  describe('the strip', () => {
+    const none = () => null
+    const voxel = { heightM: 2500, approximate: false, reading }
+    /** The strip's text with its bidi isolates taken out. */
+    const shown = (r: { text: string }) => r.text.replace(/[\u2068\u2069]/g, '')
+
+    it('gives the pointer\u2019s place and, over a volume, the voxel', () => {
+      expect(shown(formatReadout(38.2, -97.5, voxel, 'pointer', none))).toBe('38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+      expect(shown(formatReadout(-12.04, 140, null, undefined, () => '3 mm'))).toBe('12.0° S, 140.0° E · 3 mm')
+      expect(shown(formatReadout(1, 2, null, 'pointer', none))).toBe('1.0° N, 2.0° E')
+      expect(shown(formatReadout(NaN, NaN, 'unread', 'pointer', none))).toBe('3D value not available here')
+    })
+
+    it('isolates the place and the value, so a right-to-left sentence keeps their order', () => {
+      expect(formatReadout(38.2, -97.5, voxel, 'pointer', none).text)
+        .toBe('\u206838.2° N, 97.5° W\u2069 · 2.5 km above ground · \u206842 ug m-3\u2069')
+      expect(formatReadout(1, 2, null, 'pointer', () => '3 mm').text).toBe('\u20681.0° N, 2.0° E\u2069 · \u20683 mm\u2069')
+    })
+
+    it('says which kind of reading it is, for the strip\u2019s tag', () => {
+      expect(formatReadout(38.2, -97.5, voxel, 'pointer', none).kind).toBe('volume')
+      expect(formatReadout(38.2, -97.5, voxel, 'center', none).kind).toBe('volume')
+      expect(formatReadout(NaN, NaN, 'unread', 'pointer', none).kind).toBe('unread')
+      expect(formatReadout(NaN, NaN, 'unread', 'center', none).kind).toBe('unread')
+      expect(formatReadout(27.7, -97, null, 'center', none).kind).toBe('none-visible')
+      expect(formatReadout(27.7, -97, null, 'pointer', none).kind).toBe('surface')
+      expect(formatReadout(27.7, -97, null, undefined, () => '3 mm').kind).toBe('surface')
+    })
+
+    it('says a keyboard reading was taken at the center of the view', () => {
+      expect(shown(formatReadout(38.2, -97.5, voxel, 'center', none)))
+        .toBe('Center of the view: 38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+      expect(shown(formatReadout(NaN, NaN, 'unread', 'center', none))).toBe('Center of the view: 3D value not available here')
+    })
+
+    it('says nothing of the 3D layer shows at the center, and why it may not, not a value of the 2D map', () => {
+      expect(shown(formatReadout(27.7, -97, null, 'center', () => '3 mm')))
+        .toBe('Center of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (too faint to show, or outside the layer)')
+      // A pointer off the layer reads the surface as before, unremarked.
+      expect(shown(formatReadout(27.7, -97, null, 'pointer', none))).toBe('27.7° N, 97.0° W')
+    })
+
+    it('words a keyboard reading for a screen reader: degrees and directions, commas, no isolates', () => {
+      expect(formatReadout(38.2, -97.5, voxel, 'center', none).spoken)
+        .toBe('Center of the view: 38.2 degrees north, 97.5 degrees west, 2.5 km above ground, 42 ug m-3')
+      expect(formatReadout(-12.04, 140, null, 'center', none).spoken)
+        .toBe('Center of the view: 12.0 degrees south, 140.0 degrees east. 3D layer: nothing visible on this line of sight. Anything there is too faint to show, or the line misses the layer.')
+      expect(formatReadout(NaN, NaN, 'unread', 'center', none).spoken).toBe('Center of the view: 3D value not available here')
+      for (const r of [formatReadout(38.2, -97.5, voxel, 'center', none), formatReadout(1, 2, null, 'pointer', () => '3 mm')]) {
+        expect(r.spoken).not.toMatch(/[\u2066-\u2069]/)
+      }
+    })
   })
 
   it('gives the height alone, as the headset shows it under the value', () => {
