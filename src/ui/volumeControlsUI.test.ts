@@ -8,6 +8,7 @@ import { DEFAULT_DISPLAY } from '../services/colorScaleDisplay'
 import { steppedVolumeView, VOLUME_HEIGHT_STOPS, VOLUME_OPACITY_STOPS } from '../services/vrVolumeStrip'
 import {
   closeVolumeControls,
+  formatReadout,
   formatVolumeLevel,
   formatVolumeReading,
   formatVolumeUnread,
@@ -606,6 +607,31 @@ describe('the readout over a volume', () => {
 
   it('says when a volume is drawn but could not be read, with no place', () => {
     expect(formatVolumeUnread()).toBe('3D value not available here')
+  })
+
+  describe('the strip', () => {
+    const none = () => null
+    const voxel = { heightM: 2500, approximate: false, reading }
+
+    it('gives the pointer\u2019s place and, over a volume, the voxel', () => {
+      expect(formatReadout(38.2, -97.5, voxel, 'pointer', none)).toBe('38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+      expect(formatReadout(-12.04, 140, null, undefined, () => '3 mm')).toBe('12.0° S, 140.0° E · 3 mm')
+      expect(formatReadout(1, 2, null, 'pointer', none)).toBe('1.0° N, 2.0° E')
+      expect(formatReadout(NaN, NaN, 'unread', 'pointer', none)).toBe('3D value not available here')
+    })
+
+    it('says a keyboard reading was taken at the centre of the view', () => {
+      expect(formatReadout(38.2, -97.5, voxel, 'centre', none))
+        .toBe('Centre of view: 38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+      expect(formatReadout(NaN, NaN, 'unread', 'centre', none)).toBe('Centre of view: 3D value not available here')
+    })
+
+    it('says the 3D layer shows nothing at the centre, rather than naming only a place', () => {
+      expect(formatReadout(27.7, -97, null, 'centre', none))
+        .toBe('Centre of view: 27.7° N, 97.0° W · nothing in the 3D layer shows here')
+      // A pointer off the layer reads the surface as before, unremarked.
+      expect(formatReadout(27.7, -97, null, 'pointer', none)).toBe('27.7° N, 97.0° W')
+    })
   })
 
   it('gives the height alone, as the headset shows it under the value', () => {

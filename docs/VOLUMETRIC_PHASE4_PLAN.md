@@ -1065,6 +1065,56 @@ Part 6's "Not yet", all client-side, so none of it waits on the wire:
 **Gate:** the 508 specialist finds no blocking item, and the
 Scientific Visualization Reviewer accepts the wording.
 
+Split in the build, not by a person: **4e-1** the keyboard reading,
+the strip's room and what Orbit is told (the items that change how a
+reading is reached and where it shows); **4e-2** the wording
+(saturation, the transparent band, the quantisation step, the held
+level, the chip's hedge, the dependence on the drawing); **4e-3** the
+readback that does not stall playback, which wants a native atlas to
+measure against.
+
+#### As built (4e-1)
+
+- **A keyboard reads the centre of the view.** Over a volume, a move
+  the arrow or zoom keys made reads the centre of the canvas once the
+  camera is still after the last key (a held key reads where it stops,
+  not at every repeat), through the same march as a pointer, and the
+  strip shows it as "Centre of view: …". The strip is hidden from
+  assistive technology, which would hear every pointer move, so the
+  reading is said once through the page's announcer. Where the 3D
+  layer shows nothing at the centre the reading says so ("… · nothing
+  in the 3D layer shows here"), and a centre beside the globe is said
+  in a sentence, so a key never goes unanswered. A ring marks the spot
+  read until the pointer moves, or a wheel or drag move ends, when the
+  pointer is where the person looks again. Only over a volume: a 2D
+  dataset's values already reach the keyboard through Analyze and
+  Orbit's tools, neither of which reads a volume. Driven end to end on
+  the dev fixture in headless Chromium: Arrow Down on the focused
+  canvas put the reading in the strip and the announcer, and the mark
+  at the canvas centre, at 1280, 700 and 390 px and with `lang=ar`.
+- **The strip's room.** Its style moved out of the markup into
+  `playback.css`, with `inset-inline-start` in place of `left`, and so
+  did the home button's side (inline), which `.viewport-indicator`
+  already assumed was logical; a right-to-left page now mirrors the top
+  row, strip with home button and time label with help, instead of
+  laying the strip over the time label at every width. Above 768 px it
+  wraps inside the room the time label leaves (a 21rem reserve); at
+  768 px and below it takes the row under the top controls, full width.
+  Measured with a 3D reading of 62 characters and a time label of
+  "Dec 20, 2026, 06:00 PM" from 390 to 1280 px, both directions: no
+  overlap with the time label, the home button or the help trigger.
+- **What Orbit is told.** The vision prefix copied the strip under
+  "Globe center", which was wrong for a pointer's place before a volume
+  and then carried a voxel's height and value. It now says "Readout
+  under the visitor's pointer" or, after a keyboard move, "Readout at
+  the centre of the view", from tags `main.ts` puts on the strip; skips
+  a hidden strip, whose text is a reading nobody sees; and over a 3D
+  layer adds that the reading is one cell at the most visible point
+  along the line of sight, not the total through the air, the maximum,
+  or how high anything in the layer reaches. The system prompt's
+  `Globe center` line, built from the camera, is the globe's centre and
+  stays. The prompt's rules on stating numbers are unchanged.
+
 ### 4f — first dataset
 
 HRRR smoke over CONUS, on the node, opened from the catalog. Before it

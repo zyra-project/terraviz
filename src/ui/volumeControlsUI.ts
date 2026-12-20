@@ -146,6 +146,43 @@ export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximat
 }
 
 /**
+ * What the readout strip says (`main.ts`): the place and, over a volume,
+ * the voxel's height and value (`formatVolumeReading`); `'unread'`
+ * without a place (`formatVolumeUnread`); otherwise the place and what
+ * the 2D data says there, which `surfaceValue` words or leaves out.
+ *
+ * A keyboard reading, taken at the centre of the view (`at` is
+ * `'centre'`), says so first, since a screen reader hears it with
+ * nothing on screen to point at; and where the 3D layer shows nothing
+ * there it says that too, or a reading over a volume that names only a
+ * place would not say why it has no value.
+ */
+export function formatReadout(
+  lat: number,
+  lng: number,
+  volume: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'> | 'unread' | null | undefined,
+  at: 'pointer' | 'centre' | undefined,
+  surfaceValue: (lat: number, lng: number) => string | null,
+): string {
+  let text: string
+  if (volume === 'unread') {
+    text = formatVolumeUnread()
+  } else {
+    const ns = lat >= 0 ? 'N' : 'S'
+    const ew = lng >= 0 ? 'E' : 'W'
+    const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
+    if (volume) {
+      text = formatVolumeReading(volume, coords)
+    } else {
+      const value = surfaceValue(lat, lng)
+      text = value ? `${coords} · ${value}` : coords
+      if (at === 'centre') text = t('volume.readout.nothingShown', { place: text })
+    }
+  }
+  return at === 'centre' ? t('volume.readout.atCentre', { reading: text }) : text
+}
+
+/**
  * The readout where a volume is drawn but its value could not be read
  * (`VolumeReadout`'s `'unread'`). Without coordinates: the surface
  * point under the pointer is not where the smoke being pointed at is.

@@ -61,6 +61,29 @@ export const isLocalDev = typeof window !== 'undefined'
  * (coordinates, time label, dataset title, playback state, etc.)
  * so the LLM gets the full picture.
  */
+/**
+ * The readout strip as Orbit's picture of the screen gets it
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6, "What Orbit is told"). The
+ * label says where the reading was taken, from the strip's own tag
+ * (`main.ts`). Over a 3D layer it is one cell, at the most visible
+ * point along the line of sight, and the label says so, since the
+ * reading is not the column's total, its maximum, or how high anything
+ * in the layer reaches.
+ */
+function readoutStripContext(): string {
+  const el = document.getElementById('latlng-display')
+  if (!el || el.classList.contains('hidden')) return ''
+  const text = el.textContent?.trim()
+  if (!text) return ''
+  const where = el.dataset.readAt === 'centre'
+    ? 'Readout at the centre of the view, after the visitor moved the globe with the keyboard'
+    : "Readout under the visitor's pointer"
+  const what = el.dataset.reading === 'volume'
+    ? ' (one cell of the 3D layer, at the most visible point along the line of sight; not the total through the air, the maximum, or how high anything in the layer reaches)'
+    : ''
+  return `${where}${what}: ${text}`
+}
+
 export function captureViewContext(): string {
   const parts: string[] = []
 
@@ -71,12 +94,12 @@ export function captureViewContext(): string {
     parts.push(`Dataset loaded: ${titleText}`)
   }
 
-  // Lat/lon coordinates shown on the globe overlay
-  const coordEl = document.getElementById('latlng-display')
-  const coordText = coordEl?.textContent?.trim()
-  if (coordText) {
-    parts.push(`Globe center: ${coordText}`)
-  }
+  // The readout strip: where the visitor last pointed (or, after a key
+  // moved the globe, the centre of the view) and what the data says
+  // there. Not the globe's centre, which it was once labelled, and not
+  // while hidden, when its text is a reading nobody sees any more.
+  const readout = readoutStripContext()
+  if (readout) parts.push(readout)
 
   const timeLabelEl = document.getElementById('time-label')
   if (timeLabelEl && !timeLabelEl.classList.contains('hidden')) {

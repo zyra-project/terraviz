@@ -190,6 +190,10 @@ export function cameraSyncEventFor(source?: object): object {
  * introduced when the second renderer mounts. */
 export type MapRendererProjection = 'globe' | 'mercator'
 
+/** Where a readout was taken: under the pointer, or at the centre of
+ *  the view after a keyboard move (`setLatLngCallbacks`). */
+export type ReadoutPlace = 'pointer' | 'centre'
+
 /**
  * Style factory. The base style is shared between the two projections;
  * only the `projection.type` differs. Keeping a single factory avoids
@@ -1470,10 +1474,22 @@ export class MapRenderer implements GlobeRenderer {
    * so the last pointer event's `pointerType` says where they came from
    * (`firesTouchEvents` before any has been seen). Only a finger moving
    * the camera holds a read back; a tap during an ease reads at once.
+   *
+   * **A keyboard reads the centre of the view** (WCAG 2.1.1,
+   * `docs/VOLUMETRIC_DATA_PLAN.md` Part 6). Over a volume, once a move
+   * the arrow or zoom keys made comes to rest, the centre of the canvas
+   * is read as a pointer there would be, and the fourth argument is
+   * `'centre'` (`onClear('centre')` when the centre is off the globe),
+   * so the owner can say it once. Read on the frame painted after the
+   * last `moveend` with the camera still, so a held key reads where it
+   * stops rather than at every repeat. A mark at the centre shows where
+   * that reading was taken, until the pointer moves or another kind of
+   * move ends. Only over a volume: a 2D dataset's values reach the
+   * keyboard through Analyze and Orbit's tools, which read no volume.
    */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number, volume?: VolumeReadout) => void,
-    onClear: () => void
+    onUpdate: (lat: number, lng: number, volume?: VolumeReadout, at?: ReadoutPlace) => void,
+    onClear: (at?: ReadoutPlace) => void
   ): void {
     const map = this.map
     if (!map) return
@@ -1482,6 +1498,10 @@ export class MapRenderer implements GlobeRenderer {
     let rest: { x: number; y: number; touch: boolean } | null = null
     /** A camera move ended and its last frame is not painted yet. */
     let due = false
+    /** That move was the keyboard's: read the centre of the view. */
+    let keyDue = false
+    /** Where the reading being taken is: set by `readAt`. */
+    let place: ReadoutPlace = 'pointer'
     /** The kind of pointer last pressed or moved over the canvas
      *  (`mouse`, `pen`, `touch`). Pointer events come before a touch's
      *  own and are not repeated for the mouse events after a tap. */
@@ -1505,46 +1525,75 @@ export class MapRenderer implements GlobeRenderer {
       // A volume first, and off the globe too: a column can rise past the
       // limb, and over a volume the surface point under the pointer lies
       // behind what the pointer is on (`probeVolumeAt`).
+      const at = place
       const volume = this.probeVolumeAt(e.point)
       if (volume === 'unread') {
-        onUpdate(NaN, NaN, 'unread')
+        onUpdate(NaN, NaN, 'unread', at)
         return
       }
       if (volume) {
-        onUpdate(volume.lat, volume.lon, volume)
+        onUpdate(volume.lat, volume.lon, volume, at)
         return
       }
       if (!this.isPointerOnGlobe(e)) {
-        onClear()
+        onClear(at)
         return
       }
-      onUpdate(e.lngLat.lat, e.lngLat.lng, null)
+      onUpdate(e.lngLat.lat, e.lngLat.lng, null, at)
+    }
+    const readAt = (e: { point: { x: number; y: number }; lngLat: maplibregl.LngLat }, where: ReadoutPlace) => {
+      place = where
+      this.showCentreMark(where === 'centre')
+      read(e)
     }
     const move = (e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
       rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
+      this.showCentreMark(false)
       if (this.volume && e.type === 'touchmove' && map.isMoving()) return
-      read(e)
+      readAt(e, 'pointer')
     }
     const released = (e: maplibregl.MapMouseEvent) => {
       rest = { x: e.point.x, y: e.point.y, touch: byFinger(e) }
     }
-    const settled = () => {
+    const settled = (e?: { originalEvent?: unknown }) => {
       // MapLibre asks for a frame on every `moveend` (its own listener,
       // registered first), `stop()`'s included.
       due = true
+      // The arrow and zoom keys' eases carry their event; so do a wheel's
+      // and a drag's, which mean the pointer again. A move with no event
+      // (a sibling's lockstep, auto-rotation, a tour) leaves it as it was.
+      const cause = e?.originalEvent
+      if (typeof KeyboardEvent !== 'undefined' && cause instanceof KeyboardEvent) keyDue = true
+      else if (cause) {
+        keyDue = false
+        this.showCentreMark(false)
+      }
     }
     const painted = () => {
       if (!due) return
+      if (keyDue) {
+        // A held key starts the next ease before this frame: wait for
+        // the one painted after the last, with the camera still.
+        if (map.isMoving()) return
+        due = false
+        keyDue = false
+        if (!this.volume) return
+        const canvas = map.getCanvas()
+        const point = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }
+        readAt({ point, lngLat: map.unproject([point.x, point.y]) }, 'centre')
+        return
+      }
       due = false
       const at = rest
       // Forgotten whether or not a volume shows now, or the next one
       // would be read once where a finger lifted before it appeared.
       if (at?.touch) rest = null
       if (!at || !this.volume) return
-      read({ point: at, lngLat: map.unproject([at.x, at.y]) })
+      readAt({ point: at, lngLat: map.unproject([at.x, at.y]) }, 'pointer')
     }
     const out = () => {
       rest = null
+      this.showCentreMark(false)
       onClear()
     }
     map.on('mousemove', move)
@@ -1556,6 +1605,7 @@ export class MapRenderer implements GlobeRenderer {
     map.on('moveend', settled)
     map.on('render', painted)
     this.latLngUnsubscribe = () => {
+      this.showCentreMark(false)
       map.off('mousemove', move)
       map.off('touchmove', move)
       container.removeEventListener('pointerdown', sawPointer, { capture: true })
@@ -1933,6 +1983,27 @@ export class MapRenderer implements GlobeRenderer {
     this.latLngUnsubscribe = null
   }
 
+  /** The mark at the centre of the view while a keyboard reading taken
+   *  there is the one shown. Hidden from assistive technology, which
+   *  hears the reading itself; made on first use. */
+  private centreMark: HTMLElement | null = null
+  private showCentreMark(shown: boolean): void {
+    if (!shown) {
+      if (this.centreMark) this.centreMark.hidden = true
+      return
+    }
+    const container = (this.map as { getContainer?: () => HTMLElement } | null)?.getContainer?.()
+    if (!container) return
+    if (!this.centreMark) {
+      const mark = document.createElement('div')
+      mark.className = 'volume-centre-mark'
+      mark.setAttribute('aria-hidden', 'true')
+      this.centreMark = mark
+    }
+    if (this.centreMark.parentElement !== container) container.appendChild(this.centreMark)
+    this.centreMark.hidden = false
+  }
+
   /**
    * Whether the pointer is actually over the globe.
    *
@@ -2209,6 +2280,8 @@ export class MapRenderer implements GlobeRenderer {
   setVolume(spec: VolumeSpec | null, view?: VolumeView, onState?: (state: VolumeState) => void): void {
     this.volume = spec ? { spec, view: { ...(view ?? volumeViewFor(spec.layout)) } } : null
     this.pendingVolumeFrame = null
+    // A keyboard reading taken at the centre was of the last volume.
+    this.showCentreMark(false)
     // A readout that failed on the last volume says nothing of this one.
     this.volumePickFailed = false
     // The last volume's listener hears nothing of this one, not even
@@ -2507,6 +2580,8 @@ export class MapRenderer implements GlobeRenderer {
     this.stopAutoRotate()
     for (const el of this.keyHints) el.remove()
     this.keyHints = []
+    this.centreMark?.remove()
+    this.centreMark = null
     // A panel can be torn down (a 4→1 layout change) before the style
     // ever settles, and a pending deadline would then build layers on a
     // removed map.

@@ -59,6 +59,7 @@ function fakeMap(): FakeMap {
     getCanvas: () => ({ clientWidth: 400, clientHeight: 200 }),
     container,
     getCanvasContainer: () => container,
+    getContainer: () => container,
     moving: false,
     isMoving(this: FakeMap) {
       return this.moving
@@ -94,12 +95,12 @@ describe('setLatLngCallbacks', () => {
     rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
 
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null, 'pointer')
 
     // A finger drag has to read out too — it is the only way to probe
     // a value on a phone.
     map.fire('touchmove', at(-5, 40))
-    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5, null)
+    expect(onUpdate).toHaveBeenNthCalledWith(2, 40, -5, null, 'pointer')
   })
 
   it('clears when the cursor leaves the canvas or the sphere', () => {
@@ -165,7 +166,7 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'pointer')
   })
 
   it('reports a voxel off the globe, where a column rises past the limb', () => {
@@ -175,7 +176,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, onClear)
     // A corner of the canvas, beside the sphere.
     map.fire('mousemove', { lngLat: { lng: 12, lat: 34 }, point: { x: 395, y: 5 } })
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'pointer')
     expect(onClear).not.toHaveBeenCalled()
   })
 
@@ -198,7 +199,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
     expect(onUpdate).toHaveBeenCalledTimes(1)
-    expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread')
+    expect(onUpdate).toHaveBeenCalledWith(NaN, NaN, 'unread', 'pointer')
   })
 
   /** The end of a camera move, then the frame MapLibre paints after it. */
@@ -370,7 +371,7 @@ describe('the readout over a volume', () => {
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
-    expect(onUpdate).toHaveBeenCalledWith(34, 12, null)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null, 'pointer')
   })
 
   it('reads a readout that throws as unread, and says so once a volume', async () => {
@@ -383,8 +384,8 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     map.fire('mousemove', at(12, 34))
     map.fire('mousemove', at(13, 35))
-    expect(onUpdate).toHaveBeenNthCalledWith(1, NaN, NaN, 'unread')
-    expect(onUpdate).toHaveBeenNthCalledWith(2, NaN, NaN, 'unread')
+    expect(onUpdate).toHaveBeenNthCalledWith(1, NaN, NaN, 'unread', 'pointer')
+    expect(onUpdate).toHaveBeenNthCalledWith(2, NaN, NaN, 'unread', 'pointer')
     const warned = () => warn.mock.calls.filter(c => String(c[0]).includes('volume readout')).length
     expect(warned()).toBe(1)
     // The next volume's failure is its own, and is logged.
@@ -396,6 +397,95 @@ describe('the readout over a volume', () => {
     map.fire('mousemove', at(14, 36))
     expect(warned()).toBe(2)
     warn.mockRestore()
+  })
+
+  /** The end of a move the arrow keys made, then the frame after it. */
+  const keyMove = (map: FakeMap, key = 'ArrowLeft') => {
+    map.moving = false
+    map.fire('moveend', { originalEvent: new KeyboardEvent('keydown', { key }) })
+  }
+  const mark = (map: FakeMap) => map.container.querySelector<HTMLElement>('.volume-centre-mark')
+
+  it('reads the centre of the view once a keyboard move is painted, and says where', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.fire('render', {})
+    // The middle of the 400 × 200 canvas.
+    expect(pickVolume).toHaveBeenCalledWith(0, 0)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'centre')
+    expect(mark(map)?.hidden).toBe(false)
+    // Once: later frames of a still camera read nothing more.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads where a held key stops, not at every repeat', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    // The repeat's ease has begun before the frame is painted.
+    map.moving = true
+    map.fire('render', {})
+    map.fire('moveend', { originalEvent: new KeyboardEvent('keydown', { key: 'ArrowLeft' }) })
+    map.fire('render', {})
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.moving = false
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes back to the pointer for a move the pointer made, and takes the mark away', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(100, 50))
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'centre')
+    // A wheel notch: its move carries a wheel event, and the pointer is
+    // where the person is looking again.
+    map.fire('moveend', { originalEvent: new Event('wheel') })
+    expect(mark(map)?.hidden).toBe(true)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(100, 50))
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'pointer')
+  })
+
+  it('takes the mark away when the pointer moves', () => {
+    const { map, renderer } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    expect(mark(map)?.hidden).toBe(false)
+    map.fire('mousemove', at(100, 50))
+    expect(mark(map)?.hidden).toBe(true)
+  })
+
+  it('says the centre is off the globe when nothing is there', () => {
+    // Nothing of the volume at the centre, and the centre beside the
+    // sphere: its unprojected point does not project back to it.
+    const { map, renderer } = withVolume(() => null)
+    map.unproject = () => ({ lng: 999, lat: 999 })
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(onClear).toHaveBeenCalledWith('centre')
+  })
+
+  it('reads nothing at the centre without a volume', () => {
+    const map = fakeMap()
+    const onUpdate = vi.fn()
+    rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(mark(map)).toBeNull()
   })
 
   it('asks nothing of the layer with no volume shown', () => {

@@ -1539,10 +1539,28 @@ describe('captureViewContext', () => {
     expect(ctx).toContain('Dataset loaded: Sea Surface Temperature')
   })
 
-  it('captures lat/lon coordinates', () => {
+  it('captures the readout strip as the pointer\u2019s reading, not the globe\u2019s centre', () => {
     document.body.innerHTML = '<div id="latlng-display">5.1° N, 139.9° E</div>'
     const ctx = captureViewContext()
-    expect(ctx).toContain('Globe center: 5.1° N, 139.9° E')
+    expect(ctx).toContain("Readout under the visitor's pointer: 5.1° N, 139.9° E")
+    expect(ctx).not.toContain('Globe center')
+  })
+
+  it('leaves out a hidden strip, whose text is a reading nobody sees', () => {
+    document.body.innerHTML = '<div id="latlng-display" class="hidden">5.1° N, 139.9° E</div>'
+    expect(captureViewContext()).not.toContain('5.1° N')
+  })
+
+  it('says a keyboard reading was taken at the centre of the view', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="surface">Centre of view: 5.1° N, 139.9° E</div>'
+    expect(captureViewContext()).toContain('Readout at the centre of the view, after the visitor moved the globe with the keyboard: Centre of view: 5.1° N, 139.9° E')
+  })
+
+  it('says a 3D layer\u2019s reading is one cell, not how high anything reaches', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-read-at="pointer" data-reading="volume">38.2° N, 97.5° W · 2.5 km above ground · 42 µg m-3</div>'
+    const ctx = captureViewContext()
+    expect(ctx).toContain("Readout under the visitor's pointer (one cell of the 3D layer, at the most visible point along the line of sight;")
+    expect(ctx).toContain('not the total through the air, the maximum, or how high anything in the layer reaches): 38.2° N')
   })
 
   it('combines all context fields', () => {
@@ -1554,7 +1572,7 @@ describe('captureViewContext', () => {
     `
     const ctx = captureViewContext()
     expect(ctx).toContain('Dataset loaded: Atmospheric Chemistry')
-    expect(ctx).toContain('Globe center: 9.5° N, 137.7° E')
+    expect(ctx).toContain("Readout under the visitor's pointer: 9.5° N, 137.7° E")
     expect(ctx).toContain('Time shown: Aug 17, 2006')
     expect(ctx).toContain('Playback: playing')
     expect(ctx).toMatch(/\.$/)

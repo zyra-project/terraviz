@@ -45,7 +45,7 @@ import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, opacityGain, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatReadout, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, opacityGain, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
@@ -4271,6 +4271,10 @@ class InteractiveSphere {
    * the pointer is on (its place, height and value), or that the 3D
    * value could not be read; otherwise a data-encoded dataset can say
    * what the value is, and everything else reports coordinates only.
+   * Over a volume a keyboard move reads the centre of the view instead
+   * (`MapRenderer.setLatLngCallbacks`), and that reading is said once
+   * through the page's announcer, since the strip is hidden from
+   * assistive technology, which would otherwise hear every pointer move.
    *
    * Called again on promotion, since a volume shown on the new primary
    * would otherwise get no readout, and the demoted panel's pointer
@@ -4287,26 +4291,25 @@ class InteractiveSphere {
     if (!latlngEl || !renderer) return
     this.latLngRenderer = renderer
     renderer.setLatLngCallbacks(
-      (lat, lng, volume) => {
+      (lat, lng, volume, at) => {
         latlngEl.classList.remove('hidden')
-        // No coordinates for a volume that could not be read: the
-        // surface point under the pointer is not where the smoke is.
-        if (volume === 'unread') {
-          latlngEl.textContent = formatVolumeUnread()
-          return
-        }
-        const ns = lat >= 0 ? 'N' : 'S'
-        const ew = lng >= 0 ? 'E' : 'W'
-        const coords = `${Math.abs(lat).toFixed(1)}° ${ns}, ${Math.abs(lng).toFixed(1)}° ${ew}`
-        if (volume) {
-          latlngEl.textContent = formatVolumeReading(volume, coords)
-          return
-        }
-        const reading = renderer.probeValueAt(lat, lng)
-        latlngEl.textContent = reading ? `${coords} · ${formatProbeReading(reading)}` : coords
+        const text = formatReadout(lat, lng, volume, at, (la, ln) => {
+          const reading = renderer.probeValueAt(la, ln)
+          return reading ? formatProbeReading(reading) : null
+        })
+        latlngEl.textContent = text
+        // What the strip shows, for Orbit's picture of the screen
+        // (`captureViewContext`): where the reading was taken, and
+        // whether it is a cell of the 3D layer.
+        latlngEl.dataset.readAt = at ?? 'pointer'
+        latlngEl.dataset.reading = volume ? 'volume' : 'surface'
+        // The strip is hidden from assistive technology, which would
+        // hear every pointer move; a keyboard reading is said once.
+        if (at === 'centre') announcePolite(text)
       },
-      () => {
+      (at) => {
         latlngEl.classList.add('hidden')
+        if (at === 'centre') announcePolite(t('volume.readout.centreOffGlobe'))
       }
     )
   }

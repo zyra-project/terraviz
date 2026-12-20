@@ -45,6 +45,61 @@ body.browse-open #time-label {
     inset-inline-end: calc(0.75rem * var(--ui-scale));
 }
 
+/* The pointer readout strip, beside the home button. Its side is
+   logical, as the time label's is, so a right-to-left page mirrors the
+   pair rather than laying the strip over the time label at every width.
+   A 3D layer's reading is half as long again as a 2D one, so the strip
+   wraps inside the room the time label leaves rather than running
+   under it, and at 768 px and below, where that room is too narrow
+   for a reading, it takes the row under the top controls. */
+#latlng-display {
+    position: absolute;
+    top: 0.75rem;
+    inset-inline-start: 6.5rem;
+    max-width: calc(100% - 6.5rem - 21rem);
+    box-sizing: border-box;
+    font-size: 0.72rem;
+    letter-spacing: 0.03em;
+    line-height: 1.35;
+    padding: 0.4rem 0.7rem;
+    background: var(--glass-bg-light);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--white-o08);
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+@media (max-width: 768px) {
+    #latlng-display {
+        top: calc(0.75rem + max(36px, calc(2.75rem * var(--ui-scale))) + 0.5rem);
+        inset-inline-start: 0.75rem;
+        max-width: calc(100% - 1.5rem);
+    }
+}
+
+/* Where a keyboard reading of a 3D layer was taken: the centre of the
+   view (`MapRenderer.setLatLngCallbacks`). A ring with a gap at its
+   centre, so the spot read stays visible; dark-edged so it shows over
+   bright smoke and dark space alike. */
+.volume-centre-mark {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 22px;
+    height: 22px;
+    transform: translate(-50%, -50%);
+    box-sizing: border-box;
+    border: 2px solid var(--color-text);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+    z-index: 4;
+}
+.volume-centre-mark[hidden] {
+    display: none;
+}
+
 #home-btn:hover {
     background: var(--white-o10) !important;
     color: var(--color-text) !important;

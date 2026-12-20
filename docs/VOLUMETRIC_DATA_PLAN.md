@@ -2313,7 +2313,10 @@ layers, a level read in two places included, and the readout against
 `pickVolumeRay` over the frame's own texels, a lifted floor included,
 with fourteen deliberate faults between them.
 
-**Not yet, and owed before a volume is published (Phase 4):**
+**Not yet, and owed before a volume is published (Phase 4):** (the
+keyboard reading, the strip's room and what Orbit is told are built in
+4e-1, [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-1);
+the rest is 4e-2 and 4e-3)
 
 - **A keyboard way to read a volume** (WCAG 2.1.1). Today only a
   pointer reads one; Analyze and Orbit's `probe_value` reach a 2D
