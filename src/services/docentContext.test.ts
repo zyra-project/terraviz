@@ -807,8 +807,12 @@ describe('the 3D volume in the view context', () => {
     const ctx = buildViewContextSection(view(smoke))
     expect(ctx).toContain('Do not say how high or deep anything in the layer reaches')
     expect(ctx).toContain('no tool reads values or heights from the 3D layer')
-    // A value measured on the 2D map before the reveal stays the map's.
-    expect(ctx).toContain('came from the 2D map the layer replaced')
+    // An earlier reading was a 2D map's, and history outlives a change
+    // of dataset, so it keeps its own dataset and time rather than
+    // being handed to this layer's companion.
+    expect(ctx).toContain('was read from a 2D map, never from the 3D layer')
+    expect(ctx).toContain('keep it with the dataset and time it was read from')
+    expect(ctx).not.toContain('the 2D map the layer replaced')
     expect(ctx).toContain('The Earth imagery beneath the layer is not data')
   })
 

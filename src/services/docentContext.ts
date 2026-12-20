@@ -904,7 +904,9 @@ const taller = (factor: number): string => (factor === 1 ? 'at true scale' : `${
  * says so and forbids stating a feature's height or depth: one judged
  * from the picture and divided by the factor would be a number about a
  * forecast field that nothing measured. It also says that a value
- * measured earlier, while the 2D map showed, belongs to that map.
+ * measured earlier was read from a 2D map, and that it stays with the
+ * dataset and time it was read from: chat history outlives a change of
+ * dataset, so an earlier reading may not be this dataset's at all.
  *
  * Every field is a number (the levels' heights are the record's, read
  * by `parseVolumeLayout`; the rest are the app's), checked here, so no
@@ -935,7 +937,7 @@ export function buildVolumeSection(volume: MapViewVolume | undefined): string {
   }
   lines.push(
     '- The Earth imagery beneath the layer is not data; only the layer is.',
-    'Do not say how high or deep anything in the layer reaches, in kilometres or by correcting how tall it looks: no tool reads values or heights from the 3D layer. If asked, give the scale and the levels\' span, and say the 3D layer cannot be measured here; the visitor can point at the layer to read the value and height at one spot. Any value measured earlier in this conversation came from the 2D map the layer replaced, not from any height in the layer, so do not attach it to a height.',
+    'Do not say how high or deep anything in the layer reaches, in kilometres or by correcting how tall it looks: no tool reads values or heights from the 3D layer. If asked, give the scale and the levels\' span, and say the 3D layer cannot be measured here; the visitor can point at the layer to read the value and height at one spot. Any value measured earlier in this conversation was read from a 2D map, never from the 3D layer, and it may be another dataset\'s or another time\'s: keep it with the dataset and time it was read from, and do not attach it to a height in the layer.',
   )
   return `\n## 3D Layer\n${lines.join('\n')}`
 }

@@ -2109,9 +2109,12 @@ async function handleSend(): Promise<void> {
     const screenshot = shouldCaptureVision ? await captureGlobeScreenshot() : null
     const viewContext = shouldCaptureVision ? captureViewContext() : undefined
 
-    // Capture map geographic context for the LLM system prompt (skip in local-only mode)
-    const mapViewContext = config.enabled && config.apiUrl
-      ? callbacks.getMapViewContext?.() ?? undefined
+    // Map geographic context for the LLM system prompt (skip in local-only
+    // mode). Handed over as a getter: `processMessage` reads it beside the
+    // value-tool gate, after its own awaits, so both see the same globe.
+    const turnCallbacks = callbacks
+    const getMapViewContext = config.enabled && config.apiUrl
+      ? () => turnCallbacks.getMapViewContext?.()
       : undefined
 
     const stream = processMessage(
@@ -2122,7 +2125,7 @@ async function handleSend(): Promise<void> {
       config,
       screenshot,
       viewContext,
-      mapViewContext,
+      getMapViewContext,
     )
 
     let firstChunk = true

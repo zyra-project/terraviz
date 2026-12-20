@@ -977,12 +977,17 @@ Clearance Officer):
   in kilometres or by correcting how tall it looks: that would be a
   number about a forecast field judged from a picture. Asked, Orbit
   gives the scale and the span, says the layer cannot be measured here,
-  and can point the visitor at the readout. A value measured earlier,
-  while the 2D map showed, is said to be the map's, so it is not hung
-  on a height. The value tools stay off while a published volume shows:
-  its companion's probe is gone anyway, and the analysis source now
-  also refuses on the same fact the section is built from, so the
-  prompt never offers both. Every field is a number (the levels'
+  and can point the visitor at the readout. A value measured earlier
+  is said to be a 2D map's, kept with the dataset and time it was read
+  from (chat history outlives a change of dataset, so it may not be
+  this one's), and not hung on a height. The value tools stay off
+  while a published volume shows: its companion's probe is gone
+  anyway, and the analysis source now also refuses on the same fact
+  the section is built from, so the prompt never offers both. Both are
+  read at one moment: `processMessage` takes the view context as a
+  getter and reads it beside the gate, after the Q&A load's await, so a
+  layer revealed or failed while a turn starts cannot leave the section
+  and the tools disagreeing (found by Copilot). Every field is a number (the levels'
   heights are the record's, read by `parseVolumeLayout`; the rest the
   app's), checked finite, with a span above 1,000 km or below the
   ground dropping the section, so no text from a record reaches the
