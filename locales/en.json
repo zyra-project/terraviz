@@ -2466,6 +2466,8 @@
   "viewport.panel.streamFailed": "Stopped updating",
   "viewport.panel.timeMismatch": "Showing {date}",
   "viewport.panel.timeMismatchSpoken": "Showing {date}, not the date on the time label",
+  "viewport.panel.volumeFallback": "3D view unavailable. Showing 2D map.",
+  "viewport.panel.volumeFallbackSpoken": "The 3D view could not be shown. Showing the dataset's 2D map instead.",
   "viewport.popup.close": "Close marker label",
   "volume.chip.ariaAdjust": "{label}. Adjust the 3D view.",
   "volume.chip.both": "{heights} · {opacity}",
