@@ -53,7 +53,9 @@ body.browse-open #time-label {
    under it, and at 768 px and below, where that room is too narrow
    for a reading, it takes the row under the top controls. Its text,
    and the room kept for the time label, grow with the UI size, as the
-   time label does. Its text takes its direction from its first word
+   time label does, and so does its start, which clears a panel's
+   number pill in a layout of several globes; it keeps 8rem however
+   little room is left. Its text takes its direction from its first word
    (`unicode-bidi: plaintext`; the place and value are isolated, so a
    sentence in English shown on an Arabic page reads left to right),
    while its side stays the page's: `dir="auto"` would do the first and
@@ -62,8 +64,8 @@ body.browse-open #time-label {
 #latlng-display {
     position: absolute;
     top: calc(0.75rem * var(--ui-scale));
-    inset-inline-start: 6.5rem;
-    max-width: calc(100% - 6.5rem - 21rem * var(--ui-scale));
+    inset-inline-start: calc(6.5rem * var(--ui-scale));
+    max-width: max(8rem, calc(100% - (6.5rem + 21rem) * var(--ui-scale)));
     box-sizing: border-box;
     font-size: calc(0.72rem * var(--ui-scale));
     letter-spacing: 0.03em;

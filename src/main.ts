@@ -209,6 +209,9 @@ const EARTH_TEXTURE_WEIGHT = 0.8
 const CLOUD_TEXTURE_WEIGHT = 0.2
 const LOADING_BASE_PROGRESS = 20
 const LOADING_TEXTURE_RANGE = 70
+/** How long a keyboard reading of the 3D layer waits before it is said,
+ *  so only the last of a run of taps is (`bindLatLngReadout`). */
+const READOUT_SAY_DELAY_MS = 400
 const LOADING_HIDE_DELAY_MS = 300
 
 /**
@@ -4265,6 +4268,9 @@ class InteractiveSphere {
   /** The panel whose pointer the lat/lng display follows. */
   private latLngRenderer: MapRenderer | null = null
 
+  /** A keyboard reading waiting to be said (`bindLatLngReadout`). */
+  private readoutSayTimer: ReturnType<typeof setTimeout> | null = null
+
   /**
    * Bind the lat/lng display to the primary panel's pointer: its
    * coordinates, and what the data says there. Over a volume, the voxel
@@ -4288,7 +4294,23 @@ class InteractiveSphere {
     this.latLngRenderer?.clearLatLngCallbacks()
     this.latLngRenderer = null
     const latlngEl = document.getElementById('latlng-display')
+    const hush = () => {
+      if (this.readoutSayTimer) clearTimeout(this.readoutSayTimer)
+      this.readoutSayTimer = null
+    }
+    // Said a moment after the reading, and only the last of a run: a
+    // reading takes seconds to say, and a screen reader queues polite
+    // announcements, so quick taps would leave a queue of places the
+    // view has already left.
+    const say = (text: string) => {
+      hush()
+      this.readoutSayTimer = setTimeout(() => {
+        this.readoutSayTimer = null
+        announcePolite(text)
+      }, READOUT_SAY_DELAY_MS)
+    }
     const clear = () => {
+      hush()
       if (!latlngEl) return
       latlngEl.classList.add('hidden')
       latlngEl.textContent = ''
@@ -4315,7 +4337,8 @@ class InteractiveSphere {
         // The strip is hidden from assistive technology, which would
         // hear every pointer move; a keyboard reading is said once, in
         // words rather than the strip's symbols.
-        if (at === 'centre') announcePolite(readout.spoken)
+        if (at === 'centre') say(readout.spoken)
+        else hush()
       },
       clear
     )

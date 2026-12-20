@@ -1554,7 +1554,7 @@ describe('captureViewContext', () => {
   it('says a keyboard reading was taken at the centre of the view, after the last keyboard move', () => {
     document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="unread">Centre of the view: 3D value not available here</div>'
     expect(captureViewContext()).toContain(
-      "Readout at the centre of the view, taken after the visitor's last keyboard move: Centre of the view: 3D value not available here",
+      "Readout at the centre of the view, taken after the visitor's last keyboard move or Enter press: Centre of the view: 3D value not available here",
     )
   })
 
@@ -1562,15 +1562,16 @@ describe('captureViewContext', () => {
     document.body.innerHTML = '<div id="latlng-display" data-read-at="pointer" data-reading="volume">38.2° N, 97.5° W · 2.5 km above ground · 42 µg m-3</div>'
     const ctx = captureViewContext()
     expect(ctx).toContain('Last readout, where the visitor last pointed (one cell of the 3D layer, at the most visible point along the line of sight;')
-    expect(ctx).toContain("its place and height are that cell's, so it is not the air at the ground unless it says near the ground;")
-    expect(ctx).toContain('which cell depends on opacity, height stretch and tilt;')
+    // In the strip's own words for the ground, since the strip is translated.
+    expect(ctx).toContain(`its place and height are that cell's, so it is not the air at the ground unless its height reads "near the ground", and its place can differ from the Globe center line;`)
+    expect(ctx).toContain('which cell depends on opacity, vertical exaggeration and tilt;')
     expect(ctx).toContain('not the total through the air, the highest value along it, or how high anything in the layer reaches): 38.2° N')
   })
 
-  it('says the 3D layer drawing nothing on the line of sight is not a reading of zero', () => {
-    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="clear">Centre of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (faint values are not drawn)</div>'
+  it('says the 3D layer showing nothing on the line of sight is not a reading of zero, and why it may show nothing', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="none-visible">Centre of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (too faint to show, or outside the layer)</div>'
     const ctx = captureViewContext()
-    expect(ctx).toContain('(the 3D layer draws nothing visible on this line of sight; not a reading of zero: faint values and places outside the layer are not drawn): Centre of the view')
+    expect(ctx).toContain("(the 3D layer shows nothing on this line of sight: the line misses the layer's area, or what it crosses is drawn too faint to see; not a reading of zero, and it says nothing about the value there): Centre of the view")
   })
 
   it('gives no 3D clause to a reading that could not be taken, or of the surface', () => {

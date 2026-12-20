@@ -71,8 +71,10 @@ const BIDI_ISOLATES = /[\u2066-\u2069]/g
  * visible point along the line of sight, whose place and height are
  * that cell's (not the air at the ground, unless it says so), chosen by
  * how the layer is drawn, and not the column's total, its highest value
- * or how high the layer reaches. Where the layer drew nothing on the
- * line of sight, that is not a reading of zero.
+ * or how high the layer reaches. Where the layer showed nothing on the
+ * line of sight (it missed the layer, or what it crossed was too faint
+ * to see), that is not a reading of zero. The ground's own words come
+ * from the strip's language, since the strip is translated.
  */
 function readoutStripContext(): string {
   const el = document.getElementById('latlng-display')
@@ -80,12 +82,12 @@ function readoutStripContext(): string {
   const text = el.textContent?.replace(BIDI_ISOLATES, '').trim()
   if (!text) return ''
   const where = el.dataset.readAt === 'centre'
-    ? "Readout at the centre of the view, taken after the visitor's last keyboard move"
+    ? "Readout at the centre of the view, taken after the visitor's last keyboard move or Enter press"
     : 'Last readout, where the visitor last pointed'
   const what = el.dataset.reading === 'volume'
-    ? ' (one cell of the 3D layer, at the most visible point along the line of sight; its place and height are that cell\'s, so it is not the air at the ground unless it says near the ground; which cell depends on opacity, height stretch and tilt; not the total through the air, the highest value along it, or how high anything in the layer reaches)'
-    : el.dataset.reading === 'clear'
-      ? ' (the 3D layer draws nothing visible on this line of sight; not a reading of zero: faint values and places outside the layer are not drawn)'
+    ? ` (one cell of the 3D layer, at the most visible point along the line of sight; its place and height are that cell's, so it is not the air at the ground unless its height reads "${t('volume.readout.ground')}", and its place can differ from the Globe center line; which cell depends on opacity, vertical exaggeration and tilt; not the total through the air, the highest value along it, or how high anything in the layer reaches)`
+    : el.dataset.reading === 'none-visible'
+      ? " (the 3D layer shows nothing on this line of sight: the line misses the layer's area, or what it crosses is drawn too faint to see; not a reading of zero, and it says nothing about the value there)"
       : ''
   return `${where}${what}: ${text}`
 }

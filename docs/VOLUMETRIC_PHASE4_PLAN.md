@@ -1080,18 +1080,25 @@ measure against.
   view (`getCenter()`, always on the globe) through the same march as a
   pointer, once the camera is still and no key is held, so a held key
   reads where it stops, once, on its release, with or without reduced
-  motion. Enter on the canvas reads it again, at once or where a move
-  under way stops. The strip shows "Centre of the view: …"; it is
-  hidden from assistive technology, which would hear every pointer
-  move, so the reading is said once through the page's announcer, in
-  words ("38.2 degrees north, 97.5 degrees west, 2.5 km above ground,
+  motion. Enter on the canvas reads it again, at once or where the
+  camera next rests (stopping auto-rotation, which never would). Keys
+  pressed with Ctrl, Alt or Cmd are not counted as held, since macOS
+  sends no keyup for a key pressed with Cmd. The strip shows "Centre
+  of the view: …"; it is hidden from assistive technology, which would
+  hear every pointer move, so the reading is said once through the
+  page's announcer, 400 ms after it is taken and only the last of a
+  run of taps (a screen reader queues polite announcements), in words ("38.2 degrees north, 97.5 degrees west, 2.5 km above ground,
   …") with commas where the strip has middle dots, since a symbol, a
   hemisphere letter and a middle dot are not read alike by every
-  screen reader. Where the 3D layer draws nothing visible on the
-  centre's line of sight the reading says so, and that faint values
-  are not drawn, and gives no value of the 2D map: drawing nothing is
-  not a reading of zero. While a volume is drawn, the canvas's
-  description adds a sentence saying all of this (`viewport.globe.volumeKeyHint`).
+  screen reader. Where nothing of the 3D layer shows on the centre's
+  line of sight the reading says so, and why it may not ("too faint to
+  show, or outside the layer": the march returns nothing both where the
+  line misses the layer's box and where what it crosses stays under
+  4/255 opacity), and gives no value of the 2D map: showing nothing is
+  not a reading of zero. While a volume is drawn on the primary globe,
+  whose readout this is, the canvas's description adds a sentence
+  saying all of this (`viewport.globe.volumeKeyHint`); a sibling panel
+  gets none, and the sentence goes with the volume.
   Only over a volume: a 2D dataset's values already reach the keyboard
   through Analyze and Orbit's tools, neither of which reads a volume.
 - **A reading the view has left is put away.** A move is the
@@ -1101,7 +1108,9 @@ measure against.
   it clears a centre reading (strip text, tags and ring) rather than
   leave a place the view has left in the strip and in Orbit's picture
   of the screen. A volume set or dropped clears a reading of the last
-  one. A pointer that moves takes the readout back, also between a
+  one, and a new timestep or a new opacity, stretch or mode clears a
+  centre reading, since each can change the cell read there with the
+  camera still (pointer readings have the same gap, from before; 4e-3). A pointer that moves takes the readout back, also between a
   key's last frame and its paint; a `mousemove` that moved nothing (a
   browser's, under a resting pointer) and the pointer leaving the
   canvas do not take it from the keyboard.
@@ -1124,10 +1133,10 @@ measure against.
   English fallback on an Arabic page reads left to right). Not
   `dir="auto"`: that also turns the side an inset is measured from,
   and put the strip back over the time label on a right-to-left page.
-  Measured with a 3D reading of 62 characters and a time label of
-  "Dec 20, 2026, 06:00 PM" from 390 to 1280 px, both directions, at UI
-  scale 1 and 1.5: no overlap with the time label, the home button or
-  the help trigger. At 1.5 between 769 and about 900 px the strip
+  Measured with the longest reading (120 characters, a centre where
+  nothing shows) and a time label of "Dec 20, 2026, 06:00 PM" from 390
+  to 1280 px, both directions, at UI scale 1 and 1.5: no overlap with
+  the time label, the home button or the help trigger. At 1.5 between 769 and about 900 px the strip
   wraps to several lines in the room the time label leaves.
 - **What Orbit is told.** The vision prefix copied the strip under
   "Globe center", which was wrong for a pointer's place before a volume
@@ -1135,14 +1144,16 @@ measure against.
   readout, where the visitor last pointed" or "Readout at the centre of
   the view, taken after the visitor's last keyboard move", from tags
   `main.ts` puts on the strip (`data-read-at`, and `data-reading`:
-  `volume`, `unread`, `clear` or `surface`); skips a hidden strip; and
-  strips the bidi isolates. Over a 3D layer it adds that the reading is
-  one cell at the most visible point along the line of sight, whose
-  place and height are that cell's (not the air at the ground unless it
-  says near the ground), chosen by opacity, height stretch and tilt,
-  and not the total through the air, the highest value along it, or
-  how high anything in the layer reaches; where the layer drew nothing,
-  that it is not a reading of zero. The system prompt's `Globe center`
+  `volume`, `unread`, `none-visible` or `surface`); skips a hidden
+  strip; and strips the bidi isolates. Over a 3D layer it adds that the
+  reading is one cell at the most visible point along the line of
+  sight, whose place and height are that cell's (not the air at the
+  ground unless its height reads as the strip's "near the ground", and
+  its place can differ from the prompt's `Globe center`), chosen by
+  opacity, vertical exaggeration and tilt, and not the total through
+  the air, the highest value along it, or how high anything in the
+  layer reaches; where nothing showed, that the line missed the layer
+  or what it crossed was too faint, which is not a reading of zero. The system prompt's `Globe center`
   line, built from the camera, is the globe's centre and stays. The
   prompt's rules on stating numbers are unchanged: letting Orbit repeat
   an on-screen 3D reading would widen what Orbit says for the node, and
@@ -1154,16 +1165,33 @@ measure against.
   390 px and with `lang=ar`. Seven AI reviewers ran on the first cut
   (508, Scientific Visualization, Science Communicator, Web GIS,
   Internationalization, AI-Generated Code Security, Code Reviewer);
-  this section is what their findings left.
+  this section is what their findings left. The 508 specialist and the
+  Scientific Visualization Reviewer then reread the fixes: no 508
+  blocker; two wording and staleness blockers from the second, fixed
+  here.
 - **Owed:** a run with real screen readers (JAWS with Chrome, NVDA with
-  Firefox, VoiceOver with Safari): that a move is said once, that the
-  key hint is read on focus, that Enter is passed to the page in
-  `application` role. The 508 specialist's gate stays open until then.
-  Sibling panels' keyboard moves are not read (only the primary's strip
-  exists). Follow-ups: one shared, localised coordinate format for the
-  strip and the spoken form (the strip's is `toFixed(1)` with letters,
-  as before); a cap on a colour scale's `units`, which reaches Orbit's
-  context through the strip.
+  Firefox, VoiceOver with Safari). It should check: a move is said
+  once, and a burst of five taps says one reading, not a queue; the key
+  hint is read on focus, gone once the volume is dropped and absent on
+  a sibling panel; Enter reaches the canvas in `application` role, the
+  first Enter from NVDA or JAWS browse mode included (it can arrive as
+  a simulated click); VoiceOver with Quick Nav on; Cmd+= on macOS, then
+  a move; how each says units (µg m-3, m⁻³, km, m); Dragon's "press
+  Enter"; ZoomText or Magnifier at 400 %, where the strip is far from
+  the ring; the ring in Windows High Contrast. The 508 specialist's
+  gate stays open until then. Sibling panels' keyboard moves are not
+  read (only the primary's strip exists).
+- **Follow-ups:** a "Read value at centre" button in the 3D controls,
+  for VoiceOver on iOS, TalkBack, switch access and voice control,
+  which have no keyboard to press Enter with; spoken units (a colour
+  scale's units are said as written); one shared, localised coordinate
+  format for the strip and the spoken form (the strip's is `toFixed(1)`
+  with letters, as before); a cap on a colour scale's `units`, which
+  reaches Orbit's context through the strip; at UI scale 2 a desktop
+  window between 769 and about 850 px has no room for the strip beside
+  the time label, so it keeps 8rem and meets it (measured with the
+  longest reading, 120 characters; scales 1 and 1.5 clear at every
+  width from 390 to 1280 px).
 
 ### 4f — first dataset
 

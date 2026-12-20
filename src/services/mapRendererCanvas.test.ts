@@ -9,6 +9,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { MapRenderer } from './mapRenderer'
+import { DEFAULT_VOLUME_VIEW } from './volumeView'
 
 type Internals = {
   map: unknown
@@ -79,6 +80,30 @@ describe('the globe canvas', () => {
     expect(ids()).toEqual(['globe-canvas-1-keys', 'globe-canvas-1-volume-keys'])
     inner.describeVolumeKeys(false)
     expect(ids()).toEqual(['globe-canvas-1-keys'])
+  })
+
+  it('shows the hint only on the globe whose readout is bound, and takes it away with the volume', () => {
+    const { r, canvas } = described('globe')
+    const inner = r as unknown as Internals & { earthLayer: unknown; latLngUnsubscribe: unknown }
+    let state = 'ready'
+    inner.earthLayer = { setVolume: () => {}, setVolumeView: () => {}, volumeState: () => state }
+    const hinted = () => canvas.getAttribute('aria-describedby')!.includes('globe-canvas-1-volume-keys')
+    // A sibling panel: a volume drawn, but no readout of its own.
+    r.setVolume({} as never, DEFAULT_VOLUME_VIEW)
+    expect(hinted()).toBe(false)
+    // The primary: the readout is bound (promotion binds and unbinds).
+    inner.latLngUnsubscribe = () => {}
+    r.setVolume({} as never, DEFAULT_VOLUME_VIEW)
+    expect(hinted()).toBe(true)
+    r.clearLatLngCallbacks()
+    expect(hinted()).toBe(false)
+    inner.latLngUnsubscribe = () => {}
+    r.setVolume({} as never, DEFAULT_VOLUME_VIEW)
+    expect(hinted()).toBe(true)
+    // Dropped: the state stays at none, and nothing else would say so.
+    state = 'none'
+    r.setVolume(null)
+    expect(hinted()).toBe(false)
   })
 
   it('gives the flat map no 3D layer hint', () => {

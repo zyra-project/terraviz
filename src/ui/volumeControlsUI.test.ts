@@ -633,7 +633,7 @@ describe('the readout over a volume', () => {
       expect(formatReadout(38.2, -97.5, voxel, 'centre', none).kind).toBe('volume')
       expect(formatReadout(NaN, NaN, 'unread', 'pointer', none).kind).toBe('unread')
       expect(formatReadout(NaN, NaN, 'unread', 'centre', none).kind).toBe('unread')
-      expect(formatReadout(27.7, -97, null, 'centre', none).kind).toBe('clear')
+      expect(formatReadout(27.7, -97, null, 'centre', none).kind).toBe('none-visible')
       expect(formatReadout(27.7, -97, null, 'pointer', none).kind).toBe('surface')
       expect(formatReadout(27.7, -97, null, undefined, () => '3 mm').kind).toBe('surface')
     })
@@ -644,9 +644,9 @@ describe('the readout over a volume', () => {
       expect(shown(formatReadout(NaN, NaN, 'unread', 'centre', none))).toBe('Centre of the view: 3D value not available here')
     })
 
-    it('says the 3D layer draws nothing visible at the centre, not a value of the 2D map', () => {
+    it('says nothing of the 3D layer shows at the centre, and why it may not, not a value of the 2D map', () => {
       expect(shown(formatReadout(27.7, -97, null, 'centre', () => '3 mm')))
-        .toBe('Centre of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (faint values are not drawn)')
+        .toBe('Centre of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (too faint to show, or outside the layer)')
       // A pointer off the layer reads the surface as before, unremarked.
       expect(shown(formatReadout(27.7, -97, null, 'pointer', none))).toBe('27.7° N, 97.0° W')
     })
@@ -655,7 +655,7 @@ describe('the readout over a volume', () => {
       expect(formatReadout(38.2, -97.5, voxel, 'centre', none).spoken)
         .toBe('Centre of the view: 38.2 degrees north, 97.5 degrees west, 2.5 km above ground, 42 ug m-3')
       expect(formatReadout(-12.04, 140, null, 'centre', none).spoken)
-        .toBe('Centre of the view: 12.0 degrees south, 140.0 degrees east. 3D layer: nothing visible on this line of sight. Faint values are not drawn.')
+        .toBe('Centre of the view: 12.0 degrees south, 140.0 degrees east. 3D layer: nothing visible on this line of sight. Anything there is too faint to show, or the line misses the layer.')
       expect(formatReadout(NaN, NaN, 'unread', 'centre', none).spoken).toBe('Centre of the view: 3D value not available here')
       for (const r of [formatReadout(38.2, -97.5, voxel, 'centre', none), formatReadout(1, 2, null, 'pointer', () => '3 mm')]) {
         expect(r.spoken).not.toMatch(/[\u2066-\u2069]/)

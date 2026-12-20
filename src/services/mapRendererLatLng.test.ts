@@ -704,6 +704,98 @@ describe('the readout over a volume', () => {
     expect(onClear).toHaveBeenCalledTimes(1)
   })
 
+  it('reads on Enter where the camera rests, through a tour\u2019s next flight, and stops the spin', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const interrupt = vi.spyOn(renderer, 'interruptAutoRotate')
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.moving = true
+    map.fire('movestart', {})
+    press(map, 'keydown', 'Enter')
+    press(map, 'keyup', 'Enter')
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    // The flight ends and the next begins before the frame is painted.
+    map.fire('moveend', {})
+    map.fire('movestart', {})
+    map.fire('render', {})
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.moving = false
+    map.fire('moveend', {})
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a key pressed with Cmd, Ctrl or Alt as held: macOS sends it no keyup', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown', 'Meta', { metaKey: true })
+    press(map, 'keydown', '=', { metaKey: true })
+    press(map, 'keyup', 'Meta')
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets every held key when Cmd comes up, or the window loses focus', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown', 'a')
+    press(map, 'keyup', 'Meta')
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    press(map, 'keydown', 'a')
+    window.dispatchEvent(new Event('blur'))
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    renderer.clearLatLngCallbacks()
+  })
+
+  it('puts a centre reading away when the volume is drawn differently there', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    let next: unknown = { kind: 'copy', frame: 0, step: 3, completes: true }
+    layer.addVolumeFrame = vi.fn(() => next)
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    const readCentre = () => { keyMove(map); map.fire('render', {}) }
+
+    readCentre()
+    // The same view sent again changes nothing; a new opacity does.
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
+    expect(onClear).not.toHaveBeenCalled()
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+
+    // A new timestep shown; the same one assembled again is not new.
+    readCentre()
+    renderer.addVolumeFrame({} as never)
+    expect(onClear).toHaveBeenCalledTimes(2)
+    readCentre()
+    renderer.addVolumeFrame({} as never)
+    next = { kind: 'copy', frame: 1, step: 4, completes: false }
+    renderer.addVolumeFrame({} as never)
+    expect(onClear).toHaveBeenCalledTimes(2)
+    next = { kind: 'copy', frame: 0, step: 4, completes: true }
+    renderer.addVolumeFrame({} as never)
+    expect(onClear).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves a pointer reading when the volume is drawn differently, as before', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    map.fire('mousemove', at(100, 50))
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
   it('takes the mark away with the handlers', () => {
     const { map, renderer } = withVolume(() => pick)
     renderer.setLatLngCallbacks(vi.fn(), vi.fn())

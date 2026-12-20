@@ -149,7 +149,7 @@ export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximat
 /** What a readout says of the 3D layer (`formatReadout`): one cell of
  *  it; that it could not be read; at the centre of the view, that it
  *  draws nothing visible there; or nothing of it (the surface). */
-export type ReadoutKind = 'volume' | 'unread' | 'clear' | 'surface'
+export type ReadoutKind = 'volume' | 'unread' | 'none-visible' | 'surface'
 
 /** A readout as the strip shows it (`text`, its place and value each
  *  isolated for bidi) and as a screen reader is told it (`spoken`, in
@@ -188,8 +188,8 @@ function spokenCoords(lat: number, lng: number): string {
  * nothing on screen to point at. Where the 3D layer draws nothing
  * visible on the centre's line of sight it says that, and no value of
  * the 2D map: a place alone would not say why it has no value, and the
- * layer drawing nothing is not a reading of zero (faint values are not
- * drawn, and the place may lie outside the layer). `kind` says which,
+ * layer showing nothing is not a reading of zero (the line may miss the
+ * layer, or what it crosses is too faint to show). `kind` says which,
  * for the strip's tag (Orbit's picture of the screen).
  */
 export function formatReadout(
@@ -212,7 +212,7 @@ export function formatReadout(
     text = t('volume.readout.reading', { coords: isolate(stripCoords(lat, lng)), level, value: isolate(value) })
     spoken = t('volume.readout.spoken.reading', { coords: spokenCoords(lat, lng), level, value })
   } else if (at === 'centre') {
-    kind = 'clear'
+    kind = 'none-visible'
     text = t('volume.readout.nothingShown', { coords: isolate(stripCoords(lat, lng)) })
     spoken = t('volume.readout.spoken.nothingShown', { coords: spokenCoords(lat, lng) })
   } else {
