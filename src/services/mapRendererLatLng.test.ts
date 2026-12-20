@@ -36,6 +36,8 @@ interface FakeMap {
   fire: (type: string, e: unknown) => void
   container: HTMLElement
   moving: boolean
+  getCenter: () => { lng: number; lat: number }
+  triggerRepaint: ReturnType<typeof vi.fn>
 }
 
 function fakeMap(): FakeMap {
@@ -71,6 +73,7 @@ function fakeMap(): FakeMap {
     container,
     getCanvasContainer: () => container,
     getContainer: () => container,
+    triggerRepaint: vi.fn(),
     moving: false,
     isMoving(this: FakeMap) {
       return this.moving
@@ -462,7 +465,8 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, onClear)
     keyMove(map)
     map.fire('render', {})
-    expect(onUpdate).toHaveBeenCalledWith(100, 200, null, 'center')
+    // The fake's center, 200° east, folded into −180..180.
+    expect(onUpdate).toHaveBeenCalledWith(100, -160, null, 'center')
     expect(onClear).not.toHaveBeenCalled()
     expect(mark(map)?.hidden).toBe(false)
   })
@@ -484,11 +488,84 @@ describe('the readout over a volume', () => {
     // The last ease ended with the key still down: nothing yet.
     map.fire('render', {})
     expect(pickVolume).not.toHaveBeenCalled()
-    // A still map paints no other frame: the release reads.
+    // A still map paints no other frame: the release asks for one, and
+    // reads by it.
     press(map, 'keyup')
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    expect(pickVolume).not.toHaveBeenCalled()
+    map.fire('render', {})
     expect(pickVolume).toHaveBeenCalledTimes(1)
     map.fire('render', {})
     expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads by the frame after the move when the key comes up before it is painted', () => {
+    // The readout reads by the frame last drawn: read on the release
+    // itself, it would read the frame before the move ended.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    press(map, 'keydown')
+    keyMove(map)
+    press(map, 'keyup')
+    expect(pickVolume).not.toHaveBeenCalled()
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads by the next frame on Enter between a move’s end and its frame', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    // A tour's flight has ended; its last frame is not painted yet.
+    otherMove(map)
+    press(map, 'keydown', 'Enter')
+    expect(pickVolume).not.toHaveBeenCalled()
+    press(map, 'keyup', 'Enter')
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+  })
+
+  it('puts the last center reading away when the next keyboard move starts', () => {
+    // Left up, it would stand while the view moves on, and the reading
+    // still waiting to be said would be said of a place the view left.
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    press(map, 'keydown', 'ArrowRight')
+    map.moving = true
+    map.fire('movestart', { originalEvent: key('keydown', 'ArrowRight') })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+    map.moving = false
+    map.fire('moveend', { originalEvent: key('keydown', 'ArrowRight') })
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    press(map, 'keyup', 'ArrowRight')
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
+  it('folds the center’s longitude into −180..180', () => {
+    // MapLibre's camera center keeps counting past ±180 as the globe
+    // turns; with no voxel there, the center's own place is read.
+    const { map, renderer } = withVolume(() => null)
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    for (const [lng, folded] of [[190, -170], [-190, 170], [540, 180], [-540, 180], [-180, 180], [45, 45]]) {
+      map.getCenter = () => ({ lng, lat: 10 })
+      keyMove(map)
+      map.fire('render', {})
+      expect(onUpdate).toHaveBeenLastCalledWith(10, folded, null, 'center')
+    }
   })
 
   it('reads once with reduced motion, where each repeat lands at once', () => {
@@ -503,6 +580,7 @@ describe('the readout over a volume', () => {
     }
     expect(pickVolume).not.toHaveBeenCalled()
     press(map, 'keyup')
+    map.fire('render', {})
     expect(onUpdate).toHaveBeenCalledTimes(1)
     expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
   })
@@ -751,37 +829,95 @@ describe('the readout over a volume', () => {
     renderer.clearLatLngCallbacks()
   })
 
-  it('puts a center reading away when the volume is drawn differently there', () => {
-    const { map, renderer } = withVolume(() => pick)
+  it('reads a center reading again, from the next frame, when the volume is drawn differently there', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
     const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
     layer.setVolumeView = vi.fn()
     let next: unknown = { kind: 'copy', frame: 0, step: 3, completes: true }
     layer.addVolumeFrame = vi.fn(() => next)
     ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onUpdate = vi.fn()
     const onClear = vi.fn()
-    renderer.setLatLngCallbacks(vi.fn(), onClear)
-    const readCenter = () => { keyMove(map); map.fire('render', {}) }
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    const readAgain = () => onUpdate.mock.calls.filter((c) => c[4] === true).length
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
 
-    readCenter()
-    // The same view sent again changes nothing; a new opacity does.
+    // The same view sent again changes nothing; a new opacity does, read
+    // by the frame drawn with it, not before.
     renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
-    expect(onClear).not.toHaveBeenCalled()
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
     renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
-    expect(onClear).toHaveBeenCalledTimes(1)
-    expect(mark(map)?.hidden).toBe(true)
+    expect(map.triggerRepaint).toHaveBeenCalled()
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center', true)
+    expect(mark(map)?.hidden).toBe(false)
+    // Once: later frames read nothing more.
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
 
     // A new timestep shown; the same one assembled again is not new.
-    readCenter()
     renderer.addVolumeFrame({} as never)
-    expect(onClear).toHaveBeenCalledTimes(2)
-    readCenter()
+    map.fire('render', {})
+    expect(readAgain()).toBe(2)
     renderer.addVolumeFrame({} as never)
     next = { kind: 'copy', frame: 1, step: 4, completes: false }
     renderer.addVolumeFrame({} as never)
-    expect(onClear).toHaveBeenCalledTimes(2)
+    map.fire('render', {})
+    expect(readAgain()).toBe(2)
     next = { kind: 'copy', frame: 0, step: 4, completes: true }
     renderer.addVolumeFrame({} as never)
-    expect(onClear).toHaveBeenCalledTimes(3)
+    map.fire('render', {})
+    expect(readAgain()).toBe(3)
+
+    // Terrain turned on moves the volume's floor.
+    let terrain: unknown = null
+    Object.assign(map, {
+      setTerrain: (spec: unknown) => {
+        terrain = spec
+      },
+      getTerrain: () => terrain,
+    })
+    layer.setTerrainExaggeration = vi.fn()
+    renderer.toggleTerrain(true)
+    map.fire('render', {})
+    expect(readAgain()).toBe(4)
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('puts a center reading away when the volume it was read again from no longer draws', () => {
+    const { map, renderer } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(vi.fn(), onClear)
+    keyMove(map)
+    map.fire('render', {})
+    layer.volumeState = () => 'failed'
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    map.fire('render', {})
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(true)
+  })
+
+  it('reads nothing again under a pointer reading, or once a move has taken the center away', () => {
+    const { map, renderer, pickVolume } = withVolume(() => pick)
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    // A view change, then a tour's flight before the frame.
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    otherMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a pointer reading when the volume is drawn differently, as before', () => {

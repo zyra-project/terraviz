@@ -1077,11 +1077,16 @@ measure against.
 
 - **A keyboard reads the center of the view.** Over a volume that is
   drawn, a move the arrow or zoom keys made reads the center of the
-  view (`getCenter()`, always on the globe) through the same march as a
-  pointer, once the camera is still and no key is held, so a held key
-  reads where it stops, once, on its release, with or without reduced
-  motion. Enter on the canvas reads it again, at once or where the
-  camera next rests (stopping auto-rotation, which never would). Keys
+  view (`getCenter()`, always on the globe, its longitude folded into
+  −180..180 since MapLibre's keeps counting as the globe turns) through
+  the same march as a pointer, once the camera is still and no key is
+  held, so a held key reads where it stops, once, on its release, with
+  or without reduced motion. The march reads by the frame last drawn,
+  so the reading waits for the frame painted after the move: a key let
+  go, or Enter pressed, between `moveend` and that frame asks for a
+  frame and reads by it. Enter on the canvas reads it again, at once or
+  where the camera next rests (stopping auto-rotation, which never
+  would). Keys
   pressed with Ctrl, Alt or Cmd are not counted as held, since macOS
   sends no keyup for a key pressed with Cmd. The strip shows "Center
   of the view: …"; it is hidden from assistive technology, which would
@@ -1102,15 +1107,26 @@ measure against.
   Only over a volume: a 2D dataset's values already reach the keyboard
   through Analyze and Orbit's tools, neither of which reads a volume.
 - **A reading the view has left is put away.** A move is the
-  keyboard's when its `movestart` carries a `KeyboardEvent`. Any other
-  move, a tour's flight, auto-rotation, Orbit framing the volume, a
-  panel kept in step, a wheel or a drag, takes the center elsewhere, so
-  it clears a center reading (strip text, tags and ring) rather than
-  leave a place the view has left in the strip and in Orbit's picture
-  of the screen. A volume set or dropped clears a reading of the last
-  one, and a new timestep or a new opacity, stretch or mode clears a
-  center reading, since each can change the cell read there with the
-  camera still (pointer readings have the same gap, from before; 4e-3). A pointer that moves takes the readout back, also between a
+  keyboard's when its `movestart` carries a `KeyboardEvent`. Every
+  move takes the center elsewhere, so each clears a center reading
+  (strip text, tags and ring, and the announcement still waiting)
+  rather than leave a place the view has left in the strip, in Orbit's
+  picture of the screen, or in what is about to be said; a keyboard
+  move's own resting place is then read, and other moves (a tour's
+  flight, auto-rotation, Orbit framing the volume, a panel kept in
+  step, a wheel or a drag) read nothing at the center. A volume set or
+  dropped clears a reading of the last one.
+- **A picture that changes under a center reading is read again.** A
+  new timestep, a new opacity, stretch or mode, or terrain turned on or
+  off can change the cell read at the center with the camera still, so
+  the center is read again from the next frame drawn. Cleared instead,
+  as the first cut did, a reading would stand for a third of a second
+  while playing at 3 timesteps a second, and be gone before it was
+  said. A reading taken again says nothing new: one still waiting to
+  be said says the newest, as the strip does, and none is said for each
+  timestep. Each one costs a read back from the GPU, at most once a
+  timestep; 4e-3 is the readback that does not stall. Pointer readings
+  have the same gap, from before (4e-3). A pointer that moves takes the readout back, also between a
   key's last frame and its paint; a `mousemove` that moved nothing (a
   browser's, under a resting pointer) and the pointer leaving the
   canvas do not take it from the keyboard.

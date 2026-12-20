@@ -4302,12 +4302,22 @@ class InteractiveSphere {
     // reading takes seconds to say, and a screen reader queues polite
     // announcements, so quick taps would leave a queue of places the
     // view has already left.
+    let toSay = ''
     const say = (text: string) => {
       hush()
+      toSay = text
       this.readoutSayTimer = setTimeout(() => {
         this.readoutSayTimer = null
-        announcePolite(text)
+        announcePolite(toSay)
       }, READOUT_SAY_DELAY_MS)
+    }
+    // The same place read again for a new picture (a timestep, the
+    // view, the terrain): a reading still waiting says the newest, as
+    // the strip does, and nothing new is said. Playing, timesteps come
+    // faster than the wait, and each would otherwise put the reading
+    // off again, or say one every step.
+    const sayAgain = (text: string) => {
+      if (this.readoutSayTimer) toSay = text
     }
     const clear = () => {
       hush()
@@ -4322,7 +4332,7 @@ class InteractiveSphere {
     if (!latlngEl || !renderer) return
     this.latLngRenderer = renderer
     renderer.setLatLngCallbacks(
-      (lat, lng, volume, at) => {
+      (lat, lng, volume, at, again) => {
         latlngEl.classList.remove('hidden')
         const readout = formatReadout(lat, lng, volume, at, (la, ln) => {
           const reading = renderer.probeValueAt(la, ln)
@@ -4337,8 +4347,9 @@ class InteractiveSphere {
         // The strip is hidden from assistive technology, which would
         // hear every pointer move; a keyboard reading is said once, in
         // words rather than the strip's symbols.
-        if (at === 'center') say(readout.spoken)
-        else hush()
+        if (at !== 'center') hush()
+        else if (again) sayAgain(readout.spoken)
+        else say(readout.spoken)
       },
       clear
     )
