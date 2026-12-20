@@ -66,7 +66,7 @@ function fakeMap(): FakeMap {
       for (const fn of handlers.get(type) ?? []) fn(e)
     },
     getCanvas: () => canvas,
-    // The centre of the canvas, unprojected as above.
+    // The center of the canvas, unprojected as above.
     getCenter: () => ({ lng: 200, lat: 100 }),
     container,
     getCanvasContainer: () => container,
@@ -433,9 +433,9 @@ describe('the readout over a volume', () => {
   }
   const press = (map: FakeMap, type: 'keydown' | 'keyup', k = 'ArrowLeft', init: KeyboardEventInit = {}) =>
     map.canvas.dispatchEvent(key(type, k, init))
-  const mark = (map: FakeMap) => map.container.querySelector<HTMLElement>('.volume-centre-mark')
+  const mark = (map: FakeMap) => map.container.querySelector<HTMLElement>('.volume-center-mark')
 
-  it('reads the centre of the view once a keyboard move is painted, and says where', () => {
+  it('reads the center of the view once a keyboard move is painted, and says where', () => {
     const { map, renderer, pickVolume } = withVolume(() => pick)
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
@@ -445,15 +445,15 @@ describe('the readout over a volume', () => {
     map.fire('render', {})
     // The middle of the 400 × 200 canvas.
     expect(pickVolume).toHaveBeenCalledWith(0, 0)
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
     expect(mark(map)?.hidden).toBe(false)
     // Once: later frames of a still camera read nothing more.
     map.fire('render', {})
     expect(pickVolume).toHaveBeenCalledTimes(1)
   })
 
-  it('reads the centre where the 3D layer shows nothing there, as the centre’s', () => {
-    // The centre of the view is always on the globe: its place is read
+  it('reads the center where the 3D layer shows nothing there, as the center’s', () => {
+    // The center of the view is always on the globe: its place is read
     // with nothing of the volume, and no check of the sphere.
     const { map, renderer } = withVolume(() => null)
     map.unproject = () => ({ lng: 999, lat: 999 })
@@ -462,7 +462,7 @@ describe('the readout over a volume', () => {
     renderer.setLatLngCallbacks(onUpdate, onClear)
     keyMove(map)
     map.fire('render', {})
-    expect(onUpdate).toHaveBeenCalledWith(100, 200, null, 'centre')
+    expect(onUpdate).toHaveBeenCalledWith(100, 200, null, 'center')
     expect(onClear).not.toHaveBeenCalled()
     expect(mark(map)?.hidden).toBe(false)
   })
@@ -504,7 +504,7 @@ describe('the readout over a volume', () => {
     expect(pickVolume).not.toHaveBeenCalled()
     press(map, 'keyup')
     expect(onUpdate).toHaveBeenCalledTimes(1)
-    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
   })
 
   it('does not wait for a held modifier: Shift with an arrow turns the view', () => {
@@ -529,12 +529,12 @@ describe('the readout over a volume', () => {
     expect(pickVolume).toHaveBeenCalledTimes(1)
   })
 
-  it('reads the centre again on Enter, and where a move stops if one is under way', () => {
+  it('reads the center again on Enter, and where a move stops if one is under way', () => {
     const { map, renderer, pickVolume } = withVolume(() => pick)
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
     press(map, 'keydown', 'Enter')
-    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
     press(map, 'keyup', 'Enter')
     // A held Enter reads once; Enter with a modifier is not this key.
     press(map, 'keydown', 'Enter', { repeat: true })
@@ -551,7 +551,7 @@ describe('the readout over a volume', () => {
     map.fire('moveend', {})
     map.fire('render', {})
     expect(pickVolume).toHaveBeenCalledTimes(2)
-    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
   })
 
   it('reads nothing on Enter from a control beside the canvas', () => {
@@ -563,7 +563,7 @@ describe('the readout over a volume', () => {
     expect(pickVolume).not.toHaveBeenCalled()
   })
 
-  it('puts a centre reading away when another move takes the centre elsewhere', () => {
+  it('puts a center reading away when another move takes the center elsewhere', () => {
     const { map, renderer, pickVolume } = withVolume(() => pick)
     const onUpdate = vi.fn()
     const onClear = vi.fn()
@@ -572,7 +572,7 @@ describe('the readout over a volume', () => {
     map.fire('render', {})
     expect(mark(map)?.hidden).toBe(false)
     // A tour's flight, auto-rotation, Orbit framing the volume: no
-    // event of the visitor's, and the centre is somewhere else now.
+    // event of the visitor's, and the center is somewhere else now.
     otherMove(map)
     expect(onClear).toHaveBeenCalledTimes(1)
     expect(mark(map)?.hidden).toBe(true)
@@ -600,7 +600,7 @@ describe('the readout over a volume', () => {
     map.fire('mousemove', at(100, 50))
     keyMove(map)
     map.fire('render', {})
-    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
     // A wheel notch: its move carries a wheel event, and the pointer is
     // where the person is looking again.
     otherMove(map, { originalEvent: new Event('wheel') })
@@ -620,7 +620,7 @@ describe('the readout over a volume', () => {
     expect(mark(map)?.hidden).toBe(true)
   })
 
-  it('reads the pointer, not the centre, when it moves between the key’s end and the paint', () => {
+  it('reads the pointer, not the center, when it moves between the key’s end and the paint', () => {
     const { map, renderer, pickVolume } = withVolume(() => pick)
     const onUpdate = vi.fn()
     renderer.setLatLngCallbacks(onUpdate, vi.fn())
@@ -641,7 +641,7 @@ describe('the readout over a volume', () => {
     map.fire('render', {})
     // A browser's mousemove under a resting pointer: same place.
     map.fire('mousemove', at(100, 50))
-    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'centre')
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
     expect(mark(map)?.hidden).toBe(false)
 
     // Or, with no place seen yet, a mouse event that moved by nothing.
@@ -667,7 +667,7 @@ describe('the readout over a volume', () => {
     expect(mark(map)?.hidden).toBe(false)
   })
 
-  it('reads nothing at the centre without a volume, or before it is drawn', () => {
+  it('reads nothing at the center without a volume, or before it is drawn', () => {
     const map = fakeMap()
     const onUpdate = vi.fn()
     rendererWith(map).setLatLngCallbacks(onUpdate, vi.fn())
@@ -751,7 +751,7 @@ describe('the readout over a volume', () => {
     renderer.clearLatLngCallbacks()
   })
 
-  it('puts a centre reading away when the volume is drawn differently there', () => {
+  it('puts a center reading away when the volume is drawn differently there', () => {
     const { map, renderer } = withVolume(() => pick)
     const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
     layer.setVolumeView = vi.fn()
@@ -760,9 +760,9 @@ describe('the readout over a volume', () => {
     ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
     const onClear = vi.fn()
     renderer.setLatLngCallbacks(vi.fn(), onClear)
-    const readCentre = () => { keyMove(map); map.fire('render', {}) }
+    const readCenter = () => { keyMove(map); map.fire('render', {}) }
 
-    readCentre()
+    readCenter()
     // The same view sent again changes nothing; a new opacity does.
     renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
     expect(onClear).not.toHaveBeenCalled()
@@ -771,10 +771,10 @@ describe('the readout over a volume', () => {
     expect(mark(map)?.hidden).toBe(true)
 
     // A new timestep shown; the same one assembled again is not new.
-    readCentre()
+    readCenter()
     renderer.addVolumeFrame({} as never)
     expect(onClear).toHaveBeenCalledTimes(2)
-    readCentre()
+    readCenter()
     renderer.addVolumeFrame({} as never)
     next = { kind: 'copy', frame: 1, step: 4, completes: false }
     renderer.addVolumeFrame({} as never)

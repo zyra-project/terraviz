@@ -471,11 +471,11 @@ export interface GlobeRenderer {
    *  `MapRenderer.setLatLngCallbacks` declares. It is `unknown` here
    *  because `functions/` compiles this barrel, and naming the type would
    *  bring the volume pass, and through `datasetProbe` the i18n runtime,
-   *  into that build. `at` is `'centre'` for the reading a keyboard move
-   *  takes at the centre of the view, or Enter takes there again
+   *  into that build. `at` is `'center'` for the reading a keyboard move
+   *  takes at the center of the view, or Enter takes there again
    *  (`ReadoutPlace`). */
   setLatLngCallbacks(
-    onUpdate: (lat: number, lng: number, volume?: unknown, at?: 'pointer' | 'centre') => void,
+    onUpdate: (lat: number, lng: number, volume?: unknown, at?: 'pointer' | 'center') => void,
     onClear: () => void,
   ): void
   setCanvasDescription(text: string): void

@@ -1075,22 +1075,22 @@ measure against.
 
 #### As built (4e-1)
 
-- **A keyboard reads the centre of the view.** Over a volume that is
-  drawn, a move the arrow or zoom keys made reads the centre of the
+- **A keyboard reads the center of the view.** Over a volume that is
+  drawn, a move the arrow or zoom keys made reads the center of the
   view (`getCenter()`, always on the globe) through the same march as a
   pointer, once the camera is still and no key is held, so a held key
   reads where it stops, once, on its release, with or without reduced
   motion. Enter on the canvas reads it again, at once or where the
   camera next rests (stopping auto-rotation, which never would). Keys
   pressed with Ctrl, Alt or Cmd are not counted as held, since macOS
-  sends no keyup for a key pressed with Cmd. The strip shows "Centre
+  sends no keyup for a key pressed with Cmd. The strip shows "Center
   of the view: …"; it is hidden from assistive technology, which would
   hear every pointer move, so the reading is said once through the
   page's announcer, 400 ms after it is taken and only the last of a
   run of taps (a screen reader queues polite announcements), in words ("38.2 degrees north, 97.5 degrees west, 2.5 km above ground,
   …") with commas where the strip has middle dots, since a symbol, a
   hemisphere letter and a middle dot are not read alike by every
-  screen reader. Where nothing of the 3D layer shows on the centre's
+  screen reader. Where nothing of the 3D layer shows on the center's
   line of sight the reading says so, and why it may not ("too faint to
   show, or outside the layer": the march returns nothing both where the
   line misses the layer's box and where what it crosses stays under
@@ -1104,12 +1104,12 @@ measure against.
 - **A reading the view has left is put away.** A move is the
   keyboard's when its `movestart` carries a `KeyboardEvent`. Any other
   move, a tour's flight, auto-rotation, Orbit framing the volume, a
-  panel kept in step, a wheel or a drag, takes the centre elsewhere, so
-  it clears a centre reading (strip text, tags and ring) rather than
+  panel kept in step, a wheel or a drag, takes the center elsewhere, so
+  it clears a center reading (strip text, tags and ring) rather than
   leave a place the view has left in the strip and in Orbit's picture
   of the screen. A volume set or dropped clears a reading of the last
   one, and a new timestep or a new opacity, stretch or mode clears a
-  centre reading, since each can change the cell read there with the
+  center reading, since each can change the cell read there with the
   camera still (pointer readings have the same gap, from before; 4e-3). A pointer that moves takes the readout back, also between a
   key's last frame and its paint; a `mousemove` that moved nothing (a
   browser's, under a resting pointer) and the pointer leaving the
@@ -1133,7 +1133,7 @@ measure against.
   English fallback on an Arabic page reads left to right). Not
   `dir="auto"`: that also turns the side an inset is measured from,
   and put the strip back over the time label on a right-to-left page.
-  Measured with the longest reading (120 characters, a centre where
+  Measured with the longest reading (120 characters, a center where
   nothing shows) and a time label of "Dec 20, 2026, 06:00 PM" from 390
   to 1280 px, both directions, at UI scale 1 and 1.5: no overlap with
   the time label, the home button or the help trigger. At 1.5 between 769 and about 900 px the strip
@@ -1141,7 +1141,7 @@ measure against.
 - **What Orbit is told.** The vision prefix copied the strip under
   "Globe center", which was wrong for a pointer's place before a volume
   and then carried a voxel's height and value. It now says "Last
-  readout, where the visitor last pointed" or "Readout at the centre of
+  readout, where the visitor last pointed" or "Readout at the center of
   the view, taken after the visitor's last keyboard move", from tags
   `main.ts` puts on the strip (`data-read-at`, and `data-reading`:
   `volume`, `unread`, `none-visible` or `surface`); skips a hidden
@@ -1154,13 +1154,13 @@ measure against.
   the air, the highest value along it, or how high anything in the
   layer reaches; where nothing showed, that the line missed the layer
   or what it crossed was too faint, which is not a reading of zero. The system prompt's `Globe center`
-  line, built from the camera, is the globe's centre and stays. The
+  line, built from the camera, is the globe's center and stays. The
   prompt's rules on stating numbers are unchanged: letting Orbit repeat
   an on-screen 3D reading would widen what Orbit says for the node, and
   waits for the Communications Clearance Officer.
 - **Checked:** driven end to end on the dev fixture in headless
   Chromium (Arrow Down and Enter on the focused canvas: the reading in
-  the strip and the announcer, the ring at the canvas centre; a held
+  the strip and the announcer, the ring at the canvas center; a held
   key read once; the pointer moving took it back) at 1280, 700 and
   390 px and with `lang=ar`. Seven AI reviewers ran on the first cut
   (508, Scientific Visualization, Science Communicator, Web GIS,
@@ -1181,12 +1181,12 @@ measure against.
   the ring; the ring in Windows High Contrast. The 508 specialist's
   gate stays open until then. Sibling panels' keyboard moves are not
   read (only the primary's strip exists).
-- **Follow-ups:** a "Read value at centre" button in the 3D controls,
+- **Follow-ups:** a "Read value at center" button in the 3D controls,
   for VoiceOver on iOS, TalkBack, switch access and voice control,
-  which have no keyboard to press Enter with; spoken units (a colour
+  which have no keyboard to press Enter with; spoken units (a color
   scale's units are said as written); one shared, localised coordinate
   format for the strip and the spoken form (the strip's is `toFixed(1)`
-  with letters, as before); a cap on a colour scale's `units`, which
+  with letters, as before); a cap on a color scale's `units`, which
   reaches Orbit's context through the strip; at UI scale 2 a desktop
   window between 769 and about 850 px has no room for the strip beside
   the time label, so it keeps 8rem and meets it (measured with the

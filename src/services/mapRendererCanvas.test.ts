@@ -74,7 +74,7 @@ describe('the globe canvas', () => {
     inner.describeVolumeKeys(true)
     expect(ids()).toEqual(['globe-canvas-1-keys', 'globe-canvas-1-volume-keys'])
     expect(document.getElementById('globe-canvas-1-volume-keys')?.textContent)
-      .toMatch(/the value at the centre of the view is read after each move, and Enter reads it again/)
+      .toMatch(/the value at the center of the view is read after each move, and Enter reads it again/)
     // Told twice, listed once.
     inner.describeVolumeKeys(true)
     expect(ids()).toEqual(['globe-canvas-1-keys', 'globe-canvas-1-volume-keys'])

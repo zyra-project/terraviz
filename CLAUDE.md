@@ -655,7 +655,9 @@ The `src/i18n/messages*.ts` files are generated codegen output.
 ### When you add a new UI string
 
 1. Add the key to `locales/en.json` (sorted; the codegen will
-   canonicalize on the next `npm run locales`).
+   canonicalize on the next `npm run locales`), in American English
+   ("center", "color"), as its note in `_explanations.json` is:
+   Weblate shows both to translators.
 2. Reference it via `t('your.key.here')` from
    [`src/i18n/index.ts`](src/i18n/index.ts).
 3. Run `npm run locales` (or `npm run check:locales`) — the

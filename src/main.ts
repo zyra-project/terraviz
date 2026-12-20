@@ -4278,7 +4278,7 @@ class InteractiveSphere {
    * value could not be read; otherwise a data-encoded dataset can say
    * what the value is, and everything else reports coordinates only.
    * Over a volume a keyboard move (or Enter on the globe) reads the
-   * centre of the view instead (`MapRenderer.setLatLngCallbacks`), and
+   * center of the view instead (`MapRenderer.setLatLngCallbacks`), and
    * that reading is said once through the page's announcer, in words,
    * since the strip is hidden from assistive technology, which would
    * otherwise hear every pointer move. Cleared, the strip keeps no text
@@ -4337,7 +4337,7 @@ class InteractiveSphere {
         // The strip is hidden from assistive technology, which would
         // hear every pointer move; a keyboard reading is said once, in
         // words rather than the strip's symbols.
-        if (at === 'centre') say(readout.spoken)
+        if (at === 'center') say(readout.spoken)
         else hush()
       },
       clear

@@ -147,7 +147,7 @@ export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximat
 }
 
 /** What a readout says of the 3D layer (`formatReadout`): one cell of
- *  it; that it could not be read; at the centre of the view, that it
+ *  it; that it could not be read; at the center of the view, that it
  *  draws nothing visible there; or nothing of it (the surface). */
 export type ReadoutKind = 'volume' | 'unread' | 'none-visible' | 'surface'
 
@@ -183,10 +183,10 @@ function spokenCoords(lat: number, lng: number): string {
  * without a place (`formatVolumeUnread`); otherwise the place and what
  * the 2D data says there, which `surfaceValue` words or leaves out.
  *
- * A keyboard reading, taken at the centre of the view (`at` is
- * `'centre'`), says so first, since a screen reader hears it with
+ * A keyboard reading, taken at the center of the view (`at` is
+ * `'center'`), says so first, since a screen reader hears it with
  * nothing on screen to point at. Where the 3D layer draws nothing
- * visible on the centre's line of sight it says that, and no value of
+ * visible on the center's line of sight it says that, and no value of
  * the 2D map: a place alone would not say why it has no value, and the
  * layer showing nothing is not a reading of zero (the line may miss the
  * layer, or what it crosses is too faint to show). `kind` says which,
@@ -196,7 +196,7 @@ export function formatReadout(
   lat: number,
   lng: number,
   volume: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'> | 'unread' | null | undefined,
-  at: 'pointer' | 'centre' | undefined,
+  at: 'pointer' | 'center' | undefined,
   surfaceValue: (lat: number, lng: number) => string | null,
 ): Readout {
   let kind: ReadoutKind
@@ -211,7 +211,7 @@ export function formatReadout(
     const value = formatProbeReading(volume.reading)
     text = t('volume.readout.reading', { coords: isolate(stripCoords(lat, lng)), level, value: isolate(value) })
     spoken = t('volume.readout.spoken.reading', { coords: spokenCoords(lat, lng), level, value })
-  } else if (at === 'centre') {
+  } else if (at === 'center') {
     kind = 'none-visible'
     text = t('volume.readout.nothingShown', { coords: isolate(stripCoords(lat, lng)) })
     spoken = t('volume.readout.spoken.nothingShown', { coords: spokenCoords(lat, lng) })
@@ -222,9 +222,9 @@ export function formatReadout(
     text = value ? `${isolate(coords)} · ${isolate(value)}` : isolate(coords) // i18n-exempt: separator only
     spoken = value ? `${spokenCoords(lat, lng)}, ${value}` : spokenCoords(lat, lng) // i18n-exempt: separator only
   }
-  if (at === 'centre') {
-    text = t('volume.readout.atCentre', { reading: text })
-    spoken = t('volume.readout.atCentre', { reading: spoken })
+  if (at === 'center') {
+    text = t('volume.readout.atCenter', { reading: text })
+    spoken = t('volume.readout.atCenter', { reading: spoken })
   }
   return { text, spoken, kind }
 }

@@ -44,6 +44,13 @@ function) and CLDR plural categories via `plural()` for one /
 other variants — see `docs/I18N_PLAN.md` §Architecture for the
 full runtime API.
 
+**The English source is American English** ("center", "color",
+"meter", "canceled"), and so are the translator notes in
+`_explanations.json`. Weblate shows these as the source strings, so
+a British spelling there is a source change every translation is
+flagged for; write the American one from the start. (Decided by the
+maintainer, December 2026.)
+
 When the source key set changes, the build's `npm run check:locales`
 gate flags drift in CI. Missing-in-target keys emit a warning;
 extra-in-target keys (orphans the source no longer has) fail the

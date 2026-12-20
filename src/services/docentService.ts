@@ -64,7 +64,7 @@ const BIDI_ISOLATES = /[\u2066-\u2069]/g
  * The readout strip as Orbit's picture of the screen gets it
  * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6, "What Orbit is told"), from
  * the strip's own tags (`main.ts`). The label says where the reading
- * was taken and when: where the visitor last pointed, or the centre of
+ * was taken and when: where the visitor last pointed, or the center of
  * the view after their last keyboard move, so a reading the visitor has
  * since moved away from is not taken for what is under them now. Over a
  * 3D layer it says what the reading is and is not: one cell, at the most
@@ -81,8 +81,8 @@ function readoutStripContext(): string {
   if (!el || el.classList.contains('hidden')) return ''
   const text = el.textContent?.replace(BIDI_ISOLATES, '').trim()
   if (!text) return ''
-  const where = el.dataset.readAt === 'centre'
-    ? "Readout at the centre of the view, taken after the visitor's last keyboard move or Enter press"
+  const where = el.dataset.readAt === 'center'
+    ? "Readout at the center of the view, taken after the visitor's last keyboard move or Enter press"
     : 'Last readout, where the visitor last pointed'
   const what = el.dataset.reading === 'volume'
     ? ` (one cell of the 3D layer, at the most visible point along the line of sight; its place and height are that cell's, so it is not the air at the ground unless its height reads "${t('volume.readout.ground')}", and its place can differ from the Globe center line; which cell depends on opacity, vertical exaggeration and tilt; not the total through the air, the highest value along it, or how high anything in the layer reaches)`
@@ -108,8 +108,8 @@ export function captureViewContext(): string {
   }
 
   // The readout strip: where the visitor last pointed (or, after a key
-  // moved the globe, the centre of the view) and what the data says
-  // there. Not the globe's centre, which it was once labelled, and not
+  // moved the globe, the center of the view) and what the data says
+  // there. Not the globe's center, which it was once labeled, and not
   // while hidden, when its text is a reading nobody sees any more.
   const readout = readoutStripContext()
   if (readout) parts.push(readout)

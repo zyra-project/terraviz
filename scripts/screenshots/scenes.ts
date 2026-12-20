@@ -506,7 +506,7 @@ export const scenes: Scene[] = [
   {
     name: 'colorbar-controls',
     description:
-      'Colour & range controls for a data-encoded dataset — palette swatches, contrast stretch, and the value threshold, opened from the floating colorbar',
+      'Color & range controls for a data-encoded dataset — palette swatches, contrast stretch, and the value threshold, opened from the floating colorbar',
     fixtures: catalogReportFixtures(),
     // Loads a dataset onto the WebGL globe, so it carries the same GPU
     // pressure as the other globe scenes; and the controls are captured

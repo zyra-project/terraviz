@@ -88,13 +88,13 @@ body.browse-open #time-label {
     }
 }
 
-/* Where a keyboard reading of a 3D layer was taken: the centre of the
+/* Where a keyboard reading of a 3D layer was taken: the center of the
    view (`MapRenderer.setLatLngCallbacks`), shown only once that reading
    is in the strip. A light ring between two dark ones, with a gap at its
-   centre so the spot read stays visible: the light ring shows over dark
+   center so the spot read stays visible: the light ring shows over dark
    space and the dark ones over bright smoke (3:1 against either, WCAG
    1.4.11). Grows with the UI size. */
-.volume-centre-mark {
+.volume-center-mark {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -108,7 +108,7 @@ body.browse-open #time-label {
     pointer-events: none;
     z-index: 4;
 }
-.volume-centre-mark[hidden] {
+.volume-center-mark[hidden] {
     display: none;
 }
 
