@@ -913,6 +913,22 @@ zyra image this repo can pin. Departures and decisions:
   not yet completed is invisible to the runner either way, the race
   the companion's store has too. Each store's key matcher refuses the
   other's keys.
+- **The workflow's `vmax` is 100 µg m-3** (Eric decided on
+  2026-12-20). Phase 0's 335 was one event's 99.9th percentile, so the
+  rule there (step 3: p99.9 across every level and hour, never
+  autoscaled) was applied to whole fire seasons instead. One HRRR hour
+  a day, 1 June to 30 September, with the cycle rotating through
+  00/06/12/18Z and the lead time through f01–f18, so that valid times
+  spread over the day, each on the fifteen target heights over HRRR's
+  whole grid, zeros included: 2026 gave 94.6 µg m-3, 2025 gave 56.8,
+  and the two pooled (244 hours, about 7×10⁹ values) 75.5. At 100 a
+  code is 0.39 µg m-3, and 0.06% of all values clip. The heaviest
+  hours clip more: up to 1.9% (14–15 July 2026), and 29 of the 244
+  hours clip more than 0.1%. A clipped core reads exactly 100, with no
+  "≥". 75 would clip up to 3% on those days, and 200 under 0.9% but
+  leave typical smoke low in the palette. The value goes into the
+  workflow template below; the zyra README's 335 stays as an example
+  of where a vmax comes from.
 - **Not yet.** The command on the `visualize` allowlist in
   `src/types/zyra-workflow-constants.ts`, the workflow template and the
   pinned digest in `zyra-run.yml` all wait for a zyra image with the
