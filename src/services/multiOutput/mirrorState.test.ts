@@ -146,7 +146,8 @@ describe('toMirroredDataset', () => {
     expect(mirrored?.url).toBe(stream)
     expect(mirrored?.overlay.colorScale).toEqual(companion.colorScale)
     expect(mirrored?.overlay.colorScale?.units).not.toBe(withVolume.volume!.colorScale.units)
-    expect(JSON.stringify(mirrored)).not.toContain('atlas')
+    expect(JSON.stringify(mirrored)).not.toContain(VOLUME_ATLAS_URL)
+    expect(JSON.stringify(mirrored)).not.toContain(VOLUME_CODEC)
   })
 })
 

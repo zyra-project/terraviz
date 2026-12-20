@@ -863,43 +863,81 @@ export function buildViewContextSection(viewContext: MapViewContext | null): str
   return `\n## Geographic Context\n${parts.join('\n')}${buildVolumeSection(viewContext.volume)}`
 }
 
-/** A factor as the volume chip prints it: two significant figures. */
-const chipFactor = (x: number): string => String(Number(x.toPrecision(2)))
-/** A height as the chip prints it: kilometres to one decimal. */
-const chipKm = (m: number): string => String(Math.round(m / 100) / 10)
+/** English number formats with the chip's own rounding options
+ *  (`volumeControlsUI.ts`: `factor`, `km`, `volumeTerrainComparison`),
+ *  so a value prints here as the chip prints it in English. English
+ *  because the prompt is; the chip's translated words are not copied. */
+const FACTOR_FORMAT = new Intl.NumberFormat('en', { maximumSignificantDigits: 2 })
+const KM_FORMAT = new Intl.NumberFormat('en', { maximumFractionDigits: 1 })
+const PERCENT_FORMAT = new Intl.NumberFormat('en', { style: 'percent', maximumSignificantDigits: 3 })
+const chipFactor = (x: number): string => FACTOR_FORMAT.format(x)
+const chipKm = (m: number): string => KM_FORMAT.format(m / 1000)
+
+/** Above this a level's height is not one any atmosphere has; a record
+ *  claiming it is broken, and its span is not worth repeating as fact
+ *  (nor printing in exponent form). */
+const VOLUME_TOP_LIMIT_M = 1_000_000
+
+/** What the layer's stretch and the terrain's do together, as the
+ *  chip's description says it: decided on the factors as printed, the
+ *  ratio to three figures (`volumeTerrainComparison`). */
+function terrainComparison(exaggeration: number, terrainFactor: number): string {
+  if (chipFactor(exaggeration) === chipFactor(terrainFactor)) {
+    return 'The layer and the mountains are stretched alike, so their heights can be compared.'
+  }
+  const ratio = Number((exaggeration / terrainFactor).toPrecision(3))
+  return ratio > 1
+    ? `The layer is stretched ${ratio} times as much as the mountains, so it can look higher above a ridge than it is, even above one it really sits below.`
+    : `The layer is stretched only ${PERCENT_FORMAT.format(ratio)} as much as the mountains, so it can look lower than it is, even below a ridge it really rises above.`
+}
+
+const taller = (factor: number): string => (factor === 1 ? 'at true scale' : `${chipFactor(factor)} times taller than true`)
 
 /**
- * The 3D volume on the globe, in the numbers its chip prints
- * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). The chip is page markup, so a
- * screenshot of the canvas has none, and a volume drawn five times its
- * height reads as a plume five times as deep. Every value is a number
- * the app computed, checked finite here, so nothing from a record's
- * text reaches the prompt this way; a value that is not a number drops
- * the section rather than printing `NaN` as a scale.
+ * A published 3D volume on the globe, in the numbers its chip prints
+ * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d-2). The chip is page markup, so a
+ * picture of the canvas has none, and a layer drawn fifty times its
+ * height reads as a plume fifty times as deep.
+ *
+ * The levels' span is the grid the layer is drawn in, not how high
+ * anything in it reaches, and no tool reads the layer, so the section
+ * says so and forbids stating a feature's height or depth: one judged
+ * from the picture and divided by the factor would be a number about a
+ * forecast field that nothing measured. It also says that a value
+ * measured earlier, while the 2D map showed, belongs to that map.
+ *
+ * Every field is a number (the levels' heights are the record's, read
+ * by `parseVolumeLayout`; the rest are the app's), checked here, so no
+ * text from a record reaches the prompt this way. A value that is not a
+ * finite number, or a span no atmosphere has, drops the section rather
+ * than printing it as a scale.
  */
 export function buildVolumeSection(volume: MapViewVolume | undefined): string {
   if (!volume) return ''
   const { exaggeration, bottomM, topM, opacityGain, terrainFactor, lifted } = volume
   const finite = [exaggeration, bottomM, topM, opacityGain, terrainFactor].every(Number.isFinite)
-  if (!finite || !(exaggeration > 0) || !(topM >= bottomM)) return ''
+  if (!finite || !(exaggeration > 0) || !(bottomM >= 0) || !(topM >= bottomM) || topM > VOLUME_TOP_LIMIT_M) return ''
 
   const lines: string[] = [
-    'The dataset is drawn as a 3D volume above the globe. The screenshot does not show its scale:',
+    'The dataset is drawn as a 3D layer in place of its 2D map. A picture of the globe does not show its vertical scale; the visitor sees it in a label on screen:',
+    `- The data's levels run from ${chipKm(bottomM)} to ${chipKm(topM)} km above the ground. That is the space the layer is drawn in, not how high or deep anything in it reaches.`,
     exaggeration === 1
-      ? `- Heights are drawn at true scale, from ${chipKm(bottomM)} to ${chipKm(topM)} km above the ground.`
-      : `- Heights are drawn ${chipFactor(exaggeration)} times their true scale (vertical exaggeration), from ${chipKm(bottomM)} to ${chipKm(topM)} km above the ground.`,
+      ? '- It is drawn at true scale, with no vertical exaggeration.'
+      : `- It is drawn ${chipFactor(exaggeration)} times taller than true (vertical exaggeration).`,
   ]
-  if (opacityGain !== 1 && opacityGain > 0) {
-    lines.push(`- The layer is drawn ${chipFactor(opacityGain)} times as opaque as its own default, a display choice.`)
+  if (opacityGain > 0 && opacityGain !== 1) {
+    lines.push(`- Its opacity is set to ${chipFactor(opacityGain)} times what the layer opened with, so it looks ${opacityGain > 1 ? 'more solid' : 'more see-through'}. That is a drawing setting; it does not mean more of anything.`)
   }
   if (terrainFactor > 0) {
-    const ground = terrainFactor === 1 ? 'at true scale' : `${chipFactor(terrainFactor)} times its true scale`
     lines.push(lifted
-      ? `- 3D terrain is on, drawn ${ground}; the volume stands on it.`
-      : `- 3D terrain is on, drawn ${ground}. The volume's heights are drawn from sea level, not from the ground, so near mountains its lowest levels are drawn inside the terrain.`)
+      ? `- 3D terrain is on, drawn ${taller(terrainFactor)}, and the layer's heights start from its surface. ${terrainComparison(exaggeration, terrainFactor)}`
+      : `- 3D terrain is on, drawn ${taller(terrainFactor)}. The layer's heights are measured from the ground but drawn from sea level, so near mountains its lowest levels are drawn inside the terrain.`)
   }
-  lines.push('Describe heights and depth from these numbers, not from how tall the layer looks. No tool reads values from the 3D volume itself.')
-  return `\n## 3D Volume\n${lines.join('\n')}`
+  lines.push(
+    '- The Earth imagery beneath the layer is not data; only the layer is.',
+    'Do not say how high or deep anything in the layer reaches, in kilometres or by correcting how tall it looks: no tool reads values or heights from the 3D layer. If asked, give the scale and the levels\' span, and say the 3D layer cannot be measured here; the visitor can point at the layer to read the value and height at one spot. Any value measured earlier in this conversation came from the 2D map the layer replaced, not from any height in the layer, so do not attach it to a height.',
+  )
+  return `\n## 3D Layer\n${lines.join('\n')}`
 }
 
 // --- §A6: answering about values ---------------------------------------

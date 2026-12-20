@@ -1,4 +1,5 @@
 {
+  "analyze.announce.remeasured": "The dataset's 2D map is back, and Analyze has measured it again.",
   "analyze.close": "Close analysis",
   "analyze.contour.clear": "Clear outline",
   "analyze.contour.draw": "Outline on globe",
@@ -16,7 +17,7 @@
   "analyze.empty.outsideDataset": "This region falls outside the dataset's coverage.",
   "analyze.empty.unavailable": "Analysis isn't available right now.",
   "analyze.empty.unknownRegion": "That region couldn't be located, so there's nothing to measure.",
-  "analyze.empty.volume": "The 3D view is showing, and Analyze measures the 2D map it replaces. The 3D view can't be measured yet.",
+  "analyze.empty.volume": "There's nothing to measure while the 3D view is on the globe. Analyze measures the dataset's 2D map, and the 3D view has replaced it.",
   "analyze.export": "Export CSV",
   "analyze.frameTime": "Measured on the frame showing {time}.",
   "analyze.histogram.aria": "Distribution of values, coloured by the map's own palette",

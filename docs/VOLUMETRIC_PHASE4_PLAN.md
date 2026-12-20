@@ -952,58 +952,95 @@ decisions:
 #### As built (4d-2)
 
 Orbit's view context, Analyze over a volume, and a test for each of
-Part 7's surfaces. Decisions made in the build, not by a person:
+Part 7's surfaces. Decisions made in the build, not by a person, and
+revised after five reviews (Code Reviewer, Section 508, Science
+Communicator, AI-Generated Code Security Auditor, Communications
+Clearance Officer):
 
-- **Orbit is told the volume's scale in numbers.** The view context
+- **Orbit is told the layer's scale in numbers.** The view context
   (`buildViewContextSection`, which reaches the system prompt with and
-  without a screenshot) gains a `## 3D Volume` section while the
-  primary globe shows one: the exaggeration and the span it applies
-  to, the opacity gain when it is not the volume's own, and the 3D
-  terrain's factor, with whether the volume stands on it or is drawn
-  from sea level. `main.ts` builds it from the inputs the chip is built
-  from, and the prompt rounds as the chip rounds (two figures for a
-  factor, a tenth of a kilometre for a height), so the two cannot say
-  different things. It ends by telling the model to describe heights
-  from these numbers rather than from how tall the layer looks, and
-  that no tool reads the volume's values. Every field is a number the
-  app computed, checked finite, so nothing from a record's text reaches
-  the prompt this way. English, as the rest of the prompt is; the
-  chip's translated words are not copied.
+  without a screenshot) gains a `## 3D Layer` section while the primary
+  globe shows a published volume: the levels' true span above the
+  ground, stated apart from the vertical exaggeration (read together,
+  "drawn 50 times … from 0 to 12 km" was taken for a drawn span); an
+  opacity gain when it is not what the layer opened with, called a
+  drawing setting; and with 3D terrain on, its factor and either what
+  the two stretches do together (the chip's comparison, decided on the
+  printed factors) or that heights measured from the ground are drawn
+  from sea level. It says the Earth imagery under the layer is not
+  data. `main.ts` builds it from the inputs the chip is built from, and
+  the prompt prints them with the chip's own rounding options in
+  English, so the two give the same numbers.
+- **…and is told what it cannot say.** The span is the grid the layer
+  is drawn in, not how high anything in it reaches, and no tool reads
+  the layer, so the section forbids stating a feature's height or depth,
+  in kilometres or by correcting how tall it looks: that would be a
+  number about a forecast field judged from a picture. Asked, Orbit
+  gives the scale and the span, says the layer cannot be measured here,
+  and can point the visitor at the readout. A value measured earlier,
+  while the 2D map showed, is said to be the map's, so it is not hung
+  on a height. The value tools stay off while a published volume shows:
+  its companion's probe is gone anyway, and the analysis source now
+  also refuses on the same fact the section is built from, so the
+  prompt never offers both. Every field is a number (the levels'
+  heights are the record's, read by `parseVolumeLayout`; the rest the
+  app's), checked finite, with a span above 1,000 km or below the
+  ground dropping the section, so no text from a record reaches the
+  prompt this way.
 - **Analyze over a volume says why it has nothing to measure.** While a
-  published volume shows, its companion's probe is gone, so the panel
-  has no frame, and it used to say "Load a dataset that carries values
-  … Older datasets are pictures", which is wrong about a dataset whose
-  values are on screen in 3D. An `AnalyzeSource.volumeShown` hook now
-  gives "The 3D view is showing, and Analyze measures the 2D map it
-  replaces. The 3D view can't be measured yet." That covers Orbit's
-  "Analyze" chip on an answer about the companion (the case 4d-1 named)
-  and the Tools menu alike: the guard is in the panel rather than at
-  one caller, so no route opens it over a hidden companion with the
-  wrong words. The chip itself stays: it was right when it was made.
-- **A panel left open across the reveal recomputes.** With another
-  panel still holding a colour bar, a volume revealed on the primary
-  left an open Analyze panel describing the companion it hid, with its
-  isolines and region box drawn over the volume, until the next pause
-  or seek. The reveal, and the companion's return when a volume fails,
-  now recompute it (`notifyAnalyzeLayerChanged`). On one panel the
-  reveal already closed it, since no colour bar is left to anchor it;
-  that is unchanged.
+  published volume shows, the panel has no frame, and it used to say
+  "Load a dataset that carries values … Older datasets are pictures",
+  which is wrong about a dataset whose values are on screen in 3D. An
+  `AnalyzeSource.volumeShown` hook now gives "There's nothing to
+  measure while the 3D view is on the globe. Analyze measures the
+  dataset's 2D map, and the 3D view has replaced it." The guard is in
+  the panel rather than at one caller, so Orbit's "Analyze" chip on an
+  answer about the companion (the case 4d-1 named) and the Tools menu
+  get the same words. The chip stays: it was right when it was made.
+  An empty state is announced on open too, since neither route moves
+  focus and from the chip nothing else is said.
+- **A panel left open across the reveal recomputes, and says so.** With
+  another panel still holding a colour bar, a volume revealed on the
+  primary left an open Analyze panel describing the companion it hid,
+  its isolines and region box drawn over the volume, until the next
+  pause or seek. The reveal, and the companion's return when a volume
+  fails, now recompute it (`notifyAnalyzeLayerChanged`), take off the
+  transect line and any pick still armed, drop a contour request rather
+  than let it fire on a later open, and announce the change, since
+  nobody acted. A recompute that removes the control holding focus
+  hands focus to the panel's heading, which also fixes the same loss on
+  a keyboard pause. On one panel the reveal already closed it, since no
+  colour bar is left to anchor it; that is unchanged.
+- **Published volumes only.** The view-context section, the panel's
+  message and the analysis refusal key on a volume with a stream. The
+  dev fixture replaces nothing and is no dataset's, so it gets none.
 - **Part 7, one test each.** Multi-monitor outputs: a row whose volume
   the app's reader accepts mirrors exactly as the same row without one,
-  at the panel's own stream and in the companion's palette, with no
-  atlas in the message (`mirrorState.test.ts`). The web output page
-  already had its test from 4a (`webDataset.test.ts`, "shows a volume
-  row's companion and nothing else"). The publisher thumbnail: the
-  form hands its globe-thumbnail generator the companion's stream, the
-  companion's palette and the row's box, never the atlas URL the edit
-  page also holds (`dataset-form.volume.test.ts`). The Second Life
-  kiosk screen draws no globe media and its exhibit read carries no
-  volume, so it has nothing to test here.
+  at the panel's own stream and in the companion's palette, with
+  neither the atlas URL nor its codec in the message
+  (`mirrorState.test.ts`). The web output page already had its test
+  from 4a (`webDataset.test.ts`, "shows a volume row's companion and
+  nothing else"). The publisher thumbnail: the form hands its
+  globe-thumbnail generator the companion's stream, the companion's
+  palette and the row's box, never the atlas URL the edit page also
+  holds (`dataset-form.volume.test.ts`). The Second Life kiosk screen
+  draws no globe media and its exhibit read carries no volume, so it
+  has nothing to test here.
 - **Not built, and said:** Orbit is told about the primary globe only,
-  as Analyze reads it; a volume on another panel goes unmentioned. The
-  `Globe center` line Orbit copies from the
-  pointer readout, which over a volume carries a voxel's height and
-  value, is 4e's ("What Orbit is told").
+  as Analyze reads it. The vision prefix in `docentService`, which
+  repeats context for small vision models, does not carry the scale
+  yet. The heights' "about" for a standard-atmosphere layout waits on
+  the chip's (4e), and so does the `Globe center` line Orbit copies
+  from the pointer readout, which over a volume carries a voxel's
+  height and value ("What Orbit is told"). The parser puts no ceiling
+  on a level's height; the prompt refuses a span past 1,000 km, the
+  chip does not. Pre-existing and found in review, not fixed here:
+  the Analyze panel does not move focus into itself on open; the
+  prompt's "All datasets are GLOBAL" rule is wrong for a regional
+  volume as it is for any regional dataset; and nothing in the prompt
+  sends a visitor asking whether smoke on screen makes it unsafe
+  outside to the official air-quality source, a gap for the prompt's
+  owner that a volume makes likelier to matter.
 
 ### 4e — the readout's owed list
 

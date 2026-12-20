@@ -782,63 +782,89 @@ describe('the 3D volume in the view context', () => {
     visibleOceans: [],
     ...(volume ? { volume } : {}),
   })
-  const smoke: MapViewVolume = { exaggeration: 5, bottomM: 0, topM: 12000, opacityGain: 1, terrainFactor: 0, lifted: true }
+  /** The default view of HRRR smoke: ×50 over 0–12 km, terrain off. */
+  const smoke: MapViewVolume = { exaggeration: 50, bottomM: 0, topM: 12000, opacityGain: 1, terrainFactor: 0, lifted: true }
 
-  it('says nothing of a volume when none is drawn', () => {
+  it('says nothing of a 3D layer when none is drawn', () => {
     expect(buildViewContextSection(view())).not.toContain('3D')
   })
 
-  it('names the exaggeration and the span it applies to, as the chip prints them', () => {
+  it('gives the levels\u2019 true span apart from the stretch, as the chip does', () => {
     const ctx = buildViewContextSection(view(smoke))
-    expect(ctx).toContain('## 3D Volume')
-    expect(ctx).toContain('5 times their true scale')
-    expect(ctx).toContain('from 0 to 12 km above the ground')
+    expect(ctx).toContain('## 3D Layer')
+    // The span is the data's, in true kilometres; the stretch is a separate fact.
+    expect(ctx).toContain("The data's levels run from 0 to 12 km above the ground.")
+    expect(ctx).toContain('not how high or deep anything in it reaches')
+    expect(ctx).toContain('It is drawn 50 times taller than true (vertical exaggeration).')
     // How opaque it is only when it is not its own; no terrain line with terrain off.
-    expect(ctx).not.toContain('opaque')
+    expect(ctx).not.toContain('opacity')
     expect(ctx).not.toContain('terrain')
-    // The model has no tool for it, and should not reach for the 2D one.
-    expect(ctx).toContain('No tool reads values from the 3D volume itself')
+    // Whether or not a picture was sent.
+    expect(ctx).not.toContain('screenshot')
+  })
+
+  it('forbids a feature\u2019s height or depth, which nothing measured', () => {
+    const ctx = buildViewContextSection(view(smoke))
+    expect(ctx).toContain('Do not say how high or deep anything in the layer reaches')
+    expect(ctx).toContain('no tool reads values or heights from the 3D layer')
+    // A value measured on the 2D map before the reveal stays the map's.
+    expect(ctx).toContain('came from the 2D map the layer replaced')
+    expect(ctx).toContain('The Earth imagery beneath the layer is not data')
   })
 
   it('rounds as the chip does', () => {
     const ctx = buildViewContextSection(view({ ...smoke, exaggeration: 130, bottomM: 100, topM: 12345, opacityGain: 0.25 }))
-    expect(ctx).toContain('130 times their true scale')
+    expect(ctx).toContain('130 times taller than true')
     expect(ctx).toContain('from 0.1 to 12.3 km')
-    expect(ctx).toContain('0.25 times as opaque')
+    expect(ctx).toContain('0.25 times what the layer opened with, so it looks more see-through')
+    expect(buildViewContextSection(view({ ...smoke, opacityGain: 2 }))).toContain('so it looks more solid')
   })
 
   it('says true scale at a factor of 1', () => {
-    expect(buildViewContextSection(view({ ...smoke, exaggeration: 1 }))).toContain('Heights are drawn at true scale, from 0 to 12 km')
+    expect(buildViewContextSection(view({ ...smoke, exaggeration: 1 }))).toContain('It is drawn at true scale, with no vertical exaggeration.')
   })
 
-  it('names the terrain under it, and a floor drawn from sea level', () => {
-    const lifted = buildViewContextSection(view({ ...smoke, terrainFactor: 2 }))
-    expect(lifted).toContain('3D terrain is on, drawn 2 times its true scale; the volume stands on it.')
-    const unlifted = buildViewContextSection(view({ ...smoke, terrainFactor: 1, lifted: false }))
-    expect(unlifted).toContain('drawn at true scale')
-    expect(unlifted).toContain('drawn from sea level')
+  it('compares the two stretches over terrain, as the chip\u2019s description does', () => {
+    const higher = buildViewContextSection(view({ ...smoke, terrainFactor: 5 }))
+    expect(higher).toContain("3D terrain is on, drawn 5 times taller than true, and the layer's heights start from its surface.")
+    expect(higher).toContain('stretched 10 times as much as the mountains')
+    expect(higher).toContain('even above one it really sits below')
+    expect(buildViewContextSection(view({ ...smoke, exaggeration: 5, terrainFactor: 5 }))).toContain('stretched alike')
+    const lower = buildViewContextSection(view({ ...smoke, exaggeration: 2, terrainFactor: 5 }))
+    expect(lower).toContain('stretched only 40% as much as the mountains')
   })
 
-  it('drops the section rather than print a scale that is not a number', () => {
+  it('says a floor off the terrain is measured from the ground but drawn from sea level', () => {
+    const ctx = buildViewContextSection(view({ ...smoke, terrainFactor: 5, lifted: false }))
+    expect(ctx).toContain('measured from the ground but drawn from sea level')
+    expect(ctx).not.toContain('mountains, so')
+  })
+
+  it('drops the section rather than print a scale that is not one', () => {
     for (const bad of [
       { exaggeration: Number.NaN },
       { exaggeration: 0 },
       { topM: Number.POSITIVE_INFINITY },
+      { topM: 1e300 },
+      { bottomM: -10 },
       { bottomM: 5000, topM: 1000 },
       { opacityGain: Number.NaN },
       { terrainFactor: Number.NaN },
     ]) {
       const ctx = buildViewContextSection(view({ ...smoke, ...bad }))
-      expect(ctx, JSON.stringify(bad)).not.toContain('3D Volume')
+      expect(ctx, JSON.stringify(bad)).not.toContain('3D Layer')
       expect(ctx).not.toContain('NaN')
+      expect(ctx).not.toContain('e+')
       // The rest of the view context stays.
       expect(ctx).toContain('Globe center')
     }
   })
 
-  it('reaches the system prompt', () => {
-    const prompt = buildSystemPrompt([], makeDataset(), 'general', true, null, null, null, view(smoke))
-    expect(prompt).toContain('5 times their true scale')
+  it('reaches the system prompt, with and without a picture', () => {
+    for (const vision of [true, false]) {
+      const prompt = buildSystemPrompt([], makeDataset(), 'general', vision, null, null, null, view(smoke))
+      expect(prompt, String(vision)).toContain('50 times taller than true')
+    }
   })
 })
 

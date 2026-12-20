@@ -725,10 +725,11 @@ class InteractiveSphere {
         // whether the frame moved. This is the video playhead, the same
         // value the luma sampler keys its snapshot cache on.
         frameId: () => this.viewports.getPrimary()?.currentFrameId() ?? null,
-        // A volume shown in its companion's place: the panel's one null
-        // frame with values on screen, which it names rather than
-        // calling the dataset a picture.
-        volumeShown: () => this.panelVolumes.has(this.viewports.getPrimaryIndex()),
+        // A published volume shown in its companion's place: the panel's
+        // one null frame with values on screen, which it names rather
+        // than calling the dataset a picture. Not the dev fixture, which
+        // replaces nothing.
+        volumeShown: () => this.publishedVolumeShown(this.viewports.getPrimaryIndex()),
       })
       // The same frame, reachable from Orbit's tool executors (§A6).
       // Registered rather than passed down: `processMessage` already
@@ -736,7 +737,13 @@ class InteractiveSphere {
       // established as a registration too. Reads the primary panel for
       // the same reason the panel does.
       registerAnalysisSource({
-        frame: () => this.viewports.getPrimary()?.analysisFrame() ?? null,
+        // Never beside a published volume. Its companion's probe is
+        // already gone once it shows, so this repeats that, on the fact
+        // Orbit's view context is built from: the prompt must not offer
+        // value tools while it says no tool reads the 3D layer.
+        frame: () => this.publishedVolumeShown(this.viewports.getPrimaryIndex())
+          ? null
+          : this.viewports.getPrimary()?.analysisFrame() ?? null,
         visibleBounds: () => this.viewports.getPrimary()?.visibleBounds() ?? null,
         datasetTitle: () => this.appState.currentDataset?.title ?? null,
         // Deliberately the renderer's own probe rather than a second
@@ -1384,18 +1391,27 @@ class InteractiveSphere {
     if (slot === this.viewports.getPrimaryIndex()) notifyAnalyzeLayerChanged()
   }
 
+  /** Whether `slot` shows a published volume in its companion's place.
+   *  The dev fixture, which has no companion and replaces nothing, does
+   *  not count. */
+  private publishedVolumeShown(slot: number): boolean {
+    return !!this.panelVolumes.get(slot)?.stream
+  }
+
   /**
-   * The primary globe's view for Orbit, with the volume on it as its
-   * chip discloses it (docs/VOLUMETRIC_PHASE4_PLAN.md 4d): the same
-   * inputs the chip is built from, so the two cannot say different
-   * things. Orbit reads the primary, as Analyze does.
+   * The primary globe's view for Orbit, with a published volume on it as
+   * its chip discloses it (docs/VOLUMETRIC_PHASE4_PLAN.md 4d): the same
+   * inputs the chip is built from, printed with the chip's rounding, so
+   * the two give the same numbers. Orbit reads the primary, as Analyze
+   * does. Not the dev fixture: the section says the dataset is drawn as
+   * the layer, and the fixture is no dataset's.
    */
   private orbitViewContext(): MapViewContext | null {
     const context = this.renderer?.getViewContext() ?? null
     if (!context) return null
     const slot = this.viewports.getPrimaryIndex()
     const volume = this.panelVolumes.get(slot)
-    if (!volume) return context
+    if (!volume?.stream) return context
     const heights = volumeHeights(volume.spec.layout)
     const terrain = this.volumeTerrain(slot)
     return {

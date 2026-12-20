@@ -26,6 +26,7 @@ import {
   type TransectPicker,
 } from './analyzeUI'
 import { buildCsvText, buildTransectCsvText, buildZonalCsvText, downloadCsv } from './analyzeExport'
+import { until } from '../test-utils'
 import {
   buildHistogram,
   sampleTransect,
@@ -925,16 +926,28 @@ describe('a 3D volume in place of the 2D map (docs/VOLUMETRIC_PHASE4_PLAN.md 4d)
     }
   }
 
-  it('says the 3D view replaced the map it measures, not that the dataset is a picture', () => {
+  /** The page's announcer, as `index.html` carries it. */
+  function announcer(): HTMLElement {
+    const live = document.createElement('div')
+    live.id = 'a11y-announcer'
+    document.body.appendChild(live)
+    return live
+  }
+
+  it('says the 3D view replaced the map it measures, not that the dataset is a picture', async () => {
     // Orbit's "Analyze" chip on an answer about the companion, or the
-    // Tools menu, opening over the volume.
+    // Tools menu, opening over the volume. Neither moves focus, so the
+    // message is said as well as shown.
+    const live = announcer()
     const v = volumeOverCompanion()
     v.reveal()
     initAnalyzeUI(v.src)
     openAnalyzeUI(null, { kind: 'named', name: 'Colorado' })
     expect(currentResult()).toBeNull()
-    expect(bodyText()).toContain('3D view')
+    expect(bodyText()).toContain('nothing to measure while the 3D view is on the globe')
     expect(bodyText()).not.toContain('pictures')
+    await until(() => live.textContent !== '', 'the announcement')
+    expect(live.textContent).toContain('nothing to measure while the 3D view is on the globe')
   })
 
   it('keeps the usual message when no volume is shown', () => {
@@ -943,32 +956,90 @@ describe('a 3D volume in place of the 2D map (docs/VOLUMETRIC_PHASE4_PLAN.md 4d)
     expect(bodyText()).toContain('pictures')
   })
 
-  it('drops the companion\u2019s numbers, region box and lines when the volume replaces it', () => {
+  it('takes the companion\u2019s numbers, box, lines and transect off when the volume replaces it, and says so', async () => {
+    const live = announcer()
     const c = makeContours()
-    const outlineClears = vi.fn()
+    const outline = { show: vi.fn(), clear: vi.fn() }
+    const transect = { clear: vi.fn() }
     const v = volumeOverCompanion()
     initAnalyzeUI({
       ...v.src,
       contours: () => c.overlay,
-      regionOutline: () => ({ show: () => {}, clear: outlineClears }),
+      regionOutline: () => outline,
+      transect: () => ({ begin: () => {}, progress: () => null, clear: transect.clear }) as unknown as TransectPicker,
     })
-    openAnalyzeUI()
+    openAnalyzeUI(null, { kind: 'named', name: 'Colorado' })
     contourButton()!.click()
     expect(currentResult()).not.toBeNull()
-    const clearsBefore = c.clears()
-    const outlinesBefore = outlineClears.mock.calls.length
+    expect(outline.show).toHaveBeenCalled()
+    const shown = outline.show.mock.calls.length
+    const contoursShown = c.shown().length
 
     v.reveal()
     notifyAnalyzeLayerChanged()
     expect(currentResult()).toBeNull()
     expect(bodyText()).toContain('3D view')
-    expect(c.clears()).toBeGreaterThan(clearsBefore)
-    expect(outlineClears.mock.calls.length).toBeGreaterThan(outlinesBefore)
+    // Taken off, and not drawn again over the volume.
+    expect(outline.clear).toHaveBeenCalled()
+    expect(outline.show.mock.calls.length).toBe(shown)
+    expect(c.shown().length).toBe(contoursShown)
+    expect(transect.clear).toHaveBeenCalled()
+    await until(() => live.textContent !== '', 'the reveal\u2019s announcement')
+    expect(live.textContent).toContain('nothing to measure')
 
     // And the companion's numbers come back with it when the volume fails.
+    live.textContent = ''
     v.restore()
     notifyAnalyzeLayerChanged()
     expect(currentResult()).not.toBeNull()
+    await until(() => live.textContent !== '', 'the restore\u2019s announcement')
+    expect(live.textContent).toContain('measured it again')
+  })
+
+  it('does not arm the lines to come back on a later, unrelated open', () => {
+    // Review: the request was kept across the frame with nothing to draw
+    // on, and fired when the panel next opened over a data frame.
+    const c = makeContours()
+    const v = volumeOverCompanion()
+    initAnalyzeUI({ ...v.src, contours: () => c.overlay })
+    openAnalyzeUI()
+    contourButton()!.click()
+    const drawn = c.shown().length
+
+    v.reveal()
+    notifyAnalyzeLayerChanged()
+    closeAnalyzeUI()
+    v.restore()
+    openAnalyzeUI()
+    expect(currentResult()).not.toBeNull()
+    expect(c.shown().length).toBe(drawn)
+  })
+
+  it('keeps keyboard focus in the panel when a recompute removes the control that held it', () => {
+    const v = volumeOverCompanion()
+    initAnalyzeUI(v.src)
+    openAnalyzeUI()
+    const exportButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.analyze-body button'))[0]
+    expect(exportButton).toBeTruthy()
+    exportButton.focus()
+    expect(document.activeElement).toBe(exportButton)
+
+    v.reveal()
+    notifyAnalyzeLayerChanged()
+    expect(document.querySelector('.analyze-panel')!.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement?.tagName).toBe('H2')
+  })
+
+  it('leaves focus alone when it was not in the panel', () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    const v = volumeOverCompanion()
+    initAnalyzeUI(v.src)
+    openAnalyzeUI()
+    outside.focus()
+    v.reveal()
+    notifyAnalyzeLayerChanged()
+    expect(document.activeElement).toBe(outside)
   })
 })
 
