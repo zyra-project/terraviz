@@ -225,6 +225,13 @@ export interface VolumeRowState {
   color_scale?: string | null
 }
 
+/** Whether two layouts read an atlas alike: every member but
+ *  `defaultExaggeration`, a display preference that moves no tile. */
+function readsAtlasAlike(a: VolumeLayout, b: VolumeLayout): boolean {
+  const reading = (l: VolumeLayout) => JSON.stringify({ ...l, defaultExaggeration: undefined })
+  return reading(a) === reading(b)
+}
+
 function boxesEqual(a: VolumeBox, b: VolumeBox): boolean {
   return a.n === b.n && a.s === b.s && a.w === b.w && a.e === b.e
 }
@@ -274,6 +281,11 @@ function isBox(value: unknown): value is VolumeBox {
  *   otherwise take both uploads and then serve no volume.
  * - **A template that sets a `volume_*` column**, which the run writes
  *   itself and these checks read off the row.
+ * - **A layout change on a live dataset** that has an atlas, in anything
+ *   but `defaultExaggeration`: the PATCH lands before the new atlas, so
+ *   viewers would get the current one read with the new layout. On a
+ *   draft it is a warning (`replacesLayout`, below), as is a colour
+ *   scale change anywhere.
  *
  * `sidecarFields` is everything the PATCH will send besides the
  * volume's own fields: the template's, and the companion's colour
@@ -283,9 +295,9 @@ function isBox(value: unknown): value is VolumeBox {
  * its layout or colour scale. The PATCH lands before the new atlas can
  * be minted (the node checks an atlas against the stored layout), so
  * until the new atlas lands, and for good if its encode fails, readers
- * get the previous atlas under the new layout. Warned, not refused: a
- * recurring run writes the same layout every time, and a changed one
- * is a deliberate edit.
+ * get the previous atlas under the new layout. Warned, not refused, on
+ * a draft and for a colour scale; a live dataset's layout change is
+ * refused above.
  */
 export function checkVolumeAgainstRow(input: {
   volume: PreparedVolume
@@ -387,6 +399,23 @@ export function checkVolumeAgainstRow(input: {
   } else if (rowProblem === 'box' || (rowProblem === 'timing' && planned.ok)) {
     // Neither can happen past the checks above; said plainly if one does.
     problems.push(`the node would serve no volume on this dataset (${rowProblem})`)
+  }
+
+  // A live dataset's layout does not move (Eric, 2026-12-20): the PATCH
+  // lands minutes before the atlas packed by it, so viewers would see
+  // the current atlas read with the new layout, levels at the wrong
+  // heights, and for good if the encode fails. A recurring run writes
+  // the same layout every time, so this is a deliberate change, made on
+  // a retracted dataset.
+  if (live && row.volume_ref && row.volume_layout !== volume.layoutText) {
+    const stored = typeof row.volume_layout === 'string' ? parseVolumeLayout(row.volume_layout) : null
+    if (!stored || !readsAtlasAlike(stored, volume.layout)) {
+      problems.push(
+        "the dataset is live and this run changes how its atlas is read (the volume's layout): until the new " +
+          'atlas landed, and for good if its encode failed, viewers would see the current atlas read with the new ' +
+          "layout. To change a live dataset's layout, retract it, run, and publish it again",
+      )
+    }
   }
 
   if (problems.length > 0) return { ok: false, problems }

@@ -866,17 +866,21 @@ zyra image this repo can pin. Departures and decisions:
   `volume_ref` refuses the layout PATCH (`volume_ref/required`), since
   a live row's volume must be whole; the runner says so before the
   PATCH. Once a dataset has a volume, each run replaces it in place.
-- **A changed layout is warned, not refused.** The PATCH has to land
+- **A changed layout is refused on a live dataset, warned on a
+  draft.** The PATCH has to land
   before the atlas can be minted (the mint plans the atlas against
   the stored layout), so a run that changes the layout or colour
   scale of a dataset that already has an atlas leaves readers the old
   atlas under the new layout until the new atlas lands, and for good
   if the run fails after the PATCH. A recurring run writes the same
-  layout every time, so the runner warns, and every failure summary
-  after the PATCH (companion or atlas) says the 3D view is wrong until
-  a run lands an atlas or the layout is restored.
-  Whether a live dataset should refuse such a change is open for a
-  person.
+  layout every time, so on a draft the runner warns, and every
+  failure summary after the PATCH (companion or atlas) says the 3D
+  view is wrong until a run lands an atlas or the layout is restored.
+  On a live dataset with an atlas, a layout change in anything but
+  `defaultExaggeration` (compared as parsed, so a respelled number is
+  no change) is refused before the PATCH: to change a live dataset's
+  layout, retract it, run, and publish it again. Eric decided this on
+  2026-12-20. A colour scale change is warned on either.
 - **Outcomes.** An atlas encode that fails fails the run (exit 4), its
   summary leading with the atlas, saying the companion was uploaded,
   and naming its upload; one a newer upload or an edit superseded

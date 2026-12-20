@@ -329,6 +329,50 @@ describe('checkVolumeAgainstRow', () => {
     expect(first.ok && first.replacesLayout).toBe(false)
   })
 
+  it("refuses a layout change on a live dataset, but not a colour scale or exaggeration change", () => {
+    const live = {
+      ...draft,
+      ...box,
+      published_at: '2026-12-01T00:00:00Z',
+      volume_ref: 'r2:videos/01HXAAAAAAAAAAAAAAAAAAAAAA/01HXBBBBBBBBBBBBBBBBBBBBBB/master.m3u8',
+      volume_layout: HRRR_LAYOUT,
+      volume_color_scale: scaleJson(),
+    }
+    const moved = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...live, volume_layout: HRRR_LAYOUT.replace('"heightM":12000.0', '"heightM":11000.0') },
+      sidecarFields: {},
+    })
+    expect(!moved.ok && moved.problems.join(' ')).toMatch(/live and this run changes how its atlas is read.*retract it/)
+    // A stored layout that no longer parses is a change too.
+    const unreadable = checkVolumeAgainstRow({ volume: volume(), row: { ...live, volume_layout: 'old' }, sidecarFields: {} })
+    expect(unreadable.ok).toBe(false)
+    // The same layout written differently reads the atlas alike.
+    const respelled = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...live, volume_layout: HRRR_LAYOUT.replaceAll('.0,', ',') },
+      sidecarFields: {},
+    })
+    expect(respelled.ok).toBe(true)
+    const exaggerated = checkVolumeAgainstRow({
+      volume: volume(),
+      row: {
+        ...live,
+        volume_layout: layoutWith(raw => {
+          raw.defaultExaggeration = 10
+        }),
+      },
+      sidecarFields: {},
+    })
+    expect(exaggerated.ok && exaggerated.replacesLayout).toBe(true)
+    const rescaled = checkVolumeAgainstRow({
+      volume: volume(),
+      row: { ...live, volume_color_scale: scaleJson({ vmax: 300 }) },
+      sidecarFields: {},
+    })
+    expect(rescaled.ok && rescaled.warnings[0]).toMatch(/changes the volume's colour scale/)
+  })
+
   it("warns when the PATCH moves the dataset's box", () => {
     const result = checkVolumeAgainstRow({
       volume: volume(),
@@ -353,7 +397,11 @@ describe('checkVolumeAgainstRow', () => {
     const live = { ...draft, ...box, published_at: '2026-12-01T00:00:00Z' }
     expect(checkVolumeAgainstRow({
       volume: volume(),
-      row: { ...live, volume_ref: 'r2:videos/01HXAAAAAAAAAAAAAAAAAAAAAA/01HXBBBBBBBBBBBBBBBBBBBBBB/master.m3u8' },
+      row: {
+        ...live,
+        volume_ref: 'r2:videos/01HXAAAAAAAAAAAAAAAAAAAAAA/01HXBBBBBBBBBBBBBBBBBBBBBB/master.m3u8',
+        volume_layout: HRRR_LAYOUT,
+      },
       sidecarFields: {},
     }).ok).toBe(true)
     expect(checkVolumeAgainstRow({
