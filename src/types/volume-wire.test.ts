@@ -14,6 +14,7 @@ import {
   volumeHeldCopies,
   volumeRowProblem,
   volumeScaleProblem,
+  volumeUnitsMissing,
   volumeUnitsProblem,
   type VolumeRowFacts,
   type WireVolume,
@@ -182,6 +183,15 @@ describe('isMixingRatioUnit', () => {
     expect(isMixingRatioUnit('('.repeat(16_384))).toBe(false)
     expect(isMixingRatioUnit(`${'('.repeat(120)}kg/kg`)).toBe(false)
     expect(performance.now() - started).toBeLessThan(50)
+  })
+})
+
+describe('volumeUnitsMissing', () => {
+  it('asks a value volume for units, and leaves a palette volume free', () => {
+    expect(volumeUnitsMissing({}, {})).toMatch(/needs units/)
+    expect(volumeUnitsMissing({ extinction: 'value' }, { units: ' ' })).not.toBeNull()
+    expect(volumeUnitsMissing({}, { units: 'µg m-3' })).toBeNull()
+    expect(volumeUnitsMissing({ extinction: 'palette' }, {})).toBeNull()
   })
 })
 

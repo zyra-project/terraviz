@@ -296,7 +296,11 @@ what the serializer would withhold on read. Departures and additions:
   (`mol mol-1`), or a parts-per notation (`ppb`, `ppmv`)
   (`isMixingRatioUnit`, `volumeUnitsProblem` in `volume-wire.ts`). A
   spelling it cannot read in full (`# kg-1`) passes rather than being
-  refused on a guess, and absent units pass. `ppt`, parts per thousand
+  refused on a guess. Absent units are refused on their own
+  (`volumeUnitsMissing`, `volume_color_scale.units` / `required`; the
+  maintainer's decision of 20 December 2026), since a rule that reads
+  the units cannot refuse a mixing ratio nobody stated; a `palette`
+  volume's units stay free, and a draft still saves without them. `ppt`, parts per thousand
   or per trillion, is refused either way, since both are per mass or
   amount of air. The rule is the publish API's only: a reader cannot
   convert the field, so refusing there would only hide a volume

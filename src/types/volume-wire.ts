@@ -374,7 +374,8 @@ export function isMixingRatioUnit(units: string): boolean {
  *
  * The publish API's rule, not a reader's: a reader cannot convert the
  * field, and refusing it there would only hide a volume another node
- * chose to serve. Absent units pass, since nothing says they are wrong.
+ * chose to serve. Absent units pass this rule; `volumeUnitsMissing` is
+ * the one that refuses them.
  */
 export function volumeUnitsProblem(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'units'>): string | null {
   if (layout.extinction === 'palette') return null
@@ -384,6 +385,27 @@ export function volumeUnitsProblem(layout: Pick<VolumeLayout, 'extinction'>, sca
   const shown = JSON.stringify(scale.units.slice(0, 64))
   return `a volume whose opacity follows its value needs an amount per volume of air (µg m-3), not a mixing ratio (${shown}); ` +
     "convert it with the air's density, or say extinction: 'palette' if the field is not an amount"
+}
+
+/**
+ * Why a volume without units cannot be published, or `null`. A `value`
+ * volume must say what its value is: the mixing-ratio rule
+ * (`volumeUnitsProblem`) can only refuse what a scale states, so a
+ * scale that states nothing would let a mixing ratio through, and the
+ * readout would show a number with no unit beside it. Units that are
+ * absent or only whitespace are missing. A `palette` volume's opacity
+ * is the palette's, so its units stay free.
+ *
+ * The publish API's rule alone, like `volumeUnitsProblem`, decided by
+ * the maintainer on 20 December 2026: a draft still saves without
+ * units, and a reader still draws a volume another node serves without
+ * them.
+ */
+export function volumeUnitsMissing(layout: Pick<VolumeLayout, 'extinction'>, scale: Pick<ColorScale, 'units'>): string | null {
+  if (layout.extinction === 'palette') return null
+  if (typeof scale.units === 'string' && scale.units.trim() !== '') return null
+  return 'a volume whose opacity follows its value needs units in its scale, an amount per volume of air (µg m-3), ' +
+    "so a mixing ratio cannot pass unstated; add them, or say extinction: 'palette' if the field is not an amount"
 }
 
 // --- the atlas link ------------------------------------------------------------

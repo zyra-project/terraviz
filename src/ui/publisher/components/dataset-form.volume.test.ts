@@ -194,7 +194,7 @@ describe('dataset form: the 3D volume section', () => {
     expect(readiness(root)['3D volume layout']).toBe(false)
   })
 
-  it('names a missing surface tile, a scale not from zero and a mixing ratio', async () => {
+  it('names a missing surface tile, a scale not from zero, a mixing ratio and missing units', async () => {
     const { surfaceTile: _, ...noGround } = volumeLayoutJson()
     const { root } = await mountEdit(volumeRow({
       volume_layout: JSON.stringify(noGround),
@@ -209,6 +209,9 @@ describe('dataset form: the 3D volume section', () => {
     setField(root, 'dataset-volume-color-scale', JSON.stringify({ ...VOLUME_SCALE, units: 'ug kg-1' }))
     expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent)
       .toMatch(/units \(ug kg-1\) are per mass or per amount of air/)
+    setField(root, 'dataset-volume-color-scale', JSON.stringify({ ...VOLUME_SCALE, units: undefined }))
+    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent)
+      .toMatch(/The scale has no units\. .* or the node won't publish it\./)
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(false)
     expect(items['3D volume colour scale']).toBe(false)
@@ -258,6 +261,7 @@ describe('dataset form: the 3D volume section', () => {
       volume_errors: [
         { field: 'volume_ref', code: 'unconfigured', message: 'volume_ref has no public link.' },
         { field: 'bounding_box', code: 'volume_box', message: 'bounding_box must be the box.' },
+        { field: 'volume_color_scale.units', code: 'required', message: 'volume_color_scale: needs units.' },
       ],
       volume_warnings: [],
     })
@@ -273,6 +277,8 @@ describe('dataset form: the 3D volume section', () => {
     // No words of its own for this one: the node's, marked English.
     expect(listed[1].textContent).toBe('bounding_box must be the box.')
     expect(listed[1].getAttribute('lang')).toBe('en')
+    expect(listed[2].textContent).toMatch(/^The scale has no units\./)
+    expect(listed[2].getAttribute('lang')).toBeNull()
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(true)
     expect(items['3D volume colour scale']).toBe(true)

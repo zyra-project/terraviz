@@ -1436,6 +1436,7 @@
   "publisher.datasetForm.volume.rowTiming": "{output} ÷ (playback rate × frames per timestep) must be a whole number. With a playback rate of {fps} (Time & space; blank counts as {output}) and {frames} as the layout's frames per timestep, it is not. Try a playback rate of {examples}.",
   "publisher.datasetForm.volume.scaleFromZero": "Opacity in this volume grows with the value, so its colour scale must start at 0 and rise; this one runs from {vmin} to {vmax}. Don't just change vmin here: the atlas was encoded against this scale, and every value would be misreported. Re-make the atlas and its scale from 0. If the data is not an amount (a temperature, say), add \"extinction\": \"palette\" to the layout instead, so opacity comes from the palette.",
   "publisher.datasetForm.volume.surfaceMissing": "The layout has no ground height (surfaceTile). Without it the volume is drawn up from sea level, so over high ground its lowest levels sit below the terrain, and the node won't publish it. Repack the atlas with a ground-height tile.",
+  "publisher.datasetForm.volume.unitsRequired": "The scale has no units. A volume whose opacity follows its value has to say what that value is, an amount per volume of air such as µg m-3, or the node won't publish it. Add \"units\" to the scale, matching the data in the atlas. If the data is not an amount, add \"extinction\": \"palette\" to the layout instead.",
   "publisher.datasets.action.delete": "Delete",
   "publisher.datasets.action.delete.aria": "Delete dataset {title}",
   "publisher.datasets.action.edit": "Edit",

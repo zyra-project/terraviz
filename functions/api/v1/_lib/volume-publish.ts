@@ -25,7 +25,8 @@
  *   floor cannot follow the terrain, and the volume is drawn from sea
  *   level, too low near mountains. The producer has the model's surface
  *   height, so a volume from this node always carries one.
- * - **No mixing ratio for a `value` volume** (`volumeUnitsProblem`).
+ * - **Units for a `value` volume** (`volumeUnitsMissing`, decided 20
+ *   December 2026), and **not a mixing ratio** (`volumeUnitsProblem`).
  * - **A codec family this node's viewers decode** (the write
  *   validator's `unsupported`).
  *
@@ -39,7 +40,7 @@ import { inspectVolume, type AssetRefResolver, type VolumeServeProblem } from '.
 import { validateVolumeFields, type DatasetDraftBody, type ValidationError } from './validators'
 import { parseColorScale } from '../../../../src/types/color-scale'
 import { parseVolumeLayout } from '../../../../src/types/volume-layout'
-import { DATA_VIDEO_OUTPUT_FPS, volumeUnitsProblem } from '../../../../src/types/volume-wire'
+import { DATA_VIDEO_OUTPUT_FPS, volumeUnitsMissing, volumeUnitsProblem } from '../../../../src/types/volume-wire'
 
 /** The four columns migration 0063 adds. */
 export const VOLUME_COLUMNS = ['volume_ref', 'volume_codec', 'volume_layout', 'volume_color_scale'] as const
@@ -198,6 +199,8 @@ export function volumePublishErrors(row: DatasetRow, resolver: AssetRefResolver)
         'ground near mountains.',
     ))
   }
+  const noUnits = volumeUnitsMissing(layout, scale)
+  if (noUnits) errors.push(err('volume_color_scale.units', 'required', `volume_color_scale: ${noUnits}.`))
   const units = volumeUnitsProblem(layout, scale)
   if (units) errors.push(err('volume_color_scale', 'mixing_ratio', `volume_color_scale: ${units}.`))
 

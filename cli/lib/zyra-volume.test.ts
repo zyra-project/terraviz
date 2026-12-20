@@ -162,12 +162,20 @@ describe('readVolumeSidecars', () => {
     )
   })
 
-  it('lets palette extinction through either rule', async () => {
+  it('refuses a value volume without units, as the publish check does', async () => {
+    await expect(readVolumeSidecars(sidecars(HRRR_LAYOUT, scaleJson({ units: undefined })))).rejects.toThrow(
+      /needs units in its scale/,
+    )
+  })
+
+  it('lets palette extinction through every units rule', async () => {
     const palette = layoutWith(raw => {
       raw.extinction = 'palette'
     })
     const result = await readVolumeSidecars(sidecars(palette, scaleJson({ vmin: 5, units: 'kg kg-1' })))
     expect(result.layout.extinction).toBe('palette')
+    // Nor does a palette volume need units at all.
+    await expect(readVolumeSidecars(sidecars(palette, scaleJson({ units: undefined })))).resolves.toBeTruthy()
   })
 
   it('refuses a scale the node would not parse', async () => {

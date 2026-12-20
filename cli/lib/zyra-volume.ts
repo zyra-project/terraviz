@@ -40,6 +40,7 @@ import { droppedLayoutMembers } from '../../src/types/volume-fields'
 import {
   volumeRowProblem,
   volumeScaleProblem,
+  volumeUnitsMissing,
   volumeUnitsProblem,
   type VolumeRowFacts,
 } from '../../src/types/volume-wire'
@@ -94,9 +95,10 @@ async function readSidecar(path: string, what: string, maxChars: number): Promis
 /**
  * Read the stage's layout and colour scale, and check them by the rules
  * the node publishes a volume under: each parses, the scale fits the
- * layout's extinction (`volumeScaleProblem`), its units are not a
- * mixing ratio (`volumeUnitsProblem`, which lets absent units pass, as
- * the node does; the producer is what insists on them), and the layout
+ * layout's extinction (`volumeScaleProblem`), a `value` volume's scale
+ * names its units (`volumeUnitsMissing`, which the node asks at
+ * publish) and they are not a mixing ratio (`volumeUnitsProblem`), and
+ * the layout
  * carries a surface tile, without which this node publishes no volume
  * (`docs/VOLUMETRIC_DATA_PLAN.md` open question 15). The layout is held
  * to the node's write rules too (`validateVolumeFields`), not only the
@@ -139,7 +141,7 @@ export async function readVolumeSidecars(stage: Pick<VolumeStage, 'layoutPath' |
   if (!scale) {
     throw new Error(`the colour scale ${stage.colorScalePath} does not parse as a colour scale`)
   }
-  const problem = volumeScaleProblem(layout, scale) ?? volumeUnitsProblem(layout, scale)
+  const problem = volumeScaleProblem(layout, scale) ?? volumeUnitsMissing(layout, scale) ?? volumeUnitsProblem(layout, scale)
   if (problem) throw new Error(`the volume's colour scale does not fit its layout: ${problem}`)
   return { layoutText, layout, scaleText, scale }
 }

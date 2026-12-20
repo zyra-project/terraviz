@@ -564,5 +564,6 @@
   "publisher.datasetForm.volume.layoutDropped": "{member} is the name of a block in the layout JSON, such as surfaceTile or pressure. Keep it as written.",
   "publisher.datasetForm.volume.layoutInvalid": "{shapes} is one or more frame sizes, such as \"4096 × 2048 or 8192 × 4096\", already joined.",
   "publisher.datasetForm.volume.plan.encodeHere": "Keep `kind: volume` as written: it is what the producer sends to the publish API.",
-  "publisher.datasetForm.volume.refUnconfigured": "Shown when the node's operator has not configured a public address for its storage. Keep `url:` as written: it is a prefix the publisher types."
+  "publisher.datasetForm.volume.refUnconfigured": "Shown when the node's operator has not configured a public address for its storage. Keep `url:` as written: it is a prefix the publisher types.",
+  "publisher.datasetForm.volume.unitsRequired": "Shown in the dataset form's 3D volume section. Keep `\"units\"`, `µg m-3` and `\"extinction\": \"palette\"` as written: a JSON member, a unit and JSON the publisher types."
 }

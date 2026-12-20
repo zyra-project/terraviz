@@ -407,7 +407,10 @@ means `value`.
   publish API refuses one (`volume_color_scale` / `mixing_ratio`): a
   mass per mass (`µg kg-1`, `kg/kg`), anything else per mass of air
   (`mol kg-1`), an amount per amount (`mol mol-1`) or a parts-per
-  notation (`ppb`, `ppmv`) in the scale's `units`. A reader does not apply this check, since it cannot convert
+  notation (`ppb`, `ppmv`) in the scale's `units`. Since unstated units
+  would let one through, it also refuses a `value` volume whose scale
+  names no `units` at all (`volume_color_scale.units` / `required`). A
+  reader applies neither check, since it cannot convert
   the field and another node may serve one. This rule's meaning moves if
   `ColorScale` ever changes how a code maps to a value.
 - **`palette`**, for a field that is not an amount (a temperature, a
