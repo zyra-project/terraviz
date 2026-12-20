@@ -1,0 +1,938 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Zyra Project
+
+/**
+ * Tests for a published volume's atlas stream: the codec question asked
+ * before anything is fetched, the frame arithmetic, the clock-following
+ * law, and the stream's lifecycle against a stand-in loader and element
+ * whose seeks land only when a test says so, since a unit test can
+ * decode no video and a real seek is never instant.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  atlasFrameIndex,
+  atlasFrameTime,
+  atlasLeadS,
+  atlasSeekThresholdS,
+  atlasSync,
+  canDecodeVolumeCodec,
+  outputFrameAt,
+  stallLimitS,
+  volumeCodecMime,
+  volumeDecodable,
+  VolumeStream,
+  type AtlasLoader,
+  type VolumeStreamFailure,
+  type VolumeStreamOptions,
+} from './volumeStream'
+import type { VolumeFrameResult } from './earthTileLayer'
+import { parseVolumeLayout, type VolumeLayout } from '../types/volume-layout'
+import { until } from '../test-utils'
+import { twoFrameLayoutJson, volumeLayoutJson, VOLUME_ATLAS_URL, VOLUME_CODEC } from '../types/volume-wire.test-fixtures'
+
+function layout(raw: Record<string, unknown>): VolumeLayout {
+  const l = parseVolumeLayout(raw)
+  if (!l) throw new Error('fixture did not parse')
+  return l
+}
+
+// --- the codec -----------------------------------------------------------------
+
+describe('canDecodeVolumeCodec', () => {
+  it('asks about the codec in an MP4 container', () => {
+    expect(volumeCodecMime('avc1.640033')).toBe('video/mp4; codecs="avc1.640033"')
+  })
+
+  it('asks Media Source Extensions alone where they exist, since hls.js will decode', () => {
+    const isTypeSupported = vi.fn(() => false)
+    const canPlayType = vi.fn(() => 'maybe')
+    expect(canDecodeVolumeCodec(VOLUME_CODEC, { isTypeSupported, canPlayType })).toBe(false)
+    expect(isTypeSupported).toHaveBeenCalledWith('video/mp4; codecs="avc1.640033"')
+    expect(canPlayType).not.toHaveBeenCalled()
+    expect(canDecodeVolumeCodec(VOLUME_CODEC, { isTypeSupported: () => true, canPlayType: () => '' })).toBe(true)
+  })
+
+  it('asks a native player only where there is no Media Source', () => {
+    expect(canDecodeVolumeCodec('hvc1.1.6.L153.B0', { isTypeSupported: null, canPlayType: () => 'probably' })).toBe(true)
+    expect(canDecodeVolumeCodec('hvc1.1.6.L153.B0', { isTypeSupported: null, canPlayType: () => 'maybe' })).toBe(true)
+    expect(canDecodeVolumeCodec('hvc1.1.6.L153.B0', { isTypeSupported: null, canPlayType: () => '' })).toBe(false)
+    expect(canDecodeVolumeCodec('hvc1.1.6.L153.B0', {})).toBe(false)
+  })
+
+  it('treats a throwing answer as no', () => {
+    const boom = () => {
+      throw new Error('nope')
+    }
+    expect(canDecodeVolumeCodec(VOLUME_CODEC, { isTypeSupported: boom, canPlayType: () => 'maybe' })).toBe(false)
+    expect(canDecodeVolumeCodec(VOLUME_CODEC, { isTypeSupported: null, canPlayType: boom })).toBe(false)
+  })
+})
+
+describe('volumeDecodable', () => {
+  const frame = { width: 4096, height: 2048 }
+
+  it('tells mediaCapabilities the frame size and takes its answer', async () => {
+    const decodingInfo = vi.fn(async () => ({ supported: false }))
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => true, decodingInfo })).toBe(false)
+    expect(decodingInfo).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'media-source',
+      video: expect.objectContaining({ contentType: 'video/mp4; codecs="avc1.640033"', width: 4096, height: 2048, framerate: 30 }),
+    }))
+  })
+
+  it('asks nothing more of a device that refuses the type', async () => {
+    const decodingInfo = vi.fn(async () => ({ supported: true }))
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => false, decodingInfo })).toBe(false)
+    expect(decodingInfo).not.toHaveBeenCalled()
+  })
+
+  it('refuses a software decoder on a phone, where a second 4K stream would starve both', async () => {
+    const decodingInfo = vi.fn(async () => ({ supported: true, smooth: true, powerEfficient: false }))
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => true, decodingInfo }, { mobile: true })).toBe(false)
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => true, decodingInfo })).toBe(true)
+  })
+
+  it('leaves the type answer standing without mediaCapabilities, or when it throws', async () => {
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => true })).toBe(true)
+    const decodingInfo = vi.fn(async () => {
+      throw new TypeError('unsupported config')
+    })
+    expect(await volumeDecodable(VOLUME_CODEC, frame, { isTypeSupported: () => true, decodingInfo })).toBe(true)
+  })
+})
+
+// --- the frames ----------------------------------------------------------------
+
+describe('frame arithmetic', () => {
+  it('counts each held frame once from a frame timestamp, rounding a hair early onto it', () => {
+    expect(atlasFrameIndex(0, 3)).toBe(0)
+    expect(atlasFrameIndex(2 / 30, 3)).toBe(0)
+    expect(atlasFrameIndex(3 / 30, 3)).toBe(1)
+    expect(atlasFrameIndex(3 / 30 - 1e-6, 3)).toBe(1)
+    expect(atlasFrameIndex(Number.NaN, 3)).toBeNull()
+    expect(atlasFrameIndex(-1, 3)).toBeNull()
+    expect(atlasFrameIndex(1, 0)).toBeNull()
+    expect(atlasFrameIndex(1, 1.5)).toBeNull()
+  })
+
+  it('reads a position as the frame whose interval holds it', () => {
+    // Seven tenths into output frame 100 is frame 100, not 101.
+    expect(outputFrameAt(100.7 / 30)).toBe(100)
+    expect(outputFrameAt(101 / 30 - 1e-9)).toBe(101)
+    expect(outputFrameAt(0)).toBe(0)
+  })
+
+  it('runs the atlas ahead by the frames of a timestep before its last', () => {
+    expect(atlasLeadS(1, 5)).toBe(0)
+    expect(atlasLeadS(2, 5)).toBeCloseTo(5 / 30, 9)
+    expect(atlasLeadS(3, 2)).toBeCloseTo(4 / 30, 9)
+  })
+
+  it('seeks to the middle of an atlas frame’s held copies, so a landing a couple of frames off still finds it', () => {
+    expect(atlasFrameTime(0, 1)).toBeCloseTo(0.5 / 30, 9)
+    expect(atlasFrameTime(0, 5)).toBeCloseTo(2.5 / 30, 9)
+    for (const off of [-2, -1, 0, 1, 2]) {
+      expect(Math.floor(outputFrameAt(atlasFrameTime(7, 5) + off / 30) / 5)).toBe(7)
+    }
+  })
+
+  it('allows eight timesteps of playback, and at least four seconds', () => {
+    expect(stallLimitS(1, 1)).toBe(4)
+    expect(stallLimitS(2, 15)).toBeCloseTo(8, 9)
+    expect(stallLimitS(1, 30)).toBeCloseTo(8, 9)
+  })
+})
+
+// --- following the clock -------------------------------------------------------
+
+describe('atlasSync', () => {
+  const plain = { leadS: 0, thresholdS: 0.15 }
+
+  it('leaves an atlas on the clock where it is, at the clock rate', () => {
+    const s = atlasSync({ time: 4, rate: 1 }, { time: 4, duration: 10 }, plain)
+    expect(s.shouldSeek).toBe(false)
+    expect(s.targetTime).toBeCloseTo(4, 6)
+    expect(s.rate).toBeCloseTo(1, 6)
+  })
+
+  it('maps time to time, whatever the playlists claim for duration', () => {
+    const s = atlasSync({ time: 5, rate: 2 }, { time: 5, duration: 10.033 }, plain)
+    expect(s.targetTime).toBeCloseTo(5, 6)
+    expect(s.rate).toBeCloseTo(2, 6)
+  })
+
+  it('aims ahead by the lead, and never past the last frame', () => {
+    expect(atlasSync({ time: 4, rate: 1 }, { time: 4, duration: 10 }, { leadS: 0.5, thresholdS: 0.15 }).targetTime).toBeCloseTo(4.5, 6)
+    expect(atlasSync({ time: 9.9, rate: 1 }, { time: 4, duration: 10 }, { leadS: 0.5, thresholdS: 0.15 }).targetTime).toBeCloseTo(10 - 0.5 / 30, 6)
+  })
+
+  it('trims the rate for small drift and seeks past the threshold it is given', () => {
+    const behind = atlasSync({ time: 4, rate: 1 }, { time: 3.95, duration: 10 }, plain)
+    expect(behind.shouldSeek).toBe(false)
+    expect(behind.rate).toBeGreaterThan(1)
+    expect(atlasSync({ time: 4, rate: 1 }, { time: 3, duration: 10 }, plain).shouldSeek).toBe(true)
+    expect(atlasSync({ time: 4, rate: 1 }, { time: 3.7, duration: 10 }, { leadS: 0, thresholdS: 0.45 }).shouldSeek).toBe(false)
+  })
+
+  it('works with the duration unknown', () => {
+    const far = atlasSync({ time: 4, rate: 1 }, { time: 1, duration: Number.NaN }, plain)
+    expect(far.shouldSeek).toBe(true)
+    expect(far.targetTime).toBeCloseTo(4, 6)
+  })
+})
+
+describe('atlasSeekThresholdS', () => {
+  it('is the sibling threshold at rest, raised after a seek and to what seeks cost', () => {
+    expect(atlasSeekThresholdS(Infinity, 0, 1)).toBeCloseTo(0.15, 9)
+    expect(atlasSeekThresholdS(200, 0, 1)).toBeCloseTo(0.4, 9)
+    expect(atlasSeekThresholdS(Infinity, 0.5, 1)).toBeCloseTo(0.75, 9)
+    expect(atlasSeekThresholdS(Infinity, 0.5, 2)).toBeCloseTo(1.5, 9)
+  })
+})
+
+// --- the stream ----------------------------------------------------------------
+
+/** An element with the parts the stream touches. A seek holds `seeking`
+ *  until `land()`, and the frame callback runs when `frame()` says. */
+class FakeVideo extends EventTarget {
+  private time = 0
+  duration = 10
+  playbackRate = 1
+  paused = true
+  ended = false
+  seeking = false
+  readyState = 4
+  videoWidth = 4096
+  videoHeight = 2048
+  seeks: number[] = []
+  private callbacks = new Map<number, VideoFrameRequestCallback>()
+  private nextId = 1
+  play = vi.fn(async () => {
+    this.paused = false
+  })
+  pause = vi.fn(() => {
+    this.paused = true
+  })
+  get currentTime(): number {
+    return this.time
+  }
+  set currentTime(t: number) {
+    this.time = t
+    this.seeking = true
+    this.seeks.push(t)
+  }
+  /** Move the position without a seek: playback, or a clock's state. */
+  at(t: number): this {
+    this.time = t
+    return this
+  }
+  /** The seek lands. */
+  land(): void {
+    this.seeking = false
+    this.dispatchEvent(new Event('seeked'))
+  }
+  requestVideoFrameCallback(cb: VideoFrameRequestCallback): number {
+    const id = this.nextId++
+    this.callbacks.set(id, cb)
+    return id
+  }
+  cancelVideoFrameCallback(id: number): void {
+    this.callbacks.delete(id)
+  }
+  get pendingFrames(): number {
+    return this.callbacks.size
+  }
+  /** Present a frame at `mediaTime`, as the engine would. */
+  frame(mediaTime: number): void {
+    const pending = [...this.callbacks.values()]
+    this.callbacks.clear()
+    for (const cb of pending) cb(0, { mediaTime } as VideoFrameCallbackMetadata)
+  }
+  fire(type: string): void {
+    this.dispatchEvent(new Event(type))
+  }
+}
+
+interface Harness {
+  stream: VolumeStream
+  clock: FakeVideo
+  atlas: FakeVideo
+  loader: AtlasLoader & { loadStream: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
+  createLoader: ReturnType<typeof vi.fn>
+  offer: ReturnType<typeof vi.fn<(video: HTMLVideoElement) => VolumeFrameResult>>
+  resetAssembly: ReturnType<typeof vi.fn>
+  failures: Array<{ reason: VolumeStreamFailure; detail?: unknown }>
+  fatal: (error: unknown) => void
+  ms: { now: number }
+}
+
+const copy = (completes = true): VolumeFrameResult => ({ kind: 'copy', frame: 0, step: null, completes })
+
+function harness(over: Omit<Partial<VolumeStreamOptions>, 'clock'> & { atlas?: FakeVideo; clock?: FakeVideo } = {}): Harness {
+  const clock = over.clock ?? new FakeVideo()
+  const atlas = over.atlas ?? new FakeVideo()
+  const ms = { now: 0 }
+  let fatalHandler: ((error: unknown) => void) | null = null
+  const loader = {
+    createVideo: () => atlas as unknown as HTMLVideoElement,
+    loadStream: vi.fn(async () => {}),
+    onFatalError: (handler: ((error: unknown) => void) | null) => {
+      fatalHandler = handler
+    },
+    destroy: vi.fn(),
+  }
+  const createLoader = vi.fn(() => loader as unknown as AtlasLoader)
+  const offer = vi.fn<(video: HTMLVideoElement) => VolumeFrameResult>(() => copy())
+  const resetAssembly = vi.fn()
+  const failures: Harness['failures'] = []
+  const { clock: _clock, atlas: _atlas, ...rest } = over
+  const stream = new VolumeStream({
+    clock: clock as unknown as HTMLVideoElement,
+    atlasLink: VOLUME_ATLAS_URL,
+    codec: VOLUME_CODEC,
+    layout: layout(volumeLayoutJson()),
+    heldCopies: 3,
+    mobile: false,
+    offer,
+    resetAssembly,
+    onFailure: (reason, detail) => failures.push({ reason, detail }),
+    createLoader,
+    waitForFrame: async () => {},
+    decodable: async () => true,
+    pageHidden: () => false,
+    now: () => ms.now,
+    ...rest,
+  })
+  return {
+    stream,
+    clock,
+    atlas,
+    loader: loader as unknown as Harness['loader'],
+    createLoader,
+    offer,
+    resetAssembly,
+    failures,
+    fatal: (error) => fatalHandler?.(error),
+    ms,
+  }
+}
+
+/** A clock that is playing at `t`. */
+function playingClock(t = 0): FakeVideo {
+  const clock = new FakeVideo().at(t)
+  clock.paused = false
+  return clock
+}
+
+/** Two frames a timestep, each held five copies: a timestep is ten
+ *  output frames, a third of a second. */
+const twoFrames = () => ({ layout: layout(twoFrameLayoutJson()), heldCopies: 5 })
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('VolumeStream: loading', () => {
+  it('asks whether the device can decode before making anything', async () => {
+    const h = harness({ decodable: async () => false })
+    await h.stream.start()
+    expect(h.failures).toEqual([{ reason: 'codec', detail: VOLUME_CODEC }])
+    expect(h.createLoader).not.toHaveBeenCalled()
+  })
+
+  it('loads the atlas link with the device’s buffer, and asks for the paused clock’s timestep', async () => {
+    const h = harness({ mobile: true })
+    await h.stream.start()
+    expect(h.loader.loadStream).toHaveBeenCalledWith(VOLUME_ATLAS_URL, h.atlas, true)
+    expect(h.atlas.seeks).toEqual([atlasFrameTime(0, 3)])
+    h.atlas.land()
+    expect(h.offer).toHaveBeenCalledTimes(1)
+    expect(h.failures).toEqual([])
+    expect(h.stream.element).toBe(h.atlas)
+  })
+
+  it('refuses a picture that is not the layout frame', async () => {
+    const atlas = new FakeVideo()
+    atlas.videoWidth = 2048
+    atlas.videoHeight = 1024
+    const h = harness({ atlas })
+    await h.stream.start()
+    expect(h.failures).toEqual([{ reason: 'size', detail: '2048x1024 for a 4096x2048 layout' }])
+    expect(h.offer).not.toHaveBeenCalled()
+  })
+
+  it('fails at once on an engine with no frame callback, before fetching', async () => {
+    const atlas = new FakeVideo()
+    ;(atlas as unknown as { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback = undefined
+    const h = harness({ atlas })
+    await h.stream.start()
+    expect(h.failures.map((f) => f.reason)).toEqual(['no-frame-callback'])
+    expect(h.loader.loadStream).not.toHaveBeenCalled()
+  })
+
+  it('reports a playlist that would not load, never settled, or never gave a frame', async () => {
+    const rejected = harness()
+    rejected.loader.loadStream.mockRejectedValueOnce(new Error('404'))
+    await rejected.stream.start()
+    expect(rejected.failures.map((f) => f.reason)).toEqual(['load'])
+
+    const hung = harness({ loadTimeoutMs: 5 })
+    hung.loader.loadStream.mockImplementationOnce(() => new Promise<void>(() => {}))
+    await hung.stream.start()
+    expect(hung.failures.map((f) => f.reason)).toEqual(['load'])
+
+    const timedOut = harness({ waitForFrame: () => Promise.reject(new Error('timeout')) })
+    await timedOut.stream.start()
+    expect(timedOut.failures.map((f) => f.reason)).toEqual(['load'])
+    expect(timedOut.offer).not.toHaveBeenCalled()
+  })
+
+  it('reports a fatal HLS error once, and stops following', async () => {
+    const h = harness()
+    await h.stream.start()
+    h.fatal({ type: 'networkError' })
+    h.fatal({ type: 'networkError' })
+    expect(h.failures.map((f) => f.reason)).toEqual(['load'])
+    expect(h.atlas.pendingFrames).toBe(0)
+    h.atlas.land()
+    h.clock.fire('seeking')
+    expect(h.offer).not.toHaveBeenCalled()
+  })
+
+  it('does nothing after dispose, mid-load included', async () => {
+    let release: () => void = () => {}
+    const h = harness({ waitForFrame: () => new Promise<void>((r) => (release = r)) })
+    const started = h.stream.start()
+    await until(() => h.loader.loadStream.mock.calls.length > 0, 'the playlist fetch')
+    h.stream.dispose()
+    release()
+    await started
+    expect(h.atlas.seeks).toEqual([])
+    expect(h.failures).toEqual([])
+    expect(h.loader.destroy).toHaveBeenCalledTimes(1)
+    h.stream.dispose()
+    expect(h.loader.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles at once when disposed while a destroyed loader never answers', async () => {
+    const h = harness()
+    h.loader.loadStream.mockImplementation(() => new Promise<void>(() => {}))
+    const started = h.stream.start()
+    await until(() => h.loader.loadStream.mock.calls.length > 0, 'the playlist fetch')
+    h.stream.dispose()
+    // Without a way out this waits the twenty-second load deadline.
+    let settled = false
+    void started.then(() => { settled = true })
+    await until(() => settled, 'start() settling after dispose', { timeoutMs: 1000 })
+    expect(h.failures).toEqual([])
+  })
+})
+
+describe('VolumeStream: a paused clock', () => {
+  it('assembles a timestep of two frames, one seek each, from its frame 0', async () => {
+    const h = harness(twoFrames())
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    expect(h.atlas.seeks).toEqual([atlasFrameTime(0, 5)])
+    h.atlas.land()
+    expect(h.atlas.seeks).toEqual([atlasFrameTime(0, 5), atlasFrameTime(1, 5)])
+    h.atlas.land()
+    expect(h.offer).toHaveBeenCalledTimes(2)
+    expect(h.atlas.seeks).toHaveLength(2)
+    // One reset, for leaving where the atlas was; none between the frames.
+    expect(h.resetAssembly).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the timestep a paused scrub lands on, every time, and never calls it stalled', async () => {
+    const h = harness(twoFrames())
+    let frameOfStep = 0
+    h.offer.mockImplementation(() => copy(frameOfStep++ % 2 === 1))
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.land()
+    // Every timestep of the ten-second fake but the first.
+    for (let step = 1; step <= 29; step++) {
+      h.clock.at((step * 10 + 4) / 30)
+      h.clock.fire('seeking')
+      expect(h.atlas.seeks.at(-1)).toBeCloseTo(atlasFrameTime(step * 2, 5), 9)
+      h.atlas.land()
+      expect(h.atlas.seeks.at(-1)).toBeCloseTo(atlasFrameTime(step * 2 + 1, 5), 9)
+      h.atlas.land()
+    }
+    expect(h.offer).toHaveBeenCalledTimes(60)
+    expect(h.failures).toEqual([])
+  })
+
+  it('asks nothing for a scrub inside the timestep shown', async () => {
+    const h = harness()
+    await h.stream.start()
+    h.atlas.land()
+    h.clock.at(2 / 30)
+    h.clock.fire('seeking')
+    expect(h.atlas.seeks).toHaveLength(1)
+    h.clock.at(3 / 30)
+    h.clock.fire('seeking')
+    expect(h.atlas.seeks).toHaveLength(2)
+  })
+
+  it('tries again while the globe holds frames for a pass still being built, less often each time', async () => {
+    vi.useFakeTimers()
+    const h = harness(twoFrames())
+    h.offer
+      .mockReturnValueOnce({ kind: 'held' })
+      .mockReturnValueOnce({ kind: 'held' })
+      .mockReturnValueOnce(copy(false))
+      .mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    h.atlas.land()
+    expect(h.atlas.seeks).toHaveLength(1)
+    vi.advanceTimersByTime(250)
+    expect(h.atlas.seeks).toHaveLength(2)
+    h.atlas.land()
+    vi.advanceTimersByTime(250)
+    expect(h.atlas.seeks).toHaveLength(2)
+    vi.advanceTimersByTime(250)
+    expect(h.atlas.seeks).toHaveLength(3)
+    h.atlas.land()
+    h.atlas.land()
+    expect(h.offer).toHaveBeenCalledTimes(4)
+    h.stream.dispose()
+  })
+
+  it('assembles the last timestep for a clock paused at the very end', async () => {
+    const h = harness({ clock: new FakeVideo().at(10), ...twoFrames() })
+    await h.stream.start()
+    // Output frame 299 is the last: timestep 29, atlas frames 58 and 59.
+    expect(h.atlas.seeks).toEqual([atlasFrameTime(58, 5)])
+  })
+
+  it('starts a timestep again once when a frame is refused, then gives up', async () => {
+    const outOfOrder: VolumeFrameResult = { kind: 'skip', reason: 'out-of-order' }
+    const h = harness(twoFrames())
+    h.offer
+      .mockReturnValueOnce(copy(false))
+      .mockReturnValueOnce(outOfOrder)
+      .mockReturnValueOnce(copy(false))
+      .mockReturnValueOnce(outOfOrder)
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.land()
+    // Again from frame 0, forgetting the frame taken.
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(atlasFrameTime(0, 5), 9)
+    expect(h.resetAssembly).toHaveBeenCalledTimes(2)
+    expect(h.failures).toEqual([])
+    h.atlas.land()
+    h.atlas.land()
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('gives up on a paused timestep whose seek never lands', async () => {
+    vi.useFakeTimers()
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000 })
+    await h.stream.start()
+    expect(h.atlas.seeks).toHaveLength(1)
+    vi.advanceTimersByTime(999)
+    expect(h.failures).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('does not blame a hidden page for a seek it held back, and assembles again when it shows', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000, pageHidden: () => hidden })
+    await h.stream.start()
+    hidden = true
+    vi.advanceTimersByTime(1000)
+    expect(h.failures).toEqual([])
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(h.atlas.seeks).toHaveLength(2)
+    h.stream.dispose()
+  })
+
+  it('stops the deadline once the timestep is shown', async () => {
+    vi.useFakeTimers()
+    const h = harness({ ...twoFrames(), loadTimeoutMs: 1000 })
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.land()
+    vi.advanceTimersByTime(5000)
+    expect(h.failures).toEqual([])
+  })
+
+  it('shows a timestep whose second try assembles', async () => {
+    const h = harness(twoFrames())
+    h.offer
+      .mockReturnValueOnce(copy(false))
+      .mockReturnValueOnce({ kind: 'skip', reason: 'held-copy' })
+      .mockReturnValueOnce(copy(false))
+      .mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    for (let i = 0; i < 4; i++) h.atlas.land()
+    expect(h.offer).toHaveBeenCalledTimes(4)
+    expect(h.failures).toEqual([])
+    // Shown: a later look at the same timestep asks nothing.
+    h.clock.fire('seeking')
+    expect(h.atlas.seeks).toHaveLength(4)
+  })
+})
+
+describe('VolumeStream: a playing clock', () => {
+  it('seeks a far atlas to the clock, and forgets the timestep in progress', async () => {
+    const h = harness({ clock: playingClock(4) })
+    await h.stream.start()
+    expect(h.atlas.seeks).toEqual([4])
+    expect(h.resetAssembly).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs a two-frame atlas ahead by one held frame', async () => {
+    const h = harness({ clock: playingClock(4), ...twoFrames() })
+    await h.stream.start()
+    expect(h.atlas.seeks[0]).toBeCloseTo(4 + 5 / 30, 9)
+  })
+
+  it('does not chase its own seek: a costly one raises the threshold and aims the next ahead', async () => {
+    const h = harness({ clock: playingClock(4) })
+    await h.stream.start()
+    // The seek takes 0.3 s; the clock plays on meanwhile.
+    h.ms.now = 300
+    h.clock.at(4.3)
+    h.atlas.land()
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(1)
+    expect(h.atlas.playbackRate).toBeGreaterThan(1)
+    // Past the settle window too, the cost holds the threshold up: 0.3 s
+    // behind is a trim, where the sibling's 0.15 s would seek again.
+    h.ms.now = 2000
+    h.clock.at(4.6)
+    h.atlas.at(4.3)
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(1)
+    // Well past the settle window, a gap the trim cannot close is sought,
+    // aimed where the clock will be when it lands.
+    h.ms.now = 5000
+    h.clock.at(6)
+    h.atlas.at(4.5)
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(2)
+    expect(h.atlas.seeks[1]).toBeCloseTo(6.3, 6)
+  })
+
+  it('holds the atlas still while the clock seeks, waits or cannot play on, and seeks it when it lands', async () => {
+    const h = harness({ clock: playingClock(4) })
+    await h.stream.start()
+    h.atlas.land()
+    h.clock.fire('timeupdate')
+    expect(h.atlas.paused).toBe(false)
+    h.clock.fire('waiting')
+    expect(h.atlas.paused).toBe(true)
+    h.clock.fire('playing')
+    expect(h.atlas.paused).toBe(false)
+    h.clock.readyState = 2
+    h.clock.fire('timeupdate')
+    expect(h.atlas.paused).toBe(true)
+    h.clock.readyState = 4
+    h.ms.now = 5000
+    h.clock.at(8).seeking = true
+    h.clock.fire('seeking')
+    expect(h.atlas.paused).toBe(true)
+    h.clock.seeking = false
+    h.clock.fire('seeked')
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(8, 6)
+  })
+
+  it('follows a scrub of the playing clock with a seek, however small', async () => {
+    const h = harness({ clock: playingClock(4) })
+    await h.stream.start()
+    // A costly first seek raises the threshold to 0.45 s.
+    h.ms.now = 300
+    h.clock.at(4.3)
+    h.atlas.land()
+    h.ms.now = 5000
+    h.clock.at(4.5)
+    h.atlas.at(4.5)
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(1)
+    h.clock.at(4.8).seeking = true
+    h.clock.fire('seeking')
+    h.clock.seeking = false
+    h.clock.fire('seeked')
+    expect(h.atlas.seeks).toHaveLength(2)
+    expect(h.atlas.seeks[1]).toBeCloseTo(4.8 + 0.3, 6)
+  })
+
+  it('re-aims the atlas when the clock resumes from a paused timestep', async () => {
+    const h = harness(twoFrames())
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.land()
+    const before = h.atlas.seeks.length
+    h.clock.at(2.05)
+    h.clock.paused = false
+    h.clock.fire('play')
+    expect(h.atlas.seeks).toHaveLength(before + 1)
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(2.05 + 5 / 30, 6)
+  })
+
+  it('assembles the last timestep on demand, where the lead would aim past the end', async () => {
+    const h = harness({ clock: playingClock(9.9), ...twoFrames() })
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    await h.stream.start()
+    expect(h.atlas.seeks).toEqual([atlasFrameTime(58, 5)])
+    h.atlas.land()
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(atlasFrameTime(59, 5), 9)
+    h.atlas.land()
+    // Shown: nothing more is asked, and the atlas waits at its end.
+    h.clock.at(9.95)
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(2)
+    expect(h.failures).toEqual([])
+  })
+
+  it('holds the atlas still in a hidden page, and re-aims it when the page shows', async () => {
+    let hidden = false
+    const h = harness({ clock: playingClock(4), pageHidden: () => hidden })
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.frame(4)
+    h.clock.fire('timeupdate')
+    expect(h.atlas.paused).toBe(false)
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(h.atlas.paused).toBe(true)
+    // The clock plays on in the background; no frame callback comes.
+    for (let t = 4; t < 9.5; t += 0.25) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    expect(h.failures).toEqual([])
+    const before = h.atlas.seeks.length
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(h.atlas.seeks).toHaveLength(before + 1)
+    expect(h.atlas.paused).toBe(false)
+    h.stream.dispose()
+  })
+
+  it('leaves an atlas at its end for the clock’s loop to seek', async () => {
+    const h = harness({ clock: playingClock(9.99) })
+    await h.stream.start()
+    h.atlas.land()
+    h.atlas.ended = true
+    h.atlas.paused = true
+    h.atlas.play.mockClear()
+    h.clock.fire('timeupdate')
+    expect(h.atlas.play).not.toHaveBeenCalled()
+  })
+
+  it('holds the atlas still while suspended', async () => {
+    let vr = false
+    const h = harness({ clock: playingClock(4), suspended: () => vr })
+    await h.stream.start()
+    h.atlas.land()
+    h.clock.fire('timeupdate')
+    vr = true
+    for (let t = 4; t < 30; t += 0.25) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    expect(h.atlas.paused).toBe(true)
+    expect(h.failures).toEqual([])
+  })
+
+  it('reports a refused play as blocked', async () => {
+    const h = harness({ clock: playingClock(0) })
+    h.atlas.play.mockRejectedValue(Object.assign(new Error('no'), { name: 'NotAllowedError' }))
+    h.atlas.at(0)
+    await h.stream.start()
+    h.atlas.land()
+    h.clock.fire('timeupdate')
+    await until(() => h.failures.length > 0, 'a failure')
+    expect(h.failures.map((f) => f.reason)).toEqual(['blocked'])
+  })
+})
+
+describe('VolumeStream: handing frames over', () => {
+  /** A stream playing from 0 with its first seek landed. */
+  async function playing(over: Omit<Partial<VolumeStreamOptions>, 'clock'> = {}) {
+    const h = harness({ clock: playingClock(0), ...over })
+    h.atlas.at(0)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.land()
+    h.offer.mockClear()
+    return h
+  }
+
+  it('offers each atlas frame once, skipping its held copies', async () => {
+    const h = await playing()
+    h.atlas.frame(0)
+    h.atlas.frame(1 / 30)
+    h.atlas.frame(2 / 30)
+    expect(h.offer).toHaveBeenCalledTimes(1)
+    h.atlas.frame(3 / 30)
+    expect(h.offer).toHaveBeenCalledTimes(2)
+    expect(h.atlas.pendingFrames).toBe(1)
+  })
+
+  it('offers nothing a frame callback names while a seek lands', async () => {
+    const h = await playing()
+    h.atlas.seeking = true
+    h.atlas.frame(3 / 30)
+    expect(h.offer).not.toHaveBeenCalled()
+    expect(h.atlas.pendingFrames).toBe(1)
+  })
+
+  it('offers again after a held answer, since nothing was taken', async () => {
+    const h = await playing()
+    h.offer.mockReturnValueOnce({ kind: 'held' })
+    h.atlas.frame(0)
+    h.atlas.frame(1 / 30)
+    expect(h.offer).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports an upload that threw as a frame failure, and goes quiet', async () => {
+    const h = await playing()
+    h.offer.mockImplementationOnce(() => {
+      throw new DOMException('tainted', 'SecurityError')
+    })
+    h.atlas.frame(3 / 30)
+    expect(h.failures.map((f) => f.reason)).toEqual(['frame'])
+    expect(h.atlas.pendingFrames).toBe(0)
+  })
+
+  it('reports a lost context', async () => {
+    const h = await playing()
+    h.offer.mockReturnValueOnce({ kind: 'skip', reason: 'context-lost' })
+    h.atlas.frame(3 / 30)
+    expect(h.failures.map((f) => f.reason)).toEqual(['context-lost'])
+  })
+
+  it('calls itself stalled when the globe keeps an old timestep while the clock plays on', async () => {
+    const h = await playing({ ...twoFrames() })
+    // One timestep completes, then none does.
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true)).mockReturnValue(copy(false))
+    h.ms.now = 5000
+    const step = (n: number) => {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    // Timestep 1 shows as the clock enters it; from timestep 2, at
+    // 20/30 s, the globe is behind, and four seconds is the limit.
+    let n = 0
+    for (; n <= 138; n++) step(n)
+    expect(h.offer.mock.calls.length).toBeGreaterThan(20)
+    expect(h.failures).toEqual([])
+    for (; n <= 144; n++) step(n)
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('is not reset by timesteps that complete behind the clock', async () => {
+    const h = await playing({ ...twoFrames() })
+    h.ms.now = 5000
+    // Caught up at timestep 1, then the atlas falls a few timesteps
+    // behind and keeps completing old ones.
+    h.offer.mockReturnValueOnce(copy(false)).mockReturnValueOnce(copy(true))
+    let n = 0
+    for (; n <= 10; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    let k = 0
+    h.offer.mockImplementation(() => copy(k++ % 2 === 1))
+    for (; n <= 30 * 6; n++) {
+      h.clock.at(n / 30)
+      // Three timesteps (a second) behind the clock, and never seeking.
+      const at = Math.max(0, n / 30 - 1)
+      h.atlas.at(at).frame(at)
+      if (h.atlas.seeking) h.atlas.at(at).land()
+      if (h.failures.length) break
+    }
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+    // Four seconds after it fell behind, give or take a timestep.
+    expect(n / 30).toBeGreaterThan(4)
+    expect(n / 30).toBeLessThan(5.5)
+  })
+
+  it('waits out the load deadline before the first timestep shows, while the companion still draws', async () => {
+    const h = harness({ clock: playingClock(0), ...twoFrames(), loadTimeoutMs: 6000 })
+    h.offer.mockReturnValue(copy(false))
+    h.atlas.at(0)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.land()
+    h.ms.now = 5000
+    let n = 0
+    for (; n <= 30 * 5.5; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    expect(h.failures).toEqual([])
+    for (; n <= 30 * 6.5; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('calls an atlas starved of data stalled, though its own seek never lands', async () => {
+    const h = await playing()
+    h.atlas.frame(0)
+    expect(h.offer).toHaveBeenCalledTimes(1)
+    h.ms.now = 5000
+    // The atlas stops where it is; the clock plays on and its updates
+    // keep coming. The correction seeks, and the seek hangs.
+    for (let t = 0.25; t <= 4.5; t += 0.25) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    expect(h.atlas.seeking).toBe(true)
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+  })
+
+  it('does not call a pass still being built a stall', async () => {
+    const h = await playing()
+    h.atlas.frame(0)
+    h.offer.mockReturnValue({ kind: 'held' })
+    h.ms.now = 5000
+    for (let n = 1; n < 30 * 9; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30).frame(n / 30)
+    }
+    expect(h.failures).toEqual([])
+  })
+
+  it('never calls ordinary playback stalled', async () => {
+    const h = await playing({ ...twoFrames() })
+    let k = 0
+    h.offer.mockImplementation(() => copy(k++ % 2 === 1))
+    h.ms.now = 5000
+    // Most of the ten-second fake: well past the four-second limit.
+    for (let n = 0; n < 30 * 9; n++) {
+      h.clock.at(n / 30)
+      h.atlas.at(n / 30 + 5 / 30).frame(n / 30 + 5 / 30)
+    }
+    // One offer per atlas frame, six a second, less the first, offered
+    // when the start's seek landed.
+    expect(h.offer.mock.calls.length).toBe(53)
+    expect(h.atlas.seeks).toHaveLength(1)
+    expect(h.failures).toEqual([])
+  })
+
+  it('ignores a frame when no volume is on the globe', async () => {
+    const h = await playing()
+    h.offer.mockReturnValue(null)
+    h.atlas.frame(3 / 30)
+    expect(h.failures).toEqual([])
+  })
+
+  it('stops listening to the clock once disposed', async () => {
+    const h = await playing()
+    h.stream.dispose()
+    h.clock.at(6)
+    h.clock.fire('seeking')
+    h.clock.fire('timeupdate')
+    expect(h.atlas.seeks).toHaveLength(0)
+    expect(h.loader.destroy).toHaveBeenCalledTimes(1)
+  })
+})

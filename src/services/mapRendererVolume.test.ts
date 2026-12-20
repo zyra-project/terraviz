@@ -2,9 +2,10 @@
 // Copyright 2026 The Zyra Project
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MapRenderer } from './mapRenderer'
+import { MapRenderer, cameraSyncEventFor } from './mapRenderer'
 import { DEFAULT_VOLUME_VIEW } from './volumeView'
 import type { VolumeSpec } from './volumePass'
+import type { VolumeState } from './earthTileLayer'
 
 /**
  * The volume's camera and sky on `MapRenderer`, against a fake map: the
@@ -210,5 +211,183 @@ describe('the volume’s sky and lifetime', () => {
     expect(held.volume).toBeNull()
     expect(held.pendingVolumeFrame).toBeNull()
     expect(map.remove).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the volume’s state, for its owner', () => {
+  const spec = { layout: { defaultExaggeration: 40 } } as unknown as VolumeSpec
+  const other = { layout: { defaultExaggeration: 20 } } as unknown as VolumeSpec
+
+  /** A globe layer that says what it is told to, wired to the renderer
+   *  as its construction wires the real one. */
+  function withLayer(r: MapRenderer) {
+    let state: VolumeState = 'none'
+    let listener: ((s: VolumeState) => void) | null = null
+    const layer = {
+      failNext: false,
+      setVolumeView: vi.fn(),
+      setVolume: vi.fn((s: VolumeSpec | null) => layer.set(s ? (layer.failNext ? 'failed' : 'building') : 'none')),
+      volumeState: () => state,
+      onVolumeState: (fn: typeof listener) => { listener = fn },
+      resetVolumeAssembly: vi.fn(),
+      set(next: VolumeState) {
+        if (next === state) return
+        state = next
+        listener?.(next)
+      },
+    }
+    const internals = r as unknown as { earthLayer: unknown; tellVolumeState(): void }
+    internals.earthLayer = layer
+    layer.onVolumeState(() => internals.tellVolumeState())
+    return layer
+  }
+
+  it('reads building before the globe’s layer exists, and tells only the current volume’s owner', () => {
+    const r = rendererWith(fakeMap())
+    const first: VolumeState[] = []
+    const second: VolumeState[] = []
+    r.setVolume(spec, undefined, s => first.push(s))
+    expect(r.volumeState()).toBe('building')
+    r.setVolume(other, undefined, s => second.push(s))
+    r.setVolume(null)
+    expect(r.volumeState()).toBe('none')
+    expect(first).toEqual(['building'])
+    expect(second).toEqual(['building'])
+  })
+
+  it('passes the layer’s state on, once for each change', () => {
+    const r = rendererWith(fakeMap())
+    const layer = withLayer(r)
+    const told: VolumeState[] = []
+    r.setVolume(spec, undefined, s => told.push(s))
+    layer.set('ready')
+    layer.set('ready')
+    expect(told).toEqual(['building', 'ready'])
+    expect(r.volumeState()).toBe('ready')
+  })
+
+  it('tells a failure the layer reports inside setVolume to the new owner', () => {
+    const r = rendererWith(fakeMap())
+    const layer = withLayer(r)
+    layer.failNext = true
+    const told: VolumeState[] = []
+    r.setVolume(spec, undefined, s => told.push(s))
+    expect(told).toEqual(['failed'])
+  })
+
+  it('reads failed once the context is lost, whatever the layer last said', () => {
+    const r = rendererWith(fakeMap())
+    const layer = withLayer(r)
+    const told: VolumeState[] = []
+    r.setVolume(spec, undefined, s => told.push(s))
+    layer.set('ready')
+    // As the `webglcontextlost` handler does.
+    const internals = r as unknown as { graphicsLost: boolean; tellVolumeState(): void }
+    internals.graphicsLost = true
+    internals.tellVolumeState()
+    expect(told).toEqual(['building', 'ready', 'failed'])
+  })
+
+  it('builds nothing on a globe whose context was lost, and lets the layer go of the last volume', () => {
+    const r = rendererWith(fakeMap())
+    const layer = withLayer(r)
+    r.setVolume(spec)
+    ;(r as unknown as { graphicsLost: boolean }).graphicsLost = true
+    const told: VolumeState[] = []
+    r.setVolume(other, undefined, s => told.push(s))
+    expect(layer.setVolume).toHaveBeenLastCalledWith(null)
+    expect(told).toEqual(['failed'])
+    expect(r.addVolumeFrame({} as never)).toEqual({ kind: 'skip', reason: 'context-lost' })
+    layer.setVolumeView.mockClear()
+    r.setVolumeView({ ...DEFAULT_VOLUME_VIEW })
+    expect(layer.setVolumeView).not.toHaveBeenCalled()
+  })
+
+  it('hands a seek’s reset to the layer', () => {
+    const r = rendererWith(fakeMap())
+    expect(() => r.resetVolumeAssembly()).not.toThrow()
+    const layer = withLayer(r)
+    r.resetVolumeAssembly()
+    expect(layer.resetVolumeAssembly).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the camera someone chose', () => {
+  function movingMap() {
+    const map = fakeMap() as FakeMap & {
+      getZoom: () => number
+      isMoving: () => boolean
+      moving: boolean
+      at: { lng: number; lat: number }
+    }
+    map.at = { lng: -97, lat: 38 }
+    map.moving = false
+    map.getCenter = () => map.at
+    map.getZoom = () => 3
+    map.isMoving = () => map.moving
+    return map
+  }
+  const settle = (r: MapRenderer, e?: object) => (r as unknown as { onMoveEnd(e?: object): void }).onMoveEnd(e)
+  const move = (r: MapRenderer, e?: object) => (r as unknown as { noteMove(e?: object): void }).noteMove(e)
+
+  it('counts moves that came to rest somewhere new, and not one that changed nothing', () => {
+    const map = movingMap()
+    const r = rendererWith(map)
+    settle(r)
+    const before = r.cameraSettles()
+    settle(r)
+    expect(r.cameraSettles()).toBe(before)
+    map.at = { lng: -90, lat: 30 }
+    settle(r)
+    expect(r.cameraSettles()).toBe(before + 1)
+  })
+
+  it('does not count auto-rotation’s spin, nor call it a choice', () => {
+    vi.useFakeTimers()
+    try {
+      const map = movingMap()
+      const r = rendererWith(map)
+      settle(r)
+      const before = r.cameraSettles()
+      r.toggleAutoRotate()
+      // The rotation's ease carries its mark, which its events repeat.
+      const spin = map.easeTo.mock.calls.at(-1)?.[1] as object
+      expect(spin).toEqual({ terravizAutoRotate: true })
+      map.at = { lng: -80, lat: 38 }
+      settle(r, spin)
+      expect(r.cameraSettles()).toBe(before)
+      // As on a panel kept in step with a spinning one.
+      map.at = { lng: -70, lat: 38 }
+      settle(r, cameraSyncEventFor(spin))
+      expect(r.cameraSettles()).toBe(before)
+      map.moving = true
+      move(r, spin)
+      expect(r.isMovingByChoice()).toBe(false)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts a tour’s or Orbit’s move while the globe spins, and calls it a choice', () => {
+    vi.useFakeTimers()
+    try {
+      const map = movingMap()
+      const r = rendererWith(map)
+      settle(r)
+      const before = r.cameraSettles()
+      r.toggleAutoRotate()
+      // A flight that carries no mark: auto-rotation is still on, since
+      // only a person's own input stops it.
+      map.moving = true
+      move(r)
+      expect(r.isMovingByChoice()).toBe(true)
+      map.at = { lng: 20, lat: 45 }
+      settle(r)
+      expect(r.cameraSettles()).toBe(before + 1)
+      r.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

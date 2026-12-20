@@ -60,6 +60,7 @@ import {
 import { buildCsvText, buildTransectCsvText, buildZonalCsvText, downloadCsv } from './analyzeExport'
 import { t } from '../i18n'
 import { formatNumber } from '../i18n/format'
+import { announcePolite } from './domUtils'
 
 /** What the panel needs from the app to compute anything. Injected so
  *  the module never reaches for a renderer singleton, and so the tests
@@ -121,6 +122,15 @@ export interface AnalyzeSource {
    * already taught this codebase to distrust.
    */
   frameId?(): string | null
+  /**
+   * Whether a 3D volume is drawn on the globe in place of its 2D map
+   * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). Its companion, the field this
+   * panel measures, is hidden under it, so `frame()` is null; this says
+   * why, so the panel does not tell someone looking at a dataset's
+   * values to load a dataset that carries values. Optional: absent
+   * reads as no volume.
+   */
+  volumeShown?(): boolean
 }
 
 /**
@@ -194,6 +204,9 @@ let lastWindow: TexelWindow | undefined
 let lastZonal: { samples: ZonalSample[]; scale: DisplayColorScale } | null = null
 let lastTrigger: HTMLElement | null = null
 let root: HTMLElement | null = null
+/** The panel's heading, focusable from script, for a recompute that
+ *  removed the control holding focus. */
+let headingEl: HTMLElement | null = null
 /** The dataset the numbers on screen were computed from. */
 let openedFor: string | null = null
 /** The transect section's own container, so a drag can redraw it
@@ -281,6 +294,7 @@ export function closeAnalyzeUI(): void {
   source?.regionOutline?.()?.clear()
   root?.remove()
   root = null
+  headingEl = null
   openedFor = null
   transectHost = null
   contourHost = null
@@ -356,6 +370,36 @@ export function notifyAnalyzePlaybackSettled(): void {
   if (!body) return
   contourRedrawPending = contourDrawn || contourStaleCleared
   refresh(body)
+}
+
+/**
+ * Recompute because the picture under the panel changed with neither a
+ * new dataset nor a settle: a published volume replaced its 2D
+ * companion on the globe, or the companion came back when the volume
+ * failed (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). Without it the panel kept
+ * the companion's numbers, and its contours, over a volume that
+ * replaced them, until the next pause or seek. Recomputed as a settle
+ * is: the panel says why there is nothing to measure, and the globe
+ * loses the companion's lines and region box.
+ */
+export function notifyAnalyzeLayerChanged(): void {
+  const body = root?.querySelector('.analyze-body') as HTMLElement | null
+  if (!body) return
+  // Not a settle: contours the viewer drew go with the companion and
+  // are not armed to return. A request kept across a frame with nothing
+  // to draw on fired on a later, unrelated open (found in review).
+  refresh(body)
+  // Nobody acted, so the panel says what changed rather than letting
+  // its numbers vanish, or come back, unannounced. Not a live region on
+  // the body, which is rebuilt whole and would be read whole.
+  announcePolite(soleMessage(body) ?? t('analyze.announce.remeasured'))
+}
+
+/** The panel body's text when all it holds is one message (an empty
+ *  state), else `null`. */
+function soleMessage(body: HTMLElement): string | null {
+  const only = body.childElementCount === 1 ? body.firstElementChild : null
+  return only?.classList.contains('analyze-message') ? only.textContent : null
 }
 
 /** Gap between the panel's bottom edge and whatever it is clearing. */
@@ -473,6 +517,9 @@ export function openAnalyzeUI(
   header.className = 'analyze-header'
   const heading = document.createElement('h2')
   heading.textContent = t('analyze.title')
+  // Where focus goes when a recompute removes the control that held it.
+  heading.tabIndex = -1
+  headingEl = heading
   const close = document.createElement('button')
   close.type = 'button'
   close.className = 'analyze-close'
@@ -494,6 +541,10 @@ export function openAnalyzeUI(
   startLayoutWatch()
   openedFor = source?.datasetId() ?? null
   refresh(body)
+  // Focus stays where the panel was opened from, so an empty state is
+  // said here: from Orbit's chip nothing else says anything at all.
+  const empty = soleMessage(body)
+  if (empty) announcePolite(empty)
   return root
 }
 
@@ -584,6 +635,17 @@ function boundsForScope(s: AnalyzeScope, src: AnalyzeSource): ScopeBounds {
 }
 
 function refresh(body: HTMLElement): void {
+  // The body is rebuilt whole, taking with it any control in it that
+  // held focus (Export, a transect or contour button), which would drop
+  // a keyboard user to the top of the page; more so now a volume's
+  // reveal recomputes with nobody acting. Focus that was in the body
+  // goes to the panel's heading; focus elsewhere is left alone.
+  const hadFocus = document.activeElement !== null && body.contains(document.activeElement)
+  renderBody(body)
+  if (hadFocus && !root?.contains(document.activeElement)) headingEl?.focus()
+}
+
+function renderBody(body: HTMLElement): void {
   body.replaceChildren()
   lastResult = null
   lastWindow = undefined
@@ -614,7 +676,17 @@ function refresh(body: HTMLElement): void {
     // explaining.
     src.regionOutline?.()?.clear()
     clearContours()
-    body.appendChild(message(t('analyze.empty.noDataset')))
+    // And the line, and any pick still listening for clicks, with no
+    // section left to explain or cancel them; and no contours armed to
+    // return on some later frame.
+    clearTransect()
+    contourRedrawPending = false
+    // A volume shown in its companion's place is the one null frame
+    // with a dataset that carries values on screen, and the usual
+    // message would call it a picture. Orbit's "Analyze" chip on an
+    // answer about the companion reaches here too, once the volume
+    // has replaced it.
+    body.appendChild(message(t(src.volumeShown?.() ? 'analyze.empty.volume' : 'analyze.empty.noDataset')))
     return
   }
 

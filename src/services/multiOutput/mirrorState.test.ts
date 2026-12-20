@@ -5,6 +5,15 @@ import { describe, expect, it } from 'vitest'
 
 import { DEFAULT_DISPLAY, type ColorScaleDisplay } from '../colorScaleDisplay'
 import type { Dataset } from '../../types'
+import { parseWireVolume } from '../../types/volume-wire'
+import { toDisplayUnits } from '../../types/unit-scale'
+import {
+  VOLUME_ATLAS_URL,
+  VOLUME_BOX,
+  VOLUME_CODEC,
+  VOLUME_SCALE,
+  volumeLayoutJson,
+} from '../../types/volume-wire.test-fixtures'
 import {
   displayForMirror,
   operatorCameraFrom,
@@ -101,6 +110,44 @@ describe('toMirroredDataset', () => {
     // the HTML as a texture — a failure that surfaces far from here.
     // `null` is already the schema's "nothing loaded".
     expect(toMirroredDataset(plainDataset(), 'image', url)).toBeNull()
+  })
+
+  it('mirrors a published volume as its 2D companion, with nothing of the volume', () => {
+    // docs/VOLUMETRIC_DATA_PLAN.md Part 7: an output has no viewer, and a
+    // march drawn for one eye is wrong on a physical sphere, so it shows
+    // the companion. The URL the control window passes is the panel's
+    // own stream (`publishMirroredDataset` reads the panel's
+    // `hlsService`, which is the companion's: the atlas plays in a
+    // separate element inside `VolumeStream`). This pins the other half:
+    // a row whose volume the app accepted mirrors exactly as the same row
+    // without one, in the companion's palette, so an output never learns
+    // there is an atlas to fetch.
+    const companion = plainDataset({
+      id: 'INTERNAL_SMOKE',
+      title: 'Smoke',
+      format: 'video/mp4',
+      renderEncoding: 'data-luma',
+      colorScale: toDisplayUnits({ ...VOLUME_SCALE, vmax: 5e-4, units: 'kg m-2' }),
+      boundingBox: { ...VOLUME_BOX },
+    })
+    const parsed = parseWireVolume(
+      { atlasLink: VOLUME_ATLAS_URL, codec: VOLUME_CODEC, layout: volumeLayoutJson(), colorScale: VOLUME_SCALE },
+      { boundingBox: VOLUME_BOX, playbackFps: undefined, celestialBody: undefined, format: 'video/mp4', renderEncoding: 'data-luma' },
+    )
+    // A volume the app's reader accepts, so this fails if mirroring ever
+    // starts honouring one, not only if the fixture stops parsing.
+    expect(parsed).not.toBeNull()
+    const withVolume: Dataset = { ...companion, volume: { ...parsed!, colorScale: toDisplayUnits(parsed!.colorScale) } }
+    const stream = 'https://assets.example.org/videos/SMOKE/master.m3u8'
+
+    const mirrored = toMirroredDataset(withVolume, 'video', stream)
+
+    expect(mirrored).toEqual(toMirroredDataset(companion, 'video', stream))
+    expect(mirrored?.url).toBe(stream)
+    expect(mirrored?.overlay.colorScale).toEqual(companion.colorScale)
+    expect(mirrored?.overlay.colorScale?.units).not.toBe(withVolume.volume!.colorScale.units)
+    expect(JSON.stringify(mirrored)).not.toContain(VOLUME_ATLAS_URL)
+    expect(JSON.stringify(mirrored)).not.toContain(VOLUME_CODEC)
   })
 })
 
