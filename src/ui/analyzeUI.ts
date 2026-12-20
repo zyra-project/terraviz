@@ -121,6 +121,15 @@ export interface AnalyzeSource {
    * already taught this codebase to distrust.
    */
   frameId?(): string | null
+  /**
+   * Whether a 3D volume is drawn on the globe in place of its 2D map
+   * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). Its companion, the field this
+   * panel measures, is hidden under it, so `frame()` is null; this says
+   * why, so the panel does not tell someone looking at a dataset's
+   * values to load a dataset that carries values. Optional: absent
+   * reads as no volume.
+   */
+  volumeShown?(): boolean
 }
 
 /**
@@ -356,6 +365,20 @@ export function notifyAnalyzePlaybackSettled(): void {
   if (!body) return
   contourRedrawPending = contourDrawn || contourStaleCleared
   refresh(body)
+}
+
+/**
+ * Recompute because the picture under the panel changed with neither a
+ * new dataset nor a settle: a published volume replaced its 2D
+ * companion on the globe, or the companion came back when the volume
+ * failed (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). Without it the panel kept
+ * the companion's numbers, and its contours, over a volume that
+ * replaced them, until the next pause or seek. Recomputed as a settle
+ * is: the panel says why there is nothing to measure, and the globe
+ * loses the companion's lines and region box.
+ */
+export function notifyAnalyzeLayerChanged(): void {
+  notifyAnalyzePlaybackSettled()
 }
 
 /** Gap between the panel's bottom edge and whatever it is clearing. */
@@ -614,7 +637,12 @@ function refresh(body: HTMLElement): void {
     // explaining.
     src.regionOutline?.()?.clear()
     clearContours()
-    body.appendChild(message(t('analyze.empty.noDataset')))
+    // A volume shown in its companion's place is the one null frame
+    // with a dataset that carries values on screen, and the usual
+    // message would call it a picture. Orbit's "Analyze" chip on an
+    // answer about the companion reaches here too, once the volume
+    // has replaced it.
+    body.appendChild(message(t(src.volumeShown?.() ? 'analyze.empty.volume' : 'analyze.empty.noDataset')))
     return
   }
 

@@ -19,6 +19,7 @@ import {
   initAnalyzeUI,
   isAnalyzeUIOpen,
   notifyAnalyzeDatasetChanged,
+  notifyAnalyzeLayerChanged,
   notifyAnalyzePlaybackSettled,
   openAnalyzeUI,
   type AnalyzeSource,
@@ -904,6 +905,70 @@ describe('recomputing when the globe settles on a frame', () => {
     expect(isAnalyzeUIOpen()).toBe(false)
     expect(() => notifyAnalyzePlaybackSettled()).not.toThrow()
     expect(document.querySelector('.analyze-panel')).toBeNull()
+  })
+})
+
+describe('a 3D volume in place of the 2D map (docs/VOLUMETRIC_PHASE4_PLAN.md 4d)', () => {
+  afterEach(() => { closeAnalyzeUI() })
+
+  /** A published volume over its companion: while it shows, the
+   *  companion's probe is gone and the frame is null. */
+  function volumeOverCompanion() {
+    let shown = false
+    return {
+      src: makeSource({
+        frame: () => (shown ? null : RAMP()),
+        volumeShown: () => shown,
+      }),
+      reveal: () => { shown = true },
+      restore: () => { shown = false },
+    }
+  }
+
+  it('says the 3D view replaced the map it measures, not that the dataset is a picture', () => {
+    // Orbit's "Analyze" chip on an answer about the companion, or the
+    // Tools menu, opening over the volume.
+    const v = volumeOverCompanion()
+    v.reveal()
+    initAnalyzeUI(v.src)
+    openAnalyzeUI(null, { kind: 'named', name: 'Colorado' })
+    expect(currentResult()).toBeNull()
+    expect(bodyText()).toContain('3D view')
+    expect(bodyText()).not.toContain('pictures')
+  })
+
+  it('keeps the usual message when no volume is shown', () => {
+    initAnalyzeUI(makeSource({ frame: () => null, volumeShown: () => false }))
+    openAnalyzeUI()
+    expect(bodyText()).toContain('pictures')
+  })
+
+  it('drops the companion\u2019s numbers, region box and lines when the volume replaces it', () => {
+    const c = makeContours()
+    const outlineClears = vi.fn()
+    const v = volumeOverCompanion()
+    initAnalyzeUI({
+      ...v.src,
+      contours: () => c.overlay,
+      regionOutline: () => ({ show: () => {}, clear: outlineClears }),
+    })
+    openAnalyzeUI()
+    contourButton()!.click()
+    expect(currentResult()).not.toBeNull()
+    const clearsBefore = c.clears()
+    const outlinesBefore = outlineClears.mock.calls.length
+
+    v.reveal()
+    notifyAnalyzeLayerChanged()
+    expect(currentResult()).toBeNull()
+    expect(bodyText()).toContain('3D view')
+    expect(c.clears()).toBeGreaterThan(clearsBefore)
+    expect(outlineClears.mock.calls.length).toBeGreaterThan(outlinesBefore)
+
+    // And the companion's numbers come back with it when the volume fails.
+    v.restore()
+    notifyAnalyzeLayerChanged()
+    expect(currentResult()).not.toBeNull()
   })
 })
 

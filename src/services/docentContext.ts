@@ -8,7 +8,7 @@
  * and the current view to give informed, conversational responses.
  */
 
-import type { Dataset, ChatMessage, MapViewContext, ReadingLevel } from '../types'
+import type { Dataset, ChatMessage, MapViewContext, MapViewVolume, ReadingLevel } from '../types'
 import type { LLMMessage, LLMTool } from './llmProvider'
 import { getLocale, SOURCE_LOCALE, t } from '../i18n'
 
@@ -860,7 +860,46 @@ export function buildViewContextSection(viewContext: MapViewContext | null): str
     parts.push(`Visible oceans/seas: ${visibleOceans.join(', ')}`)
   }
 
-  return `\n## Geographic Context\n${parts.join('\n')}`
+  return `\n## Geographic Context\n${parts.join('\n')}${buildVolumeSection(viewContext.volume)}`
+}
+
+/** A factor as the volume chip prints it: two significant figures. */
+const chipFactor = (x: number): string => String(Number(x.toPrecision(2)))
+/** A height as the chip prints it: kilometres to one decimal. */
+const chipKm = (m: number): string => String(Math.round(m / 100) / 10)
+
+/**
+ * The 3D volume on the globe, in the numbers its chip prints
+ * (docs/VOLUMETRIC_PHASE4_PLAN.md 4d). The chip is page markup, so a
+ * screenshot of the canvas has none, and a volume drawn five times its
+ * height reads as a plume five times as deep. Every value is a number
+ * the app computed, checked finite here, so nothing from a record's
+ * text reaches the prompt this way; a value that is not a number drops
+ * the section rather than printing `NaN` as a scale.
+ */
+export function buildVolumeSection(volume: MapViewVolume | undefined): string {
+  if (!volume) return ''
+  const { exaggeration, bottomM, topM, opacityGain, terrainFactor, lifted } = volume
+  const finite = [exaggeration, bottomM, topM, opacityGain, terrainFactor].every(Number.isFinite)
+  if (!finite || !(exaggeration > 0) || !(topM >= bottomM)) return ''
+
+  const lines: string[] = [
+    'The dataset is drawn as a 3D volume above the globe. The screenshot does not show its scale:',
+    exaggeration === 1
+      ? `- Heights are drawn at true scale, from ${chipKm(bottomM)} to ${chipKm(topM)} km above the ground.`
+      : `- Heights are drawn ${chipFactor(exaggeration)} times their true scale (vertical exaggeration), from ${chipKm(bottomM)} to ${chipKm(topM)} km above the ground.`,
+  ]
+  if (opacityGain !== 1 && opacityGain > 0) {
+    lines.push(`- The layer is drawn ${chipFactor(opacityGain)} times as opaque as its own default, a display choice.`)
+  }
+  if (terrainFactor > 0) {
+    const ground = terrainFactor === 1 ? 'at true scale' : `${chipFactor(terrainFactor)} times its true scale`
+    lines.push(lifted
+      ? `- 3D terrain is on, drawn ${ground}; the volume stands on it.`
+      : `- 3D terrain is on, drawn ${ground}. The volume's heights are drawn from sea level, not from the ground, so near mountains its lowest levels are drawn inside the terrain.`)
+  }
+  lines.push('Describe heights and depth from these numbers, not from how tall the layer looks. No tool reads values from the 3D volume itself.')
+  return `\n## 3D Volume\n${lines.join('\n')}`
 }
 
 // --- §A6: answering about values ---------------------------------------

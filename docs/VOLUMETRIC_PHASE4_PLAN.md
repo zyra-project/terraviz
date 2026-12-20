@@ -929,7 +929,8 @@ decisions:
   empty globe, not at the data's time. An atlas that fails is reported
   through the existing `hls` error report, not told apart from the
   companion's, and the log; no new telemetry event. Orbit's "show
-  analysis" can still open Analyze over a hidden companion (4d-2). The
+  analysis" can still open Analyze over a hidden companion (answered in
+  4d-2, below). The
   notice keeps the warning ribbon's colours, though it describes a
   correct picture. An atlas encoded with no keyframe per timestep seeks
   slowly at `F = 1` too (4b's transcode keys only `F > 1` atlases per
@@ -947,6 +948,62 @@ decisions:
 - **The gate is not yet run against a real atlas.** The stream is
   tested against a stand-in loader and element. A live check needs an
   atlas on a node, which 4c's producer makes.
+
+#### As built (4d-2)
+
+Orbit's view context, Analyze over a volume, and a test for each of
+Part 7's surfaces. Decisions made in the build, not by a person:
+
+- **Orbit is told the volume's scale in numbers.** The view context
+  (`buildViewContextSection`, which reaches the system prompt with and
+  without a screenshot) gains a `## 3D Volume` section while the
+  primary globe shows one: the exaggeration and the span it applies
+  to, the opacity gain when it is not the volume's own, and the 3D
+  terrain's factor, with whether the volume stands on it or is drawn
+  from sea level. `main.ts` builds it from the inputs the chip is built
+  from, and the prompt rounds as the chip rounds (two figures for a
+  factor, a tenth of a kilometre for a height), so the two cannot say
+  different things. It ends by telling the model to describe heights
+  from these numbers rather than from how tall the layer looks, and
+  that no tool reads the volume's values. Every field is a number the
+  app computed, checked finite, so nothing from a record's text reaches
+  the prompt this way. English, as the rest of the prompt is; the
+  chip's translated words are not copied.
+- **Analyze over a volume says why it has nothing to measure.** While a
+  published volume shows, its companion's probe is gone, so the panel
+  has no frame, and it used to say "Load a dataset that carries values
+  … Older datasets are pictures", which is wrong about a dataset whose
+  values are on screen in 3D. An `AnalyzeSource.volumeShown` hook now
+  gives "The 3D view is showing, and Analyze measures the 2D map it
+  replaces. The 3D view can't be measured yet." That covers Orbit's
+  "Analyze" chip on an answer about the companion (the case 4d-1 named)
+  and the Tools menu alike: the guard is in the panel rather than at
+  one caller, so no route opens it over a hidden companion with the
+  wrong words. The chip itself stays: it was right when it was made.
+- **A panel left open across the reveal recomputes.** With another
+  panel still holding a colour bar, a volume revealed on the primary
+  left an open Analyze panel describing the companion it hid, with its
+  isolines and region box drawn over the volume, until the next pause
+  or seek. The reveal, and the companion's return when a volume fails,
+  now recompute it (`notifyAnalyzeLayerChanged`). On one panel the
+  reveal already closed it, since no colour bar is left to anchor it;
+  that is unchanged.
+- **Part 7, one test each.** Multi-monitor outputs: a row whose volume
+  the app's reader accepts mirrors exactly as the same row without one,
+  at the panel's own stream and in the companion's palette, with no
+  atlas in the message (`mirrorState.test.ts`). The web output page
+  already had its test from 4a (`webDataset.test.ts`, "shows a volume
+  row's companion and nothing else"). The publisher thumbnail: the
+  form hands its globe-thumbnail generator the companion's stream, the
+  companion's palette and the row's box, never the atlas URL the edit
+  page also holds (`dataset-form.volume.test.ts`). The Second Life
+  kiosk screen draws no globe media and its exhibit read carries no
+  volume, so it has nothing to test here.
+- **Not built, and said:** Orbit is told about the primary globe only,
+  as Analyze reads it; a volume on another panel goes unmentioned. The
+  `Globe center` line Orbit copies from the
+  pointer readout, which over a volume carries a voxel's height and
+  value, is 4e's ("What Orbit is told").
 
 ### 4e — the readout's owed list
 

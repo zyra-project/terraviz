@@ -2,7 +2,7 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect } from 'vitest'
-import type { Dataset, ChatMessage } from '../types'
+import type { Dataset, ChatMessage, MapViewContext, MapViewVolume } from '../types'
 import {
   buildCategorySummary,
   buildCurrentDatasetContext,
@@ -766,6 +766,79 @@ describe('buildViewContextSection', () => {
     expect(ctx).toContain('+5 more')
     expect(ctx).toContain('Country 0')
     expect(ctx).not.toContain('Country 19')
+  })
+})
+
+// --- Volume 4d-2: the volume's scale, which a canvas capture has no chip for ---
+
+describe('the 3D volume in the view context', () => {
+  const view = (volume?: MapViewVolume): MapViewContext => ({
+    center: { lat: 39, lng: -105 },
+    zoom: 4,
+    bearing: 0,
+    pitch: 50,
+    bounds: { west: -134, south: 21, east: -60, north: 53 },
+    visibleCountries: ['United States'],
+    visibleOceans: [],
+    ...(volume ? { volume } : {}),
+  })
+  const smoke: MapViewVolume = { exaggeration: 5, bottomM: 0, topM: 12000, opacityGain: 1, terrainFactor: 0, lifted: true }
+
+  it('says nothing of a volume when none is drawn', () => {
+    expect(buildViewContextSection(view())).not.toContain('3D')
+  })
+
+  it('names the exaggeration and the span it applies to, as the chip prints them', () => {
+    const ctx = buildViewContextSection(view(smoke))
+    expect(ctx).toContain('## 3D Volume')
+    expect(ctx).toContain('5 times their true scale')
+    expect(ctx).toContain('from 0 to 12 km above the ground')
+    // How opaque it is only when it is not its own; no terrain line with terrain off.
+    expect(ctx).not.toContain('opaque')
+    expect(ctx).not.toContain('terrain')
+    // The model has no tool for it, and should not reach for the 2D one.
+    expect(ctx).toContain('No tool reads values from the 3D volume itself')
+  })
+
+  it('rounds as the chip does', () => {
+    const ctx = buildViewContextSection(view({ ...smoke, exaggeration: 130, bottomM: 100, topM: 12345, opacityGain: 0.25 }))
+    expect(ctx).toContain('130 times their true scale')
+    expect(ctx).toContain('from 0.1 to 12.3 km')
+    expect(ctx).toContain('0.25 times as opaque')
+  })
+
+  it('says true scale at a factor of 1', () => {
+    expect(buildViewContextSection(view({ ...smoke, exaggeration: 1 }))).toContain('Heights are drawn at true scale, from 0 to 12 km')
+  })
+
+  it('names the terrain under it, and a floor drawn from sea level', () => {
+    const lifted = buildViewContextSection(view({ ...smoke, terrainFactor: 2 }))
+    expect(lifted).toContain('3D terrain is on, drawn 2 times its true scale; the volume stands on it.')
+    const unlifted = buildViewContextSection(view({ ...smoke, terrainFactor: 1, lifted: false }))
+    expect(unlifted).toContain('drawn at true scale')
+    expect(unlifted).toContain('drawn from sea level')
+  })
+
+  it('drops the section rather than print a scale that is not a number', () => {
+    for (const bad of [
+      { exaggeration: Number.NaN },
+      { exaggeration: 0 },
+      { topM: Number.POSITIVE_INFINITY },
+      { bottomM: 5000, topM: 1000 },
+      { opacityGain: Number.NaN },
+      { terrainFactor: Number.NaN },
+    ]) {
+      const ctx = buildViewContextSection(view({ ...smoke, ...bad }))
+      expect(ctx, JSON.stringify(bad)).not.toContain('3D Volume')
+      expect(ctx).not.toContain('NaN')
+      // The rest of the view context stays.
+      expect(ctx).toContain('Globe center')
+    }
+  })
+
+  it('reaches the system prompt', () => {
+    const prompt = buildSystemPrompt([], makeDataset(), 'general', true, null, null, null, view(smoke))
+    expect(prompt).toContain('5 times their true scale')
   })
 })
 

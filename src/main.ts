@@ -20,7 +20,7 @@ import { HLSService } from './services/hlsService'
 import { dataService, PreviewFetchError } from './services/dataService'
 import { formatDate, videoTimeToDate, dateToVideoTime, computeSiblingSyncCorrection, SIBLING_MIN_READY_STATE, SIBLING_HARD_SEEK_THRESHOLD_S, SIBLING_SEEK_EPS_S, verifySiblingTime, shownFrameTime, isSubDailyPeriod, getSunPosition, inferDisplayInterval } from './utils/time'
 import { logger } from './utils/logger'
-import type { AppState, VideoTextureHandle, TourFile, Dataset } from './types'
+import type { AppState, VideoTextureHandle, TourFile, Dataset, MapViewContext } from './types'
 
 // Extracted modules
 import { showBrowseUI, hideBrowseUI, collapseBrowseUI, notifyBrowseOpened, refreshBrowseNewSinceBadge } from './ui/browseUI'
@@ -45,7 +45,7 @@ import { bindBrowseSubtitle } from './ui/browseSubtitle'
 import { applyInfoPanelMode, createDataNoticeStrip, effectiveInfoPanelMode, mountDataNoticeStrip, noticeLabel, noticesOnScreen, watchTourDock, type InfoPanelMode, type PanelNotice } from './ui/dataNoticeUI'
 import { loadViewPreferences, saveViewPreferences, type ViewPreferences } from './utils/viewPreferences'
 import { renderColorbar, openDisplayControls, closeDisplayControls } from './ui/colorbarUI'
-import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
+import { closeVolumeControls, formatVolumeReading, formatVolumeUnread, openVolumeControls, refreshVolumeControls, renderLegendImageButton, renderVolumeBar, renderVolumeLegend, opacityGain, volumeHeights, volumeHeightsLabel, volumeOpacityLabel, type VolumeTerrain } from './ui/volumeControlsUI'
 import type { VolumeSpec } from './services/volumePass'
 import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
@@ -57,6 +57,7 @@ import {
   openAnalyzeUI,
   closeAnalyzeUI,
   notifyAnalyzeDatasetChanged,
+  notifyAnalyzeLayerChanged,
   notifyAnalyzePlaybackSettled,
 } from './ui/analyzeUI'
 import { createPlaybackSettleWatcher } from './services/playbackSettle'
@@ -724,6 +725,10 @@ class InteractiveSphere {
         // whether the frame moved. This is the video playhead, the same
         // value the luma sampler keys its snapshot cache on.
         frameId: () => this.viewports.getPrimary()?.currentFrameId() ?? null,
+        // A volume shown in its companion's place: the panel's one null
+        // frame with values on screen, which it names rather than
+        // calling the dataset a picture.
+        volumeShown: () => this.panelVolumes.has(this.viewports.getPrimaryIndex()),
       })
       // The same frame, reachable from Orbit's tool executors (§A6).
       // Registered rather than passed down: `processMessage` already
@@ -1323,6 +1328,7 @@ class InteractiveSphere {
     const sun = getSunPosition(new Date())
     renderer.enableSunLighting(sun.lat, sun.lng)
     this.refreshPanelLegends()
+    this.volumeReplacedLayer(slot)
     const cameraFree = armed.frame && !this.tourEngine && renderer.cameraSettles() === armed.settles && !renderer.isMovingByChoice()
     if (cameraFree) renderer.frameVolume(armed.spec.layout.box)
   }
@@ -1366,6 +1372,43 @@ class InteractiveSphere {
       renderer.setVideoTexture(video, overlayOptionsFromDataset(panel.dataset)).needsUpdate = true
     }
     if (shown?.stream) this.refreshPanelLegends()
+    if (shown?.stream && options.restoreCompanion) this.volumeReplacedLayer(slot)
+  }
+
+  /** The picture on `slot` changed between a volume and its companion,
+   *  with no new dataset: an open Analyze panel measuring the primary
+   *  recomputes, so it neither keeps the companion's numbers over the
+   *  volume nor says there is nothing to measure once the companion is
+   *  back. Analyze reads the primary only. */
+  private volumeReplacedLayer(slot: number): void {
+    if (slot === this.viewports.getPrimaryIndex()) notifyAnalyzeLayerChanged()
+  }
+
+  /**
+   * The primary globe's view for Orbit, with the volume on it as its
+   * chip discloses it (docs/VOLUMETRIC_PHASE4_PLAN.md 4d): the same
+   * inputs the chip is built from, so the two cannot say different
+   * things. Orbit reads the primary, as Analyze does.
+   */
+  private orbitViewContext(): MapViewContext | null {
+    const context = this.renderer?.getViewContext() ?? null
+    if (!context) return null
+    const slot = this.viewports.getPrimaryIndex()
+    const volume = this.panelVolumes.get(slot)
+    if (!volume) return context
+    const heights = volumeHeights(volume.spec.layout)
+    const terrain = this.volumeTerrain(slot)
+    return {
+      ...context,
+      volume: {
+        exaggeration: volume.view.exaggeration,
+        bottomM: heights.bottomM,
+        topM: heights.topM,
+        opacityGain: opacityGain(volume.view, volume.initialView.densityPerKm),
+        terrainFactor: terrain.factor,
+        lifted: terrain.lifted,
+      },
+    }
   }
 
   /**
@@ -3514,7 +3557,7 @@ class InteractiveSphere {
               : { kind: 'dataset' },
         )
       },
-      getMapViewContext: () => this.renderer?.getViewContext() ?? null,
+      getMapViewContext: () => this.orbitViewContext(),
       getDatasets: () => this.appState.datasets,
       getDatasetById: (id) => dataService.getDatasetById(id),
       getCurrentDataset: () => this.appState.currentDataset,
