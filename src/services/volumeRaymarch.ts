@@ -417,13 +417,19 @@ export function drawnLevel(level: number, levels: number): number {
  * Three paths, as §Interpolation sets them out:
  * - **voxels**: the nearest level's nearest texel, unblended, the level
  *   `ceil(level - 0.5)` so a tie goes down as `nearestLevel`'s does;
- * - **no no-data band** (`dataMinLuma` 0, smoke's case, where absence
- *   is zero): bilinear within each level, linear between the two levels
- *   either side;
- * - **a no-data band**: the same eight taps, those below the band
- *   dropped and the weights renormalised over the rest, with the
- *   present fraction scaling the opacity, so absence is never blended
- *   into a value nobody measured.
+ * - **no no-data band** (`dataMinLuma` 0), **or a `value` volume**
+ *   (smoke's case, where absence draws as nothing either way):
+ *   bilinear within each level, linear between the two levels either
+ *   side. A value volume's no-data code sits below its data and its
+ *   opacity is zero there, so blending it in only fades an edge, as
+ *   zero smoke does; the eight-tap path would cost four times the
+ *   reads a step for that (Eric, 2026-12-20);
+ * - **a no-data band on a `palette` volume**: the same eight taps,
+ *   those below the band dropped and the weights renormalised over the
+ *   rest, with the present fraction scaling the opacity, so absence is
+ *   never blended into a value nobody measured.
+ *
+ * The readout is unaffected: it reads one texel, never a blend.
  */
 export function displayCode(
   volume: MarchVolume,
@@ -443,7 +449,7 @@ export function displayCode(
   const l0 = Math.floor(level)
   const l1 = Math.min(l0 + 1, tx.levels - 1)
   const wl = level - l0
-  if (lo === 0) {
+  if (lo === 0 || volume.layout.extinction !== 'palette') {
     return { code: bilinear(tx, l0, u, v) * (1 - wl) + bilinear(tx, l1, u, v) * wl, present: 1 }
   }
   const x = Math.min(Math.max(u * tx.width - 0.5, 0), tx.width - 1)
@@ -1254,8 +1260,10 @@ vec2 volumeDisplayCode(float level, vec2 uv) {
   int l0 = int(floor(level));
   int l1 = min(l0 + 1, uVolumeLevels - 1);
   float wl = level - float(l0);
-  if (lo == 0.0) {
-    // The layer coordinate is not filtered, so the two levels are mixed here.
+  if (lo == 0.0 || uVolumeOpacityFromValue) {
+    // displayCode's first path: no band, or a value volume, whose
+    // no-data code draws as nothing. The layer coordinate is not
+    // filtered, so the two levels are mixed here.
     float c0 = textureLod(uVolume, vec3(uv, float(l0)), 0.0).r * 255.0;
     float c1 = textureLod(uVolume, vec3(uv, float(l1)), 0.0).r * 255.0;
     return vec2(c0 * (1.0 - wl) + c1 * wl, 1.0);

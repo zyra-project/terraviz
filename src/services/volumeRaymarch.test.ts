@@ -278,16 +278,29 @@ describe('sampling', () => {
     expect(displayCode(v, 2.5, 10.75 / 64, 0.5, true)).toEqual({ code: 60, present: 1 })
   })
 
-  it('drops no-data taps and renormalises where a band is declared', () => {
+  it('drops no-data taps and renormalises where a palette volume declares a band', () => {
     const scale: ColorScale = { ...SCALE, transparentRange: undefined, dataMinLuma: 16 }
     // Columns below 10 are no data; the rest read 100.
-    const v = volume(texels((_level, col) => (col < 10 ? 0 : 100)), scale)
+    const tx = texels((_level, col) => (col < 10 ? 0 : 100))
+    const v = volume(tx, scale)
+    const palette: MarchVolume = { ...v, layout: { ...v.layout, extinction: 'palette' } }
     // x = 9.5: half the taps are column 9 (absent), half column 10.
-    const s = displayCode(v, 3, 10 / 64, 0.5)
+    const s = displayCode(palette, 3, 10 / 64, 0.5)
     expect(s.code).toBeCloseTo(100, 9)
     expect(s.present).toBeCloseTo(0.5, 9)
     // The plain path would have blended in the absent zeros.
-    expect(displayCode(volume(texels((_l, col) => (col < 10 ? 0 : 100))), 3, 10 / 64, 0.5).code).toBeCloseTo(50, 9)
+    expect(displayCode(volume(tx), 3, 10 / 64, 0.5).code).toBeCloseTo(50, 9)
+  })
+
+  it('blends a value volume plainly even with a band, its no-data drawing as nothing', () => {
+    const scale: ColorScale = { ...SCALE, transparentRange: undefined, dataMinLuma: 1 }
+    const v = volume(texels((_level, col) => (col < 10 ? 0 : 100)), scale)
+    // Smoke's case: the two reads a step, the absent code fading the edge.
+    const s = displayCode(v, 3, 10 / 64, 0.5)
+    expect(s.code).toBeCloseTo(50, 9)
+    expect(s.present).toBe(1)
+    // And the absent code itself draws nothing.
+    expect(sampleOpacity(v, 0, 1, 1)).toBe(0)
   })
 
   it('reads levels straight from frames, transposed tiles included', () => {
