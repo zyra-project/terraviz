@@ -1075,45 +1075,95 @@ measure against.
 
 #### As built (4e-1)
 
-- **A keyboard reads the centre of the view.** Over a volume, a move
-  the arrow or zoom keys made reads the centre of the canvas once the
-  camera is still after the last key (a held key reads where it stops,
-  not at every repeat), through the same march as a pointer, and the
-  strip shows it as "Centre of view: …". The strip is hidden from
-  assistive technology, which would hear every pointer move, so the
-  reading is said once through the page's announcer. Where the 3D
-  layer shows nothing at the centre the reading says so ("… · nothing
-  in the 3D layer shows here"), and a centre beside the globe is said
-  in a sentence, so a key never goes unanswered. A ring marks the spot
-  read until the pointer moves, or a wheel or drag move ends, when the
-  pointer is where the person looks again. Only over a volume: a 2D
-  dataset's values already reach the keyboard through Analyze and
-  Orbit's tools, neither of which reads a volume. Driven end to end on
-  the dev fixture in headless Chromium: Arrow Down on the focused
-  canvas put the reading in the strip and the announcer, and the mark
-  at the canvas centre, at 1280, 700 and 390 px and with `lang=ar`.
+- **A keyboard reads the centre of the view.** Over a volume that is
+  drawn, a move the arrow or zoom keys made reads the centre of the
+  view (`getCenter()`, always on the globe) through the same march as a
+  pointer, once the camera is still and no key is held, so a held key
+  reads where it stops, once, on its release, with or without reduced
+  motion. Enter on the canvas reads it again, at once or where a move
+  under way stops. The strip shows "Centre of the view: …"; it is
+  hidden from assistive technology, which would hear every pointer
+  move, so the reading is said once through the page's announcer, in
+  words ("38.2 degrees north, 97.5 degrees west, 2.5 km above ground,
+  …") with commas where the strip has middle dots, since a symbol, a
+  hemisphere letter and a middle dot are not read alike by every
+  screen reader. Where the 3D layer draws nothing visible on the
+  centre's line of sight the reading says so, and that faint values
+  are not drawn, and gives no value of the 2D map: drawing nothing is
+  not a reading of zero. While a volume is drawn, the canvas's
+  description adds a sentence saying all of this (`viewport.globe.volumeKeyHint`).
+  Only over a volume: a 2D dataset's values already reach the keyboard
+  through Analyze and Orbit's tools, neither of which reads a volume.
+- **A reading the view has left is put away.** A move is the
+  keyboard's when its `movestart` carries a `KeyboardEvent`. Any other
+  move, a tour's flight, auto-rotation, Orbit framing the volume, a
+  panel kept in step, a wheel or a drag, takes the centre elsewhere, so
+  it clears a centre reading (strip text, tags and ring) rather than
+  leave a place the view has left in the strip and in Orbit's picture
+  of the screen. A volume set or dropped clears a reading of the last
+  one. A pointer that moves takes the readout back, also between a
+  key's last frame and its paint; a `mousemove` that moved nothing (a
+  browser's, under a resting pointer) and the pointer leaving the
+  canvas do not take it from the keyboard.
+- **The ring.** Marks the spot read, shown only once the reading is in
+  the strip and only while it is the one shown: a light ring between
+  two dark ones (2 px at 85 % black), so it holds 3:1 over bright smoke
+  and dark space alike, sized with the UI scale.
 - **The strip's room.** Its style moved out of the markup into
   `playback.css`, with `inset-inline-start` in place of `left`, and so
   did the home button's side (inline), which `.viewport-indicator`
   already assumed was logical; a right-to-left page now mirrors the top
   row, strip with home button and time label with help, instead of
   laying the strip over the time label at every width. Above 768 px it
-  wraps inside the room the time label leaves (a 21rem reserve); at
-  768 px and below it takes the row under the top controls, full width.
+  wraps inside the room the time label leaves (a 21rem reserve, scaled
+  with `--ui-scale` as the time label is, and so are the strip's text
+  and padding); at 768 px and below it takes the row under the top
+  controls, full width. Its place and value are bidi-isolated, so an
+  Arabic sentence keeps a reading's order, and its text takes its
+  direction from its first word (`unicode-bidi: plaintext`, so an
+  English fallback on an Arabic page reads left to right). Not
+  `dir="auto"`: that also turns the side an inset is measured from,
+  and put the strip back over the time label on a right-to-left page.
   Measured with a 3D reading of 62 characters and a time label of
-  "Dec 20, 2026, 06:00 PM" from 390 to 1280 px, both directions: no
-  overlap with the time label, the home button or the help trigger.
+  "Dec 20, 2026, 06:00 PM" from 390 to 1280 px, both directions, at UI
+  scale 1 and 1.5: no overlap with the time label, the home button or
+  the help trigger. At 1.5 between 769 and about 900 px the strip
+  wraps to several lines in the room the time label leaves.
 - **What Orbit is told.** The vision prefix copied the strip under
   "Globe center", which was wrong for a pointer's place before a volume
-  and then carried a voxel's height and value. It now says "Readout
-  under the visitor's pointer" or, after a keyboard move, "Readout at
-  the centre of the view", from tags `main.ts` puts on the strip; skips
-  a hidden strip, whose text is a reading nobody sees; and over a 3D
-  layer adds that the reading is one cell at the most visible point
-  along the line of sight, not the total through the air, the maximum,
-  or how high anything in the layer reaches. The system prompt's
-  `Globe center` line, built from the camera, is the globe's centre and
-  stays. The prompt's rules on stating numbers are unchanged.
+  and then carried a voxel's height and value. It now says "Last
+  readout, where the visitor last pointed" or "Readout at the centre of
+  the view, taken after the visitor's last keyboard move", from tags
+  `main.ts` puts on the strip (`data-read-at`, and `data-reading`:
+  `volume`, `unread`, `clear` or `surface`); skips a hidden strip; and
+  strips the bidi isolates. Over a 3D layer it adds that the reading is
+  one cell at the most visible point along the line of sight, whose
+  place and height are that cell's (not the air at the ground unless it
+  says near the ground), chosen by opacity, height stretch and tilt,
+  and not the total through the air, the highest value along it, or
+  how high anything in the layer reaches; where the layer drew nothing,
+  that it is not a reading of zero. The system prompt's `Globe center`
+  line, built from the camera, is the globe's centre and stays. The
+  prompt's rules on stating numbers are unchanged: letting Orbit repeat
+  an on-screen 3D reading would widen what Orbit says for the node, and
+  waits for the Communications Clearance Officer.
+- **Checked:** driven end to end on the dev fixture in headless
+  Chromium (Arrow Down and Enter on the focused canvas: the reading in
+  the strip and the announcer, the ring at the canvas centre; a held
+  key read once; the pointer moving took it back) at 1280, 700 and
+  390 px and with `lang=ar`. Seven AI reviewers ran on the first cut
+  (508, Scientific Visualization, Science Communicator, Web GIS,
+  Internationalization, AI-Generated Code Security, Code Reviewer);
+  this section is what their findings left.
+- **Owed:** a run with real screen readers (JAWS with Chrome, NVDA with
+  Firefox, VoiceOver with Safari): that a move is said once, that the
+  key hint is read on focus, that Enter is passed to the page in
+  `application` role. The 508 specialist's gate stays open until then.
+  Sibling panels' keyboard moves are not read (only the primary's strip
+  exists). Follow-ups: one shared, localised coordinate format for the
+  strip and the spoken form (the strip's is `toFixed(1)` with letters,
+  as before); a cap on a colour scale's `units`, which reaches Orbit's
+  context through the strip.
 
 ### 4f — first dataset
 

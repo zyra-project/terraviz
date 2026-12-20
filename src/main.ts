@@ -4271,10 +4271,12 @@ class InteractiveSphere {
    * the pointer is on (its place, height and value), or that the 3D
    * value could not be read; otherwise a data-encoded dataset can say
    * what the value is, and everything else reports coordinates only.
-   * Over a volume a keyboard move reads the centre of the view instead
-   * (`MapRenderer.setLatLngCallbacks`), and that reading is said once
-   * through the page's announcer, since the strip is hidden from
-   * assistive technology, which would otherwise hear every pointer move.
+   * Over a volume a keyboard move (or Enter on the globe) reads the
+   * centre of the view instead (`MapRenderer.setLatLngCallbacks`), and
+   * that reading is said once through the page's announcer, in words,
+   * since the strip is hidden from assistive technology, which would
+   * otherwise hear every pointer move. Cleared, the strip keeps no text
+   * or tags, so nothing reads a reading nobody sees.
    *
    * Called again on promotion, since a volume shown on the new primary
    * would otherwise get no readout, and the demoted panel's pointer
@@ -4286,31 +4288,36 @@ class InteractiveSphere {
     this.latLngRenderer?.clearLatLngCallbacks()
     this.latLngRenderer = null
     const latlngEl = document.getElementById('latlng-display')
-    latlngEl?.classList.add('hidden')
+    const clear = () => {
+      if (!latlngEl) return
+      latlngEl.classList.add('hidden')
+      latlngEl.textContent = ''
+      delete latlngEl.dataset.readAt
+      delete latlngEl.dataset.reading
+    }
+    clear()
     const renderer = this.viewports.getPrimary()
     if (!latlngEl || !renderer) return
     this.latLngRenderer = renderer
     renderer.setLatLngCallbacks(
       (lat, lng, volume, at) => {
         latlngEl.classList.remove('hidden')
-        const text = formatReadout(lat, lng, volume, at, (la, ln) => {
+        const readout = formatReadout(lat, lng, volume, at, (la, ln) => {
           const reading = renderer.probeValueAt(la, ln)
           return reading ? formatProbeReading(reading) : null
         })
-        latlngEl.textContent = text
+        latlngEl.textContent = readout.text
         // What the strip shows, for Orbit's picture of the screen
-        // (`captureViewContext`): where the reading was taken, and
-        // whether it is a cell of the 3D layer.
+        // (`captureViewContext`): where the reading was taken, and what
+        // it says of the 3D layer.
         latlngEl.dataset.readAt = at ?? 'pointer'
-        latlngEl.dataset.reading = volume ? 'volume' : 'surface'
+        latlngEl.dataset.reading = readout.kind
         // The strip is hidden from assistive technology, which would
-        // hear every pointer move; a keyboard reading is said once.
-        if (at === 'centre') announcePolite(text)
+        // hear every pointer move; a keyboard reading is said once, in
+        // words rather than the strip's symbols.
+        if (at === 'centre') announcePolite(readout.spoken)
       },
-      (at) => {
-        latlngEl.classList.add('hidden')
-        if (at === 'centre') announcePolite(t('volume.readout.centreOffGlobe'))
-      }
+      clear
     )
   }
 

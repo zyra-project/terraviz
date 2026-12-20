@@ -51,48 +51,58 @@ body.browse-open #time-label {
    A 3D layer's reading is half as long again as a 2D one, so the strip
    wraps inside the room the time label leaves rather than running
    under it, and at 768 px and below, where that room is too narrow
-   for a reading, it takes the row under the top controls. */
+   for a reading, it takes the row under the top controls. Its text,
+   and the room kept for the time label, grow with the UI size, as the
+   time label does. Its text takes its direction from its first word
+   (`unicode-bidi: plaintext`; the place and value are isolated, so a
+   sentence in English shown on an Arabic page reads left to right),
+   while its side stays the page's: `dir="auto"` would do the first and
+   undo the second, since an inset's side follows the element's own
+   direction. */
 #latlng-display {
     position: absolute;
-    top: 0.75rem;
+    top: calc(0.75rem * var(--ui-scale));
     inset-inline-start: 6.5rem;
-    max-width: calc(100% - 6.5rem - 21rem);
+    max-width: calc(100% - 6.5rem - 21rem * var(--ui-scale));
     box-sizing: border-box;
-    font-size: 0.72rem;
+    font-size: calc(0.72rem * var(--ui-scale));
     letter-spacing: 0.03em;
     line-height: 1.35;
-    padding: 0.4rem 0.7rem;
+    padding: calc(0.4rem * var(--ui-scale)) calc(0.7rem * var(--ui-scale));
     background: var(--glass-bg-light);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
     border: 1px solid var(--white-o08);
     border-radius: 6px;
     font-variant-numeric: tabular-nums;
+    unicode-bidi: plaintext;
     pointer-events: none;
 }
 @media (max-width: 768px) {
     #latlng-display {
-        top: calc(0.75rem + max(36px, calc(2.75rem * var(--ui-scale))) + 0.5rem);
+        top: calc(0.75rem * var(--ui-scale) + max(36px, calc(2.75rem * var(--ui-scale))) + 0.5rem);
         inset-inline-start: 0.75rem;
         max-width: calc(100% - 1.5rem);
     }
 }
 
 /* Where a keyboard reading of a 3D layer was taken: the centre of the
-   view (`MapRenderer.setLatLngCallbacks`). A ring with a gap at its
-   centre, so the spot read stays visible; dark-edged so it shows over
-   bright smoke and dark space alike. */
+   view (`MapRenderer.setLatLngCallbacks`), shown only once that reading
+   is in the strip. A light ring between two dark ones, with a gap at its
+   centre so the spot read stays visible: the light ring shows over dark
+   space and the dark ones over bright smoke (3:1 against either, WCAG
+   1.4.11). Grows with the UI size. */
 .volume-centre-mark {
     position: absolute;
     top: 50%;
     left: 50%;
-    width: 22px;
-    height: 22px;
+    width: calc(22px * var(--ui-scale));
+    height: calc(22px * var(--ui-scale));
     transform: translate(-50%, -50%);
     box-sizing: border-box;
     border: 2px solid var(--color-text);
     border-radius: 50%;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(0, 0, 0, 0.7);
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.85), inset 0 0 0 2px rgba(0, 0, 0, 0.85);
     pointer-events: none;
     z-index: 4;
 }

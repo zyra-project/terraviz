@@ -15,6 +15,7 @@ type Internals = {
   projection: string
   canvasId: string
   describeCanvas(container: HTMLElement): void
+  describeVolumeKeys(shown: boolean): void
 }
 
 function described(projection: 'globe' | 'mercator') {
@@ -64,6 +65,28 @@ describe('the globe canvas', () => {
     expect(document.getElementById('globe-canvas-1-pin-keys')).toBeNull()
   })
 
+  it('says how the keyboard reads a 3D layer only while one is drawn', () => {
+    const { r, canvas } = described('globe')
+    const inner = r as unknown as Internals
+    const ids = () => canvas.getAttribute('aria-describedby')!.split(' ')
+    expect(ids()).toEqual(['globe-canvas-1-keys'])
+    inner.describeVolumeKeys(true)
+    expect(ids()).toEqual(['globe-canvas-1-keys', 'globe-canvas-1-volume-keys'])
+    expect(document.getElementById('globe-canvas-1-volume-keys')?.textContent)
+      .toMatch(/the value at the centre of the view is read after each move, and Enter reads it again/)
+    // Told twice, listed once.
+    inner.describeVolumeKeys(true)
+    expect(ids()).toEqual(['globe-canvas-1-keys', 'globe-canvas-1-volume-keys'])
+    inner.describeVolumeKeys(false)
+    expect(ids()).toEqual(['globe-canvas-1-keys'])
+  })
+
+  it('gives the flat map no 3D layer hint', () => {
+    const { r, canvas } = described('mercator')
+    ;(r as unknown as Internals).describeVolumeKeys(true)
+    expect(canvas.getAttribute('aria-describedby')).toBe('globe-canvas-1-keys')
+  })
+
   it('takes a name from whoever knows what the panel shows', () => {
     const { r, canvas } = described('globe')
     r.setCanvasDescription('Panel 2 of 4: Clouds')
@@ -72,7 +95,7 @@ describe('the globe canvas', () => {
 
   it('takes its key hints away with it', () => {
     const { r, container } = described('globe')
-    expect(container.querySelectorAll('p[hidden]')).toHaveLength(2)
+    expect(container.querySelectorAll('p[hidden]')).toHaveLength(3)
     ;(r as unknown as Internals).map = null
     r.dispose()
     expect(container.querySelectorAll('p[hidden]')).toHaveLength(0)

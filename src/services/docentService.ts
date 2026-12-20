@@ -56,34 +56,45 @@ const VISION_TIMEOUT_MS = 60000
 export const isLocalDev = typeof window !== 'undefined'
   && ['localhost', '127.0.0.1'].includes(window.location.hostname)
 
+/** The bidi isolates the strip wraps its place and value in
+ *  (`formatReadout`), which say nothing to a model. */
+const BIDI_ISOLATES = /[\u2066-\u2069]/g
+
+/**
+ * The readout strip as Orbit's picture of the screen gets it
+ * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6, "What Orbit is told"), from
+ * the strip's own tags (`main.ts`). The label says where the reading
+ * was taken and when: where the visitor last pointed, or the centre of
+ * the view after their last keyboard move, so a reading the visitor has
+ * since moved away from is not taken for what is under them now. Over a
+ * 3D layer it says what the reading is and is not: one cell, at the most
+ * visible point along the line of sight, whose place and height are
+ * that cell's (not the air at the ground, unless it says so), chosen by
+ * how the layer is drawn, and not the column's total, its highest value
+ * or how high the layer reaches. Where the layer drew nothing on the
+ * line of sight, that is not a reading of zero.
+ */
+function readoutStripContext(): string {
+  const el = document.getElementById('latlng-display')
+  if (!el || el.classList.contains('hidden')) return ''
+  const text = el.textContent?.replace(BIDI_ISOLATES, '').trim()
+  if (!text) return ''
+  const where = el.dataset.readAt === 'centre'
+    ? "Readout at the centre of the view, taken after the visitor's last keyboard move"
+    : 'Last readout, where the visitor last pointed'
+  const what = el.dataset.reading === 'volume'
+    ? ' (one cell of the 3D layer, at the most visible point along the line of sight; its place and height are that cell\'s, so it is not the air at the ground unless it says near the ground; which cell depends on opacity, height stretch and tilt; not the total through the air, the highest value along it, or how high anything in the layer reaches)'
+    : el.dataset.reading === 'clear'
+      ? ' (the 3D layer draws nothing visible on this line of sight; not a reading of zero: faint values and places outside the layer are not drawn)'
+      : ''
+  return `${where}${what}: ${text}`
+}
+
 /**
  * Read overlay context that the canvas screenshot doesn't capture
  * (coordinates, time label, dataset title, playback state, etc.)
  * so the LLM gets the full picture.
  */
-/**
- * The readout strip as Orbit's picture of the screen gets it
- * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6, "What Orbit is told"). The
- * label says where the reading was taken, from the strip's own tag
- * (`main.ts`). Over a 3D layer it is one cell, at the most visible
- * point along the line of sight, and the label says so, since the
- * reading is not the column's total, its maximum, or how high anything
- * in the layer reaches.
- */
-function readoutStripContext(): string {
-  const el = document.getElementById('latlng-display')
-  if (!el || el.classList.contains('hidden')) return ''
-  const text = el.textContent?.trim()
-  if (!text) return ''
-  const where = el.dataset.readAt === 'centre'
-    ? 'Readout at the centre of the view, after the visitor moved the globe with the keyboard'
-    : "Readout under the visitor's pointer"
-  const what = el.dataset.reading === 'volume'
-    ? ' (one cell of the 3D layer, at the most visible point along the line of sight; not the total through the air, the maximum, or how high anything in the layer reaches)'
-    : ''
-  return `${where}${what}: ${text}`
-}
-
 export function captureViewContext(): string {
   const parts: string[] = []
 

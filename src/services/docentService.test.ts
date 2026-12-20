@@ -1539,10 +1539,10 @@ describe('captureViewContext', () => {
     expect(ctx).toContain('Dataset loaded: Sea Surface Temperature')
   })
 
-  it('captures the readout strip as the pointer\u2019s reading, not the globe\u2019s centre', () => {
+  it('captures the readout strip as where the visitor last pointed, not the globe\u2019s centre', () => {
     document.body.innerHTML = '<div id="latlng-display">5.1° N, 139.9° E</div>'
     const ctx = captureViewContext()
-    expect(ctx).toContain("Readout under the visitor's pointer: 5.1° N, 139.9° E")
+    expect(ctx).toContain('Last readout, where the visitor last pointed: 5.1° N, 139.9° E')
     expect(ctx).not.toContain('Globe center')
   })
 
@@ -1551,16 +1551,40 @@ describe('captureViewContext', () => {
     expect(captureViewContext()).not.toContain('5.1° N')
   })
 
-  it('says a keyboard reading was taken at the centre of the view', () => {
-    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="surface">Centre of view: 5.1° N, 139.9° E</div>'
-    expect(captureViewContext()).toContain('Readout at the centre of the view, after the visitor moved the globe with the keyboard: Centre of view: 5.1° N, 139.9° E')
+  it('says a keyboard reading was taken at the centre of the view, after the last keyboard move', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="unread">Centre of the view: 3D value not available here</div>'
+    expect(captureViewContext()).toContain(
+      "Readout at the centre of the view, taken after the visitor's last keyboard move: Centre of the view: 3D value not available here",
+    )
   })
 
-  it('says a 3D layer\u2019s reading is one cell, not how high anything reaches', () => {
+  it('says a 3D layer\u2019s reading is one cell, whose place and height are its own', () => {
     document.body.innerHTML = '<div id="latlng-display" data-read-at="pointer" data-reading="volume">38.2° N, 97.5° W · 2.5 km above ground · 42 µg m-3</div>'
     const ctx = captureViewContext()
-    expect(ctx).toContain("Readout under the visitor's pointer (one cell of the 3D layer, at the most visible point along the line of sight;")
-    expect(ctx).toContain('not the total through the air, the maximum, or how high anything in the layer reaches): 38.2° N')
+    expect(ctx).toContain('Last readout, where the visitor last pointed (one cell of the 3D layer, at the most visible point along the line of sight;')
+    expect(ctx).toContain("its place and height are that cell's, so it is not the air at the ground unless it says near the ground;")
+    expect(ctx).toContain('which cell depends on opacity, height stretch and tilt;')
+    expect(ctx).toContain('not the total through the air, the highest value along it, or how high anything in the layer reaches): 38.2° N')
+  })
+
+  it('says the 3D layer drawing nothing on the line of sight is not a reading of zero', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-read-at="centre" data-reading="clear">Centre of the view: 27.7° N, 97.0° W · 3D layer: nothing visible on this line of sight (faint values are not drawn)</div>'
+    const ctx = captureViewContext()
+    expect(ctx).toContain('(the 3D layer draws nothing visible on this line of sight; not a reading of zero: faint values and places outside the layer are not drawn): Centre of the view')
+  })
+
+  it('gives no 3D clause to a reading that could not be taken, or of the surface', () => {
+    for (const reading of ['unread', 'surface']) {
+      document.body.innerHTML = `<div id="latlng-display" data-reading="${reading}">x</div>`
+      expect(captureViewContext()).toContain('Last readout, where the visitor last pointed: x')
+    }
+  })
+
+  it('takes the strip\u2019s bidi isolates out of what the model is given', () => {
+    document.body.innerHTML = '<div id="latlng-display" data-reading="surface">\u20685.1° N, 139.9° E\u2069 · \u20683 mm\u2069</div>'
+    const ctx = captureViewContext()
+    expect(ctx).toContain('Last readout, where the visitor last pointed: 5.1° N, 139.9° E · 3 mm')
+    expect(ctx).not.toMatch(/[\u2066-\u2069]/)
   })
 
   it('combines all context fields', () => {
@@ -1572,7 +1596,7 @@ describe('captureViewContext', () => {
     `
     const ctx = captureViewContext()
     expect(ctx).toContain('Dataset loaded: Atmospheric Chemistry')
-    expect(ctx).toContain("Readout under the visitor's pointer: 9.5° N, 137.7° E")
+    expect(ctx).toContain('Last readout, where the visitor last pointed: 9.5° N, 137.7° E')
     expect(ctx).toContain('Time shown: Aug 17, 2006')
     expect(ctx).toContain('Playback: playing')
     expect(ctx).toMatch(/\.$/)
