@@ -59,6 +59,11 @@ export const GLSL_FAULTS: GlslFault[] = [
   { name: 'ground ignored', find: 'if (dot(o, d) < 0.0) t1 = ', replace: 'if (false) t1 = ' },
   { name: 'no-data blended', find: 'if (c >= lo) {', replace: 'if (true) {' },
   {
+    name: 'a value volume taken off the two-read path',
+    find: 'if (lo == 0.0 || uVolumeOpacityFromValue) {',
+    replace: 'if (lo == 0.0) {',
+  },
+  {
     name: 'north bound dropped',
     find: 'if (uVolumeClip.y != 0) n = ',
     replace: 'if (false) n = ',

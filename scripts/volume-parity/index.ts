@@ -331,12 +331,13 @@ const ALL_CASES: Case[] = [
   },
   {
     // A value volume keeps the two-read path, its no-data code drawing
-    // as nothing (displayCode).
-    name: 'no-data band on a value volume, its west edge',
+    // as nothing (displayCode). Aimed at the hole, where the two paths
+    // part, so taking it off that path fails here.
+    name: 'no-data band on a value volume, around its hole',
     box: CONUS,
     banded: true,
     opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
-    camera: lookAt(at(30, -150, 1.12), at(36, -130, 1), 40, ASPECT),
+    camera: lookAt(at(28, -104, 1.15), at(40, -97, 1), 44, ASPECT),
     jitter: 'hash',
   },
   {

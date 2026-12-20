@@ -290,6 +290,23 @@ describe('publishing a volume', () => {
     ])
   })
 
+  it('reports missing units among the rest', async () => {
+    const { env } = setupEnv()
+    const row = await created(env, volumeBody({
+      volume_layout: JSON.stringify(volumeLayoutJson({ surfaceTile: undefined })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: undefined }),
+      playback_fps: 7,
+    }))
+    const result = await publishDataset(env, row.id, { actor: null })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.map(e => [e.field, e.code])).toEqual([
+      ['playback_fps', 'volume_timing'],
+      ['volume_layout.surfaceTile', 'required'],
+      ['volume_color_scale.units', 'required'],
+    ])
+  })
+
   it('refuses a publish whose volume changed between its check and its write', async () => {
     const { env, sqlite } = setupEnv()
     const row = await created(env, volumeBody())

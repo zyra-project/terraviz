@@ -211,10 +211,20 @@ describe('dataset form: the 3D volume section', () => {
       .toMatch(/units \(ug kg-1\) are per mass or per amount of air/)
     setField(root, 'dataset-volume-color-scale', JSON.stringify({ ...VOLUME_SCALE, units: undefined }))
     expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent)
-      .toMatch(/The scale has no units\. .* or the node won't publish it\./)
+      .toMatch(/The scale has no units, .* or the node won't publish it\./)
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(false)
     expect(items['3D volume colour scale']).toBe(false)
+  })
+
+  it('asks a palette volume for no units', async () => {
+    const { root } = await mountEdit(volumeRow({
+      volume_layout: JSON.stringify(volumeLayoutJson({ extinction: 'palette' })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: undefined }),
+    }))
+    openVolume(root)
+    expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent).not.toMatch(/no units/)
+    expect(readiness(root)['3D volume colour scale']).toBe(true)
   })
 
   it('names what the dataset must change to carry the volume', async () => {
@@ -277,7 +287,7 @@ describe('dataset form: the 3D volume section', () => {
     // No words of its own for this one: the node's, marked English.
     expect(listed[1].textContent).toBe('bounding_box must be the box.')
     expect(listed[1].getAttribute('lang')).toBe('en')
-    expect(listed[2].textContent).toMatch(/^The scale has no units\./)
+    expect(listed[2].textContent).toMatch(/^The scale has no units, /)
     expect(listed[2].getAttribute('lang')).toBeNull()
     const items = readiness(root)
     expect(items['3D volume layout']).toBe(true)
