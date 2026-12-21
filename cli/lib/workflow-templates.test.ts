@@ -16,6 +16,7 @@ import {
 import { buildRunVars, renderSidecar } from './workflow-sidecar'
 import { renderPipelineJson } from '../../src/types/zyra-pipeline-args'
 import { toDisplayUnits } from '../../src/types/unit-scale'
+import { buildColorScaleLut, lumaToValue, parseColorScale } from '../../src/types/color-scale'
 import { volumeUnitsMissing, volumeUnitsProblem } from '../../src/types/volume-wire'
 import {
   deriveColorScalePath,
@@ -164,6 +165,23 @@ describe('the HRRR smoke volume template', () => {
     expect(heatmap.args).toMatchObject({ vmin: 0, vmax: 0.00035, units: 'kg m-2', 'data-encoded': true })
   })
 
+  it('keeps codes for no data on the 2D map, as on the volume', () => {
+    // Cells outside HRRR's grid must reach the heatmap as missing, not as
+    // a 0: reproject fills them with NaN, given as the string 'nan' for
+    // Zyra's float parser. A bare YAML .nan is a number that JSON writes
+    // as null, and Zyra's runner drops a null argument, so the fill would
+    // go back to 0 with no error. `rendered` has been through that JSON
+    // round trip. The heatmap then writes NaN as code 0 and the data from
+    // its band's end.
+    expect(reproject.args['dst-nodata']).toBe('nan')
+    const band = heatmap.args['data-min-luma'] as number
+    expect(band).toBe(8)
+    // The band's end must survive the video's full-to-limited range
+    // squeeze (256 codes through 219 levels, then back), or every cell
+    // at vmin reads "No data": 4, 11, 18, ... do not.
+    expect(Math.round((Math.round(16 + (band * 219) / 255) - 16) * 255 / 219)).toBe(band)
+  })
+
   it('reads in units a viewer would say, and units a volume may carry', () => {
     // The client restates the companion's range, so viewers read mg m-2.
     expect(
@@ -179,6 +197,38 @@ describe('the HRRR smoke volume template', () => {
     const palette = JSON.parse(readFileSync('public/assets/palettes/smoke-organic-matter.json', 'utf-8'))
     expect(JSON.parse(heatmap.args['cmap-inline'] as string)).toEqual(palette)
     expect(JSON.parse(atlas.args['cmap-inline'] as string)).toEqual(palette)
+  })
+
+  it('draws the 2D map from the same amount of smoke whatever its no-data band', () => {
+    // Zyra writes a data-encoded sidecar's stops over vmin..vmax (256 at
+    // t = i/255, alpha from its custom colormap) whatever the band, and the
+    // client stretches them over the data codes. So the palette needs no
+    // change for the band: the first column drawn stays within a code of
+    // where it was with no band at all.
+    const palette = JSON.parse(heatmap.args['cmap-inline'] as string)
+    const alpha = (i: number) =>
+      i < palette.transparent_range ? 0 : Math.min(1, (i - palette.transparent_range) / (palette.blend_range - 1))
+    const stops = Array.from({ length: 256 }, (_, i) => ({
+      t: i / 255,
+      rgba: [255, 200, 100, Math.round(alpha(i) * palette.overall_alpha * 255)],
+    }))
+    const firstDrawn = (dataMinLuma?: number) => {
+      const scale = parseColorScale({
+        stops, vmin: heatmap.args.vmin, vmax: heatmap.args.vmax, units: heatmap.args.units,
+        ...(dataMinLuma === undefined ? {} : { dataMinLuma }),
+      })!
+      const lut = buildColorScaleLut(scale)
+      const code = Array.from({ length: 256 }, (_, c) => c).find(c => lut[c * 4 + 3] > 0)!
+      return { value: lumaToValue(code, scale), step: lumaToValue(code + 1, scale) - lumaToValue(code, scale) }
+    }
+    const banded = firstDrawn(heatmap.args['data-min-luma'] as number)
+    const unbanded = firstDrawn()
+    // Both arms read the same palette, so this guards the client's stretch;
+    // the range below (and the equality test above) is what pins the palette.
+    expect(Math.abs(banded.value - unbanded.value)).toBeLessThanOrEqual(banded.step)
+    // About 17 mg m-2, as the template's comment says.
+    expect(banded.value * 1e6).toBeGreaterThan(15)
+    expect(banded.value * 1e6).toBeLessThan(19)
   })
 
   it('dates the dataset from the frames the run made', () => {

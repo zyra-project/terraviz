@@ -10,8 +10,9 @@ import type { VolumeState } from './earthTileLayer'
 /**
  * The volume's camera and sky on `MapRenderer`, against a fake map: the
  * framing rules (`frameVolume`), the tilt toggle, the hold on
- * auto-rotation while either eases, the atmosphere glow, and what
- * `dispose` lets go of. MapLibre's own behaviour is not under test; the
+ * auto-rotation while either eases, the atmosphere glow, the ground
+ * under a published volume (`showVolumeGround`), and what `dispose`
+ * lets go of. MapLibre's own behaviour is not under test; the
  * fake answers the few calls these paths make.
  */
 
@@ -198,6 +199,36 @@ describe('the volume’s sky and lifetime', () => {
     expect(map.setSky).toHaveBeenLastCalledWith({ 'atmosphere-blend': 0 })
     r.setVolume(null)
     expect(map.setSky.mock.lastCall?.[0]['atmosphere-blend']).not.toBe(0)
+  })
+
+  it('puts the base imagery under a published volume, and none of the Earth’s own effects', () => {
+    // As under any dataset: no day and night, city lights or clouds,
+    // which show today's sun and live clouds, not the data's hour.
+    const map = Object.assign(fakeMap(), { setLayoutProperty: vi.fn() })
+    const r = rendererWith(map)
+    const earth = {
+      clearDatasetTexture: vi.fn(), setVisible: vi.fn(), setSunPosition: vi.fn(),
+      setVolume: vi.fn(), setVolumeView: vi.fn(), volumeState: vi.fn(() => 'ready'),
+    }
+    const inner = r as unknown as { earthLayer: unknown; probeSource: unknown; probeOptions: unknown }
+    inner.earthLayer = earth
+    inner.probeSource = document.createElement('video')
+    inner.probeOptions = {}
+    r.setVolume(spec)
+    r.showVolumeGround()
+    expect(earth.clearDatasetTexture).toHaveBeenCalledOnce()
+    expect(earth.setVisible).toHaveBeenLastCalledWith(false)
+    expect(earth.setVisible).not.toHaveBeenCalledWith(true)
+    expect(earth.setSunPosition).not.toHaveBeenCalled()
+    expect(map.setLayoutProperty).toHaveBeenCalledWith('blue-marble-layer', 'visibility', 'visible')
+    expect(map.setLayoutProperty).toHaveBeenCalledWith('black-marble-layer', 'visibility', 'visible')
+    // The 2D map's probe goes, so the readout reads only what is drawn.
+    expect(inner.probeSource).toBeNull()
+    expect(inner.probeOptions).toBeNull()
+    // And no glow comes back between the volume going and its 2D map
+    // returning (`dropDatasetVolume`).
+    r.setVolume(null)
+    expect(map.setSky).toHaveBeenLastCalledWith({ 'atmosphere-blend': 0 })
   })
 
   it('holds a frame until the globe’s layer exists, and lets go of both on dispose', () => {
