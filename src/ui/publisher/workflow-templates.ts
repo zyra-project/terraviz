@@ -154,7 +154,10 @@ const HRRR_SMOKE_PALETTE =
  *
  * The description is a starting point: on a NOAA node it goes past the
  * Meteorologist and the Communications Clearance Officer before the
- * dataset goes live (§4f).
+ * dataset goes live (§4f). Every run PATCHes every field of the
+ * metadata template onto the dataset, so the cleared title and abstract
+ * belong in the workflow's metadata template: typed into the dataset
+ * form, they would be replaced by this text at the next run.
  */
 const HRRR_SMOKE_VOLUME_PIPELINE = `stages:
   - stage: process
@@ -367,7 +370,9 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     // Starting text only (see HRRR_SMOKE_VOLUME_PIPELINE's notes): the
     // Meteorologist and the Communications Clearance Officer see the
     // description before the dataset goes live, Clearance the AirNow
-    // pointer and the credit line among it.
+    // pointer and the credit line among it, and the cleared text
+    // replaces this in the workflow's metadata template, which every
+    // run writes onto the dataset.
     metadataTemplate: `{
   "title": "Smoke Forecast in 3D — Hourly, United States (HRRR)",
   "abstract": "Where smoke from fires is forecast to drift, hour by hour for 18 hours, and how high in the air it sits.\\n\\nThis is a computer forecast, not a measurement. The 3D view shows how much smoke is in each part of the air, from near the ground to about 12 km up, with heights stretched so the layers can be seen. Smoke high up can turn the sky hazy while the air at the ground stays clean, and a flat map can look clear where smoke sits in a thin layer near the ground; the 3D view shows where in the air it is. Where 3D can't be shown, you see a flat map of all the smoke overhead added together. The map and the 3D view share colors on different scales, so read each by its legend.\\n\\nThe forecast comes from NOAA's High-Resolution Rapid Refresh (HRRR) model. It covers the contiguous United States and nearby parts of Canada and Mexico, and is rebuilt from a new model run every six hours. For current air quality and health guidance, see AirNow.gov.\\n\\nForecast times (UTC): {{data_start}} to {{data_end}}.",

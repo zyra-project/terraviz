@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +15,8 @@ import {
 } from '../../functions/api/v1/_lib/workflow-validators'
 import { buildRunVars, renderSidecar } from './workflow-sidecar'
 import { renderPipelineJson } from '../../src/types/zyra-pipeline-args'
+import { toDisplayUnits } from '../../src/types/unit-scale'
+import { volumeUnitsMissing, volumeUnitsProblem } from '../../src/types/volume-wire'
 import {
   deriveColorScalePath,
   deriveFrameParams,
@@ -100,12 +103,28 @@ describe('the HRRR smoke volume template', () => {
   // The runner reads a volume run's layout off the stored pipeline with
   // its own scrapers, so the template is proven against those rather
   // than against a description of them.
+  type Stage = { stage: string; command: string; args: Record<string, unknown> }
   const template = WORKFLOW_TEMPLATES.find(t => t.id === 'hrrr-smoke-volume')!
-  const pipelineJson = JSON.stringify(parseYaml(template.pipelineYaml))
-  const rendered = JSON.parse(renderPipelineJson(pipelineJson, CTX)) as {
-    stages: Array<{ stage: string; command: string; args: Record<string, unknown> }>
-  }
-  const [convert, reproject, heatmap, atlas, scan] = rendered.stages
+  let rendered: { stages: Stage[] }
+  let convert: Stage, reproject: Stage, heatmap: Stage, atlas: Stage, scan: Stage
+  // In a hook, not the describe body: a throw there (a bad placeholder)
+  // would fail the whole file with no tests, hiding the generic
+  // "saves clean through /validate" result that names the problem.
+  beforeAll(() => {
+    rendered = JSON.parse(renderPipelineJson(JSON.stringify(parseYaml(template.pipelineYaml)), CTX))
+    ;[convert, reproject, heatmap, atlas, scan] = rendered.stages
+  })
+
+  it('runs its stages in the order these tests read them', () => {
+    expect(rendered.stages.map(s => `${s.stage} ${s.command}`)).toEqual([
+      'process convert-format',
+      'process reproject',
+      'visualize heatmap',
+      'visualize volume-atlas',
+      'process scan-frames',
+    ])
+  })
+
   it('fetches f01-f18 of one cycle for both halves', () => {
     // 13:07Z less the three-hour lag is 10:07Z, so the 06Z cycle.
     const fh = (product: string) =>
@@ -141,8 +160,25 @@ describe('the HRRR smoke volume template', () => {
 
   it('uses the scales the maintainer chose', () => {
     expect(atlas.args).toMatchObject({ vmin: 0, vmax: 100, units: 'µg m-3', 'scale-factor': 1e9 })
-    // 350 mg m-2, in kg m-2 until zyra's heatmap can rescale units.
+    // 350 mg m-2, written in HRRR's kg m-2.
     expect(heatmap.args).toMatchObject({ vmin: 0, vmax: 0.00035, units: 'kg m-2', 'data-encoded': true })
+  })
+
+  it('reads in units a viewer would say, and units a volume may carry', () => {
+    // The client restates the companion's range, so viewers read mg m-2.
+    expect(
+      toDisplayUnits({ stops: [], vmin: 0, vmax: heatmap.args.vmax as number, units: heatmap.args.units as string }),
+    ).toMatchObject({ vmin: 0, vmax: 350, units: 'mg m-2' })
+    // A value volume's units must be an amount per volume of air.
+    const scale = { units: atlas.args.units as string }
+    expect(volumeUnitsMissing({ extinction: 'value' }, scale)).toBeNull()
+    expect(volumeUnitsProblem({ extinction: 'value' }, scale)).toBeNull()
+  })
+
+  it("draws both halves in the node's smoke palette", () => {
+    const palette = JSON.parse(readFileSync('public/assets/palettes/smoke-organic-matter.json', 'utf-8'))
+    expect(JSON.parse(heatmap.args['cmap-inline'] as string)).toEqual(palette)
+    expect(JSON.parse(atlas.args['cmap-inline'] as string)).toEqual(palette)
   })
 
   it('dates the dataset from the frames the run made', () => {
@@ -177,8 +213,13 @@ describe('the HRRR smoke volume template', () => {
         layoutPath: join(workdir, 'volume-layout.json'),
         colorScalePath: join(workdir, 'volume-color-scale.json'),
       })
-      // The atlas must not share the companion's frame directory.
-      expect(stage!.outputDir).not.toBe(deriveFrameParams(json, workdir).framesDir)
+      // The runner publishes the companion from one directory: the
+      // heatmap must write there, and scan-frames date what it wrote.
+      // The atlas must have a directory of its own.
+      const framesDir = deriveFrameParams(json, workdir).framesDir
+      expect(join(workdir, (heatmap.args['output-dir'] as string).replace(/^\/work\//, ''))).toBe(framesDir)
+      expect(scan.args['frames-dir']).toBe(heatmap.args['output-dir'])
+      expect(stage!.outputDir).not.toBe(framesDir)
       // Both palettes become /work files zyra reads with --cmap-file.
       const materialized = JSON.parse(await materializeInlinePalettes(json, workdir)) as typeof rendered
       expect(materialized.stages[2].args).toMatchObject({ cmap_file: '/work/cmap-2.json' })

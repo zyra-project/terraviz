@@ -7,8 +7,10 @@ transcode, §As built (4b-2), and the portal's volume step, §As built
 (4b-3)); **4c built** (the zyra command, released in zyra v0.1.57,
 and the runner, §As built (4c)); **4d built**
 (the client's load path and its surfaces, §As built (4d-1) and
-(4d-2)); **4f started** (the image pin, the allowlist and the HRRR
-workflow template, §As built (4f-1)); the rest is not built.
+(4d-2)); **4e-1 and 4e-2 built** (the readout's keyboard reading and
+wording, §As built (4e-1) and (4e-2)); **4f started** (the image pin,
+the allowlist and the HRRR workflow template, §As built (4f-1)); the
+rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -19,14 +21,15 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-20 (4a, 4b, 4c's two halves and 4d built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-21 (4a, 4b, 4c and 4d built, the zyra command released in
+v0.1.57 and pinned, 4f started; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
 [`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
-Phase 1 (HEVC delivery) starts or lands; the zyra command's home or
-interface is settled upstream; a first source other than HRRR is
-chosen; any open question below is decided.
+Phase 1 (HEVC delivery) starts or lands; the zyra command's interface
+changes upstream (it shipped in v0.1.57); a first source other than
+HRRR is chosen; any open question below is decided.
 
 This document adds no design. Where the main plan already settles
 something (the wire's shape, the packing, the transport, the checks a
@@ -44,7 +47,7 @@ order, scope per step, gates, and three questions the order raises.
 | March, its TS mirror, GLSL, parity harness | Built (2a) | `src/services/volumeRaymarch.ts`, `volumePass.ts` |
 | Array-texture assembly, `F = 1` and `F > 1` | Built (2b) | `src/services/volumeAtlas.ts` |
 | Pass on the globe, controls, chip, tilt, terrain lift, readout | Built (2c–2f) | `volumePass.ts`, `volumeControlsUI.ts`, `volumeView.ts` |
-| Offline atlas production (HRRR, heights, packing, encode) | A spike script, not a pipeline | `scripts/volume-spike/` |
+| Offline atlas production (HRRR, heights, packing, encode) | The spike script, kept as the reference for 4c's command | `scripts/volume-spike/` |
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
@@ -775,9 +778,9 @@ Two things on this side of the repo boundary:
 
 - **The command on the allowlist** in
   `src/types/zyra-workflow-constants.ts`, whose `visualize` stage
-  admits only `heatmap`, `contour`, `animate` and `compose-video`
-  today. `validatePipeline` rejects anything else, at save and again
-  at dispatch, so this lands with the image bump.
+  admitted only `heatmap`, `contour`, `animate` and `compose-video`.
+  `validatePipeline` rejects anything else, at save and again at
+  dispatch, so it landed with the image bump (4f-1).
 - **A workflow template** in `src/ui/publisher/workflow-templates.ts`
   and a pinned image digest in `zyra-run.yml` once the command ships
   in an image.
@@ -796,11 +799,12 @@ question 3.
 
 #### As built (4c)
 
-Both halves are written; the gate waits on the command reaching a
-zyra image this repo can pin. Departures and decisions:
+Both halves are built, and the command shipped in zyra v0.1.57, which
+4f-1 pins; the gate's dispatched run is still to come. Departures and
+decisions:
 
-- **The command is `zyra visualize volume-atlas`**, on a branch for
-  NOAA-GSL/zyra, in review there. One invocation turns a run of model
+- **The command is `zyra visualize volume-atlas`**, merged into
+  NOAA-GSL/zyra (PR 383) and released in v0.1.57. One invocation turns a run of model
   files (local with a `.idx` beside each, or `http(s)://` / `s3://`,
   fetched by byte range) into the atlas frames, `--layout-file` and
   `--color-scale-file`; the companion is the existing data-encoded
@@ -1579,8 +1583,8 @@ gate's items above are all still open.
   (NOAA-GSL/zyra PRs 383, 384, 387). Its amd64 layer carries the
   ecCodes Python bindings 2.51 with the `eccodeslib` wheel (the C
   library, 2.50.2), so the command decodes GRIB2 without a system
-  `libeccodes`, which the image installs on arm64 only. `volume-atlas` joined the `visualize` allowlist in the same
-  change.
+  `libeccodes`, which the image installs on arm64 only.
+  `volume-atlas` joined the `visualize` allowlist in the same change.
 - **The template is `hrrr-smoke-volume`.** One HRRR cycle every six
   hours, f01–f18 (open question 3), three hours after cycle time: on
   20 December the 18Z cycle's f18 landed 1 h 18 min after it. Two
@@ -1637,6 +1641,17 @@ gate's items above are all still open.
   companion on a sphere shows both at once, so the description says so,
   and the fire-season sample should count how often it happens before
   the dataset goes live.
+- **The cleared description goes in the workflow, not the form.**
+  Every run PATCHes every field of the metadata template onto the
+  dataset, so a title or abstract typed into the dataset form is
+  replaced at the next run; the text that clears goes into the
+  workflow's metadata template.
+- **`playback_fps` is set by hand.** A metadata template cannot set it
+  (`/validate` refuses the field, though `checkVolumeAgainstRow` would
+  honor one), and nothing in the portal tells a publisher a volume
+  needs a rate that divides 30; unset, the 18 hours play in 0.6 s. A
+  follow-up: allow the field in templates, or warn in the volume
+  checklist.
 - **Not settled here:** the description, which the gate sends past
   the Meteorologist and the Communications Clearance Officer (the
   Science Communicator also suggested saying that HRRR emits smoke
