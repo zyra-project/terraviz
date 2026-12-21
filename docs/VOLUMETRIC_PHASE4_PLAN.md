@@ -10,7 +10,8 @@ and the runner, §As built (4c)); **4d built**
 (4d-2)); **4e-1 and 4e-2 built** (the readout's keyboard reading and
 wording, §As built (4e-1) and (4e-2)); **4f started** (the image pin,
 the allowlist and the HRRR workflow template, §As built (4f-1), and
-the companion's no-data band, §As built (4f-2)); the rest is not built.
+the companion's no-data band and the plain ground under a revealed
+volume, §As built (4f-2)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -1026,8 +1027,9 @@ decisions:
   timestep, not before.** Until then the companion draws, and nothing
   names a volume: no chip, legend or globe name. Then the chip, the
   legend and the name describe the volume, and the companion is hidden
-  so the Earth shows beneath (imagery, day and night, clouds), as the
-  main plan's Part 4 has it; its probe goes with it, so the readout
+  so the base imagery shows beneath, as around a regional dataset (4d
+  first brought back the Earth's day and night and clouds too; 4f-2
+  took them off: see there); its probe goes with it, so the readout
   reads only what is drawn, and Analyze finds no 2D field to measure
   while the volume shows (a volume's own readout is 4e's, its analysis
   Phase 5's). The legend's surface bar and the name's
@@ -1665,7 +1667,8 @@ gate's items above are all still open.
 
 The companion's no-data band: outside HRRR's domain the 2D map now
 reads "No data", as the volume does, and a cell the model puts at 0
-reads 0 rather than "…, or no data".
+reads 0 rather than "…, or no data". And the ground under a revealed
+volume: base imagery, without the Earth's day and night or clouds.
 
 - **Zyra 0.1.58** adds `heatmap --data-min-luma N` (NOAA-GSL/zyra
   #388, with the GDAL mask fix in #390, released in #389): with
@@ -1753,6 +1756,27 @@ reads 0 rather than "…, or no data".
   `scripts/encode-geotiff-sequence.ts`'s default band does the same). Its ticks are right. The name should start at the
   band's end or at `vmin`, with the Section 508 Accessibility
   Specialist; pre-existing, not changed here.
+- **The ground under a volume is plain imagery.** As 4d built it, a
+  revealed volume brought back the whole Earth (`enableSunLighting`):
+  day and night by today's clock, city lights, sun glint and the live
+  cloud feed (`clouds_8192.jpg`, rewritten about every 10 minutes).
+  None of that is drawn under any other dataset, and under a forecast
+  it misleads: the terminator and the clouds are the viewer's present,
+  not the frame's valid hour, so a July case study showed December's
+  sky, and pale cloud reads as thin smoke. The maintainer asked (21
+  December 2026, from a run of a July 2026 case study) for them off
+  "just like when every other type of dataset is loaded".
+  `MapRenderer.showVolumeGround` now clears the 2D map and its probe,
+  keeps the earth layer hidden and shows the base imagery, as around a
+  regional dataset. The volume has a layer of its own, so it draws the
+  same. The dev fixture (`?volumeFixture`, no dataset) keeps the full
+  Earth. VR is unaffected: it draws no published volume
+  (`getPanelVolume` returns none for one with a stream), so it shows
+  the companion as a dataset, which already hides the Earth's effects.
+  A tour step that turns day and night on still brings them back under
+  a volume, as it clears a 2D dataset; that is older than this. No test
+  reaches `revealDatasetVolume`'s call: the renderer's half is tested,
+  the wiring was checked by hand.
 
 ## Non-goals
 
