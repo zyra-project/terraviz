@@ -2251,6 +2251,7 @@
   "publisher.workflows.runs.trigger.schedule": "Scheduled",
   "publisher.workflows.template.ftpFrames": "FTP frames → SOS MP4 (NOAA weekly drought)",
   "publisher.workflows.template.gefsCycle": "Model cycle → SOS MP4 (NOAA GEFS forecast)",
+  "publisher.workflows.template.hrrrSmokeVolume": "Model cycle → 2D video + 3D volume (NOAA HRRR smoke forecast)",
   "publisher.workflows.template.httpFrames": "HTTP frames → SOS MP4",
   "tools.actions.analyze": "Analyze…",
   "tools.actions.clear": "Clear markers & highlights",

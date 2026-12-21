@@ -26,12 +26,17 @@
  *
  * `reproject` (NOAA-GSL/zyra#295/#306) was added together with the
  * runner bump to zyra v0.1.49, the first release carrying it.
+ *
+ * `volume-atlas` (NOAA-GSL/zyra#383) was added together with the bump
+ * to zyra v0.1.57, the first release carrying it. A pipeline with that
+ * stage publishes a 3D volume beside its data-encoded companion
+ * (`cli/lib/zyra-volume.ts`, `docs/VOLUMETRIC_PHASE4_PLAN.md` §4c).
  */
 export const ZYRA_STAGE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   acquire: ['http', 'ftp', 's3'],
   process: ['decode-grib2', 'extract-variable', 'convert-format', 'reproject', 'metadata', 'scan-frames', 'pad-missing'],
   transform: ['metadata', 'scan-frames'],
-  visualize: ['heatmap', 'contour', 'animate', 'compose-video'],
+  visualize: ['heatmap', 'contour', 'animate', 'compose-video', 'volume-atlas'],
   export: ['local'],
 }
 

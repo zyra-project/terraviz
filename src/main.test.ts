@@ -30,6 +30,7 @@ vi.mock('./services/mapRenderer', () => ({
     disableSunLighting: vi.fn(),
     removeCloudOverlay: vi.fn(),
     removeNightLights: vi.fn(),
+    showVolumeGround: vi.fn(),
     updateTexture: vi.fn(),
     setVideoTexture: vi.fn().mockReturnValue({ needsUpdate: false, dispose: vi.fn() }),
     setCanvasDescription: vi.fn(),

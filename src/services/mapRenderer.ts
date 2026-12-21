@@ -517,7 +517,8 @@ export class MapRenderer implements GlobeRenderer {
   private volumeStateTold: VolumeState = 'none'
   /** A readout that threw is logged once, not on every pointer move. */
   private volumePickFailed = false
-  /** Whether the Earth's own effects are showing (no surface dataset):
+  /** Whether the Earth's own effects are showing (no surface dataset,
+   *  and not the ground under a published volume, `showVolumeGround`):
    *  MapLibre's atmosphere glow follows them, and a volume. */
   private earthEffectsShown = true
   private pendingTexture: HTMLCanvasElement | HTMLImageElement | null = null
@@ -2509,11 +2510,38 @@ export class MapRenderer implements GlobeRenderer {
     this.earthLayer?.setVisible(true)
     this.earthLayer?.setSunPosition(lat, lng)
     // Restore tile bases (may have been hidden for dataset overlay)
-    try { this.map?.setLayoutProperty('blue-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
-    try { this.map?.setLayoutProperty('black-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
+    this.showBaseLayers()
     // Restore atmosphere glow (may have been hidden for dataset overlay)
     this.earthEffectsShown = true
     this.applySkyGlow()
+  }
+
+  /**
+   * The ground under a published 3D volume once it replaces its 2D map:
+   * the base imagery, as around any regional dataset, and none of the
+   * Earth's own effects (day and night, city lights, sun glint, clouds),
+   * which no dataset is drawn over. Those show the viewer's present, the
+   * sun by today's clock and the live cloud feed, not the forecast hour's
+   * sky, and pale clouds read as thin smoke (the maintainer, 2026-12-21).
+   * The 2D map's texture and probe go with it, so the readout reads only
+   * what is drawn. The volume has a layer of its own, and draws the same
+   * whether or not the earth layer draws anything.
+   */
+  showVolumeGround(): void {
+    this.earthLayer?.clearDatasetTexture()
+    this.probeSource = null
+    this.probeOptions = null
+    this.earthLayer?.setVisible(false)
+    this.showBaseLayers()
+    this.earthEffectsShown = false
+    this.applySkyGlow()
+  }
+
+  /** Blue Marble and Black Marble on: the Earth's look, and the ground
+   *  around a regional dataset or under a published volume. */
+  private showBaseLayers(): void {
+    try { this.map?.setLayoutProperty('blue-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
+    try { this.map?.setLayoutProperty('black-marble-layer', 'visibility', 'visible') } catch { /* noop */ }
   }
 
   /**
@@ -2522,7 +2550,8 @@ export class MapRenderer implements GlobeRenderer {
    * integrates its own 100 km shell, so over a volume it would wash the
    * foot of each column rising past the limb and not the rest: the seam
    * drawing the volume after the earth layer's atmosphere avoids. That
-   * layer's own halo stays, under the volume.
+   * layer's own halo stays under the dev fixture's volume; under a
+   * published one the layer draws nothing (`showVolumeGround`).
    */
   private applySkyGlow(): void {
     const on = this.earthEffectsShown && !this.volume

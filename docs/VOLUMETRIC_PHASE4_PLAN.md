@@ -4,10 +4,14 @@
 wire contract, §As built (4a)); **4b built** (the publisher API's
 volume fields and checks, §As built (4b-1), the atlas upload and
 transcode, §As built (4b-2), and the portal's volume step, §As built
-(4b-3)); **4c written** (the zyra command, in upstream review as
-NOAA-GSL/zyra PR 383, and the runner, §As built (4c)); **4d built**
+(4b-3)); **4c built** (the zyra command, released in zyra v0.1.57,
+and the runner, §As built (4c)); **4d built**
 (the client's load path and its surfaces, §As built (4d-1) and
-(4d-2)); the rest is not built.
+(4d-2)); **4e-1 and 4e-2 built** (the readout's keyboard reading and
+wording, §As built (4e-1) and (4e-2)); **4f started** (the image pin,
+the allowlist and the HRRR workflow template, §As built (4f-1), and
+the companion's no-data band and the plain ground under a revealed
+volume, §As built (4f-2)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -18,14 +22,15 @@ publishes an HRRR smoke volume that a visitor can open from the
 catalog, and every reader that does not understand a volume still
 shows a correct 2D field.
 
-**Last reviewed:** 2026-12-20 (4a, 4b, 4c's two halves and 4d built; first drafted 2026-12-13
+**Last reviewed:** 2026-12-21 (4a, 4b, 4c and 4d built, the zyra command released in
+v0.1.57 and pinned, 4f started; first drafted 2026-12-13
 from the main plan's Phase 4 row, §The wire, Part 2, Part 6's "Not
 yet" list and Part 7, and the iPhone 16 Pro Max device run).
 **Revisit when:** the Quest 3 or desktop Chrome device run reports;
 [`DATA_ENCODED_RESOLUTION_PLAN.md`](DATA_ENCODED_RESOLUTION_PLAN.md)
-Phase 1 (HEVC delivery) starts or lands; the zyra command's home or
-interface is settled upstream; a first source other than HRRR is
-chosen; any open question below is decided.
+Phase 1 (HEVC delivery) starts or lands; the zyra command's interface
+changes upstream (it shipped in v0.1.57); a first source other than
+HRRR is chosen; any open question below is decided.
 
 This document adds no design. Where the main plan already settles
 something (the wire's shape, the packing, the transport, the checks a
@@ -43,14 +48,15 @@ order, scope per step, gates, and three questions the order raises.
 | March, its TS mirror, GLSL, parity harness | Built (2a) | `src/services/volumeRaymarch.ts`, `volumePass.ts` |
 | Array-texture assembly, `F = 1` and `F > 1` | Built (2b) | `src/services/volumeAtlas.ts` |
 | Pass on the globe, controls, chip, tilt, terrain lift, readout | Built (2c–2f) | `volumePass.ts`, `volumeControlsUI.ts`, `volumeView.ts` |
-| Offline atlas production (HRRR, heights, packing, encode) | A spike script, not a pipeline | `scripts/volume-spike/` |
+| Offline atlas production (HRRR, heights, packing, encode) | The spike script, kept as the reference for 4c's command | `scripts/volume-spike/` |
 | Wire field, migration, serializer, schema, protocol doc | Built (4a) | `src/types/volume-wire.ts`, migration 0063, `dataset-serializer.ts`, `docs/protocol/VOLUME.md` |
 | Publisher API fields and publish-time checks | Built (4b-1) | `validators.ts`, `volume-publish.ts`, `dataset-mutations.ts` |
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
 | Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url`, `volume_errors` and `volume_warnings` |
 | Client: a catalog volume loaded, drawn and fallen back from | Built (4d-1) | `src/services/volumeStream.ts`, `main.ts` (`armDatasetVolume`), `MapRenderer.volumeState` |
-| zyra command | Built, in upstream review as NOAA-GSL/zyra PR 383 (4c) | NOAA-GSL/zyra, `zyra visualize volume-atlas` |
+| zyra command | Built (4c), released in zyra v0.1.57 and pinned by digest (4f-1) | NOAA-GSL/zyra, `zyra visualize volume-atlas`; `.github/workflows/zyra-run.yml` |
 | Dispatch runner carrying a volume | Built (4c) | `cli/zyra-publish-from-dispatch.ts`, `cli/lib/zyra-volume.ts` |
+| HRRR smoke workflow template and the command on the allowlist | Built (4f-1); companion's no-data band (4f-2, zyra v0.1.58) | `src/ui/publisher/workflow-templates.ts` (`hrrr-smoke-volume`), `src/types/zyra-workflow-constants.ts` |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
@@ -773,9 +779,9 @@ Two things on this side of the repo boundary:
 
 - **The command on the allowlist** in
   `src/types/zyra-workflow-constants.ts`, whose `visualize` stage
-  admits only `heatmap`, `contour`, `animate` and `compose-video`
-  today. `validatePipeline` rejects anything else, at save and again
-  at dispatch, so this lands with the image bump.
+  admitted only `heatmap`, `contour`, `animate` and `compose-video`.
+  `validatePipeline` rejects anything else, at save and again at
+  dispatch, so it landed with the image bump (4f-1).
 - **A workflow template** in `src/ui/publisher/workflow-templates.ts`
   and a pinned image digest in `zyra-run.yml` once the command ships
   in an image.
@@ -794,11 +800,12 @@ question 3.
 
 #### As built (4c)
 
-Both halves are written; the gate waits on the command reaching a
-zyra image this repo can pin. Departures and decisions:
+Both halves are built, and the command shipped in zyra v0.1.57, which
+4f-1 pins; the gate's dispatched run is still to come. Departures and
+decisions:
 
-- **The command is `zyra visualize volume-atlas`**, on a branch for
-  NOAA-GSL/zyra, in review there. One invocation turns a run of model
+- **The command is `zyra visualize volume-atlas`**, merged into
+  NOAA-GSL/zyra (PR 383) and released in v0.1.57. One invocation turns a run of model
   files (local with a `.idx` beside each, or `http(s)://` / `s3://`,
   fetched by byte range) into the atlas frames, `--layout-file` and
   `--color-scale-file`; the companion is the existing data-encoded
@@ -930,13 +937,13 @@ zyra image this repo can pin. Departures and decisions:
   leave typical smoke low in the palette. The value goes into the
   workflow template below; the zyra README's 335 stays as an example
   of where a vmax comes from.
-- **Not yet.** The command on the `visualize` allowlist in
-  `src/types/zyra-workflow-constants.ts`, the workflow template and the
-  pinned digest in `zyra-run.yml` all wait for a zyra image with the
-  command in it, since `validatePipeline` would otherwise accept a
-  stage the pinned image cannot run. Until then no stored pipeline can
-  reach the runner's volume path, so it lands inert. The gate's
-  dispatched run follows the image bump.
+- **Landed with the image (4f-1).** The command on the `visualize`
+  allowlist in `src/types/zyra-workflow-constants.ts`, the workflow
+  template and the pinned digest in `zyra-run.yml` waited for a zyra
+  image with the command in it, since `validatePipeline` would
+  otherwise have accepted a stage the pinned image could not run. They
+  came together once v0.1.57 shipped (§As built (4f-1)). The gate's
+  dispatched run follows.
 
 ### 4d — client from the wire
 
@@ -1020,8 +1027,9 @@ decisions:
   timestep, not before.** Until then the companion draws, and nothing
   names a volume: no chip, legend or globe name. Then the chip, the
   legend and the name describe the volume, and the companion is hidden
-  so the Earth shows beneath (imagery, day and night, clouds), as the
-  main plan's Part 4 has it; its probe goes with it, so the readout
+  so the base imagery shows beneath, as around a regional dataset (4d
+  first brought back the Earth's day and night and clouds too; 4f-2
+  took them off: see there); its probe goes with it, so the readout
   reads only what is drawn, and Analyze finds no 2D field to measure
   while the volume shows (a volume's own readout is 4e's, its analysis
   Phase 5's). The legend's surface bar and the name's
@@ -1732,6 +1740,211 @@ goes live:
   assumption (`clippedBound`, 4e-2).
 
 **Gate:** the maintainer's go.
+
+#### As built (4f-1)
+
+The image, the allowlist and the template, in one PR, since each is
+inert without the others. Nothing here publishes: the template is a
+starting point a publisher saves against a draft dataset, and the
+gate's items above are all still open.
+
+- **The image is zyra v0.1.57**, pinned by its index digest
+  (`sha256:c5462c43…`), which adds `visualize volume-atlas`
+  (NOAA-GSL/zyra PRs 383, 384, 387). Its amd64 layer carries the
+  ecCodes Python bindings 2.51 with the `eccodeslib` wheel (the C
+  library, 2.50.2), so the command decodes GRIB2 without a system
+  `libeccodes`, which the image installs on arm64 only.
+  `volume-atlas` joined the `visualize` allowlist in the same change.
+- **The template is `hrrr-smoke-volume`.** One HRRR cycle every six
+  hours, f01–f18 (open question 3), three hours after cycle time: on
+  20 December the 18Z cycle's f18 landed 1 h 18 min after it. Two
+  products per hour: `wrfsfcf` for the companion's column total
+  (`COLMD`, one record) and `wrfnatf` for the volume (`MASSDEN` on
+  the native levels, their `HGT`, the surface height and the 8 m
+  record). Both halves take their colors from the node's smoke palette
+  (YlOrBr, `public/assets/palettes/smoke-organic-matter.json`), inline,
+  on different scales and with its alpha used differently: the opacity
+  of the 2D map (blank under about 16.5 mg m-2, faded in up to about
+  81), only a gate on the volume, whose opacity follows the value. The
+  dataset's dates come from a closing `scan-frames` over the
+  companion's frames, not from `{{valid_iso}}`, which the runner works
+  out again at publish and which names the next cycle when a cycle
+  boundary falls between the run's start and its publish. The box
+  is −135 to −60, 21 to 53, the RRFS CONUS datasets' box, which
+  contains HRRR's grid; `--extent` and `reproject`'s `dst-bounds` name
+  it in different orders, and a test holds them equal.
+- **The scales are the maintainer's.** The volume runs 0 to
+  100 µg m-3 (§4c). The companion runs 0 to 350 mg m-2, chosen on
+  21 December from a fire-season study sampled as §4c's was (one HRRR
+  hour a day, June to September 2025 and 2026, the whole domain,
+  zeros included): the pooled 99.9th percentile is 325 mg m-2 (2025
+  247, 2026 407); at 350, 0.087% of values clip and the heaviest hour
+  (16 July 2026) 2.7%, and a code is 1.4 mg m-2. It is written as
+  0.00035 kg m-2, HRRR's own unit, because zyra's `heatmap` does not
+  rescale units. Viewers read mg m-2 regardless: the client restates
+  the range in readable units (`toDisplayUnits`), so a clipped column
+  reads "at least 349.3 mg m-2". A `--scale-factor` for `heatmap`
+  would change only the stored sidecar.
+- **Proven on two real hours.** The template, cut to f01–f02 of the
+  20 December 18Z cycle, ran through zyra 0.1.57's pipeline runner
+  (29 s for the volume, 273 MB fetched) and the runner's own checks
+  (`prepareVolume`, `checkVolumeAgainstRow`) on a draft row. The
+  volume's scale declares `dataMinLuma` 1, as the gate above asks; the
+  companion's does not (next bullet). The
+  same check refused `playback_fps` 4, the RRFS datasets' rate,
+  because 4 does not divide 30: a volume dataset takes a rate that
+  does (5 plays the 18 hours in 3.6 s), set by hand since both halves
+  publish as frames.
+- **The companion has no no-data band.** `reproject` fills the 27% of
+  the box outside HRRR's grid with 0, and `heatmap` writes no-data as
+  code 0 beside `vmin` with no `dataMinLuma`, so those cells read
+  "less than 16.5 mg m-2, not colored, or no data" (4e-2), and where
+  the encode moves them to codes 1 or 2, the same without the hedge,
+  an amount over the Pacific where HRRR has no grid. The gate's
+  no-data band therefore held for the volume and not for the 2D map
+  until 4f-2 gave the companion one (below).
+- **A column total hides a shallow layer.** On the two test hours the
+  volume drew about 1,200 columns where the companion stays under its
+  16.5 mg m-2 band, 16 to 26 of them with 35.5 µg m-3 or more at 8 m.
+  An installation that shows the volume on the control window and the
+  companion on a sphere shows both at once, so the description says so,
+  and the fire-season sample should count how often it happens before
+  the dataset goes live.
+- **The cleared description goes in the workflow, not the form.**
+  Every run PATCHes every field of the metadata template onto the
+  dataset, so a title or abstract typed into the dataset form is
+  replaced at the next run; the text that clears goes into the
+  workflow's metadata template.
+- **`playback_fps` is set by hand.** A metadata template cannot set it
+  (`/validate` refuses the field, though `checkVolumeAgainstRow` would
+  honor one), and nothing in the portal tells a publisher a volume
+  needs a rate that divides 30; unset, the 18 hours play in 0.6 s. A
+  follow-up: allow the field in templates, or warn in the volume
+  checklist.
+- **Not settled here:** the description, which the gate sends past
+  the Meteorologist and the Communications Clearance Officer (the
+  Science Communicator also suggested saying that HRRR emits smoke
+  only from fires satellites have detected, for the Meteorologist to
+  check); the step tiers; the companion's no-data band (4f-2); and the
+  dispatched run on a preview node that §4c's gate asks for, with its
+  wall time and bytes for open question 3. The node's
+  `ZYRA_SCHEDULER_IMAGE` variable, when set, overrides the pinned
+  image and must name 0.1.57 or later (0.1.58 since 4f-2).
+
+#### As built (4f-2)
+
+The companion's no-data band: outside HRRR's domain the 2D map now
+reads "No data", as the volume does, and a cell the model puts at 0
+reads 0 rather than "…, or no data". And the ground under a revealed
+volume: base imagery, without the Earth's day and night or clouds.
+
+- **Zyra 0.1.58** adds `heatmap --data-min-luma N` (NOAA-GSL/zyra
+  #388, with the GDAL mask fix in #390, released in #389): with
+  `--data-encoded`, NaN, masked and GeoTIFF-nodata cells write code 0,
+  `vmin` to `vmax` map onto N to 255, codes below N mean no data, and
+  the sidecar declares `dataMinLuma` N. A palette's `transparentRange`
+  stays in the sidecar only where `ceil(transparentRange × 255)` equals
+  the band, since `parseColorScale` refuses the sidecar otherwise;
+  elsewhere it is left out, as `volume-atlas` leaves it out, and the
+  stops' alpha still hides the faint codes. `zyra-run.yml` pins that
+  image by digest (`sha256:573a24da…`, whose zyra reports 0.1.58, built
+  from bc483a9).
+- **The template turns it on.** `reproject` takes `dst-nodata: 'nan'`
+  (quoted: a bare YAML `.nan` is a number that JSON writes as null,
+  which Zyra's runner drops, so the fill would go back to 0 unnoticed),
+  so the 27% of the box outside HRRR's grid arrives as missing rather
+  than as 0, and `heatmap` takes `data-min-luma: 8`. In the frames code
+  0 is exactly the NaN cells and the data starts at the band (checked
+  on 20 December 18Z f01); `parseColorScale` accepts the sidecar, and
+  `readCode` reads codes 0 to 7 as no data, 8 as 0 mg m-2 and 255 as
+  "at least 349.3".
+- **Why 8 codes, not 1.** Two real cycles, f01 to f18 each (16 July
+  2026 06Z, the smokiest of the fire-season sample, and 20 August 12Z,
+  a typical one), went through zyra 0.1.58 and the transcode's own
+  x264 settings for a data-encoded rung (`buildFfmpegArgs`: main, CRF
+  18, 25 Mb/s cap, 5 fps held to 30, one GOP), decoded by ffmpeg. The
+  cap never bound (2.6 to 3.7 Mb/s). Per frame, of 2.29 million cells
+  outside the grid and 6.09 million inside (July / August):
+
+  | band | outside the grid, read as data | of those, a positive amount | data inside (mostly clean air), read "No data" |
+  |---|---|---|---|
+  | 1 | 3,484 / 2,629 | 532 / 211, up to 84 mg m-2 | 925 / 1,313 |
+  | 4 | 82 / 13 | 82 / 13 | 1.39 / 1.37 million: every cell at `vmin` |
+  | 8 | 13 / 2 | 8 / 1, up to 77 mg m-2 | 1,651 / 2,379 |
+
+  At 1, the codec's ringing along the grid's edge lifts thousands of
+  empty cells a frame into readings, a few hundred of them an amount of
+  smoke where HRRR has no grid: the gate's "compression cannot carry
+  absence into codes that read as data" would not hold. At 8 that falls
+  to a handful. The price is the opposite error about 1.8 times as
+  often, cells inside coming back under the band's end and reading "No
+  data": 0.03 to 0.04% of the domain, about 90% of them clean air and
+  the rest faint smoke under about 21 mg m-2, about 60% within 2 px of
+  the grid's edge and the rest scattered far from it, where the codec
+  moves a near-zero cell down a code. Those are drawn clear, as they
+  were; of the cells outside that read as data, a handful a run land high
+  enough to draw in color (21 cells summed over July's 108 frames, 9
+  over August's). Band 4 shows the rule the
+  choice has to keep: the untagged transcode squeezes 256 codes through
+  limited range's 219 levels and back, and the 36 codes that do not
+  survive (4, 11, 18, …: the 220/256 of
+  [`DATA_ENCODED_VIDEO_PLAN.md`](DATA_ENCODED_VIDEO_PLAN.md) §Encoder)
+  include 4, so every cell at `vmin` read "No data". 1 and 8 survive. 8
+  is also the default of `scripts/encode-geotiff-sequence.ts`, chosen
+  there because the codec moves codes by a step or so (that script tags
+  full range, so it has no squeeze). The volume keeps 1: it encodes at
+  CRF 12, its pick reads the most visible voxel, and its sidecar is its
+  own.
+- **The palette needs no change.** Zyra writes a data-encoded
+  sidecar's stops over `vmin` to `vmax` whatever the band, and
+  `buildColorScaleLut` stretches them over the data codes, so a
+  palette's transparent run is an amount of smoke, not a count of
+  codes. With the node palette the 2D map starts drawing at 17.0 mg m-2
+  and reaches full opacity at 82.2 (before 4f-2, with no band: 17.8 and
+  81.0). Both halves keep the node palette.
+- **What the readout loses.** Without `transparentRange`, codes 8 to 19
+  (0 to about 16 mg m-2) read as a number over a cell drawn clear,
+  where 4e-2 said "less than 16.5 mg m-2, not colored". On the 2D map
+  that is most of the domain on most days, so hover will often give an
+  amount over an empty cell; the volume makes the same trade, but its
+  pick avoids faint voxels. `readCode` could flag faint codes from the
+  stops' alpha ("8 mg m-2, not colored"): a follow-up before go-live.
+- **Still for the 4f gate.** The counts above are ffmpeg's decode, not
+  a browser's: code 8 has to come back exact on the device gates, and
+  the Quest reads 214 of 256 codes exact without a record of which six
+  more it misses (`npm run check:luma-range` measures each code). No
+  data and clean air both draw clear, so HRRR's domain edge does not
+  show and smoke beyond it, from Canadian fires for example, looks like
+  clean air; the description should say so, for the Science
+  Communicator and the Communications Clearance Officer.
+- **A colorbar follow-up the band makes larger.** The colorbar names
+  its minimum from `valueAtPosition(…, 0)`, which is `lumaToValue(0)`
+  (`src/ui/colorbarUI.ts`), so a screen reader hears about −11 mg m-2
+  at band 8 (−1.4 at band 1; anything encoded at
+  `scripts/encode-geotiff-sequence.ts`'s default band does the same). Its ticks are right. The name should start at the
+  band's end or at `vmin`, with the Section 508 Accessibility
+  Specialist; pre-existing, not changed here.
+- **The ground under a volume is plain imagery.** As 4d built it, a
+  revealed volume brought back the whole Earth (`enableSunLighting`):
+  day and night by today's clock, city lights, sun glint and the live
+  cloud feed (`clouds_8192.jpg`, rewritten about every 10 minutes).
+  None of that is drawn under any other dataset, and under a forecast
+  it misleads: the terminator and the clouds are the viewer's present,
+  not the frame's valid hour, so a July case study showed December's
+  sky, and pale cloud reads as thin smoke. The maintainer asked (21
+  December 2026, from a run of a July 2026 case study) for them off
+  "just like when every other type of dataset is loaded".
+  `MapRenderer.showVolumeGround` now clears the 2D map and its probe,
+  keeps the earth layer hidden and shows the base imagery, as around a
+  regional dataset. The volume has a layer of its own, so it draws the
+  same. The dev fixture (`?volumeFixture`, no dataset) keeps the full
+  Earth. VR is unaffected: it draws no published volume
+  (`getPanelVolume` returns none for one with a stream), so it shows
+  the companion as a dataset, which already hides the Earth's effects.
+  A tour step that turns day and night on still brings them back under
+  a volume, as it clears a 2D dataset; that is older than this. No test
+  reaches `revealDatasetVolume`'s call: the renderer's half is tested,
+  the wiring was checked by hand.
 
 ## Non-goals
 

@@ -1459,8 +1459,12 @@ that is not there.
 
 - **What sits underneath.** Today a dataset replaces the Earth (the
   render function returns before every Earth effect). A volume
-  dataset is not a surface dataset, so the Earth stays: imagery,
-  day/night, terrain. A column total drawn on the surface under the
+  dataset is not a surface dataset, so the ground stays: imagery and
+  terrain. Not the Earth's own effects: day and night, city lights and
+  the live clouds show the viewer's present, not the data's hour, and
+  are drawn under no other dataset either (the maintainer, 21 December
+  2026; the dev fixture, with no dataset, keeps them; Phase 4 plan
+  §As built (4f-2)). A column total drawn on the surface under the
   volume is an option for a later toggle, not a default. If it is
   built, it is **summed from the atlas on the GPU, never played from
   the companion video**: a second video element beside the volume is

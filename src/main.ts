@@ -1317,7 +1317,7 @@ class InteractiveSphere {
   /**
    * Put an armed volume on screen, at its first assembled timestep: the
    * chip, the legend and the globe's name now describe it, and the
-   * companion is hidden so the Earth shows beneath, as Part 4 has it.
+   * companion is hidden so the base imagery shows beneath it.
    * The companion keeps playing as the clock the atlas follows. Framed
    * as the fixture is, unless a tour is running or the camera was moved
    * since the load began.
@@ -1332,11 +1332,11 @@ class InteractiveSphere {
     const view = this.joinedVolumeView(slot, initialView)
     this.panelVolumes.set(slot, { spec: armed.spec, title: armed.dataset.title, initialView, view, still: null, stream })
     renderer.setVolumeView(view)
-    // The Earth back under the volume, as on a panel with no dataset:
-    // imagery, day and night, the base tiles. The companion's probe
-    // goes with it, so the readout reads nothing that is not drawn.
-    const sun = getSunPosition(new Date())
-    renderer.enableSunLighting(sun.lat, sun.lng)
+    // The base imagery back under the volume, as around a regional
+    // dataset, without the Earth's day and night, lights or clouds,
+    // which no dataset is drawn over. The companion's probe goes with
+    // it, so the readout reads nothing that is not drawn.
+    renderer.showVolumeGround()
     this.refreshPanelLegends()
     this.volumeReplacedLayer(slot)
     const cameraFree = armed.frame && !this.tourEngine && renderer.cameraSettles() === armed.settles && !renderer.isMovingByChoice()
