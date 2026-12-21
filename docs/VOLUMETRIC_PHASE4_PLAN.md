@@ -11,7 +11,8 @@ and the runner, §As built (4c)); **4d built**
 wording, §As built (4e-1) and (4e-2)); **4f started** (the image pin,
 the allowlist and the HRRR workflow template, §As built (4f-1), and
 the companion's no-data band and the plain ground under a revealed
-volume, §As built (4f-2)); the rest is not built.
+volume, §As built (4f-2), and a playing volume on an iPhone, §As built
+(4f-3)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -1777,6 +1778,71 @@ volume: base imagery, without the Earth's day and night or clouds.
   a volume, as it clears a 2D dataset; that is older than this. No test
   reaches `revealDatasetVolume`'s call: the renderer's half is tested,
   the wiring was checked by hand.
+
+#### As built (4f-3)
+
+A playing volume on an iPhone. The maintainer ran the July 2026 case
+study on an iPhone (21 December 2026), in Safari and in Chrome, which
+on iOS is the same engine: pressing play moved the time label and
+never the volume. Desktop played it.
+
+- **Why, as far as the source says.** Not reproduced: no WebKit build
+  here plays a Media Source stream through AVFoundation, so the cause
+  is read from WebKit's source and bug tracker, not seen. WebKit's
+  frame callback for a Media Source element reports a frame only once
+  its renderer has one (`MediaPlayerPrivateMediaSourceAVFObjC::
+  checkNewVideoFrameMetadata`), and the player marks its renderer
+  invisible, and lets its layer be torn down, when the element is
+  outside the viewport (`updateRendererVisibility`). `HLSService`
+  hides its element as a 1 px box at −1 px, wholly outside. A related
+  bug (WebKit 282797, "requestVideoFrameCallback never calls its
+  callback if the window is hidden") was fixed in November 2024 for
+  the WebM player only, with Media Source left to a follow-up. That
+  fits what was seen: seeks still land (`seeked` needs no callback),
+  so the first timestep showed, and a scrub would have moved it; a
+  playing atlas that the correction keeps in step never seeks, so
+  nothing after that was offered. Phase 0's iPhone runs called back
+  because their page played a plain MP4 (`scripts/volume-spike/
+  march.html`), which WebKit plays through another player; the 4d
+  plan named the gap ("the delivery path is not measured on a
+  device").
+- **The fix reads the atlas at the animation frame** once its engine
+  shows it is silent: after `FRAME_CALLBACK_SILENCE_S` (0.5 s, fifteen
+  output frames) of the atlas's own media time with no callback, the
+  stream offers, at each animation frame for the rest of its life, the
+  frame `currentTime` falls in (`polledAtlasFrame`), and steers as a
+  callback would. That is how the companion has always reached the
+  globe, an upload each animation frame from an element hidden the
+  same way, with no callback asked for. Measured in media time, so an
+  atlas that is paused, seeking, stalled or slow to start is not taken
+  for a silent engine; an engine that calls back never enters it.
+  Callbacks that arrive are still taken, and the last-offered index
+  keeps the two from offering one frame twice.
+- **Which frame it offers.** An upload takes the frame for the
+  element's current time, and in the first output frame of an atlas
+  frame's held copies that may still be the frame before, so the read
+  waits for the second copy; HRRR holds each frame six copies (5 fps),
+  so the volume changes 33 ms after the label rather than with it. With
+  one copy a frame there is no second copy, and a frame may arrive one
+  late. On `F > 1` the assembly's header check still refuses a frame
+  that is not the one named.
+- **A frozen volume now gives way.** The stall rule could never fire
+  on this dataset: the clock's loop restarts its count, and HRRR's
+  eighteen hours at five a second last 3.6 s against a four-second
+  limit. The limit is now never more than three quarters of the
+  clock's length (`stallLimitForClock`, 2.7 s here), leaving a quarter
+  for the seek a loop costs the atlas, so a volume that cannot follow
+  goes back to the 2D map with the panel's notice instead of freezing
+  under a moving label.
+- **Not built, and for the iPhone to answer.** Moving the atlas into
+  the viewport (still invisible: 1 px, transparent) might make WebKit
+  call back again; the fallback does not depend on why the engine is
+  silent, so it stays as it is until a device says more. The same
+  goes for any rule on iOS that pauses a muted video it cannot see:
+  the stream already seeks a paused atlas back into step, so that
+  would show as a jerky volume, not a frozen one. If the iPhone now
+  shows the 2D map and the notice, the volume is failing some other
+  way, and seeking while two 4K streams decode is the next suspect.
 
 ## Non-goals
 
