@@ -20,7 +20,8 @@ import {
   playingStallLimitS,
   polledAtlasFrame,
   stallLimitS,
-  uploadsPinnedByFrameCallback,
+  isAppleWebKit,
+  primeFrameCallback,
   volumeCodecMime,
   volumeDecodable,
   VolumeStream,
@@ -369,7 +370,7 @@ function harness(over: Omit<Partial<VolumeStreamOptions>, 'clock'> & { atlas?: F
     pageHidden: () => false,
     now: () => ms.now,
     animationFrames: frames.frames,
-    // jsdom's user agent names WebKit: each test says which path it is on.
+    // happy-dom's user agent names WebKit: each test says which path it is on.
     readAtAnimationFrame: false,
     ...rest,
   })
@@ -1296,13 +1297,15 @@ describe('VolumeStream: an engine that never calls back', () => {
   })
 })
 
-describe('uploadsPinnedByFrameCallback', () => {
-  it('names WebKit on every platform and not Blink, whose user agent names WebKit too', () => {
+describe('isAppleWebKit', () => {
+  it('names Apple’s WebKit, and not Blink or WebKitGTK, whose user agents name WebKit too', () => {
     const agents: Array<[string, boolean]> = [
       ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1', true],
       ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1', true],
       ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15', true],
       ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/131.0.2903.68 Mobile/15E148 Safari/605.1.15', true],
+      ['Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1', true],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 360.0.0.0', true],
       ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15', true],
       ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)', true],
       ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', false],
@@ -1312,16 +1315,21 @@ describe('uploadsPinnedByFrameCallback', () => {
       ['Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', false],
       ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chromium/131.0.0.0 Safari/537.36', false],
       ['Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0', false],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:133.0) Gecko/20100101 Firefox/133.0', false],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', false],
+      ['Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15 Epiphany/46', false],
+      ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)', false],
+      ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HappyDOM/21.0.4', false],
       ['', false],
     ]
-    for (const [agent, pinned] of agents) expect(uploadsPinnedByFrameCallback(agent), agent).toBe(pinned)
+    for (const [agent, pinned] of agents) expect(isAppleWebKit(agent), agent).toBe(pinned)
   })
 })
 
 describe('VolumeStream: on WebKit', () => {
   /** A stream playing from 0 with its first seek landed, its frames
    *  held six copies each, read at the animation frame from the start. */
-  async function playing(over: Omit<Partial<VolumeStreamOptions>, 'clock'> = {}) {
+  async function playing(over: Omit<Partial<VolumeStreamOptions>, 'clock'> & { atlas?: FakeVideo } = {}) {
     const h = harness({ clock: playingClock(0), heldCopies: 6, readAtAnimationFrame: true, ...over })
     h.atlas.at(0)
     await h.stream.start()
@@ -1394,6 +1402,52 @@ describe('VolumeStream: on WebKit', () => {
     expect(h.atlas.seeks.at(-1)).toBeCloseTo(2, 1)
   })
 
+  it('asks for one frame callback at load, as the companion gets, and none after', async () => {
+    const h = harness({ clock: playingClock(0), heldCopies: 6, readAtAnimationFrame: true, waitForFrame: undefined })
+    const started = h.stream.start()
+    await until(() => h.atlas.pendingFrames === 1, 'the load callback')
+    expect(h.atlas.paused).toBe(false)
+    h.atlas.frame(0)
+    await started
+    expect(h.stream.diagnostics()).toMatchObject({ loadCallback: 'fired', pollingReason: 'webkit' })
+    expect(h.atlas.pendingFrames).toBe(0)
+    expect(h.failures).toEqual([])
+    // Off Apple's WebKit, no such callback: the stream asks for its own.
+    const other = harness({ clock: playingClock(0), waitForFrame: undefined })
+    await other.stream.start()
+    expect(other.stream.diagnostics().loadCallback).toBeNull()
+  })
+
+  it('asks the engine for no frame callback while it follows, at all', async () => {
+    const atlas = new FakeVideo()
+    const ask = vi.spyOn(atlas, 'requestVideoFrameCallback')
+    const h = await playing({ atlas })
+    playTo(h, 0, 1)
+    h.clock.paused = true
+    h.clock.fire('pause')
+    h.clock.paused = false
+    h.clock.fire('play')
+    playTo(h, 1, 2)
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('needs no frame callback from the engine', async () => {
+    const atlas = new FakeVideo() as FakeVideo & { requestVideoFrameCallback?: unknown }
+    Object.defineProperty(atlas, 'requestVideoFrameCallback', { value: undefined })
+    const h = await playing({ atlas: atlas as FakeVideo })
+    expect(h.failures).toEqual([])
+    playTo(h, 0, 1)
+    expect(h.offer).toHaveBeenCalled()
+    // Elsewhere it is a failure, as before.
+    const other = harness({ clock: playingClock(0), atlas: (() => {
+      const a = new FakeVideo()
+      Object.defineProperty(a, 'requestVideoFrameCallback', { value: undefined })
+      return a
+    })() })
+    await other.stream.start()
+    expect(other.failures.map((f) => f.reason)).toEqual(['no-frame-callback'])
+  })
+
   it('takes the browser’s user agent when not told', async () => {
     const agent = vi.spyOn(navigator, 'userAgent', 'get')
     try {
@@ -1407,6 +1461,40 @@ describe('VolumeStream: on WebKit', () => {
     } finally {
       agent.mockRestore()
     }
+  })
+})
+
+describe('primeFrameCallback', () => {
+  it('plays until one frame callback fires, then pauses again, leaving none pending', async () => {
+    const video = new FakeVideo()
+    const done = primeFrameCallback(video as unknown as HTMLVideoElement, 1000)
+    await until(() => video.pendingFrames === 1, 'the callback asked for')
+    expect(video.paused).toBe(false)
+    video.frame(0.1)
+    await expect(done).resolves.toBe('fired')
+    expect(video.paused).toBe(true)
+    expect(video.pendingFrames).toBe(0)
+  })
+
+  it('cancels a callback that does not come, and leaves a playing element playing', async () => {
+    vi.useFakeTimers()
+    const video = new FakeVideo()
+    video.paused = false
+    const done = primeFrameCallback(video as unknown as HTMLVideoElement, 1000)
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(done).resolves.toBe('timed-out')
+    expect(video.pendingFrames).toBe(0)
+    expect(video.paused).toBe(false)
+  })
+
+  it('says when it could not ask', async () => {
+    const refused = new FakeVideo()
+    refused.play.mockImplementation(() => Promise.reject(new DOMException('no', 'NotAllowedError')) as never)
+    await expect(primeFrameCallback(refused as unknown as HTMLVideoElement)).resolves.toBe('refused')
+    expect(refused.pendingFrames).toBe(0)
+    const old = new FakeVideo()
+    Object.defineProperty(old, 'requestVideoFrameCallback', { value: undefined })
+    await expect(primeFrameCallback(old as unknown as HTMLVideoElement)).resolves.toBe('unsupported')
   })
 })
 
@@ -1666,6 +1754,24 @@ describe('VolumeStream: healthy playback, simulated', () => {
     expect(h.stream.diagnostics()).toMatchObject({ callbacks: 0, readsAtAnimationFrame: true })
     expect(h.stream.diagnostics().completions).toBeGreaterThan(100)
     expect(h.failures).toEqual([])
+  })
+
+  it('never calls a two-frame atlas stalled on WebKit, through scrubs, a loop and a tour’s rate', async () => {
+    for (const [bias, rate] of [[-0.04, 1], [0, 1], [0.05, 1], [0, 4]]) {
+      const h = await simulated({ duration: 20, heldCopies: 3, twoFrame: true, webkit: true, rate })
+      let next = 2
+      let k = 0
+      run({ h, cost: () => 0.25, callsBack: false, bias, loop: true }, 40, (wallS) => {
+        if (wallS < next) return
+        k++
+        next = wallS + 6.1
+        scrub(h, (k * 4.3) % 16)
+      })
+      const label = `bias ${bias}, rate ${rate}`
+      expect(h.failures, label).toEqual([])
+      expect(h.stream.diagnostics().completions, label).toBeGreaterThan(100)
+      expect(h.atlas.pendingFrames, label).toBe(0)
+    }
   })
 
   it('never calls an atlas a little behind or ahead stalled on WebKit', async () => {

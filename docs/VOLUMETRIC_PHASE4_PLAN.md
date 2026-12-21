@@ -1928,47 +1928,74 @@ Desktop played it.
   loop) read 491 callbacks, reads "frame callback", the timestep shown
   equal to the clock's (`shown 18 clock 18`, last offer `copy+`), eight
   seeks at 0.13 s, the animation frame at 59.5 a second, no failure,
-  and a volume that never moved. So frames arrived at the full rate,
-  each completed a timestep by its index (`F = 1`), and every upload
-  took the same picture. The likely reason is the pin above, which the
-  first cut treated only as the hazard of a callback that never comes:
-  the stream asked for the next callback from inside each one, so one
-  was always pending and WebKit never stopped gathering
+  and a volume that never moved. So callbacks arrived at the full rate,
+  each completed a timestep by its index (`F = 1`, where `copy+` says
+  nothing of the pixels), and the picture uploaded did not change. The
+  silent-callback theory was wrong; its path stays for an engine that
+  is silent. Why the picture froze is not settled, and two readings of
+  WebKit's source disagree. One: the pin above, which the first cut
+  treated only as the hazard of a callback that never comes. The stream
+  asked for the next callback from inside each one, so one was always
+  pending and WebKit never stopped gathering
   (`requestVideoFrameCallback` starts it on an empty queue, and
   `serviceRequestVideoFrameCallbacks` stops it only if the queue is
-  empty after the callbacks ran). What did draw on the iPhone was
-  taken with nothing pending: the paused volume's first timestep, and
-  the companion, uploaded at each animation frame with no callback
-  asked for. Which copy goes stale is not pinned down (the WebContent
-  side returns the frame gathered with the callback's metadata, and
-  the GPU side's `videoFrameForCurrentTime` skips `updateLastVideoFrame`
-  while gathering; the `RED` upload's software path reads through
-  both); the cure is the same. The silent-callback theory was wrong,
-  and its path stays for an engine that is silent.
-- **WebKit reads at the animation frame from the start.**
-  `uploadsPinnedByFrameCallback` (WebKit in the user agent and neither
+  empty after the callbacks ran); while it gathers, the WebContent side
+  returns the frame gathered with the callback's metadata and the GPU
+  side's `videoFrameForCurrentTime` skips `updateLastVideoFrame`. Two
+  (the Video Streaming Engineer's review): on WebKit main that gathered
+  frame is replaced at every push, one per displayed frame, so an upload
+  inside a callback gets the frame it names; but a player that is not
+  decoding frames itself takes its callbacks from a 60 Hz time observer,
+  with the playback clock's time and whatever buffer a layer-less
+  element last drew, which fits the readout exactly and would freeze an
+  animation-frame read too. What did draw on the iPhone is the guide:
+  the paused volume's first timestep, and the companion, which gets one
+  callback at load (`datasetLoader`) and then an upload each animation
+  frame with none pending. On WebKit main a Media Source player asked
+  for a callback switches to decoding frames itself and stays so (the
+  default on ARM there already), which may be what that one callback
+  buys the companion on an older iPhone.
+- **Apple's WebKit does what the companion does.** `isAppleWebKit`
+  (WebKit in the user agent, an iPhone, iPad, iPod or Mac, and neither
   Chrome nor Chromium: every iOS and iPadOS browser, Safari, a WebKit
-  webview, and not Blink, whose user agent names WebKit too) makes the
-  stream read the atlas at each animation frame from its first and
-  never ask for a callback, by the rules above. macOS Safari is in on
-  the strength of the shared Cocoa code, not a measurement. What it
-  costs an engine that would have called back is the read's wait, half
-  a frame's copies (0.1 s on HRRR). The readout says which path a stream
-  is on: "animation frame (WebKit)", or "(after 0.52 s silent)".
+  webview on a Mac; not Blink, whose user agent names WebKit too, and
+  not WebKitGTK or WPE, whose media path is GStreamer and which keeps
+  the callback and its silence fallback) makes the stream ask for one
+  frame callback at load, after the first frame (`primeFrameCallback`:
+  play, one callback or a second's wait, pause again), then read the
+  atlas at each animation frame from its first and never ask for a
+  callback while it follows, by the rules above. Under the first reading
+  that removes the pin; under the second, the load callback is the
+  companion's. macOS Safari is in on the strength of the shared Cocoa
+  code, not a measurement. What it costs an engine that would have
+  called back is the read's wait, half a frame's copies (0.1 s on HRRR),
+  and the load callback's frame. The readout says which path a stream is
+  on and how its load callback went: "animation frame (WebKit, load
+  callback fired)", or "(after 0.52 s silent)". An Apple engine that
+  claims Chrome would take the callback path, where on `F = 1` the stall
+  rule cannot see a frozen picture.
 - **The picture line.** On `F = 1` the readout could not say whether
   the picture changed, so it now draws the atlas into a 32 by 16 canvas
   at each refresh and hashes it (`picture <hash>, new in n of m looks`,
   over the last eight looks). WebKit's 2D draw of a video and the
-  atlas's `RED` upload both read the frame through the player's
-  `videoFrameForCurrentTime`, as the source reads, so a playing atlas
-  whose picture is never new is stale at the element, and one whose
-  picture changes under a still volume points at the upload or the
-  pass. The next iPhone run reads it in that order: does the volume
-  move; if not, the picture line; if that is not new either, the
-  remaining candidates are an atlas decoded slower than real time (the
-  dropped count) and, on iOS 18.0 to 18.3, the display layer's stale
-  frame. The draw costs a frame's conversion twice a second, which only
-  `?volumeDebug` pays.
+  atlas's `RED` upload both call `nativeImageForCurrentTime`, as the
+  source reads, so a playing atlas whose picture is never new is stale
+  at the element, and one whose picture changes under a still volume
+  points at the upload or the pass. It must be read while the atlas
+  plays; a paused one has nothing new to show. The next iPhone run
+  reads it in that order: does the volume move; if not, the picture
+  line while playing; if that is not new either, the remaining
+  candidates are the display-layer path above (the load callback did
+  not switch the player) and an atlas decoded slower than real time
+  (the dropped count). The draw converts a whole 4K frame twice a
+  second (about 32 MB through the GPU process on iOS), which only
+  `?volumeDebug` pays and which can nudge the counts beside it. The
+  canvas is CPU-backed (`willReadFrequently`), which also keeps WebKit
+  off the accelerated draw that marks the element visible for a canvas.
+  Not checked: a `seeked` offer with no frame decoded yet would upload
+  the picture from before the seek under the new index, which `F = 1`
+  cannot catch; paused assembly drew on the iPhone, so it is rare if
+  real.
 - **hls.js 1.6.19.** It carries a workaround (hls.js #7984) for an
   iOS and macOS 27 regression in `ManagedMediaSource`: after
   `endstreaming`, a seek outside the buffered range never fires

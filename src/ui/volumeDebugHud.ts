@@ -30,13 +30,15 @@
  * `picture` line is for that: at each refresh the atlas's picture is
  * drawn into a 32 by 16 canvas and hashed, the way a page reads it
  * (WebKit's 2D draw of a video and its upload of one to a
- * single-channel texture both read the frame through the player's
- * `videoFrameForCurrentTime`), and the line counts how many looks saw
- * a new one. An atlas that plays with its picture never new
- * is stale at the element; one whose picture changes under a volume
- * that does not points at the upload or the pass. The draw costs a
- * picture's worth of conversion twice a second, which only this
- * readout pays.
+ * single-channel texture both take the frame from
+ * `nativeImageForCurrentTime`), and the line counts how many looks saw
+ * a new one. Read it while the atlas plays: a paused one has no new
+ * picture to show. An atlas that plays with its picture never new is
+ * stale at the element; one whose picture changes under a volume that
+ * does not points at the upload or the pass. The draw converts a whole
+ * 4K frame twice a second, which only this readout pays, and which can
+ * nudge the very counts it sits beside: a reading with it is not quite
+ * a reading without.
  */
 
 import type { VolumeStreamDiagnostics } from '../services/volumeStream'
@@ -177,7 +179,7 @@ export function formatVolumeDebug(now: VolumeDebugSnapshot, before: VolumeDebugS
   const reads = !s.readsAtAnimationFrame
     ? `frame callback (silent ${s.silentS.toFixed(2)} s)`
     : s.pollingReason === 'webkit'
-      ? 'animation frame (WebKit)'
+      ? `animation frame (WebKit, load callback ${s.loadCallback ?? '–'})`
       : s.pollingAfterS !== null
         ? `animation frame (after ${s.pollingAfterS.toFixed(2)} s silent)`
         : 'animation frame'
@@ -243,7 +245,12 @@ export class VolumeDebugHud {
   } = {}) {
     this.now = options.now ?? (() => performance.now())
     let canvas: HTMLCanvasElement | null = null
-    this.sample = options.samplePicture ?? ((video) => samplePicture(video, canvas ??= document.createElement('canvas')))
+    this.sample = options.samplePicture ?? ((video) => {
+      const sample = samplePicture(video, canvas ??= document.createElement('canvas'))
+      // A canvas once tainted stays so, whatever is drawn next.
+      if ('why' in sample && sample.why === 'tainted') canvas = null
+      return sample
+    })
     const pre = document.createElement('pre')
     pre.className = 'volume-debug-hud'
     pre.setAttribute('aria-hidden', 'true')

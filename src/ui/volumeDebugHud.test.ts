@@ -31,6 +31,7 @@ function diagnostics(over: Partial<VolumeStreamDiagnostics> = {}): VolumeStreamD
     lastResult: null,
     readsAtAnimationFrame: false,
     pollingReason: null,
+    loadCallback: null,
     silentS: 0,
     pollingAfterS: null,
     stalledS: 0,
@@ -110,9 +111,9 @@ describe('formatVolumeDebug', () => {
 
   it('says the atlas is read at the animation frame from the start on WebKit', () => {
     const lines = formatVolumeDebug(snapshot({
-      stream: diagnostics({ readsAtAnimationFrame: true, pollingReason: 'webkit' }),
+      stream: diagnostics({ readsAtAnimationFrame: true, pollingReason: 'webkit', loadCallback: 'fired' }),
     }), null)
-    expect(lines[4]).toBe('reads animation frame (WebKit), refresh –/s')
+    expect(lines[4]).toBe('reads animation frame (WebKit, load callback fired), refresh –/s')
   })
 
   it('prints the picture line before the failure, only when the picture was sampled', () => {
@@ -260,18 +261,48 @@ describe('VolumeDebugHud', () => {
 
   it('samples the atlas’s picture at each refresh and counts the last eight looks', () => {
     let n = 0
-    const hashes = ['a', 'a', 'b', 'c', 'c', 'd', 'e', 'f', 'g', 'g']
+    const hashes = ['a', 'a', 'b', 'c', 'c', 'd', 'e', 'f', 'g', 'g', 'h']
     const hud = new VolumeDebugHud({ now: () => 0, samplePicture: () => ({ hash: hashes[n++] }) })
     const atlas = document.createElement('video')
     hud.watch({ stream: { diagnostics: () => diagnostics(), element: atlas }, clock: document.createElement('video') })
-    for (let i = 1; i < hashes.length; i++) hud.refresh()
+    for (let i = 1; i < 10; i++) hud.refresh()
     const pre = document.querySelector('.volume-debug-hud') as HTMLPreElement
     // b c c d e f g g: the last eight of ten, seven pairs, five of them new.
     expect(pre.textContent).toContain('picture g, new in 5 of 7 looks')
     // A new stream starts the looks again.
     hud.watch({ stream: { diagnostics: () => diagnostics(), element: atlas }, clock: document.createElement('video') })
-    expect(pre.textContent).toContain('new in 0 of 0 looks')
+    expect(pre.textContent).toContain('picture h, new in 0 of 0 looks')
     hud.dispose()
+  })
+
+  it('draws on a new canvas after a tainted one, which would stay tainted', () => {
+    const canvases: HTMLCanvasElement[] = []
+    const make = document.createElement.bind(document)
+    const create = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = make(tag)
+      if (tag === 'canvas') {
+        canvases.push(el as HTMLCanvasElement)
+        ;(el as HTMLCanvasElement).getContext = (() => ({
+          drawImage: vi.fn(),
+          getImageData: () => {
+            throw Object.assign(new Error('insecure'), { name: 'SecurityError' })
+          },
+        })) as unknown as HTMLCanvasElement['getContext']
+      }
+      return el
+    }) as typeof document.createElement)
+    try {
+      const hud = new VolumeDebugHud({ now: () => 0 })
+      const atlas = make('video') as HTMLVideoElement
+      Object.defineProperty(atlas, 'readyState', { value: 4 })
+      hud.watch({ stream: { diagnostics: () => diagnostics(), element: atlas }, clock: make('video') as HTMLVideoElement })
+      hud.refresh()
+      expect(document.querySelector('.volume-debug-hud')?.textContent).toContain('picture tainted')
+      expect(canvases).toHaveLength(2)
+      hud.dispose()
+    } finally {
+      create.mockRestore()
+    }
   })
 
   it('names the panel of a note about another panel than the one watched', () => {
