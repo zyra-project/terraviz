@@ -139,7 +139,7 @@
 import type { VolumeLayout } from '../types/volume-layout'
 import { DATA_VIDEO_OUTPUT_FPS } from '../types/volume-wire'
 import { computeSiblingSyncCorrection, SIBLING_HARD_SEEK_THRESHOLD_S } from '../utils/time'
-import { VIDEO_LOAD_TIMEOUT_MS, waitForDecodableFrame } from '../utils/mediaReadiness'
+import { VIDEO_END_THRESHOLD, VIDEO_LOAD_TIMEOUT_MS, waitForDecodableFrame } from '../utils/mediaReadiness'
 import { OUTPUT_SEEK_SETTLE_MS, seekCostFloorS, SETTLING_SEEK_THRESHOLD_S } from '../output/outputSync'
 import type { VolumeFrameResult } from './earthTileLayer'
 import { HLSService } from './hlsService'
@@ -1044,6 +1044,9 @@ export class VolumeStream {
         this.clockJumped()
         return
       case 'play':
+        // Played on from a pause at the end, rather than by the loop's
+        // restart (whose seek is still under way): a later seek is a scrub.
+        if (!clock.seeking) this.pausedAtEnd = false
         // From a paused timestep, assembled where the clock stood, to the
         // lead the playing atlas keeps.
         this.mustSeek = true
@@ -1402,11 +1405,15 @@ export class VolumeStream {
     this.progressed = false
   }
 
-  /** Whether the clock stands in its last timestep (or past it). */
+  /** Whether the clock stands in its last timestep, or where the
+   *  playback loop pauses (within `VIDEO_END_THRESHOLD` of the end, read
+   *  an output frame late), whichever is wider: one output frame a
+   *  timestep is narrower than that. */
   private inLastStep(): boolean {
     const { clock } = this.options
     const stepS = (this.F * this.H) / DATA_VIDEO_OUTPUT_FPS
-    return Number.isFinite(clock.duration) && clock.duration - clock.currentTime <= stepS
+    const windowS = Math.max(stepS, VIDEO_END_THRESHOLD + 1 / DATA_VIDEO_OUTPUT_FPS)
+    return Number.isFinite(clock.duration) && clock.duration - clock.currentTime <= windowS
   }
 
   /** The clock was paused, waited, or was held (a hidden page, a VR
@@ -1416,7 +1423,6 @@ export class VolumeStream {
    *  shown nothing new carries it on, so one whose seeks hang is called
    *  stalled even on a clock that loops sooner than the limit. */
   private clockJumped(): void {
-
     if (this.progressed) this.clearStall()
     else this.stallAt = null
   }

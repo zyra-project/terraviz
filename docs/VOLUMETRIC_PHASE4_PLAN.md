@@ -1874,8 +1874,10 @@ Desktop played it.
   volume that shows nothing new carries it across the loop (a pause at
   the end, then a seek to the start; `playbackController` calls `play()`
   in the same task, so that seek's event finds the clock playing and is
-  told from a scrub by the pause in the last timestep, which Copilot
-  caught after the first iPhone fix) and is called stalled within about
+  told from a scrub by the pause just before it, in its last timestep
+  or the loop's last 0.05 s, whichever is wider, and played on by hand
+  is a scrub again; Copilot caught this after the first iPhone fix) and
+  is called stalled within about
   two loops, and the clock passing the timestep the globe is stuck on
   clears nothing. A seek of the playing clock (a scrub) and the page
   showing again start it again: each forces the atlas to seek, which
@@ -1887,7 +1889,10 @@ Desktop played it.
   offers stop, which on HRRR means seeks that never land (the
   `ManagedMediaSource` freeze below). (A first cut capped the limit at
   three quarters of the clock; review found it failed healthy loops
-  whose seeks grew costly and missed volumes stuck mid-loop.)
+  whose seeks grew costly and missed volumes stuck mid-loop.) A sibling
+  panel's restart comes from the primary's (`seekSiblingsToDate`), not
+  a pause of its own at its end, so there it still counts as a scrub:
+  a frozen sibling volume on a short clock may never be called stalled.
 - **The limit grows with what seeks cost.** A seek is aimed ahead by
   the last seek's cost, so a seek costlier than the last lands behind by
   the difference, and the rate trim, a quarter faster at most, takes

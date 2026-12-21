@@ -1087,6 +1087,60 @@ describe('VolumeStream: handing frames over', () => {
     expect(h.stream.diagnostics().stalledS).toBe(0)
   })
 
+  /** A frozen volume on a short clock, its count built up to `toS` of
+   *  the clock's playing. */
+  async function frozen(over: Omit<Partial<VolumeStreamOptions>, 'clock'> = {}, duration = 3.6, toS = 1.5) {
+    const clock = playingClock(0)
+    clock.duration = duration
+    const h = harness({ clock, heldCopies: 6, ...over })
+    h.atlas.at(0)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.land()
+    h.atlas.frame(0)
+    h.ms.now = 5000
+    for (let t = 0.05; t < toS; t += 0.05) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    return h
+  }
+
+  it('takes the loop’s pause for one where a timestep is a single output frame', async () => {
+    // One frame a timestep held one copy: a timestep is 1/30 s, inside
+    // the loop's own 0.05 s from the end.
+    const h = await frozen({ heldCopies: 1 }, 1.6, 1.55)
+    const before = h.stream.diagnostics().stalledS
+    expect(before).toBeGreaterThan(1)
+    h.clock.at(1.6 - 0.04)
+    loopClock(h.clock, 'play-first')
+    expect(h.stream.diagnostics().stalledS).toBeGreaterThanOrEqual(before)
+  })
+
+  it('takes only the seek that follows the loop’s pause for its restart', async () => {
+    const h = await frozen({}, 3.6, 3.55)
+    loopClock(h.clock, 'play-first')
+    expect(h.stream.diagnostics().stalledS).toBeGreaterThan(3)
+    // A scrub of the playing clock after the restart starts the count again.
+    h.clock.at(0.5)
+    h.clock.currentTime = 2
+    h.clock.fire('seeking')
+    expect(h.stream.diagnostics().stalledS).toBe(0)
+  })
+
+  it('takes a scrub after playing on from a pause at the end for a scrub', async () => {
+    const h = await frozen({}, 3.6, 3.5)
+    expect(h.stream.diagnostics().stalledS).toBeGreaterThan(3)
+    // Paused in the last timestep and played on by hand, no seek under way.
+    h.clock.paused = true
+    h.clock.fire('pause')
+    h.clock.paused = false
+    h.clock.fire('play')
+    h.clock.fire('playing')
+    h.clock.currentTime = 1
+    h.clock.fire('seeking')
+    expect(h.stream.diagnostics().stalledS).toBe(0)
+  })
+
   it('is not cleared by the clock passing the timestep the globe is stuck on', async () => {
     // The globe shows timestep 9 (1.8-2.0 s) and never another; the
     // clock passes it on every loop.
