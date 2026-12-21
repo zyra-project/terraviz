@@ -72,7 +72,15 @@ env:
   # transparently and an `.idx` subset must start with a GRIB message
   # (#371, #373); dependency security updates, and Python 3.11.5+
   # inside the image (#368, #375, #382).
-  ZYRA_IMAGE_DEFAULT: ghcr.io/noaa-gsl/zyra@sha256:c5462c43ec838ff1366fe15ddd50ae154ff5252706714a75a017aea9f38bfdd0
+  #
+  # v0.1.58 — adds `heatmap --data-min-luma N` (NOAA-GSL/zyra#388,
+  # #390, released in #389): data-encoded frames keep codes below N for
+  # no data (NaN, masked and GeoTIFF-nodata cells write 0) and the
+  # sidecar declares `dataMinLuma`. The HRRR smoke template's 2D map
+  # turns it on, so a node whose ZYRA_SCHEDULER_IMAGE names an older
+  # image fails that stage on the unknown option. Checked 2026-12-21:
+  # the image's zyra reports 0.1.58, built from bc483a9.
+  ZYRA_IMAGE_DEFAULT: ghcr.io/noaa-gsl/zyra@sha256:573a24da1b098390181bde9ea20c77b3b71fed0eed6b216488834163ea2750ab
 
 jobs:
   run:
