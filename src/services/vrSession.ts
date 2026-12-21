@@ -260,8 +260,8 @@ function sampleVrProbe(
     spec.options,
   )
   // Compact: the HUD's readout line holds about fourteen characters at
-  // its size and cuts the rest, which would cut "at least 100 mg m-2"
-  // into "at least 1…".
+  // its size and cuts the rest, which would cut "at least 99.8 mg m-2"
+  // into "at least 9…".
   return reading ? formatProbeReading(reading, { compact: true }) : null
 }
 

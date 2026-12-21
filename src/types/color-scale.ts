@@ -278,6 +278,8 @@ export interface CodeReading {
    * The code at an end of the scale, which also holds every value past
    * that end, since the encoder clips rather than wraps: the value is a
    * floor (`'atLeast'`) or a ceiling (`'atMost'`), not a measurement.
+   * Which floor or ceiling is `clippedBound`'s, half a step inside the
+   * end, not the end's own value.
    * Exact codes only: video compression can move a clipped code by one
    * or two, so a saturated value can also read as a plain one.
    * Never set for a `vmin` of exactly 0 at the low end of a rising scale:
@@ -346,4 +348,24 @@ export function readCode(luma: number, scale: ColorScale): CodeReading {
     reading.clipped = rising ? 'atMost' : 'atLeast'
   }
   return reading
+}
+
+/**
+ * The floor (`'atLeast'`) or ceiling (`'atMost'`) a clipped reading
+ * stands for, or `undefined` for one that is not clipped. Not the end's
+ * own value: both writers round to the nearest code
+ * (`encode-geotiff-sequence`'s `Math.round`, zyra's `luma_writer`'s
+ * `np.rint`), so an end code also holds the values within half a step
+ * inside its end, and 99.9 on a 0 to 100 scale is written as 255. "At
+ * least 100" would be false there; "at least 99.8" is true. The bound is
+ * half a step inside on either end and either direction of scale, since
+ * `quantisationStep` is positive and `value` already sits at the end.
+ * A writer that does not round to nearest needs up to a whole step at
+ * one end. Exact for the code the writer wrote: video compression moves
+ * a code by about one on top of that, as it does every reading.
+ */
+export function clippedBound(reading: CodeReading): number | undefined {
+  if (reading.clipped === 'atLeast') return reading.value - reading.quantisationStep / 2
+  if (reading.clipped === 'atMost') return reading.value + reading.quantisationStep / 2
+  return undefined
 }

@@ -25,6 +25,7 @@ import {
   type ProbeSource,
 } from './datasetProbe'
 import type { ColorScale, DatasetOverlayOptions } from '../types'
+import { clippedBound } from '../types/color-scale'
 
 const SCALE: ColorScale = {
   stops: [
@@ -195,10 +196,28 @@ describe('probeDatasetValue', () => {
     expect(absent?.quantisationStep).toBeCloseTo(100 / 243, 12)
   })
 
-  it('says the top of the scale is a floor', () => {
+  it('says the top of the scale is a floor, half a step under vmax', () => {
     const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(255), { colorScale: SCALE })
     expect(r?.clipped).toBe('atLeast')
-    expect(formatProbeReading(r!)).toBe('at least 100 mg m-2')
+    // The encoder rounds 99.9 up into code 255, so "at least 100" would
+    // be false for it; a step is 100/255, so the floor is 99.80.
+    expect(formatProbeReading(r!)).toBe('at least 99.8 mg m-2')
+  })
+
+  it('says an end bound that is true for values the encoder rounded into the end code', () => {
+    // `encode-geotiff-sequence`'s forward map: Math.round inside the
+    // scale, the band's first code at or under vmin.
+    const encode = (v: number, scale: ColorScale) => {
+      const lo = scale.dataMinLuma ?? 0
+      const t = (v - scale.vmin) / (scale.vmax - scale.vmin)
+      return t <= 0 ? lo : t >= 1 ? 255 : Math.round(lo + t * (255 - lo))
+    }
+    const top = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(encode(99.9, SCALE)), { colorScale: SCALE })
+    expect(formatProbeReading(top!)).toBe('at least 99.8 mg m-2')
+    const banded: ColorScale = { ...SCALE, vmin: -10, vmax: 30, dataMinLuma: 12, transparentRange: undefined }
+    const bottom = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(encode(-9.99, banded)), { colorScale: banded })
+    expect(bottom?.clipped).toBe('atMost')
+    expect(formatProbeReading(bottom!)).toBe('at most -9.9 mg m-2')
   })
 
   it('returns null for a dataset that is not data-encoded', () => {
@@ -411,10 +430,10 @@ describe('a reading does not print digits the transport cannot carry', () => {
     expect(shown).not.toContain('1.2345')
   })
 
-  it('falls back to the old behaviour when no step is known', () => {
-    // Readings built before the field existed still format, at the
-    // unbounded three significant figures.
-    const shown = formatProbeReading({ value: 7.34e-5, units: 'kg m-2', noData: false })
+  it('formats at three significant figures when the step is not a usable number', () => {
+    // readCode never makes one (the parser refuses vmin == vmax), but the
+    // formatter does not divide by it or print it.
+    const shown = formatProbeReading({ value: 7.34e-5, units: 'kg m-2', noData: false, quantisationStep: Number.NaN })
     expect(shown).toContain('0.0000734')
   })
 
@@ -441,21 +460,70 @@ describe('a reading does not print digits the transport cannot carry', () => {
     // The falling side rounds down.
     const above: ProbeReading = { value: 0, units: 'hPa', noData: true, quantisationStep: 100 / 255, faint: { bound: 1075.69, side: 'above' } }
     expect(formatProbeReading(above)).toBe('more than 1,070 hPa, not colored')
-    // A clipped end's value rounds away from the values it holds.
+    // A clipped end's bound (half a step inside: 1,024.11 and 1,024.51)
+    // rounds away from the values it holds, at the step's place.
     expect(formatProbeReading({ value: 1024.31, units: 'hPa', noData: false, quantisationStep: 100 / 255, clipped: 'atLeast' }))
-      .toBe('at least 1,020 hPa')
+      .toBe('at least 1,024.1 hPa')
     expect(formatProbeReading({ value: 1024.31, units: 'hPa', noData: false, quantisationStep: 100 / 255, clipped: 'atMost' }))
-      .toBe('at most 1,030 hPa')
+      .toBe('at most 1,024.6 hPa')
   })
+})
+
+/**
+ * A clipped end's printed bound, read back: on the true side of
+ * `clippedBound` and within one step of it, on the scales the plan's own
+ * examples use. Three significant figures would print "at least 309 K"
+ * on a 250 to 310 K scale, under its neighbor's "310", and 1,099.8 hPa
+ * as "1,100", which is false again.
+ */
+describe('a clipped end prints a bound that holds, within a step', () => {
+  const scales: Array<[string, Partial<ColorScale>, string, string]> = [
+    ['HRRR smoke, 0 to 100', { vmin: 0, vmax: 100 }, '', 'at least 99.8 u'],
+    ['250 to 310 K', { vmin: 250, vmax: 310 }, 'at most 250.2 u, or no data', 'at least 309.8 u'],
+    ['200 to 320 K', { vmin: 200, vmax: 320 }, 'at most 200.3 u, or no data', 'at least 319.7 u'],
+    ['1000 to 1100 hPa', { vmin: 1000, vmax: 1100 }, 'at most 1,000.2 u, or no data', 'at least 1,099.8 u'],
+    ['950 to 1000', { vmin: 950, vmax: 1000 }, 'at most 950.1 u, or no data', 'at least 999.9 u'],
+    ['-10 to 30, band 12', { vmin: -10, vmax: 30, dataMinLuma: 12 }, 'at most -9.9 u', 'at least 29.9 u'],
+    ['30 down to -10', { vmin: 30, vmax: -10 }, 'at least 29.9 u, or no data', 'at most -9.9 u'],
+    ['0 to 0.0005', { vmin: 0, vmax: 5e-4 }, '', 'at least 0.000499 u'],
+    ['0 to 4400', { vmin: 0, vmax: 4400 }, '', 'at least 4,390 u'],
+  ]
+  const parse = (said: string) =>
+    Number(said.replace(/, or no data$/, '').replace(/^(at least|at most) /, '').replace(/ u$/, '').replace(/,/g, ''))
+  for (const [name, over, bottomSaid, topSaid] of scales) {
+    it(name, () => {
+      const scale = { ...SCALE, transparentRange: undefined, units: 'u', ...over } as ColorScale
+      const said: string[] = []
+      for (const code of [scale.dataMinLuma ?? 0, 255]) {
+        const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(code), { colorScale: scale })!
+        // A vmin of 0 on a rising scale is the quantity's floor, not clipped.
+        if (!r.clipped) { said.push(''); continue }
+        const bound = clippedBound(r)!
+        const shown = formatProbeReading(r)
+        said.push(shown)
+        const printed = parse(shown)
+        if (r.clipped === 'atLeast') {
+          expect(printed).toBeLessThanOrEqual(bound)
+          expect(printed).toBeGreaterThan(bound - r.quantisationStep)
+        } else {
+          expect(printed).toBeGreaterThanOrEqual(bound)
+          expect(printed).toBeLessThan(bound + r.quantisationStep)
+        }
+      }
+      expect(said).toEqual([bottomSaid, topSaid])
+    })
+  }
 })
 
 describe('a reading says what its code cannot', () => {
   const at = (over: Partial<ProbeReading>): ProbeReading => ({ value: 42, units: 'ug m-3', noData: false, quantisationStep: 1, ...over })
 
-  it('says a clipped end is a floor or a ceiling, with its units', () => {
-    expect(formatProbeReading(at({ clipped: 'atLeast' }))).toBe('at least 42 ug m-3')
-    expect(formatProbeReading(at({ clipped: 'atMost', value: -10 }))).toBe('at most -10 ug m-3')
-    expect(formatProbeReading(at({ clipped: 'atLeast', units: undefined }))).toBe('at least 42')
+  it('says a clipped end is a floor or a ceiling half a step inside it, with its units', () => {
+    // A step of 1: the end codes hold from 41.5 and up to -9.5.
+    expect(formatProbeReading(at({ clipped: 'atLeast' }))).toBe('at least 41 ug m-3')
+    expect(formatProbeReading(at({ clipped: 'atMost', value: -10 }))).toBe('at most -9 ug m-3')
+    expect(formatProbeReading(at({ clipped: 'atLeast', units: undefined }))).toBe('at least 41')
+    expect(formatProbeReading(at({ clipped: 'atLeast', quantisationStep: 0.1 }))).toBe('at least 41.9 ug m-3')
   })
 
   it('says data too faint to draw lies beyond the first value drawn, on the side the scale puts it', () => {
@@ -465,7 +533,7 @@ describe('a reading says what its code cannot', () => {
   })
 
   it('adds "or no data" to whatever code 0 says when no band is declared', () => {
-    expect(formatProbeReading(at({ value: -10, clipped: 'atMost', mayBeNoData: true }))).toBe('at most -10 ug m-3, or no data')
+    expect(formatProbeReading(at({ value: -10, clipped: 'atMost', mayBeNoData: true }))).toBe('at most -9 ug m-3, or no data')
     expect(formatProbeReading(at({ value: 0, mayBeNoData: true }))).toBe('0 ug m-3, or no data')
     expect(formatProbeReading(at({ value: 0, mayBeNoData: true }), { compact: true })).toBe('0 ug m-3 or no data')
   })
@@ -476,8 +544,8 @@ describe('a reading says what its code cannot', () => {
 
   it('says the same in symbols for the headset\u2019s line, which cuts past about fourteen characters', () => {
     const compact = { compact: true }
-    expect(formatProbeReading(at({ value: 100, clipped: 'atLeast' }), compact)).toBe('≥ 100 ug m-3')
-    expect(formatProbeReading(at({ value: -10, clipped: 'atMost' }), compact)).toBe('≤ -10 ug m-3')
+    expect(formatProbeReading(at({ value: 100, clipped: 'atLeast', quantisationStep: 100 / 255 }), compact)).toBe('≥ 99.8 ug m-3')
+    expect(formatProbeReading(at({ value: -10, clipped: 'atMost', quantisationStep: 40 / 255 }), compact)).toBe('≤ -9.9 ug m-3')
     expect(formatProbeReading(at({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 }), compact)).toBe('< 4.7 ug m-3')
     expect(formatProbeReading(at({ noData: true, faint: { bound: 95, side: 'above' } }), compact)).toBe('> 95 ug m-3')
     expect(formatProbeReading(at({}), compact)).toBe('42 ug m-3')

@@ -667,7 +667,7 @@ describe('the readout over a volume', () => {
   it('words a clipped or too-faint voxel as the 2D readout does', () => {
     const voxel = (over: Partial<typeof reading> & { faint?: { bound: number; side: 'below' | 'above' }; clipped?: 'atLeast' | 'atMost' }) =>
       formatVolumeReading({ heightM: 1000, approximate: false, reading: { ...reading, ...over } }, at)
-    expect(voxel({ value: 100, clipped: 'atLeast' })).toBe('here · most visible grid cell, 1 km above ground · at least 100 ug m-3')
+    expect(voxel({ value: 100, clipped: 'atLeast' })).toBe('here · most visible grid cell, 1 km above ground · at least 99.8 ug m-3')
     expect(voxel({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 }))
       .toBe('here · most visible grid cell, 1 km above ground · less than 4.7 ug m-3, not colored')
   })

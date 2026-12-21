@@ -15,7 +15,7 @@
  */
 
 import type { DatasetOverlayOptions } from '../types'
-import { readCode, type CodeReading, type ColorScale } from '../types/color-scale'
+import { clippedBound, readCode, type CodeReading, type ColorScale } from '../types/color-scale'
 import { t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 
@@ -261,9 +261,11 @@ export interface ProbeReading {
    *  (`CodeReading.mayBeNoData`): "or no data" is added. */
   mayBeNoData?: true
   /** One luma step in physical units — the finest difference this
-   *  transport can carry (`quantisationStep`). Present so the formatter
-   *  can stop short of printing digits the data does not have. */
-  quantisationStep?: number
+   *  transport can carry (`quantisationStep`). The formatter stops short
+   *  of printing digits the data does not have, and a clipped end's
+   *  bound sits half of one inside the end (`clippedBound`), so a
+   *  reading without one could only print a false "at least vmax". */
+  quantisationStep: number
 }
 
 /**
@@ -326,6 +328,21 @@ function roundOutward(x: number, decimals: number | null, toward: 'up' | 'down')
 }
 
 /**
+ * A clipped end's bound (`clippedBound`) rounded outward at the step's
+ * own decimal place, with no three-figure cap: the cap would take 309.88
+ * on a 250 to 310 K scale down to "at least 309", under the "310" its
+ * unclipped neighbor prints, and format 1,099.8 back to "1,100" by
+ * rounding to nearest, which is false again. At the step's place the
+ * bound is never under its neighbor's value on the same grid.
+ */
+function formatClippedBound(x: number, step: number, toward: 'up' | 'down'): string {
+  const place = Number.isFinite(step) && step > 0 ? -Math.floor(Math.log10(step)) : 2 - Math.floor(Math.log10(Math.abs(x) || 1))
+  const f = 10 ** place
+  const shown = (toward === 'up' ? Math.ceil(x * f - 1e-9) : Math.floor(x * f + 1e-9)) / f
+  return formatNumber(shown, { maximumFractionDigits: Math.min(20, Math.max(0, place)) })
+}
+
+/**
  * Render a reading for display, shared by the 2D lat/lon strip, the VR
  * HUD and the volume's strips, so none disagrees about the same code.
  *
@@ -338,8 +355,13 @@ function roundOutward(x: number, decimals: number | null, toward: 'up' | 'down')
  * colored, since it is data the palette leaves undrawn, not absence;
  * one at an end of the scale says "at least" or "at most", since the
  * encoder puts every value past the end there (for HRRR smoke the top
- * is 100 µg m-3, which plume cores pass). Bounds are rounded outward
- * (`roundOutward`), so "less than" stays true. Code 0 with no band
+ * is 100 µg m-3, which plume cores pass), with the bound half a step
+ * inside the end, where the encoder's rounding puts the last values in
+ * (`clippedBound`: "at least 99.8"). Bounds are rounded outward
+ * (`roundOutward`; a clipped one at the step's place, `formatClippedBound`),
+ * so "less than" and "at least" stay true for the code the writer wrote.
+ * Video compression moves a code by about one on top of that, as it does
+ * every reading. Code 0 with no band
  * adds "or no data" to whichever it says, since the encoder
  * writes no data there too (`CodeReading.mayBeNoData`).
  *
@@ -350,12 +372,15 @@ function roundOutward(x: number, decimals: number | null, toward: 'up' | 'down')
  * would be heard as "4.7".
  */
 export function formatProbeReading(reading: ProbeReading, options: { compact?: boolean } = {}): string {
-  const decimals = reading.quantisationStep != null ? decimalsForStep(reading.quantisationStep) : null
+  const decimals = decimalsForStep(reading.quantisationStep)
+  const unit = (value: string) =>
+    reading.units ? t('probe.value', { value, units: reading.units }) : t('probe.valueNoUnits', { value })
   const withUnits = (x: number, toward?: 'up' | 'down') => {
     const shown = toward ? roundOutward(x, decimals, toward) : decimals != null ? Number(x.toFixed(decimals)) : x
-    const value = formatNumber(shown, { maximumSignificantDigits: 3 })
-    return reading.units ? t('probe.value', { value, units: reading.units }) : t('probe.valueNoUnits', { value })
+    return unit(formatNumber(shown, { maximumSignificantDigits: 3 }))
   }
+  const clippedValue = (toward: 'up' | 'down') =>
+    unit(formatClippedBound(clippedBound(reading) ?? Number.NaN, reading.quantisationStep, toward))
   const c = options.compact === true
   let said: string
   if (reading.faint) {
@@ -369,10 +394,10 @@ export function formatProbeReading(reading: ProbeReading, options: { compact?: b
   } else if (reading.noData) {
     return t('probe.noData')
   } else if (reading.clipped === 'atLeast') {
-    const value = withUnits(reading.value, 'down')
+    const value = clippedValue('down')
     said = c ? t('probe.compact.atLeast', { value }) : t('probe.atLeast', { value })
   } else if (reading.clipped === 'atMost') {
-    const value = withUnits(reading.value, 'up')
+    const value = clippedValue('up')
     said = c ? t('probe.compact.atMost', { value }) : t('probe.atMost', { value })
   } else {
     said = withUnits(reading.value)

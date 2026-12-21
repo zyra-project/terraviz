@@ -924,8 +924,9 @@ zyra image this repo can pin. Departures and decisions:
   and the two pooled (244 hours, about 7×10⁹ values) 75.5. At 100 a
   code is 0.39 µg m-3, and 0.06% of all values clip. The heaviest
   hours clip more: up to 1.9% (14–15 July 2026), and 29 of the 244
-  hours clip more than 0.1%. A clipped core reads "at least 100" since
-  4e-2. 75 would clip up to 3% on those days, and 200 under 0.9% but
+  hours clip more than 0.1%. A clipped core reads "at least 99.8" since
+  4e-2 (half a step under 100, where the writer's rounding starts code
+  255). 75 would clip up to 3% on those days, and 200 under 0.9% but
   leave typical smoke low in the palette. The value goes into the
   workflow template below; the zyra README's 335 stays as an example
   of where a vmax comes from.
@@ -1374,11 +1375,27 @@ measure against.
 - **Saturation.** The encoder clips, so code 255 holds `vmax` and every
   value above it; for HRRR smoke that is 100 µg m-3, which 0.06% of a
   fire season's values pass and up to 1.9% on the heaviest days, in
-  the plume cores. It now reads "at least 100 µg m-3", and the bottom code
-  "at most …", turned over on a scale that runs from a higher `vmin`
-  down. Exact codes only: H.264 at CRF 18 moves about one texel in six
-  by more than a code, so a saturated core that decodes as 253 reads as
-  a plain number. That under-claims rather than misleads.
+  the plume cores. It now reads "at least 99.8 µg m-3", and the bottom
+  code "at most …", turned over on a scale that runs from a higher
+  `vmin` down. The bound is half a step inside the end
+  (`clippedBound`), not the end itself: both writers round to the
+  nearest code (`encode-geotiff-sequence`'s `Math.round`, zyra's
+  `luma_writer`'s `np.rint`, and the spike's `atlas.py`), so code 255
+  also holds values from 99.80 up, and "at least 100" was false for
+  them (Copilot, on PR 609). A writer that does not round to nearest
+  needs up to a whole step at one end; 4f's atlas writer is checked for
+  nearest rounding with the band below. The bound is printed at the
+  step's own decimal place with no three-figure cap
+  (`formatClippedBound`): with the cap, a 250 to 310 K scale's top read
+  "at least 309 K" under its neighbor's "310", and 1,099.8 hPa would
+  format back to a false "1,100"; it reads "at least 309.8 K". Exact
+  codes only: H.264 at CRF 18 moves about one texel in six by more than
+  a code, so a saturated core that decodes as 253 reads as a plain
+  number, which under-claims; the other way, a 254 that decodes as 255
+  reads "at least 99.8" over a true 99.6. The bound is exact for the
+  code the writer wrote, and the codec's error of about a code applies
+  on top, as it does to every reading; a whole step would loosen every
+  texel the codec leaves exact and still miss a move of two.
 - **A `vmin` of 0 is a floor.** At the low end of a rising scale a
   `vmin` of exactly 0 gets no "at most 0": it is taken as the
   quantity's own floor, as every scale published so far is (an amount;
@@ -1388,7 +1405,8 @@ measure against.
   contract, and the first signed-field pipeline (2 m temperature in °C,
   say, where water below 0 °C is clipped to code 0) declares its
   clipping before it ships. The top end has the mirror case (relative
-  humidity at 100 % would read "at least 100 %").
+  humidity at 100 % would read "at least 99.8 %", where 100 % is all
+  there is).
 - **The transparent band, and code 0.** "No data" now means a declared
   no-data band (`dataMinLuma`) only. A code under the transparent band
   alone is data the palette leaves undrawn, so codes 1 and up read
@@ -1418,10 +1436,9 @@ measure against.
   than" and "at most", down for "more than" and "at least". Rounded to
   nearest, a bound of 1,024.31 printed "less than 1,020" over values up
   to 1,024.1, which is false; HRRR's 4.706 now prints 4.8, not 4.7. The
-  faint band's bound is then strictly true. A clipped end is true to
-  within the step the reading already claims: the encoder rounds to
-  nearest, so code 255 also holds values up to half a step under
-  `vmax`, and "at least 100" can cover 99.8.
+  faint band's bound is then strictly true for the code the writer
+  wrote, and so is a clipped end's, which starts half a step inside the
+  end (Saturation, above).
 - **The quantisation step.** One code of value over the codes the scale
   has, `|vmax − vmin| / (255 − dataMinLuma)` (`quantisationStep`), not
   over 255, so a banded scale's readings stop at the digit the data
@@ -1473,9 +1490,9 @@ measure against.
   controls' hints, and with the legend on, under the bar.
 - **The headset's 2D line.** The VR HUD's readout line under the title
   holds about fourteen characters at its size, and cut the rest with an
-  ellipsis, which would have cut "at least 100 mg m-2" to "at least
-  1…". It gets a compact form (`formatProbeReading(…, { compact: true
-  })`): "≥ 100 mg m-2", "≤ …", "< 4.8 mg m-2", "> …", "… or no data";
+  ellipsis, which would have cut "at least 99.8 mg m-2" to "at least
+  9…". It gets a compact form (`formatProbeReading(…, { compact: true
+  })`): "≥ 99.8 mg m-2", "≤ …", "< 4.8 mg m-2", "> …", "… or no data";
   and the line now narrows a long reading to its width instead of
   cutting it, as the volume strip's lines do. The compact form never
   reaches a screen reader, which at default punctuation would say
@@ -1485,7 +1502,7 @@ measure against.
   the view: 38.2° N, 97.5° W · most visible grid cell, near the ground
   (value from the lowest data level above it) · less than 4.8 µg m-3, not
   colored, or no data"), though a picked voxel is rarely faint; a
-  saturated one is 144. Measured as 4e-1 did, from 390 to 1280 px, both
+  saturated one is 145. Measured as 4e-1 did, from 390 to 1280 px, both
   directions: no overlap at UI scale 1 or 1.5; at 1.5 between 769 and
   about 900 px it wraps to a narrow column (464 px tall at 769 px).
   Scale 2 between 769 and 850 px still meets the time label (4e-1's
@@ -1502,18 +1519,22 @@ measure against.
   `find_extremum` says "at least" for a saturated extreme, `probe_value`
   does not, neither says "at most" or "or no data", `probe_value` still
   reports a faint texel as no data (so Orbit and the strip disagree on
-  it), and their step is still over 255; Orbit's 3D Layer section gives
-  the span with no hedge for standard-atmosphere heights. Those change
-  what Orbit says for the node, so they wait for the Communications
+  it), their saturated pin and note still say "at least 100" where the
+  strip now says "at least 99.8" (so one screen can show two floors for
+  one texel), and their step is still over 255; Orbit's 3D Layer
+  section gives the span with no hedge for standard-atmosphere
+  heights. Those change what Orbit says for the node, so they wait for the Communications
   Clearance Officer with the rest of what Orbit may say about a
   reading. The VR HUD's level line has no "most visible grid cell":
   the volume strip there shows the value and the height on two lines
-  with no room for it. Two statements for the maintainer, in
+  with no room for it. Three statements for the maintainer, in
   `docs/protocol/`: what `transparentRange` means (data too faint to
-  draw, with code 0 also no data unless `dataMinLuma` is declared), and
-  the `vmin` 0 floor. The new wording changes what the node's readout
-  says, so it goes past the Communications Clearance Officer before 4f
-  puts a dataset in front of the public.
+  draw, with code 0 also no data unless `dataMinLuma` is declared);
+  the `vmin` 0 floor; and that writers round to the nearest code and
+  clip at the ends, which the readout's "at least" and "at most" now
+  rest on and no protocol doc states. The new wording changes what the
+  node's readout says, so it goes past the Communications Clearance
+  Officer before 4f puts a dataset in front of the public.
 - **Owed, added to 4e-1's screen-reader run:** the held-level reading
   at each reader's default and "most" punctuation; the chip's longest
   description (six sentences over terrain, approximate and from sea
@@ -1536,7 +1557,11 @@ goes live:
 - its sidecar declares a no-data band (`dataMinLuma` of 1 or more), so
   that outside HRRR's domain the readout says "No data" rather than
   "…, or no data" (4e-2), and compression cannot carry absence into
-  codes that read as data.
+  codes that read as data;
+- its atlas writer rounds to the nearest code, as
+  `encode-geotiff-sequence` and zyra's 2D `luma_writer` do, since
+  "at least" and "at most" start half a step inside the ends on that
+  assumption (`clippedBound`, 4e-2).
 
 **Gate:** the maintainer's go.
 

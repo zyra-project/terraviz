@@ -12,6 +12,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildColorScaleLut,
+  clippedBound,
   COLOR_SCALE_LUT_SIZE,
   isTransparentLuma,
   lumaToValue,
@@ -382,4 +383,73 @@ describe('readCode', () => {
     const amount = parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale
     expect(readCode(12, amount).clipped).toBeUndefined()
   })
+})
+
+/**
+ * `clippedBound` — the floor or ceiling a clipped end stands for. The
+ * writers round to the nearest code, so an end code also holds values
+ * up to half a step inside its end: "at least vmax" there would be false
+ * for them. These encode values near both ends with each writer's own
+ * forward map and check the bound holds for every value an end code
+ * received.
+ */
+describe('clippedBound', () => {
+  /** zyra's `luma_writer` rounds with `np.rint`, half to even. */
+  const halfEven = (x: number) => {
+    const r = Math.round(x)
+    return x - Math.floor(x) === 0.5 && r % 2 !== 0 ? r - 1 : r
+  }
+  /** The writers' forward map, copied: `encode-geotiff-sequence`'s
+   *  `mapToLuma` (`Math.round`; not exported, since the script runs its
+   *  CLI on import) and zyra's (`np.rint` on the clipped fraction). */
+  const encode = (v: number, scale: ColorScale, round: (x: number) => number) => {
+    const lo = scale.dataMinLuma ?? 0
+    const t = (v - scale.vmin) / (scale.vmax - scale.vmin)
+    return t <= 0 ? lo : t >= 1 ? 255 : round(lo + t * (255 - lo))
+  }
+  const scales: Array<[string, ColorScale]> = [
+    ['0 to 100', parseColorScale(VALID) as ColorScale],
+    ['-10 to 30', parseColorScale({ ...VALID, vmin: -10, vmax: 30 }) as ColorScale],
+    ['-10 to 30, band 12', parseColorScale({ ...VALID, vmin: -10, vmax: 30, dataMinLuma: 12 }) as ColorScale],
+    ['30 down to -10', parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale],
+    ['1100 down to 1000, band 8', parseColorScale({ ...VALID, vmin: 1100, vmax: 1000, dataMinLuma: 8 }) as ColorScale],
+  ]
+
+  it('is undefined for a reading that is not clipped', () => {
+    expect(clippedBound(readCode(128, scales[1][1]))).toBeUndefined()
+  })
+
+  it('sits half a step inside the end, on either end and either direction of scale', () => {
+    const signed = scales[1][1]
+    expect(clippedBound(readCode(255, signed))).toBeCloseTo(30 - 20 / 255, 12)
+    expect(clippedBound(readCode(0, signed))).toBeCloseTo(-10 + 20 / 255, 12)
+    const falling = scales[3][1]
+    expect(clippedBound(readCode(255, falling))).toBeCloseTo(-10 + 20 / 255, 12)
+    expect(clippedBound(readCode(0, falling))).toBeCloseTo(30 - 20 / 255, 12)
+  })
+
+  for (const [name, scale] of scales) {
+    for (const [writer, round] of [['Math.round', Math.round], ['np.rint', halfEven]] as const) {
+      it(`holds for every value the ${writer} writer puts in an end code (${name})`, () => {
+        const step = quantisationStep(scale)
+        let insideEnd = 0
+        for (const end of [scale.vmin, scale.vmax]) {
+          for (let k = -40; k <= 40; k++) {
+            const v = end + (k * step) / 20
+            const reading = readCode(encode(v, scale, round), scale)
+            const bound = clippedBound(reading)
+            if (bound === undefined) continue
+            const slack = 1e-9 * Math.max(1, Math.abs(v))
+            if (reading.clipped === 'atLeast') expect(v).toBeGreaterThanOrEqual(bound - slack)
+            else expect(v).toBeLessThanOrEqual(bound + slack)
+            // A value the end's own number would have misstated.
+            if (reading.clipped === 'atLeast' ? v < reading.value : v > reading.value) insideEnd++
+          }
+        }
+        // Not vacuous: the writer does round values from inside the end
+        // into it, which "at least vmax" would have got wrong.
+        expect(insideEnd).toBeGreaterThan(0)
+      })
+    }
+  }
 })
