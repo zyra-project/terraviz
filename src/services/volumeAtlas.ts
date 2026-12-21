@@ -242,6 +242,76 @@ const UNIT = 0
  *  transposing draw and put back after. */
 const DRAW_CAPS = ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_FACE', 'DITHER', 'RASTERIZER_DISCARD'] as const
 
+/** The pixel-store values Chrome's client does not hold, as
+ *  `keptPixelStore` keeps them for a context. */
+export interface KeptPixelStore {
+  packAlignment: number
+  packRowLength: number
+  unpackRowLength: number
+}
+
+interface PixelStoreRecord {
+  values: KeptPixelStore
+  /** The `pixelStorei` this module put on the context. */
+  wrapper: WebGL2RenderingContext['pixelStorei']
+}
+
+const keptStores = new WeakMap<WebGL2RenderingContext, PixelStoreRecord>()
+
+/**
+ * A context's `PACK_ALIGNMENT`, `PACK_ROW_LENGTH` and `UNPACK_ROW_LENGTH`
+ * without asking GL each time (Phase 4e-3). Of what `saveVolumeGlState`
+ * saves, these three are the ones Chrome's client does not hold, so
+ * asking for any of them is a round trip to the GPU process; on desktop
+ * Chrome the first in a frame cost a whole frame on the 4K encode (plan,
+ * "As built (4e-3)"), which a read that does not wait must not pay. So
+ * they are asked once a context, then followed through the context's
+ * own `pixelStorei`, wrapped here, which is how MapLibre, three.js and
+ * this module set them. A value GL refuses leaves them as they were (a
+ * negative row length, an alignment not 1, 2, 4 or 8), as does a call
+ * while the context is lost; a lost context goes back to the defaults,
+ * which is what a restored one starts from. If the wrapper is no longer
+ * on the context (a debugging tool put back the method it found), they
+ * are asked again and the context wrapped again, rather than followed
+ * no longer and put back stale.
+ */
+export function keptPixelStore(gl: WebGL2RenderingContext): KeptPixelStore {
+  const kept = keptStores.get(gl)
+  if (kept && gl.pixelStorei === kept.wrapper) return kept.values
+  const values: KeptPixelStore = {
+    packAlignment: gl.getParameter(gl.PACK_ALIGNMENT) as number,
+    packRowLength: gl.getParameter(gl.PACK_ROW_LENGTH) as number,
+    unpackRowLength: gl.getParameter(gl.UNPACK_ROW_LENGTH) as number,
+  }
+  const pixelStorei = gl.pixelStorei
+  const wrapper = function (this: WebGL2RenderingContext, pname: number, param: number | boolean) {
+    pixelStorei.call(this, pname, param as number)
+    if (this !== gl || gl.isContextLost()) return
+    // WebIDL's conversion to GLint.
+    const value = Number(param) | 0
+    if (pname === gl.PACK_ALIGNMENT) {
+      if (value === 1 || value === 2 || value === 4 || value === 8) values.packAlignment = value
+    } else if (pname === gl.PACK_ROW_LENGTH) {
+      if (value >= 0) values.packRowLength = value
+    } else if (pname === gl.UNPACK_ROW_LENGTH) {
+      if (value >= 0) values.unpackRowLength = value
+    }
+  }
+  gl.pixelStorei = wrapper
+  if (!kept) {
+    const canvas = gl.canvas as (HTMLCanvasElement | OffscreenCanvas | undefined)
+    canvas?.addEventListener?.('webglcontextlost', () => {
+      const record = keptStores.get(gl)
+      if (!record) return
+      record.values.packAlignment = 4
+      record.values.packRowLength = 0
+      record.values.unpackRowLength = 0
+    })
+  }
+  keptStores.set(gl, { values, wrapper })
+  return values
+}
+
 /**
  * Saves the GL state the assembly changes and returns its restore. Kept
  * to what this module touches: texture unit 0's 2D and array bindings,
@@ -249,6 +319,10 @@ const DRAW_CAPS = ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_
  * parameters, and with `forDraw` the program, vertex array, viewport,
  * colour mask and the fixed-function switches a draw depends on. Shared
  * with `volumePass`, whose uploads run outside MapLibre's render.
+ * Without `forDraw` it asks GL nothing that waits on Chrome's GPU
+ * process (`keptPixelStore`); with it, `COLOR_WRITEMASK` still does,
+ * which only the uploads of a transposed layout ask, behind the header
+ * read that waits for the GPU anyway.
  */
 export function saveVolumeGlState(gl: WebGL2RenderingContext, forDraw: boolean): () => void {
   const active = gl.getParameter(gl.ACTIVE_TEXTURE) as number
@@ -259,19 +333,22 @@ export function saveVolumeGlState(gl: WebGL2RenderingContext, forDraw: boolean):
   const drawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null
   const unpackBuffer = gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING) as WebGLBuffer | null
   const packBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null
+  const kept = keptPixelStore(gl)
   const store: Array<[number, number | boolean]> = [
     gl.UNPACK_ALIGNMENT,
-    gl.UNPACK_ROW_LENGTH,
     gl.UNPACK_SKIP_ROWS,
     gl.UNPACK_SKIP_PIXELS,
     gl.UNPACK_FLIP_Y_WEBGL,
     gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
     gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,
-    gl.PACK_ALIGNMENT,
-    gl.PACK_ROW_LENGTH,
     gl.PACK_SKIP_ROWS,
     gl.PACK_SKIP_PIXELS,
-  ].map(p => [p, gl.getParameter(p) as number | boolean])
+  ].map((p): [number, number | boolean] => [p, gl.getParameter(p) as number | boolean])
+  store.push(
+    [gl.UNPACK_ROW_LENGTH, kept.unpackRowLength],
+    [gl.PACK_ALIGNMENT, kept.packAlignment],
+    [gl.PACK_ROW_LENGTH, kept.packRowLength],
+  )
   let restoreDraw = () => {}
   if (forDraw) {
     const program = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null
@@ -364,19 +441,27 @@ interface ReadPlan {
   wanted: Array<{ k: number; r: TexelRect }>
 }
 
-/** One rectangle on its way (`requestShown`): `bytes` of RGBA in `buffer`. */
+/** One rectangle on its way (`requestShown`): `bytes` of RGBA at
+ *  `offset` in its batch's buffer. */
 interface PendingRead {
   k: number
   rect: TexelRect
-  buffer: WebGLBuffer
+  offset: number
   bytes: number
 }
 
-/** Reads started together behind one fence, for the timestep shown then. */
+/** Reads started together into one pixel buffer behind one fence, for
+ *  the timestep shown then: `totalBytes` in all. One buffer rather than
+ *  one a rectangle, so the copy out is one call. Chrome serves a copy
+ *  after a signalled fence from a copy it already brought back, but
+ *  when it cannot, the call is a round trip to the GPU process, which
+ *  on the device passes cost about a frame (plan, "As built (4e-3)"). */
 interface PendingReads {
   generation: number
   sync: WebGLSync
   issuedAt: number
+  buffer: WebGLBuffer
+  totalBytes: number
   reads: PendingRead[]
 }
 
@@ -426,6 +511,8 @@ export class VolumeAtlas {
    *  first use. */
   private readBacks: { generation: number; levels: ReadBack[][]; landed: TexelRect[][] } | null = null
   private readFb: WebGLFramebuffer | null = null
+  /** A layer attached to `readFb` was found complete (`withReadFramebuffer`). */
+  private readFbComplete = false
   private readRgba = new Uint8Array(0)
   /** `requestShown`'s reads on their way, oldest first. */
   private inFlight: PendingReads[] = []
@@ -818,13 +905,13 @@ export class VolumeAtlas {
           // A fence that failed says reading later does not work here.
           this.readsWait = true
         } else if (cached && cached.generation === batch.generation && batch.generation === this.shownGeneration) {
+          if (this.readRgba.length < batch.totalBytes) this.readRgba = new Uint8Array(batch.totalBytes)
+          gl.bindBuffer(gl.COPY_READ_BUFFER, batch.buffer)
+          bound = true
+          gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, this.readRgba, 0, batch.totalBytes)
           for (const read of batch.reads) {
-            if (this.readRgba.length < read.bytes) this.readRgba = new Uint8Array(read.bytes)
-            gl.bindBuffer(gl.COPY_READ_BUFFER, read.buffer)
-            bound = true
-            gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, this.readRgba, 0, read.bytes)
             const data = new Uint8Array(read.bytes / 4)
-            for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
+            for (let i = 0; i < data.length; i++) data[i] = this.readRgba[read.offset + i * 4]
             cached.levels[read.k].unshift({ rect: read.rect, data })
             const landed = cached.landed[read.k]
             landed.push(read.rect)
@@ -931,7 +1018,14 @@ export class VolumeAtlas {
       return each((k) => {
         gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, shown, 0, k)
         attached = true
-        return gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+        // Checked until one layer is complete, then not again: every layer
+        // of both arrays has one size and format, so one complete says all
+        // are, and in Chrome the check waits on the GPU process, which a
+        // read that does not wait must not (Phase 4e-3 review).
+        if (!this.readFbComplete) {
+          this.readFbComplete = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+        }
+        return this.readFbComplete
       })
     } finally {
       // Not left holding the array, which the next timestep fills.
@@ -973,35 +1067,38 @@ export class VolumeAtlas {
   }
 
   /**
-   * Start reading `unasked` into a pixel buffer each and set one fence
-   * after them all (`requestShown`). `readPixels` into a bound
-   * `PIXEL_PACK_BUFFER` returns without waiting; the copy out waits for
-   * the fence (`collectReads`).
+   * Start reading `unasked` into one pixel buffer, a rectangle at an
+   * offset each, and set one fence after them all (`requestShown`).
+   * `readPixels` into a bound `PIXEL_PACK_BUFFER` returns without
+   * waiting; the copy out waits for the fence (`collectReads`).
    */
   private readLater(plan: ReadPlan, unasked: ReadonlyArray<{ k: number; r: TexelRect }>, margin: number): boolean {
     const { gl } = this
     const reads: PendingRead[] = []
-    const freeAll = () => {
-      for (const read of reads) gl.deleteBuffer(read.buffer)
+    let total = 0
+    for (const { k, r } of unasked) {
+      if (reads.some((x) => x.k === k && contains(x.rect, r))) continue
+      const rect = this.widened(r, margin)
+      // An RGBA row is 4 bytes a texel, so at PACK_ALIGNMENT 4 no row is
+      // padded and a rectangle takes exactly w * h * 4 bytes.
+      const bytes = (rect.col1 - rect.col0 + 1) * (rect.row1 - rect.row0 + 1) * 4
+      reads.push({ k, rect, offset: total, bytes })
+      total += bytes
     }
-    const ok = this.withReadFramebuffer(plan.shown, (attach) => {
-      for (const { k, r } of unasked) {
-        if (reads.some((x) => x.k === k && contains(x.rect, r))) continue
-        const rect = this.widened(r, margin)
-        const bytes = (rect.col1 - rect.col0 + 1) * (rect.row1 - rect.row0 + 1) * 4
+    if (reads.length === 0) return true
+    const buffer = gl.createBuffer()
+    const ok = !!buffer && this.withReadFramebuffer(plan.shown, (attach) => {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, total, gl.STREAM_READ)
+      for (const { k, rect, offset } of reads) {
         if (!attach(k)) return false
-        const buffer = gl.createBuffer()
-        if (!buffer) return false
-        reads.push({ k, rect, buffer, bytes })
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ)
-        gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)
+        gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, offset)
       }
       return true
     })
-    const sync = ok && reads.length > 0 && !gl.isContextLost() ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null
-    if (!sync) {
-      freeAll()
+    const sync = ok && !gl.isContextLost() ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null
+    if (!buffer || !sync) {
+      if (buffer) gl.deleteBuffer(buffer)
       if (!ok || gl.isContextLost()) {
         this.readBacks = null
         return false
@@ -1010,14 +1107,14 @@ export class VolumeAtlas {
     }
     // Without a flush the fence may sit unsubmitted, and never signal.
     gl.flush()
-    this.inFlight.push({ generation: this.shownGeneration, sync, issuedAt: performance.now(), reads })
+    this.inFlight.push({ generation: this.shownGeneration, sync, issuedAt: performance.now(), buffer, totalBytes: total, reads })
     return true
   }
 
   private dropReads(batch: PendingReads): void {
     const { gl } = this
     gl.deleteSync(batch.sync)
-    for (const read of batch.reads) gl.deleteBuffer(read.buffer)
+    gl.deleteBuffer(batch.buffer)
     this.inFlight = this.inFlight.filter((b) => b !== batch)
   }
 

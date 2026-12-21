@@ -249,16 +249,31 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     find: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)\n      restore()',
     replace: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)',
   },
+  {
+    name: 'the row lengths not followed after they are first asked',
+    find: '      if (value >= 0) values.packRowLength = value\n    } else if (pname === gl.UNPACK_ROW_LENGTH) {\n      if (value >= 0) values.unpackRowLength = value',
+    replace: '    } else if (pname === gl.UNPACK_ROW_LENGTH) {',
+  },
+  {
+    name: 'the pack alignment not followed after it is first asked',
+    find: 'if (value === 1 || value === 2 || value === 4 || value === 8) values.packAlignment = value',
+    replace: 'void value',
+  },
   // The readout's reads that do not wait (`requestShown`, Phase 4e-3).
   {
     name: 'a read later counting rows from the bottom',
-    find: 'gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)',
-    replace: 'gl.readPixels(rect.col0, this.layout.tile.height - 1 - rect.row1, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)',
+    find: 'gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, offset)',
+    replace: 'gl.readPixels(rect.col0, this.layout.tile.height - 1 - rect.row1, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, offset)',
   },
   {
     name: 'a read later landing a level off',
-    find: 'reads.push({ k, rect, buffer, bytes })',
-    replace: 'reads.push({ k: Math.max(0, k - 1), rect, buffer, bytes })',
+    find: 'reads.push({ k, rect, offset: total, bytes })',
+    replace: 'reads.push({ k: Math.max(0, k - 1), rect, offset: total, bytes })',
+  },
+  {
+    name: "a read later landing another rectangle's bytes",
+    find: 'data[i] = this.readRgba[read.offset + i * 4]',
+    replace: 'data[i] = this.readRgba[i * 4]',
   },
   {
     name: 'a read later landing on a timestep gone',

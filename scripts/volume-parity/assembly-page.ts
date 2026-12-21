@@ -226,8 +226,15 @@ function sentinels(gl: WebGL2RenderingContext): Sentinels {
   return { textures, arrays, readFb, drawFb, program, vao, pack: buffer(), unpack: buffer(), copyRead: buffer() }
 }
 
+/** Counts `setSentinelState`, so the pack alignment and the row lengths
+ *  differ from one call to the next: the atlas keeps them rather than
+ *  asking GL each time (`keptPixelStore`), and must follow a change made
+ *  between its calls. */
+let sentinelCalls = 0
+
 /** State nobody would leave for the atlas to inherit. */
 function setSentinelState(gl: WebGL2RenderingContext, s: Sentinels): void {
+  sentinelCalls++
   for (const unit of UNITS) {
     gl.activeTexture(gl.TEXTURE0 + unit)
     gl.bindTexture(gl.TEXTURE_2D, s.textures[unit])
@@ -239,14 +246,14 @@ function setSentinelState(gl: WebGL2RenderingContext, s: Sentinels): void {
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, s.unpack)
   gl.bindBuffer(gl.COPY_READ_BUFFER, s.copyRead)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2)
-  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 3)
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 3 + (sentinelCalls % 4))
   gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1)
   gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 1)
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL)
-  gl.pixelStorei(gl.PACK_ALIGNMENT, 8)
-  gl.pixelStorei(gl.PACK_ROW_LENGTH, 5)
+  gl.pixelStorei(gl.PACK_ALIGNMENT, [1, 2, 8][sentinelCalls % 3])
+  gl.pixelStorei(gl.PACK_ROW_LENGTH, 5 + (sentinelCalls % 3))
   gl.pixelStorei(gl.PACK_SKIP_ROWS, 2)
   gl.pixelStorei(gl.PACK_SKIP_PIXELS, 2)
   gl.useProgram(s.program)

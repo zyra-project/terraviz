@@ -15,6 +15,8 @@ import {
   createVolumeAssembly,
   frameCopies,
   frameSourceSize,
+  keptPixelStore,
+  saveVolumeGlState,
   VOLUME_READ_GIVE_UP_MS,
   VOLUME_READS_IN_FLIGHT,
   VOLUME_STALE_READS_BEFORE_WAIT,
@@ -205,6 +207,13 @@ describe('frameSourceSize', () => {
   })
 })
 
+/** A pixel buffer as the test's context keeps it: its size and the
+ *  rectangles read into it, by byte offset. */
+interface FakeBuffer {
+  size: number
+  writes: Array<{ offset: number; bytes: number }>
+}
+
 describe("the readout's reads, later or now", () => {
   const GL = {
     TIMEOUT_EXPIRED: 0x911b,
@@ -228,11 +237,44 @@ describe("the readout's reads, later or now", () => {
       readsNow: 0,
       flushes: 0,
       buffersLeft: 0,
+      buffersMade: 0,
       syncsLeft: 0,
+      copies: 0,
+      /** Land each rectangle of a buffer as `LATER + 1 + its place`. */
+      tagged: false,
+      lastBuffer: null as FakeBuffer | null,
+      complete: true,
+      statusChecks: 0,
+      noBuffers: false,
+      /** Lose the context in the middle of a read later. */
+      loseOnRead: false,
+      /** Every `getParameter`, by the constant's name. */
+      asked: [] as string[],
+    }
+    let bound: FakeBuffer | null = null
+    // Each constant its own value, so an ask names what it asked for.
+    const constants = new Map<string, number>()
+    const names = new Map<number, string>()
+    const constant = (k: string) => {
+      if (k in GL) return GL[k as keyof typeof GL]
+      let v = constants.get(k)
+      if (v === undefined) {
+        v = 0x10000 + constants.size
+        constants.set(k, v)
+        names.set(v, k)
+      }
+      return v
     }
     const calls: Record<string, (...a: never[]) => unknown> = {
       isContextLost: () => ctl.lost,
-      checkFramebufferStatus: () => GL.FRAMEBUFFER_COMPLETE,
+      getParameter: (...a: never[]) => {
+        ctl.asked.push(names.get(a[0] as number) ?? String(a[0]))
+        return null
+      },
+      checkFramebufferStatus: () => {
+        ctl.statusChecks++
+        return ctl.complete ? GL.FRAMEBUFFER_COMPLETE : 0
+      },
       clientWaitSync: () => ctl.status,
       fenceSync: () => {
         if (!ctl.fences) return null
@@ -241,33 +283,56 @@ describe("the readout's reads, later or now", () => {
       },
       deleteSync: () => { ctl.syncsLeft-- },
       createBuffer: () => {
+        if (ctl.noBuffers) return null
         ctl.buffersLeft++
-        return {}
+        ctl.buffersMade++
+        ctl.lastBuffer = { size: 0, writes: [] }
+        return ctl.lastBuffer
       },
       deleteBuffer: () => { ctl.buffersLeft-- },
+      bindBuffer: (...a: never[]) => { bound = (a[1] as FakeBuffer | null) ?? null },
+      bufferData: (...a: never[]) => { if (bound) bound.size = a[1] as number },
       flush: () => { ctl.flushes++ },
       readPixels: (...a: never[]) => {
         const dst = a[6] as unknown
         if (dst instanceof Uint8Array) {
           dst.fill(NOW)
           ctl.readsNow++
-        } else ctl.readsLater++
+        } else {
+          ctl.readsLater++
+          bound?.writes.push({ offset: dst as number, bytes: (a[2] as number) * (a[3] as number) * 4 })
+          if (ctl.loseOnRead) ctl.lost = true
+        }
       },
-      getBufferSubData: (...a: never[]) => { (a[2] as Uint8Array).fill(LATER) },
+      // Copies `length` bytes from `src` on into `dst` at `dstOffset`, as
+      // GL does, refusing a range past either end: a copy of the wrong
+      // span lands the wrong bytes rather than passing.
+      getBufferSubData: (...a: never[]) => {
+        ctl.copies++
+        const src = a[1] as number
+        const dst = a[2] as Uint8Array
+        const dstOffset = (a[3] as number | undefined) ?? 0
+        const length = (a[4] as number | undefined) || dst.length - dstOffset
+        if (!bound || src + length > bound.size || dstOffset + length > dst.length) throw new RangeError('getBufferSubData out of range')
+        const content = new Uint8Array(bound.size).fill(LATER)
+        if (ctl.tagged) bound.writes.forEach((w, i) => content.fill(LATER + 1 + i, w.offset, w.offset + w.bytes))
+        dst.set(content.subarray(src, src + length), dstOffset)
+      },
     }
-    const gl = new Proxy({}, {
-      get: (_, k) => {
+    // What the atlas assigns (`keptPixelStore`'s wrapper) reads back.
+    const gl = new Proxy({} as Record<string, unknown>, {
+      get: (target, k) => {
         if (typeof k !== 'string') return undefined
-        if (k in GL) return GL[k as keyof typeof GL]
+        if (Object.prototype.hasOwnProperty.call(target, k)) return target[k]
+        if (/^[A-Z0-9_]+$/.test(k)) return constant(k)
         if (k in calls) return calls[k]
-        if (/^[A-Z0-9_]+$/.test(k)) return 0
         return k.startsWith('create') ? () => ({}) : () => null
       },
-    }) as WebGL2RenderingContext
+    }) as unknown as WebGL2RenderingContext
     const atlas = Object.create(VolumeAtlas.prototype) as VolumeAtlas
     Object.assign(atlas, {
       gl, layout: near8k(), arrays: [{}, {}], filling: 1, hasShown: true, disposed: false,
-      shownGeneration: 1, readBacks: null, readFb: null, readRgba: new Uint8Array(0),
+      shownGeneration: 1, readBacks: null, readFb: null, readFbComplete: false, readRgba: new Uint8Array(0),
       inFlight: [], readsWait: false, staleReads: 0,
       frameTex: {}, frameFb: {}, layerFb: {}, levelLut: {}, transpose: null,
     })
@@ -378,6 +443,105 @@ describe("the readout's reads, later or now", () => {
     ctl.status = GL.TIMEOUT_EXPIRED
   }
 
+  it('reads a batch into one pixel buffer, copied out once, each rectangle from its own offset', () => {
+    const { atlas, ctl } = atlasOn()
+    ctl.tagged = true
+    // Two rectangles on layer 3 and one on layer 5, in one ask.
+    const rects = askMany(3, 2)
+    rects[5] = [{ col0: 40, row0: 20, col1: 43, row1: 22 }]
+    expect(atlas.requestShown(rects)).toBe('pending')
+    expect(ctl.readsLater).toBe(3)
+    expect(ctl.buffersMade).toBe(1)
+    // Laid end to end, and the buffer holds them all.
+    const buffer = ctl.lastBuffer as FakeBuffer
+    let end = 0
+    for (const w of buffer.writes) {
+      expect(w.offset).toBe(end)
+      expect(w.offset % 4).toBe(0)
+      end += w.bytes
+    }
+    expect(buffer.size).toBe(end)
+    land(atlas, ctl)
+    expect(ctl.copies).toBe(1)
+    expect(ctl.buffersLeft).toBe(0)
+    const tx = atlas.requestShown(rects) as { fetch(l: number, c: number, r: number): number }
+    expect(tx).not.toBe('pending')
+    expect(tx.fetch(3, 1, 10)).toBe(LATER + 1)
+    expect(tx.fetch(3, 101, 10)).toBe(LATER + 2)
+    expect(tx.fetch(5, 41, 21)).toBe(LATER + 3)
+    expect(ctl.readsNow).toBe(0)
+  })
+
+  it('checks the read framebuffer until a layer is complete, then not again', () => {
+    const { atlas, ctl } = atlasOn()
+    ctl.complete = false
+    // Incomplete: nothing read, the cache dropped, no buffer or fence left.
+    expect(atlas.requestShown(askMany(3, 2))).toBeNull()
+    expect(ctl.readsLater).toBe(0)
+    expect(ctl.buffersLeft).toBe(0)
+    expect(ctl.syncsLeft).toBe(0)
+    expect(ctl.statusChecks).toBe(1)
+    ctl.complete = true
+    const rects = askMany(3, 2)
+    rects[5] = [{ col0: 40, row0: 20, col1: 43, row1: 22 }]
+    expect(atlas.requestShown(rects)).toBe('pending')
+    land(atlas, ctl)
+    expect(atlas.requestShown(askMany(4, 3, 30))).toBe('pending')
+    // Asked once more, for the first complete layer: five reads later
+    // and none of them checked again, since the check waits on Chrome's
+    // GPU process.
+    expect(ctl.readsLater).toBe(6)
+    expect(ctl.statusChecks).toBe(2)
+  })
+
+  it('leaves nothing behind when it cannot make a buffer, or the context goes mid-read', () => {
+    const none = atlasOn()
+    none.ctl.noBuffers = true
+    expect(none.atlas.requestShown(ask())).toBeNull()
+    expect(none.ctl.readsLater).toBe(0)
+    expect(none.ctl.syncsLeft).toBe(0)
+    expect(none.atlas.readsPending).toBe(false)
+
+    const lost = atlasOn()
+    lost.ctl.loseOnRead = true
+    expect(lost.atlas.requestShown(askMany(3, 2))).toBeNull()
+    expect(lost.ctl.buffersLeft).toBe(0)
+    expect(lost.ctl.syncsLeft).toBe(0)
+    expect(lost.atlas.readsPending).toBe(false)
+  })
+
+  it("asks GL nothing on the way to a read later, or landing one, that waits on Chrome's GPU process", () => {
+    // What Chrome answers without the GPU process: bindings Blink tracks,
+    // and the pixel-store values its client holds. PACK_ALIGNMENT, the row
+    // lengths and COLOR_WRITEMASK are not among them, nor is
+    // checkFramebufferStatus (Phase 4e-3 review).
+    const held = new Set([
+      'ACTIVE_TEXTURE', 'TEXTURE_BINDING_2D', 'TEXTURE_BINDING_2D_ARRAY',
+      'READ_FRAMEBUFFER_BINDING', 'DRAW_FRAMEBUFFER_BINDING',
+      'PIXEL_PACK_BUFFER_BINDING', 'PIXEL_UNPACK_BUFFER_BINDING', 'COPY_READ_BUFFER_BINDING',
+      'UNPACK_ALIGNMENT', 'UNPACK_SKIP_ROWS', 'UNPACK_SKIP_PIXELS',
+      'UNPACK_FLIP_Y_WEBGL', 'UNPACK_PREMULTIPLY_ALPHA_WEBGL', 'UNPACK_COLORSPACE_CONVERSION_WEBGL',
+      'PACK_SKIP_ROWS', 'PACK_SKIP_PIXELS',
+    ])
+    const { atlas, ctl } = atlasOn()
+    expect(atlas.requestShown(askMany(3, 2))).toBe('pending')
+    land(atlas, ctl)
+    // The first read asked the values it then keeps: the record works.
+    expect(ctl.asked).toEqual(expect.arrayContaining(['PACK_ALIGNMENT', 'PACK_ROW_LENGTH', 'UNPACK_ROW_LENGTH']))
+    expect(ctl.statusChecks).toBe(1)
+    ctl.asked = []
+    for (let i = 1; i <= 3; i++) {
+      expect(atlas.requestShown(askMany(3 + (i % 2), 2, 40 * i))).toBe('pending')
+      land(atlas, ctl)
+      expect(atlas.requestShown(askMany(3 + (i % 2), 2, 40 * i))).not.toBe('pending')
+    }
+    expect(ctl.readsLater).toBe(8)
+    expect(ctl.readsNow).toBe(0)
+    expect(ctl.asked.length).toBeGreaterThan(0)
+    expect(ctl.asked.filter((name) => !held.has(name))).toEqual([])
+    expect(ctl.statusChecks).toBe(1)
+  })
+
   it('trims no layer a read does not ask of, and waits for texels it trimmed after they landed', () => {
     const { atlas, ctl } = atlasOn()
     // Nine on layer 3, one more than a layer keeps for reads elsewhere.
@@ -417,5 +581,103 @@ describe("the readout's reads, later or now", () => {
     expect(gone.atlas.readsPending).toBe(false)
     expect(gone.ctl.buffersLeft).toBe(0)
     expect(gone.ctl.syncsLeft).toBe(0)
+  })
+})
+
+describe("the pixel-store values Chrome does not hold, kept without asking GL each time", () => {
+  const PACK_ROW_LENGTH = 0x0d02
+  const UNPACK_ROW_LENGTH = 0x0cf2
+  const PACK_ALIGNMENT = 0x0d05
+  const UNPACK_ALIGNMENT = 0x0cf5
+  const KEPT = [PACK_ROW_LENGTH, UNPACK_ROW_LENGTH, PACK_ALIGNMENT]
+  /** A context whose own state answers `getParameter`, counting the asks
+   *  for a kept value, each of which in Chrome waits on the GPU process. */
+  function contextOn() {
+    const state: Record<number, number> = { [PACK_ROW_LENGTH]: 5, [UNPACK_ROW_LENGTH]: 3, [PACK_ALIGNMENT]: 8, [UNPACK_ALIGNMENT]: 4 }
+    const ctl = { asks: 0, stores: 0, lost: false, onLost: null as (() => void) | null }
+    const target: Record<string, unknown> = {
+      PACK_ROW_LENGTH, UNPACK_ROW_LENGTH, PACK_ALIGNMENT, UNPACK_ALIGNMENT,
+      getParameter: (p: number) => {
+        if (KEPT.includes(p)) ctl.asks++
+        return state[p] ?? null
+      },
+      pixelStorei: (p: number, v: number) => {
+        ctl.stores++
+        if (ctl.lost) return
+        if ((p === PACK_ALIGNMENT || p === UNPACK_ALIGNMENT) && ![1, 2, 4, 8].includes(v)) return
+        if ((p === PACK_ROW_LENGTH || p === UNPACK_ROW_LENGTH) && v < 0) return
+        state[p] = Math.trunc(v)
+      },
+      isContextLost: () => ctl.lost,
+      canvas: { addEventListener: (type: string, f: () => void) => { if (type === 'webglcontextlost') ctl.onLost = f } },
+    }
+    // Everything else a no-op; what is set on it, it keeps.
+    const gl = new Proxy(target, {
+      get: (t, k) => (typeof k === 'string' && !(k in t) ? (/^[A-Z0-9_]+$/.test(k) ? 0 : () => null) : t[k as string]),
+    }) as unknown as WebGL2RenderingContext
+    return { gl, state, ctl }
+  }
+
+  it('asks once a context, then follows what pixelStorei sets, passing every call on once', () => {
+    const { gl, state, ctl } = contextOn()
+    const kept = keptPixelStore(gl)
+    expect(kept).toEqual({ packAlignment: 8, packRowLength: 5, unpackRowLength: 3 })
+    expect(ctl.asks).toBe(3)
+    // Asked again: the same values, and the context not wrapped twice.
+    expect(keptPixelStore(gl)).toBe(kept)
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 7)
+    expect(ctl.stores).toBe(1)
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 2.9)
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 2)
+    expect(kept).toEqual({ packAlignment: 2, packRowLength: 7, unpackRowLength: 2 })
+    expect(state[PACK_ROW_LENGTH]).toBe(7)
+    // Another parameter passes through and changes none of them.
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    expect(state[UNPACK_ALIGNMENT]).toBe(1)
+    expect(kept).toEqual({ packAlignment: 2, packRowLength: 7, unpackRowLength: 2 })
+    // What GL refuses, so does what is kept.
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, -1)
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 3)
+    expect(kept).toEqual({ packAlignment: 2, packRowLength: 7, unpackRowLength: 2 })
+    // A lost context sets nothing, and goes back to the defaults, which
+    // a restored one starts from.
+    ctl.lost = true
+    ctl.onLost?.()
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 9)
+    expect(kept).toEqual({ packAlignment: 4, packRowLength: 0, unpackRowLength: 0 })
+    expect(ctl.asks).toBe(3)
+  })
+
+  it('asks again and wraps again once its wrapper is no longer on the context', () => {
+    const { gl, ctl } = contextOn()
+    const original = gl.pixelStorei
+    keptPixelStore(gl)
+    // A debugging tool puts back the method it found.
+    gl.pixelStorei = original
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 6)
+    const kept = keptPixelStore(gl)
+    expect(ctl.asks).toBe(6)
+    expect(kept.packRowLength).toBe(6)
+    expect(gl.pixelStorei).not.toBe(original)
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 1)
+    expect(keptPixelStore(gl).packRowLength).toBe(1)
+    expect(ctl.asks).toBe(6)
+  })
+
+  it('saves and puts back what it keeps without asking GL for it again', () => {
+    const { gl, state, ctl } = contextOn()
+    saveVolumeGlState(gl, false)()
+    expect(ctl.asks).toBe(3)
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 11)
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 1)
+    const restore = saveVolumeGlState(gl, false)
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
+    restore()
+    expect(state[PACK_ROW_LENGTH]).toBe(11)
+    expect(state[UNPACK_ROW_LENGTH]).toBe(3)
+    expect(state[PACK_ALIGNMENT]).toBe(1)
+    expect(ctl.asks).toBe(3)
   })
 })

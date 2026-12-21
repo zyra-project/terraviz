@@ -1556,9 +1556,41 @@ measure against.
   playing volume cost a frame or more per new rectangle, and at `F = 1`
   every timestep empties the cache.
 - **Reads that do not wait** (`VolumeAtlas.requestShown`). The
-  rectangles a pick needs that are not read yet are read into a pixel
-  buffer each (`PIXEL_PACK_BUFFER`), which returns at once, with one
-  fence after them and a `flush`, and the pick answers `'pending'`.
+  rectangles a pick needs that are not read yet are read into one pixel
+  buffer (`PIXEL_PACK_BUFFER`), a rectangle at an offset each, which
+  returns at once, with one fence after them and a `flush`, and the pick
+  answers `'pending'`. One buffer a batch, not one a rectangle as first
+  built: a copy out Chrome cannot serve from what it already brought
+  back is a round trip to its GPU process, so one call a batch costs
+  least (the device passes below).
+- **Nothing on the way waits.** A read that does not wait is only as
+  good as every other call made around it, and in Chrome any call that
+  returns something Chrome's client does not already hold is a round
+  trip to the GPU process; on desktop Chrome on the 4K encode the first
+  in a frame cost the whole frame (below). Three were on the way, found
+  in review and then measured: the copy out, served without one once
+  the fence has signalled (Chrome keeps a copy of a `STREAM_READ`
+  buffer brought back behind the fence) but one call a batch all the
+  same; `checkFramebufferStatus` before every rectangle, now made until
+  one layer passes and then not again, since every layer of both arrays
+  has one size and format; and three of the pixel-store values
+  `saveVolumeGlState` saved, the pack alignment and the two row
+  lengths, which Chrome's client does not hold (the second review found
+  the alignment after the first had found the row lengths; Chromium's
+  source lists all three among the values it asks the GPU process for).
+  Those are now asked once a context and followed through the
+  context's own `pixelStorei` (`keptPixelStore`), which is how
+  MapLibre, three.js and this module set them, so the state put back is
+  still the host's to the value. It wraps again if something replaces
+  the wrapper, and a lost context puts the values back to the defaults
+  a restored one starts from. The parity page now changes all three
+  between calls, a fault apiece proves it follows them, and a Vitest
+  guard records every `getParameter` on the way to a read later and
+  landing it, after the first, and fails on any Chrome does not answer
+  itself. The uploads share `saveVolumeGlState`, so a timestep offered
+  no longer asks for those three either; a transposed layout's uploads
+  still ask the color mask, which waits, behind the header read that
+  waits for the GPU anyway.
   `collectReads`, called once an animation frame while reads are on
   their way, polls each fence with a zero timeout (a fence's status changes
   only between tasks, so never within the one that set it) and copies a
@@ -1605,7 +1637,11 @@ measure against.
   each frame, and on the frame after a batch is done with the session
   probes at once rather than at its next 10 Hz tick.
 - **Checked.** Vitest: the atlas's branches on a context that answers
-  as the test says (in-flight limit, a run of stale batches, a fence
+  as the test says (one buffer a batch, each rectangle landed from its
+  own offset, the completeness check made once, no buffer made, a
+  context lost mid-read, the pack alignment and row lengths asked once
+  and followed through `pixelStorei`, nothing asked after the first read
+  that Chrome's client does not hold, in-flight limit, a run of stale batches, a fence
   that times out, fails, or is not made, a lost context, dispose, the
   trim leaving other layers alone and a trimmed landing read now), the
   pass passing `'pending'` on (stopping at the ground over a lifted
@@ -1621,10 +1657,11 @@ measure against.
   buffer included. The probe is given frames to land or be dropped
   before it is asked for: in the offer's own task its fence cannot have
   signalled, and a first cut that collected it there missed the
-  timestep-gone fault. Six faults of its own (a read later counting rows
-  from the bottom, landing a level off, landing on a timestep gone,
-  served before it lands, the copy-read buffer not put back, a read
-  now into the page's pixel buffer), and the pass check's picks are
+  timestep-gone fault. Seven faults of its own (a read later counting
+  rows from the bottom, landing a level off, landing another
+  rectangle's bytes, landing on a timestep gone, served before it
+  lands, the copy-read buffer not put back, a read now into the page's
+  pixel buffer), and the pass check's picks are
   asked again each frame until they land (a pick whose reads never land
   fails the case).
 - **Measured on a device: in progress.** The spike page (`march.html`)
