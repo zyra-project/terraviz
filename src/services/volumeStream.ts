@@ -66,13 +66,15 @@
  * land, so a paused volume shows and a playing one froze under a
  * moving label (reported on iOS Safari and Chrome, 21 December 2026).
  * Once the atlas has played `FRAME_CALLBACK_SILENCE_S` of media time
- * with no callback, the stream reads it each animation frame for the
- * rest of its life, offering the frame `currentTime` falls in
- * (`polledAtlasFrame`): past the first of its held copies, where the
- * picture an upload takes may still be the frame before. Callbacks
- * that do arrive are still taken. The companion has always reached
- * the globe this way, an upload each animation frame, from an element
- * hidden the same way.
+ * with no callback, the stream cancels its callback and reads the atlas
+ * each animation frame for the rest of its life, offering the frame
+ * `currentTime` falls in (`polledAtlasFrame`) from the middle of its
+ * held copies, where the picture an upload takes is that frame and not
+ * the one before. The callback goes because WebKit pins an upload to
+ * the frame gathered for a pending callback, so a callback that never
+ * comes would leave every read with the same picture. The companion
+ * reaches the globe by an upload each animation frame too, from an
+ * element hidden the same way, with no callback asked for.
  *
  * **Every failure ends the stream and says why, once** (`onFailure`),
  * and the owner shows the companion again: the device says it cannot
@@ -84,16 +86,24 @@
  * check, or on a native HLS player an element tainted by a host without
  * CORS headers); the context is lost; the engine has no frame callback;
  * playback was refused (`blocked`); or the clock played on for eight
- * timesteps (and at least four seconds, but never more than three
- * quarters of the clock's length) of media time while the globe
- * showed some other timestep than the one it names (`stalled`), which
- * covers an atlas that never assembles, one starved of data, and one
- * that decodes slower than real time. The atlas's own seeks do not
- * restart that count; the clock's seeks, pauses and waits, a hidden
- * page, and a pass still being built do. Before the first timestep is
- * shown, while the companion still draws, the count runs to the load
- * deadline instead. A paused timestep that will not assemble ends the
- * stream too (`stalled`). What the pass itself could not do
+ * timesteps (and at least four seconds) of media time while the globe
+ * showed some other timestep than the one it names, with no timestep
+ * the clock named completed meanwhile (`stalled`), which covers an
+ * atlas that never assembles, one starved of data, and one that
+ * decodes slower than real time. The count adds up the clock's own
+ * playing, through the atlas's own seeks, however long. A completed
+ * timestep the clock names clears it, and so does a pass still being
+ * built. The clock's seeks, pauses and waits, and a hidden page, clear
+ * it only if the globe has completed some timestep since it began: a
+ * volume that has shown nothing new carries its count across them,
+ * the clock's loop included, so a frozen volume on a clock shorter
+ * than the limit (HRRR's eighteen hours at five a second last 3.6 s)
+ * still reaches it, where a volume still catching up from a costly
+ * seek starts again with the loop. The clock passing the timestep the
+ * globe is stuck on clears nothing. Before the first
+ * timestep is shown, while the companion still draws, the count runs
+ * to the load deadline instead. A paused timestep that will not
+ * assemble ends the stream too (`stalled`). What the pass itself could not do
  * (its module, `OUT_OF_MEMORY`) is the globe's to report
  * (`MapRenderer.setVolume`'s state), not this module's.
  */
@@ -281,47 +291,44 @@ export function stallLimitS(framesPerStep: number, heldCopies: number): number {
   return Math.max(8 * step, 4)
 }
 
-/** The share of the clock's length a stall may run to, when that is
- *  shorter than `stallLimitS`. */
-export const STALL_SHARE_OF_CLOCK = 0.75
-
-/**
- * `stallLimitS` for a clock `clockDuration` seconds long: never more
- * than three quarters of it. The count restarts at every seek of the
- * clock, its loop included, so a limit longer than the clock is one it
- * can never reach: HRRR's eighteen hours at five a second last 3.6 s
- * against a four-second limit, and a volume that froze there did so
- * under a moving label with no notice. A quarter of the clock is left
- * for the seek its loop costs the atlas. The limit stands as it is
- * while the length is unknown.
- */
-export function stallLimitForClock(limitS: number, clockDuration: number): number {
-  if (!Number.isFinite(clockDuration) || clockDuration <= 0) return limitS
-  return Math.min(limitS, STALL_SHARE_OF_CLOCK * clockDuration)
-}
-
 /** Media time, in seconds, a playing atlas may run with no frame
  *  callback before the stream reads its frames at the animation frame
  *  instead: fifteen output frames, where an engine that calls back
- *  would have called back fifteen times. Counted in media time, so an
- *  atlas that stalls, or is slow to start, is not mistaken for one
- *  whose engine is silent. */
+ *  would have called back fifteen times. Counted in media time the atlas
+ *  played, so an atlas that stalls, is slow to start, or is held is not
+ *  mistaken for one whose engine is silent. */
 export const FRAME_CALLBACK_SILENCE_S = 0.5
+
+/** The most media time one look may add to a count of time played
+ *  (the silence above, a stall), at a rate of 1: a larger step between
+ *  two looks is a jump, not playing. Scaled by a faster rate. */
+const MAX_PLAYED_STEP_S = 1
+
+/** `to - from` if it is a step of playing at `rate`, otherwise 0. */
+function playedStep(from: number | null, to: number, rate: number): number {
+  if (from === null) return 0
+  const step = to - from
+  return step > 0 && step <= MAX_PLAYED_STEP_S * Math.max(1, rate) ? step : 0
+}
 
 /**
  * The atlas frame to offer for a playing atlas read at the animation
  * frame rather than at a frame callback: the one whose held copies
- * `time`, a `currentTime`, falls in, unless it falls in the first of
- * them, where the picture an upload takes may still be the frame
- * before. `null` there, and for a time that is not a number of seconds.
- * With one copy a frame there is no second copy to wait for, and the
- * frame is offered at once, a frame late at worst.
+ * `time`, a `currentTime`, falls in, once it is past the first half of
+ * them (`floor(heldCopies / 2)` copies in, as `atlasFrameTime` aims a
+ * seek at the middle). Earlier, the picture an upload takes may still
+ * be the frame before: an element's `currentTime` runs ahead of its
+ * decoded picture by the decode, and in WebKit it is extrapolated from
+ * another process's clock. `null` before then, and for a time that is
+ * not a number of seconds. With one copy a frame there is nothing to
+ * wait for, and a frame may arrive one late. HRRR's six copies put the
+ * volume's change 0.1 s after the label's.
  */
 export function polledAtlasFrame(time: number, heldCopies: number): number | null {
   if (!Number.isFinite(time) || time < 0) return null
   if (!Number.isSafeInteger(heldCopies) || heldCopies < 1) return null
   const output = outputFrameAt(time)
-  if (heldCopies > 1 && output % heldCopies === 0) return null
+  if (output % heldCopies < Math.floor(heldCopies / 2)) return null
   return Math.floor(output / heldCopies)
 }
 
@@ -443,7 +450,34 @@ export interface VolumeStreamOptions {
   now?: () => number
   /** Test seam: the animation frame, at which an atlas whose engine
    *  never calls back is read (`requestAnimationFrame`). */
-  animationFrame?: AnimationFrames
+  animationFrames?: AnimationFrames
+}
+
+/** What `VolumeStream.diagnostics` reports. */
+export interface VolumeStreamDiagnostics {
+  /** Frame callbacks the atlas's engine made. */
+  callbacks: number
+  /** Pictures offered to the globe, and timesteps they completed. */
+  offers: number
+  completions: number
+  /** Seeks the stream wrote to the atlas. */
+  seeks: number
+  /** What the globe did with the last offer (`copy`, `copy+` for one
+   *  that completed a timestep, `held`, `skip:<reason>`, `none`). */
+  lastResult: string | null
+  readsAtAnimationFrame: boolean
+  /** Media time the atlas has played since its last frame callback. */
+  silentS: number
+  /** How much it had played silently when reads at the animation
+   *  frame began, or `null` if they have not. */
+  pollingAfterS: number | null
+  /** The stall count and its limit, in seconds of the clock's playing. */
+  stalledS: number
+  stallLimitS: number
+  shownStep: number | null
+  clockStep: number | null
+  lastSeekCostS: number
+  failed: boolean
 }
 
 /** `requestAnimationFrame` and its cancel, injectable for a test. */
@@ -500,13 +534,18 @@ export class VolumeStream {
   private following = false
   private frameRequest: number | null = null
   private animationRequest: number | null = null
-  /** The atlas's position at the first look since the last frame
-   *  callback, seek or pause, from which a silent engine is measured;
-   *  `null` to take it at the next look. */
-  private callbackAnchor: number | null = null
+  /** Media time the atlas has played since the last frame callback,
+   *  and its position at the last animation frame it played through
+   *  (`null` after one where it did not). */
+  private silentS = 0
+  private silentAt: number | null = null
   /** Whether the atlas is read at the animation frame, its engine
    *  having played it without calling back. */
   private polling = false
+  /** What the stream has seen, for a diagnostic readout. */
+  private readonly counts = { callbacks: 0, offers: 0, completions: 0, seeks: 0 }
+  private lastResult: string | null = null
+  private pollingAfterS: number | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   /** The atlas frame last offered, so its held copies are not. */
   private lastOffered: number | null = null
@@ -530,9 +569,14 @@ export class VolumeStream {
   private mustSeek = false
   /** Tries made to assemble a timestep into a pass not yet built. */
   private heldRetries = 0
-  /** The clock's time from which a playing stall is measured, or `null`
-   *  to start measuring at the next look. */
-  private stallFrom: number | null = null
+  /** The clock's media time played since a timestep it named last
+   *  completed, while the globe showed another, and the clock's time
+   *  at the last look that counted (`null` to start again at the next:
+   *  the clock jumped, or was held). */
+  private stalledS = 0
+  private stallAt: number | null = null
+  /** Whether the globe has completed any timestep since the count began. */
+  private progressed = false
   private loadTimer: ReturnType<typeof setTimeout> | null = null
   private endLoad: (() => void) | null = null
   private readonly F: number
@@ -552,13 +596,32 @@ export class VolumeStream {
     this.loadTimeoutMs = options.loadTimeoutMs ?? VIDEO_LOAD_TIMEOUT_MS
     this.now = options.now ?? (() => performance.now())
     this.pageHidden = options.pageHidden ?? hiddenPage
-    this.animationFrames = options.animationFrame ?? browserAnimationFrames()
+    this.animationFrames = options.animationFrames ?? browserAnimationFrames()
   }
 
   /** Whether the stream reads the atlas at the animation frame, its
    *  engine having played it without calling back. */
   get readsAtAnimationFrame(): boolean {
     return this.polling
+  }
+
+  /** What the stream has seen so far, for a diagnostic readout
+   *  (`?volumeDebug`): counts since it started, and its state now. */
+  diagnostics(): VolumeStreamDiagnostics {
+    const { clock } = this.options
+    return {
+      ...this.counts,
+      lastResult: this.lastResult,
+      readsAtAnimationFrame: this.polling,
+      silentS: this.silentS,
+      pollingAfterS: this.pollingAfterS,
+      stalledS: this.stalledS,
+      stallLimitS: this.caughtUp ? this.limitS : Math.max(this.limitS, this.loadTimeoutMs / 1000),
+      shownStep: this.shownStep,
+      clockStep: this.following ? this.stepAt(clock.currentTime, clock.duration) : null,
+      lastSeekCostS: this.lastSeekCostS,
+      failed: this.failed,
+    }
   }
 
   /** The atlas's element, once made: for a test, or a VR session later. */
@@ -667,6 +730,8 @@ export class VolumeStream {
   private unfollow(): void {
     if (this.retryTimer !== null) clearTimeout(this.retryTimer)
     this.retryTimer = null
+    if (this.animationRequest !== null) this.animationFrames?.cancel(this.animationRequest)
+    this.animationRequest = null
     this.endStepping()
     if (!this.following) return
     this.following = false
@@ -678,18 +743,18 @@ export class VolumeStream {
     video.removeEventListener('seeked', this.onAtlasSeeked)
     if (this.frameRequest !== null) video.cancelVideoFrameCallback?.(this.frameRequest)
     this.frameRequest = null
-    if (this.animationRequest !== null) this.animationFrames?.cancel(this.animationRequest)
-    this.animationRequest = null
     video.pause()
   }
 
   private requestFrame(): void {
     const video = this.video
-    if (!video || !this.following) return
+    if (!video || !this.following || this.polling) return
     this.frameRequest = video.requestVideoFrameCallback((_now, metadata) => {
       this.frameRequest = null
       if (!this.following) return
-      this.callbackAnchor = null
+      this.counts.callbacks++
+      this.silentS = 0
+      this.silentAt = null
       // A frame presented while a seek lands is from before it, and the
       // assembly has just been told to forget that place; while a paused
       // timestep is assembled, its frames are offered as each seek lands.
@@ -709,24 +774,24 @@ export class VolumeStream {
   }
 
   /**
-   * Each animation frame while following: whether a playing atlas has
-   * run `FRAME_CALLBACK_SILENCE_S` of media time with no frame callback,
-   * and once it has, its frame offered as a callback would offer it.
-   * Only while it plays: a paused, seeking or stepping atlas has its
-   * frames offered as its seeks land, and a held one has none.
+   * Each animation frame while following: how much media time a playing
+   * atlas has run with no frame callback, and once that passes
+   * `FRAME_CALLBACK_SILENCE_S`, its frame offered as a callback would
+   * offer it. Only while it plays and the stream would let it: a
+   * paused, seeking or stepping atlas has its frames offered as its
+   * seeks land, and one held for the clock, a VR session or a hidden
+   * page is about to be paused by the correction.
    */
   private onAnimationFrame = (): void => {
     this.animationRequest = null
     const video = this.video
     if (!video || !this.following) return
-    if (!video.paused && !video.seeking && !this.stepping && !this.options.clock.paused) {
+    if (this.playingFreely(video)) {
       const time = video.currentTime
       if (!this.polling) {
-        if (this.callbackAnchor === null || time < this.callbackAnchor) this.callbackAnchor = time
-        else if (time - this.callbackAnchor > FRAME_CALLBACK_SILENCE_S) {
-          this.polling = true
-          logger.info(`[volumeStream] the atlas played ${(time - this.callbackAnchor).toFixed(2)} s with no frame callback; reading it at the animation frame`)
-        }
+        this.silentS += playedStep(this.silentAt, time, video.playbackRate)
+        this.silentAt = time
+        if (this.silentS > FRAME_CALLBACK_SILENCE_S) this.startPolling(video)
       }
       if (this.polling) {
         const index = polledAtlasFrame(time, this.H)
@@ -735,9 +800,30 @@ export class VolumeStream {
         this.correct()
       }
     } else {
-      this.callbackAnchor = null
+      this.silentAt = null
     }
     this.requestAnimation()
+  }
+
+  /** Whether the atlas is playing and the stream lets it: neither it
+   *  nor the clock is paused, seeking, stepping or held. */
+  private playingFreely(video: HTMLVideoElement): boolean {
+    const { clock, suspended } = this.options
+    return !video.paused && !video.seeking && !this.stepping
+      && !clock.paused && !clock.seeking && clock.readyState >= 3
+      && !suspended?.() && !this.pageHidden()
+  }
+
+  /** From now on, read the atlas at the animation frame. Its frame
+   *  callback is cancelled: WebKit pins an upload to the frame gathered
+   *  for a pending callback, so one that never comes would give every
+   *  read the same picture. */
+  private startPolling(video: HTMLVideoElement): void {
+    this.polling = true
+    this.pollingAfterS = this.silentS
+    if (this.frameRequest !== null) video.cancelVideoFrameCallback?.(this.frameRequest)
+    this.frameRequest = null
+    logger.info(`[volumeStream] the atlas played ${this.silentS.toFixed(2)} s with no frame callback; reading it at the animation frame`)
   }
 
   private onClock = (e: Event): void => {
@@ -747,11 +833,11 @@ export class VolumeStream {
     switch (e.type) {
       case 'pause':
         video.pause()
-        this.stallFrom = null
+        this.clockJumped()
         this.settlePaused()
         return
       case 'seeking':
-        this.stallFrom = null
+        this.clockJumped()
         // A playing clock's seek lands somewhere the atlas must seek to
         // as well; hold it still until then rather than let it run on.
         if (clock.paused) this.settlePaused()
@@ -766,7 +852,7 @@ export class VolumeStream {
         // on. (A paused element still fills its buffer; this does not
         // give the companion the bandwidth.)
         video.pause()
-        this.stallFrom = null
+        this.clockJumped()
         return
       case 'play':
         // From a paused timestep, assembled where the clock stood, to the
@@ -795,7 +881,7 @@ export class VolumeStream {
   private onVisibility = (): void => {
     const video = this.video
     if (!video || !this.following) return
-    this.stallFrom = null
+    this.clockJumped()
     if (this.pageHidden()) {
       if (!video.paused) video.pause()
       return
@@ -808,7 +894,7 @@ export class VolumeStream {
   private onAtlasSeeked = (): void => {
     const video = this.video
     if (!video || !this.following) return
-    this.callbackAnchor = null
+    this.silentAt = null
     if (this.seekWrittenAt !== null) {
       this.lastSeekCostS = Math.max(0, (this.now() - this.seekWrittenAt) / 1000)
       this.seekWrittenAt = null
@@ -938,27 +1024,28 @@ export class VolumeStream {
       // Held still: a VR session, a hidden page whose frame callbacks
       // have stopped, or a clock that cannot play on yet.
       if (!video.paused) video.pause()
-      this.stallFrom = null
+      this.clockJumped()
       return
     }
     // The stall rule looks at what the globe shows against what the
     // clock names, so the atlas's own seeks, however long, do not hide
-    // an atlas that never catches up.
+    // an atlas that never catches up. It adds up the clock's playing
+    // while the two differ; a completed timestep the clock names clears
+    // it (`offerAt`), and the clock passing the timestep the globe is
+    // stuck on does not.
     const clockStep = this.clockStep()
     if (this.shownStep === clockStep) {
-      this.stallFrom = null
+      this.stallAt = null
       this.caughtUp = true
-    } else if (this.stallFrom === null || clock.currentTime < this.stallFrom) {
-      this.stallFrom = clock.currentTime
     } else {
+      this.stalledS += playedStep(this.stallAt, clock.currentTime, clock.playbackRate)
+      this.stallAt = clock.currentTime
       // Until the globe first shows the clock's own timestep (the first
       // seeks are cold, and before the reveal the companion still draws)
       // the load deadline is the limit.
-      const limit = this.caughtUp
-        ? stallLimitForClock(this.limitS, clock.duration)
-        : Math.max(this.limitS, this.loadTimeoutMs / 1000)
-      if (clock.currentTime - this.stallFrom > limit) {
-        this.fail('stalled', `${(clock.currentTime - this.stallFrom).toFixed(1)} s of playback without the clock's timestep`)
+      const limit = this.caughtUp ? this.limitS : Math.max(this.limitS, this.loadTimeoutMs / 1000)
+      if (this.stalledS > limit) {
+        this.fail('stalled', `${this.stalledS.toFixed(1)} s of playback without the clock's timestep`)
         return
       }
     }
@@ -1024,6 +1111,7 @@ export class VolumeStream {
       this.options.resetAssembly()
       this.lastOffered = null
     }
+    this.counts.seeks++
     const at = this.now()
     if (options.measure) {
       this.lastSeekAt = at
@@ -1048,10 +1136,14 @@ export class VolumeStream {
       this.fail('frame', e)
       return undefined
     }
+    this.counts.offers++
+    this.lastResult = result === null ? 'none'
+      : result.kind === 'copy' ? (result.completes ? 'copy+' : 'copy')
+        : result.kind === 'skip' ? `skip:${result.reason}` : result.kind
     // No volume on the globe (yet, or any more): nothing was taken, and
     // the globe reports its own state. Nor is anything stalled meanwhile.
     if (result === null) {
-      this.stallFrom = null
+      this.clearStall()
       return result
     }
     // Held until the pass is built, which offers the element's picture
@@ -1059,7 +1151,7 @@ export class VolumeStream {
     // A pass that takes seconds to build is not a stall.
     if (result.kind === 'held') {
       this.lastOffered = null
-      this.stallFrom = null
+      this.clearStall()
       return result
     }
     this.heldRetries = 0
@@ -1071,6 +1163,8 @@ export class VolumeStream {
     // new frame it looked like; the next one is offered whatever it is.
     this.lastOffered = result.kind === 'skip' && result.reason === 'held-copy' ? null : index
     if (result.kind === 'copy' && result.completes) {
+      this.counts.completions++
+      this.progressed = true
       // The header's timestep, which the assembly checked; the index,
       // read from media time, only where there is no header (F = 1).
       this.shownStep = result.step ?? Math.floor(index / this.F)
@@ -1078,10 +1172,27 @@ export class VolumeStream {
       // completing timesteps behind the clock is still showing the wrong
       // time (the correction measures the rest).
       if (this.shownStep === this.clockStep()) {
-        this.stallFrom = null
+        this.clearStall()
         this.caughtUp = true
       }
     }
     return result
+  }
+
+  /** The stall count starts again. */
+  private clearStall(): void {
+    this.stalledS = 0
+    this.stallAt = null
+    this.progressed = false
+  }
+
+  /** The clock jumped, or was held: its next position is not played
+   *  time. The count starts again if the globe has completed a timestep
+   *  since it began, and a volume that has shown nothing new carries it
+   *  on, so a frozen one is called stalled even on a clock that loops
+   *  sooner than the limit. */
+  private clockJumped(): void {
+    if (this.progressed) this.clearStall()
+    else this.stallAt = null
   }
 }

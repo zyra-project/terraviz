@@ -51,6 +51,7 @@ import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import type { VolumeState } from './services/earthTileLayer'
 import { VolumeStream, type VolumeStreamFailure } from './services/volumeStream'
+import { VolumeDebugHud, volumeDebugRequested } from './ui/volumeDebugHud'
 import { volumeHeldCopies } from './types/volume-wire'
 import {
   initAnalyzeUI,
@@ -516,6 +517,9 @@ class InteractiveSphere {
   private panelVolumes = new Map<number, PanelVolume>()
   /** Published volumes still loading, by slot: see `ArmedVolume`. */
   private armedVolumes = new Map<number, ArmedVolume>()
+  /** The `?volumeDebug` readout (`volumeDebugHud.ts`), made at the
+   *  first published volume, never without the parameter. */
+  private volumeDebug: VolumeDebugHud | null = null
   /** Video loads under way, by panel: decoders the budget counts before
    *  the panel holds its stream (`makeRoomForVideo`). A count, since a
    *  superseded load can still be ending while the next one runs. */
@@ -1190,11 +1194,13 @@ class InteractiveSphere {
     const heldCopies = volumeHeldCopies(dataset.playbackFps, volume.layout.framesPerStep)
     if (heldCopies === null) {
       logger.info(`[main] ${dataset.id}: showing the 2D companion; its playback rate gives no whole number of copies a frame`)
+      this.volumeDebugHud()?.note('2D: playback rate gives no whole number of copies')
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
     if (this.videoDecodersBesides(slot) + 2 > maxVideoPanels()) {
       logger.info(`[main] ${dataset.id}: showing the 2D companion; its atlas would be one video decoder more than this device holds`)
+      this.volumeDebugHud()?.note(`2D: decoder budget (${maxVideoPanels()})`)
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
@@ -1251,9 +1257,17 @@ class InteractiveSphere {
       })
     }
     renderer.setVolume(spec, volumeViewFor(spec.layout), onState)
+    this.volumeDebugHud()?.watch({ stream, clock })
     // A pass that failed at once (a lost context, a refused scale) is
     // dropped by the deferred report; nothing is fetched for it.
     if (renderer.volumeState() !== 'failed') void stream.start()
+  }
+
+  /** The `?volumeDebug` readout, made the first time it is asked for
+   *  with the parameter in the address; `null` without it. */
+  private volumeDebugHud(): VolumeDebugHud | null {
+    if (!this.volumeDebug && volumeDebugRequested()) this.volumeDebug = new VolumeDebugHud()
+    return this.volumeDebug
   }
 
   /**
@@ -1351,6 +1365,7 @@ class InteractiveSphere {
     if (current !== stream) return
     const dataset = this.panelStates[slot]?.dataset
     logger.warn(`[main] ${dataset?.id ?? 'volume'}: showing the 2D companion; the 3D volume failed (${reason})`, detail ?? '')
+    this.volumeDebug?.note(`${reason}${detail === undefined ? '' : `: ${detail instanceof Error ? detail.message : String(detail)}`}`)
     this.dropDatasetVolume(slot, { restoreCompanion: true })
     this.viewports.setPanelVolumeNotice(slot, true)
   }

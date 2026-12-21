@@ -18,7 +18,6 @@ import {
   canDecodeVolumeCodec,
   outputFrameAt,
   polledAtlasFrame,
-  stallLimitForClock,
   stallLimitS,
   volumeCodecMime,
   volumeDecodable,
@@ -138,29 +137,28 @@ describe('frame arithmetic', () => {
     }
   })
 
-  it('offers a polled frame past the first of its held copies, where the picture may still be the last', () => {
-    // Six copies a frame: output frames 0-5 hold atlas frame 0.
+  it('offers a polled frame from the middle of its held copies, where the picture is surely that frame', () => {
+    // Six copies a frame: output frames 0-5 hold atlas frame 0, and it
+    // is offered from copy 3.
     expect(polledAtlasFrame(0, 6)).toBeNull()
-    expect(polledAtlasFrame(1 / 30, 6)).toBe(0)
+    expect(polledAtlasFrame(2.5 / 30, 6)).toBeNull()
+    expect(polledAtlasFrame(3 / 30, 6)).toBe(0)
     expect(polledAtlasFrame(5.5 / 30, 6)).toBe(0)
     expect(polledAtlasFrame(6 / 30, 6)).toBeNull()
-    expect(polledAtlasFrame(7 / 30, 6)).toBe(1)
+    expect(polledAtlasFrame(9 / 30, 6)).toBe(1)
     // A position written as a frame's start and read back a hair early.
-    expect(polledAtlasFrame(7 / 30 - 1e-6, 6)).toBe(1)
+    expect(polledAtlasFrame(9 / 30 - 1e-6, 6)).toBe(1)
+    // Two and three copies: from the second.
+    expect(polledAtlasFrame(0, 2)).toBeNull()
+    expect(polledAtlasFrame(1 / 30, 2)).toBe(0)
+    expect(polledAtlasFrame(3 / 30, 3)).toBeNull()
+    expect(polledAtlasFrame(4 / 30, 3)).toBe(1)
     // One copy a frame: nothing to wait for.
     expect(polledAtlasFrame(0, 1)).toBe(0)
     expect(polledAtlasFrame(1 / 30, 1)).toBe(1)
     expect(polledAtlasFrame(Number.NaN, 6)).toBeNull()
     expect(polledAtlasFrame(-1, 6)).toBeNull()
     expect(polledAtlasFrame(1, 0)).toBeNull()
-  })
-
-  it('never lets a stall run past three quarters of a short clock, whose loop restarts the count', () => {
-    expect(stallLimitForClock(4, 3.6)).toBeCloseTo(2.7, 9)
-    expect(stallLimitForClock(4, 10)).toBe(4)
-    expect(stallLimitForClock(4, Number.NaN)).toBe(4)
-    expect(stallLimitForClock(4, 0)).toBe(4)
-    expect(stallLimitForClock(8, Number.POSITIVE_INFINITY)).toBe(8)
   })
 
   it('allows eight timesteps of playback, and at least four seconds', () => {
@@ -355,7 +353,7 @@ function harness(over: Omit<Partial<VolumeStreamOptions>, 'clock'> & { atlas?: F
     decodable: async () => true,
     pageHidden: () => false,
     now: () => ms.now,
-    animationFrame: frames.frames,
+    animationFrames: frames.frames,
     ...rest,
   })
   return {
@@ -975,29 +973,118 @@ describe('VolumeStream: handing frames over', () => {
     expect(h.failures).toEqual([])
   })
 
-  it('calls a short clock’s frozen volume stalled before the clock loops', async () => {
+  /** The playback loop's restart (`playbackController`): a pause at
+   *  the end, a seek to the start, and play again. */
+  function loopClock(clock: FakeVideo): void {
+    clock.paused = true
+    clock.fire('pause')
+    clock.at(0)
+    clock.seeking = true
+    clock.fire('seeking')
+    clock.seeking = false
+    clock.fire('seeked')
+    clock.paused = false
+    clock.fire('play')
+    clock.fire('playing')
+  }
+
+  it('counts a frozen volume across a short clock’s loops, and calls it stalled', async () => {
     const clock = playingClock(0)
     clock.duration = 3.6
     const h = harness({ clock, heldCopies: 6 })
     h.atlas.at(0)
     await h.stream.start()
     if (h.atlas.seeking) h.atlas.land()
-    h.offer.mockClear()
     h.atlas.frame(0)
-    expect(h.offer).toHaveBeenCalledTimes(1)
     h.ms.now = 5000
-    // The atlas stops where it is and its seek hangs, as above, on a
-    // clock shorter than the four-second limit.
-    let t = 0.25
-    for (; t < 3.6; t += 0.05) {
+    // The atlas stops where it is and its seeks hang, on a clock shorter
+    // than the four-second limit: the count carries across the loop.
+    for (let t = 0.05; t < 3.55; t += 0.05) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    expect(h.failures).toEqual([])
+    loopClock(h.clock)
+    let t = 0.05
+    for (; t < 3.55; t += 0.05) {
       h.clock.at(t)
       h.clock.fire('timeupdate')
       if (h.failures.length) break
     }
     expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
-    // Three quarters of 3.6 s after it fell behind, give or take a look.
-    expect(t).toBeGreaterThan(2.7)
-    expect(t).toBeLessThan(3.1)
+    // Behind from 0.2 s to 3.5 s on the first pass (3.3 s), so 0.7 s
+    // more after the second pass's own timestep 0: about 0.9 s in.
+    expect(t).toBeGreaterThan(0.8)
+    expect(t).toBeLessThan(1.05)
+  })
+
+  it('is not cleared by the clock passing the timestep the globe is stuck on', async () => {
+    // The globe shows timestep 9 (1.8-2.0 s) and never another; the
+    // clock passes it on every loop.
+    const clock = playingClock(1.85)
+    clock.duration = 3.6
+    const h = harness({ clock, heldCopies: 6 })
+    h.atlas.at(1.85)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.at(1.85).land()
+    h.atlas.frame(1.85)
+    h.ms.now = 5000
+    for (let t = 1.9; t < 3.55; t += 0.05) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    loopClock(h.clock)
+    let t = 0.05
+    for (; t < 3.55; t += 0.05) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+      if (h.failures.length) break
+    }
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
+    // 2.0-3.5 s (1.5 s), then 0-1.8 s (1.8 s), then 0.7 s past 2.0 s.
+    expect(t).toBeGreaterThan(2.6)
+    expect(t).toBeLessThan(2.85)
+  })
+
+  it('never calls a healthy short clip stalled over its loops, though its seeks grow costly', async () => {
+    const clock = playingClock(0)
+    clock.duration = 3.6
+    const h = harness({ clock, heldCopies: 6 })
+    // An element that plays at its rate and lands each seek `cost` s
+    // after it was written; frame callbacks at every output frame.
+    let atlasTime = 0
+    let seekAt: number | null = null
+    let target = 0
+    let cost = 0.15
+    const seeksBefore = () => h.atlas.seeks.length
+    let seen = 0
+    h.atlas.at(0)
+    await h.stream.start()
+    const dt = 1 / 30
+    for (let loop = 0; loop < 5; loop++) {
+      for (let t = 0; t < 3.55; t += dt) {
+        h.ms.now += dt * 1000
+        h.clock.at(t)
+        if (seeksBefore() > seen) {
+          seen = seeksBefore()
+          seekAt = h.ms.now
+          target = h.atlas.seeks[seen - 1]
+        }
+        if (h.atlas.seeking && seekAt !== null && h.ms.now - seekAt >= cost * 1000) {
+          atlasTime = target
+          seekAt = null
+          h.atlas.at(atlasTime).land()
+        } else if (!h.atlas.seeking && !h.atlas.paused) {
+          atlasTime += dt * h.atlas.playbackRate
+          h.atlas.at(atlasTime).frame(atlasTime)
+        }
+        if (Math.round(t / dt) % 8 === 0) h.clock.fire('timeupdate')
+      }
+      loopClock(h.clock)
+      // Seeks cost more after the first loop, as a phone's may.
+      cost = 0.8
+    }
+    expect(h.failures).toEqual([])
   })
 
   it('ignores a frame when no volume is on the globe', async () => {
@@ -1042,34 +1129,69 @@ describe('VolumeStream: an engine that never calls back', () => {
 
   it('reads a playing atlas at the animation frame once it has played half a second with no callback', async () => {
     const h = await playing()
+    // Where the atlas stood at each offer.
+    const at: number[] = []
+    h.offer.mockImplementation((video) => {
+      at.push(video.currentTime)
+      return copy()
+    })
     expect(h.atlas.paused).toBe(false)
     playTo(h, 0, 0.45)
     expect(h.stream.readsAtAnimationFrame).toBe(false)
     expect(h.offer).not.toHaveBeenCalled()
     playTo(h, 0.45 + 1 / 60, 3)
     expect(h.stream.readsAtAnimationFrame).toBe(true)
-    // Every atlas frame from the third on (0.4 s), once each: five a
-    // second, each past the first of its held copies.
-    expect(h.offer.mock.calls.length).toBeGreaterThanOrEqual(12)
-    expect(h.offer.mock.calls.length).toBeLessThanOrEqual(13)
+    // Atlas frames 2 (0.4 s, where reads began) to 14, once each, five
+    // a second, each from the middle of its six copies.
+    expect(at.map((t) => Math.floor(outputFrameAt(t) / 6))).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])
+    for (const t of at) expect(outputFrameAt(t) % 6).toBeGreaterThanOrEqual(3)
     expect(h.failures).toEqual([])
     expect(h.frames.pending).toBe(1)
+    expect(h.stream.diagnostics()).toMatchObject({ readsAtAnimationFrame: true, callbacks: 0, offers: 13 })
   })
 
-  it('keeps reading at the animation frame for the rest of its life, and still takes callbacks', async () => {
+  it('cancels the frame callback once it reads at the animation frame, and asks for none again', async () => {
+    const h = await playing()
+    expect(h.atlas.pendingFrames).toBe(1)
+    playTo(h, 0, 1)
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
+    // WebKit pins an upload to the frame gathered for a pending callback.
+    expect(h.atlas.pendingFrames).toBe(0)
+    playTo(h, 1, 3)
+    h.atlas.land()
+    expect(h.atlas.pendingFrames).toBe(0)
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
+  })
+
+  it('steers the atlas it reads at the animation frame', async () => {
     const h = await playing()
     playTo(h, 0, 1)
     expect(h.stream.readsAtAnimationFrame).toBe(true)
-    const before = h.offer.mock.calls.length
-    // A callback names the next atlas frame before the animation frame
-    // reaches it: offered once, not again by the next read.
-    h.clock.at(36 / 30)
-    h.atlas.at(36 / 30).frame(36 / 30)
-    expect(h.offer.mock.calls.length).toBe(before + 1)
-    h.atlas.at(37 / 30)
+    const seeks = h.atlas.seeks.length
+    // The atlas falls a second behind, with no clock event to say so.
+    h.ms.now = 5000
+    h.clock.at(2)
+    h.atlas.at(1)
     h.frames.tick()
-    expect(h.offer.mock.calls.length).toBe(before + 1)
+    expect(h.atlas.seeks.length).toBe(seeks + 1)
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(2, 1)
+  })
+
+  it('reads a two-frame atlas at the animation frame, each frame once and in order', async () => {
+    const h = await playing({ ...twoFrames() })
+    const at: number[] = []
+    h.offer.mockImplementation((video) => {
+      at.push(video.currentTime)
+      return copy(at.length % 2 === 0)
+    })
+    playTo(h, 0, 3)
     expect(h.stream.readsAtAnimationFrame).toBe(true)
+    const frames = at.map((t) => Math.floor(outputFrameAt(t) / 5))
+    expect(frames.length).toBeGreaterThan(10)
+    frames.forEach((f, i) => {
+      if (i > 0) expect(f).toBe(frames[i - 1] + 1)
+    })
+    expect(h.failures).toEqual([])
   })
 
   it('never reads at the animation frame while callbacks arrive', async () => {
@@ -1085,38 +1207,49 @@ describe('VolumeStream: an engine that never calls back', () => {
     expect(h.offer).toHaveBeenCalledTimes(15)
   })
 
-  it('does not take an atlas that is paused, seeking or not moving for a silent one', async () => {
-    const h = await playing()
+  it('does not take an atlas that is not moving, or is held, for a silent one', async () => {
+    let vr = false
+    let hidden = false
+    const h = await playing({ suspended: () => vr, pageHidden: () => hidden })
     // Not moving: a stall, or a slow start.
     for (let i = 0; i < 120; i++) h.frames.tick()
-    // Paused, while the clock runs on.
-    h.atlas.paused = true
-    for (let t = 0; t < 2; t += 1 / 60) {
-      h.clock.at(t)
-      h.frames.tick()
-    }
-    // Seeking: the position reads the target.
-    h.atlas.paused = false
-    h.atlas.seeking = true
-    for (let t = 0; t < 2; t += 1 / 60) {
-      h.atlas.at(t)
+    // Each held state, for two seconds of the atlas's own playing (an
+    // element may run on a moment before the correction pauses it).
+    const held: Array<[string, () => void, () => void]> = [
+      ['the atlas paused', () => { h.atlas.paused = true }, () => { h.atlas.paused = false }],
+      ['the atlas seeking', () => { h.atlas.seeking = true }, () => { h.atlas.seeking = false }],
+      ['the clock paused', () => { h.clock.paused = true }, () => { h.clock.paused = false }],
+      ['the clock seeking', () => { h.clock.seeking = true }, () => { h.clock.seeking = false }],
+      ['the clock short of data', () => { h.clock.readyState = 2 }, () => { h.clock.readyState = 4 }],
+      ['a VR session', () => { vr = true }, () => { vr = false }],
+      ['a hidden page', () => { hidden = true }, () => { hidden = false }],
+    ]
+    let t = 0
+    for (const [, hold, release] of held) {
+      hold()
+      for (const end = t + 2; t < end; t += 1 / 60) {
+        h.atlas.at(t)
+        h.frames.tick()
+      }
+      release()
+      // A jump back to playing, which is not played time either.
       h.frames.tick()
     }
     expect(h.stream.readsAtAnimationFrame).toBe(false)
-    expect(h.offer).not.toHaveBeenCalled()
+    expect(h.stream.diagnostics().silentS).toBe(0)
   })
 
-  it('measures the silence again after a seek lands', async () => {
+  it('does not count a seek’s jump as silence, and carries the silence across it', async () => {
     const h = await playing()
-    playTo(h, 0, 0.4)
-    // The atlas jumps ahead and lands: the media time it skipped was not
-    // played without a callback.
+    playTo(h, 0, 0.3)
+    // The atlas jumps ahead and lands.
     h.atlas.currentTime = 2
+    h.frames.tick()
     h.atlas.land()
-    h.atlas.paused = false
-    h.offer.mockClear()
-    playTo(h, 2, 2.4)
+    playTo(h, 2, 2.1)
     expect(h.stream.readsAtAnimationFrame).toBe(false)
+    playTo(h, 2.1 + 1 / 60, 2.3)
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
   })
 
   it('stops reading once disposed', async () => {
