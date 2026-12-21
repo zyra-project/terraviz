@@ -1996,6 +1996,25 @@ Desktop played it.
   the picture from before the seek under the new index, which `F = 1`
   cannot catch; paused assembly drew on the iPhone, so it is rare if
   real.
+- **The second iPhone run: it plays.** The maintainer ran ba111a5's
+  preview on the same iPhone (21 December 2026, 21:32Z) and the volume
+  moved. Two screenshots while playing read reads "animation frame
+  (WebKit)", no callbacks while following, offers and completed
+  timesteps 5.4 and 6.0 a second (every atlas frame at 5 fps), the
+  picture new in 6 of 7 and 4 of 7 looks, the timestep shown one behind
+  the clock's (the read's wait, about 0.1 s), seeks at 0.02 to 0.05 s,
+  no stall, no failure. In one run the load callback fired, in the
+  other it timed out, and the volume moved in both, so what fixed it on
+  that iPhone is reading with no callback pending, which favors the
+  first reading above over the second there; the load callback stays as
+  cheap insurance for a player that is not decoding frames itself (an
+  older iPhone), unmeasured. Open: the page drew at 18.1 and 29.0
+  animation frames a second while playing, against 59.5 with the clock
+  paused on the old path. Part of that is the readout's own picture
+  draw (a 4K conversion twice a second, synchronous through the GPU
+  process) and part is the atlas's software upload (`RED`, five 4K
+  frames a second); the two are not separated, and the phone's frame
+  rate belongs to 4f's device step-tier gate.
 - **hls.js 1.6.19.** It carries a workaround (hls.js #7984) for an
   iOS and macOS 27 regression in `ManagedMediaSource`: after
   `endstreaming`, a seek outside the buffered range never fires
