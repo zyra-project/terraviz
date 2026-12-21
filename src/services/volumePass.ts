@@ -57,7 +57,7 @@
  * whose "camera" would put rays through a sphere that is not there.
  */
 
-import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
+import { buildColorScaleLut, COLOR_SCALE_LUT_SIZE, readCode, type ColorScale } from '../types/color-scale'
 import { buildLevelLut, surfaceLayer, volumeTopM, type VolumeLayout } from '../types/volume-layout'
 import type { ProbeReading } from './datasetProbe'
 import { saveVolumeGlState, VOLUME_READ_MARGIN, VolumeAtlas, type AssemblyDecision, type VolumeFrameSource } from './volumeAtlas'
@@ -333,12 +333,10 @@ export function pickVolumeAlong(
     ...texelCentreLatLon(layout.box, texels.width, texels.height, voxel.col, voxel.row),
     heightM: layout.levels[voxel.level].heightM,
     approximate: layout.heightSource === 'standard-atmosphere',
-    reading: {
-      value: lumaToValue(voxel.code, scale),
-      units: scale.units,
-      noData: isTransparentLuma(voxel.code, scale),
-      quantisationStep: (scale.vmax - scale.vmin) / 255,
-    },
+    ...(layout.nearSurface ? { nearSurface: layout.nearSurface } : {}),
+    // The 2D probe's rules (`readCode`), so the strip words a voxel as it
+    // words a pixel.
+    reading: { ...readCode(voxel.code, scale), units: scale.units },
   }
 }
 
@@ -354,6 +352,10 @@ export interface VolumePick {
   heightM: number
   /** The heights came from a standard atmosphere, so are approximate. */
   approximate: boolean
+  /** How the pipeline filled the gap between the ground and the source's
+   *  lowest real level (`VolumeLayout.nearSurface`): `'held'` means the
+   *  level at the ground repeats that lowest level's value. */
+  nearSurface?: 'field' | 'held'
   /** The code as the 2D probe reads one: value, units, and whether it is
    *  in the no-data band. */
   reading: ProbeReading

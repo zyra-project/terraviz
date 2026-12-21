@@ -1451,6 +1451,7 @@ class InteractiveSphere {
       onTilt: (tilted) => renderer.setTilted(tilted),
       returnFocus: () => this.volumeChips.get(slot) ?? null,
       terrain: () => this.volumeTerrain(slot),
+      approximate: volumeHeights(volume.spec.layout).approximate,
     })
   }
 
@@ -2707,6 +2708,7 @@ class InteractiveSphere {
               opaque: extinction !== 'palette',
             }),
             extinction,
+            volume.spec.layout.nearSurface,
           ))
           if (volume.stream) {
             // A published volume's dataset is its companion, hidden under

@@ -353,11 +353,11 @@ function drawCanvas(
   if (readout) {
     ctx.fillStyle = '#4da6ff' // --color-accent
     ctx.font = '500 40px ui-monospace, SFMono-Regular, Menlo, monospace'
-    let value = readout
-    while (ctx.measureText(value).width > titleMaxWidth && value.length > 4) {
-      value = value.slice(0, -2) + '…'
-    }
-    ctx.fillText(value, titleCenterX, h / 2 + 30)
+    // Narrowed rather than cut, as the volume strip's lines are: the end
+    // of a reading is its units, or its "or no data". About fourteen
+    // characters fit unnarrowed, so the reading comes compact
+    // (`formatProbeReading`) and only the rare long one is squeezed.
+    ctx.fillText(readout, titleCenterX, h / 2 + 30, titleMaxWidth)
   } else if (notice) {
     // Same slot as the readout, in the warning colour and the title's
     // proportional face — it's prose, not a number.

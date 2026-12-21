@@ -11,7 +11,8 @@
  * `docs/DATA_ENCODED_VIDEO_PLAN.md`.
  *
  * A data-encoded dataset ships frames whose luma *is* the normalised
- * value: black is `vmin` (and no data), white is `vmax`. Nothing in
+ * value: black is `vmin` (and no data, unless `dataMinLuma` reserves a
+ * band of codes for it), white is `vmax`. Nothing in
  * the frame says what that means, so the row carries this alongside —
  * the palette to colour it with, the range to scale it by, and the
  * units to report it in.
@@ -55,8 +56,11 @@ export interface ColorScale {
   /**
    * Normalised width at the bottom of the range that is forced fully
    * transparent. The published smoke pipeline uses 12/256 ≈ 0.047:
-   * values that low are indistinguishable from "nothing measured here"
-   * and drawing them produces a haze over the whole globe.
+   * values that low look like "nothing here" on the globe, and drawing
+   * them produces a haze over the whole globe. They are still data
+   * (the readout says "less than" the first value drawn), except that
+   * with no `dataMinLuma` code 0 is also where the encoder writes no
+   * data (`readCode`).
    */
   transparentRange?: number
   /**
@@ -176,9 +180,9 @@ export function parseColorScale(input: unknown): ColorScale | null {
 export function buildColorScaleLut(scale: ColorScale): Uint8Array {
   const lut = new Uint8Array(COLOR_SCALE_LUT_SIZE * 4)
   const { stops } = scale
-  // Below `transparentRange` nothing was measured; force alpha to 0
-  // rather than trusting the palette's own low end, which frequently
-  // ramps up from a small but non-zero alpha.
+  // Below `transparentRange` the values are too faint to be worth
+  // drawing; force alpha to 0 rather than trusting the palette's own
+  // low end, which frequently ramps up from a small but non-zero alpha.
   const cutoff = scale.transparentRange ?? 0
   const lo = scale.dataMinLuma ?? 0
   const top = COLOR_SCALE_LUT_SIZE - 1
@@ -232,12 +236,136 @@ export function lumaToValue(luma: number, scale: ColorScale): number {
   return scale.vmin + ((luma - lo) / (255 - lo)) * (scale.vmax - scale.vmin)
 }
 
-/** Whether a sampled luma falls in the region the palette declares to
- *  be "nothing measured here". `dataMinLuma` wins when set: it is the
- *  stronger claim of the two, and the parser has already established
- *  that a `transparentRange` alongside it agrees. */
+/** Whether a sampled luma falls in the region the palette draws as
+ *  nothing: the declared no-data band, or the transparent band, data
+ *  too faint to draw (`readCode` tells the readout which). `dataMinLuma`
+ *  wins when set: it is the stronger claim of the two, and the parser
+ *  has already established that a `transparentRange` alongside it
+ *  agrees. */
 export function isTransparentLuma(luma: number, scale: ColorScale): boolean {
   if (scale.dataMinLuma !== undefined) return luma < scale.dataMinLuma
   const cutoff = scale.transparentRange ?? 0
   return luma / 255 < cutoff
+}
+
+/**
+ * One code's worth of value: the finest difference the transport
+ * carries. The data spans the codes from `dataMinLuma` to 255, so a
+ * declared no-data band leaves `255 − dataMinLuma` steps for the scale,
+ * not 255. Positive whichever way the scale runs.
+ */
+export function quantisationStep(scale: ColorScale): number {
+  const lo = scale.dataMinLuma ?? 0
+  return Math.abs(scale.vmax - scale.vmin) / (255 - lo)
+}
+
+/** What one code says beyond its value (`readCode`). */
+export interface CodeReading {
+  /** The code's value (`lumaToValue`). Meaningless while `noData`. */
+  value: number
+  /** Not drawn as a value: in the declared no-data band, or, with none
+   *  declared, under the palette's transparent band (`isTransparentLuma`). */
+  noData: boolean
+  /**
+   * Under the transparent band with no no-data band declared: data too
+   * faint to draw, not absence (`transparentRange`), every value of it
+   * on the far side of `bound` from what is drawn. `bound` is the value
+   * of the first code drawn; `side` is `'below'` unless the scale runs
+   * from a higher `vmin` down to a lower `vmax`.
+   */
+  faint?: { bound: number; side: 'below' | 'above' }
+  /**
+   * The code at an end of the scale, which also holds every value past
+   * that end, since the encoder clips rather than wraps: the value is a
+   * floor (`'atLeast'`) or a ceiling (`'atMost'`), not a measurement.
+   * Which floor or ceiling is `clippedBound`'s, half a step inside the
+   * end, not the end's own value.
+   * Exact codes only: video compression can move a clipped code by one
+   * or two, so a saturated value can also read as a plain one.
+   * Never set for a `vmin` of exactly 0 at the low end of a rising scale:
+   * that is taken as the quantity's own floor (an amount, as every
+   * scale published so far is and a volume's scale must be), where "at
+   * most 0" would only confuse. A signed field whose scale starts at 0
+   * would lose its "at most"; such a pipeline should declare
+   * `dataMinLuma` and a `vmin` below 0, or this rule needs a field.
+   */
+  clipped?: 'atLeast' | 'atMost'
+  /**
+   * Code 0 with no no-data band (`dataMinLuma` absent or 0): the encoder
+   * writes no data (NaN, or outside the model's domain) as code 0, so
+   * there it cannot be told from the lowest value, and the readout says
+   * "or no data". Set with `faint` or `clipped` or alone. A band of 0 is
+   * no band: `encode-geotiff-sequence` accepts `--data-min-luma 0` and
+   * still writes NaN as 0, beside `vmin`. Only a band of 1 or more says
+   * where absence is.
+   */
+  mayBeNoData?: true
+  /** `quantisationStep(scale)`. */
+  quantisationStep: number
+}
+
+/** The first code the transparent band leaves drawn: the lowest that
+ *  `isTransparentLuma` (with no no-data band) does not hide. Found by
+ *  that same test, `code / 255 < cutoff`, rather than by
+ *  `ceil(cutoff * 255)`, so the bound and the drawing cannot disagree
+ *  over a rounding error in floating point. */
+function firstDrawnCode(cutoff: number): number {
+  let code = Math.max(0, Math.floor(cutoff * 255) - 1)
+  while (code < 255 && code / 255 < cutoff) code++
+  return code
+}
+
+/**
+ * What a sampled code says, for a readout: its value, whether it is
+ * drawn, and where it is not, whether it is absence or data too faint
+ * to draw; whether it is clipped at an end of the scale; whether it can
+ * be no data as well (code 0 with no band); and one code's
+ * worth of value. Shared by the 2D probe and the volume's, so the two
+ * never word the same code differently.
+ */
+export function readCode(luma: number, scale: ColorScale): CodeReading {
+  const rising = scale.vmax > scale.vmin
+  const reading: CodeReading = {
+    value: lumaToValue(luma, scale),
+    noData: isTransparentLuma(luma, scale),
+    quantisationStep: quantisationStep(scale),
+  }
+  if ((scale.dataMinLuma ?? 0) === 0 && luma <= 0) reading.mayBeNoData = true
+  if (reading.noData) {
+    // A declared no-data band is absence; a transparent band alone is
+    // data the palette leaves undrawn, codes 1 and up certainly, code 0
+    // as well as no data (`mayBeNoData`).
+    if (scale.dataMinLuma === undefined && scale.transparentRange !== undefined) {
+      reading.faint = {
+        bound: lumaToValue(firstDrawnCode(scale.transparentRange), scale),
+        side: rising ? 'below' : 'above',
+      }
+    }
+    return reading
+  }
+  if (luma >= 255) reading.clipped = rising ? 'atLeast' : 'atMost'
+  else if (luma <= (scale.dataMinLuma ?? 0) && !(rising && scale.vmin === 0)) {
+    reading.clipped = rising ? 'atMost' : 'atLeast'
+  }
+  return reading
+}
+
+/**
+ * The floor (`'atLeast'`) or ceiling (`'atMost'`) a clipped reading
+ * stands for, or `undefined` for one that is not clipped. Not the end's
+ * own value: both writers round to the nearest code
+ * (`encode-geotiff-sequence`'s `Math.round`, zyra's `luma_writer`'s
+ * `np.rint`), so an end code also holds the values within half a step
+ * inside its end, and 99.9 on a 0 to 100 scale is written as 255. "At
+ * least 100" would be false there; "at least 99.8" is true. The bound is
+ * half a step inside on either end and either direction of scale, since
+ * `quantisationStep` is positive and `value` already sits at the end.
+ * A writer that does not round to nearest needs up to a whole step at
+ * one end. Exact for the code the writer wrote: video compression moves
+ * a code by about one on top of that, as it does every reading.
+ */
+export function clippedBound(reading: CodeReading): number | undefined {
+  if (reading.clipped === 'atLeast') return reading.value - reading.quantisationStep / 2
+  if (reading.clipped === 'atMost') return reading.value + reading.quantisationStep / 2
+  return undefined
 }

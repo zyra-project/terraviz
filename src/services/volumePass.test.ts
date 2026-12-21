@@ -394,6 +394,20 @@ describe('the readout', () => {
     expect((own as { approximate: boolean }).approximate).toBe(false)
   })
 
+  it('carries how the gap under the lowest real level was filled, and reads a code as the 2D probe does', () => {
+    const rays = overhead(37, -97, 0.3)
+    const held: VolumeLayout = { ...layout(), nearSurface: 'held' }
+    const top = pickVolumeRay(rays, 0, 0, volumeOf(held), DEFAULT_VOLUME_VIEW, reader(held, level => (level === 6 ? 255 : 0)).read)
+    const p = top as Exclude<typeof top, 'unread' | null>
+    expect(p.nearSurface).toBe('held')
+    // The top code holds vmax and everything above it.
+    expect(p.reading).toMatchObject({ value: 100, units: 'ug m-3', noData: false, clipped: 'atLeast' })
+    expect(p.reading.quantisationStep).toBeCloseTo(100 / 255, 12)
+    // A layout that does not say leaves it unsaid.
+    const plain = pickVolumeRay(rays, 0, 0, volumeOf(layout()), DEFAULT_VOLUME_VIEW, reader(layout(), level => (level === 6 ? 220 : 0)).read)
+    expect(plain).not.toHaveProperty('nearSurface')
+  })
+
   describe('along a ray: the VR controller (Phase 3d)', () => {
     const field = (level: number) => (level === 6 ? 220 : 0)
 

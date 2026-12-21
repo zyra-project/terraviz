@@ -224,7 +224,7 @@ describe('dataset form: the 3D volume section', () => {
     }))
     openVolume(root)
     expect(root.querySelector('#dataset-volume-color-scale-status')?.textContent).not.toMatch(/no units/)
-    expect(readiness(root)['3D volume colour scale']).toBe(true)
+    expect(readiness(root)['3D volume color scale']).toBe(true)
   })
 
   it('names what the dataset must change to carry the volume', async () => {

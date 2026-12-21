@@ -12,10 +12,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildColorScaleLut,
+  clippedBound,
   COLOR_SCALE_LUT_SIZE,
   isTransparentLuma,
   lumaToValue,
   parseColorScale,
+  quantisationStep,
+  readCode,
   type ColorScale,
 } from './color-scale'
 
@@ -262,4 +265,191 @@ describe('dataMinLuma', () => {
     expect(lut[mid * 4]).toBeGreaterThan(130)
     expect(lut[mid * 4]).toBeLessThan(136)
   })
+})
+
+describe('quantisationStep', () => {
+  it('is one code of the scale, positive whichever way the scale runs', () => {
+    expect(quantisationStep(parseColorScale(VALID) as ColorScale)).toBeCloseTo(100 / 255, 12)
+    expect(quantisationStep(parseColorScale({ ...VALID, vmin: 100, vmax: 0 }) as ColorScale)).toBeCloseTo(100 / 255, 12)
+  })
+
+  it('shares the scale among the codes a no-data band leaves', () => {
+    // Codes 12..255 carry vmin..vmax: 243 steps, not 255, so a step
+    // taken over 255 would let the formatter print a digit too many.
+    expect(quantisationStep(parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale)).toBeCloseTo(100 / 243, 12)
+  })
+})
+
+/**
+ * `readCode` — what one code says beyond its value. The readout words
+ * it, so these pin which codes are absence, which are data too faint to
+ * draw, and which are clipped, since each would otherwise print as a
+ * plain number that looks like a measurement.
+ */
+describe('readCode', () => {
+  const SIGNED = parseColorScale({ ...VALID, vmin: -10, vmax: 30 }) as ColorScale
+
+  it('reads a code inside the scale as its value, with nothing more to say', () => {
+    const r = readCode(128, SIGNED)
+    expect(r.value).toBe(lumaToValue(128, SIGNED))
+    expect(r.noData).toBe(false)
+    expect(r.faint).toBeUndefined()
+    expect(r.clipped).toBeUndefined()
+    expect(r.quantisationStep).toBeCloseTo(40 / 255, 12)
+  })
+
+  it('says the top code is a floor, since the encoder puts every value above vmax there', () => {
+    expect(readCode(255, SIGNED).clipped).toBe('atLeast')
+    expect(readCode(254, SIGNED).clipped).toBeUndefined()
+  })
+
+  it('says the bottom code is a ceiling when vmin is not the quantity\u2019s own floor', () => {
+    expect(readCode(0, SIGNED).clipped).toBe('atMost')
+    expect(readCode(1, SIGNED).clipped).toBeUndefined()
+  })
+
+  it('does not call a vmin of zero on a rising scale "at most"', () => {
+    // An amount cannot go below zero, so code 0 holds zero itself, not
+    // zero and everything under it.
+    expect(readCode(0, parseColorScale(VALID) as ColorScale).clipped).toBeUndefined()
+    expect(readCode(255, parseColorScale(VALID) as ColorScale).clipped).toBe('atLeast')
+  })
+
+  it('turns both ends over on a scale that runs from a higher vmin down', () => {
+    const falling = parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale
+    expect(falling).not.toBeNull()
+    expect(readCode(255, falling)).toMatchObject({ value: -10, clipped: 'atMost' })
+    expect(readCode(0, falling)).toMatchObject({ value: 30, clipped: 'atLeast' })
+    // Zero is only a floor at the low end of a rising scale.
+    const toZero = parseColorScale({ ...VALID, vmin: 100, vmax: 0 }) as ColorScale
+    expect(readCode(255, toZero).clipped).toBe('atMost')
+  })
+
+  it('reads a code under the transparent band alone as data too faint to draw, bounded by the first code drawn', () => {
+    const scale = parseColorScale({ ...VALID, transparentRange: 12 / 256 }) as ColorScale
+    const r = readCode(3, scale)
+    expect(r.noData).toBe(true)
+    // 12/256 hides codes 0..11, so 12 is the first drawn.
+    expect(r.faint).toEqual({ bound: lumaToValue(12, scale), side: 'below' })
+    // Not clipped: it is not drawn as a value at all.
+    expect(r.clipped).toBeUndefined()
+    expect(readCode(12, scale).faint).toBeUndefined()
+    expect(readCode(12, scale).noData).toBe(false)
+  })
+
+  it('bounds the faint band at the code isTransparentLuma first leaves drawn, for any cutoff', () => {
+    // The bound is found by the drawing's own test, so the two agree
+    // whatever the cutoff, a whole code (51/255) or between codes.
+    for (const cutoff of [12 / 256, 0.2, 0.1, 0.3, 1 / 255, 51 / 255, 0.7, 1e-9]) {
+      const scale = parseColorScale({ ...VALID, transparentRange: cutoff }) as ColorScale
+      let first = 0
+      while (isTransparentLuma(first, scale)) first++
+      expect(readCode(0, scale).faint?.bound, `cutoff ${cutoff}`).toBe(lumaToValue(first, scale))
+    }
+  })
+
+  it('puts the faint band above what is drawn on a falling scale', () => {
+    const falling = parseColorScale({ ...VALID, vmin: 100, vmax: 0, transparentRange: 12 / 256 }) as ColorScale
+    expect(readCode(0, falling).faint?.side).toBe('above')
+  })
+
+  it('says code 0 may be no data unless a band of 1 or more says where absence is', () => {
+    // The encoder writes NaN and out-of-domain cells as code 0, so with
+    // no dataMinLuma code 0 is both the lowest value and absence.
+    const faint = parseColorScale({ ...VALID, transparentRange: 12 / 256 }) as ColorScale
+    expect(readCode(0, faint)).toMatchObject({ noData: true, mayBeNoData: true })
+    expect(readCode(0, faint).faint).toBeDefined()
+    expect(readCode(1, faint).mayBeNoData).toBeUndefined()
+    expect(readCode(0, SIGNED)).toMatchObject({ clipped: 'atMost', mayBeNoData: true })
+    expect(readCode(0, parseColorScale(VALID) as ColorScale)).toMatchObject({ value: 0, mayBeNoData: true })
+    expect(readCode(0, parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale)).toMatchObject({ clipped: 'atLeast', mayBeNoData: true })
+    // A band of 0 is no band: the encoder accepts --data-min-luma 0 and
+    // still writes NaN as 0, beside vmin. A band of 1 or more says where
+    // absence is.
+    expect(readCode(0, parseColorScale({ ...VALID, dataMinLuma: 0 }) as ColorScale).mayBeNoData).toBe(true)
+    expect(readCode(0, parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale).mayBeNoData).toBeUndefined()
+    expect(readCode(0, parseColorScale({ ...VALID, dataMinLuma: 1 }) as ColorScale).mayBeNoData).toBeUndefined()
+    expect(readCode(255, faint).mayBeNoData).toBeUndefined()
+  })
+
+  it('reads the declared no-data band as absence, not as faint data', () => {
+    const scale = parseColorScale({ ...VALID, vmin: -10, vmax: 30, dataMinLuma: 12, transparentRange: 12 / 256 }) as ColorScale
+    const r = readCode(3, scale)
+    expect(r.noData).toBe(true)
+    expect(r.faint).toBeUndefined()
+    expect(r.quantisationStep).toBeCloseTo(40 / 243, 12)
+    // The first data code holds vmin, and everything under it.
+    expect(readCode(12, scale)).toMatchObject({ value: -10, noData: false, clipped: 'atMost' })
+    const amount = parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale
+    expect(readCode(12, amount).clipped).toBeUndefined()
+  })
+})
+
+/**
+ * `clippedBound` — the floor or ceiling a clipped end stands for. The
+ * writers round to the nearest code, so an end code also holds values
+ * up to half a step inside its end: "at least vmax" there would be false
+ * for them. These encode values near both ends with each writer's own
+ * forward map and check the bound holds for every value an end code
+ * received.
+ */
+describe('clippedBound', () => {
+  /** zyra's `luma_writer` rounds with `np.rint`, half to even. */
+  const halfEven = (x: number) => {
+    const r = Math.round(x)
+    return x - Math.floor(x) === 0.5 && r % 2 !== 0 ? r - 1 : r
+  }
+  /** The writers' forward map, copied: `encode-geotiff-sequence`'s
+   *  `mapToLuma` (`Math.round`; not exported, since the script runs its
+   *  CLI on import) and zyra's (`np.rint` on the clipped fraction). */
+  const encode = (v: number, scale: ColorScale, round: (x: number) => number) => {
+    const lo = scale.dataMinLuma ?? 0
+    const t = (v - scale.vmin) / (scale.vmax - scale.vmin)
+    return t <= 0 ? lo : t >= 1 ? 255 : round(lo + t * (255 - lo))
+  }
+  const scales: Array<[string, ColorScale]> = [
+    ['0 to 100', parseColorScale(VALID) as ColorScale],
+    ['-10 to 30', parseColorScale({ ...VALID, vmin: -10, vmax: 30 }) as ColorScale],
+    ['-10 to 30, band 12', parseColorScale({ ...VALID, vmin: -10, vmax: 30, dataMinLuma: 12 }) as ColorScale],
+    ['30 down to -10', parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale],
+    ['1100 down to 1000, band 8', parseColorScale({ ...VALID, vmin: 1100, vmax: 1000, dataMinLuma: 8 }) as ColorScale],
+  ]
+
+  it('is undefined for a reading that is not clipped', () => {
+    expect(clippedBound(readCode(128, scales[1][1]))).toBeUndefined()
+  })
+
+  it('sits half a step inside the end, on either end and either direction of scale', () => {
+    const signed = scales[1][1]
+    expect(clippedBound(readCode(255, signed))).toBeCloseTo(30 - 20 / 255, 12)
+    expect(clippedBound(readCode(0, signed))).toBeCloseTo(-10 + 20 / 255, 12)
+    const falling = scales[3][1]
+    expect(clippedBound(readCode(255, falling))).toBeCloseTo(-10 + 20 / 255, 12)
+    expect(clippedBound(readCode(0, falling))).toBeCloseTo(30 - 20 / 255, 12)
+  })
+
+  for (const [name, scale] of scales) {
+    for (const [writer, round] of [['Math.round', Math.round], ['np.rint', halfEven]] as const) {
+      it(`holds for every value the ${writer} writer puts in an end code (${name})`, () => {
+        const step = quantisationStep(scale)
+        let insideEnd = 0
+        for (const end of [scale.vmin, scale.vmax]) {
+          for (let k = -40; k <= 40; k++) {
+            const v = end + (k * step) / 20
+            const reading = readCode(encode(v, scale, round), scale)
+            const bound = clippedBound(reading)
+            if (bound === undefined) continue
+            const slack = 1e-9 * Math.max(1, Math.abs(v))
+            if (reading.clipped === 'atLeast') expect(v).toBeGreaterThanOrEqual(bound - slack)
+            else expect(v).toBeLessThanOrEqual(bound + slack)
+            // A value the end's own number would have misstated.
+            if (reading.clipped === 'atLeast' ? v < reading.value : v > reading.value) insideEnd++
+          }
+        }
+        // Not vacuous: the writer does round values from inside the end
+        // into it, which "at least vmax" would have got wrong.
+        expect(insideEnd).toBeGreaterThan(0)
+      })
+    }
+  }
 })
