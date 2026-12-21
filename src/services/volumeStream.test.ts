@@ -1010,21 +1010,29 @@ describe('VolumeStream: handing frames over', () => {
   })
 
   /** The playback loop's restart (`playbackController`): a pause at
-   *  the end, a seek to the start, and play again. */
-  function loopClock(clock: FakeVideo): void {
+   *  the end, then a seek to the start and `play()` in one task, so every
+   *  event after the pause finds the clock playing. Engines queue
+   *  `seeking` before or after `play` and `playing`. */
+  function loopClock(clock: FakeVideo, order: 'seeking-first' | 'play-first' = 'seeking-first'): void {
     clock.paused = true
     clock.fire('pause')
     clock.at(0)
     clock.seeking = true
-    clock.fire('seeking')
+    clock.paused = false
+    if (order === 'play-first') {
+      clock.fire('play')
+      clock.fire('playing')
+      clock.fire('seeking')
+    } else {
+      clock.fire('seeking')
+      clock.fire('play')
+    }
     clock.seeking = false
     clock.fire('seeked')
-    clock.paused = false
-    clock.fire('play')
-    clock.fire('playing')
+    if (order === 'seeking-first') clock.fire('playing')
   }
 
-  it('counts a frozen volume across a short clock’s loops, and calls it stalled', async () => {
+  it.each(['seeking-first', 'play-first'] as const)('counts a frozen volume across a short clock’s loops, and calls it stalled (%s)', async (order) => {
     const clock = playingClock(0)
     clock.duration = 3.6
     const h = harness({ clock, heldCopies: 6 })
@@ -1040,7 +1048,7 @@ describe('VolumeStream: handing frames over', () => {
       h.clock.fire('timeupdate')
     }
     expect(h.failures).toEqual([])
-    loopClock(h.clock)
+    loopClock(h.clock, order)
     let t = 0.05
     for (; t < 3.55; t += 0.05) {
       h.clock.at(t)
@@ -1052,6 +1060,31 @@ describe('VolumeStream: handing frames over', () => {
     // more after the second pass's own timestep 0: about 0.9 s in.
     expect(t).toBeGreaterThan(0.8)
     expect(t).toBeLessThan(1.05)
+  })
+
+  it('still starts the count again at a scrub of the playing clock, after a pause that was not at the end', async () => {
+    const clock = playingClock(0)
+    clock.duration = 3.6
+    const h = harness({ clock, heldCopies: 6 })
+    h.atlas.at(0)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.land()
+    h.atlas.frame(0)
+    h.ms.now = 5000
+    for (let t = 0.05; t < 1.5; t += 0.05) {
+      h.clock.at(t)
+      h.clock.fire('timeupdate')
+    }
+    expect(h.stream.diagnostics().stalledS).toBeGreaterThan(1)
+    // Paused mid-clip and played again, then scrubbed while playing.
+    h.clock.paused = true
+    h.clock.fire('pause')
+    h.clock.paused = false
+    h.clock.fire('play')
+    h.clock.fire('playing')
+    h.clock.currentTime = 2
+    h.clock.fire('seeking')
+    expect(h.stream.diagnostics().stalledS).toBe(0)
   })
 
   it('is not cleared by the clock passing the timestep the globe is stuck on', async () => {
@@ -1082,7 +1115,7 @@ describe('VolumeStream: handing frames over', () => {
     expect(t).toBeLessThan(2.85)
   })
 
-  it('never calls a healthy short clip stalled over its loops, though its seeks grow costly', async () => {
+  it.each(['seeking-first', 'play-first'] as const)('never calls a healthy short clip stalled over its loops, though its seeks grow costly (%s)', async (order) => {
     const clock = playingClock(0)
     clock.duration = 3.6
     const h = harness({ clock, heldCopies: 6 })
@@ -1116,7 +1149,7 @@ describe('VolumeStream: handing frames over', () => {
         }
         if (Math.round(t / dt) % 8 === 0) h.clock.fire('timeupdate')
       }
-      loopClock(h.clock)
+      loopClock(h.clock, order)
       // Seeks cost more after the first loop, as a phone's may.
       cost = 0.8
     }
@@ -1604,12 +1637,12 @@ describe('VolumeStream: healthy playback, simulated', () => {
         if (!clock.paused) clock.fire('playing')
       } else if (loopAt !== null && h.ms.now >= loopAt) {
         loopAt = null
+        // A seek and `play()` in one task: the events find it playing,
+        // and it lands (and fires `playing`) once the seek has cost.
         clock.currentTime = 0
-        clock.fire('seeking')
-        clock.land()
         clock.paused = false
+        clock.fire('seeking')
         clock.fire('play')
-        clock.fire('playing')
       } else if (!clock.paused && !clock.seeking) {
         const t = clock.currentTime + dt * clock.playbackRate
         if (t >= clock.duration - 1 / 30) {

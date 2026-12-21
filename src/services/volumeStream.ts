@@ -120,7 +120,8 @@
  * clock short of data clear it only if the globe has completed some
  * timestep since it began: a volume that has shown nothing new
  * carries its count across them, the clock's loop included (a pause at
- * the end and a seek while paused), so a volume whose seeks hang on a
+ * the end, then a seek to the start that arrives with the clock already
+ * playing, told by that pause), so a volume whose seeks hang on a
  * clock shorter than the limit (HRRR's eighteen hours at five a second
  * last 3.6 s) still reaches it, where a volume still catching up from
  * a costly seek starts again with the loop. The clock passing the
@@ -716,6 +717,9 @@ export class VolumeStream {
   private stallAt: number | null = null
   /** Whether the globe has completed any timestep since the count began. */
   private progressed = false
+  /** The clock last paused in its last timestep, where the playback loop
+   *  pauses before it seeks to the start and plays again. */
+  private pausedAtEnd = false
   private loadTimer: ReturnType<typeof setTimeout> | null = null
   private endLoad: (() => void) | null = null
   private readonly F: number
@@ -1004,24 +1008,34 @@ export class VolumeStream {
         video.pause()
         this.cancelFrame()
         this.clockJumped()
+        this.pausedAtEnd = this.inLastStep()
         this.settlePaused()
         return
-      case 'seeking':
+      case 'seeking': {
         // A playing clock's seek lands somewhere the atlas must seek to
         // as well; hold it still until then rather than let it run on.
         // That seek lands behind by its cost and catches up from there,
-        // so a scrub starts the stall count again; a paused clock's (the
-        // loop's seek to its start) carries it, as its pause did.
+        // so a scrub starts the stall count again; a paused clock's
+        // carries it, as its pause did, and so does the playback loop's
+        // restart. That one (`playbackController`) pauses in the last
+        // timestep, then seeks to the start and calls `play()` in one
+        // task, so this event arrives with the clock already playing,
+        // before or after `play` and `playing` by engine: it is told by
+        // the pause at the end, not by the clock's state now.
+        const restart = this.pausedAtEnd
+        this.pausedAtEnd = false
         if (clock.paused) {
           this.clockJumped()
           this.settlePaused()
         } else {
-          this.clearStall()
+          if (restart) this.clockJumped()
+          else this.clearStall()
           this.mustSeek = true
           this.endStepping()
           video.pause()
         }
         return
+      }
       case 'waiting':
         // The clock is starving: the atlas waits with it rather than run
         // on. (A paused element still fills its buffer; this does not
@@ -1388,6 +1402,13 @@ export class VolumeStream {
     this.progressed = false
   }
 
+  /** Whether the clock stands in its last timestep (or past it). */
+  private inLastStep(): boolean {
+    const { clock } = this.options
+    const stepS = (this.F * this.H) / DATA_VIDEO_OUTPUT_FPS
+    return Number.isFinite(clock.duration) && clock.duration - clock.currentTime <= stepS
+  }
+
   /** The clock was paused, waited, or was held (a hidden page, a VR
    *  session, a clock short of data, its own seek under way): its next
    *  position is not played time. The count starts again if the globe
@@ -1395,6 +1416,7 @@ export class VolumeStream {
    *  shown nothing new carries it on, so one whose seeks hang is called
    *  stalled even on a clock that loops sooner than the limit. */
   private clockJumped(): void {
+
     if (this.progressed) this.clearStall()
     else this.stallAt = null
   }

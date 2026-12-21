@@ -1872,7 +1872,10 @@ Desktop played it.
   called smooth playback stalled after 10 to 70 s). The clock's pause, a
   wait for data and a held atlas clear it on the same condition, so a
   volume that shows nothing new carries it across the loop (a pause at
-  the end, then a seek while paused) and is called stalled within about
+  the end, then a seek to the start; `playbackController` calls `play()`
+  in the same task, so that seek's event finds the clock playing and is
+  told from a scrub by the pause in the last timestep, which Copilot
+  caught after the first iPhone fix) and is called stalled within about
   two loops, and the clock passing the timestep the globe is stuck on
   clears nothing. A seek of the playing clock (a scrub) and the page
   showing again start it again: each forces the atlas to seek, which

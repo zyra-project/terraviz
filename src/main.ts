@@ -3896,10 +3896,16 @@ class InteractiveSphere {
     if (newCount < oldCount) {
       // Tear down slots that are being removed
       for (let i = newCount; i < oldCount; i++) {
-        // The renderer goes with the panel; the atlas would not.
-        this.armedVolumes.get(i)?.stream.dispose()
+        // The renderer goes with the panel; the atlas would not. The
+        // readout keeps its last reading of a stream that goes, as
+        // `dropDatasetVolume` has it do.
+        const armed = this.armedVolumes.get(i)
+        if (armed) this.volumeDebug?.unwatch(armed.stream)
+        armed?.stream.dispose()
         this.armedVolumes.delete(i)
-        this.panelVolumes.get(i)?.stream?.dispose()
+        const shown = this.panelVolumes.get(i)?.stream
+        if (shown) this.volumeDebug?.unwatch(shown)
+        shown?.dispose()
         this.panelVolumes.delete(i)
         this.volumeChips.delete(i)
         if (this.volumeControlsSlot === i) {
