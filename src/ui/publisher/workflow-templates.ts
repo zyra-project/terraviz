@@ -100,11 +100,16 @@ function hrrrList(item: (hour: number) => string): string {
 }
 
 /**
- * The palette both halves draw with: the node's smoke palette
+ * The colors both halves draw with: the node's smoke palette
  * (`public/assets/palettes/smoke-organic-matter.json`), inline so the
- * stored pipeline carries it. On the volume, whose opacity follows the
- * value, its alpha is only a gate: the transparent band (the lowest 12
- * codes, under about 5 µg m-3) stays clear air.
+ * stored pipeline carries it. The same color is a different amount on
+ * each (a column total in mg m-2, a concentration in µg m-3), so each
+ * is read by its own legend, and the alpha works differently:
+ *
+ * - on the 2D map it is the opacity: columns under about 16.5 mg m-2
+ *   are not drawn, and the blend fades them in up to about 81 mg m-2;
+ * - on the volume, whose opacity follows the value, it is only a gate:
+ *   data codes under about 5 µg m-3 stay clear air.
  */
 const HRRR_SMOKE_PALETTE =
   '{"type":"continuous","base":"YlOrBr","transparent_range":12,"blend_range":48,"overall_alpha":0.95}'
@@ -121,15 +126,22 @@ const HRRR_SMOKE_PALETTE =
  *   makes the one lossy encode (see the RRFS assets in the
  *   terraviz-data-video skill). Its scale is 0 to 350 mg m-2 (the
  *   maintainer, 2026-12-21: the fire-season p99.9 was 325), written in
- *   kg m-2 because zyra's heatmap cannot rescale units yet; it moves to
- *   mg m-2 once heatmap has `--scale-factor`.
+ *   HRRR's kg m-2 because zyra's heatmap does not rescale units; viewers
+ *   still read mg m-2, since the client restates the range in readable
+ *   units (`toDisplayUnits`). It has no no-data band yet: cells outside
+ *   HRRR's grid are 0, and read "…, or no data" (plan §4f).
  * - **The volume** is `MASSDEN` on HRRR's native levels, scaled from
- *   kg m-3 to µg m-3, 0 to 100 (the maintainer, 2026-12-20: plan §4c).
- *   Its box, `--extent` west east south north, must be the companion's
- *   `dst-bounds` (west south east north): the runner sets the dataset's
- *   bounding box from the volume's layout, which is why the metadata
- *   template sets none. The atlas and the companion each write to a
- *   directory of their own.
+ *   kg m-3 to µg m-3, 0 to 100 (the maintainer, 2026-12-20: plan §4c),
+ *   with code 0 kept for no data (`dataMinLuma` 1). Its box, `--extent`
+ *   west east south north, must be the companion's `dst-bounds` (west
+ *   south east north). The runner sets the dataset's bounding box from
+ *   the volume's layout; a metadata template cannot set one. The atlas
+ *   and the companion each write to a directory of their own.
+ * - **The dates come from the frames.** A closing `scan-frames` reads
+ *   the companion's frame names, so `{{data_start}}` and `{{data_end}}`
+ *   name the cycle the run fetched. `{{valid_iso:…}}` would be worked
+ *   out again at publish, minutes later, and name the next cycle when a
+ *   cycle boundary falls in between.
  *
  * The runner adds a first volume only to a draft dataset whose format is
  * a video. Both publishes are frame sequences, so `playback_fps` is set
@@ -137,10 +149,12 @@ const HRRR_SMOKE_PALETTE =
  * holds each atlas frame a whole number of output frames): 5 plays the
  * 18 hours in 3.6 s, and the RRFS smoke datasets' 4 is refused. A run
  * over two real HRRR hours on 2026-12-21 passed the runner's volume
- * checks (`prepareVolume`, `checkVolumeAgainstRow`) at 5. The
- * description is a starting
- * point: on a NOAA node it goes past the Meteorologist and the
- * Communications Clearance Officer before the dataset goes live (§4f).
+ * checks (`prepareVolume`, `checkVolumeAgainstRow`) at 5. Unset, it
+ * passes at 30 and the 18 hours flash by in 0.6 s.
+ *
+ * The description is a starting point: on a NOAA node it goes past the
+ * Meteorologist and the Communications Clearance Officer before the
+ * dataset goes live (§4f).
  */
 const HRRR_SMOKE_VOLUME_PIPELINE = `stages:
   - stage: process
@@ -182,7 +196,7 @@ ${hrrrList(h => hrrrUrl('wrfnatf', h))}
       var: MASSDEN
       near-surface: 'MASSDEN:8 m above ground'
       scale-factor: 1e9
-      units: 'ug m-3'
+      units: 'µg m-3'
       vmin: 0
       vmax: 100
       cmap-inline: '${HRRR_SMOKE_PALETTE}'
@@ -192,6 +206,13 @@ ${hrrrList(h => hrrrUrl('wrfnatf', h))}
 ${hrrrList(h => `'${hrrrValid(h)}.png'`)}
       layout-file: /work/volume-layout.json
       color-scale-file: /work/volume-color-scale.json
+  - stage: process
+    command: scan-frames
+    args:
+      frames-dir: /work/images/frames
+      datetime-format: '%Y%m%dT%H%M%S'
+      period-seconds: 3600
+      output: /work/frames-meta.json
 `
 
 // i18n-exempt: the template bodies below are machine pipeline
@@ -343,15 +364,21 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
     id: 'hrrr-smoke-volume',
     labelKey: 'publisher.workflows.template.hrrrSmokeVolume',
     pipelineYaml: HRRR_SMOKE_VOLUME_PIPELINE,
+    // Starting text only (see HRRR_SMOKE_VOLUME_PIPELINE's notes): the
+    // Meteorologist and the Communications Clearance Officer see the
+    // description before the dataset goes live, Clearance the AirNow
+    // pointer and the credit line among it.
     metadataTemplate: `{
-  "title": "HRRR smoke in 3D",
-  "abstract": "Smoke from the most recent HRRR forecast cycle, valid {{valid_iso:${HRRR_CYCLE}:PT1H}} to {{valid_iso:${HRRR_CYCLE}:PT18H}}. The map shows the total smoke in the air column; the 3D view shows its concentration by height.",
-  "keywords": ["real-time", "forecast", "smoke"],
-  "start_time": "{{valid_iso:${HRRR_CYCLE}:PT1H}}",
-  "end_time": "{{valid_iso:${HRRR_CYCLE}:PT18H}}",
-  "period": "PT1H",
-  "organization": "NOAA",
-  "attribution_text": "NOAA"
+  "title": "Smoke Forecast in 3D — Hourly, United States (HRRR)",
+  "abstract": "Where smoke from fires is forecast to drift, hour by hour for 18 hours, and how high in the air it sits.\\n\\nThis is a computer forecast, not a measurement. The 3D view shows how much smoke is in each part of the air, from near the ground to about 12 km up, with heights stretched so the layers can be seen. Smoke high up can turn the sky hazy while the air at the ground stays clean, and a flat map can look clear where smoke sits in a thin layer near the ground; the 3D view shows where in the air it is. Where 3D can't be shown, you see a flat map of all the smoke overhead added together. The map and the 3D view share colors on different scales, so read each by its legend.\\n\\nThe forecast comes from NOAA's High-Resolution Rapid Refresh (HRRR) model. It covers the contiguous United States and nearby parts of Canada and Mexico, and is rebuilt from a new model run every six hours. For current air quality and health guidance, see AirNow.gov.\\n\\nForecast times (UTC): {{data_start}} to {{data_end}}.",
+  "keywords": ["smoke", "wildfire", "air quality", "forecast", "real-time", "3D", "HRRR"],
+  "start_time": "{{data_start}}",
+  "end_time": "{{data_end}}",
+  "period": "{{data_period}}",
+  "organization": "NOAA National Weather Service",
+  "attribution_text": "NOAA/NWS/NCEP High-Resolution Rapid Refresh (HRRR), distributed via NOAA Open Data Dissemination on AWS.",
+  "website_link": "https://registry.opendata.aws/noaa-hrrr-pds/",
+  "license_statement": "Output of the NOAA High-Resolution Rapid Refresh (HRRR), produced by NOAA/NWS/NCEP. As a work of the United States Government it is not subject to domestic copyright protection under 17 U.S.C. § 105 and may be freely used and redistributed. Provided without warranty; not for use as the sole basis of operational or safety-of-life decisions."
 }`,
   },
 ]

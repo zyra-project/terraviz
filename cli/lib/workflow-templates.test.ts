@@ -105,7 +105,7 @@ describe('the HRRR smoke volume template', () => {
   const rendered = JSON.parse(renderPipelineJson(pipelineJson, CTX)) as {
     stages: Array<{ stage: string; command: string; args: Record<string, unknown> }>
   }
-  const [convert, reproject, heatmap, atlas] = rendered.stages
+  const [convert, reproject, heatmap, atlas, scan] = rendered.stages
   it('fetches f01-f18 of one cycle for both halves', () => {
     // 13:07Z less the three-hour lag is 10:07Z, so the 06Z cycle.
     const fh = (product: string) =>
@@ -137,13 +137,31 @@ describe('the HRRR smoke volume template', () => {
     expect(reproject.args['dst-bounds']).toEqual([w, s, e, n])
     expect(reproject.args.width).toBe(4096)
     expect(reproject.args.height).toBe(2048)
-    expect(JSON.parse(template.metadataTemplate)).not.toHaveProperty('bounding_box')
   })
 
   it('uses the scales the maintainer chose', () => {
-    expect(atlas.args).toMatchObject({ vmin: 0, vmax: 100, units: 'ug m-3', 'scale-factor': 1e9 })
+    expect(atlas.args).toMatchObject({ vmin: 0, vmax: 100, units: 'µg m-3', 'scale-factor': 1e9 })
     // 350 mg m-2, in kg m-2 until zyra's heatmap can rescale units.
     expect(heatmap.args).toMatchObject({ vmin: 0, vmax: 0.00035, units: 'kg m-2', 'data-encoded': true })
+  })
+
+  it('dates the dataset from the frames the run made', () => {
+    // valid_iso would be worked out again at publish and can name the
+    // next cycle; scan-frames reads the companion's own frame names.
+    expect(scan).toMatchObject({
+      command: 'scan-frames',
+      args: { 'frames-dir': '/work/images/frames', 'datetime-format': '%Y%m%dT%H%M%S', output: '/work/frames-meta.json' },
+    })
+    // The shape zyra 0.1.57's scan-frames wrote for a two-hour run.
+    const framesMeta = { start_datetime: '2026-12-20T19:00:00', end_datetime: '2026-12-20T20:00:00', period_seconds: 3600 }
+    // Published after the next cycle boundary: the dates still follow the frames.
+    const vars = buildRunVars({ runId: CTX.runId, now: new Date('2026-12-21T03:05:00Z'), framesMeta })
+    const { fields, warnings } = renderSidecar(JSON.parse(template.metadataTemplate), vars)
+    expect(warnings).toEqual([])
+    expect(fields.start_time).toBe('2026-12-20T19:00:00Z')
+    expect(fields.end_time).toBe('2026-12-20T20:00:00Z')
+    expect(fields.period).toBe('PT1H')
+    expect(fields.abstract).toContain('(UTC): 2026-12-20T19:00:00Z to 2026-12-20T20:00:00Z.')
   })
 
   it("is a volume run the runner's scrapers accept", async () => {

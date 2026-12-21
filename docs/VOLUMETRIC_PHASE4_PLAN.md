@@ -1576,10 +1576,10 @@ gate's items above are all still open.
 
 - **The image is zyra v0.1.57**, pinned by its index digest
   (`sha256:c5462c43…`), which adds `visualize volume-atlas`
-  (NOAA-GSL/zyra PRs 383, 384, 387). Its amd64 layer carries ecCodes
-  2.51 with the `eccodeslib` wheel, so the command decodes GRIB2
-  without a system `libeccodes`, which the image installs on arm64
-  only. `volume-atlas` joined the `visualize` allowlist in the same
+  (NOAA-GSL/zyra PRs 383, 384, 387). Its amd64 layer carries the
+  ecCodes Python bindings 2.51 with the `eccodeslib` wheel (the C
+  library, 2.50.2), so the command decodes GRIB2 without a system
+  `libeccodes`, which the image installs on arm64 only. `volume-atlas` joined the `visualize` allowlist in the same
   change.
 - **The template is `hrrr-smoke-volume`.** One HRRR cycle every six
   hours, f01–f18 (open question 3), three hours after cycle time: on
@@ -1587,8 +1587,15 @@ gate's items above are all still open.
   products per hour: `wrfsfcf` for the companion's column total
   (`COLMD`, one record) and `wrfnatf` for the volume (`MASSDEN` on
   the native levels, their `HGT`, the surface height and the 8 m
-  record). Both halves draw in the node's smoke palette (YlOrBr,
-  `public/assets/palettes/smoke-organic-matter.json`), inline. The box
+  record). Both halves take their colors from the node's smoke palette
+  (YlOrBr, `public/assets/palettes/smoke-organic-matter.json`), inline,
+  on different scales and with its alpha used differently: the opacity
+  of the 2D map (blank under about 16.5 mg m-2, faded in up to about
+  81), only a gate on the volume, whose opacity follows the value. The
+  dataset's dates come from a closing `scan-frames` over the
+  companion's frames, not from `{{valid_iso}}`, which the runner works
+  out again at publish and which names the next cycle when a cycle
+  boundary falls between the run's start and its publish. The box
   is −135 to −60, 21 to 53, the RRFS CONUS datasets' box, which
   contains HRRR's grid; `--extent` and `reproject`'s `dst-bounds` name
   it in different orders, and a test holds them equal.
@@ -1599,23 +1606,46 @@ gate's items above are all still open.
   zeros included): the pooled 99.9th percentile is 325 mg m-2 (2025
   247, 2026 407); at 350, 0.087% of values clip and the heaviest hour
   (16 July 2026) 2.7%, and a code is 1.4 mg m-2. It is written as
-  0.00035 kg m-2, HRRR's own unit, because zyra's `heatmap` cannot
-  rescale units; the maintainer chose to add `--scale-factor` to it
-  upstream (the same flag `volume-atlas` has) and move the companion
-  to mg m-2 after that release.
+  0.00035 kg m-2, HRRR's own unit, because zyra's `heatmap` does not
+  rescale units. Viewers read mg m-2 regardless: the client restates
+  the range in readable units (`toDisplayUnits`), so a clipped column
+  reads "at least 349.3 mg m-2". A `--scale-factor` for `heatmap`
+  would change only the stored sidecar.
 - **Proven on two real hours.** The template, cut to f01–f02 of the
   20 December 18Z cycle, ran through zyra 0.1.57's pipeline runner
   (29 s for the volume, 273 MB fetched) and the runner's own checks
   (`prepareVolume`, `checkVolumeAgainstRow`) on a draft row. The
-  volume's scale declares `dataMinLuma` 1, as the gate above asks. The
+  volume's scale declares `dataMinLuma` 1, as the gate above asks; the
+  companion's does not (next bullet). The
   same check refused `playback_fps` 4, the RRFS datasets' rate,
   because 4 does not divide 30: a volume dataset takes a rate that
   does (5 plays the 18 hours in 3.6 s), set by hand since both halves
   publish as frames.
+- **The companion has no no-data band.** `reproject` fills the 27% of
+  the box outside HRRR's grid with 0, and `heatmap` writes no-data as
+  code 0 beside `vmin` with no `dataMinLuma`, so those cells read
+  "less than 16.5 mg m-2, not colored, or no data" (4e-2), and where
+  the encode moves them to codes 1 or 2, the same without the hedge,
+  an amount over the Pacific where HRRR has no grid. The gate's
+  no-data band therefore holds for the volume and not yet for the 2D
+  map; a zyra `heatmap` that reserves code 0 for missing data would
+  close it.
+- **A column total hides a shallow layer.** On the two test hours the
+  volume drew about 1,200 columns where the companion stays under its
+  16.5 mg m-2 band, 16 to 26 of them with 35.5 µg m-3 or more at 8 m.
+  An installation that shows the volume on the control window and the
+  companion on a sphere shows both at once, so the description says so,
+  and the fire-season sample should count how often it happens before
+  the dataset goes live.
 - **Not settled here:** the description, which the gate sends past
-  the Meteorologist and the Communications Clearance Officer; the
-  step tiers; and the dispatched run on a preview node that §4c's
-  gate asks for, with its wall time and bytes for open question 3.
+  the Meteorologist and the Communications Clearance Officer (the
+  Science Communicator also suggested saying that HRRR emits smoke
+  only from fires satellites have detected, for the Meteorologist to
+  check); the step tiers; the companion's no-data band; and the
+  dispatched run on a preview node that §4c's gate asks for, with its
+  wall time and bytes for open question 3. The node's
+  `ZYRA_SCHEDULER_IMAGE` variable, when set, overrides the pinned
+  image and must name 0.1.57 or later.
 
 ## Non-goals
 

@@ -66,7 +66,7 @@ env:
   # `src/types/zyra-workflow-constants.ts` together with this bump.
   # Between v0.1.52 and here: data-encoded `heatmap` writes its frames
   # through a value-exact luma writer (rounds to the nearest code)
-  # instead of a matplotlib figure, still north-up (#353, #356), and
+  # instead of a matplotlib figure, still north-up (#353, #357), and
   # refuses `width`, `height` and `dpi` in data-encoded mode, which it
   # used to ignore (#355); gzip-compressed GRIB2 input is read
   # transparently and an `.idx` subset must start with a GRIB message
