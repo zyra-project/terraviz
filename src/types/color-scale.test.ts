@@ -352,6 +352,22 @@ describe('readCode', () => {
     expect(readCode(0, falling).faint?.side).toBe('above')
   })
 
+  it('says code 0 may be no data unless a band says where absence is', () => {
+    // The encoder writes NaN and out-of-domain cells as code 0, so with
+    // no dataMinLuma code 0 is both the lowest value and absence.
+    const faint = parseColorScale({ ...VALID, transparentRange: 12 / 256 }) as ColorScale
+    expect(readCode(0, faint)).toMatchObject({ noData: true, mayBeNoData: true })
+    expect(readCode(0, faint).faint).toBeDefined()
+    expect(readCode(1, faint).mayBeNoData).toBeUndefined()
+    expect(readCode(0, SIGNED)).toMatchObject({ clipped: 'atMost', mayBeNoData: true })
+    expect(readCode(0, parseColorScale(VALID) as ColorScale)).toMatchObject({ value: 0, mayBeNoData: true })
+    expect(readCode(0, parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale)).toMatchObject({ clipped: 'atLeast', mayBeNoData: true })
+    // A declared band, even one of width 0, says where absence is.
+    expect(readCode(0, parseColorScale({ ...VALID, dataMinLuma: 0 }) as ColorScale).mayBeNoData).toBeUndefined()
+    expect(readCode(0, parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale).mayBeNoData).toBeUndefined()
+    expect(readCode(255, faint).mayBeNoData).toBeUndefined()
+  })
+
   it('reads the declared no-data band as absence, not as faint data', () => {
     const scale = parseColorScale({ ...VALID, vmin: -10, vmax: 30, dataMinLuma: 12, transparentRange: 12 / 256 }) as ColorScale
     const r = readCode(3, scale)

@@ -2305,15 +2305,15 @@ rounded to the metre before the unit is chosen and given to two decimals
 of a kilometre above one, so a level at 1,250 m is named as itself; the
 level at the ground (one that rounds to 0 m) reads "near the ground",
 unhedged, or, for a volume whose layout says the gap under the
-source's lowest real level was held, "near the ground (repeats the
-model's lowest level)"; a lowest level above it is named by its height. The readout names one
+lowest real level above the ground was held, "near the ground (value
+from the lowest level above it)"; a lowest level above it is named by its height. The readout names one
 cell, at the point on the line of sight that shows most, which is not
 always the cell that adds most to the pixel over the whole line (the
 review found the two the same in about half of readings on the
 fixture). Which cell that is depends on the drawing: on the fixture at 240 steps, the review found
 58% of readings naming a different cell between opacity ×0.5 and ×2,
 and 33% a different level. The strip names each reading as the "most
-visible cell", and the chip's description, the colorbar's caption and
+visible grid cell", and the chip's description, the colorbar's caption and
 both controls' hints say which settings move it (4e-2). A reading that did not
 move with the drawing would sometimes name a cell that is not what
 shows; the vertical profile (Phase 5) is the answer to the column.

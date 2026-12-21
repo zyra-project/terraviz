@@ -11,7 +11,8 @@
  * `docs/DATA_ENCODED_VIDEO_PLAN.md`.
  *
  * A data-encoded dataset ships frames whose luma *is* the normalised
- * value: black is `vmin` (and no data), white is `vmax`. Nothing in
+ * value: black is `vmin` (and no data, unless `dataMinLuma` reserves a
+ * band of codes for it), white is `vmax`. Nothing in
  * the frame says what that means, so the row carries this alongside —
  * the palette to colour it with, the range to scale it by, and the
  * units to report it in.
@@ -55,8 +56,11 @@ export interface ColorScale {
   /**
    * Normalised width at the bottom of the range that is forced fully
    * transparent. The published smoke pipeline uses 12/256 ≈ 0.047:
-   * values that low are indistinguishable from "nothing measured here"
-   * and drawing them produces a haze over the whole globe.
+   * values that low look like "nothing here" on the globe, and drawing
+   * them produces a haze over the whole globe. They are still data
+   * (the readout says "less than" the first value drawn), except that
+   * with no `dataMinLuma` code 0 is also where the encoder writes no
+   * data (`readCode`).
    */
   transparentRange?: number
   /**
@@ -176,9 +180,9 @@ export function parseColorScale(input: unknown): ColorScale | null {
 export function buildColorScaleLut(scale: ColorScale): Uint8Array {
   const lut = new Uint8Array(COLOR_SCALE_LUT_SIZE * 4)
   const { stops } = scale
-  // Below `transparentRange` nothing was measured; force alpha to 0
-  // rather than trusting the palette's own low end, which frequently
-  // ramps up from a small but non-zero alpha.
+  // Below `transparentRange` the values are too faint to be worth
+  // drawing; force alpha to 0 rather than trusting the palette's own
+  // low end, which frequently ramps up from a small but non-zero alpha.
   const cutoff = scale.transparentRange ?? 0
   const lo = scale.dataMinLuma ?? 0
   const top = COLOR_SCALE_LUT_SIZE - 1
@@ -232,10 +236,12 @@ export function lumaToValue(luma: number, scale: ColorScale): number {
   return scale.vmin + ((luma - lo) / (255 - lo)) * (scale.vmax - scale.vmin)
 }
 
-/** Whether a sampled luma falls in the region the palette declares to
- *  be "nothing measured here". `dataMinLuma` wins when set: it is the
- *  stronger claim of the two, and the parser has already established
- *  that a `transparentRange` alongside it agrees. */
+/** Whether a sampled luma falls in the region the palette draws as
+ *  nothing: the declared no-data band, or the transparent band, data
+ *  too faint to draw (`readCode` tells the readout which). `dataMinLuma`
+ *  wins when set: it is the stronger claim of the two, and the parser
+ *  has already established that a `transparentRange` alongside it
+ *  agrees. */
 export function isTransparentLuma(luma: number, scale: ColorScale): boolean {
   if (scale.dataMinLuma !== undefined) return luma < scale.dataMinLuma
   const cutoff = scale.transparentRange ?? 0
@@ -272,12 +278,24 @@ export interface CodeReading {
    * The code at an end of the scale, which also holds every value past
    * that end, since the encoder clips rather than wraps: the value is a
    * floor (`'atLeast'`) or a ceiling (`'atMost'`), not a measurement.
+   * Exact codes only: video compression can move a clipped code by one
+   * or two, so a saturated value can also read as a plain one.
    * Never set for a `vmin` of exactly 0 at the low end of a rising scale:
-   * that is taken as the quantity's own floor (an amount, which a
-   * volume's scale must start from), where "at most 0" would only
-   * confuse.
+   * that is taken as the quantity's own floor (an amount, as every
+   * scale published so far is and a volume's scale must be), where "at
+   * most 0" would only confuse. A signed field whose scale starts at 0
+   * would lose its "at most"; such a pipeline should declare
+   * `dataMinLuma` and a `vmin` below 0, or this rule needs a field.
    */
   clipped?: 'atLeast' | 'atMost'
+  /**
+   * Code 0 with no `dataMinLuma` declared: the encoder writes no data
+   * (NaN, or outside the model's domain) as code 0, so there it cannot
+   * be told from the lowest value, and the readout says "or no data".
+   * Set with `faint` or `clipped` or alone. A declared `dataMinLuma`,
+   * 0 included, says where absence is, and clears it.
+   */
+  mayBeNoData?: true
   /** `quantisationStep(scale)`. */
   quantisationStep: number
 }
@@ -296,7 +314,8 @@ function firstDrawnCode(cutoff: number): number {
 /**
  * What a sampled code says, for a readout: its value, whether it is
  * drawn, and where it is not, whether it is absence or data too faint
- * to draw; whether it is clipped at an end of the scale; and one code's
+ * to draw; whether it is clipped at an end of the scale; whether it can
+ * be no data as well (code 0 with no band declared); and one code's
  * worth of value. Shared by the 2D probe and the volume's, so the two
  * never word the same code differently.
  */
@@ -307,10 +326,11 @@ export function readCode(luma: number, scale: ColorScale): CodeReading {
     noData: isTransparentLuma(luma, scale),
     quantisationStep: quantisationStep(scale),
   }
+  if (scale.dataMinLuma === undefined && luma <= 0) reading.mayBeNoData = true
   if (reading.noData) {
     // A declared no-data band is absence; a transparent band alone is
-    // data the palette leaves undrawn (on the live smoke rows code 0 is
-    // a real zero).
+    // data the palette leaves undrawn, codes 1 and up certainly, code 0
+    // as well as no data (`mayBeNoData`).
     if (scale.dataMinLuma === undefined && scale.transparentRange !== undefined) {
       reading.faint = {
         bound: lumaToValue(firstDrawnCode(scale.transparentRange), scale),

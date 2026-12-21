@@ -171,7 +171,19 @@ describe('probeDatasetValue', () => {
     // the palette leaves undrawn: less than code 12's, the first drawn.
     const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(3), { colorScale: SCALE })
     expect(r?.faint).toEqual({ bound: (12 / 255) * 100, side: 'below' })
-    expect(formatProbeReading(r!)).toBe('less than 4.7 mg m-2, too low to show')
+    expect(r?.mayBeNoData).toBeUndefined()
+    // 4.706 rounded up, so "less than" stays true.
+    expect(formatProbeReading(r!)).toBe('less than 4.8 mg m-2, not colored')
+  })
+
+  it('says code 0 with no band declared may be no data, since the encoder writes no data there too', () => {
+    // Outside HRRR's domain the field is no data, encoded as 0: a
+    // confident "less than" there would report an amount where the
+    // model has none.
+    const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(0), { colorScale: SCALE })
+    expect(r?.mayBeNoData).toBe(true)
+    expect(formatProbeReading(r!)).toBe('less than 4.8 mg m-2, not colored, or no data')
+    expect(formatProbeReading(r!, { compact: true })).toBe('< 4.8 mg m-2 or no data')
   })
 
   it('reads the declared no-data band as no data, over the codes the band leaves', () => {
@@ -410,11 +422,30 @@ describe('a reading does not print digits the transport cannot carry', () => {
     expect(formatProbeReading({ value: 0, noData: true, quantisationStep: STEP })).toBeTruthy()
   })
 
-  it('rounds the faint band\u2019s bound to the step, as it rounds a value', () => {
+  it('rounds the faint band\u2019s bound to the step, outward', () => {
     const shown = formatProbeReading({
       value: 0, units: 'kg m-2', noData: true, quantisationStep: STEP, faint: { bound: 2.35294e-5, side: 'below' },
     })
-    expect(shown).toBe('less than 0.000024 kg m-2, too low to show')
+    expect(shown).toBe('less than 0.000024 kg m-2, not colored')
+  })
+
+  it('rounds a bound outward at three significant figures too, so "less than" stays true far from zero', () => {
+    // vmin 1000, vmax 1100, cutoff 0.243: code 62 is the first drawn,
+    // worth 1,024.31; codes under it reach about 1,024.1. Rounded to
+    // nearest that read "less than 1,020", which is false.
+    const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(30), {
+      colorScale: { ...SCALE, vmin: 1000, vmax: 1100, units: 'hPa', transparentRange: 0.243 },
+    })
+    expect(r?.faint?.bound).toBeCloseTo(1000 + (62 / 255) * 100, 9)
+    expect(formatProbeReading(r!)).toBe('less than 1,030 hPa, not colored')
+    // The falling side rounds down.
+    const above: ProbeReading = { value: 0, units: 'hPa', noData: true, quantisationStep: 100 / 255, faint: { bound: 1075.69, side: 'above' } }
+    expect(formatProbeReading(above)).toBe('more than 1,070 hPa, not colored')
+    // A clipped end's value rounds away from the values it holds.
+    expect(formatProbeReading({ value: 1024.31, units: 'hPa', noData: false, quantisationStep: 100 / 255, clipped: 'atLeast' }))
+      .toBe('at least 1,020 hPa')
+    expect(formatProbeReading({ value: 1024.31, units: 'hPa', noData: false, quantisationStep: 100 / 255, clipped: 'atMost' }))
+      .toBe('at most 1,030 hPa')
   })
 })
 
@@ -429,8 +460,14 @@ describe('a reading says what its code cannot', () => {
 
   it('says data too faint to draw lies beyond the first value drawn, on the side the scale puts it', () => {
     expect(formatProbeReading(at({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 })))
-      .toBe('less than 4.7 ug m-3, too low to show')
-    expect(formatProbeReading(at({ noData: true, faint: { bound: 95, side: 'above' } }))).toBe('more than 95 ug m-3, too high to show')
+      .toBe('less than 4.7 ug m-3, not colored')
+    expect(formatProbeReading(at({ noData: true, faint: { bound: 95, side: 'above' } }))).toBe('more than 95 ug m-3, not colored')
+  })
+
+  it('adds "or no data" to whatever code 0 says when no band is declared', () => {
+    expect(formatProbeReading(at({ value: -10, clipped: 'atMost', mayBeNoData: true }))).toBe('at most -10 ug m-3, or no data')
+    expect(formatProbeReading(at({ value: 0, mayBeNoData: true }))).toBe('0 ug m-3, or no data')
+    expect(formatProbeReading(at({ value: 0, mayBeNoData: true }), { compact: true })).toBe('0 ug m-3 or no data')
   })
 
   it('leaves a plain value plain', () => {

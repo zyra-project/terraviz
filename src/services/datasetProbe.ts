@@ -252,11 +252,14 @@ export interface ProbeReading {
   noData: boolean
   /** Data too faint to draw, beyond the first drawn code's value
    *  (`CodeReading.faint`): said as "less than" that value, not "No
-   *  data", which it is not. */
+   *  data", which it is not (but see `mayBeNoData`). */
   faint?: CodeReading['faint']
   /** At an end of the scale, which also holds every value past it
    *  (`CodeReading.clipped`): said as "at least" or "at most". */
   clipped?: CodeReading['clipped']
+  /** Code 0 with no no-data band declared, where the encoder also
+   *  writes no data (`CodeReading.mayBeNoData`): "or no data" is added. */
+  mayBeNoData?: true
   /** One luma step in physical units — the finest difference this
    *  transport can carry (`quantisationStep`). Present so the formatter
    *  can stop short of printing digits the data does not have. */
@@ -287,23 +290,6 @@ export function probeDatasetValue(
 }
 
 /**
- * Render a reading for display, shared by the 2D lat/lon strip and the
- * in-VR HUD so the two never disagree about the same pixel.
- *
- * Significant digits rather than fixed decimals, because the same code
- * formats a smoke column in mg m-2 and a temperature in K, and a fixed
- * precision is wrong for at least one of them. A sample in the declared
- * no-data band says "No data" rather than printing a number that
- * happens to sit at the bottom of the range; one under the transparent
- * band alone says it is less than the first value drawn, too low to
- * show, since it is data the palette leaves undrawn, not absence; and
- * one at an end of the scale says "at least" or "at most", since the
- * encoder puts every value past the end there (for HRRR smoke the top
- * is the p99.9 cut, where plume cores read). `compact` says the same
- * with ≥, ≤, < and >, for the headset's 2D readout line, which holds
- * about fourteen characters and cuts the rest.
- */
-/**
  * How many decimals this transport can actually justify.
  *
  * Three significant figures is the house convention, and for most
@@ -323,23 +309,76 @@ function decimalsForStep(step: number): number | null {
   return Math.max(0, -Math.floor(Math.log10(step)))
 }
 
+/**
+ * `x` rounded the way the readout shows it, to the step's decimals and
+ * three significant figures, but outward: up for a bound the data lies
+ * below ("less than", "at most"), down for one it lies above. Rounded to
+ * nearest, "less than 1,020" could stand for a bound of 1,024.31 with
+ * values up to 1,024.1 under it, which is false.
+ */
+function roundOutward(x: number, decimals: number | null, toward: 'up' | 'down'): number {
+  if (x === 0 || !Number.isFinite(x)) return x
+  const figures = 2 - Math.floor(Math.log10(Math.abs(x)))
+  const f = 10 ** (decimals == null ? figures : Math.min(decimals, figures))
+  // A hair of slack, so a bound already on the shown digit (4.7 stored
+  // as 4.7000000000000002) is not pushed a whole digit out.
+  return (toward === 'up' ? Math.ceil(x * f - 1e-9) : Math.floor(x * f + 1e-9)) / f
+}
+
+/**
+ * Render a reading for display, shared by the 2D lat/lon strip, the VR
+ * HUD and the volume's strips, so none disagrees about the same code.
+ *
+ * Significant digits rather than fixed decimals, because the same code
+ * formats a smoke column in mg m-2 and a temperature in K, and a fixed
+ * precision is wrong for at least one of them. A sample in the declared
+ * no-data band says "No data" rather than printing a number that
+ * happens to sit at the bottom of the range; one under the transparent
+ * band alone says it is less than the first value drawn and not
+ * colored, since it is data the palette leaves undrawn, not absence;
+ * one at an end of the scale says "at least" or "at most", since the
+ * encoder puts every value past the end there (for HRRR smoke the top
+ * is 100 µg m-3, which plume cores pass). Bounds are rounded outward
+ * (`roundOutward`), so "less than" stays true. Code 0 with no band
+ * declared adds "or no data" to whichever it says, since the encoder
+ * writes no data there too (`CodeReading.mayBeNoData`).
+ *
+ * `compact` says the same with ≥, ≤, < and >, for the headset's 2D
+ * readout line, which holds about fourteen characters. It draws to a
+ * canvas: nothing a screen reader hears may use it, since at their
+ * default punctuation NVDA and JAWS say neither < nor >, and "< 4.7"
+ * would be heard as "4.7".
+ */
 export function formatProbeReading(reading: ProbeReading, options: { compact?: boolean } = {}): string {
   const decimals = reading.quantisationStep != null ? decimalsForStep(reading.quantisationStep) : null
-  const withUnits = (x: number) => {
-    const value = formatNumber(decimals != null ? Number(x.toFixed(decimals)) : x, { maximumSignificantDigits: 3 })
+  const withUnits = (x: number, toward?: 'up' | 'down') => {
+    const shown = toward ? roundOutward(x, decimals, toward) : decimals != null ? Number(x.toFixed(decimals)) : x
+    const value = formatNumber(shown, { maximumSignificantDigits: 3 })
     return reading.units ? t('probe.value', { value, units: reading.units }) : t('probe.valueNoUnits', { value })
   }
   const c = options.compact === true
+  let said: string
   if (reading.faint) {
-    const value = withUnits(reading.faint.bound)
-    if (reading.faint.side === 'below') return c ? t('probe.compact.faintBelow', { value }) : t('probe.faintBelow', { value })
-    return c ? t('probe.compact.faintAbove', { value }) : t('probe.faintAbove', { value })
+    if (reading.faint.side === 'below') {
+      const value = withUnits(reading.faint.bound, 'up')
+      said = c ? t('probe.compact.faintBelow', { value }) : t('probe.faintBelow', { value })
+    } else {
+      const value = withUnits(reading.faint.bound, 'down')
+      said = c ? t('probe.compact.faintAbove', { value }) : t('probe.faintAbove', { value })
+    }
+  } else if (reading.noData) {
+    return t('probe.noData')
+  } else if (reading.clipped === 'atLeast') {
+    const value = withUnits(reading.value, 'down')
+    said = c ? t('probe.compact.atLeast', { value }) : t('probe.atLeast', { value })
+  } else if (reading.clipped === 'atMost') {
+    const value = withUnits(reading.value, 'up')
+    said = c ? t('probe.compact.atMost', { value }) : t('probe.atMost', { value })
+  } else {
+    said = withUnits(reading.value)
   }
-  if (reading.noData) return t('probe.noData')
-  const value = withUnits(reading.value)
-  if (reading.clipped === 'atLeast') return c ? t('probe.compact.atLeast', { value }) : t('probe.atLeast', { value })
-  if (reading.clipped === 'atMost') return c ? t('probe.compact.atMost', { value }) : t('probe.atMost', { value })
-  return value
+  if (!reading.mayBeNoData) return said
+  return c ? t('probe.compact.orNoData', { reading: said }) : t('probe.orNoData', { reading: said })
 }
 
 /** `wireToDataset` defaults every catalog row's bbox to worldwide, so

@@ -28,7 +28,7 @@ import {
   type TransectSample,
   type ZonalSample,
 } from '../services/datasetStats'
-import { lumaToValue } from '../types/color-scale'
+import { lumaToValue, quantisationStep } from '../types/color-scale'
 import type { DataNotice } from '../types/data-notice'
 import type { DisplayColorScale } from '../types/unit-scale'
 
@@ -116,7 +116,7 @@ export function buildCsvText(
   scale: DisplayColorScale,
   ctx: CsvContext,
 ): string {
-  const step = Math.abs(scale.vmax - scale.vmin) / 255
+  const step = quantisationStep(scale)
   const head: Cell[][] = [
     ...datasetRows(ctx),
     ['region', ctx.scopeLabel],
@@ -169,7 +169,7 @@ export function buildTransectCsvText(
   scale: DisplayColorScale,
   ctx: CsvContext,
 ): string {
-  const step = Math.abs(scale.vmax - scale.vmin) / 255
+  const step = quantisationStep(scale)
   const total = samples.length > 0 ? samples[samples.length - 1].distanceKm : 0
   const withData = samples.reduce((n, s) => n + (s.value == null ? 0 : 1), 0)
   const head: Cell[][] = [
@@ -209,7 +209,7 @@ export function buildZonalCsvText(
   scale: DisplayColorScale,
   ctx: CsvContext,
 ): string {
-  const step = Math.abs(scale.vmax - scale.vmin) / 255
+  const step = quantisationStep(scale)
   const withData = samples.reduce((n, s) => n + (s.mean == null ? 0 : 1), 0)
   const head: Cell[][] = [
     ...datasetRows(ctx),

@@ -24,7 +24,7 @@ import type { VrTourOverlayHandle } from './vrTourOverlay'
 
 let clears = 0
 /** What the canvases wrote, in order: the text, where, and in what font. */
-let written: Array<{ text: string; y: number; font: string }> = []
+let written: Array<{ text: string; y: number; font: string; maxWidth?: number }> = []
 
 /** Answers every method with a no-op, counting `clearRect` (one per
  *  redraw of a canvas). */
@@ -35,7 +35,7 @@ function permissive2dContext(): CanvasRenderingContext2D {
       if (prop in target) return target[prop]
       if (prop === 'measureText') return () => ({ width: 40 })
       if (prop === 'clearRect') return () => { clears++ }
-      if (prop === 'fillText') return (text: string, _x: number, y: number) => { written.push({ text, y, font: String(target.font) }) }
+      if (prop === 'fillText') return (text: string, _x: number, y: number, maxWidth?: number) => { written.push({ text, y, font: String(target.font), maxWidth }) }
       return () => {}
     },
     set(target, prop, value) {
@@ -283,6 +283,17 @@ describe('VR HUD data notice', () => {
     h.hud.setState({ ...BASE, dataNotices: [] })
     expect(h.hud.noticeTargets()).toEqual([])
     expect(h.hud.noticeBarDrop()).toBe(0)
+  })
+
+  it('narrows a long value readout rather than cutting its end', () => {
+    // The end of a reading is its units or its "or no data"; an ellipsis
+    // there would leave "< 4.7 µg m-…".
+    const hud = createVrHud(THREE)
+    written = []
+    hud.setState({ ...BASE, probeReadout: '< 4.7 µg m-3 or no data' })
+    const line = written.find(w => w.text === '< 4.7 µg m-3 or no data')
+    expect(line).toBeDefined()
+    expect(line!.maxWidth).toBeGreaterThan(0)
   })
 
   it('redraws when only the value readout changes', () => {

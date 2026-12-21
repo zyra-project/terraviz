@@ -1451,6 +1451,7 @@ class InteractiveSphere {
       onTilt: (tilted) => renderer.setTilted(tilted),
       returnFocus: () => this.volumeChips.get(slot) ?? null,
       terrain: () => this.volumeTerrain(slot),
+      approximate: volumeHeights(volume.spec.layout).approximate,
     })
   }
 

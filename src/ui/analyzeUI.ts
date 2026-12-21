@@ -46,6 +46,7 @@ import {
   type ColorScaleDisplay,
 } from '../services/colorScaleDisplay'
 import type { DisplayColorScale } from '../types/unit-scale'
+import { quantisationStep } from '../types/color-scale'
 import type { DataNotice } from '../types/data-notice'
 import type { DatasetOverlayOptions } from '../types'
 import { getRegionNames, resolveRegion } from '../data/regions'
@@ -1335,7 +1336,7 @@ function renderHistogramCaption(scale: DisplayColorScale): HTMLElement {
  * the difference between a statistic and a claim.
  */
 function renderPrecisionNote(scale: DisplayColorScale): HTMLElement {
-  const step = Math.abs(scale.vmax - scale.vmin) / 255
+  const step = quantisationStep(scale)
   const p = document.createElement('p')
   p.className = 'analyze-precision'
   p.textContent = t('analyze.precision', { step: formatStatValue(step, scale.units) })

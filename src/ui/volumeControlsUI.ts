@@ -103,7 +103,8 @@ export interface VolumeHeights {
   bottomM: number
   topM: number
   /** From a standard atmosphere, so approximate (`heightSource`): the
-   *  chip hedges its span as the strip hedges each height. */
+   *  chip hedges its span as the strip hedges each height, and its
+   *  description and the controls' note say why. */
   approximate?: boolean
 }
 
@@ -137,18 +138,24 @@ export function formatVolumeReading(
  * decimals, so a level at 1,250 m is named as itself. A level at the
  * ground (one that rounds to 0 m) reads "near the ground", with no
  * hedge, since the ground's own height is not in doubt, and says so when
- * the pipeline filled the air below the source's lowest real level by
- * holding that level's value down (`nearSurface: 'held'`): its value is
- * that level's, from a little higher up (about 10 m for HRRR). Otherwise
+ * the pipeline filled the air below the lowest real level above the
+ * ground by holding that level's value down (`nearSurface: 'held'`): its
+ * value is that level's, from a little higher up (about 10 m for HRRR;
+ * for a pressure-level source, the lowest level above the ground in
+ * that column, not the model's lowest). `spoken` gives that one without
+ * its parentheses, which some screen readers say aloud. Otherwise
  * "about" when the heights came from a standard atmosphere rather than
  * the model's own. A lowest level above the ground is named by its
  * height like any other, and is not marked held: whether it lies in the
  * gap differs from column to column, which the layout does not record,
  * so the colorbar's caption says it instead (`renderVolumeBar`).
  */
-export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximate' | 'nearSurface'>): string {
+export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximate' | 'nearSurface'>, spoken = false): string {
   const m = Math.round(pick.heightM)
-  if (m === 0) return t(pick.nearSurface === 'held' ? 'volume.readout.groundHeld' : 'volume.readout.ground')
+  if (m === 0) {
+    if (pick.nearSurface !== 'held') return t('volume.readout.ground')
+    return spoken ? t('volume.readout.spoken.groundHeld') : t('volume.readout.groundHeld')
+  }
   if (m < 1000) {
     return t(pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM', { height: formatNumber(m) })
   }
@@ -217,10 +224,10 @@ export function formatReadout(
     text = spoken = formatVolumeUnread()
   } else if (volume) {
     kind = 'volume'
-    const level = formatVolumeLevel(volume)
+    // The full wording, never `compact`: a screen reader hears this.
     const value = formatProbeReading(volume.reading)
-    text = t('volume.readout.reading', { coords: isolate(stripCoords(lat, lng)), level, value: isolate(value) })
-    spoken = t('volume.readout.spoken.reading', { coords: spokenCoords(lat, lng), level, value })
+    text = t('volume.readout.reading', { coords: isolate(stripCoords(lat, lng)), level: formatVolumeLevel(volume), value: isolate(value) })
+    spoken = t('volume.readout.spoken.reading', { coords: spokenCoords(lat, lng), level: formatVolumeLevel(volume, true), value })
   } else if (at === 'center') {
     kind = 'none-visible'
     text = t('volume.readout.nothingShown', { coords: isolate(stripCoords(lat, lng)) })
@@ -425,8 +432,12 @@ export function volumeTerrainNote(view: VolumeView, terrain?: VolumeTerrain): st
  *  are approximate where they came from a standard atmosphere; over 3D
  *  terrain the terrain's factor and what the two do together; then that
  *  pointing reads one cell, which these settings can change. The chip
- *  is the one disclosure on screen whenever a volume is, legend or no
- *  legend, so it says what a reading is as well as what the picture is. */
+ *  is the one disclosure shown whenever a volume is, legend or no
+ *  legend, so it says what a reading is as well as what the picture
+ *  is. Its description is a title, which a pointer's hover and a screen
+ *  reader get and touch and a sighted keyboard user do not: for them the
+ *  controls it opens carry the approximate heights and the terrain in a
+ *  note, and their hints say a setting can change the cell read. */
 export function volumeChipDescription(view: VolumeView, heights: VolumeHeights, terrain?: VolumeTerrain): string {
   let main = plural(
     view.exaggeration,
@@ -643,6 +654,10 @@ export interface VolumeControlsOptions {
    *  terrain note is written: on opening, on each change, and when the
    *  page says terrain changed (`refreshVolumeControls`). */
   terrain?: () => VolumeTerrain | undefined
+  /** The volume's heights come from a standard atmosphere
+   *  (`VolumeHeights.approximate`): a note says so, as the chip's
+   *  description does, since touch and keyboard never see that. */
+  approximate?: boolean
 }
 
 let openPopover: HTMLElement | null = null
@@ -868,12 +883,19 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
   const terrainNote = document.createElement('p')
   terrainNote.className = 'volume-controls-hint volume-controls-terrain'
   terrainNote.id = `volume-control-${nextId++}-terrain`
+  // The same for approximate heights, which do not change while open.
+  const heightsNote = document.createElement('p')
+  heightsNote.className = 'volume-controls-hint volume-controls-heights'
+  heightsNote.id = `volume-control-${nextId++}-heights`
+  heightsNote.textContent = t('volume.chip.description.approximate')
+  heightsNote.hidden = !options.approximate
   const writeTerrainNote = () => {
     const note = volumeTerrainNote(view, options.terrain?.())
     terrainNote.textContent = note ?? ''
     terrainNote.hidden = note === null
-    if (note === null) root.removeAttribute('aria-describedby')
-    else root.setAttribute('aria-describedby', terrainNote.id)
+    const describedBy = [heightsNote, terrainNote].filter(p => !p.hidden).map(p => p.id).join(' ')
+    if (describedBy === '') root.removeAttribute('aria-describedby')
+    else root.setAttribute('aria-describedby', describedBy)
   }
   const apply = (next: VolumeView) => {
     view = next
@@ -924,7 +946,7 @@ export function openVolumeControls(options: VolumeControlsOptions): HTMLElement 
   }
   writeTerrainNote()
   refreshTerrainNote = writeTerrainNote
-  root.append(exaggerationGroup, terrainNote, opacityGroup)
+  root.append(exaggerationGroup, heightsNote, terrainNote, opacityGroup)
 
   // --- show grid cells ---
   const voxelsId = `volume-control-${nextId++}`
