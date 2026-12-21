@@ -96,7 +96,7 @@
     "d3-brush": "^3.0.0",
     "d3-scale": "^4.0.2",
     "d3-selection": "^3.0.0",
-    "hls.js": "^1.4.0",
+    "hls.js": "^1.6.19",
     "html2canvas": "^1.4.1",
     "jszip": "^3.10.1",
     "maplibre-gl": "^6.9.1",
