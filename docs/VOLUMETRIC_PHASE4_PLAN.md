@@ -1395,15 +1395,21 @@ measure against.
   "less than 4.8 µg m-3, not colored" ("more than …" on a falling
   scale), bounded by the value of the first code drawn (found by
   `isTransparentLuma`'s own test, so the bound and the drawing cannot
-  disagree). Code 0 is different: with no `dataMinLuma` the encoder
+  disagree). Code 0 is different: with no no-data band the encoder
   writes no data there too (NaN, and outside HRRR's domain, which the
   HRRR box's corners are), so code 0 adds "or no data" to whatever it
   says: "less than 4.8 µg m-3, not colored, or no data", "at most −40
   °C, or no data", "0 mg m-2, or no data" (`CodeReading.mayBeNoData`).
   The first cut said "less than" there, which reported an amount where
-  the model has none; two reviewers blocked it. A declared
-  `dataMinLuma`, 0 included, says where absence is and clears it, so
-  4f's producer should declare one. This is the 2D readout's wording as
+  the model has none; two reviewers blocked it. Only a band of 1 or
+  more says where absence is and clears it: `encode-geotiff-sequence`
+  accepts `--data-min-luma 0` and still writes NaN as code 0, beside
+  `vmin`, so a band of 0 is no band. Video compression can move code 0
+  to 1 or 2, so a few cells with no data will still read "less than
+  4.8 µg m-3, not colored" unhedged; the hedge is not stretched over
+  codes that are real data. The cure is a declared band, which is why
+  4f's producer must declare one (a condition under 4f below; the
+  encoder's default is 8). This is the 2D readout's wording as
   much as the volume's: a 2D smoke row's clear air said "No data" until
   now. A volume's pick takes the cell that shows most, so a voxel under
   the band is rarely if ever read.
@@ -1411,7 +1417,11 @@ measure against.
   significant figures away from the values it holds: up for "less
   than" and "at most", down for "more than" and "at least". Rounded to
   nearest, a bound of 1,024.31 printed "less than 1,020" over values up
-  to 1,024.1, which is false; HRRR's 4.706 now prints 4.8, not 4.7.
+  to 1,024.1, which is false; HRRR's 4.706 now prints 4.8, not 4.7. The
+  faint band's bound is then strictly true. A clipped end is true to
+  within the step the reading already claims: the encoder rounds to
+  nearest, so code 255 also holds values up to half a step under
+  `vmax`, and "at least 100" can cover 99.8.
 - **The quantisation step.** One code of value over the codes the scale
   has, `|vmax − vmin| / (255 − dataMinLuma)` (`quantisationStep`), not
   over 255, so a banded scale's readings stop at the digit the data
@@ -1421,9 +1431,12 @@ measure against.
 - **The held level.** For a volume whose layout says the gap under the
   lowest real level above the ground was held (`nearSurface: 'held'`),
   the level at the ground reads "near the ground (value from the lowest
-  level above it)", and spoken, without the parentheses that NVDA and
-  JAWS say aloud at higher punctuation levels, "near the ground, with
-  the value from the lowest level above it". "Above it" because for a
+  data level above it)", and spoken, without the parentheses that NVDA
+  and JAWS say aloud at higher punctuation levels, "near the ground,
+  with the value from the lowest data level above it". "Data level"
+  because the value comes from a level of the source data, before it is
+  put onto the heights the layer is drawn at, so it is not the next
+  level up on screen, which reads differently. "Above it" because for a
   pressure-level source the level repeated is the lowest one above the
   ground in that column (underground levels are masked), not the
   model's lowest, which under the Rockies is 1000 hPa. The volume's
@@ -1440,7 +1453,7 @@ measure against.
   the name still starts with the visible words), the VR strip's heights
   the same, and its description adds "These heights are approximate:
   they are worked out from air pressure with a textbook average
-  atmosphere, not given by the weather model." The description is a
+  atmosphere, not taken from the weather model." The description is a
   title, which touch and a sighted keyboard user never see, so the 3D
   view controls show the same sentence as a note and are described by
   it, as they already were by the terrain note (`approximate` in
@@ -1467,12 +1480,12 @@ measure against.
   cutting it, as the volume strip's lines do. The compact form never
   reaches a screen reader, which at default punctuation would say
   neither < nor >.
-- **The strip's room, again.** The longest reading is now 165
+- **The strip's room, again.** The longest reading is now 170
   characters, a faint voxel at code 0 under a held level ("Center of
   the view: 38.2° N, 97.5° W · most visible grid cell, near the ground
-  (value from the lowest level above it) · less than 4.8 µg m-3, not
+  (value from the lowest data level above it) · less than 4.8 µg m-3, not
   colored, or no data"), though a picked voxel is rarely faint; a
-  saturated one is 139. Measured as 4e-1 did, from 390 to 1280 px, both
+  saturated one is 144. Measured as 4e-1 did, from 390 to 1280 px, both
   directions: no overlap at UI scale 1 or 1.5; at 1.5 between 769 and
   about 900 px it wraps to a narrow column (464 px tall at 769 px).
   Scale 2 between 769 and 850 px still meets the time label (4e-1's
@@ -1481,8 +1494,10 @@ measure against.
   Visualization, TerraViz Federation, Science Communicator, Section
   508, Code Reviewer). Two blocked on code 0, fixed above; the 508
   specialist found nothing blocking; the Federation reviewer found no
-  contract surface moved. The fixes were not sent back to them. No
-  person outside the loop has reviewed it.
+  contract surface moved. The Scientific Visualization Reviewer reread
+  the fixes and accepted the wording for the gate, once a band of 0
+  stopped clearing the "or no data" (fixed); the others did not reread.
+  No person outside the loop has reviewed it.
 - **Not built, and said.** Orbit's tools word a reading their own way:
   `find_extremum` says "at least" for a saturated extreme, `probe_value`
   does not, neither says "at most" or "or no data", `probe_value` still
@@ -1517,7 +1532,11 @@ goes live:
 - its description goes past the Meteorologist and the Communications
   Clearance Officer, since on a NOAA node it speaks for the agency;
 - the Scientific Visualization Reviewer looks at it on a real device,
-  not SwiftShader.
+  not SwiftShader;
+- its sidecar declares a no-data band (`dataMinLuma` of 1 or more), so
+  that outside HRRR's domain the readout says "No data" rather than
+  "…, or no data" (4e-2), and compression cannot carry absence into
+  codes that read as data.
 
 **Gate:** the maintainer's go.
 

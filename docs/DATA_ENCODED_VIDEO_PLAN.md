@@ -44,8 +44,8 @@ grayscale where luma *is* the normalised value (black = `vmin`/no data, white =
 display time. (Black means both `vmin` and "no data" only because the two
 coincide for every field published so far; a sidecar may now set
 `dataMinLuma` to reserve a band of low codes for absence and put `vmin` at the
-first code above it. Without one the readout says so: code 0 reads "…, or no
-data", `readCode` in `src/types/color-scale.ts`.) This makes transparency exact, makes datasets repalettable
+first code above it. Without one, or with a band of 0, the readout says so:
+code 0 reads "…, or no data", `readCode` in `src/types/color-scale.ts`.) This makes transparency exact, makes datasets repalettable
 without re-encoding, and makes the values readable on the globe.
 
 From terraviz#326. **Backwards compatibility is a hard requirement:** every

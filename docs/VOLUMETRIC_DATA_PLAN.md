@@ -2306,7 +2306,7 @@ of a kilometre above one, so a level at 1,250 m is named as itself; the
 level at the ground (one that rounds to 0 m) reads "near the ground",
 unhedged, or, for a volume whose layout says the gap under the
 lowest real level above the ground was held, "near the ground (value
-from the lowest level above it)"; a lowest level above it is named by its height. The readout names one
+from the lowest data level above it)"; a lowest level above it is named by its height. The readout names one
 cell, at the point on the line of sight that shows most, which is not
 always the cell that adds most to the pixel over the whole line (the
 review found the two the same in about half of readings on the

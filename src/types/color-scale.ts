@@ -289,11 +289,13 @@ export interface CodeReading {
    */
   clipped?: 'atLeast' | 'atMost'
   /**
-   * Code 0 with no `dataMinLuma` declared: the encoder writes no data
-   * (NaN, or outside the model's domain) as code 0, so there it cannot
-   * be told from the lowest value, and the readout says "or no data".
-   * Set with `faint` or `clipped` or alone. A declared `dataMinLuma`,
-   * 0 included, says where absence is, and clears it.
+   * Code 0 with no no-data band (`dataMinLuma` absent or 0): the encoder
+   * writes no data (NaN, or outside the model's domain) as code 0, so
+   * there it cannot be told from the lowest value, and the readout says
+   * "or no data". Set with `faint` or `clipped` or alone. A band of 0 is
+   * no band: `encode-geotiff-sequence` accepts `--data-min-luma 0` and
+   * still writes NaN as 0, beside `vmin`. Only a band of 1 or more says
+   * where absence is.
    */
   mayBeNoData?: true
   /** `quantisationStep(scale)`. */
@@ -315,7 +317,7 @@ function firstDrawnCode(cutoff: number): number {
  * What a sampled code says, for a readout: its value, whether it is
  * drawn, and where it is not, whether it is absence or data too faint
  * to draw; whether it is clipped at an end of the scale; whether it can
- * be no data as well (code 0 with no band declared); and one code's
+ * be no data as well (code 0 with no band); and one code's
  * worth of value. Shared by the 2D probe and the volume's, so the two
  * never word the same code differently.
  */
@@ -326,7 +328,7 @@ export function readCode(luma: number, scale: ColorScale): CodeReading {
     noData: isTransparentLuma(luma, scale),
     quantisationStep: quantisationStep(scale),
   }
-  if (scale.dataMinLuma === undefined && luma <= 0) reading.mayBeNoData = true
+  if ((scale.dataMinLuma ?? 0) === 0 && luma <= 0) reading.mayBeNoData = true
   if (reading.noData) {
     // A declared no-data band is absence; a transparent band alone is
     // data the palette leaves undrawn, codes 1 and up certainly, code 0

@@ -220,7 +220,7 @@ describe('the chip', () => {
     const heights = root.querySelector<HTMLElement>('.volume-controls-heights')!
     const note = root.querySelector<HTMLElement>('.volume-controls-terrain')!
     expect(heights.hidden).toBe(false)
-    expect(heights.textContent).toBe('These heights are approximate: they are worked out from air pressure with a textbook average atmosphere, not given by the weather model.')
+    expect(heights.textContent).toBe('These heights are approximate: they are worked out from air pressure with a textbook average atmosphere, not taken from the weather model.')
     expect(root.getAttribute('aria-describedby')).toBe(heights.id)
     terrain = LIFTED()
     refreshVolumeControls()
@@ -256,7 +256,7 @@ describe('the chip', () => {
     expect(chip.title).toContain('approximate')
     expect(volumeChipDescription(view(), about)).toBe(
       'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. '
-        + "These heights are approximate: they are worked out from air pressure with a textbook average atmosphere, not given by the weather model. "
+        + "These heights are approximate: they are worked out from air pressure with a textbook average atmosphere, not taken from the weather model. "
         + 'Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is can change with the Heights and Opacity settings.',
     )
   })
@@ -674,7 +674,7 @@ describe('the readout over a volume', () => {
 
   it('says the level at the ground of a held volume takes its value from the lowest level above it', () => {
     const held = (heightM: number) => formatVolumeReading({ heightM, approximate: false, nearSurface: 'held', reading }, at)
-    expect(held(0)).toBe("here · most visible grid cell, near the ground (value from the lowest level above it) · 42 ug m-3")
+    expect(held(0)).toBe("here · most visible grid cell, near the ground (value from the lowest data level above it) · 42 ug m-3")
     // Only the level at the ground: whether a higher one lies in the gap
     // differs by column, so the colorbar's caption says that instead.
     expect(held(250)).toBe('here · most visible grid cell, 250 m above ground · 42 ug m-3')
@@ -684,8 +684,8 @@ describe('the readout over a volume', () => {
 
   it('says the held level aloud without the parentheses some screen readers speak', () => {
     const r = formatReadout(38.2, -97.5, { heightM: 0, approximate: false, nearSurface: 'held', reading }, 'center', () => null)
-    expect(r.text.replace(/[\u2068\u2069]/g, '')).toBe("Center of the view: 38.2° N, 97.5° W · most visible grid cell, near the ground (value from the lowest level above it) · 42 ug m-3")
-    expect(r.spoken).toBe('Center of the view: 38.2 degrees north, 97.5 degrees west, most visible grid cell near the ground, with the value from the lowest level above it, 42 ug m-3')
+    expect(r.text.replace(/[\u2068\u2069]/g, '')).toBe("Center of the view: 38.2° N, 97.5° W · most visible grid cell, near the ground (value from the lowest data level above it) · 42 ug m-3")
+    expect(r.spoken).toBe('Center of the view: 38.2 degrees north, 97.5 degrees west, most visible grid cell near the ground, with the value from the lowest data level above it, 42 ug m-3')
     expect(r.spoken).not.toMatch(/[()]/)
   })
 
@@ -751,7 +751,7 @@ describe('the readout over a volume', () => {
     expect(formatVolumeLevel({ heightM: 1250, approximate: false })).toBe('1.25 km above ground')
     expect(formatVolumeLevel({ heightM: 500, approximate: true })).toBe('about 500 m above ground')
     expect(formatVolumeLevel({ heightM: 0.4, approximate: true })).toBe('near the ground')
-    expect(formatVolumeLevel({ heightM: 0.4, approximate: true, nearSurface: 'held' })).toBe("near the ground (value from the lowest level above it)")
+    expect(formatVolumeLevel({ heightM: 0.4, approximate: true, nearSurface: 'held' })).toBe("near the ground (value from the lowest data level above it)")
   })
 })
 

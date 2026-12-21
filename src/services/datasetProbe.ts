@@ -257,8 +257,8 @@ export interface ProbeReading {
   /** At an end of the scale, which also holds every value past it
    *  (`CodeReading.clipped`): said as "at least" or "at most". */
   clipped?: CodeReading['clipped']
-  /** Code 0 with no no-data band declared, where the encoder also
-   *  writes no data (`CodeReading.mayBeNoData`): "or no data" is added. */
+  /** Code 0 with no no-data band, where the encoder also writes no data
+   *  (`CodeReading.mayBeNoData`): "or no data" is added. */
   mayBeNoData?: true
   /** One luma step in physical units — the finest difference this
    *  transport can carry (`quantisationStep`). Present so the formatter
@@ -340,7 +340,7 @@ function roundOutward(x: number, decimals: number | null, toward: 'up' | 'down')
  * encoder puts every value past the end there (for HRRR smoke the top
  * is 100 µg m-3, which plume cores pass). Bounds are rounded outward
  * (`roundOutward`), so "less than" stays true. Code 0 with no band
- * declared adds "or no data" to whichever it says, since the encoder
+ * adds "or no data" to whichever it says, since the encoder
  * writes no data there too (`CodeReading.mayBeNoData`).
  *
  * `compact` says the same with ≥, ≤, < and >, for the headset's 2D
