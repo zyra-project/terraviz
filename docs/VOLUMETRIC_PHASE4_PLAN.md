@@ -4,10 +4,11 @@
 wire contract, §As built (4a)); **4b built** (the publisher API's
 volume fields and checks, §As built (4b-1), the atlas upload and
 transcode, §As built (4b-2), and the portal's volume step, §As built
-(4b-3)); **4c written** (the zyra command, in upstream review as
-NOAA-GSL/zyra PR 383, and the runner, §As built (4c)); **4d built**
+(4b-3)); **4c built** (the zyra command, released in zyra v0.1.57,
+and the runner, §As built (4c)); **4d built**
 (the client's load path and its surfaces, §As built (4d-1) and
-(4d-2)); the rest is not built.
+(4d-2)); **4f started** (the image pin, the allowlist and the HRRR
+workflow template, §As built (4f-1)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -49,8 +50,9 @@ order, scope per step, gates, and three questions the order raises.
 | Atlas upload and transcode | Built (4b-2) | `src/types/volume-atlas.ts`, `_lib/volume-atlas.ts`, `cli/transcode-from-dispatch.ts` (`--target=volume`) |
 | Portal volume plan and checklist | Built (4b-3) | `src/ui/publisher/components/volume-section.ts`, the publisher GET's `volume_url`, `volume_errors` and `volume_warnings` |
 | Client: a catalog volume loaded, drawn and fallen back from | Built (4d-1) | `src/services/volumeStream.ts`, `main.ts` (`armDatasetVolume`), `MapRenderer.volumeState` |
-| zyra command | Built, in upstream review as NOAA-GSL/zyra PR 383 (4c) | NOAA-GSL/zyra, `zyra visualize volume-atlas` |
+| zyra command | Built (4c), released in zyra v0.1.57 and pinned by digest (4f-1) | NOAA-GSL/zyra, `zyra visualize volume-atlas`; `.github/workflows/zyra-run.yml` |
 | Dispatch runner carrying a volume | Built (4c) | `cli/zyra-publish-from-dispatch.ts`, `cli/lib/zyra-volume.ts` |
+| HRRR smoke workflow template and the command on the allowlist | Built (4f-1) | `src/ui/publisher/workflow-templates.ts` (`hrrr-smoke-volume`), `src/types/zyra-workflow-constants.ts` |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
@@ -930,13 +932,13 @@ zyra image this repo can pin. Departures and decisions:
   leave typical smoke low in the palette. The value goes into the
   workflow template below; the zyra README's 335 stays as an example
   of where a vmax comes from.
-- **Not yet.** The command on the `visualize` allowlist in
-  `src/types/zyra-workflow-constants.ts`, the workflow template and the
-  pinned digest in `zyra-run.yml` all wait for a zyra image with the
-  command in it, since `validatePipeline` would otherwise accept a
-  stage the pinned image cannot run. Until then no stored pipeline can
-  reach the runner's volume path, so it lands inert. The gate's
-  dispatched run follows the image bump.
+- **Landed with the image (4f-1).** The command on the `visualize`
+  allowlist in `src/types/zyra-workflow-constants.ts`, the workflow
+  template and the pinned digest in `zyra-run.yml` waited for a zyra
+  image with the command in it, since `validatePipeline` would
+  otherwise have accepted a stage the pinned image could not run. They
+  came together once v0.1.57 shipped (§As built (4f-1)). The gate's
+  dispatched run follows.
 
 ### 4d — client from the wire
 
@@ -1564,6 +1566,56 @@ goes live:
   assumption (`clippedBound`, 4e-2).
 
 **Gate:** the maintainer's go.
+
+#### As built (4f-1)
+
+The image, the allowlist and the template, in one PR, since each is
+inert without the others. Nothing here publishes: the template is a
+starting point a publisher saves against a draft dataset, and the
+gate's items above are all still open.
+
+- **The image is zyra v0.1.57**, pinned by its index digest
+  (`sha256:c5462c43…`), which adds `visualize volume-atlas`
+  (NOAA-GSL/zyra PRs 383, 384, 387). Its amd64 layer carries ecCodes
+  2.51 with the `eccodeslib` wheel, so the command decodes GRIB2
+  without a system `libeccodes`, which the image installs on arm64
+  only. `volume-atlas` joined the `visualize` allowlist in the same
+  change.
+- **The template is `hrrr-smoke-volume`.** One HRRR cycle every six
+  hours, f01–f18 (open question 3), three hours after cycle time: on
+  20 December the 18Z cycle's f18 landed 1 h 18 min after it. Two
+  products per hour: `wrfsfcf` for the companion's column total
+  (`COLMD`, one record) and `wrfnatf` for the volume (`MASSDEN` on
+  the native levels, their `HGT`, the surface height and the 8 m
+  record). Both halves draw in the node's smoke palette (YlOrBr,
+  `public/assets/palettes/smoke-organic-matter.json`), inline. The box
+  is −135 to −60, 21 to 53, the RRFS CONUS datasets' box, which
+  contains HRRR's grid; `--extent` and `reproject`'s `dst-bounds` name
+  it in different orders, and a test holds them equal.
+- **The scales are the maintainer's.** The volume runs 0 to
+  100 µg m-3 (§4c). The companion runs 0 to 350 mg m-2, chosen on
+  21 December from a fire-season study sampled as §4c's was (one HRRR
+  hour a day, June to September 2025 and 2026, the whole domain,
+  zeros included): the pooled 99.9th percentile is 325 mg m-2 (2025
+  247, 2026 407); at 350, 0.087% of values clip and the heaviest hour
+  (16 July 2026) 2.7%, and a code is 1.4 mg m-2. It is written as
+  0.00035 kg m-2, HRRR's own unit, because zyra's `heatmap` cannot
+  rescale units; the maintainer chose to add `--scale-factor` to it
+  upstream (the same flag `volume-atlas` has) and move the companion
+  to mg m-2 after that release.
+- **Proven on two real hours.** The template, cut to f01–f02 of the
+  20 December 18Z cycle, ran through zyra 0.1.57's pipeline runner
+  (29 s for the volume, 273 MB fetched) and the runner's own checks
+  (`prepareVolume`, `checkVolumeAgainstRow`) on a draft row. The
+  volume's scale declares `dataMinLuma` 1, as the gate above asks. The
+  same check refused `playback_fps` 4, the RRFS datasets' rate,
+  because 4 does not divide 30: a volume dataset takes a rate that
+  does (5 plays the 18 hours in 3.6 s), set by hand since both halves
+  publish as frames.
+- **Not settled here:** the description, which the gate sends past
+  the Meteorologist and the Communications Clearance Officer; the
+  step tiers; and the dispatched run on a preview node that §4c's
+  gate asks for, with its wall time and bytes for open question 3.
 
 ## Non-goals
 

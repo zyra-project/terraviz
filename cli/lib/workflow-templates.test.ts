@@ -2,6 +2,9 @@
 // Copyright 2026 The Zyra Project
 
 import { describe, it, expect } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { WORKFLOW_TEMPLATES } from '../../src/ui/publisher/workflow-templates'
 import {
@@ -11,6 +14,13 @@ import {
 } from '../../functions/api/v1/_lib/workflow-validators'
 import { buildRunVars, renderSidecar } from './workflow-sidecar'
 import { renderPipelineJson } from '../../src/types/zyra-pipeline-args'
+import {
+  deriveColorScalePath,
+  deriveFrameParams,
+  deriveVolumeStage,
+  expectedOutputKind,
+  materializeInlinePalettes,
+} from '../zyra-publish-from-dispatch'
 
 /**
  * The templates are what the picker hands a user as a starting
@@ -83,5 +93,81 @@ describe('the model-cycle template', () => {
     expect(warnings).toEqual([])
     expect(fields.start_time).toBe('2026-07-24T06:00:00Z')
     expect(fields.end_time).toBe('2026-07-24T12:00:00Z')
+  })
+})
+
+describe('the HRRR smoke volume template', () => {
+  // The runner reads a volume run's layout off the stored pipeline with
+  // its own scrapers, so the template is proven against those rather
+  // than against a description of them.
+  const template = WORKFLOW_TEMPLATES.find(t => t.id === 'hrrr-smoke-volume')!
+  const pipelineJson = JSON.stringify(parseYaml(template.pipelineYaml))
+  const rendered = JSON.parse(renderPipelineJson(pipelineJson, CTX)) as {
+    stages: Array<{ stage: string; command: string; args: Record<string, unknown> }>
+  }
+  const [convert, reproject, heatmap, atlas] = rendered.stages
+  it('fetches f01-f18 of one cycle for both halves', () => {
+    // 13:07Z less the three-hour lag is 10:07Z, so the 06Z cycle.
+    const fh = (product: string) =>
+      Array.from({ length: 18 }, (_, i) =>
+        `https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20260724/conus/hrrr.t06z.${product}${String(i + 1).padStart(2, '0')}.grib2`,
+      )
+    expect(convert.args.inputs).toEqual(fh('wrfsfcf'))
+    expect(atlas.args.inputs).toEqual(fh('wrfnatf'))
+  })
+
+  it('carries each frame name through the 2D chain and names the atlas alike', () => {
+    // f18 of the 06Z cycle is valid at midnight the next day.
+    const names = Array.from({ length: 18 }, (_, i) => {
+      const t = new Date(Date.UTC(2026, 6, 24, 7 + i))
+      return t.toISOString().replace(/[-:]/g, '').slice(0, 15)
+    })
+    expect(names[17]).toBe('20260725T000000')
+    expect(convert.args['output-names']).toEqual(names.map(n => `${n}.tif`))
+    expect(reproject.args.inputs).toEqual(names.map(n => `/work/tif/${n}.tif`))
+    expect(heatmap.args.inputs).toEqual(names.map(n => `/work/wrapped/${n}.tif`))
+    expect(atlas.args['output-names']).toEqual(names.map(n => `${n}.png`))
+  })
+
+  it('packs the volume over the box the companion is regridded to', () => {
+    // `--extent` is west east south north; `dst-bounds` is west south
+    // east north. The runner sets the dataset's box from the layout, so
+    // a mismatch would draw one half in the wrong place.
+    const [w, e, s, n] = atlas.args.extent as number[]
+    expect(reproject.args['dst-bounds']).toEqual([w, s, e, n])
+    expect(reproject.args.width).toBe(4096)
+    expect(reproject.args.height).toBe(2048)
+    expect(JSON.parse(template.metadataTemplate)).not.toHaveProperty('bounding_box')
+  })
+
+  it('uses the scales the maintainer chose', () => {
+    expect(atlas.args).toMatchObject({ vmin: 0, vmax: 100, units: 'ug m-3', 'scale-factor': 1e9 })
+    // 350 mg m-2, in kg m-2 until zyra's heatmap can rescale units.
+    expect(heatmap.args).toMatchObject({ vmin: 0, vmax: 0.00035, units: 'kg m-2', 'data-encoded': true })
+  })
+
+  it("is a volume run the runner's scrapers accept", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), 'hrrr-volume-'))
+    try {
+      const json = JSON.stringify(rendered)
+      expect(expectedOutputKind(json)).toBe('frames')
+      expect(deriveColorScalePath(json, workdir)).toBe(join(workdir, 'color-scale.json'))
+      const stage = deriveVolumeStage(json, workdir)
+      expect(stage).toEqual({
+        stageIndex: 3,
+        outputDir: join(workdir, 'atlas'),
+        layoutPath: join(workdir, 'volume-layout.json'),
+        colorScalePath: join(workdir, 'volume-color-scale.json'),
+      })
+      // The atlas must not share the companion's frame directory.
+      expect(stage!.outputDir).not.toBe(deriveFrameParams(json, workdir).framesDir)
+      // Both palettes become /work files zyra reads with --cmap-file.
+      const materialized = JSON.parse(await materializeInlinePalettes(json, workdir)) as typeof rendered
+      expect(materialized.stages[2].args).toMatchObject({ cmap_file: '/work/cmap-2.json' })
+      expect(materialized.stages[3].args).toMatchObject({ cmap_file: '/work/cmap-3.json' })
+      expect(materialized.stages[3].args).not.toHaveProperty('cmap-inline')
+    } finally {
+      await rm(workdir, { recursive: true, force: true })
+    }
   })
 })

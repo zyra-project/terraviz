@@ -65,6 +65,135 @@ export interface WorkflowTemplate {
   metadataTemplate: string
 }
 
+// --- HRRR smoke volume (docs/VOLUMETRIC_PHASE4_PLAN.md §4f) -------------------
+//
+// One HRRR cycle every six hours, forecast hours f01-f18 (open question
+// 3). The lag is three hours: on 2026-12-20 the 18Z cycle's f18 landed
+// on the bucket 1 h 18 min after cycle time, so PT3H leaves well over an
+// hour for a late cycle.
+const HRRR_CYCLE = 'PT6H:PT3H'
+const HRRR_HOURS: readonly number[] = Array.from({ length: 18 }, (_, i) => i + 1)
+
+/** A forecast hour's GRIB2 on the NOAA HRRR bucket. `wrfsfcf` holds the
+ *  column total (one record, `COLMD:entire atmosphere (considered as a
+ *  single layer)`); `wrfnatf` holds the field on every native level,
+ *  their geopotential height, the surface height and the 8 m smoke the
+ *  volume uses below the lowest level. zyra fetches each by byte range
+ *  from its `.idx`, so only those records cross the network. */
+function hrrrUrl(product: 'wrfsfcf' | 'wrfnatf', hour: number): string {
+  const fh = String(hour).padStart(2, '0')
+  return (
+    `https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{{cycle_date:${HRRR_CYCLE}}}/conus/` +
+    `hrrr.t{{cycle_hour:${HRRR_CYCLE}}}z.${product}${fh}.grib2`
+  )
+}
+
+/** The forecast hour's valid time, `YYYYMMDDTHHMMSS`: names that sort in
+ *  time order, which both frame publishes need. */
+function hrrrValid(hour: number): string {
+  return `{{valid_compact:${HRRR_CYCLE}:PT${hour}H}}`
+}
+
+/** A YAML block list, one item per forecast hour, at an arg's indent. */
+function hrrrList(item: (hour: number) => string): string {
+  return HRRR_HOURS.map(h => `        - ${item(h)}`).join('\n')
+}
+
+/**
+ * The palette both halves draw with: the node's smoke palette
+ * (`public/assets/palettes/smoke-organic-matter.json`), inline so the
+ * stored pipeline carries it. On the volume, whose opacity follows the
+ * value, its alpha is only a gate: the transparent band (the lowest 12
+ * codes, under about 5 µg m-3) stays clear air.
+ */
+const HRRR_SMOKE_PALETTE =
+  '{"type":"continuous","base":"YlOrBr","transparent_range":12,"blend_range":48,"overall_alpha":0.95}'
+
+/**
+ * HRRR smoke as a 3D volume over CONUS, with the column total as its 2D
+ * companion: the first dataset of Phase 4 (`docs/VOLUMETRIC_PHASE4_PLAN.md`
+ * §4f). Needs a zyra image with `visualize volume-atlas` (v0.1.57).
+ *
+ * - **The companion** is the column total (`COLMD`), the main plan's
+ *   choice of readable 2D field beside a volume: convert-format, then
+ *   reproject to 4096x2048 over the volume's box, then a data-encoded
+ *   heatmap. It ends on frames, not compose-video, so the transcode
+ *   makes the one lossy encode (see the RRFS assets in the
+ *   terraviz-data-video skill). Its scale is 0 to 350 mg m-2 (the
+ *   maintainer, 2026-12-21: the fire-season p99.9 was 325), written in
+ *   kg m-2 because zyra's heatmap cannot rescale units yet; it moves to
+ *   mg m-2 once heatmap has `--scale-factor`.
+ * - **The volume** is `MASSDEN` on HRRR's native levels, scaled from
+ *   kg m-3 to µg m-3, 0 to 100 (the maintainer, 2026-12-20: plan §4c).
+ *   Its box, `--extent` west east south north, must be the companion's
+ *   `dst-bounds` (west south east north): the runner sets the dataset's
+ *   bounding box from the volume's layout, which is why the metadata
+ *   template sets none. The atlas and the companion each write to a
+ *   directory of their own.
+ *
+ * The runner adds a first volume only to a draft dataset whose format is
+ * a video. Both publishes are frame sequences, so `playback_fps` is set
+ * on the dataset by hand, and for a volume it must divide 30 (the node
+ * holds each atlas frame a whole number of output frames): 5 plays the
+ * 18 hours in 3.6 s, and the RRFS smoke datasets' 4 is refused. A run
+ * over two real HRRR hours on 2026-12-21 passed the runner's volume
+ * checks (`prepareVolume`, `checkVolumeAgainstRow`) at 5. The
+ * description is a starting
+ * point: on a NOAA node it goes past the Meteorologist and the
+ * Communications Clearance Officer before the dataset goes live (§4f).
+ */
+const HRRR_SMOKE_VOLUME_PIPELINE = `stages:
+  - stage: process
+    command: convert-format
+    args:
+      format: geotiff
+      pattern: 'COLMD:entire atmosphere'
+      inputs:
+${hrrrList(h => hrrrUrl('wrfsfcf', h))}
+      output-dir: /work/tif
+      output-names:
+${hrrrList(h => `'${hrrrValid(h)}.tif'`)}
+  - stage: process
+    command: reproject
+    args:
+      inputs:
+${hrrrList(h => `/work/tif/${hrrrValid(h)}.tif`)}
+      output-dir: /work/wrapped
+      dst-bounds: [-135, 21, -60, 53]
+      width: 4096
+      height: 2048
+  - stage: visualize
+    command: heatmap
+    args:
+      inputs:
+${hrrrList(h => `/work/wrapped/${hrrrValid(h)}.tif`)}
+      output-dir: /work/images/frames
+      data-encoded: true
+      color-scale-file: /work/color-scale.json
+      units: 'kg m-2'
+      cmap-inline: '${HRRR_SMOKE_PALETTE}'
+      vmin: 0
+      vmax: 0.00035
+  - stage: visualize
+    command: volume-atlas
+    args:
+      inputs:
+${hrrrList(h => hrrrUrl('wrfnatf', h))}
+      var: MASSDEN
+      near-surface: 'MASSDEN:8 m above ground'
+      scale-factor: 1e9
+      units: 'ug m-3'
+      vmin: 0
+      vmax: 100
+      cmap-inline: '${HRRR_SMOKE_PALETTE}'
+      extent: [-135, -60, 21, 53]
+      output-dir: /work/atlas
+      output-names:
+${hrrrList(h => `'${hrrrValid(h)}.png'`)}
+      layout-file: /work/volume-layout.json
+      color-scale-file: /work/volume-color-scale.json
+`
+
 // i18n-exempt: the template bodies below are machine pipeline
 // config (YAML/JSON handed to Zyra and the publish API), not
 // user-visible UI copy.
@@ -206,6 +335,21 @@ export const WORKFLOW_TEMPLATES: readonly WorkflowTemplate[] = [
   "start_time": "{{valid_iso:PT6H:PT7H}}",
   "end_time": "{{valid_iso:PT6H:PT7H:PT6H}}",
   "period": "PT6H",
+  "organization": "NOAA",
+  "attribution_text": "NOAA"
+}`,
+  },
+  {
+    id: 'hrrr-smoke-volume',
+    labelKey: 'publisher.workflows.template.hrrrSmokeVolume',
+    pipelineYaml: HRRR_SMOKE_VOLUME_PIPELINE,
+    metadataTemplate: `{
+  "title": "HRRR smoke in 3D",
+  "abstract": "Smoke from the most recent HRRR forecast cycle, valid {{valid_iso:${HRRR_CYCLE}:PT1H}} to {{valid_iso:${HRRR_CYCLE}:PT18H}}. The map shows the total smoke in the air column; the 3D view shows its concentration by height.",
+  "keywords": ["real-time", "forecast", "smoke"],
+  "start_time": "{{valid_iso:${HRRR_CYCLE}:PT1H}}",
+  "end_time": "{{valid_iso:${HRRR_CYCLE}:PT18H}}",
+  "period": "PT1H",
   "organization": "NOAA",
   "attribution_text": "NOAA"
 }`,
