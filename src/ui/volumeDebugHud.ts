@@ -26,8 +26,17 @@
  * an element's decoded frames a second come from a count WebKit pushes
  * on its own interval, so average several lines; the dropped count is
  * cumulative; and with one frame a timestep (HRRR) `shown` keeping up
- * with `clock` says nothing of whether the picture changed, which only
- * the eye can tell.
+ * with `clock` says nothing of whether the picture changed. The
+ * `picture` line is for that: at each refresh the atlas's picture is
+ * drawn into a 32 by 16 canvas and hashed, the way a page reads it
+ * (WebKit's 2D draw of a video and its upload of one to a
+ * single-channel texture both read the frame through the player's
+ * `videoFrameForCurrentTime`), and the line counts how many looks saw
+ * a new one. An atlas that plays with its picture never new
+ * is stale at the element; one whose picture changes under a volume
+ * that does not points at the upload or the pass. The draw costs a
+ * picture's worth of conversion twice a second, which only this
+ * readout pays.
  */
 
 import type { VolumeStreamDiagnostics } from '../services/volumeStream'
@@ -66,6 +75,64 @@ export interface VolumeDebugSnapshot {
   failure: string | null
   /** The panel the stream is on, from 0, if the owner said. */
   slot?: number
+  /** The atlas's picture at the last looks, oldest first, if sampled. */
+  pictures?: readonly PictureSample[]
+}
+
+/** What the page sees of the atlas's picture: a short hash of a small
+ *  copy, or why there is none. */
+export type PictureSample = { hash: string } | { why: string }
+
+/** The size the picture is drawn at before it is hashed. */
+const PICTURE_WIDTH = 32
+const PICTURE_HEIGHT = 16
+
+/** How many looks the picture line counts over. */
+export const PICTURE_LOOKS = 8
+
+/**
+ * Draw `video`'s picture into `canvas` at 32 by 16 and hash it (FNV-1a
+ * over each pixel's red byte; the atlas is gray). `no frame` before the
+ * element has one, `no 2D canvas` where the engine gives none,
+ * `tainted` for a picture the page may not read, and `unreadable` for
+ * any other refusal.
+ */
+export function samplePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): PictureSample {
+  if (video.readyState < 2) return { why: 'no frame' }
+  canvas.width = PICTURE_WIDTH
+  canvas.height = PICTURE_HEIGHT
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return { why: 'no 2D canvas' }
+  try {
+    context.drawImage(video, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT)
+    const { data } = context.getImageData(0, 0, PICTURE_WIDTH, PICTURE_HEIGHT)
+    let hash = 0x811c9dc5
+    for (let i = 0; i < data.length; i += 4) {
+      hash ^= data[i]
+      hash = Math.imul(hash, 0x01000193)
+    }
+    return { hash: (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6) }
+  } catch (e) {
+    return { why: (e as { name?: unknown } | null)?.name === 'SecurityError' ? 'tainted' : 'unreadable' }
+  }
+}
+
+/** The picture line: the last look's hash (or why there is none) and,
+ *  of the looks before it that had a hash, how many saw a new one. */
+export function pictureLine(samples: readonly PictureSample[]): string {
+  const last = samples.at(-1)
+  if (!last) return 'picture –'
+  if (!('hash' in last)) return `picture ${last.why}`
+  let pairs = 0
+  let changed = 0
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1]
+    const b = samples[i]
+    if (!('hash' in a) || !('hash' in b)) continue
+    pairs++
+    if (a.hash !== b.hash) changed++
+  }
+  return `picture ${last.hash}, new in ${changed} of ${pairs} looks`
 }
 
 /** Read an element without touching it. */
@@ -104,10 +171,16 @@ export function formatVolumeDebug(now: VolumeDebugSnapshot, before: VolumeDebugS
   const seconds = before ? now.atS - before.atS : 0
   const s = now.stream
   const b = before?.stream
-  // Once reads at the animation frame begin, the callback is cancelled,
-  // so its rate reads 0 by construction: the total says whether the
-  // engine ever called back.
-  const reads = s.readsAtAnimationFrame ? 'animation frame' : `frame callback (silent ${s.silentS.toFixed(2)} s)`
+  // Once reads at the animation frame begin, the callback is cancelled
+  // (on WebKit, never asked for), so its rate reads 0 by construction:
+  // the total says whether the engine ever called back.
+  const reads = !s.readsAtAnimationFrame
+    ? `frame callback (silent ${s.silentS.toFixed(2)} s)`
+    : s.pollingReason === 'webkit'
+      ? 'animation frame (WebKit)'
+      : s.pollingAfterS !== null
+        ? `animation frame (after ${s.pollingAfterS.toFixed(2)} s silent)`
+        : 'animation frame'
   const failure = now.failure ?? (s.failed ? 'yes' : s.disposed ? 'stopped' : 'none')
   return [
     volumeDebugTitle(now.slot),
@@ -117,6 +190,7 @@ export function formatVolumeDebug(now: VolumeDebugSnapshot, before: VolumeDebugS
     `reads ${reads}, refresh ${perSecond(s.animationFrames, b?.animationFrames, seconds)}/s`,
     `shown ${s.shownStep ?? '–'} clock ${s.clockStep ?? '–'} stall ${s.stalledS.toFixed(1)}/${s.stallLimitS.toFixed(1)} s`,
     `seeks ${s.seeks} last ${s.lastSeekCostS.toFixed(2)} s, offer ${s.lastResult ?? '–'}`,
+    ...(now.pictures ? [pictureLine(now.pictures)] : []),
     `failure ${failure}`,
   ]
 }
@@ -157,9 +231,19 @@ export class VolumeDebugHud {
   private lines: string[] = []
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly now: () => number
+  /** The atlas's picture at the last looks, oldest first. */
+  private pictures: PictureSample[] = []
+  private readonly sample: (video: HTMLVideoElement) => PictureSample
 
-  constructor(options: { parent?: HTMLElement; now?: () => number } = {}) {
+  constructor(options: {
+    parent?: HTMLElement
+    now?: () => number
+    /** Test seam: how the atlas's picture is read (`samplePicture`). */
+    samplePicture?: (video: HTMLVideoElement) => PictureSample
+  } = {}) {
     this.now = options.now ?? (() => performance.now())
+    let canvas: HTMLCanvasElement | null = null
+    this.sample = options.samplePicture ?? ((video) => samplePicture(video, canvas ??= document.createElement('canvas')))
     const pre = document.createElement('pre')
     pre.className = 'volume-debug-hud'
     pre.setAttribute('aria-hidden', 'true')
@@ -192,6 +276,7 @@ export class VolumeDebugHud {
     this.source = source
     this.failure = null
     this.before = null
+    this.pictures = []
     if (this.timer === null) this.timer = setInterval(() => this.refresh(), 500)
     this.refresh()
   }
@@ -232,6 +317,10 @@ export class VolumeDebugHud {
       return
     }
     const atlas = source.stream.element
+    if (atlas) {
+      this.pictures.push(this.sample(atlas))
+      if (this.pictures.length > PICTURE_LOOKS) this.pictures.shift()
+    }
     const snapshot: VolumeDebugSnapshot = {
       atS: this.now() / 1000,
       clock: readElement(source.clock),
@@ -239,6 +328,7 @@ export class VolumeDebugHud {
       stream: source.stream.diagnostics(),
       failure: this.failure,
       slot: source.slot,
+      ...(atlas ? { pictures: [...this.pictures] } : {}),
     }
     this.lines = formatVolumeDebug(snapshot, this.before)
     this.before = snapshot

@@ -20,6 +20,7 @@ import {
   playingStallLimitS,
   polledAtlasFrame,
   stallLimitS,
+  uploadsPinnedByFrameCallback,
   volumeCodecMime,
   volumeDecodable,
   VolumeStream,
@@ -368,6 +369,8 @@ function harness(over: Omit<Partial<VolumeStreamOptions>, 'clock'> & { atlas?: F
     pageHidden: () => false,
     now: () => ms.now,
     animationFrames: frames.frames,
+    // jsdom's user agent names WebKit: each test says which path it is on.
+    readAtAnimationFrame: false,
     ...rest,
   })
   return {
@@ -1179,7 +1182,8 @@ describe('VolumeStream: an engine that never calls back', () => {
     for (const t of at) expect(outputFrameAt(t) % 6).toBeGreaterThanOrEqual(3)
     expect(h.failures).toEqual([])
     expect(h.frames.pending).toBe(1)
-    expect(h.stream.diagnostics()).toMatchObject({ readsAtAnimationFrame: true, callbacks: 0, offers: 13 })
+    expect(h.stream.diagnostics()).toMatchObject({ readsAtAnimationFrame: true, pollingReason: 'silence', callbacks: 0, offers: 13 })
+    expect(h.stream.diagnostics().pollingAfterS).toBeGreaterThan(0.5)
   })
 
   it('cancels the frame callback once it reads at the animation frame, and asks for none again', async () => {
@@ -1292,6 +1296,120 @@ describe('VolumeStream: an engine that never calls back', () => {
   })
 })
 
+describe('uploadsPinnedByFrameCallback', () => {
+  it('names WebKit on every platform and not Blink, whose user agent names WebKit too', () => {
+    const agents: Array<[string, boolean]> = [
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1', true],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1', true],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15', true],
+      ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/131.0.2903.68 Mobile/15E148 Safari/605.1.15', true],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15', true],
+      ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)', true],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', false],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0', false],
+      ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36', false],
+      ['Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/36.0 Chrome/130.0.0.0 VR Safari/537.36', false],
+      ['Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', false],
+      ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chromium/131.0.0.0 Safari/537.36', false],
+      ['Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0', false],
+      ['', false],
+    ]
+    for (const [agent, pinned] of agents) expect(uploadsPinnedByFrameCallback(agent), agent).toBe(pinned)
+  })
+})
+
+describe('VolumeStream: on WebKit', () => {
+  /** A stream playing from 0 with its first seek landed, its frames
+   *  held six copies each, read at the animation frame from the start. */
+  async function playing(over: Omit<Partial<VolumeStreamOptions>, 'clock'> = {}) {
+    const h = harness({ clock: playingClock(0), heldCopies: 6, readAtAnimationFrame: true, ...over })
+    h.atlas.at(0)
+    await h.stream.start()
+    if (h.atlas.seeking) h.atlas.land()
+    h.offer.mockClear()
+    return h
+  }
+
+  function playTo(h: Harness, from: number, to: number): void {
+    for (let t = from; t <= to + 1e-9; t += 1 / 60) {
+      h.clock.at(t)
+      h.atlas.at(t)
+      h.frames.tick()
+    }
+  }
+
+  it('reads a playing atlas at the animation frame from its first frame, asking for no frame callback', async () => {
+    const h = await playing()
+    const at: number[] = []
+    h.offer.mockImplementation((video) => {
+      at.push(video.currentTime)
+      return copy()
+    })
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
+    expect(h.atlas.pendingFrames).toBe(0)
+    playTo(h, 0, 2)
+    // Atlas frames 0 to 9, once each, from the middle of their copies.
+    expect(at.map((t) => Math.floor(outputFrameAt(t) / 6))).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    for (const t of at) expect(outputFrameAt(t) % 6).toBeGreaterThanOrEqual(3)
+    expect(h.atlas.pendingFrames).toBe(0)
+    expect(h.stream.diagnostics()).toMatchObject({
+      readsAtAnimationFrame: true, pollingReason: 'webkit', pollingAfterS: null, silentS: 0, callbacks: 0, offers: 10,
+    })
+    expect(h.failures).toEqual([])
+  })
+
+  it('asks for no frame callback across a pause, a paused scrub and a resume', async () => {
+    const h = await playing()
+    playTo(h, 0, 1)
+    h.clock.paused = true
+    h.clock.fire('pause')
+    // The paused timestep is assembled by seeks, offered as each lands.
+    h.offer.mockClear()
+    for (let i = 0; i < 4 && h.atlas.seeking; i++) h.atlas.land()
+    expect(h.offer).toHaveBeenCalled()
+    h.clock.currentTime = 2.5
+    h.clock.fire('seeking')
+    h.clock.land()
+    for (let i = 0; i < 4 && h.atlas.seeking; i++) h.atlas.land()
+    h.clock.paused = false
+    h.clock.fire('play')
+    h.clock.fire('playing')
+    if (h.atlas.seeking) h.atlas.land()
+    h.atlas.paused = false
+    playTo(h, 2.5, 3.5)
+    expect(h.atlas.pendingFrames).toBe(0)
+    expect(h.stream.diagnostics().callbacks).toBe(0)
+    expect(h.failures).toEqual([])
+  })
+
+  it('steers the atlas it reads', async () => {
+    const h = await playing()
+    playTo(h, 0, 1)
+    const seeks = h.atlas.seeks.length
+    h.ms.now = 5000
+    h.clock.at(2)
+    h.atlas.at(1)
+    h.frames.tick()
+    expect(h.atlas.seeks.length).toBe(seeks + 1)
+    expect(h.atlas.seeks.at(-1)).toBeCloseTo(2, 1)
+  })
+
+  it('takes the browser’s user agent when not told', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get')
+    try {
+      agent.mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1')
+      const iphone = await playing({ readAtAnimationFrame: undefined })
+      expect(iphone.stream.diagnostics().pollingReason).toBe('webkit')
+      agent.mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+      const chrome = await playing({ readAtAnimationFrame: undefined })
+      expect(chrome.stream.readsAtAnimationFrame).toBe(false)
+      expect(chrome.atlas.pendingFrames).toBe(1)
+    } finally {
+      agent.mockRestore()
+    }
+  })
+})
+
 describe('VolumeStream: healthy playback, simulated', () => {
   /**
    * A picture assembly as the globe's would answer, from the frame the
@@ -1347,6 +1465,8 @@ describe('VolumeStream: healthy playback, simulated', () => {
     twoFrame?: boolean
     rate?: number
     paused?: boolean
+    /** Read at the animation frame from the start, as on WebKit. */
+    webkit?: boolean
   }) {
     const clock = options.paused ? new FakeVideo() : playingClock(0)
     clock.duration = options.duration
@@ -1358,6 +1478,7 @@ describe('VolumeStream: healthy playback, simulated', () => {
       heldCopies: options.heldCopies,
       ...(options.twoFrame ? { layout: layout(twoFrameLayoutJson()) } : {}),
       resetAssembly: () => assembly.reset(),
+      readAtAnimationFrame: options.webkit ?? false,
     })
     h.atlas.duration = options.duration
     h.offer.mockImplementation((video) => assembly.offer(video))
@@ -1524,6 +1645,36 @@ describe('VolumeStream: healthy playback, simulated', () => {
     })
     expect(scrubbed).toBe(true)
     expect(h.failures).toEqual([])
+  })
+
+  it('reads from the start on WebKit, with no frame callback ever pending, through scrubs, loops and pauses', async () => {
+    const h = await simulated({ duration: 12, heldCopies: 6, webkit: true })
+    expect(h.stream.diagnostics()).toMatchObject({ readsAtAnimationFrame: true, pollingReason: 'webkit', pollingAfterS: null })
+    let pending = 0
+    let next = 3
+    let k = 0
+    // The engine would call back: nothing has asked it to.
+    run({ h, cost: () => 0.3, callsBack: true, loop: true }, 45, (wallS) => {
+      pending = Math.max(pending, h.atlas.pendingFrames)
+      if (wallS < next) return
+      k++
+      next = wallS + 4.7
+      scrub(h, (k * 3.1) % 10)
+    })
+    expect(k).toBeGreaterThan(5)
+    expect(pending).toBe(0)
+    expect(h.stream.diagnostics()).toMatchObject({ callbacks: 0, readsAtAnimationFrame: true })
+    expect(h.stream.diagnostics().completions).toBeGreaterThan(100)
+    expect(h.failures).toEqual([])
+  })
+
+  it('never calls an atlas a little behind or ahead stalled on WebKit', async () => {
+    for (const bias of [-0.06, 0.05]) {
+      const h = await simulated({ duration: 100, heldCopies: 6, webkit: true })
+      run({ h, cost: () => 0.2, callsBack: false, bias }, 60)
+      expect(h.failures, `bias ${bias}`).toEqual([])
+      expect(h.stream.diagnostics().completions, `bias ${bias}`).toBeGreaterThan(250)
+    }
   })
 
   it('still calls a volume stalled whose seeks hang, though its limit grew with what seeks cost', async () => {

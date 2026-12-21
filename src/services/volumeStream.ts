@@ -58,28 +58,32 @@
  * same picture changes nothing, and on `F > 1` costs a `readPixels`
  * too. The assembly's own rules stay the gate on what is shown.
  *
- * **An engine that plays the atlas without calling back** is read at
- * the animation frame instead. WebKit's frame callback for a Media
- * Source element has waited on a frame its display layer drew (WebKit
- * bug 282797), and a layer for an element outside the viewport is torn
- * down, so on an iPhone the hidden atlas may play with no callback at
- * all; seeks still land, so a paused volume shows and a playing one
- * froze under a moving label (reported on iOS Safari and Chrome,
- * 21 December 2026; why this engine is silent is not settled,
- * `docs/VOLUMETRIC_PHASE4_PLAN.md` §As built (4f-3)).
- * Once the atlas has played `FRAME_CALLBACK_SILENCE_S` of media time
- * with no callback, the stream cancels its callback and reads the atlas
- * each animation frame for the rest of its life, offering the frame
- * `currentTime` falls in (`polledAtlasFrame`) from the middle of its
- * held copies, where the picture an upload takes is that frame and not
- * the one before. The callback goes because WebKit pins an upload to
- * the frame gathered for a pending callback, so a callback that never
- * comes would leave every read with the same picture. For the same
- * reason a callback is asked for only while the clock plays: a paused
- * volume is assembled by seeks, offered as each lands, and a pending
- * callback would pin those uploads too. The companion
- * reaches the globe by an upload each animation frame too, from an
- * element hidden the same way, with no callback asked for.
+ * **On WebKit the atlas is read at the animation frame**, from the
+ * start, and no frame callback is ever asked for. An iPhone played the
+ * atlas with its callbacks arriving at the full rate, every timestep
+ * counted as shown, and the picture never changed (iOS Safari and
+ * Chrome, 21 December 2026, `docs/VOLUMETRIC_PHASE4_PLAN.md` §As built
+ * (4f-3)): an upload WebKit takes while a callback is pending is pinned
+ * to the frame it gathered for that callback, and the stream asked for
+ * the next callback from inside each one, so one was always pending.
+ * What did draw there was taken with none pending: a paused volume's
+ * first frame, and the companion, which reaches the globe by an upload
+ * each animation frame from an element hidden the same way. So the
+ * stream reads the atlas each animation frame while it plays, offering
+ * the frame `currentTime` falls in (`polledAtlasFrame`) from the middle
+ * of its held copies, where the picture an upload takes is that frame
+ * and not the one before (`uploadsPinnedByFrameCallback` says which
+ * engines; `readAtAnimationFrame` overrides it).
+ *
+ * **Another engine that plays the atlas without calling back** is read
+ * the same way once it is found out. A Media Source element's callback
+ * has waited on a frame its display layer drew (WebKit bug 282797), and
+ * an engine may tear that layer down for an element outside the
+ * viewport. Once the atlas has played `FRAME_CALLBACK_SILENCE_S` of
+ * media time with no callback, the stream cancels its callback and
+ * reads the atlas each animation frame for the rest of its life. A
+ * callback is asked for only while the clock plays: a paused volume is
+ * assembled by seeks, offered as each lands, with no callback pending.
  *
  * **Every failure ends the stream and says why, once** (`onFailure`),
  * and the owner shows the companion again: the device says it cannot
@@ -338,6 +342,26 @@ export function playingStallLimitS(limitS: number, lastSeekCostS: number, rate: 
  *  mistaken for one whose engine is silent. */
 export const FRAME_CALLBACK_SILENCE_S = 0.5
 
+/**
+ * Whether the engine behind `userAgent` pins an upload taken while a
+ * frame callback is pending to the frame it gathered for that callback,
+ * so the atlas must be read at the animation frame with none pending:
+ * WebKit, on any platform (every browser on iOS and iPadOS, Safari, a
+ * WebKit webview), and not Blink, whose user agent names WebKit too but
+ * also Chrome or Chromium (Chrome, Edge, a Quest, headless Chrome, an
+ * Android webview, WebView2). Seen on iOS; macOS Safari is included
+ * because its media and WebGL paths are the same Cocoa code, and reading
+ * at the animation frame costs an engine that would have called back
+ * nothing but a slightly later change.
+ */
+export function uploadsPinnedByFrameCallback(userAgent: string): boolean {
+  return /AppleWebKit\//.test(userAgent) && !/(?:Chrome|Chromium)\//.test(userAgent)
+}
+
+function currentUserAgent(): string {
+  return typeof navigator === 'undefined' ? '' : navigator.userAgent ?? ''
+}
+
 /** The most media time one look may add to a count of time played
  *  (the silence above, a stall), at a rate of 1: a larger step between
  *  two looks is a jump, not playing. Scaled by a faster rate. */
@@ -490,6 +514,11 @@ export interface VolumeStreamOptions {
   /** Test seam: the animation frame, at which an atlas whose engine
    *  never calls back is read (`requestAnimationFrame`). */
   animationFrames?: AnimationFrames
+  /** Read the atlas at the animation frame from the start, never asking
+   *  for a frame callback. Defaults to `uploadsPinnedByFrameCallback`
+   *  of the browser's user agent; a test must say, since jsdom's names
+   *  WebKit. Ignored with no animation frame to read at. */
+  readAtAnimationFrame?: boolean
 }
 
 /** What `VolumeStream.diagnostics` reports. */
@@ -507,12 +536,16 @@ export interface VolumeStreamDiagnostics {
    *  that completed a timestep, `held`, `skip:<reason>`, `none`). */
   lastResult: string | null
   readsAtAnimationFrame: boolean
+  /** Why: the engine is WebKit (`webkit`, from the start) or played
+   *  the atlas silently (`silence`); `null` while it does not. */
+  pollingReason: PollingReason | null
   /** Media time the atlas has played with no frame callback, since the
    *  last one: it stops counting once reads at the animation frame
    *  begin. */
   silentS: number
   /** How much it had played silently when reads at the animation
-   *  frame began, or `null` if they have not. */
+   *  frame began, or `null` if they have not or began with the stream
+   *  (WebKit). */
   pollingAfterS: number | null
   /** The stall count and its limit, in seconds of the clock's playing. */
   stalledS: number
@@ -523,6 +556,9 @@ export interface VolumeStreamDiagnostics {
   failed: boolean
   disposed: boolean
 }
+
+/** Why a stream reads its atlas at the animation frame. */
+export type PollingReason = 'webkit' | 'silence'
 
 /** `requestAnimationFrame` and its cancel, injectable for a test. */
 export interface AnimationFrames {
@@ -583,9 +619,12 @@ export class VolumeStream {
    *  (`null` after one where it did not). */
   private silentS = 0
   private silentAt: number | null = null
-  /** Whether the atlas is read at the animation frame, its engine
-   *  having played it without calling back. */
+  /** Whether the atlas is read at the animation frame (its engine is
+   *  WebKit, or played it without calling back), and why. */
   private polling = false
+  private pollingReason: PollingReason | null = null
+  /** Whether it is from the start (WebKit). */
+  private readonly readsFromStart: boolean
   /** What the stream has seen, for a diagnostic readout. */
   private readonly counts = { callbacks: 0, animationFrames: 0, offers: 0, completions: 0, seeks: 0 }
   private lastResult: string | null = null
@@ -641,10 +680,12 @@ export class VolumeStream {
     this.now = options.now ?? (() => performance.now())
     this.pageHidden = options.pageHidden ?? hiddenPage
     this.animationFrames = options.animationFrames ?? browserAnimationFrames()
+    this.readsFromStart = this.animationFrames !== null
+      && (options.readAtAnimationFrame ?? uploadsPinnedByFrameCallback(currentUserAgent()))
   }
 
-  /** Whether the stream reads the atlas at the animation frame, its
-   *  engine having played it without calling back. */
+  /** Whether the stream reads the atlas at the animation frame: its
+   *  engine is WebKit, or played it without calling back. */
   get readsAtAnimationFrame(): boolean {
     return this.polling
   }
@@ -657,6 +698,7 @@ export class VolumeStream {
       ...this.counts,
       lastResult: this.lastResult,
       readsAtAnimationFrame: this.polling,
+      pollingReason: this.pollingReason,
       silentS: this.silentS,
       pollingAfterS: this.pollingAfterS,
       stalledS: this.stalledS,
@@ -766,6 +808,7 @@ export class VolumeStream {
     video.addEventListener('seeked', this.onAtlasSeeked)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility)
     video.playbackRate = clock.playbackRate
+    if (this.readsFromStart) this.startPolling('webkit')
     if (clock.paused) this.settlePaused()
     else this.correct()
     this.requestFrame()
@@ -791,9 +834,10 @@ export class VolumeStream {
   }
 
   /** Ask for the atlas's next frame callback: only while the clock plays
-   *  (a paused volume's frames are offered as its seeks land, and a
-   *  pending callback pins WebKit's uploads), one at a time, and never
-   *  once its engine has been found silent. */
+   *  (a paused volume's frames are offered as its seeks land), one at a
+   *  time, and never while the atlas is read at the animation frame (on
+   *  WebKit, where a pending callback pins uploads, or once its engine
+   *  has been found silent). */
   private requestFrame(): void {
     const video = this.video
     if (!video || !this.following || this.polling || this.frameRequest !== null) return
@@ -830,8 +874,9 @@ export class VolumeStream {
 
   /**
    * Each animation frame while following: how much media time a playing
-   * atlas has run with no frame callback, and once that passes
-   * `FRAME_CALLBACK_SILENCE_S`, its frame offered as a callback would
+   * atlas has run with no frame callback, and once the atlas is read
+   * here (on WebKit from the start, elsewhere once that passes
+   * `FRAME_CALLBACK_SILENCE_S`), its frame offered as a callback would
    * offer it. Only while it plays and the stream would let it: a
    * paused, seeking or stepping atlas has its frames offered as its
    * seeks land, and one held for the clock, a VR session or a hidden
@@ -847,7 +892,7 @@ export class VolumeStream {
       if (!this.polling) {
         this.silentS += playedStep(this.silentAt, time, video.playbackRate)
         this.silentAt = time
-        if (this.silentS > FRAME_CALLBACK_SILENCE_S) this.startPolling()
+        if (this.silentS > FRAME_CALLBACK_SILENCE_S) this.startPolling('silence')
       }
       if (this.polling) {
         const index = polledAtlasFrame(time, this.H)
@@ -870,15 +915,19 @@ export class VolumeStream {
       && !suspended?.() && !this.pageHidden()
   }
 
-  /** From now on, read the atlas at the animation frame. Its frame
+  /** From now on, read the atlas at the animation frame. Any frame
    *  callback is cancelled: WebKit pins an upload to the frame gathered
-   *  for a pending callback, so one that never comes would give every
-   *  read the same picture. */
-  private startPolling(): void {
+   *  for a pending callback, so one pending would give every read the
+   *  same picture. */
+  private startPolling(reason: PollingReason): void {
+    if (this.polling) return
     this.polling = true
-    this.pollingAfterS = this.silentS
+    this.pollingReason = reason
     this.cancelFrame()
-    logger.info(`[volumeStream] the atlas played ${this.silentS.toFixed(2)} s with no frame callback; reading it at the animation frame`)
+    if (reason === 'silence') {
+      this.pollingAfterS = this.silentS
+      logger.info(`[volumeStream] the atlas played ${this.silentS.toFixed(2)} s with no frame callback; reading it at the animation frame`)
+    }
   }
 
   private onClock = (e: Event): void => {

@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   describeVolumeFailure,
   formatVolumeDebug,
+  pictureLine,
+  samplePicture,
   VolumeDebugHud,
   volumeDebugRequested,
   type ElementReading,
@@ -28,6 +30,7 @@ function diagnostics(over: Partial<VolumeStreamDiagnostics> = {}): VolumeStreamD
     seeks: 0,
     lastResult: null,
     readsAtAnimationFrame: false,
+    pollingReason: null,
     silentS: 0,
     pollingAfterS: null,
     stalledS: 0,
@@ -93,7 +96,7 @@ describe('formatVolumeDebug', () => {
     const lines = formatVolumeDebug(snapshot({
       atlas: null,
       clock: element({ paused: true, decoded: null, dropped: null }),
-      stream: diagnostics({ callbacks: 4, readsAtAnimationFrame: true, pollingAfterS: 0.51, failed: true }),
+      stream: diagnostics({ callbacks: 4, readsAtAnimationFrame: true, pollingReason: 'silence', pollingAfterS: 0.51, failed: true }),
       failure: 'stalled: 4.1 s of playback without the clock\'s timestep',
     }), null)
     expect(lines[0]).toBe('3D volume debug')
@@ -101,12 +104,87 @@ describe('formatVolumeDebug', () => {
     expect(lines[2]).toBe('atlas none')
     // The total, since the rate reads nothing once the callback is cancelled.
     expect(lines[3]).toBe('callbacks 4 (–/s) offers –/s steps –/s')
-    expect(lines[4]).toBe('reads animation frame, refresh –/s')
+    expect(lines[4]).toBe('reads animation frame (after 0.51 s silent), refresh –/s')
     expect(lines[7]).toBe('failure stalled: 4.1 s of playback without the clock\'s timestep')
+  })
+
+  it('says the atlas is read at the animation frame from the start on WebKit', () => {
+    const lines = formatVolumeDebug(snapshot({
+      stream: diagnostics({ readsAtAnimationFrame: true, pollingReason: 'webkit' }),
+    }), null)
+    expect(lines[4]).toBe('reads animation frame (WebKit), refresh –/s')
+  })
+
+  it('prints the picture line before the failure, only when the picture was sampled', () => {
+    expect(formatVolumeDebug(snapshot(), null)).toHaveLength(8)
+    const lines = formatVolumeDebug(snapshot({ pictures: [{ hash: 'aaaaaa' }, { hash: 'bbbbbb' }] }), null)
+    expect(lines).toHaveLength(9)
+    expect(lines[7]).toBe('picture bbbbbb, new in 1 of 1 looks')
+    expect(lines[8]).toBe('failure none')
   })
 
   it('says a stream that was disposed with no failure stopped', () => {
     expect(formatVolumeDebug(snapshot({ stream: diagnostics({ disposed: true }) }), null)[7]).toBe('failure stopped')
+  })
+})
+
+describe('pictureLine', () => {
+  it('counts the looks that saw a new picture, among those with one', () => {
+    expect(pictureLine([])).toBe('picture –')
+    expect(pictureLine([{ hash: 'aaaaaa' }])).toBe('picture aaaaaa, new in 0 of 0 looks')
+    expect(pictureLine([{ hash: 'a' }, { hash: 'a' }, { hash: 'b' }, { hash: 'c' }])).toBe('picture c, new in 2 of 3 looks')
+    // A look with no picture breaks the pairs either side of it.
+    expect(pictureLine([{ hash: 'a' }, { why: 'no frame' }, { hash: 'b' }, { hash: 'b' }])).toBe('picture b, new in 0 of 1 looks')
+    expect(pictureLine([{ hash: 'a' }, { why: 'tainted' }])).toBe('picture tainted')
+  })
+})
+
+describe('samplePicture', () => {
+  function video(readyState = 4): HTMLVideoElement {
+    return { readyState } as unknown as HTMLVideoElement
+  }
+  function canvasWith(context: Partial<CanvasRenderingContext2D> | null): HTMLCanvasElement {
+    const canvas = document.createElement('canvas')
+    canvas.getContext = vi.fn(() => context) as unknown as HTMLCanvasElement['getContext']
+    return canvas
+  }
+  function pixels(fill: (i: number) => number) {
+    const data = new Uint8ClampedArray(32 * 16 * 4)
+    for (let i = 0; i < data.length; i++) data[i] = fill(i)
+    return { data } as ImageData
+  }
+
+  it('hashes the picture drawn small, and a different picture differently', () => {
+    const draw = vi.fn()
+    let image = pixels((i) => i % 251)
+    const canvas = canvasWith({ drawImage: draw, getImageData: () => image })
+    const first = samplePicture(video(), canvas)
+    expect(first).toEqual({ hash: expect.stringMatching(/^[0-9a-f]{6}$/) })
+    expect(samplePicture(video(), canvas)).toEqual(first)
+    expect(draw).toHaveBeenLastCalledWith(expect.anything(), 0, 0, 32, 16)
+    expect([canvas.width, canvas.height]).toEqual([32, 16])
+    // One pixel's red byte one level brighter.
+    image = pixels((i) => (i === 400 ? 1 : 0) + (i % 251))
+    expect(samplePicture(video(), canvas)).not.toEqual(first)
+  })
+
+  it('says why there is no hash', () => {
+    const fine = canvasWith({ drawImage: vi.fn(), getImageData: () => pixels(() => 0) })
+    expect(samplePicture(video(1), fine)).toEqual({ why: 'no frame' })
+    expect(samplePicture(video(), canvasWith(null))).toEqual({ why: 'no 2D canvas' })
+    const tainted = canvasWith({
+      drawImage: vi.fn(),
+      getImageData: () => {
+        throw Object.assign(new Error('The operation is insecure.'), { name: 'SecurityError' })
+      },
+    })
+    expect(samplePicture(video(), tainted)).toEqual({ why: 'tainted' })
+    const broken = canvasWith({
+      drawImage: () => {
+        throw new TypeError('bad source')
+      },
+    })
+    expect(samplePicture(video(), broken)).toEqual({ why: 'unreadable' })
   })
 })
 
@@ -178,6 +256,22 @@ describe('VolumeDebugHud', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('samples the atlas’s picture at each refresh and counts the last eight looks', () => {
+    let n = 0
+    const hashes = ['a', 'a', 'b', 'c', 'c', 'd', 'e', 'f', 'g', 'g']
+    const hud = new VolumeDebugHud({ now: () => 0, samplePicture: () => ({ hash: hashes[n++] }) })
+    const atlas = document.createElement('video')
+    hud.watch({ stream: { diagnostics: () => diagnostics(), element: atlas }, clock: document.createElement('video') })
+    for (let i = 1; i < hashes.length; i++) hud.refresh()
+    const pre = document.querySelector('.volume-debug-hud') as HTMLPreElement
+    // b c c d e f g g: the last eight of ten, seven pairs, five of them new.
+    expect(pre.textContent).toContain('picture g, new in 5 of 7 looks')
+    // A new stream starts the looks again.
+    hud.watch({ stream: { diagnostics: () => diagnostics(), element: atlas }, clock: document.createElement('video') })
+    expect(pre.textContent).toContain('new in 0 of 0 looks')
+    hud.dispose()
   })
 
   it('names the panel of a note about another panel than the one watched', () => {
