@@ -42,6 +42,8 @@
  *   foveation=1                                (xr) fixed foveation, 0 (off) to 1 (most), where offered
  *   readback=sync | pbo                        also read what the readout reads, while it draws (Phase 4e-3)
  *   readevery=6                                (readback) frames between reads
+ *   pack=1  collect=task                       (readback=pbo) one buffer a read; copy out after the frame
+ *   probe=heavy  heavyloop=20000               (readback=pbo) a busy GPU just before each copy out: is it a round trip?
  *
  * The page writes its findings to window.__marchResult and the HUD, and
  * POSTs them to `result` on the server that served it (`serve.py`),
@@ -255,10 +257,21 @@ async function main() {
   const READ_SIDE = 33
   const PACK = READBACK === 'pbo' && Q.get('pack') === '1'
   const COLLECT = READBACK === 'pbo' && Q.get('collect') === 'task' ? 'task' : 'start'
+  // probe=heavy, a diagnostic and not one of the start page's runs: just
+  // before the copy out, queue a draw that keeps the GPU busy (heavyloop
+  // iterations a pixel over 512 x 512), then time the copy and, after
+  // it, a one-pixel read of that draw, which waits for it (probeWaitMs).
+  // A copy Chrome serves from what it already brought back takes no
+  // time and leaves the waiting to the one-pixel read; a copy that is a
+  // round trip to the GPU process waits behind the busy draw itself and
+  // leaves the one-pixel read nothing to wait for.
+  const PROBE = READBACK === 'pbo' && Q.get('probe') === 'heavy'
+  const HEAVY_LOOP = Math.max(1, Math.round(Number(Q.get('heavyloop') || 20000)))
   const readStats = READBACK ? { mode: READBACK, every: READ_EVERY, rects: L.levels.length, side: READ_SIDE,
                                  pack: PACK, collect: READBACK === 'pbo' ? COLLECT : null,
+                                 probe: PROBE ? 'heavy' : null, heavyLoop: PROBE ? HEAVY_LOOP : null,
                                  issueMs: [], collectMs: [], firstCopyMs: [], restCopyMs: [], framesToLand: [],
-                                 gaveUp: 0, failed: 0, skippedBusy: 0 } : null
+                                 probeWaitMs: [], gaveUp: 0, failed: 0, skippedBusy: 0 } : null
   if (readStats) result.readback = readStats
   const layerFb = READBACK ? gl.createFramebuffer() : null
   const readBuf = new Uint8Array(READ_SIDE * READ_SIDE * 4)
@@ -313,6 +326,46 @@ async function main() {
     gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
   }
+  let heavy = null
+  const probePixel = new Uint8Array(4)
+  function heavyDraw() {
+    if (!heavy) {
+      const p = gl.createProgram()
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, `#version 300 es
+void main() { gl_Position = vec4(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0, 0.0, 1.0); }`))
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+uniform float uSeed;
+uniform int uLoop;
+out vec4 outColor;
+void main() {
+  float a = gl_FragCoord.x * uSeed + gl_FragCoord.y;
+  for (int i = 0; i < uLoop; i++) a = sin(a) * 1.0001 + cos(a * 1.3);
+  outColor = vec4(fract(a));
+}`))
+      gl.linkProgram(p)
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p))
+      // A renderbuffer, so no texture unit the march uses is rebound.
+      const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer()
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb)
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 512, 512)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb)
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb)
+      heavy = { p, fb, vao: gl.createVertexArray(), seed: gl.getUniformLocation(p, 'uSeed'), loop: gl.getUniformLocation(p, 'uLoop') }
+    }
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, heavy.fb)
+    gl.viewport(0, 0, 512, 512)
+    gl.useProgram(heavy.p)
+    gl.uniform1f(heavy.seed, Math.random())
+    gl.uniform1i(heavy.loop, HEAVY_LOOP)
+    gl.bindVertexArray(heavy.vao)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.bindVertexArray(null)
+    gl.useProgram(prog)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.flush()
+  }
   function dropRead() {
     gl.deleteSync(readInFlight.sync)
     for (const b of readInFlight.buffers) gl.deleteBuffer(b)
@@ -328,6 +381,7 @@ async function main() {
       return
     }
     if (status === gl.WAIT_FAILED) { readStats.failed++; dropRead(); return }
+    if (PROBE) heavyDraw()
     const t0 = performance.now()
     let first = null
     for (const b of readInFlight.buffers) {
@@ -337,6 +391,13 @@ async function main() {
     }
     gl.bindBuffer(gl.COPY_READ_BUFFER, null)
     const total = performance.now() - t0
+    if (PROBE) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, heavy.fb)
+      const t1 = performance.now()
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probePixel)
+      readStats.probeWaitMs.push(performance.now() - t1)
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+    }
     readStats.collectMs.push(total)
     readStats.firstCopyMs.push(first ?? 0)
     readStats.restCopyMs.push(total - (first ?? 0))
@@ -874,7 +935,8 @@ void main() {
         + (r.mode === 'pbo' ? `, copy out median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms (first copy ${median(r.firstCopyMs)?.toFixed(2) ?? '—'} ms)`
           + `${r.pack ? ', packed' : ''}, collected ${r.collect === 'task' ? 'in a task' : 'first in the frame'}`
           + `, frames to land median ${median(r.framesToLand) ?? '—'}`
-          + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}` : ''))
+          + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}`
+          + (r.probe ? `, busy GPU (${r.heavyLoop}): copy median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms, the wait after it median ${median(r.probeWaitMs)?.toFixed(2) ?? '—'} ms` : '') : ''))
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
     log(lines.join('\n'))
