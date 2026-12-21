@@ -17,7 +17,7 @@ Verified inventory (zyra `main` vs the allowlist):
 | Stage | zyra provides | terraviz allows | **Blocked** |
 |---|---|---|---|
 | `acquire` | api, http, ftp, s3, thredds, vimeo | http, ftp, s3 | **thredds, api, vimeo** |
-| `visualize` | animate, compose-video, contour, heatmap, interactive, sos, timeseries, vector | heatmap, contour, animate, compose-video | **sos, vector, timeseries, interactive** |
+| `visualize` | animate, compose-video, contour, heatmap, interactive, sos, timeseries, vector, volume-atlas | heatmap, contour, animate, compose-video, volume-atlas | **sos, vector, timeseries, interactive** |
 | `process` | convert-format, decode-grib2, extract-variable, reproject, metadata, scan-frames, pad-missing, api-json, enrich-*, update-dataset-json, audio/video-transcode | decode-grib2, extract-variable, convert-format, reproject, metadata, scan-frames, pad-missing | the non-raster ones |
 | `export` | local, s3, ftp, post, vimeo | local | the rest (deliberate — publishing goes through the API) |
 

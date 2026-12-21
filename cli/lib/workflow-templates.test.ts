@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Zyra Project
 
-import { describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { WORKFLOW_TEMPLATES } from '../../src/ui/publisher/workflow-templates'
 import {
@@ -11,6 +15,15 @@ import {
 } from '../../functions/api/v1/_lib/workflow-validators'
 import { buildRunVars, renderSidecar } from './workflow-sidecar'
 import { renderPipelineJson } from '../../src/types/zyra-pipeline-args'
+import { toDisplayUnits } from '../../src/types/unit-scale'
+import { volumeUnitsMissing, volumeUnitsProblem } from '../../src/types/volume-wire'
+import {
+  deriveColorScalePath,
+  deriveFrameParams,
+  deriveVolumeStage,
+  expectedOutputKind,
+  materializeInlinePalettes,
+} from '../zyra-publish-from-dispatch'
 
 /**
  * The templates are what the picker hands a user as a starting
@@ -83,5 +96,137 @@ describe('the model-cycle template', () => {
     expect(warnings).toEqual([])
     expect(fields.start_time).toBe('2026-07-24T06:00:00Z')
     expect(fields.end_time).toBe('2026-07-24T12:00:00Z')
+  })
+})
+
+describe('the HRRR smoke volume template', () => {
+  // The runner reads a volume run's layout off the stored pipeline with
+  // its own scrapers, so the template is proven against those rather
+  // than against a description of them.
+  type Stage = { stage: string; command: string; args: Record<string, unknown> }
+  const template = WORKFLOW_TEMPLATES.find(t => t.id === 'hrrr-smoke-volume')!
+  let rendered: { stages: Stage[] }
+  let convert: Stage, reproject: Stage, heatmap: Stage, atlas: Stage, scan: Stage
+  // In a hook, not the describe body: a throw there (a bad placeholder)
+  // would fail the whole file with no tests, hiding the generic
+  // "saves clean through /validate" result that names the problem.
+  beforeAll(() => {
+    rendered = JSON.parse(renderPipelineJson(JSON.stringify(parseYaml(template.pipelineYaml)), CTX))
+    ;[convert, reproject, heatmap, atlas, scan] = rendered.stages
+  })
+
+  it('runs its stages in the order these tests read them', () => {
+    expect(rendered.stages.map(s => `${s.stage} ${s.command}`)).toEqual([
+      'process convert-format',
+      'process reproject',
+      'visualize heatmap',
+      'visualize volume-atlas',
+      'process scan-frames',
+    ])
+  })
+
+  it('fetches f01-f18 of one cycle for both halves', () => {
+    // 13:07Z less the three-hour lag is 10:07Z, so the 06Z cycle.
+    const fh = (product: string) =>
+      Array.from({ length: 18 }, (_, i) =>
+        `https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20260724/conus/hrrr.t06z.${product}${String(i + 1).padStart(2, '0')}.grib2`,
+      )
+    expect(convert.args.inputs).toEqual(fh('wrfsfcf'))
+    expect(atlas.args.inputs).toEqual(fh('wrfnatf'))
+  })
+
+  it('carries each frame name through the 2D chain and names the atlas alike', () => {
+    // f18 of the 06Z cycle is valid at midnight the next day.
+    const names = Array.from({ length: 18 }, (_, i) => {
+      const t = new Date(Date.UTC(2026, 6, 24, 7 + i))
+      return t.toISOString().replace(/[-:]/g, '').slice(0, 15)
+    })
+    expect(names[17]).toBe('20260725T000000')
+    expect(convert.args['output-names']).toEqual(names.map(n => `${n}.tif`))
+    expect(reproject.args.inputs).toEqual(names.map(n => `/work/tif/${n}.tif`))
+    expect(heatmap.args.inputs).toEqual(names.map(n => `/work/wrapped/${n}.tif`))
+    expect(atlas.args['output-names']).toEqual(names.map(n => `${n}.png`))
+  })
+
+  it('packs the volume over the box the companion is regridded to', () => {
+    // `--extent` is west east south north; `dst-bounds` is west south
+    // east north. The runner sets the dataset's box from the layout, so
+    // a mismatch would draw one half in the wrong place.
+    const [w, e, s, n] = atlas.args.extent as number[]
+    expect(reproject.args['dst-bounds']).toEqual([w, s, e, n])
+    expect(reproject.args.width).toBe(4096)
+    expect(reproject.args.height).toBe(2048)
+  })
+
+  it('uses the scales the maintainer chose', () => {
+    expect(atlas.args).toMatchObject({ vmin: 0, vmax: 100, units: 'µg m-3', 'scale-factor': 1e9 })
+    // 350 mg m-2, written in HRRR's kg m-2.
+    expect(heatmap.args).toMatchObject({ vmin: 0, vmax: 0.00035, units: 'kg m-2', 'data-encoded': true })
+  })
+
+  it('reads in units a viewer would say, and units a volume may carry', () => {
+    // The client restates the companion's range, so viewers read mg m-2.
+    expect(
+      toDisplayUnits({ stops: [], vmin: 0, vmax: heatmap.args.vmax as number, units: heatmap.args.units as string }),
+    ).toMatchObject({ vmin: 0, vmax: 350, units: 'mg m-2' })
+    // A value volume's units must be an amount per volume of air.
+    const scale = { units: atlas.args.units as string }
+    expect(volumeUnitsMissing({ extinction: 'value' }, scale)).toBeNull()
+    expect(volumeUnitsProblem({ extinction: 'value' }, scale)).toBeNull()
+  })
+
+  it("draws both halves in the node's smoke palette", () => {
+    const palette = JSON.parse(readFileSync('public/assets/palettes/smoke-organic-matter.json', 'utf-8'))
+    expect(JSON.parse(heatmap.args['cmap-inline'] as string)).toEqual(palette)
+    expect(JSON.parse(atlas.args['cmap-inline'] as string)).toEqual(palette)
+  })
+
+  it('dates the dataset from the frames the run made', () => {
+    // valid_iso would be worked out again at publish and can name the
+    // next cycle; scan-frames reads the companion's own frame names.
+    expect(scan).toMatchObject({
+      command: 'scan-frames',
+      args: { 'frames-dir': '/work/images/frames', 'datetime-format': '%Y%m%dT%H%M%S', output: '/work/frames-meta.json' },
+    })
+    // The shape zyra 0.1.57's scan-frames wrote for a two-hour run.
+    const framesMeta = { start_datetime: '2026-12-20T19:00:00', end_datetime: '2026-12-20T20:00:00', period_seconds: 3600 }
+    // Published after the next cycle boundary: the dates still follow the frames.
+    const vars = buildRunVars({ runId: CTX.runId, now: new Date('2026-12-21T03:05:00Z'), framesMeta })
+    const { fields, warnings } = renderSidecar(JSON.parse(template.metadataTemplate), vars)
+    expect(warnings).toEqual([])
+    expect(fields.start_time).toBe('2026-12-20T19:00:00Z')
+    expect(fields.end_time).toBe('2026-12-20T20:00:00Z')
+    expect(fields.period).toBe('PT1H')
+    expect(fields.abstract).toContain('(UTC): 2026-12-20T19:00:00Z to 2026-12-20T20:00:00Z.')
+  })
+
+  it("is a volume run the runner's scrapers accept", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), 'hrrr-volume-'))
+    try {
+      const json = JSON.stringify(rendered)
+      expect(expectedOutputKind(json)).toBe('frames')
+      expect(deriveColorScalePath(json, workdir)).toBe(join(workdir, 'color-scale.json'))
+      const stage = deriveVolumeStage(json, workdir)
+      expect(stage).toEqual({
+        stageIndex: 3,
+        outputDir: join(workdir, 'atlas'),
+        layoutPath: join(workdir, 'volume-layout.json'),
+        colorScalePath: join(workdir, 'volume-color-scale.json'),
+      })
+      // The runner publishes the companion from one directory: the
+      // heatmap must write there, and scan-frames date what it wrote.
+      // The atlas must have a directory of its own.
+      const framesDir = deriveFrameParams(json, workdir).framesDir
+      expect(join(workdir, (heatmap.args['output-dir'] as string).replace(/^\/work\//, ''))).toBe(framesDir)
+      expect(scan.args['frames-dir']).toBe(heatmap.args['output-dir'])
+      expect(stage!.outputDir).not.toBe(framesDir)
+      // Both palettes become /work files zyra reads with --cmap-file.
+      const materialized = JSON.parse(await materializeInlinePalettes(json, workdir)) as typeof rendered
+      expect(materialized.stages[2].args).toMatchObject({ cmap_file: '/work/cmap-2.json' })
+      expect(materialized.stages[3].args).toMatchObject({ cmap_file: '/work/cmap-3.json' })
+      expect(materialized.stages[3].args).not.toHaveProperty('cmap-inline')
+    } finally {
+      await rm(workdir, { recursive: true, force: true })
+    }
   })
 })
