@@ -106,10 +106,16 @@ function hrrrList(item: (hour: number) => string): string {
  * each (a column total in mg m-2, a concentration in µg m-3), so each
  * is read by its own legend, and the alpha works differently:
  *
- * - on the 2D map it is the opacity: columns under about 16.5 mg m-2
- *   are not drawn, and the blend fades them in up to about 81 mg m-2;
+ * - on the 2D map it is the opacity: columns under about 17 mg m-2
+ *   are not drawn, and the blend fades them in up to about 82 mg m-2;
  * - on the volume, whose opacity follows the value, it is only a gate:
  *   data codes under about 5 µg m-3 stay clear air.
+ *
+ * The no-data bands differ (8 codes on the map, 1 on the volume) and the
+ * palette does not move with them: zyra writes the stops over `vmin` to
+ * `vmax`, and the client stretches them over the data codes
+ * (`buildColorScaleLut`), so these thresholds are amounts of smoke
+ * whatever the band.
  */
 const HRRR_SMOKE_PALETTE =
   '{"type":"continuous","base":"YlOrBr","transparent_range":12,"blend_range":48,"overall_alpha":0.95}'
@@ -117,7 +123,8 @@ const HRRR_SMOKE_PALETTE =
 /**
  * HRRR smoke as a 3D volume over CONUS, with the column total as its 2D
  * companion: the first dataset of Phase 4 (`docs/VOLUMETRIC_PHASE4_PLAN.md`
- * §4f). Needs a zyra image with `visualize volume-atlas` (v0.1.57).
+ * §4f). Needs a zyra image with `visualize volume-atlas` (v0.1.57) and
+ * `heatmap --data-min-luma` (v0.1.58).
  *
  * - **The companion** is the column total (`COLMD`), the main plan's
  *   choice of readable 2D field beside a volume: convert-format, then
@@ -128,8 +135,21 @@ const HRRR_SMOKE_PALETTE =
  *   maintainer, 2026-12-21: the fire-season p99.9 was 325), written in
  *   HRRR's kg m-2 because zyra's heatmap does not rescale units; viewers
  *   still read mg m-2, since the client restates the range in readable
- *   units (`toDisplayUnits`). It has no no-data band yet: cells outside
- *   HRRR's grid are 0, and read "…, or no data" (plan §4f).
+ *   units (`toDisplayUnits`). No data has codes of its own:
+ *   reproject fills the cells outside HRRR's grid, 27% of the box, with
+ *   NaN (`dst-nodata`, quoted: a bare YAML `.nan` reaches Zyra as null,
+ *   which its runner drops, and the fill goes back to 0) rather than 0,
+ *   and the heatmap writes NaN as code 0 and the data from code 8
+ *   (`--data-min-luma 8`, zyra v0.1.58, so `dataMinLuma` 8). Outside
+ *   the grid then reads "No data", and a cell the model puts at 0 reads
+ *   0. The band is 8 wide, the default `scripts/encode-geotiff-sequence.ts`
+ *   picks because the codec moves codes: at 1, the transcode turned
+ *   thousands of cells outside the grid a frame into readings of smoke
+ *   (plan §4f-2), and
+ *   codes 4, 11, 18, … do not survive the video's range conversion at
+ *   all, so the band must not end on one of them. A few cells still
+ *   cross either way: those inside read "No data" and are drawn clear,
+ *   and a handful a run beyond the edge draw in color.
  * - **The volume** is `MASSDEN` on HRRR's native levels, scaled from
  *   kg m-3 to µg m-3, 0 to 100 (the maintainer, 2026-12-20: plan §4c),
  *   with code 0 kept for no data (`dataMinLuma` 1). Its box, `--extent`
@@ -179,6 +199,7 @@ ${hrrrList(h => `/work/tif/${hrrrValid(h)}.tif`)}
       dst-bounds: [-135, 21, -60, 53]
       width: 4096
       height: 2048
+      dst-nodata: 'nan'
   - stage: visualize
     command: heatmap
     args:
@@ -186,6 +207,7 @@ ${hrrrList(h => `/work/tif/${hrrrValid(h)}.tif`)}
 ${hrrrList(h => `/work/wrapped/${hrrrValid(h)}.tif`)}
       output-dir: /work/images/frames
       data-encoded: true
+      data-min-luma: 8
       color-scale-file: /work/color-scale.json
       units: 'kg m-2'
       cmap-inline: '${HRRR_SMOKE_PALETTE}'

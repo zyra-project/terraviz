@@ -9,8 +9,8 @@ and the runner, §As built (4c)); **4d built**
 (the client's load path and its surfaces, §As built (4d-1) and
 (4d-2)); **4e-1 and 4e-2 built** (the readout's keyboard reading and
 wording, §As built (4e-1) and (4e-2)); **4f started** (the image pin,
-the allowlist and the HRRR workflow template, §As built (4f-1)); the
-rest is not built.
+the allowlist and the HRRR workflow template, §As built (4f-1), and
+the companion's no-data band, §As built (4f-2)); the rest is not built.
 It
 puts the work that
 [`VOLUMETRIC_DATA_PLAN.md`](VOLUMETRIC_DATA_PLAN.md) assigns to
@@ -55,7 +55,7 @@ order, scope per step, gates, and three questions the order raises.
 | Client: a catalog volume loaded, drawn and fallen back from | Built (4d-1) | `src/services/volumeStream.ts`, `main.ts` (`armDatasetVolume`), `MapRenderer.volumeState` |
 | zyra command | Built (4c), released in zyra v0.1.57 and pinned by digest (4f-1) | NOAA-GSL/zyra, `zyra visualize volume-atlas`; `.github/workflows/zyra-run.yml` |
 | Dispatch runner carrying a volume | Built (4c) | `cli/zyra-publish-from-dispatch.ts`, `cli/lib/zyra-volume.ts` |
-| HRRR smoke workflow template and the command on the allowlist | Built (4f-1) | `src/ui/publisher/workflow-templates.ts` (`hrrr-smoke-volume`), `src/types/zyra-workflow-constants.ts` |
+| HRRR smoke workflow template and the command on the allowlist | Built (4f-1); companion's no-data band (4f-2, zyra v0.1.58) | `src/ui/publisher/workflow-templates.ts` (`hrrr-smoke-volume`), `src/types/zyra-workflow-constants.ts` |
 | HEVC 8192×4096 delivery | Not built | `DATA_ENCODED_RESOLUTION_PLAN.md` Phase 1 |
 | Device timing | Done: iPhone, Quest 3 (2D window and stereo), desktop Chrome | `VOLUMETRIC_DATA_PLAN.md` §Phase 0 results |
 
@@ -1631,9 +1631,8 @@ gate's items above are all still open.
   "less than 16.5 mg m-2, not colored, or no data" (4e-2), and where
   the encode moves them to codes 1 or 2, the same without the hedge,
   an amount over the Pacific where HRRR has no grid. The gate's
-  no-data band therefore holds for the volume and not yet for the 2D
-  map; a zyra `heatmap` that reserves code 0 for missing data would
-  close it.
+  no-data band therefore held for the volume and not for the 2D map
+  until 4f-2 gave the companion one (below).
 - **A column total hides a shallow layer.** On the two test hours the
   volume drew about 1,200 columns where the companion stays under its
   16.5 mg m-2 band, 16 to 26 of them with 35.5 µg m-3 or more at 8 m.
@@ -1656,11 +1655,104 @@ gate's items above are all still open.
   the Meteorologist and the Communications Clearance Officer (the
   Science Communicator also suggested saying that HRRR emits smoke
   only from fires satellites have detected, for the Meteorologist to
-  check); the step tiers; the companion's no-data band; and the
+  check); the step tiers; the companion's no-data band (4f-2); and the
   dispatched run on a preview node that §4c's gate asks for, with its
   wall time and bytes for open question 3. The node's
   `ZYRA_SCHEDULER_IMAGE` variable, when set, overrides the pinned
-  image and must name 0.1.57 or later.
+  image and must name 0.1.57 or later (0.1.58 since 4f-2).
+
+#### As built (4f-2)
+
+The companion's no-data band: outside HRRR's domain the 2D map now
+reads "No data", as the volume does, and a cell the model puts at 0
+reads 0 rather than "…, or no data".
+
+- **Zyra 0.1.58** adds `heatmap --data-min-luma N` (NOAA-GSL/zyra
+  #388, with the GDAL mask fix in #390, released in #389): with
+  `--data-encoded`, NaN, masked and GeoTIFF-nodata cells write code 0,
+  `vmin` to `vmax` map onto N to 255, codes below N mean no data, and
+  the sidecar declares `dataMinLuma` N. A palette's `transparentRange`
+  stays in the sidecar only where `ceil(transparentRange × 255)` equals
+  the band, since `parseColorScale` refuses the sidecar otherwise;
+  elsewhere it is left out, as `volume-atlas` leaves it out, and the
+  stops' alpha still hides the faint codes. `zyra-run.yml` pins that
+  image by digest (`sha256:573a24da…`, whose zyra reports 0.1.58, built
+  from bc483a9).
+- **The template turns it on.** `reproject` takes `dst-nodata: 'nan'`
+  (quoted: a bare YAML `.nan` is a number that JSON writes as null,
+  which Zyra's runner drops, so the fill would go back to 0 unnoticed),
+  so the 27% of the box outside HRRR's grid arrives as missing rather
+  than as 0, and `heatmap` takes `data-min-luma: 8`. In the frames code
+  0 is exactly the NaN cells and the data starts at the band (checked
+  on 20 December 18Z f01); `parseColorScale` accepts the sidecar, and
+  `readCode` reads codes 0 to 7 as no data, 8 as 0 mg m-2 and 255 as
+  "at least 349.3".
+- **Why 8 codes, not 1.** Two real cycles, f01 to f18 each (16 July
+  2026 06Z, the smokiest of the fire-season sample, and 20 August 12Z,
+  a typical one), went through zyra 0.1.58 and the transcode's own
+  x264 settings for a data-encoded rung (`buildFfmpegArgs`: main, CRF
+  18, 25 Mb/s cap, 5 fps held to 30, one GOP), decoded by ffmpeg. The
+  cap never bound (2.6 to 3.7 Mb/s). Per frame, of 2.29 million cells
+  outside the grid and 6.09 million inside (July / August):
+
+  | band | outside the grid, read as data | of those, a positive amount | data inside (mostly clean air), read "No data" |
+  |---|---|---|---|
+  | 1 | 3,484 / 2,629 | 532 / 211, up to 84 mg m-2 | 925 / 1,313 |
+  | 4 | 82 / 13 | 82 / 13 | 1.39 / 1.37 million: every cell at `vmin` |
+  | 8 | 13 / 2 | 8 / 1, up to 77 mg m-2 | 1,651 / 2,379 |
+
+  At 1, the codec's ringing along the grid's edge lifts thousands of
+  empty cells a frame into readings, a few hundred of them an amount of
+  smoke where HRRR has no grid: the gate's "compression cannot carry
+  absence into codes that read as data" would not hold. At 8 that falls
+  to a handful. The price is the opposite error about 1.8 times as
+  often, cells inside coming back under the band's end and reading "No
+  data": 0.03 to 0.04% of the domain, about 90% of them clean air and
+  the rest faint smoke under about 21 mg m-2, about 60% within 2 px of
+  the grid's edge and the rest scattered far from it, where the codec
+  moves a near-zero cell down a code. Those are drawn clear, as they
+  were; of the cells outside that read as data, a handful a run land high
+  enough to draw in color (21 cells summed over July's 108 frames, 9
+  over August's). Band 4 shows the rule the
+  choice has to keep: the untagged transcode squeezes 256 codes through
+  limited range's 219 levels and back, and the 36 codes that do not
+  survive (4, 11, 18, …: the 220/256 of
+  [`DATA_ENCODED_VIDEO_PLAN.md`](DATA_ENCODED_VIDEO_PLAN.md) §Encoder)
+  include 4, so every cell at `vmin` read "No data". 1 and 8 survive. 8
+  is also the default of `scripts/encode-geotiff-sequence.ts`, chosen
+  there because the codec moves codes by a step or so (that script tags
+  full range, so it has no squeeze). The volume keeps 1: it encodes at
+  CRF 12, its pick reads the most visible voxel, and its sidecar is its
+  own.
+- **The palette needs no change.** Zyra writes a data-encoded
+  sidecar's stops over `vmin` to `vmax` whatever the band, and
+  `buildColorScaleLut` stretches them over the data codes, so a
+  palette's transparent run is an amount of smoke, not a count of
+  codes. With the node palette the 2D map starts drawing at 17.0 mg m-2
+  and reaches full opacity at 82.2 (before 4f-2, with no band: 17.8 and
+  81.0). Both halves keep the node palette.
+- **What the readout loses.** Without `transparentRange`, codes 8 to 19
+  (0 to about 16 mg m-2) read as a number over a cell drawn clear,
+  where 4e-2 said "less than 16.5 mg m-2, not colored". On the 2D map
+  that is most of the domain on most days, so hover will often give an
+  amount over an empty cell; the volume makes the same trade, but its
+  pick avoids faint voxels. `readCode` could flag faint codes from the
+  stops' alpha ("8 mg m-2, not colored"): a follow-up before go-live.
+- **Still for the 4f gate.** The counts above are ffmpeg's decode, not
+  a browser's: code 8 has to come back exact on the device gates, and
+  the Quest reads 214 of 256 codes exact without a record of which six
+  more it misses (`npm run check:luma-range` measures each code). No
+  data and clean air both draw clear, so HRRR's domain edge does not
+  show and smoke beyond it, from Canadian fires for example, looks like
+  clean air; the description should say so, for the Science
+  Communicator and the Communications Clearance Officer.
+- **A colorbar follow-up the band makes larger.** The colorbar names
+  its minimum from `valueAtPosition(…, 0)`, which is `lumaToValue(0)`
+  (`src/ui/colorbarUI.ts`), so a screen reader hears about −11 mg m-2
+  at band 8 (−1.4 at band 1; anything encoded at
+  `scripts/encode-geotiff-sequence.ts`'s default band does the same). Its ticks are right. The name should start at the
+  band's end or at `vmin`, with the Section 508 Accessibility
+  Specialist; pre-existing, not changed here.
 
 ## Non-goals
 
