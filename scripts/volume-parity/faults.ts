@@ -227,7 +227,7 @@ export const ATLAS_FAULTS: AtlasFault[] = [
   {
     name: 'readback rows counted from the bottom',
     find: 'gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA',
-    replace: 'gl.readPixels(rect.col0, height - 1 - rect.row1, w, h, gl.RGBA',
+    replace: 'gl.readPixels(rect.col0, this.layout.tile.height - 1 - rect.row1, w, h, gl.RGBA',
   },
   {
     name: 'readback from the array filling',
@@ -246,8 +246,39 @@ export const ATLAS_FAULTS: AtlasFault[] = [
   },
   {
     name: 'readback state not restored',
-    find: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)\n        restore()',
+    find: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)\n      restore()',
     replace: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)',
+  },
+  // The readout's reads that do not wait (`requestShown`, Phase 4e-3).
+  {
+    name: 'a read later counting rows from the bottom',
+    find: 'gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)',
+    replace: 'gl.readPixels(rect.col0, this.layout.tile.height - 1 - rect.row1, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)',
+  },
+  {
+    name: 'a read later landing a level off',
+    find: 'reads.push({ k, rect, buffer, bytes })',
+    replace: 'reads.push({ k: Math.max(0, k - 1), rect, buffer, bytes })',
+  },
+  {
+    name: 'a read later landing on a timestep gone',
+    find: '} else if (cached && cached.generation === batch.generation && batch.generation === this.shownGeneration) {',
+    replace: '} else if (cached) {',
+  },
+  {
+    name: 'a read later served before it lands',
+    find: "      return this.readShown(rects, margin)\n    }\n    return 'pending'",
+    replace: "      return this.readShown(rects, margin)\n    }\n    return this.shownTexels(plan.cached)",
+  },
+  {
+    name: 'the copy-read buffer not put back',
+    find: 'if (bound) gl.bindBuffer(gl.COPY_READ_BUFFER, copyBuffer)',
+    replace: '',
+  },
+  {
+    name: "a read now made into the page's pixel buffer",
+    find: '      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)\n      gl.pixelStorei(gl.PACK_ALIGNMENT, 4)',
+    replace: '      gl.pixelStorei(gl.PACK_ALIGNMENT, 4)',
   },
 ]
 
@@ -326,8 +357,8 @@ export const PASS_FAULTS: PassFault[] = [
   },
   {
     name: 'the readout\'s ground not read first',
-    find: '  if (lift) {\n    const got = readAll(floorFootprint(',
-    replace: '  if (false) {\n    const got = readAll(floorFootprint(',
+    find: '  if (lift) {\n    floorRects = floorFootprint(',
+    replace: '  if (false) {\n    floorRects = floorFootprint(',
   },
 ]
 

@@ -21,7 +21,7 @@ import type { Map as MaplibreMap, StyleSpecification, CustomLayerInterface, Visi
 import { createEarthTileLayer, computeSunLightPosition, type EarthTileLayerControl } from './earthTileLayer'
 import type { VolumeFrameResult, VolumeState } from './earthTileLayer'
 import type { VolumeFrameSource } from './volumeAtlas'
-import type { VolumeReadout, VolumeSpec } from './volumePass'
+import type { VolumeReadout, VolumeReadoutResult, VolumeSpec } from './volumePass'
 import { VOLUME_WHOLE_GLOBE_DEG } from '../types/volume-layout'
 import { volumeViewFor, type VolumeView } from './volumeView'
 import { isEarthBody } from './datasetOverlayOptions'
@@ -467,6 +467,10 @@ export class MapRenderer implements GlobeRenderer {
    *  off, each of which can change the cell read (`addVolumeFrame`,
    *  `setVolumeView`, `toggleTerrain`). */
   private latLngVolumeRedrawn: (() => void) | null = null
+  /** Takes a reading again, at the point it was asked for, once the
+   *  texels it waited on have landed (`EarthTileLayer.onVolumeReadsLanded`,
+   *  Phase 4e-3). */
+  private latLngVolumeReadsLanded: (() => void) | null = null
   /** The timestep the volume last completed, so a timestep assembled
    *  again in place is not taken for a new one (`addVolumeFrame`). */
   private lastVolumeStep: number | null | undefined = undefined
@@ -868,6 +872,7 @@ export class MapRenderer implements GlobeRenderer {
 
     this.earthLayer = createEarthTileLayer()
     this.earthLayer.onVolumeState(() => this.tellVolumeState())
+    this.earthLayer.onVolumeReadsLanded(() => this.latLngVolumeReadsLanded?.())
     // Terrain turned on before this layer existed (the style parses a
     // frame after construction, the layer waits for `load` or its
     // deadline), so its effects sphere and a volume's floor are lifted
@@ -1513,7 +1518,7 @@ export class MapRenderer implements GlobeRenderer {
    * (`VolumeReadout`); `null` for the surface, as before. A volume is
    * read again where the pointer rests once the camera stops, since the
    * picture moved under it, and not at all while a finger moves the
-   * camera: each reading can wait for the GPU, and mid-gesture the
+   * camera: each reading reads back from the GPU, and mid-gesture the
    * picture under the finger is changing anyway. Three details carry
    * that. The read waits for the frame painted after `moveend`, which
    * MapLibre fires before painting the camera's last frame, so it
@@ -1527,6 +1532,17 @@ export class MapRenderer implements GlobeRenderer {
    * so the last pointer event's `pointerType` says where they came from
    * (`firesTouchEvents` before any has been seen). Only a finger moving
    * the camera holds a read back; a tap during an ease reads at once.
+   *
+   * A volume's texels come back from the GPU without the read waiting
+   * for them (Phase 4e-3, `probeVolumeAt`). Where they are not back yet
+   * nothing is called and the strip keeps what it showed; the same point
+   * is read again, by the frame drawn then, once they land a frame or
+   * two later. A reading asked for since, a clear, a volume set or
+   * dropped, any camera move, or the pointer leaving the canvas (for a
+   * pointer's) drops the one waiting. A new timestep does not take the
+   * place of a pointer's reading waiting over a center reading shown,
+   * and a center reading to be said stays one to be said when a new
+   * timestep reads the center again before it lands.
    *
    * **A keyboard reads the center of the view** (WCAG 2.1.1,
    * `docs/VOLUMETRIC_DATA_PLAN.md` Part 6). Over a volume that is drawn
@@ -1593,6 +1609,9 @@ export class MapRenderer implements GlobeRenderer {
     /** Keys down on the canvas, modifiers aside, so a held key's
      *  repeats read once, where it stops. */
     const held = new Set<string>()
+    /** A reading whose texels are on their way from the GPU: where, and
+     *  how, to take it again once they land. */
+    let waiting: { point: { x: number; y: number }; at: ReadoutPlace; again: boolean } | null = null
     /** What the strip shows: where it was read, and whether it says
      *  anything of the 3D layer (a voxel, `'unread'`, or nothing at the
      *  center). `null` while it says nothing. */
@@ -1625,14 +1644,28 @@ export class MapRenderer implements GlobeRenderer {
     }
     const clear = () => {
       shown = null
+      waiting = null
       this.showCenterMark(false)
       onClear()
     }
     this.latLngVolumeChanged = () => {
+      waiting = null
       if (shown?.ofVolume) clear()
     }
+    this.latLngVolumeReadsLanded = () => {
+      const again = waiting
+      if (!again) return
+      waiting = null
+      if (again.at === 'center') {
+        readCenter(again.again)
+        return
+      }
+      read({ point: again.point, lngLat: map.unproject([again.point.x, again.point.y]) }, 'pointer', again.again)
+    }
     this.latLngVolumeRedrawn = () => {
-      if (shown?.at !== 'center') return
+      // A pointer's reading on its way replaces the center's when it
+      // lands; reading the center again would drop it.
+      if (shown?.at !== 'center' || waiting?.at === 'pointer') return
       // Read again rather than cleared: playing at 3 timesteps a second,
       // a cleared reading would stand for a third of a second, and be
       // gone before it was said.
@@ -1645,10 +1678,17 @@ export class MapRenderer implements GlobeRenderer {
       at: ReadoutPlace,
       again = false,
     ) => {
+      // A center reading still to be said stays so when a new timestep
+      // reads the center again before its texels land.
+      if (at === 'center' && again && waiting?.at === 'center' && !waiting.again) again = false
       // A volume first, and off the globe too: a column can rise past the
       // limb, and over a volume the surface point under the pointer lies
       // behind what the pointer is on (`probeVolumeAt`).
       const volume = this.probeVolumeAt(e.point)
+      // Not back from the GPU yet: the strip keeps what it shows, and
+      // this point is read again once they land.
+      waiting = volume === 'pending' ? { point: { x: e.point.x, y: e.point.y }, at, again } : null
+      if (volume === 'pending') return
       if (volume === 'unread') {
         update(NaN, NaN, 'unread', at, again)
         return
@@ -1686,7 +1726,7 @@ export class MapRenderer implements GlobeRenderer {
       // A browser can send `mousemove` under a pointer that has not
       // moved (after a scroll, or what lies under it changing); that
       // takes nothing from the keyboard.
-      if (!touch && (keyDue || shown?.at === 'center') && pointerStill(e, rest)) return
+      if (!touch && (keyDue || shown?.at === 'center' || waiting?.at === 'center') && pointerStill(e, rest)) return
       rest = { x: e.point.x, y: e.point.y, touch }
       keyDue = false
       enterDue = false
@@ -1698,6 +1738,10 @@ export class MapRenderer implements GlobeRenderer {
     }
     const started = (e?: { originalEvent?: unknown }) => {
       keyDue = isKeyboardMove(e)
+      // What is waited on was read by a view that is going: a center no
+      // longer the view's, or a point over another place. Where the move
+      // rests is read anew (`painted`).
+      waiting = null
       // The center has gone elsewhere, and a reading of where it was
       // would stand in the strip, and in Orbit's picture of the screen,
       // as the center's; and would be said while a key moves the view
@@ -1713,7 +1757,7 @@ export class MapRenderer implements GlobeRenderer {
       if (redrawn) {
         redrawn = false
         // A move since would have cleared it, and reads the center anew.
-        if (shown?.at === 'center' && !due && !map.isMoving()) readCenter(true)
+        if (shown?.at === 'center' && waiting?.at !== 'pointer' && !due && !map.isMoving()) readCenter(true)
       }
       if (!due) return
       if (keyDue || enterDue) {
@@ -1734,6 +1778,8 @@ export class MapRenderer implements GlobeRenderer {
     }
     const out = () => {
       rest = null
+      // A pointer's reading on its way is of a place it has left.
+      if (waiting?.at === 'pointer') waiting = null
       // The pointer leaving says nothing of the keyboard's reading.
       if (shown?.at === 'center') return
       clear()
@@ -1793,6 +1839,7 @@ export class MapRenderer implements GlobeRenderer {
       this.showCenterMark(false)
       this.latLngVolumeChanged = null
       this.latLngVolumeRedrawn = null
+      this.latLngVolumeReadsLanded = null
       map.off('mousemove', move)
       map.off('touchmove', move)
       container.removeEventListener('pointerdown', sawPointer, { capture: true })
@@ -2151,8 +2198,11 @@ export class MapRenderer implements GlobeRenderer {
    * the surface's reading there would be of somewhere else. A point off
    * the canvas reads nothing: a finger dragged off the globe is still
    * reported, at the touch's centroid, by the element it started on.
+   * `'pending'` while the texels the ray needs are on their way from the
+   * GPU (Phase 4e-3): the layer says when they land
+   * (`onVolumeReadsLanded`), and the same point reads then.
    */
-  probeVolumeAt(point: { x: number; y: number }): VolumeReadout {
+  probeVolumeAt(point: { x: number; y: number }): VolumeReadoutResult {
     const map = this.map
     const layer = this.earthLayer
     if (!map || !layer || !this.volume) return null

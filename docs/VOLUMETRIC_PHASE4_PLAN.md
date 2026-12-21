@@ -1279,8 +1279,8 @@ measure against.
   said. A reading taken again says nothing new: one still waiting to
   be said says the newest, as the strip does, and none is said for each
   timestep. Each one costs a read back from the GPU, at most once a
-  timestep; 4e-3 is the readback that does not stall. Pointer readings
-  have the same gap, from before (4e-3). A pointer that moves takes the readout back, also between a
+  timestep; 4e-3 made that read stop waiting for the GPU, for pointer
+  readings too ([As built (4e-3)](#as-built-4e-3)). A pointer that moves takes the readout back, also between a
   key's last frame and its paint; a `mousemove` that moved nothing (a
   browser's, under a resting pointer) and the pointer leaving the
   canvas do not take it from the keyboard.
@@ -1542,6 +1542,102 @@ measure against.
   saying the hedged chip's name; five taps on a held-level reading, and
   whether the value at its end is heard; the three-caption legend at
   400 % and 320 px, through its scroll region.
+
+#### As built (4e-3)
+
+- **Why the read had to stop waiting.** Each rectangle of texels a
+  pick needed anew was a `readPixels` on the globe's own context, which
+  returns only once the GPU has finished everything queued before it:
+  the frame being drawn and the atlas's last upload. Phase 0 measured
+  that same wait behind a playing native atlas (its header reads):
+  7.4 and 19.1 ms median on desktop Chrome for the two native encodes,
+  about 30 ms at p95, one read near 250 ms each; 17 to 18 ms on an
+  iPhone. A frame at 60 Hz is 16.7 ms, so a pointer moving over a
+  playing volume cost a frame or more per new rectangle, and at `F = 1`
+  every timestep empties the cache.
+- **Reads that do not wait** (`VolumeAtlas.requestShown`). The
+  rectangles a pick needs that are not read yet are read into a pixel
+  buffer each (`PIXEL_PACK_BUFFER`), which returns at once, with one
+  fence after them and a `flush`, and the pick answers `'pending'`.
+  `collectReads`, called once an animation frame while reads are on
+  their way, polls each fence with a zero timeout (a fence's status changes
+  only between tasks, so never within the one that set it) and copies a
+  signalled batch out (`getBufferSubData`) into the same per-timestep
+  cache `readShown` keeps, then the owner asks again and reads from it.
+  A batch whose timestep is gone by then is dropped unread. A rectangle
+  already on its way is not asked for twice, and no more than four
+  batches are on their way at once, so a sweep across the smoke queues
+  no backlog.
+- **When it still waits.** Where reading later cannot answer: a fence
+  unsignalled for a second, one that fails, or none made reads now for
+  the rest of that atlas, until a new volume builds another (Phase 0's
+  longest wait was a quarter of that); after three batches in a row
+  land on a timestep gone, the next ask reads now, once; and an ask for
+  texels that landed for this timestep and were trimmed from the cache
+  since reads now. The second is `F = 1` at a fast playback rate,
+  where the timestep can change every frame before any read lands and
+  the readout would otherwise ask for good and show nothing; the first
+  datasets play a few timesteps a second, and a batch lands in a frame
+  or two. The third is a backstop: two reads that trimmed each other's
+  texels as each landed would otherwise pend for good. Review found
+  one way to that (over a lifted floor, the trim before the levels'
+  read took ground the next pick's first read wanted), closed at its
+  source: the trim leaves alone every layer a read asks nothing of, and
+  the levels' read asks again for all the ground the first read took.
+- **What the visitor sees.** The strip a frame or two later than
+  before, never cleared in between: while texels are on their way,
+  nothing is said and the strip keeps what it showed. The flat globe
+  polls the reads from an animation frame of its own while any are on
+  their way, not by asking MapLibre for frames, which on a still globe
+  would redraw the whole globe only to poll a fence (review); once a
+  batch is done with, the layer says so (`onVolumeReadsLanded`), and
+  `MapRenderer` reads the same point again by the frame drawn then: a
+  pointer's place, or the center of the view for a keyboard reading,
+  still with 4e-1's rules for what is said. A reading asked for since,
+  a clear, the volume set or dropped, any camera move, or the pointer
+  leaving (for a pointer's) drops the one waiting. A new timestep does
+  not read the center over a pointer's reading still waiting, and a
+  center reading still to be said (Enter, a keyboard move) is said when
+  it lands even if a new timestep read the center again first. In the
+  headset a pick still waiting reads as nothing new that tick, so what
+  is held stays on its own clock, and wins over a ray that could not be
+  read (it may yet read a cell); `vrVolume`'s `march` lands the reads
+  each frame, and on the frame after a batch is done with the session
+  probes at once rather than at its next 10 Hz tick.
+- **Checked.** Vitest: the atlas's branches on a context that answers
+  as the test says (in-flight limit, a run of stale batches, a fence
+  that times out, fails, or is not made, a lost context, dispose, the
+  trim leaving other layers alone and a trimmed landing read now), the
+  pass passing `'pending'` on (stopping at the ground over a lifted
+  floor, and asking for that ground again in the levels' read), the
+  layer's poll (one at a time, stopped when nothing is on its way and
+  on removal, a throw logged once), the strip's re-reads and what drops
+  or keeps them, and the headset's hold. The parity harness (`npm run check:volume-parity`, SwiftShader)
+  gained a check after every offer: texels nobody has read pend on a
+  new timestep, land within frames as `collectReads` runs, and asked
+  again read every texel right with no `readPixels`; a probe left on
+  its way across the next offer reads that offer's timestep, never the
+  one it was asked on; and the GL state is put back, the copy-read
+  buffer included. The probe is given frames to land or be dropped
+  before it is asked for: in the offer's own task its fence cannot have
+  signalled, and a first cut that collected it there missed the
+  timestep-gone fault. Six faults of its own (a read later counting rows
+  from the bottom, landing a level off, landing on a timestep gone,
+  served before it lands, the copy-read buffer not put back, a read
+  now into the page's pixel buffer), and the pass check's picks are
+  asked again each frame until they land (a pick whose reads never land
+  fails the case).
+- **Measured on a device: owed.** The spike page (`march.html`) has a
+  `readback=sync|pbo` mode that reads what a moving pointer reads (one
+  33 × 33 rectangle a level, moved each time) every few frames while
+  the stream plays, and reports the time in the reading call, the copy
+  out, and frames to land; the start page's "Run the readout's reads"
+  runs the 4K control and the native 8K encode each with no reads,
+  reads that wait and reads that do not, at 64 steps. The numbers go
+  here before 4e-3 is called done.
+- **Not changed.** `readShown` stays, for the parity harness and as the
+  fallback above. `?vrStats`'s readout time now counts the issuing
+  call; the copy out is inside `march`.
 
 ### 4f — first dataset
 

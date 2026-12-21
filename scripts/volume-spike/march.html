@@ -40,6 +40,8 @@
  *   xr=1                                       time the march in an immersive-vr session, both eyes
  *   xrscale=1                                  (xr) framebuffer scale against the headset's default
  *   foveation=1                                (xr) fixed foveation, 0 (off) to 1 (most), where offered
+ *   readback=sync | pbo                        also read what the readout reads, while it draws (Phase 4e-3)
+ *   readevery=6                                (readback) frames between reads
  *
  * The page writes its findings to window.__marchResult and the HUD, and
  * POSTs them to `result` on the server that served it (`serve.py`),
@@ -227,6 +229,91 @@ async function main() {
     const step = word & 0xffff, sub = (word >>> 16) & 0xf, check = (word >>> 20) & 0xf
     const n = (step & 0xf) + ((step >> 4) & 0xf) + ((step >> 8) & 0xf) + ((step >> 12) & 0xf) + sub
     return { step, sub, ok: ((~n) & 0xf) === check }
+  }
+
+  // --- the readout's reads (Phase 4e-3) ----------------------------------
+  // readback=sync|pbo reads what a pointer moving over the smoke reads,
+  // every readevery frames while the march draws: one 33x33 rectangle on
+  // each level (a pick's footprint widened by VolumeAtlas's margin of
+  // 16), moved each time so nothing is read twice, from the array shown.
+  // sync waits in readPixels, as VolumeAtlas.readShown does; pbo reads
+  // into pixel buffers behind a fence and copies them out once it has
+  // signalled, polled at the start of each frame, as requestShown and
+  // collectReads do. The frame intervals of a run in each mode, beside a
+  // run without, say what reading costs the picture and the playback:
+  // issueMs is the time spent in the reading call, collectMs in the copy
+  // out, framesToLand the frames from a read to its copy.
+  const READBACK = ['sync', 'pbo'].includes(Q.get('readback')) ? Q.get('readback') : null
+  const READ_EVERY = Math.max(1, Math.round(Number(Q.get('readevery') || 6)))
+  const READ_SIDE = 33
+  const readStats = READBACK ? { mode: READBACK, every: READ_EVERY, rects: L.levels.length, side: READ_SIDE,
+                                 issueMs: [], collectMs: [], framesToLand: [], gaveUp: 0, failed: 0, skippedBusy: 0 } : null
+  if (readStats) result.readback = readStats
+  const layerFb = READBACK ? gl.createFramebuffer() : null
+  const readBuf = new Uint8Array(READ_SIDE * READ_SIDE * 4)
+  let readCount = 0
+  let readInFlight = null
+  function readRects() {
+    readCount++
+    const w = L.raster.width - READ_SIDE, h = L.raster.height - READ_SIDE
+    return L.levels.map((_, k) => ({ k, x: (readCount * 37 + k * 11) % w, y: (readCount * 23 + k * 7) % h }))
+  }
+  function issueRead() {
+    // One batch on its way at a time, as a pointer's next pick waits on
+    // the last one's.
+    if (READBACK === 'pbo' && readInFlight) { readStats.skippedBusy++; return }
+    const rects = readRects()
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layerFb)
+    const t0 = performance.now()
+    const buffers = []
+    for (const r of rects) {
+      gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, arrays[front], 0, r.k)
+      if (READBACK === 'sync') {
+        gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, readBuf)
+        continue
+      }
+      const b = gl.createBuffer()
+      buffers.push(b)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, readBuf.length, gl.STREAM_READ)
+      gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, 0)
+    }
+    if (READBACK === 'pbo') {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      // Without a flush the fence may sit unsubmitted, and never signal.
+      gl.flush()
+      if (sync) readInFlight = { sync, buffers, issuedAt: performance.now(), frames: 0 }
+      else { for (const b of buffers) gl.deleteBuffer(b); readStats.failed++ }
+    }
+    readStats.issueMs.push(performance.now() - t0)
+    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+  }
+  function dropRead() {
+    gl.deleteSync(readInFlight.sync)
+    for (const b of readInFlight.buffers) gl.deleteBuffer(b)
+    readInFlight = null
+  }
+  function collectRead() {
+    if (!readInFlight) return
+    readInFlight.frames++
+    const status = gl.clientWaitSync(readInFlight.sync, 0, 0)
+    if (status === gl.TIMEOUT_EXPIRED) {
+      // VolumeAtlas gives up on reading later past this, and reads now.
+      if (performance.now() - readInFlight.issuedAt > 1000) { readStats.gaveUp++; dropRead() }
+      return
+    }
+    if (status === gl.WAIT_FAILED) { readStats.failed++; dropRead(); return }
+    const t0 = performance.now()
+    for (const b of readInFlight.buffers) {
+      gl.bindBuffer(gl.COPY_READ_BUFFER, b)
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, readBuf)
+    }
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null)
+    readStats.collectMs.push(performance.now() - t0)
+    readStats.framesToLand.push(readInFlight.frames)
+    dropRead()
   }
 
   // Palette LUT, built the way buildColorScaleLut builds it.
@@ -651,6 +738,9 @@ void main() {
         // frame; it stays outside the timed draw and the GPU query, as the
         // 2D callback does.
         if (XR && activeVideo) activeVideo.pollFrame()
+        // Reads that are done land before the frame draws, as
+        // earthTileLayer's volume layer lands them; outside the timing.
+        if (READBACK === 'pbo') collectRead()
         if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         const t0 = performance.now()
         if (XR) {
@@ -671,6 +761,9 @@ void main() {
         }
         if (timer) { gl.endQuery(timer.TIME_ELAPSED_EXT); queries.push(q) }
         if (intervals.length % 10 === 5) { gl.finish(); finishMs.push(performance.now() - t0) }
+        // A pick between frames: after the draw, so a read that waits
+        // waits for it, as one from a pointer event waits for the last frame.
+        if (READBACK && intervals.length % READ_EVERY === 0) issueRead()
         for (let i = queries.length - 1; i >= 0; i--) {
           const qq = queries[i]
           if (gl.getQueryParameter(qq, gl.QUERY_RESULT_AVAILABLE)) {
@@ -705,6 +798,13 @@ void main() {
         + ` longest run without a timestep ${Math.max(v.maxFramesSinceShown, v.framesSinceShown)} frames`
         + ` / ${Math.max(v.maxMsSinceShown, openMs(v)).toFixed(0)} ms (one timestep is ${v.framesPerTimestep})`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
+    }
+    if (readStats) {
+      const r = readStats
+      lines.push(`readback ${r.mode} every ${r.every} frames: ${r.issueMs.length} reads, in the call median ${median(r.issueMs)?.toFixed(2) ?? '—'} ms`
+        + ` p95 ${p95(r.issueMs)?.toFixed(2) ?? '—'} ms max ${r.issueMs.length ? Math.max(...r.issueMs).toFixed(1) : '—'} ms`
+        + (r.mode === 'pbo' ? `, copy out median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms, frames to land median ${median(r.framesToLand) ?? '—'}`
+          + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}` : ''))
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
     log(lines.join('\n'))
@@ -809,6 +909,19 @@ async function report() {
     v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
     if (v.polledFrames) v.droppedByMetadata = null
   }
+  const rb = result.readback
+  if (rb && Array.isArray(rb.issueMs)) {
+    const sorted = a => [...a].sort((x, y) => x - y)
+    const at = (a, q) => a.length ? sorted(a)[Math.floor(a.length * q)] : null
+    Object.assign(rb, { reads: rb.issueMs.length,
+                        issueMedianMs: at(rb.issueMs, 0.5), issueP95Ms: at(rb.issueMs, 0.95),
+                        issueMaxMs: rb.issueMs.length ? Math.max(...rb.issueMs) : null,
+                        collectMedianMs: at(rb.collectMs, 0.5), collectP95Ms: at(rb.collectMs, 0.95),
+                        collectMaxMs: rb.collectMs.length ? Math.max(...rb.collectMs) : null,
+                        framesToLandMedian: at(rb.framesToLand, 0.5),
+                        framesToLandMax: rb.framesToLand.length ? Math.max(...rb.framesToLand) : null })
+    rb.issueMs = undefined; rb.collectMs = undefined; rb.framesToLand = undefined
+  }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result
   const body = JSON.stringify(result, null, 1)
@@ -885,9 +998,12 @@ async function next(k) {
     return
   }
   const dev = `device=${encodeURIComponent(DEVICE)}`
-  // A run-all keeps to its own group: the 2D runs, or the VR runs.
+  // A run-all keeps to its own group: the 2D runs, the VR runs, or the
+  // readout's reads.
+  const group = r => (r && r.xr ? 'xr' : r && r.readback ? 'readback' : 'flat')
+  const mine = runs[k] ? group(runs[k]) : (XR ? 'xr' : 'flat')
   let n = k + 1
-  while (n < runs.length && Boolean(runs[n].xr) !== XR) n++
+  while (n < runs.length && group(runs[n]) !== mine) n++
   const to = n < runs.length ? `march.html?${runs[n].query}&${dev}&auto=${n}` : `index.html?done=1&${dev}`
   const line = document.createElement('div')
   hud.appendChild(line)

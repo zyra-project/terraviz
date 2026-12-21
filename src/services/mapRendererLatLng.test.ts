@@ -944,6 +944,192 @@ describe('the readout over a volume', () => {
     expect(mark(map)?.hidden).toBe(true)
   })
 
+  /** The layer saying the texels a `'pending'` readout waited on have
+   *  landed (`EarthTileLayer.onVolumeReadsLanded`, Phase 4e-3). */
+  const landed = (renderer: MapRenderer) =>
+    (renderer as unknown as { latLngVolumeReadsLanded: (() => void) | null }).latLngVolumeReadsLanded?.()
+  /** A layer answering `answers` in turn, then the last one for good. */
+  const inTurn = (...answers: unknown[]) => () => (answers.length > 1 ? answers.shift() : answers[0])
+
+  it('keeps what the strip shows while the texels are on their way, and reads the same point once they land', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn('pending', pick))
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    map.fire('mousemove', at(100, 50))
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(onClear).not.toHaveBeenCalled()
+    landed(renderer)
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(pickVolume).toHaveBeenLastCalledWith(-0.5, 0.5)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'pointer')
+    // Read once: a later landing (another reading's texels) reads nothing.
+    landed(renderer)
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the surface under a point that waited, where the volume turns out to show nothing', () => {
+    const { map, renderer } = withVolume(inTurn('pending', null))
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(12, 34))
+    landed(renderer)
+    expect(onUpdate).toHaveBeenCalledWith(34, 12, null, 'pointer')
+  })
+
+  it('reads only the newest point while texels are on their way', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn('pending', 'pending', pick))
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(100, 50))
+    map.fire('mousemove', at(300, 150))
+    landed(renderer)
+    expect(pickVolume).toHaveBeenCalledTimes(3)
+    expect(pickVolume).toHaveBeenLastCalledWith(0.5, -0.5)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a reading on its way when the pointer leaves, or the volume goes', () => {
+    const left = withVolume(() => 'pending')
+    const onClear = vi.fn()
+    left.renderer.setLatLngCallbacks(vi.fn(), onClear)
+    left.map.fire('mousemove', at(100, 50))
+    left.map.fire('mouseout', {})
+    expect(onClear).toHaveBeenCalledTimes(1)
+    landed(left.renderer)
+    expect(left.pickVolume).toHaveBeenCalledTimes(1)
+
+    const dropped = withVolume(() => 'pending')
+    const layer = (dropped.renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolume = vi.fn()
+    layer.setVolumeView = vi.fn()
+    dropped.renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    dropped.map.fire('mousemove', at(100, 50))
+    dropped.renderer.setVolume(null)
+    landed(dropped.renderer)
+    expect(dropped.pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the center once its texels land, and drops it when the view moves on first', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn('pending', pick))
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(mark(map)).toBeNull()
+    landed(renderer)
+    expect(pickVolume).toHaveBeenLastCalledWith(0, 0)
+    expect(onUpdate).toHaveBeenCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+
+    const moved = withVolume(() => 'pending')
+    moved.renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    keyMove(moved.map)
+    moved.map.fire('render', {})
+    // A tour's flight takes the center elsewhere before the texels land.
+    otherMove(moved.map)
+    landed(moved.renderer)
+    expect(moved.pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a center reading taken again as one taken again, once its texels land', () => {
+    const { map, renderer } = withVolume(inTurn(pick, 'pending', pick))
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    map.fire('render', {})
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    landed(renderer)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center', true)
+  })
+
+  it('drops a pointer reading on its way when the pointer leaves, keeping the center reading shown', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn(pick, 'pending', pick))
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    keyMove(map)
+    map.fire('render', {})
+    map.fire('mousemove', at(100, 50))
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    map.fire('mouseout', {})
+    expect(onClear).not.toHaveBeenCalled()
+    landed(renderer)
+    // Not read where the pointer was, over the keyboard's reading.
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
+  it('drops any reading on its way when the camera moves, the pointer’s too', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn('pending', pick))
+    renderer.setLatLngCallbacks(vi.fn(), vi.fn())
+    map.fire('mousemove', at(100, 50))
+    otherMove(map)
+    landed(renderer)
+    expect(pickVolume).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a pointer reading on its way land over a center reading the volume redraws', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn(pick, 'pending', pick))
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    map.fire('mousemove', at(100, 50))
+    // A new picture before the pointer's texels land reads no center.
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    landed(renderer)
+    expect(pickVolume).toHaveBeenLastCalledWith(...ndc(100, 50))
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'pointer')
+  })
+
+  it('still says a center reading Enter asked for when a new picture reads it again before it lands', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn(pick, 'pending', 'pending', pick))
+    const layer = (renderer as unknown as { earthLayer: Record<string, unknown> }).earthLayer
+    layer.setVolumeView = vi.fn()
+    ;(renderer as unknown as { volume: { view: unknown } }).volume.view = { ...DEFAULT_VOLUME_VIEW }
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    keyMove(map)
+    map.fire('render', {})
+    press(map, 'keydown', 'Enter')
+    press(map, 'keyup', 'Enter')
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    renderer.setVolumeView({ ...DEFAULT_VOLUME_VIEW, densityPerKm: DEFAULT_VOLUME_VIEW.densityPerKm * 2 })
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(3)
+    landed(renderer)
+    // Said, as Enter asked: not shown quietly as a picture's reading.
+    expect(onUpdate).toHaveBeenCalledTimes(2)
+    expect(onUpdate.mock.calls[1]).toEqual([38.2, -97.5, pick, 'center'])
+  })
+
+  it('keeps a center reading on its way through a mousemove that moved nothing', () => {
+    const { map, renderer, pickVolume } = withVolume(inTurn(pick, 'pending', pick))
+    const onUpdate = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, vi.fn())
+    map.fire('mousemove', at(100, 50))
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    map.fire('mousemove', at(100, 50))
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    landed(renderer)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+  })
+
   it('asks nothing of the layer with no volume shown', () => {
     const { renderer, pickVolume } = withVolume(() => pick)
     ;(renderer as unknown as { volume: unknown }).volume = null

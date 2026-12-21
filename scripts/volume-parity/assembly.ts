@@ -25,7 +25,13 @@
  *   then ones served from what was read, the far corner and a whole
  *   layer), with the state put back and an unread texel throwing; and
  *   eleven texels on one level, more than a level keeps, asked for
- *   twice, the second time reading nothing.
+ *   twice, the second time reading nothing;
+ * - the same without the wait (`requestShown`, Phase 4e-3): texels
+ *   nobody has read pend on a new timestep, land within frames as
+ *   `collectReads` is called, and then read right with no `readPixels`;
+ *   a probe left on its way across the next offer reads that offer's
+ *   timestep, never the one it was asked on; and the state is put back,
+ *   the copy-read buffer included.
  * Frames come as luma planes (one strided), canvases, `ImageData` and
  * `VideoFrame`s. A frame of the wrong size or a short plane must throw
  * with nothing assembled and the state put back, and an offer on a lost
@@ -290,6 +296,19 @@ function check(s: Scenario, r: ScenarioResult, expected: Expected[]): string[] {
     if (rs.stateDiffs.length) problems.push(`${at}: the readout did not restore GL state (${rs.stateDiffs.join(', ')})`)
     if (!rs.outsideThrew) problems.push(`${at}: the readout read a texel it never read back`)
     if (rs.rereads) problems.push(`${at}: the readout read ${rs.rereads} rectangles again that it had just read`)
+    const rq = o.requestShown
+    if (!rq) {
+      problems.push(`${at}: the readout without the wait read nothing back`)
+      return
+    }
+    const completes = (o.decision as { completes?: boolean } | null)?.completes === true
+    if (completes && !rq.pended) problems.push(`${at}: the readout without the wait served texels nobody had read`)
+    if (rq.pended && rq.landedIn < 0) problems.push(`${at}: the readout's reads never landed`)
+    if (rq.wrong) problems.push(`${at}: the readout without the wait read ${rq.wrong} texels wrong${rq.error ? ` (${rq.error})` : ''}`)
+    else if (rq.error) problems.push(`${at}: the readout without the wait ${rq.error}`)
+    if (rq.glError) problems.push(`${at}: the readout without the wait left GL error 0x${rq.glError.toString(16)}`)
+    if (rq.stateDiffs.length) problems.push(`${at}: the readout without the wait did not restore GL state (${rq.stateDiffs.join(', ')})`)
+    if (rq.rereads) problems.push(`${at}: the readout without the wait read ${rq.rereads} rectangles again once they had landed`)
   })
   for (const p of ['TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER'] as const) {
     if (r.params[p] !== GL_LINEAR) problems.push(`${p} is 0x${r.params[p]?.toString(16)}, not LINEAR`)
@@ -338,7 +357,7 @@ async function runAll(page: Page, code: string): Promise<ScenarioResult[]> {
   for (const s of SCENARIOS) {
     results.push(
       await page.evaluate(
-        sc => (globalThis as unknown as { VolumeAssembly: { runScenario(x: unknown): ScenarioResult } }).VolumeAssembly.runScenario(sc),
+        sc => (globalThis as unknown as { VolumeAssembly: { runScenario(x: unknown): Promise<ScenarioResult> } }).VolumeAssembly.runScenario(sc),
         s,
       ),
     )

@@ -31,6 +31,7 @@ the stream, and sends its numbers to the machine serving this page. Nothing leav
 <p id="hint" hidden></p>
 <button id="all">Run all</button>
 <button id="allxr" hidden>Run all in VR</button>
+<button id="allread" hidden>Run the readout's reads</button>
 <p><small>Takes about five minutes. Plug the device in, close other tabs, and leave it alone until
 this page comes back. Each run gives up after three minutes (five in VR) and moves on.</small></p>
 <p><small>Keep the screen on for the whole run: a locked or sleeping screen stops it, and the result
@@ -44,6 +45,9 @@ headset's resolution. It needs this page served over HTTPS (serve.py --cert and 
 the headset hides VR from the page and the button does not appear. Each run shows an Enter VR button:
 press it with the controller and keep the headset on until the run drops you back here, then press
 Enter VR again for the next one. About a minute each.</small></p>
+<p><small>Run the readout's reads times what reading values out of the smoke costs the playing
+stream, with reads that wait for the graphics card and with reads that do not, each beside a run with
+no reads (Phase 4e-3). About two minutes, with the same care as Run all.</small></p>
 <p><small>If the page crashes or reloads during a run, let it reload (or reload it yourself): it
 records that run as crashed and moves on to the next.</small></p>
 <p><small>Single runs:</small></p>
@@ -69,8 +73,14 @@ fetch('runs.json').then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); r
     a.onclick = e => { e.preventDefault(); if (check()) location.href = href(run, k, false) }
     box.appendChild(a)
   })
-  const flat = runs.findIndex(r => !r.xr), vr = runs.findIndex(r => r.xr)
+  const flat = runs.findIndex(r => !r.xr && !r.readback), vr = runs.findIndex(r => r.xr)
   document.getElementById('all').onclick = () => { if (check()) location.href = href(runs[flat], flat, true) }
+  const read = runs.findIndex(r => r.readback)
+  if (read >= 0) {
+    const b = document.getElementById('allread')
+    b.hidden = false
+    b.onclick = () => { if (check()) location.href = href(runs[read], read, true) }
+  }
   if (vr >= 0 && navigator.xr) {
     navigator.xr.isSessionSupported('immersive-vr').then(ok => {
       if (!ok) return

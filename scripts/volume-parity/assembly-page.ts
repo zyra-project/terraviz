@@ -14,6 +14,9 @@
  * other way from its default, a texture of the page's on each of the
  * first eight units), and the state is compared after, since the atlas
  * runs in a context MapLibre owns and caches the state of.
+ *
+ * The readout's reads that do not wait (`requestShown`, Phase 4e-3) are
+ * checked frame by frame, so `runScenario` resolves once they land.
  */
 import { VolumeAtlas, type AssemblyDecision } from '../../src/services/volumeAtlas'
 import type { TexelRect } from '../../src/services/volumeRaymarch'
@@ -67,6 +70,26 @@ export interface OfferResult {
   /** The readout's readback of the same timestep (`readShown`), held to
    *  `layers` in the page; `null` where nothing is shown. */
   readShown: ReadShownResult | null
+  /** The same without the wait (`requestShown`); `null` where nothing is
+   *  shown. */
+  requestShown: RequestShownResult | null
+}
+
+export interface RequestShownResult {
+  /** Texels asked for that read other than `layers` holds, or threw;
+   *  the probe left on its way by the last offer's check included. */
+  wrong: number
+  error: string | null
+  glError: number
+  /** State `requestShown` or `collectReads` left changed. */
+  stateDiffs: string[]
+  /** Whether the first ask came back `'pending'`, as texels nobody has
+   *  read must. */
+  pended: boolean
+  /** Frames until they landed; `-1` if they had not in time. */
+  landedIn: number
+  /** `readPixels` calls when asked again once landed: none should be. */
+  rereads: number
 }
 
 export interface ReadShownResult {
@@ -153,6 +176,7 @@ interface Sentinels {
   vao: WebGLVertexArrayObject
   pack: WebGLBuffer
   unpack: WebGLBuffer
+  copyRead: WebGLBuffer
 }
 
 function sentinels(gl: WebGL2RenderingContext): Sentinels {
@@ -199,7 +223,7 @@ function sentinels(gl: WebGL2RenderingContext): Sentinels {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
     return b
   }
-  return { textures, arrays, readFb, drawFb, program, vao, pack: buffer(), unpack: buffer() }
+  return { textures, arrays, readFb, drawFb, program, vao, pack: buffer(), unpack: buffer(), copyRead: buffer() }
 }
 
 /** State nobody would leave for the atlas to inherit. */
@@ -213,6 +237,7 @@ function setSentinelState(gl: WebGL2RenderingContext, s: Sentinels): void {
   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.drawFb)
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, s.pack)
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, s.unpack)
+  gl.bindBuffer(gl.COPY_READ_BUFFER, s.copyRead)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2)
   gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 3)
   gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1)
@@ -251,6 +276,7 @@ function snapshot(gl: WebGL2RenderingContext): Record<string, unknown> {
     'DRAW_FRAMEBUFFER_BINDING',
     'PIXEL_PACK_BUFFER_BINDING',
     'PIXEL_UNPACK_BUFFER_BINDING',
+    'COPY_READ_BUFFER_BINDING',
     'UNPACK_ALIGNMENT',
     'UNPACK_ROW_LENGTH',
     'UNPACK_SKIP_ROWS',
@@ -406,6 +432,136 @@ function readShownCheck(
   return result
 }
 
+/** The next animation frame: a fence's status changes only between tasks. */
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+/** How long the page waits for reads to land before calling them lost. */
+const LANDING_DEADLINE_MS = 1500
+
+/** The rectangle the check leaves on its way for the next offer, on
+ *  level 0, apart from every rectangle `readShownCheck` reads. */
+const probeRects = (n: number): TexelRect[][] =>
+  Array.from({ length: n }, (_, k) => (k === 0 ? [{ col0: 60, row0: 30, col1: 63, row1: 32 }] : []))
+
+/**
+ * `requestShown` and `collectReads`, each from the sentinel state,
+ * against the page's own read of every layer, after `readShownCheck`.
+ *
+ * First the probe the last offer's check left on its way: frames are
+ * drawn until it lands or is dropped, then it is asked for and held to
+ * this offer's layers whether it landed (the timestep is the same) or
+ * was dropped and read again (a new one), so a read landing on a
+ * timestep gone reads stale. Then rectangles on the
+ * odd levels from 3 up, which `readShownCheck` never reads: the first
+ * ask must pend, frames are drawn until they land, and asked again they
+ * must read every texel right with no `readPixels`. Last, the probe is
+ * asked for and left on its way.
+ */
+async function requestShownCheck(
+  gl: WebGL2RenderingContext,
+  atlas: VolumeAtlas,
+  layout: VolumeLayout,
+  layers: Uint8Array,
+  sent: Sentinels,
+): Promise<RequestShownResult> {
+  const { width: w, height: h } = layout.tile
+  const n = volumeLayerCount(layout)
+  const at = (k: number, col: number, row: number) => layers[(k * h + row) * w + col]
+  const result: RequestShownResult = { wrong: 0, error: null, glError: 0, stateDiffs: [], pended: false, landedIn: -1, rereads: 0 }
+  const diffs = new Set<string>()
+  /** Run `f` from the sentinel state, noting what it leaves changed. */
+  const guarded = <T>(f: () => T): T | undefined => {
+    setSentinelState(gl, sent)
+    gl.getError()
+    const before = snapshot(gl)
+    let out: T | undefined
+    try {
+      out = f()
+    } catch (e) {
+      result.error ??= String(e)
+    }
+    result.glError ||= gl.getError()
+    const after = snapshot(gl)
+    for (const k of Object.keys(before)) if (!sameValue(before[k], after[k])) diffs.add(k)
+    return out
+  }
+  const hold = (rects: TexelRect[][], tx: ReturnType<VolumeAtlas['requestShown']> | undefined) => {
+    if (!tx || tx === 'pending') {
+      result.error ??= `read ${tx ?? 'nothing'} once landed`
+      return
+    }
+    rects.forEach((runs, k) => {
+      for (const r of runs) {
+        for (let row = r.row0; row <= r.row1; row++) {
+          for (let col = r.col0; col <= r.col1; col++) {
+            try {
+              if (tx.fetch(k, col, row) !== at(k, col, row)) result.wrong++
+            } catch (e) {
+              result.wrong++
+              result.error ??= String(e)
+            }
+          }
+        }
+      }
+    })
+  }
+  /** Draw frames, collecting, until nothing is on its way. */
+  const land = async (): Promise<number> => {
+    const deadline = performance.now() + LANDING_DEADLINE_MS
+    let frames = 0
+    while (atlas.readsPending && performance.now() < deadline) {
+      await nextFrame()
+      frames++
+      guarded(() => atlas.collectReads())
+    }
+    return atlas.readsPending ? -1 : frames
+  }
+
+  const probe = probeRects(n)
+  if (atlas.readsPending) {
+    // A fence signals only between tasks, and this offer ran in the task
+    // that left the probe: draw frames until it lands, or is dropped for
+    // a timestep gone, before asking for it, so what it landed is what
+    // the ask reads.
+    if ((await land()) < 0) result.error ??= 'the probe never landed'
+    let tx = guarded(() => atlas.requestShown(probe))
+    if (tx === 'pending') {
+      if ((await land()) < 0) result.error ??= 'the probe never landed'
+      tx = guarded(() => atlas.requestShown(probe))
+    }
+    hold(probe, tx)
+  }
+
+  // Clear of the corner `readShownCheck` reads on these levels and,
+  // margin and all, of the texel on level 3 it holds was never read.
+  const asked: TexelRect[][] = Array.from({ length: n }, (_, k) =>
+    k >= 3 && k % 2 ? [{ col0: 40 + k, row0: 20 + (k % 4), col1: 47 + k, row1: 24 + (k % 4) }] : [])
+  const first = guarded(() => atlas.requestShown(asked))
+  result.pended = first === 'pending'
+  if (first !== 'pending') hold(asked, first)
+  else {
+    result.landedIn = await land()
+    const original = gl.readPixels
+    let calls = 0
+    gl.readPixels = ((...args: unknown[]) => {
+      calls++
+      return (original as (...a: unknown[]) => void).apply(gl, args)
+    }) as typeof gl.readPixels
+    let again: ReturnType<VolumeAtlas['requestShown']> | undefined
+    try {
+      again = guarded(() => atlas.requestShown(asked))
+    } finally {
+      gl.readPixels = original
+    }
+    result.rereads = calls
+    hold(asked, again)
+  }
+  // Left on its way, for the next offer's check.
+  guarded(() => atlas.requestShown(probe))
+  result.stateDiffs = [...diffs]
+  return result
+}
+
 function readLut(gl: WebGL2RenderingContext, atlas: VolumeAtlas): Float32Array {
   const fb = gl.createFramebuffer()
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb)
@@ -463,7 +619,7 @@ function sourceFor(s: Scenario, layout: VolumeLayout, offer: Offer): { source: S
   return { source: frame, release: () => frame.close() }
 }
 
-export function runScenario(s: Scenario): ScenarioResult {
+export async function runScenario(s: Scenario): Promise<ScenarioResult> {
   const empty = { offers: [], constructDiffs: [], params: {}, lut: null }
   const layout = parseVolumeLayout(s.layout)
   if (!layout) return { ...empty, constructError: 'layout did not parse' }
@@ -519,7 +675,10 @@ export function runScenario(s: Scenario): ScenarioResult {
     const raw = texture && !gl.isContextLost() ? readLayers(gl, layout, texture) : null
     const layers = raw ? base64(raw) : null
     const readShown = raw ? readShownCheck(gl, atlas, layout, raw, sent) : null
-    results.push({ decision, error, glError, stateDiffs, step: atlas.step, sinceShown: atlas.framesSinceShown, layers, readShown })
+    const requestShown = raw ? await requestShownCheck(gl, atlas, layout, raw, sent) : null
+    results.push({
+      decision, error, glError, stateDiffs, step: atlas.step, sinceShown: atlas.framesSinceShown, layers, readShown, requestShown,
+    })
   }
   if (!gl.isContextLost()) readTables()
   atlas.dispose()

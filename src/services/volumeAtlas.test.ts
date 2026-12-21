@@ -6,10 +6,21 @@
  * into which layers, and the rules that decide when a timestep is
  * whole, and the size a picture uploads at. The GL half is checked
  * against `frameTexels` on SwiftShader by `scripts/volume-parity/assembly.ts`,
- * since a unit test cannot run a copy.
+ * since a unit test cannot run a copy. So are the readout's reads, for
+ * what they read and the state they put back; what is here is when they
+ * wait, on a context that answers as a test says (Phase 4e-3).
  */
 import { describe, expect, it } from 'vitest'
-import { createVolumeAssembly, frameCopies, frameSourceSize } from './volumeAtlas'
+import {
+  createVolumeAssembly,
+  frameCopies,
+  frameSourceSize,
+  VOLUME_READ_GIVE_UP_MS,
+  VOLUME_READS_IN_FLIGHT,
+  VOLUME_STALE_READS_BEFORE_WAIT,
+  VolumeAtlas,
+} from './volumeAtlas'
+import type { TexelRect } from './volumeRaymarch'
 import { fieldTexelInFrame, parseVolumeLayout, type VolumeLayout } from '../types/volume-layout'
 
 const HEIGHTS = [0, 100, 250, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 12000]
@@ -191,5 +202,220 @@ describe('frameSourceSize', () => {
     canvas.width = 2048
     canvas.height = 1024
     expect(frameSourceSize(canvas)).toEqual({ width: 2048, height: 1024 })
+  })
+})
+
+describe("the readout's reads, later or now", () => {
+  const GL = {
+    TIMEOUT_EXPIRED: 0x911b,
+    ALREADY_SIGNALED: 0x911a,
+    CONDITION_SATISFIED: 0x911c,
+    WAIT_FAILED: 0x911d,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+  }
+  /** Luma a read into a pixel buffer lands with, and one read now. */
+  const LATER = 7
+  const NOW = 9
+
+  /** An atlas showing a timestep, on a context whose fences answer
+   *  `ctl.status`, and that makes none while `ctl.fences` is false. */
+  function atlasOn() {
+    const ctl = {
+      status: GL.TIMEOUT_EXPIRED,
+      fences: true,
+      lost: false,
+      readsLater: 0,
+      readsNow: 0,
+      flushes: 0,
+      buffersLeft: 0,
+      syncsLeft: 0,
+    }
+    const calls: Record<string, (...a: never[]) => unknown> = {
+      isContextLost: () => ctl.lost,
+      checkFramebufferStatus: () => GL.FRAMEBUFFER_COMPLETE,
+      clientWaitSync: () => ctl.status,
+      fenceSync: () => {
+        if (!ctl.fences) return null
+        ctl.syncsLeft++
+        return {}
+      },
+      deleteSync: () => { ctl.syncsLeft-- },
+      createBuffer: () => {
+        ctl.buffersLeft++
+        return {}
+      },
+      deleteBuffer: () => { ctl.buffersLeft-- },
+      flush: () => { ctl.flushes++ },
+      readPixels: (...a: never[]) => {
+        const dst = a[6] as unknown
+        if (dst instanceof Uint8Array) {
+          dst.fill(NOW)
+          ctl.readsNow++
+        } else ctl.readsLater++
+      },
+      getBufferSubData: (...a: never[]) => { (a[2] as Uint8Array).fill(LATER) },
+    }
+    const gl = new Proxy({}, {
+      get: (_, k) => {
+        if (typeof k !== 'string') return undefined
+        if (k in GL) return GL[k as keyof typeof GL]
+        if (k in calls) return calls[k]
+        if (/^[A-Z0-9_]+$/.test(k)) return 0
+        return k.startsWith('create') ? () => ({}) : () => null
+      },
+    }) as WebGL2RenderingContext
+    const atlas = Object.create(VolumeAtlas.prototype) as VolumeAtlas
+    Object.assign(atlas, {
+      gl, layout: near8k(), arrays: [{}, {}], filling: 1, hasShown: true, disposed: false,
+      shownGeneration: 1, readBacks: null, readFb: null, readRgba: new Uint8Array(0),
+      inFlight: [], readsWait: false, staleReads: 0,
+      frameTex: {}, frameFb: {}, layerFb: {}, levelLut: {}, transpose: null,
+    })
+    const next = () => { (atlas as unknown as { shownGeneration: number }).shownGeneration++ }
+    return { atlas, ctl, next }
+  }
+  /** One rectangle on layer 3, `apart` texels along the row; others empty. */
+  const ask = (apart = 0): TexelRect[][] =>
+    Array.from({ length: HEIGHTS.length }, (_, k) => (k === 3 ? [{ col0: 10 + apart, row0: 10, col1: 12 + apart, row1: 11 }] : []))
+  const value = (tx: unknown) => (tx as { fetch(l: number, c: number, r: number): number }).fetch(3, 11, 10)
+
+  it('reads into a pixel buffer behind a fence, and lands it once the fence signals', () => {
+    const { atlas, ctl } = atlasOn()
+    expect(atlas.requestShown(ask())).toBe('pending')
+    expect(ctl.readsLater).toBe(1)
+    expect(ctl.readsNow).toBe(0)
+    // Flushed, or the fence may never reach the GPU.
+    expect(ctl.flushes).toBe(1)
+    expect(atlas.readsPending).toBe(true)
+    // Asked again before it lands: on its way already, so not read twice.
+    expect(atlas.requestShown(ask())).toBe('pending')
+    expect(ctl.readsLater).toBe(1)
+    // Not yet signalled: nothing lands.
+    expect(atlas.collectReads()).toBe(false)
+    expect(atlas.readsPending).toBe(true)
+    ctl.status = GL.ALREADY_SIGNALED
+    expect(atlas.collectReads()).toBe(true)
+    expect(atlas.readsPending).toBe(false)
+    expect(ctl.buffersLeft).toBe(0)
+    expect(ctl.syncsLeft).toBe(0)
+    const tx = atlas.requestShown(ask())
+    expect(value(tx)).toBe(LATER)
+    expect(ctl.readsNow).toBe(0)
+  })
+
+  it('drops a read whose timestep has gone, and reads now after a run of them', () => {
+    const { atlas, ctl, next } = atlasOn()
+    ctl.status = GL.CONDITION_SATISFIED
+    for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT; i++) {
+      expect(atlas.requestShown(ask())).toBe('pending')
+      next()
+      // Done with, though nothing landed: the readout asks again.
+      expect(atlas.collectReads()).toBe(true)
+      expect(atlas.readsPending).toBe(false)
+    }
+    expect(ctl.readsLater).toBe(VOLUME_STALE_READS_BEFORE_WAIT)
+    // The timestep outran every read: this one waits.
+    expect(value(atlas.requestShown(ask()))).toBe(NOW)
+    expect(ctl.readsNow).toBe(1)
+    // And the next new texels are read later again.
+    expect(atlas.requestShown(ask(60))).toBe('pending')
+    expect(ctl.readsNow).toBe(1)
+    expect(atlas.collectReads()).toBe(true)
+    const landed = atlas.requestShown(ask(60)) as { fetch(l: number, c: number, r: number): number }
+    expect(landed.fetch(3, 71, 10)).toBe(LATER)
+    // A read that lands ends a run: as many again in a row as before it
+    // still read later.
+    for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT - 1; i++) {
+      expect(atlas.requestShown(ask(120))).toBe('pending')
+      next()
+      expect(atlas.collectReads()).toBe(true)
+    }
+    expect(atlas.requestShown(ask(120))).toBe('pending')
+    expect(ctl.readsNow).toBe(1)
+  })
+
+  it(`queues no more than ${VOLUME_READS_IN_FLIGHT} batches, and asks for the rest once one lands`, () => {
+    const { atlas, ctl } = atlasOn()
+    for (let i = 0; i <= VOLUME_READS_IN_FLIGHT; i++) expect(atlas.requestShown(ask(100 * i))).toBe('pending')
+    expect(ctl.readsLater).toBe(VOLUME_READS_IN_FLIGHT)
+    ctl.status = GL.ALREADY_SIGNALED
+    expect(atlas.collectReads()).toBe(true)
+    expect(atlas.requestShown(ask(100 * VOLUME_READS_IN_FLIGHT))).toBe('pending')
+    expect(ctl.readsLater).toBe(VOLUME_READS_IN_FLIGHT + 1)
+  })
+
+  it('reads now from here on once a fence goes unsignalled too long, fails, or is not made', () => {
+    const slow = atlasOn()
+    expect(slow.atlas.requestShown(ask())).toBe('pending')
+    expect(slow.atlas.collectReads(performance.now() + VOLUME_READ_GIVE_UP_MS / 2)).toBe(false)
+    expect(slow.atlas.collectReads(performance.now() + VOLUME_READ_GIVE_UP_MS + 1)).toBe(true)
+    expect(slow.atlas.readsPending).toBe(false)
+    expect(slow.ctl.buffersLeft).toBe(0)
+    expect(value(slow.atlas.requestShown(ask()))).toBe(NOW)
+    expect(value(slow.atlas.requestShown(ask(60)))).toBe(NOW)
+    expect(slow.ctl.readsLater).toBe(1)
+
+    const failed = atlasOn()
+    expect(failed.atlas.requestShown(ask())).toBe('pending')
+    failed.ctl.status = GL.WAIT_FAILED
+    expect(failed.atlas.collectReads()).toBe(true)
+    expect(value(failed.atlas.requestShown(ask()))).toBe(NOW)
+
+    const none = atlasOn()
+    none.ctl.fences = false
+    expect(value(none.atlas.requestShown(ask()))).toBe(NOW)
+    expect(none.ctl.buffersLeft).toBe(0)
+    expect(none.atlas.readsPending).toBe(false)
+  })
+
+  /** `n` rectangles on layer `k`, 100 texels apart from `col`. */
+  const askMany = (k: number, n: number, col = 0): TexelRect[][] =>
+    Array.from({ length: HEIGHTS.length }, (_, j) =>
+      j === k ? Array.from({ length: n }, (_, i) => ({ col0: col + 100 * i, row0: 10, col1: col + 100 * i + 2, row1: 11 })) : [])
+  const land = (atlas: VolumeAtlas, ctl: { status: number }) => {
+    ctl.status = GL.ALREADY_SIGNALED
+    expect(atlas.collectReads()).toBe(true)
+    ctl.status = GL.TIMEOUT_EXPIRED
+  }
+
+  it('trims no layer a read does not ask of, and waits for texels it trimmed after they landed', () => {
+    const { atlas, ctl } = atlasOn()
+    // Nine on layer 3, one more than a layer keeps for reads elsewhere.
+    const a = askMany(3, 9)
+    expect(atlas.requestShown(a)).toBe('pending')
+    land(atlas, ctl)
+    // A read of layer 4 alone leaves layer 3 as it was...
+    expect(atlas.requestShown(askMany(4, 1))).toBe('pending')
+    land(atlas, ctl)
+    // ...so the first read is all there still, with nothing more read.
+    expect(atlas.requestShown(a)).not.toBe('pending')
+    expect(ctl.readsLater).toBe(10)
+    expect(ctl.readsNow).toBe(0)
+    // Nine more on layer 3 trim the oldest of the first nine, which had
+    // landed: asked for again, it is read now rather than later, where
+    // the trim could take it again before it was asked for.
+    expect(atlas.requestShown(askMany(3, 9, 50))).toBe('pending')
+    land(atlas, ctl)
+    const again = atlas.requestShown(a) as { fetch(l: number, c: number, r: number): number }
+    expect(again).not.toBe('pending')
+    expect(ctl.readsNow).toBe(1)
+    expect(again.fetch(3, 1, 10)).toBe(NOW)
+    expect(again.fetch(3, 801, 10)).toBe(LATER)
+  })
+
+  it('keeps nothing on its way through a lost context, or past dispose', () => {
+    const lost = atlasOn()
+    expect(lost.atlas.requestShown(ask())).toBe('pending')
+    lost.ctl.lost = true
+    expect(lost.atlas.collectReads()).toBe(false)
+    expect(lost.atlas.readsPending).toBe(false)
+    expect(lost.atlas.requestShown(ask())).toBeNull()
+
+    const gone = atlasOn()
+    expect(gone.atlas.requestShown(ask())).toBe('pending')
+    gone.atlas.dispose()
+    expect(gone.atlas.readsPending).toBe(false)
+    expect(gone.ctl.buffersLeft).toBe(0)
+    expect(gone.ctl.syncsLeft).toBe(0)
   })
 })

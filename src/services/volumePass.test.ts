@@ -33,7 +33,14 @@ type Mat4 = number[]
 
 /** What the stand-in atlas's snapshot reads, per test. Building a real
  *  atlas needs WebGL; `setVolume` runs as written around this one. */
-const atlasReads = vi.hoisted(() => ({ read: null as ((rects: never) => unknown) | null }))
+const atlasReads = vi.hoisted(() => ({
+  read: null as ((rects: never) => unknown) | null,
+  /** What `requestShown` answers, when it is not `read`'s. */
+  request: null as ((rects: never) => unknown) | null,
+  collected: 0,
+  settles: false,
+  pending: false,
+}))
 vi.mock('./volumeAtlas', async (importOriginal) => {
   const real = await importOriginal<typeof import('./volumeAtlas')>()
   class VolumeAtlas {
@@ -41,6 +48,16 @@ vi.mock('./volumeAtlas', async (importOriginal) => {
     levelLut = {}
     readShown(rects: never) {
       return atlasReads.read!(rects)
+    }
+    requestShown(rects: never) {
+      return (atlasReads.request ?? atlasReads.read)!(rects)
+    }
+    collectReads() {
+      atlasReads.collected++
+      return atlasReads.settles
+    }
+    get readsPending() {
+      return atlasReads.pending
     }
     dispose() {}
   }
@@ -223,6 +240,10 @@ describe('the readout', () => {
     expect(asked[0].map(runs => runs.length > 0)).toEqual(l.levels.map(() => false).concat(true))
     expect(asked[1][ground].length).toBeGreaterThan(0)
     expect(asked[1].slice(0, ground).some(runs => runs.length > 0)).toBe(true)
+    // All of the first read's ground is asked for again, so the atlas
+    // keeps it for the next pick rather than trimming it and reading it
+    // over (it is already read, so asking costs nothing).
+    expect(asked[1][ground].slice(0, asked[0][ground].length)).toEqual(asked[0][ground])
     expect(pick).not.toBeNull()
     expect(pick).not.toBe('unread')
     const p = pick as Exclude<typeof pick, 'unread' | null>
@@ -513,6 +534,10 @@ describe('the readout', () => {
       }) as WebGL2RenderingContext
       const { read, asked } = reader(l, field)
       atlasReads.read = read as never
+      atlasReads.request = null
+      atlasReads.collected = 0
+      atlasReads.settles = false
+      atlasReads.pending = false
       // The constructor compiles the march, which needs WebGL: its own
       // fields are set as it sets them, and the rest is the class's.
       const pass = Object.create(VolumePass.prototype) as VolumePass
@@ -625,6 +650,58 @@ describe('the readout', () => {
       expect(pass.pickAlong(rays.eye, rays.d0)).toEqual(pass.pick(0, 0))
       pass.skipFrame()
       expect(pass.pickAlong(rays.eye, rays.d0)).toBeNull()
+    })
+
+    it("reads through the atlas's request, and passes on a read still on its way", () => {
+      const { pass, asked } = passOver(l, field)
+      expect(pass.draw(m)).toBe(true)
+      const rays = pixelRays(m)!
+      const requested: unknown[] = []
+      atlasReads.request = ((rects: never) => {
+        requested.push(rects)
+        return 'pending'
+      }) as never
+      expect(pass.pick(0, 0)).toBe('pending')
+      expect(pass.pickAlong(rays.eye, rays.d0)).toBe('pending')
+      expect(requested).toHaveLength(2)
+      // Not read some other way meanwhile.
+      expect(asked).toHaveLength(0)
+      // Once landed, the same ask reads.
+      atlasReads.request = null
+      expect(pass.pick(0, 0)).toEqual(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read))
+    })
+
+    it('stops at the ground while its read is on its way, over a lifted floor', () => {
+      const lifted = withSurface(l)
+      const ground = (layer: number) => (layer === lifted.levels.length ? 150 : field(layer))
+      const { pass } = passOver(lifted, ground)
+      pass.setTerrainExaggeration(40)
+      expect(pass.draw(m)).toBe(true)
+      let asks = 0
+      atlasReads.request = (() => {
+        asks++
+        return 'pending'
+      }) as never
+      expect(pass.pick(0, 0)).toBe('pending')
+      // The levels wait on where the ray meets the ground.
+      expect(asks).toBe(1)
+    })
+
+    it("lands the atlas's reads, and says when any are on their way", () => {
+      const { pass, lose } = passOver(l, field)
+      expect(pass.readsPending).toBe(false)
+      atlasReads.pending = true
+      expect(pass.readsPending).toBe(true)
+      expect(pass.collectReads()).toBe(false)
+      atlasReads.settles = true
+      expect(pass.collectReads()).toBe(true)
+      expect(atlasReads.collected).toBe(2)
+      // On a lost context the atlas still hears it, to let go of reads
+      // the context took with it (its own tests hold that it does).
+      lose()
+      atlasReads.settles = false
+      expect(pass.collectReads()).toBe(false)
+      expect(atlasReads.collected).toBe(3)
     })
   })
 })

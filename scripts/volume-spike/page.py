@@ -176,6 +176,16 @@ def runs_for(layouts: dict) -> list[dict]:
     if 'native8k_g8' in layouts:
         runs.append({'label': f'In VR, with the stream: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1', 'xr': True})
         runs.append({'label': f'In VR, with the stream, half resolution: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1&xrscale=0.5', 'xr': True})
+    # Phase 4e-3 of the volume plan: what the readout's reads cost the
+    # playing stream, waiting for the GPU (sync) and not (pbo), each beside
+    # the same run without them. A group of their own on the start page,
+    # not part of Run all.
+    for k in ('ctrl4k_g8', 'native8k_g8'):
+        if k not in layouts:
+            continue
+        for mode, says in (('', 'no reads'), ('sync', 'reads that wait'), ('pbo', 'reads that do not wait')):
+            query = f'plan={k}&src=video&steps=64&seconds=8' + (f'&readback={mode}' if mode else '')
+            runs.append({'label': f'Readout reads, {says}: {RUN_NAMES[k]}', 'query': query, 'readback': True})
     return runs
 
 

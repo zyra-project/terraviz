@@ -356,6 +356,48 @@ interface ReadBack {
   data: Uint8Array
 }
 
+/** What a read needs (`planRead`): the array shown, the timestep's
+ *  readbacks so far, and the rectangles none of them holds. */
+interface ReadPlan {
+  shown: WebGLTexture
+  cached: ReadBack[][]
+  wanted: Array<{ k: number; r: TexelRect }>
+}
+
+/** One rectangle on its way (`requestShown`): `bytes` of RGBA in `buffer`. */
+interface PendingRead {
+  k: number
+  rect: TexelRect
+  buffer: WebGLBuffer
+  bytes: number
+}
+
+/** Reads started together behind one fence, for the timestep shown then. */
+interface PendingReads {
+  generation: number
+  sync: WebGLSync
+  issuedAt: number
+  reads: PendingRead[]
+}
+
+/** How many batches of reads may be on their way at once
+ *  (`requestShown`): a sweep across the smoke queues no more. */
+export const VOLUME_READS_IN_FLIGHT = 4
+
+/** How long a fence may go unsignalled before reading later is given up
+ *  for an atlas, in milliseconds (`collectReads`). Phase 0's longest
+ *  wait for a read behind a playing native atlas was about 250 ms. */
+export const VOLUME_READ_GIVE_UP_MS = 1000
+
+/** How many batches in a row may land on a timestep no longer shown
+ *  before the next ask reads now (`requestShown`). */
+export const VOLUME_STALE_READS_BEFORE_WAIT = 3
+
+/** How many landed rectangles a layer remembers for the timestep shown
+ *  (`requestShown`): enough to see a read asked for again after the
+ *  trim took what had landed for it. */
+const LANDED_PER_LEVEL = 32
+
 const contains = (outer: TexelRect, inner: TexelRect) =>
   inner.col0 >= outer.col0 && inner.col1 <= outer.col1 && inner.row0 >= outer.row0 && inner.row1 <= outer.row1
 
@@ -382,9 +424,15 @@ export class VolumeAtlas {
   /** The readout's readbacks of the shown timestep, a list per layer
    *  (`readShown`), and the framebuffer they are read through, made on
    *  first use. */
-  private readBacks: { generation: number; levels: ReadBack[][] } | null = null
+  private readBacks: { generation: number; levels: ReadBack[][]; landed: TexelRect[][] } | null = null
   private readFb: WebGLFramebuffer | null = null
   private readRgba = new Uint8Array(0)
+  /** `requestShown`'s reads on their way, oldest first. */
+  private inFlight: PendingReads[] = []
+  /** Reading later failed for this atlas: read now (`requestShown`). */
+  private readsWait = false
+  /** Batches in a row that landed on a timestep gone (`collectReads`). */
+  private staleReads = 0
   private disposed = false
   private readonly transpose: { program: WebGLProgram; origin: WebGLUniformLocation | null; vao: WebGLVertexArrayObject } | null
   private readonly assembly: VolumeAssembly
@@ -663,9 +711,11 @@ export class VolumeAtlas {
    * rectangle is read only when it is not inside one already read for
    * this timestep, and then `margin` texels wider each side, so a pointer
    * moving a little reads nothing. Each costs one `readPixels`, which
-   * waits for the GPU: at one frame a timestep (`F = 1`) every frame of
-   * playback is a new timestep, so a pointer held over a playing volume
-   * reads again on every move.
+   * waits for the GPU to finish everything before it: 7 to 19 ms median
+   * on desktop Chrome and 18 ms on an iPhone behind a playing native
+   * atlas's upload (Phase 0's header reads, the same wait). So this is
+   * for checks and for a context that cannot read later
+   * (`requestShown`, which the readout uses).
    *
    * Fetching a texel outside what was read throws a `RangeError`: a
    * footprint that missed one is a bug to surface, not a zero to report
@@ -673,6 +723,141 @@ export class VolumeAtlas {
    * on a lost context. The GL state it touches is put back.
    */
   readShown(rects: ReadonlyArray<ReadonlyArray<TexelRect>>, margin = VOLUME_READ_MARGIN): VolumeTexels | null {
+    const plan = this.planRead(rects)
+    if (!plan) return null
+    if (plan.wanted.length > 0 && !this.readNow(plan, margin)) return null
+    return this.shownTexels(plan.cached)
+  }
+
+  /**
+   * `readShown` without the wait (Phase 4e-3): what is already read for
+   * the timestep shown, or `'pending'` while the rest is read into pixel
+   * buffers behind a fence, which `collectReads` lands a frame or two
+   * later. Ask again then: the same rectangles read from what landed. A
+   * rectangle already on its way is not asked for twice, and no more
+   * than `VOLUME_READS_IN_FLIGHT` batches are, so a pointer sweeping
+   * across the smoke queues no backlog; what it skips it asks for again
+   * once one lands. A read of a timestep no longer shown lands nowhere.
+   *
+   * Reads now (`readShown`) once reading later has failed for this
+   * atlas (a fence that has not signalled in `VOLUME_READ_GIVE_UP_MS`, or
+   * none made; a new volume builds a new atlas, which tries again); for
+   * one ask after `VOLUME_STALE_READS_BEFORE_WAIT` batches in a row
+   * landed on a timestep gone, since at one frame a timestep and a fast
+   * playback rate the timestep can change every frame, before any read
+   * lands, and the readout would otherwise ask for good and show nothing;
+   * and for an ask of what already landed for this timestep and was
+   * trimmed since. Those asks wait, as every read did before Phase 4e-3.
+   */
+  requestShown(rects: ReadonlyArray<ReadonlyArray<TexelRect>>, margin = VOLUME_READ_MARGIN): VolumeTexels | 'pending' | null {
+    if (this.readsWait) return this.readShown(rects, margin)
+    const plan = this.planRead(rects)
+    if (!plan) return null
+    if (plan.wanted.length === 0) return this.shownTexels(plan.cached)
+    if (this.staleReads >= VOLUME_STALE_READS_BEFORE_WAIT) {
+      this.staleReads = 0
+      return this.readShown(rects, margin)
+    }
+    // Asked again for what already landed for this timestep and has since
+    // been trimmed: reading it later again could be trimmed again before
+    // it is asked for, so this ask waits and is sure to end.
+    const landed = this.readBacks?.landed
+    if (landed && plan.wanted.some(({ k, r }) => landed[k].some((x) => contains(x, r)))) {
+      return this.readShown(rects, margin)
+    }
+    const generation = this.shownGeneration
+    const unasked = plan.wanted.filter(({ k, r }) =>
+      !this.inFlight.some((b) => b.generation === generation && b.reads.some((x) => x.k === k && contains(x.rect, r))))
+    if (unasked.length > 0 && this.inFlight.length < VOLUME_READS_IN_FLIGHT && !this.readLater(plan, unasked, margin)) {
+      return null
+    }
+    if (this.inFlight.length === 0) {
+      // Nothing on its way to wait for: the context made no fence.
+      this.readsWait = true
+      return this.readShown(rects, margin)
+    }
+    return 'pending'
+  }
+
+  /**
+   * Land the reads `requestShown` started whose fences have signalled,
+   * into what the timestep shown has read; `true` when any batch is done
+   * with, landed or dropped, so the readout asks again: for the same
+   * texels, read now, or for its new timestep's. Call once a frame, from
+   * the render loop, while `readsPending`: a fence's status changes only
+   * between tasks, so it never signals within the task that set it. A
+   * batch whose timestep is no longer shown is dropped unread. The GL
+   * state it touches is put back.
+   */
+  collectReads(now = performance.now()): boolean {
+    if (this.inFlight.length === 0) return false
+    const { gl } = this
+    if (gl.isContextLost()) {
+      // Every object went with the context.
+      this.inFlight = []
+      return false
+    }
+    let settled = false
+    const copyBuffer = gl.getParameter(gl.COPY_READ_BUFFER_BINDING) as WebGLBuffer | null
+    let bound = false
+    try {
+      for (const batch of this.inFlight.slice()) {
+        const status = gl.clientWaitSync(batch.sync, 0, 0)
+        if (status === gl.TIMEOUT_EXPIRED) {
+          if (now - batch.issuedAt > VOLUME_READ_GIVE_UP_MS) {
+            // A fence that never signals would leave the readout waiting
+            // for good: read now from here on.
+            this.readsWait = true
+            this.dropReads(batch)
+            settled = true
+          }
+          continue
+        }
+        const cached = this.readBacks
+        if (status === gl.WAIT_FAILED) {
+          // A fence that failed says reading later does not work here.
+          this.readsWait = true
+        } else if (cached && cached.generation === batch.generation && batch.generation === this.shownGeneration) {
+          for (const read of batch.reads) {
+            if (this.readRgba.length < read.bytes) this.readRgba = new Uint8Array(read.bytes)
+            gl.bindBuffer(gl.COPY_READ_BUFFER, read.buffer)
+            bound = true
+            gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, this.readRgba, 0, read.bytes)
+            const data = new Uint8Array(read.bytes / 4)
+            for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
+            cached.levels[read.k].unshift({ rect: read.rect, data })
+            const landed = cached.landed[read.k]
+            landed.push(read.rect)
+            if (landed.length > LANDED_PER_LEVEL) landed.shift()
+          }
+          this.staleReads = 0
+        } else {
+          this.staleReads++
+        }
+        this.dropReads(batch)
+        settled = true
+      }
+    } finally {
+      if (bound) gl.bindBuffer(gl.COPY_READ_BUFFER, copyBuffer)
+    }
+    // A context lost mid-read leaves the copies as they were.
+    if (gl.isContextLost()) {
+      this.readBacks = null
+      this.inFlight = []
+      return false
+    }
+    return settled
+  }
+
+  /** Reads `requestShown` started that have not landed or been dropped:
+   *  while any are, the owner draws a frame to collect them. */
+  get readsPending(): boolean {
+    return this.inFlight.length > 0
+  }
+
+  /** What `rects` needs that the timestep shown has not read, against
+   *  that timestep's readbacks, or `null` with nothing to read from. */
+  private planRead(rects: ReadonlyArray<ReadonlyArray<TexelRect>>): ReadPlan | null {
     const { gl, layout } = this
     const shown = this.texture
     if (!shown || gl.isContextLost()) {
@@ -689,81 +874,161 @@ export class VolumeAtlas {
       if (!ok) throw new RangeError(`volume: a readback rectangle ${JSON.stringify(r)} outside ${width}x${height}`)
     }
     if (!this.readBacks || this.readBacks.generation !== this.shownGeneration) {
-      this.readBacks = { generation: this.shownGeneration, levels: rects.map(() => []) }
+      this.readBacks = { generation: this.shownGeneration, levels: rects.map(() => []), landed: rects.map(() => []) }
     }
     const cached = this.readBacks.levels
     // Trimmed before this read rather than after it, so a read that needs
     // more than the limit on one level keeps all of them until the next,
     // and never of what this read asks for: over a lifted floor the
     // readout's second read asks again for ground the first read took,
-    // which a plain trim dropped and read again on every pick.
+    // which a plain trim dropped and read again on every pick. A layer
+    // this read asks nothing of is left alone: trimming it would drop
+    // what another read asked for, which would then read it again and
+    // trim this one's, and neither would ever land for good.
     for (let k = 0; k < cached.length; k++) {
-      if (cached[k].length <= READ_BACKS_PER_LEVEL) continue
+      if (cached[k].length <= READ_BACKS_PER_LEVEL || rects[k].length === 0) continue
       let others = 0
       cached[k] = cached[k].filter((b) => rects[k].some((r) => contains(b.rect, r)) || ++others <= READ_BACKS_PER_LEVEL)
     }
     const wanted = rects.flatMap((runs, k) =>
       runs.filter((r) => !cached[k].some((b) => contains(b.rect, r))).map((r) => ({ k, r })))
-    if (wanted.length > 0) {
-      const restore = saveVolumeGlState(gl, false)
-      let attached = false
-      try {
-        if (!this.readFb) {
-          const fb = gl.createFramebuffer()
-          if (!fb) return null
-          this.readFb = fb
-        }
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.readFb)
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
-        gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
-        gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
-        gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
-        gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
-        for (const { k, r } of wanted) {
-          // A read earlier in this call, widened by the margin, may
-          // already hold it (a stretch split by a skipped sample).
-          if (cached[k].some((b) => contains(b.rect, r))) continue
-          const rect = {
-            col0: Math.max(0, r.col0 - margin),
-            row0: Math.max(0, r.row0 - margin),
-            col1: Math.min(width - 1, r.col1 + margin),
-            row1: Math.min(height - 1, r.row1 + margin),
-          }
-          const w = rect.col1 - rect.col0 + 1
-          const h = rect.row1 - rect.row0 + 1
-          gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, shown, 0, k)
-          attached = true
-          if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-            // A lost context fails here too, before the check below:
-            // nothing read this time can be kept.
-            this.readBacks = null
-            return null
-          }
-          if (this.readRgba.length < w * h * 4) this.readRgba = new Uint8Array(w * h * 4)
-          // The layer's row 0 is the box's north edge, uploaded first, so
-          // a texel's row is its y here: no flip.
-          gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.readRgba)
-          const data = new Uint8Array(w * h)
-          for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
-          cached[k].unshift({ rect, data })
-        }
-      } finally {
-        // Not left holding the array, which the next timestep fills.
-        if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
-        restore()
-      }
-      // A context lost mid-read leaves the buffers as they were: nothing
-      // read then is a reading.
-      if (gl.isContextLost()) {
-        this.readBacks = null
-        return null
-      }
+    return { shown, cached, wanted }
+  }
+
+  /** `r` widened by `margin` texels each side, inside the level. */
+  private widened(r: TexelRect, margin: number): TexelRect {
+    const { width, height } = this.layout.tile
+    return {
+      col0: Math.max(0, r.col0 - margin),
+      row0: Math.max(0, r.row0 - margin),
+      col1: Math.min(width - 1, r.col1 + margin),
+      row1: Math.min(height - 1, r.row1 + margin),
     }
+  }
+
+  /**
+   * Bind the read framebuffer and default pack state, run `each` with an
+   * attach that puts layer `k` of the shown array on it (false on an
+   * incomplete framebuffer, a lost context among the causes), then put
+   * the state back. `false` when nothing could be read.
+   */
+  private withReadFramebuffer(shown: WebGLTexture, each: (attach: (k: number) => boolean) => boolean): boolean {
+    const { gl } = this
+    const restore = saveVolumeGlState(gl, false)
+    let attached = false
+    try {
+      if (!this.readFb) {
+        const fb = gl.createFramebuffer()
+        if (!fb) return false
+        this.readFb = fb
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.readFb)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 4)
+      gl.pixelStorei(gl.PACK_ROW_LENGTH, 0)
+      gl.pixelStorei(gl.PACK_SKIP_ROWS, 0)
+      gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0)
+      return each((k) => {
+        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, shown, 0, k)
+        attached = true
+        return gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+      })
+    } finally {
+      // Not left holding the array, which the next timestep fills.
+      if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
+      restore()
+    }
+  }
+
+  /** Read what `plan` wants, waiting for each (`readShown`). */
+  private readNow(plan: ReadPlan, margin: number): boolean {
+    const { gl } = this
+    const { cached } = plan
+    const ok = this.withReadFramebuffer(plan.shown, (attach) => {
+      for (const { k, r } of plan.wanted) {
+        // A read earlier in this call, widened by the margin, may
+        // already hold it (a stretch split by a skipped sample).
+        if (cached[k].some((b) => contains(b.rect, r))) continue
+        const rect = this.widened(r, margin)
+        const w = rect.col1 - rect.col0 + 1
+        const h = rect.row1 - rect.row0 + 1
+        if (!attach(k)) return false
+        if (this.readRgba.length < w * h * 4) this.readRgba = new Uint8Array(w * h * 4)
+        // The layer's row 0 is the box's north edge, uploaded first, so
+        // a texel's row is its y here: no flip.
+        gl.readPixels(rect.col0, rect.row0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.readRgba)
+        const data = new Uint8Array(w * h)
+        for (let i = 0; i < data.length; i++) data[i] = this.readRgba[i * 4]
+        cached[k].unshift({ rect, data })
+      }
+      return true
+    })
+    // A context lost mid-read leaves the buffers as they were: nothing
+    // read then is a reading.
+    if (!ok || gl.isContextLost()) {
+      this.readBacks = null
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Start reading `unasked` into a pixel buffer each and set one fence
+   * after them all (`requestShown`). `readPixels` into a bound
+   * `PIXEL_PACK_BUFFER` returns without waiting; the copy out waits for
+   * the fence (`collectReads`).
+   */
+  private readLater(plan: ReadPlan, unasked: ReadonlyArray<{ k: number; r: TexelRect }>, margin: number): boolean {
+    const { gl } = this
+    const reads: PendingRead[] = []
+    const freeAll = () => {
+      for (const read of reads) gl.deleteBuffer(read.buffer)
+    }
+    const ok = this.withReadFramebuffer(plan.shown, (attach) => {
+      for (const { k, r } of unasked) {
+        if (reads.some((x) => x.k === k && contains(x.rect, r))) continue
+        const rect = this.widened(r, margin)
+        const bytes = (rect.col1 - rect.col0 + 1) * (rect.row1 - rect.row0 + 1) * 4
+        if (!attach(k)) return false
+        const buffer = gl.createBuffer()
+        if (!buffer) return false
+        reads.push({ k, rect, buffer, bytes })
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ)
+        gl.readPixels(rect.col0, rect.row0, rect.col1 - rect.col0 + 1, rect.row1 - rect.row0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)
+      }
+      return true
+    })
+    const sync = ok && reads.length > 0 && !gl.isContextLost() ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null
+    if (!sync) {
+      freeAll()
+      if (!ok || gl.isContextLost()) {
+        this.readBacks = null
+        return false
+      }
+      return true
+    }
+    // Without a flush the fence may sit unsubmitted, and never signal.
+    gl.flush()
+    this.inFlight.push({ generation: this.shownGeneration, sync, issuedAt: performance.now(), reads })
+    return true
+  }
+
+  private dropReads(batch: PendingReads): void {
+    const { gl } = this
+    gl.deleteSync(batch.sync)
+    for (const read of batch.reads) gl.deleteBuffer(read.buffer)
+    this.inFlight = this.inFlight.filter((b) => b !== batch)
+  }
+
+  /** The shown timestep's readbacks as the readout fetches them. */
+  private shownTexels(cached: ReadBack[][]): VolumeTexels {
+    const { width, height } = this.layout.tile
     const levels = cached.map((list) => list.slice())
     return {
       width,
       height,
-      levels: layout.levels.length,
+      levels: this.layout.levels.length,
       fetch(level, col, row) {
         const b = levels[level]?.find((x) =>
           col >= x.rect.col0 && col <= x.rect.col1 && row >= x.rect.row0 && row <= x.rect.row1)
@@ -782,6 +1047,7 @@ export class VolumeAtlas {
     gl.deleteFramebuffer(this.frameFb)
     gl.deleteFramebuffer(this.layerFb)
     if (this.readFb) gl.deleteFramebuffer(this.readFb)
+    for (const batch of this.inFlight.slice()) this.dropReads(batch)
     this.readBacks = null
     if (this.transpose) {
       gl.deleteProgram(this.transpose.program)
