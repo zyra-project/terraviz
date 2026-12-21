@@ -1627,14 +1627,44 @@ measure against.
   now into the page's pixel buffer), and the pass check's picks are
   asked again each frame until they land (a pick whose reads never land
   fails the case).
-- **Measured on a device: owed.** The spike page (`march.html`) has a
-  `readback=sync|pbo` mode that reads what a moving pointer reads (one
-  33 × 33 rectangle a level, moved each time) every few frames while
-  the stream plays, and reports the time in the reading call, the copy
-  out, and frames to land; the start page's "Run the readout's reads"
-  runs the 4K control and the native 8K encode each with no reads,
-  reads that wait and reads that do not, at 64 steps. The numbers go
-  here before 4e-3 is called done.
+- **Measured on a device: in progress.** The spike page (`march.html`)
+  has a `readback=sync|pbo` mode that reads what a moving pointer reads
+  (one 33 × 33 rectangle a level, 15 levels, moved each time) every 6
+  frames while the stream plays at 64 steps, and reports the time in
+  the reading call, the copy out, and frames to land; the start page's
+  "Run the readout's reads" runs the 4K control and the native 8K
+  encode with no reads, reads that wait and reads that do not. First
+  pass, desktop Chrome 159 on an RTX 4090 Laptop (ANGLE D3D11, 60 Hz),
+  2026-12-21, one run each:
+
+  | Encode | Reads | In the call (ms, median / p95 / max) | Copy out (ms, median / p95 / max) | Frames to land (median / max) |
+  |---|---|---|---|---|
+  | 4K control | wait | 23.2 / 30.3 / 45.2 | — | — |
+  | 4K control | do not wait | 0.0 / 0.1 / 0.2 | 18.2 / 20.5 / 34.1 | 3 / 3 |
+  | native 8K | wait | 5.6 / 28.2 / 166 | — | — |
+  | native 8K | do not wait | 0.1 / 0.2 / 0.2 | 1.2 / 18.8 / 39.0 | 2 / 4 |
+
+  No read gave up, failed or was skipped. The reading call stopped
+  waiting, as built. **The copy out did not come free**: on the 4K
+  control it cost 18 ms of main thread a read, against 23 for the read
+  that waits. Counting both halves, reading later costs less at every
+  percentile (the native encode's worst read 166 ms to 39), but not the
+  near nothing this phase set out for. The working guess is Chrome's
+  GPU process: each `getBufferSubData` is a round trip that waits for
+  everything queued ahead of it there, and the page made 15 a read, as
+  `collectReads` makes one a rectangle. Two things this pass could not
+  settle. The page's frame intervals come from the browser's frame
+  timestamps, which showed neither stall (p95 16.9 ms with every sixth
+  frame waiting 23 ms); and the native encode lost more video frames by
+  the browser's count with reads that do not wait (71 against 17 with
+  none and 22 with reads that wait), from one run each, on a stream
+  whose count had already moved from 43 (Dec 14) to 120 today with no
+  reads. The page now times intervals and each callback by
+  `performance.now()`, splits the copy into its first round trip and
+  the rest, counts Chrome's long animation frames, adds two ways to copy
+  out (one buffer a read, `pack=1`; the copy in a task after the frame,
+  `collect=task`) and runs everything twice. The numbers go here before
+  4e-3 is called done.
 - **Not changed.** `readShown` stays, for the parity harness and as the
   fallback above. `?vrStats`'s readout time now counts the issuing
   call; the copy out is inside `march`.

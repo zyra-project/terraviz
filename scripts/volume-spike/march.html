@@ -242,15 +242,27 @@ async function main() {
   // collectReads do. The frame intervals of a run in each mode, beside a
   // run without, say what reading costs the picture and the playback:
   // issueMs is the time spent in the reading call, collectMs in the copy
-  // out, framesToLand the frames from a read to its copy.
+  // out (firstCopyMs its first getBufferSubData, restCopyMs the others),
+  // framesToLand the frames from a read to its copy. The browser's frame
+  // timestamps can hide a stall on the main thread, so each step also
+  // keeps the intervals and the callback's own time by performance.now().
+  // pack=1 reads a batch into one pixel buffer at offsets, so the copy
+  // out is one round trip rather than one a level; collect=task copies
+  // out in a task of its own after the frame's callback rather than first
+  // thing in it.
   const READBACK = ['sync', 'pbo'].includes(Q.get('readback')) ? Q.get('readback') : null
   const READ_EVERY = Math.max(1, Math.round(Number(Q.get('readevery') || 6)))
   const READ_SIDE = 33
+  const PACK = READBACK === 'pbo' && Q.get('pack') === '1'
+  const COLLECT = READBACK === 'pbo' && Q.get('collect') === 'task' ? 'task' : 'start'
   const readStats = READBACK ? { mode: READBACK, every: READ_EVERY, rects: L.levels.length, side: READ_SIDE,
-                                 issueMs: [], collectMs: [], framesToLand: [], gaveUp: 0, failed: 0, skippedBusy: 0 } : null
+                                 pack: PACK, collect: READBACK === 'pbo' ? COLLECT : null,
+                                 issueMs: [], collectMs: [], firstCopyMs: [], restCopyMs: [], framesToLand: [],
+                                 gaveUp: 0, failed: 0, skippedBusy: 0 } : null
   if (readStats) result.readback = readStats
   const layerFb = READBACK ? gl.createFramebuffer() : null
   const readBuf = new Uint8Array(READ_SIDE * READ_SIDE * 4)
+  const packBuf = PACK ? new Uint8Array(readBuf.length * L.levels.length) : null
   let readCount = 0
   let readInFlight = null
   function readRects() {
@@ -266,10 +278,21 @@ async function main() {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layerFb)
     const t0 = performance.now()
     const buffers = []
-    for (const r of rects) {
+    if (PACK) {
+      const b = gl.createBuffer()
+      buffers.push(b)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, readBuf.length * rects.length, gl.STREAM_READ)
+    }
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i]
       gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, arrays[front], 0, r.k)
       if (READBACK === 'sync') {
         gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, readBuf)
+        continue
+      }
+      if (PACK) {
+        gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, i * readBuf.length)
         continue
       }
       const b = gl.createBuffer()
@@ -306,12 +329,17 @@ async function main() {
     }
     if (status === gl.WAIT_FAILED) { readStats.failed++; dropRead(); return }
     const t0 = performance.now()
+    let first = null
     for (const b of readInFlight.buffers) {
       gl.bindBuffer(gl.COPY_READ_BUFFER, b)
-      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, readBuf)
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, PACK ? packBuf : readBuf)
+      if (first === null) first = performance.now() - t0
     }
     gl.bindBuffer(gl.COPY_READ_BUFFER, null)
-    readStats.collectMs.push(performance.now() - t0)
+    const total = performance.now() - t0
+    readStats.collectMs.push(total)
+    readStats.firstCopyMs.push(first ?? 0)
+    readStats.restCopyMs.push(total - (first ?? 0))
     readStats.framesToLand.push(readInFlight.frames)
     dropRead()
   }
@@ -720,7 +748,26 @@ void main() {
   const p95 = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length * 0.95)] : null }
   async function timeSteps(steps) {
     const intervals = [], finishMs = [], gpuMs = [], queries = []
-    let last = null, azimuth = 0, noPose = 0
+    // By performance.now(): between callbacks, and inside one.
+    const wallIntervals = [], callbackMs = []
+    let last = null, lastWall = null, azimuth = 0, noPose = 0
+    // Chrome's long animation frames (over 50 ms), where it reports them.
+    let longFrames = null, observer = null
+    try {
+      if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+        longFrames = { count: 0, maxMs: 0, blockingMs: 0 }
+        const note = list => {
+          for (const e of list.getEntries()) {
+            longFrames.count++
+            longFrames.maxMs = Math.max(longFrames.maxMs, e.duration)
+            longFrames.blockingMs += e.blockingDuration ?? 0
+          }
+        }
+        observer = new PerformanceObserver(note)
+        observer.observe({ type: 'long-animation-frame' })
+        observer.note = note
+      }
+    } catch { longFrames = null }
     const until = performance.now() + SECONDS * 1000
     // Per eye in a headset: the eyes' viewports, recorded once.
     const raf = XR ? cb => xrSession && xrSession.requestAnimationFrame(cb) : cb => requestAnimationFrame(cb)
@@ -730,6 +777,9 @@ void main() {
         // A run that has reported (timed out, lost its context) stops
         // drawing, so it does not compete with its own POST.
         if (reported) { resolve(); return }
+        const wall = performance.now()
+        if (lastWall !== null) wallIntervals.push(wall - lastWall)
+        lastWall = wall
         if (last !== null) intervals.push(now - last)
         last = now
         azimuth += 0.5
@@ -740,7 +790,7 @@ void main() {
         if (XR && activeVideo) activeVideo.pollFrame()
         // Reads that are done land before the frame draws, as
         // earthTileLayer's volume layer lands them; outside the timing.
-        if (READBACK === 'pbo') collectRead()
+        if (READBACK === 'pbo' && COLLECT === 'start') collectRead()
         if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         const t0 = performance.now()
         if (XR) {
@@ -764,6 +814,7 @@ void main() {
         // A pick between frames: after the draw, so a read that waits
         // waits for it, as one from a pointer event waits for the last frame.
         if (READBACK && intervals.length % READ_EVERY === 0) issueRead()
+        if (READBACK === 'pbo' && COLLECT === 'task') setTimeout(collectRead, 0)
         for (let i = queries.length - 1; i >= 0; i--) {
           const qq = queries[i]
           if (gl.getQueryParameter(qq, gl.QUERY_RESULT_AVAILABLE)) {
@@ -771,12 +822,25 @@ void main() {
             gl.deleteQuery(qq); queries.splice(i, 1)
           }
         }
+        callbackMs.push(performance.now() - wall)
         if (now < until) raf(frame); else resolve()
       }
       raf(frame)
     })
+    if (observer) {
+      observer.note(observer.takeRecords())
+      observer.disconnect()
+    }
+    const wallMedian = median(wallIntervals)
     return { steps, frames: intervals.length, intervalMedianMs: median(intervals), intervalP95Ms: p95(intervals),
-             intervalMaxMs: intervals.length ? Math.max(...intervals) : null, finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length,
+             intervalMaxMs: intervals.length ? Math.max(...intervals) : null,
+             wallIntervalMedianMs: wallMedian, wallIntervalP95Ms: p95(wallIntervals),
+             wallIntervalMaxMs: wallIntervals.length ? Math.max(...wallIntervals) : null,
+             // A callback more than half an interval late: a frame missed.
+             lateFrames: wallMedian === null ? null : wallIntervals.filter(x => x > wallMedian * 1.5).length,
+             callbackMedianMs: median(callbackMs), callbackP95Ms: p95(callbackMs),
+             callbackMaxMs: callbackMs.length ? Math.max(...callbackMs) : null, longFrames,
+             finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length,
              ...(XR ? { framesWithoutPose: noPose } : {}) }
   }
   function render() {
@@ -786,7 +850,9 @@ void main() {
                    `gpu ${result.renderer}`, `MAX_TEXTURE_SIZE ${result.maxTexture}  layers ${result.maxLayers}`]
     for (const s of result.steps) {
       lines.push(`steps ${String(s.steps).padStart(3)}: frame ${s.intervalMedianMs?.toFixed(1)} ms (p95 ${s.intervalP95Ms?.toFixed(1)})`
-        + `  draw+finish ${s.finishMedianMs?.toFixed(1) ?? '—'} ms  gpu ${s.gpuMedianMs?.toFixed(2) ?? '—'} ms`)
+        + `  draw+finish ${s.finishMedianMs?.toFixed(1) ?? '—'} ms  gpu ${s.gpuMedianMs?.toFixed(2) ?? '—'} ms`
+        + `  by clock ${s.wallIntervalMedianMs?.toFixed(1) ?? '—'} ms (p95 ${s.wallIntervalP95Ms?.toFixed(1) ?? '—'}, max ${s.wallIntervalMaxMs?.toFixed(1) ?? '—'}, late ${s.lateFrames ?? '—'})`
+        + `  callback p95 ${s.callbackP95Ms?.toFixed(1) ?? '—'} ms`)
     }
     if (result.video) {
       const v = result.video
@@ -803,7 +869,9 @@ void main() {
       const r = readStats
       lines.push(`readback ${r.mode} every ${r.every} frames: ${r.issueMs.length} reads, in the call median ${median(r.issueMs)?.toFixed(2) ?? '—'} ms`
         + ` p95 ${p95(r.issueMs)?.toFixed(2) ?? '—'} ms max ${r.issueMs.length ? Math.max(...r.issueMs).toFixed(1) : '—'} ms`
-        + (r.mode === 'pbo' ? `, copy out median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms, frames to land median ${median(r.framesToLand) ?? '—'}`
+        + (r.mode === 'pbo' ? `, copy out median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms (first copy ${median(r.firstCopyMs)?.toFixed(2) ?? '—'} ms)`
+          + `${r.pack ? ', packed' : ''}, collected ${r.collect === 'task' ? 'in a task' : 'first in the frame'}`
+          + `, frames to land median ${median(r.framesToLand) ?? '—'}`
           + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}` : ''))
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
@@ -918,9 +986,14 @@ async function report() {
                         issueMaxMs: rb.issueMs.length ? Math.max(...rb.issueMs) : null,
                         collectMedianMs: at(rb.collectMs, 0.5), collectP95Ms: at(rb.collectMs, 0.95),
                         collectMaxMs: rb.collectMs.length ? Math.max(...rb.collectMs) : null,
-                        framesToLandMedian: at(rb.framesToLand, 0.5),
+                        firstCopyMedianMs: at(rb.firstCopyMs, 0.5), firstCopyP95Ms: at(rb.firstCopyMs, 0.95),
+                        firstCopyMaxMs: rb.firstCopyMs.length ? Math.max(...rb.firstCopyMs) : null,
+                        restCopyMedianMs: at(rb.restCopyMs, 0.5), restCopyP95Ms: at(rb.restCopyMs, 0.95),
+                        restCopyMaxMs: rb.restCopyMs.length ? Math.max(...rb.restCopyMs) : null,
+                        framesToLandMedian: at(rb.framesToLand, 0.5), framesToLandP95: at(rb.framesToLand, 0.95),
                         framesToLandMax: rb.framesToLand.length ? Math.max(...rb.framesToLand) : null })
     rb.issueMs = undefined; rb.collectMs = undefined; rb.framesToLand = undefined
+    rb.firstCopyMs = undefined; rb.restCopyMs = undefined
   }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result
