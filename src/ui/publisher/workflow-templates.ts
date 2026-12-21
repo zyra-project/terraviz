@@ -144,8 +144,8 @@ const HRRR_SMOKE_PALETTE =
  *   the grid then reads "No data", and a cell the model puts at 0 reads
  *   0. The band is 8 wide, the default `scripts/encode-geotiff-sequence.ts`
  *   picks because the codec moves codes: at 1, the transcode turned
- *   thousands of cells outside the grid a frame into readings of smoke
- *   (plan §4f-2), and
+ *   thousands of cells outside the grid a frame into readings, a few
+ *   hundred of them smoke (plan §4f-2), and
  *   codes 4, 11, 18, … do not survive the video's range conversion at
  *   all, so the band must not end on one of them. A few cells still
  *   cross either way: those inside read "No data" and are drawn clear,

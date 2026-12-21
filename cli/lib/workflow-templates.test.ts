@@ -223,6 +223,8 @@ describe('the HRRR smoke volume template', () => {
     }
     const banded = firstDrawn(heatmap.args['data-min-luma'] as number)
     const unbanded = firstDrawn()
+    // Both arms read the same palette, so this guards the client's stretch;
+    // the range below (and the equality test above) is what pins the palette.
     expect(Math.abs(banded.value - unbanded.value)).toBeLessThanOrEqual(banded.step)
     // About 17 mg m-2, as the template's comment says.
     expect(banded.value * 1e6).toBeGreaterThan(15)
