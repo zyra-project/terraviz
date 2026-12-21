@@ -250,6 +250,8 @@ describe("the readout's reads, later or now", () => {
       loseOnRead: false,
       /** Every `getParameter`, by the constant's name. */
       asked: [] as string[],
+      /** Every method called, by name. */
+      called: [] as string[],
     }
     let bound: FakeBuffer | null = null
     // Each constant its own value, so an ask names what it asked for.
@@ -319,14 +321,18 @@ describe("the readout's reads, later or now", () => {
         dst.set(content.subarray(src, src + length), dstOffset)
       },
     }
+    const method = (k: string, f: (...a: never[]) => unknown) => (...a: never[]) => {
+      ctl.called.push(k)
+      return f(...a)
+    }
     // What the atlas assigns (`keptPixelStore`'s wrapper) reads back.
     const gl = new Proxy({} as Record<string, unknown>, {
       get: (target, k) => {
         if (typeof k !== 'string') return undefined
         if (Object.prototype.hasOwnProperty.call(target, k)) return target[k]
         if (/^[A-Z0-9_]+$/.test(k)) return constant(k)
-        if (k in calls) return calls[k]
-        return k.startsWith('create') ? () => ({}) : () => null
+        if (k in calls) return method(k, calls[k])
+        return method(k, k.startsWith('create') ? () => ({}) : () => null)
       },
     }) as unknown as WebGL2RenderingContext
     const atlas = Object.create(VolumeAtlas.prototype) as VolumeAtlas
@@ -511,10 +517,14 @@ describe("the readout's reads, later or now", () => {
   })
 
   it("asks GL nothing on the way to a read later, or landing one, that waits on Chrome's GPU process", () => {
-    // What Chrome answers without the GPU process: bindings Blink tracks,
-    // and the pixel-store values its client holds. PACK_ALIGNMENT, the row
-    // lengths and COLOR_WRITEMASK are not among them, nor is
-    // checkFramebufferStatus (Phase 4e-3 review).
+    // What Chrome answers without the GPU process: the bindings and the
+    // WebGL unpack flags Blink tracks, and ACTIVE_TEXTURE, UNPACK_ALIGNMENT
+    // and the skips, which GLES2Implementation answers from its cache.
+    // DRAW_FRAMEBUFFER_BINDING and TEXTURE_BINDING_2D_ARRAY are on that
+    // cache's list of values it does not answer, and are free only because
+    // Blink answers them first, so check Blink before "correcting" this
+    // from GLES2Implementation alone. PACK_ALIGNMENT, the row lengths and
+    // COLOR_WRITEMASK are answered by neither (Phase 4e-3 review).
     const held = new Set([
       'ACTIVE_TEXTURE', 'TEXTURE_BINDING_2D', 'TEXTURE_BINDING_2D_ARRAY',
       'READ_FRAMEBUFFER_BINDING', 'DRAW_FRAMEBUFFER_BINDING',
@@ -529,7 +539,9 @@ describe("the readout's reads, later or now", () => {
     // The first read asked the values it then keeps: the record works.
     expect(ctl.asked).toEqual(expect.arrayContaining(['PACK_ALIGNMENT', 'PACK_ROW_LENGTH', 'UNPACK_ROW_LENGTH']))
     expect(ctl.statusChecks).toBe(1)
+    expect(ctl.called).toContain('checkFramebufferStatus')
     ctl.asked = []
+    ctl.called = []
     for (let i = 1; i <= 3; i++) {
       expect(atlas.requestShown(askMany(3 + (i % 2), 2, 40 * i))).toBe('pending')
       land(atlas, ctl)
@@ -540,6 +552,16 @@ describe("the readout's reads, later or now", () => {
     expect(ctl.asked.length).toBeGreaterThan(0)
     expect(ctl.asked.filter((name) => !held.has(name))).toEqual([])
     expect(ctl.statusChecks).toBe(1)
+    // Nor any other call that waits: getError, isEnabled, the attachment
+    // and buffer queries, finish, a read into memory. Only these, none of
+    // which waits once the fence has signalled (clientWaitSync's answer
+    // is Blink's, and the first copy out after it Chrome's own copy).
+    const quiet = new Set([
+      'activeTexture', 'bindTexture', 'bindFramebuffer', 'bindBuffer', 'bufferData', 'createBuffer', 'deleteBuffer',
+      'framebufferTextureLayer', 'pixelStorei', 'readPixels', 'fenceSync', 'deleteSync', 'flush',
+      'isContextLost', 'clientWaitSync', 'getBufferSubData', 'getParameter',
+    ])
+    expect([...new Set(ctl.called)].filter((name) => !quiet.has(name))).toEqual([])
   })
 
   it('trims no layer a read does not ask of, and waits for texels it trimmed after they landed', () => {
@@ -584,7 +606,7 @@ describe("the readout's reads, later or now", () => {
   })
 })
 
-describe("the pixel-store values Chrome does not hold, kept without asking GL each time", () => {
+describe("the pixel-store values Chrome does not answer from its cache, kept without asking GL each time", () => {
   const PACK_ROW_LENGTH = 0x0d02
   const UNPACK_ROW_LENGTH = 0x0cf2
   const PACK_ALIGNMENT = 0x0d05
@@ -662,6 +684,35 @@ describe("the pixel-store values Chrome does not hold, kept without asking GL ea
     gl.pixelStorei(gl.PACK_ROW_LENGTH, 1)
     expect(keptPixelStore(gl).packRowLength).toBe(1)
     expect(ctl.asks).toBe(6)
+  })
+
+  it('follows only its own context, and through a wrapper put over its own', () => {
+    const { gl, state, ctl } = contextOn()
+    const kept = keptPixelStore(gl)
+    // Called on another context: that context's state, not this one's.
+    gl.pixelStorei.call({} as WebGL2RenderingContext, gl.PACK_ROW_LENGTH, 9)
+    expect(kept.packRowLength).toBe(5)
+    // A tool wraps the method and calls through: asked again and wrapped
+    // over it, and a call passes on once, through both.
+    const ours = gl.pixelStorei
+    gl.pixelStorei = function (this: WebGL2RenderingContext, p: number, v: number | boolean) {
+      ours.call(this, p, v as number)
+    } as WebGL2RenderingContext['pixelStorei']
+    const again = keptPixelStore(gl)
+    expect(ctl.asks).toBe(6)
+    const stores = ctl.stores
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 4)
+    expect(ctl.stores).toBe(stores + 1)
+    expect(state[PACK_ROW_LENGTH]).toBe(4)
+    expect(again.packRowLength).toBe(4)
+    expect(keptPixelStore(gl)).toBe(again)
+  })
+
+  it('takes the defaults on a context already lost, which answers nothing', () => {
+    const { gl, ctl } = contextOn()
+    ctl.lost = true
+    expect(keptPixelStore(gl)).toEqual({ packAlignment: 4, packRowLength: 0, unpackRowLength: 0 })
+    expect(ctl.asks).toBe(0)
   })
 
   it('saves and puts back what it keeps without asking GL for it again', () => {

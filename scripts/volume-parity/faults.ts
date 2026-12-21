@@ -250,9 +250,14 @@ export const ATLAS_FAULTS: AtlasFault[] = [
     replace: 'if (attached) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)',
   },
   {
-    name: 'the row lengths not followed after they are first asked',
-    find: '      if (value >= 0) values.packRowLength = value\n    } else if (pname === gl.UNPACK_ROW_LENGTH) {\n      if (value >= 0) values.unpackRowLength = value',
-    replace: '    } else if (pname === gl.UNPACK_ROW_LENGTH) {',
+    name: 'the pack row length not followed after it is first asked',
+    find: 'if (value >= 0) values.packRowLength = value',
+    replace: 'void value',
+  },
+  {
+    name: 'the unpack row length not followed after it is first asked',
+    find: 'if (value >= 0) values.unpackRowLength = value',
+    replace: 'void value',
   },
   {
     name: 'the pack alignment not followed after it is first asked',

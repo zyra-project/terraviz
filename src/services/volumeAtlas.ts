@@ -242,8 +242,8 @@ const UNIT = 0
  *  transposing draw and put back after. */
 const DRAW_CAPS = ['BLEND', 'DEPTH_TEST', 'STENCIL_TEST', 'SCISSOR_TEST', 'CULL_FACE', 'DITHER', 'RASTERIZER_DISCARD'] as const
 
-/** The pixel-store values Chrome's client does not hold, as
- *  `keptPixelStore` keeps them for a context. */
+/** The pixel-store values Chrome's client does not answer from its own
+ *  cache, as `keptPixelStore` keeps them for a context. */
 export interface KeptPixelStore {
   packAlignment: number
   packRowLength: number
@@ -261,16 +261,19 @@ const keptStores = new WeakMap<WebGL2RenderingContext, PixelStoreRecord>()
 /**
  * A context's `PACK_ALIGNMENT`, `PACK_ROW_LENGTH` and `UNPACK_ROW_LENGTH`
  * without asking GL each time (Phase 4e-3). Of what `saveVolumeGlState`
- * saves, these three are the ones Chrome's client does not hold, so
- * asking for any of them is a round trip to the GPU process; on desktop
- * Chrome the first in a frame cost a whole frame on the 4K encode (plan,
- * "As built (4e-3)"), which a read that does not wait must not pay. So
- * they are asked once a context, then followed through the context's
- * own `pixelStorei`, wrapped here, which is how MapLibre, three.js and
- * this module set them. A value GL refuses leaves them as they were (a
- * negative row length, an alignment not 1, 2, 4 or 8), as does a call
- * while the context is lost; a lost context goes back to the defaults,
- * which is what a restored one starts from. If the wrapper is no longer
+ * saves, these three are the ones Chrome's client keeps but does not
+ * answer `getParameter` from, so asking for any of them is a round trip
+ * to the GPU process; on desktop Chrome the first in a frame cost a
+ * whole frame on the 4K encode (plan, "As built (4e-3)"), which a read
+ * that does not wait must not pay. So they are asked once a context,
+ * then followed through the context's own `pixelStorei`, wrapped here,
+ * through which anything on the page sets them (three.js sets the
+ * unpack row length on its own context; MapLibre sets none of the
+ * three). A value GL refuses leaves them as they were (a negative row
+ * length, an alignment not 1, 2, 4 or 8), as does a call while the
+ * context is lost; a lost context goes back to the defaults, which is
+ * what a restored one starts from, and so does a first ask on one,
+ * which GL answers with `null`. If the wrapper is no longer
  * on the context (a debugging tool put back the method it found), they
  * are asked again and the context wrapped again, rather than followed
  * no longer and put back stale.
@@ -278,22 +281,25 @@ const keptStores = new WeakMap<WebGL2RenderingContext, PixelStoreRecord>()
 export function keptPixelStore(gl: WebGL2RenderingContext): KeptPixelStore {
   const kept = keptStores.get(gl)
   if (kept && gl.pixelStorei === kept.wrapper) return kept.values
-  const values: KeptPixelStore = {
-    packAlignment: gl.getParameter(gl.PACK_ALIGNMENT) as number,
-    packRowLength: gl.getParameter(gl.PACK_ROW_LENGTH) as number,
-    unpackRowLength: gl.getParameter(gl.UNPACK_ROW_LENGTH) as number,
-  }
+  const values: KeptPixelStore = gl.isContextLost()
+    ? { packAlignment: 4, packRowLength: 0, unpackRowLength: 0 }
+    : {
+        packAlignment: gl.getParameter(gl.PACK_ALIGNMENT) as number,
+        packRowLength: gl.getParameter(gl.PACK_ROW_LENGTH) as number,
+        unpackRowLength: gl.getParameter(gl.UNPACK_ROW_LENGTH) as number,
+      }
   const pixelStorei = gl.pixelStorei
   const wrapper = function (this: WebGL2RenderingContext, pname: number, param: number | boolean) {
     pixelStorei.call(this, pname, param as number)
     if (this !== gl || gl.isContextLost()) return
-    // WebIDL's conversion to GLint.
+    // WebIDL's conversions to GLenum and GLint.
+    const name = Number(pname) >>> 0
     const value = Number(param) | 0
-    if (pname === gl.PACK_ALIGNMENT) {
+    if (name === gl.PACK_ALIGNMENT) {
       if (value === 1 || value === 2 || value === 4 || value === 8) values.packAlignment = value
-    } else if (pname === gl.PACK_ROW_LENGTH) {
+    } else if (name === gl.PACK_ROW_LENGTH) {
       if (value >= 0) values.packRowLength = value
-    } else if (pname === gl.UNPACK_ROW_LENGTH) {
+    } else if (name === gl.UNPACK_ROW_LENGTH) {
       if (value >= 0) values.unpackRowLength = value
     }
   }
@@ -451,11 +457,13 @@ interface PendingRead {
 }
 
 /** Reads started together into one pixel buffer behind one fence, for
- *  the timestep shown then: `totalBytes` in all. One buffer rather than
- *  one a rectangle, so the copy out is one call. Chrome serves a copy
- *  after a signalled fence from a copy it already brought back, but
- *  when it cannot, the call is a round trip to the GPU process, which
- *  on the device passes cost about a frame (plan, "As built (4e-3)"). */
+ *  the timestep shown then: `totalBytes` in all, copied out in one call.
+ *  Chrome serves the first copy out of a `STREAM_READ` buffer after a
+ *  signalled fence from a copy it already brought back, and then lets
+ *  that copy go, so a second call on the same buffer is a round trip to
+ *  the GPU process, which on the device passes cost about a frame
+ *  (plan, "As built (4e-3)"). So never split the copy, and never reuse
+ *  the buffer. */
 interface PendingReads {
   generation: number
   sync: WebGLSync
@@ -996,8 +1004,10 @@ export class VolumeAtlas {
   /**
    * Bind the read framebuffer and default pack state, run `each` with an
    * attach that puts layer `k` of the shown array on it (false on an
-   * incomplete framebuffer, a lost context among the causes), then put
-   * the state back. `false` when nothing could be read.
+   * incomplete framebuffer, a lost context among the causes, though only
+   * until one layer has passed: after that it is not checked, so a
+   * context lost later is the caller's to see), then put the state
+   * back. `false` when nothing could be read.
    */
   private withReadFramebuffer(shown: WebGLTexture, each: (attach: (k: number) => boolean) => boolean): boolean {
     const { gl } = this
