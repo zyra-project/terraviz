@@ -1828,7 +1828,17 @@ Desktop played it.
   silence counts only media time the atlas played while neither it nor
   the clock was paused, seeking or held (a VR session, a hidden page, a
   clock short of data), and not a seek's jump, so an engine that calls
-  back does not enter it.
+  back does not enter it. For the same pin, a callback is asked for only
+  while the clock plays: a paused volume is assembled by seeks, offered
+  as each lands, and a pending callback would pin those uploads too
+  (review found the first cut left one pending from load). The cancel
+  stops WebKit's gathering in both processes
+  (`HTMLVideoElement::cancelVideoFrameCallback` to
+  `stopVideoFrameMetadataGathering`), so later uploads read the frame
+  for the current time. On WebKit before the player decoded Media Source
+  video itself (iOS 18.0 to 18.3), that read comes from a display layer
+  that drew nothing and stays stale, so there it helps only if the
+  callback was the only problem.
 - **Which frame it offers.** `currentTime` runs ahead of the decoded
   picture by the decode, and in WebKit it is extrapolated from the GPU
   process's clock, so the read waits until the middle of an atlas
@@ -1838,31 +1848,79 @@ Desktop played it.
   `F > 1` the assembly's header check refuses a frame that is not the
   one named; on `F = 1` nothing can tell a stale picture from a fresh
   one, so a volume whose uploads do not change would still look caught
-  up to the stall rule.
-- **A frozen volume now gives way.** The stall count restarted at
-  every seek and pause of the clock, its loop included, and HRRR's
-  eighteen hours at five a second last 3.6 s against a four-second
-  limit, so the rule could never fire on this dataset. The count now
-  adds up the clock's playing while the globe shows another timestep,
-  and the clock's seeks, pauses and waits clear it only if some
-  timestep completed since it began: a frozen volume carries it across
-  loops and is called stalled within about two of them, and the clock
-  passing the timestep the globe is stuck on no longer clears it. A
-  volume still catching up from a costly seek, completing timesteps
-  behind the clock, starts again with the loop as before. (A first cut
-  capped the limit at three quarters of the clock; review found it
-  failed healthy loops whose seeks grew costly and missed volumes stuck
-  mid-loop.)
+  up to the stall rule. The wait has a cost the stall rule has to allow
+  for: the globe shows each timestep half a frame's copies after the
+  atlas enters it, so an atlas a little behind the clock (HRRR: more
+  than a tenth of a second) would never match the clock's timestep.
+  While reading at the animation frame, the rule also counts the
+  timestep the clock was in that long ago as shown. The wait stays on
+  `F > 1` too, where an early read would be refused and offered again,
+  each one a 4K upload. Below `H = 4` the margin is thin (one copy has
+  none), and a 30 Hz animation frame (Low Power Mode) can fall between
+  two reads.
+- **A volume whose seeks hang now gives way.** The stall count
+  restarted at every seek and pause of the clock, its loop included,
+  and HRRR's eighteen hours at five a second last 3.6 s against a
+  four-second limit, so the rule could never fire on this dataset. The
+  count now adds up the clock's playing while the globe shows another
+  timestep. The globe showing the clock's timestep ends it if some
+  timestep completed since it began (an atlas running a little ahead
+  completes each one just before the clock enters it, so the
+  completion seldom matches by itself; the first rework missed this and
+  called smooth playback stalled after 10 to 70 s). The clock's pause, a
+  wait for data and a held atlas clear it on the same condition, so a
+  volume that shows nothing new carries it across the loop (a pause at
+  the end, then a seek while paused) and is called stalled within about
+  two loops, and the clock passing the timestep the globe is stuck on
+  clears nothing. A seek of the playing clock (a scrub) and the page
+  showing again start it again: each forces the atlas to seek, which
+  lands behind by its cost, and carrying the count across them called
+  repeated scrubs of a two-frame atlas stalled. What this catches on
+  HRRR (`F = 1`) is narrower than it sounds: every picture offered
+  completes a timestep by its index, so stale pictures, and seeks that
+  land with no new picture, look caught up. It catches a volume whose
+  offers stop, which on HRRR means seeks that never land (the
+  `ManagedMediaSource` freeze below). (A first cut capped the limit at
+  three quarters of the clock; review found it failed healthy loops
+  whose seeks grew costly and missed volumes stuck mid-loop.)
+- **The limit grows with what seeks cost.** A seek is aimed ahead by
+  the last seek's cost, so a seek costlier than the last lands behind by
+  the difference, and the rate trim, a quarter faster at most, takes
+  four times that gap of the clock's playing to close it, all counted.
+  With a fixed four seconds, one 0.9 s seek after a scrub, or a 0.2 s
+  one at a tour's rate of four, called healthy playback stalled (both
+  predate 4f-3). The limit is now eight times the last correction
+  seek's cost in the clock's media time when that is more, up to 20 s
+  (`playingStallLimitS`), so a seek measured long once cannot excuse a
+  frozen volume for minutes.
 - **The readout.** `?volumeDebug` in the address puts the stream's
   counts and both elements' state on screen twice a second
-  (`volumeDebugHud.ts`): callbacks, offers and completed timesteps a
-  second, whether it reads at the animation frame and after how much
-  silence, the stall count, the timestep shown against the clock's, and
-  decoded and dropped frames for each element. The next iPhone run is
-  a screenshot of it: callbacks at 0 with "animation frame" and a
-  volume that moves confirms the silent callback; dropped frames
-  climbing on the atlas says the decode is behind; a volume still
-  frozen with steps counting says the uploads are stale.
+  (`volumeDebugHud.ts`): the callbacks' total and rate (the rate is 0
+  by construction once reads at the animation frame begin), offers and
+  completed timesteps a second, whether it reads at the animation frame,
+  the animation frame's own rate, the stall count and limit, the
+  timestep shown against the clock's, the seeks and what the last cost,
+  and decoded and dropped frames for each element. It sits under the
+  top controls (off the play button and the info panel, under every
+  dialog), wraps rather than cuts a long failure line, names the panel,
+  and when a stream goes keeps its last reading marked stopped. The
+  next iPhone run is a screenshot of it, read in this order: the reads
+  mode; the atlas's decoded frames a second and dropped, averaged over
+  several screenshots, since WebKit pushes that count on its own
+  interval and `totalVideoFrames` there counts frames decoded or
+  skipped, not shown; the seeks; and whether the volume visibly moves
+  between two screenshots a second apart, the only test of a stale
+  picture on `F = 1`. "Animation frame" with the volume moving
+  confirms the silent callback; dropped frames climbing on the atlas
+  between screenshots where seeks did not change says the decode is
+  behind, which polling cannot fix and the stall rule will not catch on
+  `F = 1`; "animation frame" with the volume still frozen says the
+  uploads are stale even after the cancel. One inference not checked on
+  a device: `datasetLoader` waits for a frame callback on the companion
+  with no deadline, so if the companion loaded on the iPhone, WebKit
+  called back at least once for an element hidden the same way, which
+  points at something about the atlas (its decode rate) rather than the
+  viewport.
 - **hls.js 1.6.19.** It carries a workaround (hls.js #7984) for an
   iOS and macOS 27 regression in `ManagedMediaSource`: after
   `endstreaming`, a seek outside the buffered range never fires

@@ -12,9 +12,22 @@
  * stream's own counts beside what each element reports, twice a
  * second, so a screenshot answers it.
  *
- * Developer output, like the multi-monitor output's debug HUD: English,
- * not translated, hidden from assistive technology, and never in the
- * way of a tap. Nothing is shown without the parameter.
+ * Developer output, English and not translated, like the multi-monitor
+ * output's debug HUD. Unlike that one it is also hidden from assistive
+ * technology: it changes twice a second at the end of the page, which
+ * in a screen reader's browse mode rebuilds the page and can move the
+ * reading position, and it is there to be photographed. It takes no
+ * taps, sits under the top controls rather than over the play button
+ * and the info panel (and under any dialog), and wraps a long line
+ * rather than cutting it, since the failure line is the one a
+ * screenshot most needs. Nothing is shown without the parameter.
+ *
+ * Read with care (`docs/VOLUMETRIC_PHASE4_PLAN.md` §As built (4f-3)):
+ * an element's decoded frames a second come from a count WebKit pushes
+ * on its own interval, so average several lines; the dropped count is
+ * cumulative; and with one frame a timestep (HRRR) `shown` keeping up
+ * with `clock` says nothing of whether the picture changed, which only
+ * the eye can tell.
  */
 
 import type { VolumeStreamDiagnostics } from '../services/volumeStream'
@@ -24,10 +37,12 @@ export function volumeDebugRequested(search: string = typeof location === 'undef
   return new URLSearchParams(search).has('volumeDebug')
 }
 
-/** What the readout watches: a stream and the clock it follows. */
+/** What the readout watches: a stream, the clock it follows, and the
+ *  panel it is on (from 0). */
 export interface VolumeDebugSource {
   stream: { diagnostics(): VolumeStreamDiagnostics; readonly element: HTMLVideoElement | null }
   clock: HTMLVideoElement
+  slot?: number
 }
 
 /** One element, as the readout reads it. */
@@ -49,6 +64,8 @@ export interface VolumeDebugSnapshot {
   atlas: ElementReading | null
   stream: VolumeStreamDiagnostics
   failure: string | null
+  /** The panel the stream is on, from 0, if the owner said. */
+  slot?: number
 }
 
 /** Read an element without touching it. */
@@ -87,19 +104,47 @@ export function formatVolumeDebug(now: VolumeDebugSnapshot, before: VolumeDebugS
   const seconds = before ? now.atS - before.atS : 0
   const s = now.stream
   const b = before?.stream
-  const reads = s.readsAtAnimationFrame
-    ? `animation frame (after ${(s.pollingAfterS ?? 0).toFixed(2)} s silent)`
-    : `frame callback (silent ${s.silentS.toFixed(2)} s)`
+  // Once reads at the animation frame begin, the callback is cancelled,
+  // so its rate reads 0 by construction: the total says whether the
+  // engine ever called back.
+  const reads = s.readsAtAnimationFrame ? 'animation frame' : `frame callback (silent ${s.silentS.toFixed(2)} s)`
+  const failure = now.failure ?? (s.failed ? 'yes' : s.disposed ? 'stopped' : 'none')
   return [
-    '3D volume debug',
+    volumeDebugTitle(now.slot),
     elementLine('clock', now.clock, before?.clock ?? null, seconds),
     now.atlas ? elementLine('atlas', now.atlas, before?.atlas ?? null, seconds) : 'atlas none',
-    `callbacks ${perSecond(s.callbacks, b?.callbacks, seconds)}/s offers ${perSecond(s.offers, b?.offers, seconds)}/s steps ${perSecond(s.completions, b?.completions, seconds)}/s`,
-    `reads ${reads}`,
+    `callbacks ${s.callbacks} (${perSecond(s.callbacks, b?.callbacks, seconds)}/s) offers ${perSecond(s.offers, b?.offers, seconds)}/s steps ${perSecond(s.completions, b?.completions, seconds)}/s`,
+    `reads ${reads}, refresh ${perSecond(s.animationFrames, b?.animationFrames, seconds)}/s`,
     `shown ${s.shownStep ?? '–'} clock ${s.clockStep ?? '–'} stall ${s.stalledS.toFixed(1)}/${s.stallLimitS.toFixed(1)} s`,
     `seeks ${s.seeks} last ${s.lastSeekCostS.toFixed(2)} s, offer ${s.lastResult ?? '–'}`,
-    `failure ${now.failure ?? (s.failed ? 'yes' : 'none')}`,
+    `failure ${failure}`,
   ]
+}
+
+/** The readout's first line, naming the panel (counted from 1) when
+ *  known. */
+export function volumeDebugTitle(slot?: number): string {
+  return slot === undefined ? '3D volume debug' : `3D volume debug, panel ${slot + 1}`
+}
+
+/**
+ * A failure's detail as one line: an Error's message, an hls.js error's
+ * type and details (an object, which would print as `[object Object]`),
+ * or the value itself.
+ */
+export function describeVolumeFailure(detail: unknown): string {
+  if (detail instanceof Error) return detail.message
+  if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object') {
+    const { type, details } = detail as { type?: unknown; details?: unknown }
+    if (typeof details === 'string') return typeof type === 'string' ? `${type}/${details}` : details
+    try {
+      return JSON.stringify(detail).slice(0, 200)
+    } catch {
+      return String(detail)
+    }
+  }
+  return String(detail)
 }
 
 /** The readout: one element, refreshed twice a second while watching. */
@@ -108,6 +153,8 @@ export class VolumeDebugHud {
   private source: VolumeDebugSource | null = null
   private failure: string | null = null
   private before: VolumeDebugSnapshot | null = null
+  /** The last lines drawn from a stream, kept once it stops. */
+  private lines: string[] = []
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly now: () => number
 
@@ -118,19 +165,23 @@ export class VolumeDebugHud {
     pre.setAttribute('aria-hidden', 'true')
     Object.assign(pre.style, {
       position: 'fixed',
-      insetBlockEnd: '0.5rem',
-      insetInlineStart: '0.5rem',
-      zIndex: '10000',
+      // Under the top row and the pointer readout's row beneath it on a
+      // phone, clear of the notch, and away from the play button, the
+      // info panel and Orbit's trigger at the bottom.
+      insetBlockStart: 'calc(8.5rem + env(safe-area-inset-top, 0px))',
+      insetInlineStart: 'max(0.5rem, env(safe-area-inset-left, 0px))',
+      // Over the panels, under the browse overlay and every dialog.
+      zIndex: '450',
       margin: '0',
       padding: '0.35rem 0.5rem',
       maxInlineSize: 'calc(100vw - 1rem)',
-      overflow: 'hidden',
-      font: '10px/1.35 ui-monospace, Menlo, Consolas, monospace',
+      font: '11px/1.35 ui-monospace, Menlo, Consolas, monospace',
       color: '#e8f4ff',
       background: 'rgba(0, 0, 0, 0.72)',
       borderRadius: '4px',
       pointerEvents: 'none',
-      whiteSpace: 'pre',
+      whiteSpace: 'pre-wrap',
+      overflowWrap: 'anywhere',
     } satisfies Partial<CSSStyleDeclaration>)
     ;(options.parent ?? document.body).appendChild(pre)
     this.element = pre
@@ -145,17 +196,39 @@ export class VolumeDebugHud {
     this.refresh()
   }
 
-  /** The owner's word on why the volume is not shown, or what it chose. */
-  note(failure: string): void {
-    this.failure = failure
+  /** The stream is going (before it is disposed): its last reading stays
+   *  on screen, marked stopped, and the readout stops reading. Another
+   *  stream than the one watched is ignored. */
+  unwatch(stream: VolumeDebugSource['stream']): void {
+    const source = this.source
+    if (!source || source.stream !== stream) return
     this.refresh()
+    this.source = null
+    this.stopTimer()
+    this.lines[0] = `${volumeDebugTitle(source.slot)} (stopped)`
+    this.draw()
+  }
+
+  /** The owner's word on why the volume is not shown, or what it chose,
+   *  for the panel `slot` (from 0) if given. With no stream watched, it
+   *  is all the readout says. */
+  note(text: string, slot?: number): void {
+    const source = this.source
+    this.failure = slot !== undefined && source && source.slot !== slot ? `panel ${slot + 1}: ${text}` : text
+    if (source) {
+      this.refresh()
+      return
+    }
+    this.lines = [volumeDebugTitle(slot), this.failure]
+    this.draw()
   }
 
   /** Read and draw now. */
   refresh(): void {
     const source = this.source
     if (!source) {
-      this.element.textContent = this.failure ? `3D volume debug\n${this.failure}` : '3D volume debug\nno volume' // i18n-exempt: developer diagnostic behind ?volumeDebug
+      if (this.lines.length === 0) this.lines = ['3D volume debug', 'no volume']
+      this.draw()
       return
     }
     const atlas = source.stream.element
@@ -165,15 +238,25 @@ export class VolumeDebugHud {
       atlas: atlas ? readElement(atlas) : null,
       stream: source.stream.diagnostics(),
       failure: this.failure,
+      slot: source.slot,
     }
-    this.element.textContent = formatVolumeDebug(snapshot, this.before).join('\n') // i18n-exempt: developer diagnostic behind ?volumeDebug
+    this.lines = formatVolumeDebug(snapshot, this.before)
     this.before = snapshot
+    this.draw()
   }
 
   dispose(): void {
-    if (this.timer !== null) clearInterval(this.timer)
-    this.timer = null
+    this.stopTimer()
     this.source = null
     this.element.remove()
+  }
+
+  private draw(): void {
+    this.element.textContent = this.lines.join('\n') // i18n-exempt: developer diagnostic behind ?volumeDebug
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== null) clearInterval(this.timer)
+    this.timer = null
   }
 }

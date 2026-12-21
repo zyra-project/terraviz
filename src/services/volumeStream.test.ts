@@ -17,6 +17,7 @@ import {
   atlasSync,
   canDecodeVolumeCodec,
   outputFrameAt,
+  playingStallLimitS,
   polledAtlasFrame,
   stallLimitS,
   volumeCodecMime,
@@ -165,6 +166,19 @@ describe('frame arithmetic', () => {
     expect(stallLimitS(1, 1)).toBe(4)
     expect(stallLimitS(2, 15)).toBeCloseTo(8, 9)
     expect(stallLimitS(1, 30)).toBeCloseTo(8, 9)
+  })
+
+  it('raises the limit to eight times what a seek cost, in media time, up to twenty seconds', () => {
+    expect(playingStallLimitS(4, 0, 1)).toBe(4)
+    expect(playingStallLimitS(4, 0.3, 1)).toBe(4)
+    expect(playingStallLimitS(4, 0.9, 1)).toBeCloseTo(7.2, 9)
+    // A tour's rate of four: the same seek is four times the media time.
+    expect(playingStallLimitS(4, 0.2, 4)).toBeCloseTo(6.4, 9)
+    // A slowed clock is not given less than the fixed limit.
+    expect(playingStallLimitS(4, 0.9, 0.25)).toBeCloseTo(7.2, 9)
+    // A seek measured long once does not excuse a frozen volume for long.
+    expect(playingStallLimitS(4, 60, 1)).toBe(20)
+    expect(playingStallLimitS(8, -1, 1)).toBe(8)
   })
 })
 
@@ -495,6 +509,24 @@ describe('VolumeStream: a paused clock', () => {
     expect(h.atlas.seeks).toHaveLength(2)
     // One reset, for leaving where the atlas was; none between the frames.
     expect(h.resetAssembly).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for no frame callback while the clock is paused, which in WebKit would pin the uploads its seeks offer', async () => {
+    const h = harness()
+    await h.stream.start()
+    expect(h.atlas.pendingFrames).toBe(0)
+    h.atlas.land()
+    expect(h.atlas.pendingFrames).toBe(0)
+    h.clock.paused = false
+    h.clock.fire('play')
+    expect(h.atlas.pendingFrames).toBe(1)
+    h.clock.paused = true
+    h.clock.fire('pause')
+    expect(h.atlas.pendingFrames).toBe(0)
+    h.clock.paused = false
+    h.clock.fire('play')
+    h.clock.fire('playing')
+    expect(h.atlas.pendingFrames).toBe(1)
   })
 
   it('shows the timestep a paused scrub lands on, every time, and never calls it stalled', async () => {
@@ -1257,5 +1289,252 @@ describe('VolumeStream: an engine that never calls back', () => {
     playTo(h, 0, 1)
     h.stream.dispose()
     expect(h.frames.pending).toBe(0)
+  })
+})
+
+describe('VolumeStream: healthy playback, simulated', () => {
+  /**
+   * A picture assembly as the globe's would answer, from the frame the
+   * atlas's picture is (its position here: no decode lag): frame 0 of a
+   * timestep starts it, each next frame in order adds to it, and the
+   * last completes it; anything else is out of order, and the same
+   * frame twice is a held copy.
+   */
+  function fakeAssembly(F: number, H: number) {
+    let last: number | null = null
+    let filling: { step: number; next: number } | null = null
+    return {
+      reset(): void {
+        last = null
+        filling = null
+      },
+      offer(video: HTMLVideoElement): VolumeFrameResult {
+        const index = Math.floor(outputFrameAt(video.currentTime) / H)
+        if (index === last) return { kind: 'skip', reason: 'held-copy' }
+        last = index
+        const step = Math.floor(index / F)
+        const frame = index % F
+        if (frame === 0) filling = { step, next: 0 }
+        if (!filling || filling.step !== step || filling.next !== frame) {
+          filling = null
+          return { kind: 'skip', reason: 'out-of-order' }
+        }
+        filling.next++
+        const completes = filling.next === F
+        if (completes) filling = null
+        return { kind: 'copy', frame, step: F > 1 ? step : null, completes }
+      },
+    }
+  }
+
+  interface Sim {
+    h: Harness
+    /** What the atlas's next seek costs, in seconds. */
+    cost: () => number
+    /** Whether the atlas's engine calls back at each frame it shows. */
+    callsBack: boolean
+    /** How much faster than asked the atlas plays. */
+    bias?: number
+    /** Whether the clock loops, as `playbackController` does. */
+    loop?: boolean
+  }
+
+  /** A stream on a clock of `duration` s at `rate`, its pictures
+   *  answered by `fakeAssembly`. */
+  async function simulated(options: {
+    duration: number
+    heldCopies: number
+    twoFrame?: boolean
+    rate?: number
+    paused?: boolean
+  }) {
+    const clock = options.paused ? new FakeVideo() : playingClock(0)
+    clock.duration = options.duration
+    clock.playbackRate = options.rate ?? 1
+    const F = options.twoFrame ? 2 : 1
+    const assembly = fakeAssembly(F, options.heldCopies)
+    const h = harness({
+      clock,
+      heldCopies: options.heldCopies,
+      ...(options.twoFrame ? { layout: layout(twoFrameLayoutJson()) } : {}),
+      resetAssembly: () => assembly.reset(),
+    })
+    h.atlas.duration = options.duration
+    h.offer.mockImplementation((video) => assembly.offer(video))
+    h.atlas.at(0)
+    await h.stream.start()
+    return h
+  }
+
+  /**
+   * Run `seconds` of wall time at 60 animation frames a second: the
+   * clock plays at its rate (`timeupdate` four times a second) and loops
+   * with a two-second pause; the atlas plays at the rate it is given,
+   * lands each seek `cost()` after it was written, and calls back at each
+   * output frame if its engine does. `each` runs every animation frame,
+   * with the wall time, for a scrub.
+   */
+  function run(sim: Sim, seconds: number, each?: (wallS: number) => void): void {
+    const { h } = sim
+    const dt = 1 / 60
+    let atlasTime = h.atlas.currentTime
+    let seen = h.atlas.seeks.length
+    let atlasLands: { at: number; target: number } | null = h.atlas.seeking
+      ? { at: h.ms.now + sim.cost() * 1000, target: h.atlas.currentTime }
+      : null
+    let clockLands: number | null = null
+    let loopAt: number | null = null
+    let lastFrame = -1
+    for (let i = 0; i < seconds * 60; i++) {
+      h.ms.now += dt * 1000
+      const { clock, atlas } = h
+      // The clock.
+      if (clock.seeking && clockLands !== null && h.ms.now >= clockLands) {
+        clockLands = null
+        clock.land()
+        if (!clock.paused) clock.fire('playing')
+      } else if (loopAt !== null && h.ms.now >= loopAt) {
+        loopAt = null
+        clock.currentTime = 0
+        clock.fire('seeking')
+        clock.land()
+        clock.paused = false
+        clock.fire('play')
+        clock.fire('playing')
+      } else if (!clock.paused && !clock.seeking) {
+        const t = clock.currentTime + dt * clock.playbackRate
+        if (t >= clock.duration - 1 / 30) {
+          clock.at(clock.duration - 1 / 30)
+          if (sim.loop) {
+            clock.paused = true
+            clock.fire('pause')
+            loopAt = h.ms.now + 2000
+          }
+        } else {
+          clock.at(t)
+          if (i % 15 === 0) clock.fire('timeupdate')
+        }
+      }
+      if (clock.seeking && clockLands === null) clockLands = h.ms.now + 50
+      // The atlas.
+      if (atlas.seeks.length > seen) {
+        seen = atlas.seeks.length
+        atlasLands = { at: h.ms.now + sim.cost() * 1000, target: atlas.seeks[seen - 1] }
+      }
+      if (atlas.seeking && atlasLands && h.ms.now >= atlasLands.at) {
+        atlasTime = atlasLands.target
+        atlasLands = null
+        lastFrame = -1
+        atlas.at(atlasTime).land()
+      } else if (!atlas.seeking && !atlas.paused) {
+        atlasTime = Math.min(atlas.duration - 0.5 / 30, atlasTime + dt * atlas.playbackRate * (1 + (sim.bias ?? 0)))
+        atlas.at(atlasTime)
+        const frame = Math.floor(atlasTime * 30)
+        if (sim.callsBack && frame !== lastFrame) {
+          lastFrame = frame
+          atlas.frame(frame / 30)
+        }
+      }
+      h.frames.tick()
+      each?.(i * dt)
+      if (h.failures.length) return
+    }
+  }
+
+  /** Seek the playing clock to `t`, as the scrubber does. */
+  function scrub(h: Harness, t: number): void {
+    h.clock.currentTime = t
+    h.clock.fire('seeking')
+  }
+
+  it('never calls an atlas that runs a little ahead stalled', async () => {
+    // A ticket's worth of drift: the trim settles the atlas some tens of
+    // milliseconds ahead, so each timestep completes just before the
+    // clock enters it, and no completion matches by itself.
+    for (const bias of [0.03, 0.05, 0.08]) {
+      const h = await simulated({ duration: 100, heldCopies: 6 })
+      run({ h, cost: () => 0.2, callsBack: true, bias }, 75)
+      expect(h.failures, `bias ${bias}`).toEqual([])
+      expect(h.stream.diagnostics().completions).toBeGreaterThan(300)
+    }
+  })
+
+  it('never calls an atlas a little behind stalled, read at the animation frame', async () => {
+    // A decoder six percent slower than real time: the trim holds the
+    // atlas some 0.12 s behind, and a read waits 0.1 s into each frame,
+    // so the globe shows each timestep after the clock has left it.
+    const h = await simulated({ duration: 100, heldCopies: 6 })
+    run({ h, cost: () => 0.2, callsBack: false, bias: -0.06 }, 60)
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
+    expect(h.clock.currentTime - h.atlas.currentTime).toBeGreaterThan(0.1)
+    expect(h.failures).toEqual([])
+  })
+
+  it('never calls repeated scrubs of a playing two-frame atlas stalled', async () => {
+    const h = await simulated({ duration: 30, heldCopies: 3, twoFrame: true })
+    const costs = [0.3, 0.5, 0.8, 0.4, 0.6]
+    const gaps = [0.4, 0.9, 0.6, 0.7, 0.5]
+    let k = 0
+    let next = 1
+    run({ h, cost: () => costs[k % costs.length], callsBack: true }, 30, (wallS) => {
+      if (wallS < next) return
+      k++
+      next = wallS + gaps[k % gaps.length]
+      scrub(h, (k * 7.3) % 25)
+    })
+    expect(k).toBeGreaterThan(40)
+    expect(h.failures).toEqual([])
+  })
+
+  it('never calls one costly scrub stalled, by frame callbacks or reads at the animation frame', async () => {
+    for (const callsBack of [true, false]) {
+      const h = await simulated({ duration: 60, heldCopies: 6 })
+      let scrubbed = false
+      run({ h, cost: () => (scrubbed ? 0.9 : 0.1), callsBack }, 30, (wallS) => {
+        if (scrubbed || wallS < 5) return
+        scrubbed = true
+        scrub(h, 30)
+      })
+      expect(scrubbed).toBe(true)
+      expect(h.stream.readsAtAnimationFrame, `calls back: ${callsBack}`).toBe(!callsBack)
+      expect(h.failures, `calls back: ${callsBack}`).toEqual([])
+    }
+  })
+
+  it('never calls the first play stalled on a phone whose seeks are slow and whose engine is silent', async () => {
+    const h = await simulated({ duration: 20, heldCopies: 6, paused: true })
+    const sim = { h, cost: () => 0.7, callsBack: false }
+    run(sim, 2)
+    expect(h.stream.diagnostics().shownStep).toBe(0)
+    h.clock.paused = false
+    h.clock.fire('play')
+    h.clock.fire('playing')
+    run(sim, 18)
+    expect(h.stream.readsAtAnimationFrame).toBe(true)
+    expect(h.failures).toEqual([])
+  })
+
+  it('never calls a scrub stalled at a tour’s rate of four', async () => {
+    const h = await simulated({ duration: 60, heldCopies: 6, rate: 4 })
+    let scrubbed = false
+    run({ h, cost: () => 0.2, callsBack: true }, 12, (wallS) => {
+      if (scrubbed || wallS < 2) return
+      scrubbed = true
+      scrub(h, 40)
+    })
+    expect(scrubbed).toBe(true)
+    expect(h.failures).toEqual([])
+  })
+
+  it('still calls a volume stalled whose seeks hang, though its limit grew with what seeks cost', async () => {
+    const h = await simulated({ duration: 60, heldCopies: 6 })
+    let hung = false
+    // Seeks cost a second, then a scrub's never lands.
+    run({ h, cost: () => (hung ? 1e9 : 1), callsBack: true }, 40, (wallS) => {
+      if (hung || wallS < 10) return
+      hung = true
+      scrub(h, 30)
+    })
+    expect(h.failures.map((f) => f.reason)).toEqual(['stalled'])
   })
 })

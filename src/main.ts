@@ -51,7 +51,7 @@ import type { VolumeFrameSource } from './services/volumeAtlas'
 import { volumeViewFor, type VolumeView } from './services/volumeView'
 import type { VolumeState } from './services/earthTileLayer'
 import { VolumeStream, type VolumeStreamFailure } from './services/volumeStream'
-import { VolumeDebugHud, volumeDebugRequested } from './ui/volumeDebugHud'
+import { describeVolumeFailure, VolumeDebugHud, volumeDebugRequested } from './ui/volumeDebugHud'
 import { volumeHeldCopies } from './types/volume-wire'
 import {
   initAnalyzeUI,
@@ -1194,13 +1194,13 @@ class InteractiveSphere {
     const heldCopies = volumeHeldCopies(dataset.playbackFps, volume.layout.framesPerStep)
     if (heldCopies === null) {
       logger.info(`[main] ${dataset.id}: showing the 2D companion; its playback rate gives no whole number of copies a frame`)
-      this.volumeDebugHud()?.note('2D: playback rate gives no whole number of copies')
+      this.volumeDebugHud()?.note('2D: playback rate gives no whole number of copies', slot)
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
     if (this.videoDecodersBesides(slot) + 2 > maxVideoPanels()) {
       logger.info(`[main] ${dataset.id}: showing the 2D companion; its atlas would be one video decoder more than this device holds`)
-      this.volumeDebugHud()?.note(`2D: decoder budget (${maxVideoPanels()})`)
+      this.volumeDebugHud()?.note(`2D: decoder budget (${maxVideoPanels()})`, slot)
       this.viewports.setPanelVolumeNotice(slot, true)
       return
     }
@@ -1212,6 +1212,7 @@ class InteractiveSphere {
       const { used, budget } = outputs.decoderLoad()
       if (used + 1 > budget) {
         logger.info(`[main] ${dataset.id}: showing the 2D companion; ${used} of ${budget} video decoders are in use with outputs up`)
+        this.volumeDebugHud()?.note(`2D: decoder budget with outputs up (${used} of ${budget})`, slot)
         this.viewports.setPanelVolumeNotice(slot, true)
         return
       }
@@ -1257,7 +1258,7 @@ class InteractiveSphere {
       })
     }
     renderer.setVolume(spec, volumeViewFor(spec.layout), onState)
-    this.volumeDebugHud()?.watch({ stream, clock })
+    this.volumeDebugHud()?.watch({ stream, clock, slot })
     // A pass that failed at once (a lost context, a refused scale) is
     // dropped by the deferred report; nothing is fetched for it.
     if (renderer.volumeState() !== 'failed') void stream.start()
@@ -1365,7 +1366,7 @@ class InteractiveSphere {
     if (current !== stream) return
     const dataset = this.panelStates[slot]?.dataset
     logger.warn(`[main] ${dataset?.id ?? 'volume'}: showing the 2D companion; the 3D volume failed (${reason})`, detail ?? '')
-    this.volumeDebug?.note(`${reason}${detail === undefined ? '' : `: ${detail instanceof Error ? detail.message : String(detail)}`}`)
+    this.volumeDebug?.note(`${reason}${detail === undefined ? '' : `: ${describeVolumeFailure(detail)}`}`, slot)
     this.dropDatasetVolume(slot, { restoreCompanion: true })
     this.viewports.setPanelVolumeNotice(slot, true)
   }
@@ -1382,6 +1383,9 @@ class InteractiveSphere {
     const shown = this.panelVolumes.get(slot)
     if (!armed && !shown?.stream) return
     const renderer = this.viewports.getRendererAt(slot)
+    // The readout keeps the stream's last reading, taken before it goes.
+    if (armed) this.volumeDebug?.unwatch(armed.stream)
+    if (shown?.stream) this.volumeDebug?.unwatch(shown.stream)
     armed?.stream.dispose()
     this.armedVolumes.delete(slot)
     if (shown?.stream) {
