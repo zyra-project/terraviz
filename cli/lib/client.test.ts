@@ -75,6 +75,25 @@ describe('TerravizClient', () => {
     }
   })
 
+  it('keeps the whole error envelope, for members beyond error and message', async () => {
+    // An atlas upload's /complete answers 409 with volume_atlas_state
+    // beside the error; the runner reads it from the envelope.
+    const body = { error: 'upload_failed', message: 'failed', volume_atlas_state: 'failed' }
+    const { fetchImpl } = recordingFetch(() => new Response(JSON.stringify(body), { status: 409 }))
+    const client = new TerravizClient(baseConfig, { fetchImpl })
+    const result = await client.completeAssetUpload('DS', 'UP')
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.envelope).toEqual(body)
+  })
+
+  it('leaves the envelope out when the error body is not a JSON object', async () => {
+    const { fetchImpl } = recordingFetch(() => new Response(JSON.stringify(['x']), { status: 500 }))
+    const client = new TerravizClient(baseConfig, { fetchImpl })
+    const result = await client.me()
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.envelope).toBeUndefined()
+  })
+
   it('captures structured validation errors on 400', async () => {
     const { fetchImpl } = recordingFetch(
       () =>

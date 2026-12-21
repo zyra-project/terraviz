@@ -356,6 +356,12 @@ The job declares a GHA `concurrency:` group keyed on
      From here the existing transcode pipeline takes over and
      `transcode-complete` flips `data_ref` exactly as it does for
      portal uploads.
+   - *Volume (when the pipeline has a `visualize volume-atlas`
+     stage):* its layout and colour scale ride the metadata PATCH,
+     and its atlas uploads after the companion as a second image
+     sequence (`kind: 'volume'`), encoded to `volume_ref`; see
+     [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md)
+     §As built (4c).
    - *Report:* POST `succeeded` (with `upload_id`) or `failed`
      (with a truncated, secret-free `error_summary`).
 

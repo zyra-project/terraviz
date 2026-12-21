@@ -38,3 +38,13 @@
  * cap is the binding constraint in practice.
  */
 export const MAX_IMAGE_SEQUENCE_FRAMES = 10_000
+
+/**
+ * Aggregate-size cap for an image-sequence upload, in bytes: the
+ * sum of every frame's size. The same 10 GB ceiling as an MP4
+ * source; the runner's GHA budget is what bounds it. The publisher
+ * API refuses a larger upload at the mint, and the Zyra dispatch
+ * runner checks it before it hashes a volume atlas, so a run learns
+ * before the hash rather than after it.
+ */
+export const MAX_IMAGE_SEQUENCE_BYTES = 10 * 1024 * 1024 * 1024

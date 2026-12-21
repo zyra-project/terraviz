@@ -1222,11 +1222,17 @@ Proposed:
   For a field whose absence *is* zero (smoke: clean air is 0, which is
   also `vmin`), the interpolation reconstructs a concentration
   gradient, not a fiction.
-- **A sidecar that declares a no-data band (`dataMinLuma > 0`) takes
-  an absence-aware path.** Eight `texelFetch`es per step, codes below
-  the band dropped, weights renormalised over the samples that are
-  present, opacity scaled by the present fraction. Four times the taps,
-  paid only where a separate no-data code exists.
+- **A `palette` volume whose sidecar declares a no-data band
+  (`dataMinLuma > 0`) takes an absence-aware path.** Eight
+  `texelFetch`es per step, codes below the band dropped, weights
+  renormalised over the samples that are present, opacity scaled by
+  the present fraction. Four times the taps, paid only where a
+  separate no-data code exists. A `value` volume keeps the plain path
+  even with a band (Eric's decision of 20 December 2026): its no-data
+  code sits below its data and draws as nothing, so blending it in
+  only fades an edge, as zero smoke does, and Quest stereo has no
+  headroom for four times the reads. Zyra's `volume-atlas` writes
+  such a band (code 0 for no data), so smoke takes the plain path.
 - **The readout never interpolates** (§Part 6). It reports one voxel's
   exact code (the nearest, unless that one draws nothing, then the one
   of the eight it blended that adds most), so what the globe *says* is always a

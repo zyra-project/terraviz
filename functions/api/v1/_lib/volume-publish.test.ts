@@ -208,6 +208,8 @@ describe('publishing a volume', () => {
     ['a half-written volume', { volume_codec: null, volume_color_scale: null }, 'volume_codec', 'required'],
     ['a volume without a surface tile', { volume_layout: JSON.stringify(volumeLayoutJson({ surfaceTile: undefined })) }, 'volume_layout.surfaceTile', 'required'],
     ['a value volume in a mixing ratio', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmax: 80, units: 'µg/kg' }) }, 'volume_color_scale', 'mixing_ratio'],
+    ['a value volume without units', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: undefined }) }, 'volume_color_scale.units', 'required'],
+    ['a value volume whose units are blank', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: '  ' }) }, 'volume_color_scale.units', 'required'],
     ['a value volume whose scale does not start at 0', { volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, vmin: 1e-9 }) }, 'volume_color_scale', 'scale_not_from_zero'],
     ['a box other than the atlas’s', { bounding_box: { ...VOLUME_BOX, n: 54 } }, 'bounding_box', 'volume_box'],
     ['no box', { bounding_box: null }, 'bounding_box', 'volume_box'],
@@ -262,6 +264,15 @@ describe('publishing a volume', () => {
     })
   })
 
+  it('publishes a palette volume without units, whose opacity is the palette’s', async () => {
+    const { env } = setupEnv()
+    const row = await created(env, volumeBody({
+      volume_layout: JSON.stringify(volumeLayoutJson({ extinction: 'palette' })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: undefined }),
+    }))
+    expect(await publishDataset(env, row.id, { actor: null })).toMatchObject({ ok: true })
+  })
+
   it('reports the surface tile, the units and the serializer’s reason together', async () => {
     const { env } = setupEnv()
     const row = await created(env, volumeBody({
@@ -276,6 +287,23 @@ describe('publishing a volume', () => {
       ['playback_fps', 'volume_timing'],
       ['volume_layout.surfaceTile', 'required'],
       ['volume_color_scale', 'mixing_ratio'],
+    ])
+  })
+
+  it('reports missing units among the rest', async () => {
+    const { env } = setupEnv()
+    const row = await created(env, volumeBody({
+      volume_layout: JSON.stringify(volumeLayoutJson({ surfaceTile: undefined })),
+      volume_color_scale: JSON.stringify({ ...VOLUME_SCALE, units: undefined }),
+      playback_fps: 7,
+    }))
+    const result = await publishDataset(env, row.id, { actor: null })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.map(e => [e.field, e.code])).toEqual([
+      ['playback_fps', 'volume_timing'],
+      ['volume_layout.surfaceTile', 'required'],
+      ['volume_color_scale.units', 'required'],
     ])
   })
 

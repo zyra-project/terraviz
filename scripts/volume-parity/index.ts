@@ -95,7 +95,7 @@ const SMOKE: ColorScale = {
   transparentRange: 12 / 256,
 }
 /** The same ramp with a no-data band below code 16, so the eight-tap
- *  absence-aware path runs. */
+ *  absence-aware path runs on a palette volume. */
 const BANDED: ColorScale = { ...SMOKE, transparentRange: 0, dataMinLuma: 16 }
 /** The same ramp hiding everything below code 96, as a threshold would:
  *  values there are data but drawn clear, so they must stop no light. */
@@ -320,17 +320,31 @@ const ALL_CASES: Case[] = [
     jitter: 'hash',
   },
   {
+    // A palette volume takes the eight-tap absence-aware path.
     name: 'no-data band, its west edge',
     box: CONUS,
     banded: true,
+    extinction: 'palette',
     opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(30, -150, 1.12), at(36, -130, 1), 40, ASPECT),
+    jitter: 'hash',
+  },
+  {
+    // A value volume keeps the two-read path, its no-data code drawing
+    // as nothing (displayCode). Aimed at the hole, where the two paths
+    // part, so taking it off that path fails here.
+    name: 'no-data band on a value volume, around its hole',
+    box: CONUS,
+    banded: true,
+    opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
+    camera: lookAt(at(28, -104, 1.15), at(40, -97, 1), 44, ASPECT),
     jitter: 'hash',
   },
   {
     name: 'no-data band, around its hole',
     box: CONUS,
     banded: true,
+    extinction: 'palette',
     opts: { exaggeration: 40, densityPerKm: 0.1, steps: 128 },
     camera: lookAt(at(28, -104, 1.15), at(40, -97, 1), 44, ASPECT),
     jitter: 'hash',

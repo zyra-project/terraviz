@@ -9,7 +9,7 @@
  *
  * **The checks are the catalog's own.** The layout and both scales go
  * through `parseVolumeLayout` and `parseColorScale`, the scale against
- * the layout through `volumeScaleProblem` and `volumeUnitsProblem`, the
+ * the layout through `volumeScaleProblem`, `volumeUnitsMissing` and `volumeUnitsProblem`, the
  * codec through `isVolumeCodecString`, the atlas through `isVolumeRef`,
  * a layout member the parser would drop through `droppedLayoutMembers`,
  * the length caps, and the volume against the rest of the form through
@@ -61,6 +61,7 @@ import {
   volumeHeldCopies,
   volumeRowProblem,
   volumeScaleProblem,
+  volumeUnitsMissing,
   volumeUnitsProblem,
   DATA_VIDEO_OUTPUT_FPS,
   type VolumeRowProblem,
@@ -347,6 +348,8 @@ function check(v: VolumeTexts, c: VolumeCompanion): VolumeChecks {
     }
   } else if (layout && volumeUnitsProblem(layout, scale)) {
     scaleProblem = { key: 'publisher.datasetForm.volume.mixingRatio', params: { units: scale.units ?? '' } }
+  } else if (layout && volumeUnitsMissing(layout, scale)) {
+    scaleProblem = { key: 'publisher.datasetForm.volume.unitsRequired' }
   }
 
   const ref = v.ref.trim()
@@ -411,6 +414,7 @@ const SERVER_MESSAGES: Readonly<Record<string, MessageKey>> = {
   'volume_ref/required': 'publisher.datasetForm.volume.refRequired',
   'volume_codec/required': 'publisher.datasetForm.volume.codecRequired',
   'volume_layout.surfaceTile/required': 'publisher.datasetForm.volume.surfaceMissing',
+  'volume_color_scale.units/required': 'publisher.datasetForm.volume.unitsRequired',
   'volume_ref/invalid_ref': 'publisher.datasetForm.volume.refInvalid',
   'volume_ref/unresolved': 'publisher.datasetForm.volume.refUnresolved',
   'volume_ref/unconfigured': 'publisher.datasetForm.volume.refUnconfigured',

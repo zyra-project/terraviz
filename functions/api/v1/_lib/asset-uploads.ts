@@ -35,7 +35,7 @@ import { withDataNotices } from './catalog-store'
 // existing call sites that import from this module keep working
 // without churning their import paths. Phase 3pf-review/F —
 // Copilot discussion_r3263124306.
-import { MAX_IMAGE_SEQUENCE_FRAMES } from '../../../../src/types/image-sequence-constants'
+import { MAX_IMAGE_SEQUENCE_BYTES, MAX_IMAGE_SEQUENCE_FRAMES } from '../../../../src/types/image-sequence-constants'
 import { VOLUME_ATLAS_MIME } from '../../../../src/types/volume-atlas'
 export { MAX_IMAGE_SEQUENCE_FRAMES }
 
@@ -276,8 +276,9 @@ export interface ValidatedImageSequenceInit {
 
 /** Aggregate-size cap on an image-sequence upload. Same 10 GB
  *  ceiling as the MP4-source path — the runner's GHA budget is
- *  what determines the absolute upper bound. */
-const SIZE_IMAGE_SEQUENCE_TOTAL = SIZE_10_GB
+ *  what determines the absolute upper bound. Shared with the Zyra
+ *  dispatch runner, which checks a volume atlas against it. */
+const SIZE_IMAGE_SEQUENCE_TOTAL = MAX_IMAGE_SEQUENCE_BYTES
 
 /** Per-frame mime allow-list for image-sequence uploads. The
  *  validator additionally enforces that every frame in a single
