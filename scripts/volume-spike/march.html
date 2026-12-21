@@ -756,14 +756,16 @@ void main() {
     try {
       if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
         longFrames = { count: 0, maxMs: 0, blockingMs: 0 }
-        const note = list => {
-          for (const e of list.getEntries()) {
+        // Entries from the callback's list and from takeRecords(), which
+        // returns a plain array.
+        const note = entries => {
+          for (const e of entries) {
             longFrames.count++
             longFrames.maxMs = Math.max(longFrames.maxMs, e.duration)
             longFrames.blockingMs += e.blockingDuration ?? 0
           }
         }
-        observer = new PerformanceObserver(note)
+        observer = new PerformanceObserver(list => note(list.getEntries()))
         observer.observe({ type: 'long-animation-frame' })
         observer.note = note
       }
@@ -828,7 +830,7 @@ void main() {
       raf(frame)
     })
     if (observer) {
-      observer.note(observer.takeRecords())
+      try { observer.note(observer.takeRecords()) } catch { /* the count so far stands */ }
       observer.disconnect()
     }
     const wallMedian = median(wallIntervals)
