@@ -44,7 +44,7 @@
  *   readevery=6                                (readback) frames between reads
  *   pack=1  collect=task                       (readback=pbo) one buffer a read; copy out after the frame
  *   probe=heavy  heavyloop=20000               (readback=pbo) a busy GPU just before each copy out: is it a round trip?
- *   atlascalls=once | each                     (readback=pbo) also the atlas's calls that wait without reading back
+ *   atlascalls=once | each | kept              (readback=pbo) also the atlas's calls around its reads: as first built, or as fixed
  *
  * The page writes its findings to window.__marchResult and the HUD, and
  * POSTs them to `result` on the server that served it (`serve.py`),
@@ -272,7 +272,15 @@ async function main() {
   // row lengths (which Chrome's client does not cache), and a
   // checkFramebufferStatus, once a page or before each rectangle.
   // queryMs times the first, statusMs the second; both count in issueMs.
-  const ATLAS_CALLS = READBACK === 'pbo' && ['once', 'each'].includes(Q.get('atlascalls')) ? Q.get('atlascalls') : null
+  // atlascalls=kept is the atlas as fixed (keptPixelStore): every value
+  // saveVolumeGlState still asks, all of which Chrome's client holds,
+  // the status check once a page, and the copy-read binding asked
+  // before the copy out, as collectReads does.
+  const ATLAS_CALLS = READBACK === 'pbo' && ['once', 'each', 'kept'].includes(Q.get('atlascalls')) ? Q.get('atlascalls') : null
+  const HELD_ASKS = ['ACTIVE_TEXTURE', 'TEXTURE_BINDING_2D', 'TEXTURE_BINDING_2D_ARRAY', 'READ_FRAMEBUFFER_BINDING',
+    'DRAW_FRAMEBUFFER_BINDING', 'PIXEL_UNPACK_BUFFER_BINDING', 'PIXEL_PACK_BUFFER_BINDING', 'UNPACK_ALIGNMENT',
+    'UNPACK_SKIP_ROWS', 'UNPACK_SKIP_PIXELS', 'UNPACK_FLIP_Y_WEBGL', 'UNPACK_PREMULTIPLY_ALPHA_WEBGL',
+    'UNPACK_COLORSPACE_CONVERSION_WEBGL', 'PACK_SKIP_ROWS', 'PACK_SKIP_PIXELS']
   let statusChecked = false
   const PROBE = READBACK === 'pbo' && Q.get('probe') === 'heavy'
   const HEAVY_LOOP = Math.max(1, Math.round(Number(Q.get('heavyloop') || 20000)))
@@ -301,7 +309,10 @@ async function main() {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layerFb)
     const t0 = performance.now()
     let statusMs = 0
-    if (ATLAS_CALLS) {
+    if (ATLAS_CALLS === 'kept') {
+      for (const name of HELD_ASKS) gl.getParameter(gl[name])
+      readStats.queryMs.push(performance.now() - t0)
+    } else if (ATLAS_CALLS) {
       gl.getParameter(gl.PACK_ROW_LENGTH)
       gl.getParameter(gl.UNPACK_ROW_LENGTH)
       readStats.queryMs.push(performance.now() - t0)
@@ -316,7 +327,7 @@ async function main() {
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i]
       gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, arrays[front], 0, r.k)
-      if (ATLAS_CALLS === 'each' || (ATLAS_CALLS === 'once' && !statusChecked)) {
+      if (ATLAS_CALLS === 'each' || (ATLAS_CALLS && ATLAS_CALLS !== 'each' && !statusChecked)) {
         const ts = performance.now()
         gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER)
         statusMs += performance.now() - ts
@@ -406,6 +417,7 @@ void main() {
     if (status === gl.WAIT_FAILED) { readStats.failed++; dropRead(); return }
     if (PROBE) heavyDraw()
     const t0 = performance.now()
+    if (ATLAS_CALLS === 'kept') gl.getParameter(gl.COPY_READ_BUFFER_BINDING)
     let first = null
     for (const b of readInFlight.buffers) {
       gl.bindBuffer(gl.COPY_READ_BUFFER, b)
@@ -959,7 +971,7 @@ void main() {
           + `${r.pack ? ', packed' : ''}, collected ${r.collect === 'task' ? 'in a task' : 'first in the frame'}`
           + `, frames to land median ${median(r.framesToLand) ?? '—'}`
           + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}`
-          + (r.atlasCalls ? `, the atlas's calls (status ${r.atlasCalls}): row lengths median ${median(r.queryMs)?.toFixed(2) ?? '—'} ms, status median ${median(r.statusMs)?.toFixed(2) ?? '—'} ms` : '')
+          + (r.atlasCalls ? `, the atlas's calls (${r.atlasCalls}): ${r.atlasCalls === 'kept' ? 'held asks' : 'row lengths'} median ${median(r.queryMs)?.toFixed(2) ?? '—'} ms, status median ${median(r.statusMs)?.toFixed(2) ?? '—'} ms` : '')
           + (r.probe ? `, busy GPU (${r.heavyLoop}): copy median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms, the wait after it median ${median(r.probeWaitMs)?.toFixed(2) ?? '—'} ms` : '') : ''))
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
