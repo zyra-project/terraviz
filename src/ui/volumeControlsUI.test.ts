@@ -94,8 +94,8 @@ describe('the chip', () => {
   })
 
   it('describes the datum in words, with the plural the factor takes', () => {
-    expect(volumeChipDescription(view(), HEIGHTS)).toBe('Heights above ground, drawn 50 times their true scale, from 0 to 12 km.')
-    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS)).toBe('Heights above ground, drawn at true scale, from 0 to 12 km.')
+    expect(volumeChipDescription(view(), HEIGHTS)).toBe('Heights above ground, drawn 50 times their true scale, from 0 to 12 km. Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is changes with the heights and opacity.')
+    expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS)).toBe('Heights above ground, drawn at true scale, from 0 to 12 km. Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is changes with the heights and opacity.')
   })
 
   const LIFTED = (factor = 5) => ({ factor, lifted: true })
@@ -108,7 +108,8 @@ describe('the chip', () => {
     expect(volumeChipDescription(view(), HEIGHTS, LIFTED())).toBe(
       'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. ' +
         'The 3D terrain is drawn 5 times its true scale. ' +
-        'So compared with the terrain, the 3D layer is stretched 10 times as much, and can be drawn above a ridge it really sits below.',
+        'So compared with the terrain, the 3D layer is stretched 10 times as much, and can be drawn above a ridge it really sits below.' +
+        ' Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is changes with the heights and opacity.',
     )
     expect(volumeChipDescription(view({ exaggeration: 1 }), HEIGHTS, LIFTED())).toContain('stretched only 20% as much, and can be drawn below a ridge it really rises above')
     expect(volumeChipDescription(view(), HEIGHTS, LIFTED(1))).toContain('The 3D terrain is drawn at true scale.')
@@ -137,7 +138,8 @@ describe('the chip', () => {
     expect(volumeChipDescription(view(), HEIGHTS, unlifted)).toBe(
       'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. The 3D terrain is drawn 5 times its true scale. '
         + "Its heights are measured from the ground, but this dataset does not carry the ground's elevation, so with 3D terrain on they are drawn from sea level. "
-        + 'Near mountains that puts the 3D layer too low: its levels are drawn into the mountainsides, more of them the lower the Heights factor.',
+        + 'Near mountains that puts the 3D layer too low: its levels are drawn into the mountainsides, more of them the lower the Heights factor.'
+        + ' Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is changes with the heights and opacity.',
     )
     // The qualifier is a part of its own, so the chip wraps before it,
     // and the button's name carries it in the same order.
@@ -214,6 +216,24 @@ describe('the chip', () => {
       .toEqual(HEIGHTS)
   })
 
+  it('hedges a span from a standard atmosphere, as the strip hedges each height', () => {
+    const levels = [{ heightM: 20, at: { frame: 0, slot: 0 } }, { heightM: 12000, at: { frame: 0, slot: 1 } }]
+    const about = volumeHeights({ levels, heightSource: 'standard-atmosphere' })
+    expect(about).toEqual({ ...HEIGHTS, approximate: true })
+    expect(volumeHeights({ levels, heightSource: 'model-geopotential' }).approximate).toBeUndefined()
+    expect(volumeHeights({ levels, heightSource: 'hypsometric' }).approximate).toBeUndefined()
+
+    expect(volumeChipLabel(view(), BASE, about)).toBe('Heights ×50 · about 0–12 km')
+    expect(volumeChipSpokenLabel(view(), BASE, about)).toBe('Heights ×50, about 0 to 12 km')
+    // The headset's strip shows the chip's heights, hedge and all.
+    expect(volumeHeightsLabel(view(), about)).toBe('Heights ×50 · about 0–12 km')
+    expect(volumeChipDescription(view(), about)).toBe(
+      'Heights above ground, drawn 50 times their true scale, from 0 to 12 km. '
+        + "These heights are approximate: they come from a standard atmosphere, not from the model's own heights. "
+        + 'Pointing reads one grid cell, the one most visible along your line of sight, and which cell that is changes with the heights and opacity.',
+    )
+  })
+
   it('is a button whose name starts with what it shows, and toggles the controls', () => {
     const onOpen = vi.fn(() => { openVolumeControls({ view: view(), baseDensityPerKm: BASE, initialView: view(), tilted: () => false, onChange: () => {}, onTilt: () => {} }) })
     const chip = renderVolumeChip({ view: view({ exaggeration: 40 }), baseDensityPerKm: BASE, heights: HEIGHTS, onOpen })
@@ -285,6 +305,18 @@ describe('the chip', () => {
     const surface = renderVolumeBar('surface', 'Temperature', document.createElement('button'))
     expect(surface.querySelector('.panel-volume-bar-label')?.textContent).toBe('Surface: Temperature')
     expect(surface.querySelector('.panel-volume-bar-caption')).toBeNull()
+  })
+
+  it('says under the bar of a held volume that its lowest levels repeat one value', () => {
+    const captions = (nearSurface?: 'field' | 'held') =>
+      [...renderVolumeBar('volume', 'Smoke', document.createElement('div'), 'value', nearSurface).querySelectorAll('.panel-volume-bar-caption')]
+        .map(p => p.textContent)
+    expect(captions('held')).toHaveLength(3)
+    expect(captions('held')[2]).toBe("Near the ground, below the model's lowest level, that level's values are repeated down to the ground.")
+    expect(captions('field')).toHaveLength(2)
+    expect(captions()).toHaveLength(2)
+    // A surface bar takes no captions, held or not.
+    expect(renderVolumeBar('surface', 'Smoke', document.createElement('div'), 'value', 'held').querySelector('.panel-volume-bar-caption')).toBeNull()
   })
 })
 
@@ -572,37 +604,55 @@ describe('the readout over a volume', () => {
   const read = (heightM: number, approximate = false) => formatVolumeReading({ heightM, approximate, reading }, at)
 
   it('gives the place, the height above ground, then the value', () => {
-    expect(read(2500)).toBe('here · 2.5 km above ground · 42 ug m-3')
-    expect(read(12000)).toBe('here · 12 km above ground · 42 ug m-3')
+    expect(read(2500)).toBe('here · most visible cell, 2.5 km above ground · 42 ug m-3')
+    expect(read(12000)).toBe('here · most visible cell, 12 km above ground · 42 ug m-3')
     // A tenth of a kilometre would make 250 m read as 300.
-    expect(read(250)).toBe('here · 250 m above ground · 42 ug m-3')
+    expect(read(250)).toBe('here · most visible cell, 250 m above ground · 42 ug m-3')
   })
 
   it('names a level above a kilometre as itself, not its neighbour', () => {
     // One decimal would print 1.3 km for a level at 1,250 m.
-    expect(read(1250)).toBe('here · 1.25 km above ground · 42 ug m-3')
+    expect(read(1250)).toBe('here · most visible cell, 1.25 km above ground · 42 ug m-3')
   })
 
   it('rounds before choosing the unit', () => {
     // 999.6 m is 1 km, not "1,000 m".
-    expect(read(999.6)).toBe('here · 1 km above ground · 42 ug m-3')
-    expect(read(999.4)).toBe('here · 999 m above ground · 42 ug m-3')
+    expect(read(999.6)).toBe('here · most visible cell, 1 km above ground · 42 ug m-3')
+    expect(read(999.4)).toBe('here · most visible cell, 999 m above ground · 42 ug m-3')
   })
 
   it('says the lowest level is near the ground, without a hedge', () => {
-    expect(read(0)).toBe('here · near the ground · 42 ug m-3')
-    expect(read(0, true)).toBe('here · near the ground · 42 ug m-3')
-    expect(read(0.4)).toBe('here · near the ground · 42 ug m-3')
+    expect(read(0)).toBe('here · most visible cell, near the ground · 42 ug m-3')
+    expect(read(0, true)).toBe('here · most visible cell, near the ground · 42 ug m-3')
+    expect(read(0.4)).toBe('here · most visible cell, near the ground · 42 ug m-3')
   })
 
   it('says a height from a standard atmosphere is approximate', () => {
-    expect(read(3100, true)).toBe('here · about 3.1 km above ground · 42 ug m-3')
-    expect(read(500, true)).toBe('here · about 500 m above ground · 42 ug m-3')
+    expect(read(3100, true)).toBe('here · most visible cell, about 3.1 km above ground · 42 ug m-3')
+    expect(read(500, true)).toBe('here · most visible cell, about 500 m above ground · 42 ug m-3')
   })
 
   it('words a voxel in the no-data band as the 2D readout does', () => {
     expect(formatVolumeReading({ heightM: 1000, approximate: false, reading: { ...reading, noData: true } }, at))
-      .toBe('here · 1 km above ground · No data')
+      .toBe('here · most visible cell, 1 km above ground · No data')
+  })
+
+  it('words a clipped or too-faint voxel as the 2D readout does', () => {
+    const voxel = (over: Partial<typeof reading> & { faint?: { bound: number; side: 'below' | 'above' }; clipped?: 'atLeast' | 'atMost' }) =>
+      formatVolumeReading({ heightM: 1000, approximate: false, reading: { ...reading, ...over } }, at)
+    expect(voxel({ value: 100, clipped: 'atLeast' })).toBe('here · most visible cell, 1 km above ground · at least 100 ug m-3')
+    expect(voxel({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 }))
+      .toBe('here · most visible cell, 1 km above ground · less than 4.7 ug m-3, too low to show')
+  })
+
+  it('says the level at the ground of a held volume repeats the model’s lowest level', () => {
+    const held = (heightM: number) => formatVolumeReading({ heightM, approximate: false, nearSurface: 'held', reading }, at)
+    expect(held(0)).toBe("here · most visible cell, near the ground (repeats the model's lowest level) · 42 ug m-3")
+    // Only the level at the ground: whether a higher one lies in the gap
+    // differs by column, so the colorbar's caption says that instead.
+    expect(held(250)).toBe('here · most visible cell, 250 m above ground · 42 ug m-3')
+    expect(formatVolumeReading({ heightM: 0, approximate: false, nearSurface: 'field', reading }, at))
+      .toBe('here · most visible cell, near the ground · 42 ug m-3')
   })
 
   it('says when a volume is drawn but could not be read, with no place', () => {
@@ -616,7 +666,7 @@ describe('the readout over a volume', () => {
     const shown = (r: { text: string }) => r.text.replace(/[\u2068\u2069]/g, '')
 
     it('gives the pointer\u2019s place and, over a volume, the voxel', () => {
-      expect(shown(formatReadout(38.2, -97.5, voxel, 'pointer', none))).toBe('38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+      expect(shown(formatReadout(38.2, -97.5, voxel, 'pointer', none))).toBe('38.2° N, 97.5° W · most visible cell, 2.5 km above ground · 42 ug m-3')
       expect(shown(formatReadout(-12.04, 140, null, undefined, () => '3 mm'))).toBe('12.0° S, 140.0° E · 3 mm')
       expect(shown(formatReadout(1, 2, null, 'pointer', none))).toBe('1.0° N, 2.0° E')
       expect(shown(formatReadout(NaN, NaN, 'unread', 'pointer', none))).toBe('3D value not available here')
@@ -624,7 +674,7 @@ describe('the readout over a volume', () => {
 
     it('isolates the place and the value, so a right-to-left sentence keeps their order', () => {
       expect(formatReadout(38.2, -97.5, voxel, 'pointer', none).text)
-        .toBe('\u206838.2° N, 97.5° W\u2069 · 2.5 km above ground · \u206842 ug m-3\u2069')
+        .toBe('\u206838.2° N, 97.5° W\u2069 · most visible cell, 2.5 km above ground · \u206842 ug m-3\u2069')
       expect(formatReadout(1, 2, null, 'pointer', () => '3 mm').text).toBe('\u20681.0° N, 2.0° E\u2069 · \u20683 mm\u2069')
     })
 
@@ -640,7 +690,7 @@ describe('the readout over a volume', () => {
 
     it('says a keyboard reading was taken at the center of the view', () => {
       expect(shown(formatReadout(38.2, -97.5, voxel, 'center', none)))
-        .toBe('Center of the view: 38.2° N, 97.5° W · 2.5 km above ground · 42 ug m-3')
+        .toBe('Center of the view: 38.2° N, 97.5° W · most visible cell, 2.5 km above ground · 42 ug m-3')
       expect(shown(formatReadout(NaN, NaN, 'unread', 'center', none))).toBe('Center of the view: 3D value not available here')
     })
 
@@ -653,7 +703,7 @@ describe('the readout over a volume', () => {
 
     it('words a keyboard reading for a screen reader: degrees and directions, commas, no isolates', () => {
       expect(formatReadout(38.2, -97.5, voxel, 'center', none).spoken)
-        .toBe('Center of the view: 38.2 degrees north, 97.5 degrees west, 2.5 km above ground, 42 ug m-3')
+        .toBe('Center of the view: 38.2 degrees north, 97.5 degrees west, most visible cell, 2.5 km above ground, 42 ug m-3')
       expect(formatReadout(-12.04, 140, null, 'center', none).spoken)
         .toBe('Center of the view: 12.0 degrees south, 140.0 degrees east. 3D layer: nothing visible on this line of sight. Anything there is too faint to show, or the line misses the layer.')
       expect(formatReadout(NaN, NaN, 'unread', 'center', none).spoken).toBe('Center of the view: 3D value not available here')
@@ -667,6 +717,7 @@ describe('the readout over a volume', () => {
     expect(formatVolumeLevel({ heightM: 1250, approximate: false })).toBe('1.25 km above ground')
     expect(formatVolumeLevel({ heightM: 500, approximate: true })).toBe('about 500 m above ground')
     expect(formatVolumeLevel({ heightM: 0.4, approximate: true })).toBe('near the ground')
+    expect(formatVolumeLevel({ heightM: 0.4, approximate: true, nearSurface: 'held' })).toBe("near the ground (repeats the model's lowest level)")
   })
 })
 

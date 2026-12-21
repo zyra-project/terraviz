@@ -15,7 +15,7 @@
  */
 
 import type { DatasetOverlayOptions } from '../types'
-import { isTransparentLuma, lumaToValue, type ColorScale } from '../types/color-scale'
+import { readCode, type CodeReading, type ColorScale } from '../types/color-scale'
 import { t } from '../i18n'
 import { formatNumber } from '../i18n/format'
 
@@ -245,13 +245,21 @@ export interface ProbeReading {
   /** The physical value, in `units`. */
   value: number
   units?: string
-  /** True when the sample falls in the palette's no-data band, so the
-   *  caller should say "no data" rather than print a number that
-   *  happens to sit at the bottom of the range. */
+  /** True when the sample is not drawn as a value, so the caller should
+   *  not print a number that happens to sit at the bottom of the range:
+   *  in the declared no-data band, or under the palette's transparent
+   *  band, which `faint` then marks as data too faint to draw. */
   noData: boolean
+  /** Data too faint to draw, beyond the first drawn code's value
+   *  (`CodeReading.faint`): said as "less than" that value, not "No
+   *  data", which it is not. */
+  faint?: CodeReading['faint']
+  /** At an end of the scale, which also holds every value past it
+   *  (`CodeReading.clipped`): said as "at least" or "at most". */
+  clipped?: CodeReading['clipped']
   /** One luma step in physical units — the finest difference this
-   *  transport can carry. Present so the formatter can stop short of
-   *  printing digits the data does not have. */
+   *  transport can carry (`quantisationStep`). Present so the formatter
+   *  can stop short of printing digits the data does not have. */
   quantisationStep?: number
 }
 
@@ -273,12 +281,9 @@ export function probeDatasetValue(
   if (!uv) return null
   const luma = sample(source, uv)
   if (luma === null) return null
-  return {
-    value: lumaToValue(luma, scale),
-    units: scale.units,
-    noData: isTransparentLuma(luma, scale),
-    quantisationStep: (scale.vmax - scale.vmin) / 255,
-  }
+  // `readCode` is shared with the volume's readout, so the two word one
+  // code alike.
+  return { ...readCode(luma, scale), units: scale.units }
 }
 
 /**
@@ -287,9 +292,16 @@ export function probeDatasetValue(
  *
  * Significant digits rather than fixed decimals, because the same code
  * formats a smoke column in mg m-2 and a temperature in K, and a fixed
- * precision is wrong for at least one of them. A sample in the
- * palette's no-data band says so rather than printing a number that
- * happens to sit at the bottom of the range.
+ * precision is wrong for at least one of them. A sample in the declared
+ * no-data band says "No data" rather than printing a number that
+ * happens to sit at the bottom of the range; one under the transparent
+ * band alone says it is less than the first value drawn, too low to
+ * show, since it is data the palette leaves undrawn, not absence; and
+ * one at an end of the scale says "at least" or "at most", since the
+ * encoder puts every value past the end there (for HRRR smoke the top
+ * is the p99.9 cut, where plume cores read). `compact` says the same
+ * with ≥, ≤, < and >, for the headset's 2D readout line, which holds
+ * about fourteen characters and cuts the rest.
  */
 /**
  * How many decimals this transport can actually justify.
@@ -311,16 +323,23 @@ function decimalsForStep(step: number): number | null {
   return Math.max(0, -Math.floor(Math.log10(step)))
 }
 
-export function formatProbeReading(reading: ProbeReading): string {
-  if (reading.noData) return t('probe.noData')
+export function formatProbeReading(reading: ProbeReading, options: { compact?: boolean } = {}): string {
   const decimals = reading.quantisationStep != null ? decimalsForStep(reading.quantisationStep) : null
-  const shown = decimals != null
-    ? Number(reading.value.toFixed(decimals))
-    : reading.value
-  const value = formatNumber(shown, { maximumSignificantDigits: 3 })
-  return reading.units
-    ? t('probe.value', { value, units: reading.units })
-    : t('probe.valueNoUnits', { value })
+  const withUnits = (x: number) => {
+    const value = formatNumber(decimals != null ? Number(x.toFixed(decimals)) : x, { maximumSignificantDigits: 3 })
+    return reading.units ? t('probe.value', { value, units: reading.units }) : t('probe.valueNoUnits', { value })
+  }
+  const c = options.compact === true
+  if (reading.faint) {
+    const value = withUnits(reading.faint.bound)
+    if (reading.faint.side === 'below') return c ? t('probe.compact.faintBelow', { value }) : t('probe.faintBelow', { value })
+    return c ? t('probe.compact.faintAbove', { value }) : t('probe.faintAbove', { value })
+  }
+  if (reading.noData) return t('probe.noData')
+  const value = withUnits(reading.value)
+  if (reading.clipped === 'atLeast') return c ? t('probe.compact.atLeast', { value }) : t('probe.atLeast', { value })
+  if (reading.clipped === 'atMost') return c ? t('probe.compact.atMost', { value }) : t('probe.atMost', { value })
+  return value
 }
 
 /** `wireToDataset` defaults every catalog row's bbox to worldwide, so

@@ -1362,6 +1362,88 @@ measure against.
   longest reading, 120 characters; scales 1 and 1.5 clear at every
   width from 390 to 1280 px).
 
+#### As built (4e-2)
+
+- **One rule for what a code says, in both readouts.** `readCode`
+  (`src/types/color-scale.ts`) is shared by the 2D probe and the
+  volume's pick, so the strip, the VR HUD and the VR volume strip word
+  one code alike, and `formatProbeReading` words it. Pure functions;
+  nothing on the wire changes.
+- **Saturation.** The encoder clips, so code 255 holds `vmax` and every
+  value above it; for HRRR smoke that is the p99.9 cut, where plume
+  cores read. It now reads "at least 400 µg m-3", and the bottom code
+  "at most …", turned over on a scale that runs from a higher `vmin`
+  down. A `vmin` of exactly 0 at the low end of a rising scale is taken
+  as the quantity's own floor (an amount, which a volume's scale must
+  start from) and gets no "at most 0". That is a rule chosen in the
+  build, not one the sidecar states, and it is for the Scientific
+  Visualization Reviewer to accept or refuse: a signed quantity whose
+  scale happens to start at 0 would lose its "at most".
+- **The transparent band.** "No data" now means a declared no-data band
+  (`dataMinLuma`) only. A code under the transparent band alone is data
+  the palette leaves undrawn (on the live smoke rows code 0 is a real
+  zero), so it reads "less than 4.7 µg m-3, too low to show", bounded
+  by the value of the first code drawn (found by `isTransparentLuma`'s
+  own test, so the bound and the drawing cannot disagree), or "more
+  than …, too high to show" on a falling scale. This is the 2D
+  readout's wording as much as the volume's: a 2D smoke row's clear air
+  said "No data" until now. A volume's pick takes the cell that shows
+  most, so a voxel under the band is rarely if ever read; the wording
+  is there for when one is.
+- **The quantisation step.** One code of value over the codes the scale
+  has, `|vmax − vmin| / (255 − dataMinLuma)` (`quantisationStep`), not
+  over 255, so a banded scale's readings stop at the digit the data
+  carries; positive on a falling scale. The faint band's bound is
+  rounded to it as a value is.
+- **The held level.** For a volume whose layout says the gap under the
+  source's lowest real level was held (`nearSurface: 'held'`), the
+  level at the ground reads "near the ground (repeats the model's
+  lowest level)", and the volume's colorbar adds a caption: "Near the
+  ground, below the model's lowest level, that level's values are
+  repeated down to the ground." Only the level at the ground is marked
+  in the strip: for a pressure-level source the gap can reach a couple
+  of hundred metres and cover a level above the ground in some columns
+  and not others, which the layout does not record, so the caption
+  carries that part. The pick passes `nearSurface` on (`VolumePick`).
+- **The chip's hedge.** For heights from a standard atmosphere the chip
+  reads "Heights ×50 · about 0–12 km" (spoken "about 0 to 12 km"), the
+  VR strip's heights the same, and its description adds "These heights
+  are approximate: they come from a standard atmosphere, not from the
+  model's own heights." (`volumeHeights` sets `approximate`).
+- **The dependence on the drawing, where a reading is seen.** The strip
+  names each reading "most visible cell" ("38.2° N, 97.5° W · most
+  visible cell, 2.5 km above ground · 42 µg m-3", and the same in the
+  spoken form); the chip's description, the one disclosure on screen
+  whenever a volume is, legend or no legend, ends "Pointing reads one
+  grid cell, the one most visible along your line of sight, and which
+  cell that is changes with the heights and opacity."; the colorbar's
+  caption adds that the exaggeration and opacity change which cell; and
+  the exaggeration control's hint now says, as the opacity hint did,
+  that pointing may then read a different cell.
+- **The headset's 2D line.** The VR HUD's readout line under the title
+  holds about fourteen characters at its size and cuts the rest with an
+  ellipsis, which would have cut "at least 100 mg m-2" to "at least
+  1…". It gets a compact form (`formatProbeReading(…, { compact: true
+  })`): "≥ 100 mg m-2", "≤ …", "< 4.7 mg m-2", "> …". The VR volume
+  strip's lines narrow rather than cut, so they keep the words.
+- **The strip's room, again.** The longest reading is now 130
+  characters ("Center of the view: 38.2° N, 97.5° W · most visible cell,
+  near the ground (repeats the model's lowest level) · at least 400
+  µg m-3"). Measured as 4e-1 did, from 390 to 1280 px, both directions:
+  no overlap at UI scale 1 or 1.5; at 1.5 between 769 and about 900 px
+  it wraps to a narrow column of several lines, as before. Scale 2
+  between 769 and 850 px still meets the time label (4e-1's
+  follow-up).
+- **Not built, and said.** Orbit's `probe_value` tool already says "at
+  least" for a saturated reading, but not for the bottom code or the
+  faint band, and its own step is still over 255; and Orbit's 3D Layer
+  section gives the span with no hedge for standard-atmosphere heights.
+  Both change Orbit's prompt or tools, so they wait for the
+  Communications Clearance Officer with the rest of what Orbit may say
+  about a reading. The VR HUD's level line has no "most visible cell":
+  the volume strip there shows the value and the height on two lines
+  with no room for it.
+
 ### 4f — first dataset
 
 HRRR smoke over CONUS, on the node, opened from the catalog. Before it

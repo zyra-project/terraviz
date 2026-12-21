@@ -2707,6 +2707,7 @@ class InteractiveSphere {
               opaque: extinction !== 'palette',
             }),
             extinction,
+            volume.spec.layout.nearSurface,
           ))
           if (volume.stream) {
             // A published volume's dataset is its companion, hidden under

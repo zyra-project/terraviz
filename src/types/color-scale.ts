@@ -241,3 +241,87 @@ export function isTransparentLuma(luma: number, scale: ColorScale): boolean {
   const cutoff = scale.transparentRange ?? 0
   return luma / 255 < cutoff
 }
+
+/**
+ * One code's worth of value: the finest difference the transport
+ * carries. The data spans the codes from `dataMinLuma` to 255, so a
+ * declared no-data band leaves `255 − dataMinLuma` steps for the scale,
+ * not 255. Positive whichever way the scale runs.
+ */
+export function quantisationStep(scale: ColorScale): number {
+  const lo = scale.dataMinLuma ?? 0
+  return Math.abs(scale.vmax - scale.vmin) / (255 - lo)
+}
+
+/** What one code says beyond its value (`readCode`). */
+export interface CodeReading {
+  /** The code's value (`lumaToValue`). Meaningless while `noData`. */
+  value: number
+  /** Not drawn as a value: in the declared no-data band, or, with none
+   *  declared, under the palette's transparent band (`isTransparentLuma`). */
+  noData: boolean
+  /**
+   * Under the transparent band with no no-data band declared: data too
+   * faint to draw, not absence (`transparentRange`), every value of it
+   * on the far side of `bound` from what is drawn. `bound` is the value
+   * of the first code drawn; `side` is `'below'` unless the scale runs
+   * from a higher `vmin` down to a lower `vmax`.
+   */
+  faint?: { bound: number; side: 'below' | 'above' }
+  /**
+   * The code at an end of the scale, which also holds every value past
+   * that end, since the encoder clips rather than wraps: the value is a
+   * floor (`'atLeast'`) or a ceiling (`'atMost'`), not a measurement.
+   * Never set for a `vmin` of exactly 0 at the low end of a rising scale:
+   * that is taken as the quantity's own floor (an amount, which a
+   * volume's scale must start from), where "at most 0" would only
+   * confuse.
+   */
+  clipped?: 'atLeast' | 'atMost'
+  /** `quantisationStep(scale)`. */
+  quantisationStep: number
+}
+
+/** The first code the transparent band leaves drawn: the lowest that
+ *  `isTransparentLuma` (with no no-data band) does not hide. Found by
+ *  that same test, `code / 255 < cutoff`, rather than by
+ *  `ceil(cutoff * 255)`, so the bound and the drawing cannot disagree
+ *  over a rounding error in floating point. */
+function firstDrawnCode(cutoff: number): number {
+  let code = Math.max(0, Math.floor(cutoff * 255) - 1)
+  while (code < 255 && code / 255 < cutoff) code++
+  return code
+}
+
+/**
+ * What a sampled code says, for a readout: its value, whether it is
+ * drawn, and where it is not, whether it is absence or data too faint
+ * to draw; whether it is clipped at an end of the scale; and one code's
+ * worth of value. Shared by the 2D probe and the volume's, so the two
+ * never word the same code differently.
+ */
+export function readCode(luma: number, scale: ColorScale): CodeReading {
+  const rising = scale.vmax > scale.vmin
+  const reading: CodeReading = {
+    value: lumaToValue(luma, scale),
+    noData: isTransparentLuma(luma, scale),
+    quantisationStep: quantisationStep(scale),
+  }
+  if (reading.noData) {
+    // A declared no-data band is absence; a transparent band alone is
+    // data the palette leaves undrawn (on the live smoke rows code 0 is
+    // a real zero).
+    if (scale.dataMinLuma === undefined && scale.transparentRange !== undefined) {
+      reading.faint = {
+        bound: lumaToValue(firstDrawnCode(scale.transparentRange), scale),
+        side: rising ? 'below' : 'above',
+      }
+    }
+    return reading
+  }
+  if (luma >= 255) reading.clipped = rising ? 'atLeast' : 'atMost'
+  else if (luma <= (scale.dataMinLuma ?? 0) && !(rising && scale.vmin === 0)) {
+    reading.clipped = rising ? 'atMost' : 'atLeast'
+  }
+  return reading
+}

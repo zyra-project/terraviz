@@ -20,6 +20,7 @@ import {
   probeDatasetValue,
   uvToTexel,
   type LumaSampler,
+  type ProbeReading,
   type TexelUv,
   type ProbeSource,
 } from './datasetProbe'
@@ -163,6 +164,29 @@ describe('probeDatasetValue', () => {
   it('flags the no-data band instead of reporting a number near vmin', () => {
     const sample = fakeSampler(3) // 3/255 < 12/256
     expect(probeDatasetValue(0, 0, fakeVideo(), sample, { colorScale: SCALE })?.noData).toBe(true)
+  })
+
+  it('marks a sample under the transparent band alone as data too faint to draw', () => {
+    // SCALE declares no no-data band, so code 3 is a small real value
+    // the palette leaves undrawn: less than code 12's, the first drawn.
+    const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(3), { colorScale: SCALE })
+    expect(r?.faint).toEqual({ bound: (12 / 255) * 100, side: 'below' })
+    expect(formatProbeReading(r!)).toBe('less than 4.7 mg m-2, too low to show')
+  })
+
+  it('reads the declared no-data band as no data, over the codes the band leaves', () => {
+    const banded: ColorScale = { ...SCALE, dataMinLuma: 12 }
+    const absent = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(3), { colorScale: banded })
+    expect(absent?.faint).toBeUndefined()
+    expect(formatProbeReading(absent!)).toBe('No data')
+    // 243 codes carry the scale, not 255.
+    expect(absent?.quantisationStep).toBeCloseTo(100 / 243, 12)
+  })
+
+  it('says the top of the scale is a floor', () => {
+    const r = probeDatasetValue(0, 0, fakeVideo(), fakeSampler(255), { colorScale: SCALE })
+    expect(r?.clipped).toBe('atLeast')
+    expect(formatProbeReading(r!)).toBe('at least 100 mg m-2')
   })
 
   it('returns null for a dataset that is not data-encoded', () => {
@@ -384,5 +408,42 @@ describe('a reading does not print digits the transport cannot carry', () => {
 
   it('says no data regardless of the step', () => {
     expect(formatProbeReading({ value: 0, noData: true, quantisationStep: STEP })).toBeTruthy()
+  })
+
+  it('rounds the faint band\u2019s bound to the step, as it rounds a value', () => {
+    const shown = formatProbeReading({
+      value: 0, units: 'kg m-2', noData: true, quantisationStep: STEP, faint: { bound: 2.35294e-5, side: 'below' },
+    })
+    expect(shown).toBe('less than 0.000024 kg m-2, too low to show')
+  })
+})
+
+describe('a reading says what its code cannot', () => {
+  const at = (over: Partial<ProbeReading>): ProbeReading => ({ value: 42, units: 'ug m-3', noData: false, quantisationStep: 1, ...over })
+
+  it('says a clipped end is a floor or a ceiling, with its units', () => {
+    expect(formatProbeReading(at({ clipped: 'atLeast' }))).toBe('at least 42 ug m-3')
+    expect(formatProbeReading(at({ clipped: 'atMost', value: -10 }))).toBe('at most -10 ug m-3')
+    expect(formatProbeReading(at({ clipped: 'atLeast', units: undefined }))).toBe('at least 42')
+  })
+
+  it('says data too faint to draw lies beyond the first value drawn, on the side the scale puts it', () => {
+    expect(formatProbeReading(at({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 })))
+      .toBe('less than 4.7 ug m-3, too low to show')
+    expect(formatProbeReading(at({ noData: true, faint: { bound: 95, side: 'above' } }))).toBe('more than 95 ug m-3, too high to show')
+  })
+
+  it('leaves a plain value plain', () => {
+    expect(formatProbeReading(at({}))).toBe('42 ug m-3')
+  })
+
+  it('says the same in symbols for the headset\u2019s line, which cuts past about fourteen characters', () => {
+    const compact = { compact: true }
+    expect(formatProbeReading(at({ value: 100, clipped: 'atLeast' }), compact)).toBe('≥ 100 ug m-3')
+    expect(formatProbeReading(at({ value: -10, clipped: 'atMost' }), compact)).toBe('≤ -10 ug m-3')
+    expect(formatProbeReading(at({ noData: true, faint: { bound: 4.7, side: 'below' }, quantisationStep: 0.1 }), compact)).toBe('< 4.7 ug m-3')
+    expect(formatProbeReading(at({ noData: true, faint: { bound: 95, side: 'above' } }), compact)).toBe('> 95 ug m-3')
+    expect(formatProbeReading(at({}), compact)).toBe('42 ug m-3')
+    expect(formatProbeReading(at({ noData: true }), compact)).toBe('No data')
   })
 })

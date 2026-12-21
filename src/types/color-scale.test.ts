@@ -16,6 +16,8 @@ import {
   isTransparentLuma,
   lumaToValue,
   parseColorScale,
+  quantisationStep,
+  readCode,
   type ColorScale,
 } from './color-scale'
 
@@ -261,5 +263,104 @@ describe('dataMinLuma', () => {
     const mid = BAND + Math.round((255 - BAND) / 2)
     expect(lut[mid * 4]).toBeGreaterThan(130)
     expect(lut[mid * 4]).toBeLessThan(136)
+  })
+})
+
+describe('quantisationStep', () => {
+  it('is one code of the scale, positive whichever way the scale runs', () => {
+    expect(quantisationStep(parseColorScale(VALID) as ColorScale)).toBeCloseTo(100 / 255, 12)
+    expect(quantisationStep(parseColorScale({ ...VALID, vmin: 100, vmax: 0 }) as ColorScale)).toBeCloseTo(100 / 255, 12)
+  })
+
+  it('shares the scale among the codes a no-data band leaves', () => {
+    // Codes 12..255 carry vmin..vmax: 243 steps, not 255, so a step
+    // taken over 255 would let the formatter print a digit too many.
+    expect(quantisationStep(parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale)).toBeCloseTo(100 / 243, 12)
+  })
+})
+
+/**
+ * `readCode` — what one code says beyond its value. The readout words
+ * it, so these pin which codes are absence, which are data too faint to
+ * draw, and which are clipped, since each would otherwise print as a
+ * plain number that looks like a measurement.
+ */
+describe('readCode', () => {
+  const SIGNED = parseColorScale({ ...VALID, vmin: -10, vmax: 30 }) as ColorScale
+
+  it('reads a code inside the scale as its value, with nothing more to say', () => {
+    const r = readCode(128, SIGNED)
+    expect(r.value).toBe(lumaToValue(128, SIGNED))
+    expect(r.noData).toBe(false)
+    expect(r.faint).toBeUndefined()
+    expect(r.clipped).toBeUndefined()
+    expect(r.quantisationStep).toBeCloseTo(40 / 255, 12)
+  })
+
+  it('says the top code is a floor, since the encoder puts every value above vmax there', () => {
+    expect(readCode(255, SIGNED).clipped).toBe('atLeast')
+    expect(readCode(254, SIGNED).clipped).toBeUndefined()
+  })
+
+  it('says the bottom code is a ceiling when vmin is not the quantity\u2019s own floor', () => {
+    expect(readCode(0, SIGNED).clipped).toBe('atMost')
+    expect(readCode(1, SIGNED).clipped).toBeUndefined()
+  })
+
+  it('does not call a vmin of zero on a rising scale "at most"', () => {
+    // An amount cannot go below zero, so code 0 holds zero itself, not
+    // zero and everything under it.
+    expect(readCode(0, parseColorScale(VALID) as ColorScale).clipped).toBeUndefined()
+    expect(readCode(255, parseColorScale(VALID) as ColorScale).clipped).toBe('atLeast')
+  })
+
+  it('turns both ends over on a scale that runs from a higher vmin down', () => {
+    const falling = parseColorScale({ ...VALID, vmin: 30, vmax: -10 }) as ColorScale
+    expect(falling).not.toBeNull()
+    expect(readCode(255, falling)).toMatchObject({ value: -10, clipped: 'atMost' })
+    expect(readCode(0, falling)).toMatchObject({ value: 30, clipped: 'atLeast' })
+    // Zero is only a floor at the low end of a rising scale.
+    const toZero = parseColorScale({ ...VALID, vmin: 100, vmax: 0 }) as ColorScale
+    expect(readCode(255, toZero).clipped).toBe('atMost')
+  })
+
+  it('reads a code under the transparent band alone as data too faint to draw, bounded by the first code drawn', () => {
+    const scale = parseColorScale({ ...VALID, transparentRange: 12 / 256 }) as ColorScale
+    const r = readCode(3, scale)
+    expect(r.noData).toBe(true)
+    // 12/256 hides codes 0..11, so 12 is the first drawn.
+    expect(r.faint).toEqual({ bound: lumaToValue(12, scale), side: 'below' })
+    // Not clipped: it is not drawn as a value at all.
+    expect(r.clipped).toBeUndefined()
+    expect(readCode(12, scale).faint).toBeUndefined()
+    expect(readCode(12, scale).noData).toBe(false)
+  })
+
+  it('bounds the faint band at the code isTransparentLuma first leaves drawn, for any cutoff', () => {
+    // The bound is found by the drawing's own test, so the two agree
+    // whatever the cutoff, a whole code (51/255) or between codes.
+    for (const cutoff of [12 / 256, 0.2, 0.1, 0.3, 1 / 255, 51 / 255, 0.7, 1e-9]) {
+      const scale = parseColorScale({ ...VALID, transparentRange: cutoff }) as ColorScale
+      let first = 0
+      while (isTransparentLuma(first, scale)) first++
+      expect(readCode(0, scale).faint?.bound, `cutoff ${cutoff}`).toBe(lumaToValue(first, scale))
+    }
+  })
+
+  it('puts the faint band above what is drawn on a falling scale', () => {
+    const falling = parseColorScale({ ...VALID, vmin: 100, vmax: 0, transparentRange: 12 / 256 }) as ColorScale
+    expect(readCode(0, falling).faint?.side).toBe('above')
+  })
+
+  it('reads the declared no-data band as absence, not as faint data', () => {
+    const scale = parseColorScale({ ...VALID, vmin: -10, vmax: 30, dataMinLuma: 12, transparentRange: 12 / 256 }) as ColorScale
+    const r = readCode(3, scale)
+    expect(r.noData).toBe(true)
+    expect(r.faint).toBeUndefined()
+    expect(r.quantisationStep).toBeCloseTo(40 / 243, 12)
+    // The first data code holds vmin, and everything under it.
+    expect(readCode(12, scale)).toMatchObject({ value: -10, noData: false, clipped: 'atMost' })
+    const amount = parseColorScale({ ...VALID, dataMinLuma: 12 }) as ColorScale
+    expect(readCode(12, amount).clipped).toBeUndefined()
   })
 })

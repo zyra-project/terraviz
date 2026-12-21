@@ -2304,14 +2304,17 @@ The place reported is the voxel's centre, and the height its level's,
 rounded to the metre before the unit is chosen and given to two decimals
 of a kilometre above one, so a level at 1,250 m is named as itself; the
 level at the ground (one that rounds to 0 m) reads "near the ground",
-unhedged, and a lowest level above it is named by its height. The readout names one
+unhedged, or, for a volume whose layout says the gap under the
+source's lowest real level was held, "near the ground (repeats the
+model's lowest level)"; a lowest level above it is named by its height. The readout names one
 cell, at the point on the line of sight that shows most, which is not
 always the cell that adds most to the pixel over the whole line (the
 review found the two the same in about half of readings on the
 fixture). Which cell that is depends on the drawing: on the fixture at 240 steps, the review found
 58% of readings naming a different cell between opacity ×0.5 and ×2,
-and 33% a different level. The colorbar's caption and the opacity
-control's hint say so. A reading that did not
+and 33% a different level. The strip names each reading as the "most
+visible cell", and the chip's description, the colorbar's caption and
+both controls' hints say which settings move it (4e-2). A reading that did not
 move with the drawing would sometimes name a cell that is not what
 shows; the vertical profile (Phase 5) is the answer to the column.
 `check:volume-parity` holds the readback byte for byte against the
@@ -2321,8 +2324,10 @@ with fourteen deliberate faults between them.
 
 **Not yet, and owed before a volume is published (Phase 4):** (the
 keyboard reading, the strip's room and what Orbit is told are built in
-4e-1, [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-1);
-the rest is 4e-2 and 4e-3)
+4e-1, [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-1),
+and the wording, from saturation to the dependence on the drawing, in
+[4e-2](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-2); the readback that does
+not stall is 4e-3)
 
 - **A keyboard way to read a volume** (WCAG 2.1.1). Today only a
   pointer reads one; Analyze and Orbit's `probe_value` reach a 2D

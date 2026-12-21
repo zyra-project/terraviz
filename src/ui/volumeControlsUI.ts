@@ -102,11 +102,16 @@ const km = (m: number) => formatNumber(m / 1000, { maximumFractionDigits: 1 })
 export interface VolumeHeights {
   bottomM: number
   topM: number
+  /** From a standard atmosphere, so approximate (`heightSource`): the
+   *  chip hedges its span as the strip hedges each height. */
+  approximate?: boolean
 }
 
-export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeights {
+export function volumeHeights(layout: Pick<VolumeLayout, 'levels'> & Partial<Pick<VolumeLayout, 'heightSource'>>): VolumeHeights {
   const lv = layout.levels
-  return { bottomM: lv[0]?.heightM ?? 0, topM: lv[lv.length - 1]?.heightM ?? 0 }
+  const heights: VolumeHeights = { bottomM: lv[0]?.heightM ?? 0, topM: lv[lv.length - 1]?.heightM ?? 0 }
+  if (layout.heightSource === 'standard-atmosphere') heights.approximate = true
+  return heights
 }
 
 /**
@@ -116,7 +121,7 @@ export function volumeHeights(layout: Pick<VolumeLayout, 'levels'>): VolumeHeigh
  * as the 2D readout words one.
  */
 export function formatVolumeReading(
-  pick: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'>,
+  pick: Pick<VolumePick, 'heightM' | 'approximate' | 'nearSurface' | 'reading'>,
   coords: string,
 ): string {
   return t('volume.readout.reading', { coords, level: formatVolumeLevel(pick), value: formatProbeReading(pick.reading) })
@@ -131,14 +136,19 @@ export function formatVolumeReading(
  * apart and a tenth of a kilometre would merge them; above it to two
  * decimals, so a level at 1,250 m is named as itself. A level at the
  * ground (one that rounds to 0 m) reads "near the ground", with no
- * hedge, since the ground's own height is not in doubt; otherwise
+ * hedge, since the ground's own height is not in doubt, and says so when
+ * the pipeline filled the air below the source's lowest real level by
+ * holding that level's value down (`nearSurface: 'held'`): its value is
+ * that level's, from a little higher up (about 10 m for HRRR). Otherwise
  * "about" when the heights came from a standard atmosphere rather than
  * the model's own. A lowest level above the ground is named by its
- * height like any other.
+ * height like any other, and is not marked held: whether it lies in the
+ * gap differs from column to column, which the layout does not record,
+ * so the colorbar's caption says it instead (`renderVolumeBar`).
  */
-export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximate'>): string {
+export function formatVolumeLevel(pick: Pick<VolumePick, 'heightM' | 'approximate' | 'nearSurface'>): string {
   const m = Math.round(pick.heightM)
-  if (m === 0) return t('volume.readout.ground')
+  if (m === 0) return t(pick.nearSurface === 'held' ? 'volume.readout.groundHeld' : 'volume.readout.ground')
   if (m < 1000) {
     return t(pick.approximate ? 'volume.readout.heightMAbout' : 'volume.readout.heightM', { height: formatNumber(m) })
   }
@@ -195,7 +205,7 @@ function spokenCoords(lat: number, lng: number): string {
 export function formatReadout(
   lat: number,
   lng: number,
-  volume: Pick<VolumePick, 'heightM' | 'approximate' | 'reading'> | 'unread' | null | undefined,
+  volume: Pick<VolumePick, 'heightM' | 'approximate' | 'nearSurface' | 'reading'> | 'unread' | null | undefined,
   at: 'pointer' | 'center' | undefined,
   surfaceValue: (lat: number, lng: number) => string | null,
 ): Readout {
@@ -268,8 +278,13 @@ const unliftedOverTerrain = (terrain?: VolumeTerrain): boolean =>
 function chipParts(view: VolumeView, baseDensityPerKm: number, heights: VolumeHeights, terrain: VolumeTerrain | undefined, spoken: boolean) {
   const span = { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) }
   const gain = opacityGain(view, baseDensityPerKm)
+  // Hedged as the strip hedges each height, since a span from a standard
+  // atmosphere is no more exact than the heights it is made of.
+  const key = heights.approximate
+    ? (spoken ? 'volume.chip.heightsAboutSpoken' : 'volume.chip.heightsAbout')
+    : (spoken ? 'volume.chip.heightsSpoken' : 'volume.chip.heights')
   return {
-    heights: spoken ? t('volume.chip.heightsSpoken', span) : t('volume.chip.heights', span),
+    heights: t(key, span),
     // A part of its own, so the chip can wrap before it in a narrow
     // panel, and worded as how the picture is drawn: the data's heights
     // are still above ground.
@@ -406,16 +421,24 @@ export function volumeTerrainNote(view: VolumeView, terrain?: VolumeTerrain): st
 }
 
 /** The chip's description: what the factor applies to, in words, with
- *  the datum the visible text leaves out for room, and over 3D terrain
- *  the terrain's factor and what the two do together. */
+ *  the datum the visible text leaves out for room, and that the heights
+ *  are approximate where they came from a standard atmosphere; over 3D
+ *  terrain the terrain's factor and what the two do together; then that
+ *  pointing reads one cell, which these settings can change. The chip
+ *  is the one disclosure on screen whenever a volume is, legend or no
+ *  legend, so it says what a reading is as well as what the picture is. */
 export function volumeChipDescription(view: VolumeView, heights: VolumeHeights, terrain?: VolumeTerrain): string {
-  const main = plural(
+  let main = plural(
     view.exaggeration,
     { one: 'volume.chip.description.one', other: 'volume.chip.description.other' },
     { factor: factor(view.exaggeration), bottom: km(heights.bottomM), top: km(heights.topM) },
   )
+  if (heights.approximate) {
+    main = t('volume.chip.description.withApproximate', { heights: main, approximate: t('volume.chip.description.approximate') })
+  }
   const note = volumeTerrainNote(view, terrain)
-  return note === null ? main : t('volume.chip.description.withTerrain', { heights: main, terrain: note })
+  const description = note === null ? main : t('volume.chip.description.withTerrain', { heights: main, terrain: note })
+  return t('volume.chip.description.withReading', { description, reading: t('volume.chip.description.reading') })
 }
 
 export interface VolumeChipOptions {
@@ -465,14 +488,19 @@ export function renderVolumeChip(options: VolumeChipOptions): HTMLElement {
  * One colorbar under the chip, named on screen, since the volume's and a
  * surface dataset's can stack there. The volume's is captioned: a pixel
  * blends the colours along its line of sight and the ground behind, so
- * it cannot be read against the bar as a 2D one can. The name sits
- * outside the bar so a bar that is a button keeps its own name.
+ * it cannot be read against the bar as a 2D one can; and, for a volume
+ * whose air below the source's lowest real level was filled by holding
+ * that level down (`nearSurface: 'held'`), that its lowest levels can
+ * repeat one value, which the strip says only of the level at the
+ * ground. The name sits outside the bar so a bar that is a button keeps
+ * its own name.
  */
 export function renderVolumeBar(
   kind: 'volume' | 'surface',
   title: string,
   colorbar: HTMLElement,
   extinction: VolumeExtinction = 'value',
+  nearSurface?: VolumeLayout['nearSurface'],
 ): HTMLElement {
   const wrap = document.createElement('div')
   wrap.className = 'panel-volume-bar'
@@ -486,6 +514,7 @@ export function renderVolumeBar(
     for (const text of [
       extinction === 'palette' ? t('volume.colorbar.opacityPalette') : t('volume.colorbar.opacityValue'),
       t('volume.colorbar.blends'),
+      ...(nearSurface === 'held' ? [t('volume.colorbar.held')] : []),
     ]) {
       const note = document.createElement('p')
       note.className = 'panel-volume-bar-caption'
