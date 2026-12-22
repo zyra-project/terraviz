@@ -280,6 +280,10 @@ interface ArmedVolume {
   settles: number
 }
 
+/** How a dataset load ended: on its globe, with an error the banner
+ *  gives, or because nobody was waiting for it any more. */
+type LoadOutcome = 'loaded' | 'failed' | 'superseded'
+
 interface PanelState {
   dataset: Dataset | null
   hlsService: HLSService | null
@@ -1674,11 +1678,15 @@ class InteractiveSphere {
     refreshBrowseNewSinceBadge(datasets)
   }
 
-  /** Load a dataset by ID onto the globe, tearing down any previous video stream first. Uses a generation counter to safely ignore superseded loads. */
+  /**
+   * Load a dataset by ID onto the globe, tearing down any previous video
+   * stream first. Safely ignores a superseded load. Says how it ended: the
+   * error banner cannot, since another globe's load can put one up.
+   */
   private async loadDataset(
     datasetId: string,
     trigger: import('./types').LoadTrigger = 'default',
-  ): Promise<void> {
+  ): Promise<LoadOutcome> {
     const gen = this.loadGeneration
     // Pinned, as `displayDataset` pins its own: another globe can be made
     // the active one while this load runs, and a failure here must not
@@ -1716,10 +1724,11 @@ class InteractiveSphere {
       await this.displayDataset(datasetId, gen, isWanted, trigger, loadStartWall)
       if (gen !== this.loadGeneration) {
         logger.debug('[App] loadDataset superseded:', datasetId)
-        return
+        return 'superseded'
       }
       this.showHomeButton()
       logger.debug('[App] loadDataset complete:', datasetId)
+      return 'loaded'
     } catch (error) {
       // displayDataset clears its own loading overlay via a
       // try/finally scoped to the slot it pinned at entry, so we
@@ -1734,7 +1743,7 @@ class InteractiveSphere {
       // without replacing it.
       if (!isWanted() || error instanceof LoadSupersededError) {
         logger.debug('[App] loadDataset superseded (error ignored):', datasetId)
-        return
+        return 'superseded'
       }
       logger.debug('[App] loadDataset failed:', datasetId, error)
       // Clean up any partially-created resources from the failed load
@@ -1745,6 +1754,7 @@ class InteractiveSphere {
           : error instanceof Error ? error.message : 'Failed to load dataset',
         () => { void this.retryDataset(datasetId, slot, trigger) },
       )
+      return 'failed'
     }
   }
 
@@ -1855,7 +1865,6 @@ class InteractiveSphere {
 
     try {
       if (dataset.format === 'tour/json') {
-        this.tourIsStandalone = true
         // The node-catalog source surfaces the actual tour-fetch
         // URL on `tourJsonUrl`; the manifest endpoint at
         // `dataLink` 415s tour formats. Legacy SOS catalog
@@ -1863,11 +1872,18 @@ class InteractiveSphere {
         // `dataLink` (which on those rows is the direct
         // CloudFront URL).
         const tourUrl = dataset.tourJsonUrl ?? dataset.dataLink
-        await this.startTour(tourUrl, gen, null, {
-          tourId: dataset.id,
-          tourTitle: dataset.title,
-          source: triggerToTourSource(trigger),
-        })
+        try {
+          await this.startTour(tourUrl, gen, null, {
+            tourId: dataset.id,
+            tourTitle: dataset.title,
+            source: triggerToTourSource(trigger),
+          }, true)
+        } catch (err) {
+          // A tour is for the whole page, so a load on any globe since
+          // has replaced it, and its failure is nobody's news.
+          if (gen !== this.loadGeneration) throw new LoadSupersededError()
+          throw err
+        }
         return
       } else if (dataService.isImageDataset(dataset)) {
         const img = await loadImageDataset(
@@ -1898,8 +1914,13 @@ class InteractiveSphere {
         // For another globe's video too, which this one then follows.
         this.attachPrimaryVideoSync()
         if (isPrimary()) this.doStartPlaybackLoop()
-        // A dataset that starts its own tour gives the camera to the tour.
-        this.armDatasetVolume(targetSlot, dataset, { frame: !dataset.runTourOnLoad, settles: settlesAtStart })
+        // A dataset that starts its own tour gives the camera to the tour,
+        // and one that is no longer on the active globe leaves the view,
+        // which the globes share, to the one that is.
+        this.armDatasetVolume(targetSlot, dataset, {
+          frame: isPrimary() && !dataset.runTourOnLoad,
+          settles: settlesAtStart,
+        })
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'hls', Date.now() - loadStartWall)
       } else {
         throw new Error(`Unsupported format: ${dataset.format}`)
@@ -2173,12 +2194,16 @@ class InteractiveSphere {
    *   `worldIndex: 1` convention ("the current globe") is treated
    *   as "the anchored globe." Passed by the `runTourOnLoad` flow
    *   so a chained tour can't clobber another panel's dataset.
+   * @param standalone  Whether the tour is what was opened, so that its
+   *   end goes home. Recorded only as the tour starts: one abandoned
+   *   while it was being fetched must not send the next one home.
    */
   private async startTour(
     dataLink: string,
     gen: number,
     anchorSlot: number | null = null,
     meta?: TourTelemetryMeta,
+    standalone = false,
   ): Promise<void> {
     // Stop any previous tour
     this.stopTour()
@@ -2193,6 +2218,7 @@ class InteractiveSphere {
     // This handles redirects and ensures relative URLs work even when dataLink
     // is a relative path (e.g. /assets/test-tour.json).
     const tourBaseUrl = resp.url || new URL(dataLink, window.location.href).toString()
+    this.tourIsStandalone = standalone
     this.runTourFromFile(tourFile, tourBaseUrl, anchorSlot, meta)
   }
 
@@ -3212,12 +3238,15 @@ class InteractiveSphere {
     const gen = ++this.loadGeneration
     const title = dataService.getDatasetById(datasetId)?.title
     this.announce(title ? t('viewport.panel.loadingDataset', { title }) : t('viewport.panel.loading'))
+    // Another globe's load may have the loading screen up, with the banner
+    // over it, and it stops short of taking it down now.
+    this.takeDownLoadingScreen()
     // The button is about to go, and focus with it: to the globe while
     // the dataset loads, then to its controls, or back to the button.
     this.focusGlobe()
-    await this.loadDataset(datasetId, trigger)
-    if (gen !== this.loadGeneration) return
-    const failed = this.appState.error !== null
+    const outcome = await this.loadDataset(datasetId, trigger)
+    if (gen !== this.loadGeneration || outcome === 'superseded') return
+    const failed = outcome === 'failed'
     if (!failed && title) this.announce(t('viewport.panel.loadedDataset', { title }))
     // Only for someone who stayed: a load can take half a minute, and by
     // then they may be typing to Orbit.
@@ -3780,14 +3809,6 @@ class InteractiveSphere {
    */
   playInlineTour(tourFile: TourFile): void {
     this.stopTour()
-    // Defensive — `stopTour` only clears `tourIsStandalone` when
-    // `this.tourEngine` is non-null. If a `playTour` is mid-fetch
-    // (engine not yet created), the flag from that call would
-    // leak into the preview and trip the goHome branch in
-    // `endTour`. `abandonLoads` below supersedes the
-    // in-flight fetch, but we still need to clear the flag the
-    // bumped fetch already set. Copilot discussion_r3293611214.
-    this.tourIsStandalone = false
     this.abandonLoads()
     this.runTourFromFile(tourFile, window.location.href)
   }
@@ -3969,7 +3990,7 @@ class InteractiveSphere {
     this.announce('Loading dataset\u2026')
     this.showLoadingScreen('Loading dataset\u2026', 20)
     this.writeDatasetUrl(id, 'push')
-    await this.loadDataset(id, 'browse')
+    const outcome = await this.loadDataset(id, 'browse')
     if (gen !== this.loadGeneration) {
       logger.debug('[App] selectDatasetFromChat superseded:', id, 'gen:', gen, 'current:', this.loadGeneration)
       return
@@ -3979,7 +4000,7 @@ class InteractiveSphere {
     const dataset = this.appState.currentDataset
     if (dataset) {
       // The error banner has already said that a failed load failed.
-      if (!this.appState.error) this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
+      if (outcome === 'loaded') this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
       // Flush deferred globe-control actions (fly-to, set-time) now that the dataset is loaded
@@ -5183,20 +5204,20 @@ class InteractiveSphere {
     // visitor is now looking at.
     document.body.classList.remove('catalog-empty')
     if (inCatalogMode) setActiveCatalogTab('sphere')
-    await this.loadDataset(id, 'orbit')
+    const outcome = await this.loadDataset(id, 'orbit')
     if (gen !== this.loadGeneration) return // a newer load superseded this one
     this.setLoading(false)
     showChatTrigger()
     const dataset = this.appState.currentDataset
     // The error banner has already said that a failed load failed, and
     // moving focus would cut it short.
-    const failed = this.appState.error !== null
+    const loaded = outcome === 'loaded'
     if (dataset) {
-      if (!failed) this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
+      if (loaded) this.announce(t('viewport.panel.loadedDataset', { title: dataset.title }))
       notifyDatasetChanged(dataset)
       setHelpActiveDataset(dataset.id)
     }
-    if (!failed) this.focusLoadedDataset()
+    if (loaded) this.focusLoadedDataset()
   }
 
   /** Move focus to a dataset that has just loaded: its transport, or its
@@ -5243,6 +5264,12 @@ class InteractiveSphere {
     this.setLoadingStatus(message, progress)
   }
 
+  /** Take the loading screen down, if one is up, for a load that will not
+   *  come back to do it. */
+  private takeDownLoadingScreen(): void {
+    if (document.getElementById('loading-screen')?.style.display !== 'none') this.setLoading(false)
+  }
+
   /** Show the home navigation button. */
   private showHomeButton(): void {
     document.getElementById('home-btn')?.classList.remove('hidden')
@@ -5259,12 +5286,9 @@ class InteractiveSphere {
     // put its error over it. Whoever started it returns early now, so a
     // loading screen it had up is taken down here.
     this.abandonLoads()
-    if (document.getElementById('loading-screen')?.style.display !== 'none') this.setLoading(false)
+    this.takeDownLoadingScreen()
     this.clearError()
     this.stopTour()
-    // `stopTour` leaves this set when the tour was still being fetched,
-    // and the next tour to end would go home for it.
-    this.tourIsStandalone = false
     // Emit layer_unloaded for every panel that currently has a
     // dataset so dwell_ms can be accounted for. Runs before
     // unloadAllPanels() so panelStates[*].dataset is still populated.
@@ -5332,8 +5356,7 @@ class InteractiveSphere {
    */
   async playTour(url: string): Promise<void> {
     this.abandonLoads()
-    this.tourIsStandalone = true
-    await this.startTour(url, this.loadGeneration)
+    await this.startTour(url, this.loadGeneration, null, undefined, true)
   }
 
   /**

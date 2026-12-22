@@ -619,7 +619,12 @@ export class HLSService {
             logger.warn('[HLS] Fatal error:', data.type, data.details)
             this.reportTelemetry(new Error(`${data.type}: ${data.details}`))
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              if (networkRecoveries < MAX_RECOVERIES) {
+              const status = data.response?.code ?? 0
+              if (!settled && status >= 400 && status < 500) {
+                // The answer about this manifest, and hls.js does not ask
+                // twice for one either; the caller may have an MP4 to try.
+                fail(data.type, data.details, new Error(`HLS manifest error: ${status}`))
+              } else if (networkRecoveries < MAX_RECOVERIES) {
                 networkRecoveries++
                 if (settled) {
                   this.hls?.startLoad()

@@ -621,10 +621,10 @@ system is only on `session_start`, which a deep-linked load holds back
 until it ends, so a visitor who leaves during the wait can send these
 rows without one. In Research an `error_detail` follows.
 
-From the same release a manifest that will not load is asked for up to
-four times, so it sends up to three `hls` rows (`networkError:
-manifestLoadError`), or `stream` rows from the output page, where it sent
-one.
+From the same release a manifest that will not load, other than for a 4xx
+answer, is asked for up to four times, so it sends up to three `hls` rows
+(`networkError: manifestLoadError`), or `stream` rows from the output
+page, where it sent one.
 
 ### `output_added` / `output_removed` / `output_failure` (Tier A)
 

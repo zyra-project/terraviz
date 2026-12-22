@@ -1178,6 +1178,16 @@ describe('HLSService: how far a load has got', () => {
       expect(hls.startLoad).not.toHaveBeenCalled()
     })
 
+    it('takes a 4xx for an answer, so that the caller\'s MP4 is not kept waiting', async () => {
+      const svc = new HLSService({ reportError: () => {} })
+      const failed = expect(svc.loadStream('https://example.com/s.m3u8', document.createElement('video')))
+        .rejects.toThrow('HLS manifest error: 404')
+      hlsMock.fire('hlsError', { fatal: true, type: 'networkError', details: 'manifestLoadError', response: { code: 404 } })
+      await failed
+      vi.advanceTimersByTime(10_000)
+      expect(hlsMock.instance!.loadSource).toHaveBeenCalledTimes(1)
+    })
+
     it('asks for nothing once the player has gone, or moved to a file', () => {
       for (const leave of [
         (svc: HLSService) => svc.destroy(),

@@ -18,7 +18,9 @@ import { VideoWaitError } from './utils/mediaReadiness'
 vi.mock('./services/dataService', () => ({
   dataService: {
     fetchDatasets: vi.fn().mockResolvedValue([]),
-    getDatasetById: (id: string) => ({ id, title: `Title ${id}` }),
+    getDatasetById: (id: string) => ({
+      id, title: `Title ${id}`, ...(id === 'tour' && { format: 'tour/json', dataLink: '/tour.json' }),
+    }),
     isImageDataset: () => false,
     isVideoDataset: () => true,
   },
@@ -220,6 +222,21 @@ describe('a load on its way to a globe', () => {
     expect(app.doStartPlaybackLoop).not.toHaveBeenCalled()
   })
 
+  // The tour's file, not a dataset in it.
+  it('is a tour nobody is waiting for once another globe loads something', async () => {
+    let answer = (_: Response): void => {}
+    vi.stubGlobal('fetch', () => new Promise<Response>(r => { answer = r }))
+    const opening = app.loadDataset('tour')
+    primary = 1
+    app.loadGeneration++
+    void app.loadDataset('B')
+    answer(new Response('', { status: 404 }))
+    await opening
+    expect(bannerUp()).toBe(false)
+    // Or the next tour to end would go home for this one.
+    expect(app.tourIsStandalone).toBe(false)
+  })
+
   it('leaves no "Loading…" on the globe when a tour\'s dataset fails', async () => {
     const step = app.loadDatasetForTour('A')
     expect(overlays).toEqual(new Set([0]))
@@ -303,6 +320,63 @@ describe('"Try again"', () => {
     // Said after the load and just before focus would move.
     await until(() => spoken.mock.calls.some(([m]) => m === 'Loaded dataset: Title A'), 'the announcement')
     expect(document.activeElement).toBe($('elsewhere'))
+  })
+})
+
+describe('two globes loading at once', () => {
+  /** Globe 1 tries A again, and globe 2 opens B from the catalog. Each
+   *  gets its own load, since the test settles them in turn. */
+  async function retryThenBrowse(): Promise<{ again: typeof load; browsed: typeof load; browsing: Promise<void> }> {
+    const failing = app.loadDataset('A')
+    load.reject(new VideoWaitError('slow'))
+    await failing
+    $('error-retry').click()
+    const again = load
+    primary = 1
+    app.appState.currentDataset = { id: 'B', title: 'Title B' }
+    const browsing = app.selectDatasetFromBrowse('B')
+    return { again, browsed: load, browsing }
+  }
+  const covered = (): boolean => $('loading-screen').style.display !== 'none'
+
+  it('opens a dataset on one while a failure on the other is on screen', async () => {
+    const spoken = vi.spyOn(app, 'announce')
+    const { again, browsed, browsing } = await retryThenBrowse()
+    again.reject(new VideoWaitError('slow'))
+    await until(bannerUp, 'the banner for the first globe')
+    browsed.resolve()
+    await browsing
+    expect(spoken.mock.calls.flat()).toContain('Loaded dataset: Title B')
+  })
+
+  // The banner is above the loading screen, so its button can be pressed
+  // with another globe's load still under it.
+  it('takes the loading screen down for a retry pressed over it', async () => {
+    // Fades by a transition jsdom never ends.
+    const takenDown = vi.spyOn(app, 'setLoading')
+    const { again } = await retryThenBrowse()
+    expect(covered()).toBe(true)
+    again.reject(new VideoWaitError('slow'))
+    await until(bannerUp, 'the banner for the first globe')
+    expect(takenDown).not.toHaveBeenCalled()
+    $('error-retry').click()
+    expect(takenDown).toHaveBeenCalledWith(false)
+  })
+
+  it('says nothing for a retry that a playlist\'s next entry replaced', async () => {
+    const failing = app.loadDataset('A')
+    load.reject(new VideoWaitError('slow'))
+    await failing
+    const spoken = vi.spyOn(app, 'announce')
+    const retried = vi.spyOn(app, 'loadDataset')
+    $('error-retry').click()
+    const again = load
+    void app.loadDataset('B')
+    again.reject(new Error('gone'))
+    await retried.mock.results[0].value
+    await Promise.resolve()
+    expect(spoken.mock.calls.flat()).toEqual(['Loading Title A…'])
+    expect(bannerUp()).toBe(false)
   })
 })
 
