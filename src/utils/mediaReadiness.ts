@@ -26,6 +26,14 @@
 export const VIDEO_LOAD_TIMEOUT_MS = 20000
 
 /**
+ * How far from its end a playing video is taken to have reached it: the
+ * playback loop (`playbackController`) pauses there before it seeks to
+ * the start and plays again, and fast-forward seeks there. Shared so a
+ * published volume's atlas (`volumeStream`) can tell that pause.
+ */
+export const VIDEO_END_THRESHOLD = 0.05
+
+/**
  * Wait until `video` holds a frame the texture path can upload.
  *
  * The obvious shape — listen for `canplay`, time out — **deadlocks on

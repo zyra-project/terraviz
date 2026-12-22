@@ -12,13 +12,12 @@ import type { AppState, Dataset } from '../types'
 import { logger } from '../utils/logger'
 import { proxyCaptionUrl } from '../utils/captionProxy'
 import { t } from '../i18n'
-import { playableStart } from '../utils/mediaReadiness'
+import { playableStart, VIDEO_END_THRESHOLD } from '../utils/mediaReadiness'
 import { reportError } from '../analytics'
 import { updateMapControlsPosition } from './mapControlsUI'
 
 // --- Playback constants ---
 const LOOP_RESTART_DELAY_MS = 2000
-const VIDEO_END_THRESHOLD = 0.05
 const SCRUBBER_MAX = 1000
 const DEFAULT_FRAME_STEP = 1 / 30
 
