@@ -189,10 +189,19 @@ function readVrProbe(
   volume: VrVolumePicker | null,
   keepReading: boolean,
   onVolumePick?: (ms: number) => void,
+  readsLanded = false,
 ): VrProbe {
   // At once when a volume comes or goes, so its bar is never drawn
-  // empty, nor kept on the last one's reading, until the next tick.
-  if (vrProbeLastAt >= 0 && now - vrProbeLastAt < VR_PROBE_INTERVAL_MS && (volume !== null) === vrProbeHadVolume) {
+  // empty, nor kept on the last one's reading, until the next tick; and
+  // when the volume's reads have landed (Phase 4e-3), so a reading that
+  // waited on the GPU shows the frame it is back rather than up to a
+  // tick later.
+  if (
+    !readsLanded &&
+    vrProbeLastAt >= 0 &&
+    now - vrProbeLastAt < VR_PROBE_INTERVAL_MS &&
+    (volume !== null) === vrProbeHadVolume
+  ) {
     return vrProbeLast
   }
   vrProbeLastAt = now
@@ -1694,6 +1703,7 @@ export async function enterImmersive(mode: VrMode, ctx: VrSessionContext): Promi
       volumeShown ? volume : null,
       active.hud.volumeReadingAimed(),
       frameStats ? (ms) => frameStats?.notePick(ms) : undefined,
+      volumeShown && volume ? volume.readsLanded : false,
     )
 
     // HUD reflects the latest app state every frame. setState is

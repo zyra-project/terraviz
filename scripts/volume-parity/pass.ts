@@ -317,7 +317,7 @@ async function runAll(page: Page, code: string): Promise<PassResult[]> {
     }
     results.push(
       await page.evaluate(
-        j => (globalThis as unknown as { VolumePassCheck: { runPassCase(x: unknown): PassResult } }).VolumePassCheck.runPassCase(j),
+        j => (globalThis as unknown as { VolumePassCheck: { runPassCase(x: unknown): Promise<PassResult> } }).VolumePassCheck.runPassCase(j),
         job,
       ),
     )

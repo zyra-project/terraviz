@@ -220,6 +220,18 @@ const VOLUME_PICK_MAX_STEPS = 4096
 export type VolumeReadout = VolumePick | 'unread' | null
 
 /**
+ * A readout, or `'pending'` while the texels it needs are still on
+ * their way from the GPU (`VolumeAtlas.requestShown`, Phase 4e-3): ask
+ * again once they land (`VolumePass.collectReads`). The owner keeps what
+ * it showed until then, a frame or two.
+ */
+export type VolumeReadoutResult = VolumeReadout | 'pending'
+
+/** What the readout's march reads texels through: `VolumeAtlas.readShown`
+ *  or `requestShown`, by the footprint's rectangles a layer. */
+export type VolumeTexelRead = (rects: TexelRect[][]) => VolumeTexels | 'pending' | null
+
+/**
  * How many samples the readout's march takes: never fewer than the
  * picture's, and enough that, on a ray from the top of the column to the
  * ground, a step is at most half the closest two levels' spacing in
@@ -251,11 +263,12 @@ export function volumePickSteps(layout: VolumeLayout, viewSteps: number, liftM =
  * (`docs/VOLUMETRIC_DATA_PLAN.md` Part 6): the march's TypeScript mirror
  * run for that pixel's ray, at the middle of each of `volumePickSteps`
  * steps, over what `marchFootprint` says it reads, fetched by `read`
- * (`VolumeAtlas.readShown`). The sample that contributed most names the
- * voxel, and the voxel's exact code is the reading (`readVoxel`). A
+ * (`VolumeAtlas.requestShown`). The sample that contributed most names
+ * the voxel, and the voxel's exact code is the reading (`readVoxel`). A
  * read that returns nothing is `'unread'`: the caller asks only while a
- * volume is drawn. `maxTexels` is the cap, `VOLUME_PICK_MAX_TEXELS`
- * but in tests, held to each read. Pure, but for `read`.
+ * volume is drawn. A read still on its way is `'pending'`. `maxTexels`
+ * is the cap, `VOLUME_PICK_MAX_TEXELS` but in tests, held to each read.
+ * Pure, but for `read`.
  *
  * Over a lifted floor it reads twice: first the surface tile along the
  * ray (`floorFootprint`), since which levels a sample reads, and where
@@ -270,8 +283,26 @@ export function pickVolumeRay(
   volume: Omit<MarchVolume, 'texels'>,
   view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
   read: (rects: TexelRect[][]) => VolumeTexels | null,
+  maxTexels?: number,
+): VolumeReadout
+export function pickVolumeRay(
+  rays: PixelRays,
+  ndcX: number,
+  ndcY: number,
+  volume: Omit<MarchVolume, 'texels'>,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
+  read: VolumeTexelRead,
+  maxTexels?: number,
+): VolumeReadoutResult
+export function pickVolumeRay(
+  rays: PixelRays,
+  ndcX: number,
+  ndcY: number,
+  volume: Omit<MarchVolume, 'texels'>,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
+  read: VolumeTexelRead,
   maxTexels = VOLUME_PICK_MAX_TEXELS,
-): VolumeReadout {
+): VolumeReadoutResult {
   // Outside the frame was never drawn: a touch that left the canvas
   // still reports a point.
   if (!(Math.abs(ndcX) <= 1) || !(Math.abs(ndcY) <= 1)) return null
@@ -293,8 +324,24 @@ export function pickVolumeAlong(
   volume: Omit<MarchVolume, 'texels'>,
   view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
   read: (rects: TexelRect[][]) => VolumeTexels | null,
+  maxTexels?: number,
+): VolumeReadout
+export function pickVolumeAlong(
+  originMl: Vec3,
+  directionMl: Vec3,
+  volume: Omit<MarchVolume, 'texels'>,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
+  read: VolumeTexelRead,
+  maxTexels?: number,
+): VolumeReadoutResult
+export function pickVolumeAlong(
+  originMl: Vec3,
+  directionMl: Vec3,
+  volume: Omit<MarchVolume, 'texels'>,
+  view: VolumeView & Pick<MarchOptions, 'terrainExaggeration'>,
+  read: VolumeTexelRead,
   maxTexels = VOLUME_PICK_MAX_TEXELS,
-): VolumeReadout {
+): VolumeReadoutResult {
   if (!originMl.every(Number.isFinite) || !directionMl.every(Number.isFinite)) return null
   if (Math.hypot(...directionMl) === 0) return null
   const at = (v: Vec3) => ({ x: v[0], y: v[1], z: v[2] })
@@ -306,24 +353,31 @@ export function pickVolumeAlong(
   const opts = { ...view, steps: volumePickSteps(layout, view.steps, liftM), jitter: 0.5 }
   const widen = { margin: VOLUME_READ_MARGIN, width: layout.tile.width, height: layout.tile.height }
   /** Read `rects`: `null` for nothing to read, `'unread'` past the cap
-   *  (counted over `counted`) or for a read that failed. */
-  const readAll = (rects: TexelRect[][], counted = rects): VolumeTexels | 'unread' | null => {
+   *  (counted over `counted`) or for a read that failed, `'pending'`
+   *  while it is on its way. */
+  const readAll = (rects: TexelRect[][], counted = rects): VolumeTexels | 'unread' | 'pending' | null => {
     if (footprintTexelCount(rects) === 0) return null
     if (footprintTexelCount(counted, widen) > maxTexels) return 'unread'
     return read(rects) ?? 'unread'
   }
   let floor: VolumeTexels | undefined
+  let floorRects: TexelRect[][] | undefined
   if (lift) {
-    const got = readAll(floorFootprint(origin, direction, volume, opts))
-    if (got === null || got === 'unread') return got
+    floorRects = floorFootprint(origin, direction, volume, opts)
+    const got = readAll(floorRects)
+    if (got === null || got === 'unread' || got === 'pending') return got
     floor = got
   }
   const rects = marchFootprint(origin, direction, { ...volume, texels: floor }, opts)
-  // The ground it asks for again lies inside what the first read took.
+  // The ground it asks for again lies inside what the first read took,
+  // so it is not counted against the cap. All of that ground is asked
+  // for again, already read and so at no cost, so the atlas keeps it for
+  // the next pick rather than trimming what this read does not name.
   const surface = surfaceLayer(layout)
   const levels = floor && surface !== null ? rects.map((runs, k) => (k === surface ? [] : runs)) : rects
-  const texels = readAll(rects, levels)
-  if (texels === null || texels === 'unread') return texels
+  const asked = floorRects ? rects.map((runs, k) => [...floorRects[k], ...runs]) : rects
+  const texels = readAll(asked, levels)
+  if (texels === null || texels === 'unread' || texels === 'pending') return texels
   const full = { ...volume, texels }
   const r = marchRay(origin, direction, full, opts)
   if (!r.pick || r.alpha < VOLUME_PICK_MIN_ALPHA) return null
@@ -686,11 +740,12 @@ export class VolumePass {
   /**
    * The readout at normalised device coordinates `(ndcX, ndcY)` of the
    * frame last drawn (`pickVolumeRay`), read back from the timestep shown
-   * (`VolumeAtlas.readShown`), which is at most a frame newer than the
-   * picture. `null` where nothing is drawn. Each rectangle the ray needs
-   * anew costs one `readPixels`.
+   * (`VolumeAtlas.requestShown`), which is at most a frame newer than the
+   * picture. `null` where nothing is drawn. Texels the ray needs anew
+   * are read without waiting for the GPU: `'pending'` until they land
+   * (`collectReads`), a frame or two later, and then asked for again.
    */
-  pick(ndcX: number, ndcY: number): VolumeReadout {
+  pick(ndcX: number, ndcY: number): VolumeReadoutResult {
     return this.pickWith((volume, rays, view, read) => pickVolumeRay(rays, ndcX, ndcY, volume, view, read))
   }
 
@@ -698,9 +753,10 @@ export class VolumePass {
    * The readout along a ray from `origin` toward `direction` in
    * MapLibre's globe frame (`pickVolumeAlong`), by the view the last
    * frame was drawn with: the VR controller's ray (Phase 3d), which is
-   * no eye's pixel. `null` where nothing is drawn, as `pick`.
+   * no eye's pixel. `null` where nothing is drawn, and `'pending'`, as
+   * `pick`.
    */
-  pickAlong(origin: Vec3, direction: Vec3): VolumeReadout {
+  pickAlong(origin: Vec3, direction: Vec3): VolumeReadoutResult {
     return this.pickWith((volume, _rays, view, read) => pickVolumeAlong(origin, direction, volume, view, read))
   }
 
@@ -712,16 +768,37 @@ export class VolumePass {
       volume: Omit<MarchVolume, 'texels'>,
       rays: PixelRays,
       view: DrawnFrame['view'],
-      read: (rects: TexelRect[][]) => VolumeTexels | null,
-    ) => VolumeReadout,
-  ): VolumeReadout {
+      read: VolumeTexelRead,
+    ) => VolumeReadoutResult,
+  ): VolumeReadoutResult {
     const { atlas, spec, drawn, lutBytes, levelLutValues: levelLut } = this
     if (!atlas || !spec || !drawn || !lutBytes || !levelLut || this.failed) return null
     // A lost context shows nothing; on a live one a read that fails is a
     // volume on screen the readout could not read.
     if (this.gl.isContextLost()) return null
     const volume = { layout: spec.layout, scale: spec.scale, lut: lutBytes, levelLut }
-    return readout(volume, drawn.rays, drawn.view, (rects) => atlas.readShown(rects))
+    const result = readout(volume, drawn.rays, drawn.view, (rects) => atlas.requestShown(rects))
+    // A pick answered ends the atlas's run of reads that landed on a
+    // timestep gone, and any read now it started for this pick.
+    if (result !== 'pending') atlas.readoutAnswered()
+    return result
+  }
+
+  /**
+   * Land the texels `pick` and `pickAlong` asked for whose reads are done
+   * (`VolumeAtlas.collectReads`); `true` when any batch is done with,
+   * landed or dropped, so the owner asks again for what came back
+   * `'pending'`. Call once a frame while `readsPending`, from an
+   * animation frame. On a lost context the atlas lets go of its reads,
+   * which the context took with it, so they stop being pending.
+   */
+  collectReads(): boolean {
+    return this.atlas?.collectReads() ?? false
+  }
+
+  /** Reads on their way: the owner polls `collectReads` until they land. */
+  get readsPending(): boolean {
+    return this.atlas?.readsPending ?? false
   }
 
   private release(): void {

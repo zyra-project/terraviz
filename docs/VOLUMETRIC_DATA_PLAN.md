@@ -2121,10 +2121,11 @@ marches at full resolution on the same GPU as the headset's frames.
   to weigh on the Quest: the readout runs at 10 Hz, so a dot placed
   from it would trail the ray.
 - **Cost.** A cell along a ray is a few hundred samples on the CPU;
-  each rectangle of texels the ray needs anew is a synchronous
-  `readPixels` on three's context inside the frame, kept until another
-  timestep is shown, as on the flat globe (Part 6, "a readback that
-  does not stall a playing volume", still owed). `?vrStats` now shows
+  each rectangle of texels the ray needs anew is read on three's
+  context into a pixel buffer behind a fence and copied out by the next
+  frame's `march`, kept until another timestep is shown, as on the flat
+  globe (Part 6, "a readback that does not stall a playing volume",
+  built in Phase 4e-3). `?vrStats` now shows
   the readout's wall-clock time, median and longest of the last 20, so
   the Quest pass can see whether a sweep across the smoke costs frames.
 - **Telemetry:** none added; the readout emits nothing in 2D or VR.
@@ -2331,7 +2332,8 @@ keyboard reading, the strip's room and what Orbit is told are built in
 4e-1, [`VOLUMETRIC_PHASE4_PLAN.md`](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-1),
 and the wording, from saturation to the dependence on the drawing, in
 [4e-2](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-2); the readback that does
-not stall is 4e-3)
+not stall in [4e-3](VOLUMETRIC_PHASE4_PLAN.md#as-built-4e-3), its
+measurement on a device still owed)
 
 - **A keyboard way to read a volume** (WCAG 2.1.1). Today only a
   pointer reads one; Analyze and Orbit's `probe_value` reach a 2D
@@ -2339,12 +2341,12 @@ not stall is 4e-3)
   smallest fix reads the centre of the canvas after a keyboard move and
   announces it once through the page's announcer.
 - **A readback that does not stall a playing volume.** Each new
-  rectangle is a synchronous `readPixels` on MapLibre's own context,
+  rectangle was a synchronous `readPixels` on MapLibre's own context,
   which waits for the globe's frame to finish, and with `F = 1` the
-  cache empties on every frame of playback. Reading one frame late
-  through a pixel buffer and a fence, or once per animation frame from
-  the last pointer position, is the fix; measured on a native atlas
-  first.
+  cache empties on every frame of playback. Built in 4e-3: read a frame
+  or two late through pixel buffers and a fence (`requestShown`,
+  `collectReads`), the strip keeping what it showed meanwhile; the
+  measurement on a native atlas is still owed.
 - **The strip's room.** A volume reading is about half as long again as
   a 2D one, and from 600 to 757 px wide it covers the data's time
   label; with `dir="rtl"` the strip already does at every width

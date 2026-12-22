@@ -22,6 +22,7 @@ const earthLayer = vi.hoisted(() => ({
   setTerrainExaggeration: vi.fn(),
   setColorScaleDisplay: vi.fn(),
   onVolumeState: vi.fn(),
+  onVolumeReadsLanded: vi.fn(),
 }))
 
 vi.mock('./earthTileLayer', async (importOriginal) => ({

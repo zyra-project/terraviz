@@ -40,6 +40,11 @@
  *   xr=1                                       time the march in an immersive-vr session, both eyes
  *   xrscale=1                                  (xr) framebuffer scale against the headset's default
  *   foveation=1                                (xr) fixed foveation, 0 (off) to 1 (most), where offered
+ *   readback=sync | pbo                        also read what the readout reads, while it draws (Phase 4e-3)
+ *   readevery=6                                (readback) frames between reads
+ *   pack=1  collect=task                       (readback=pbo) one buffer a read; copy out after the frame
+ *   probe=heavy  heavyloop=20000               (readback=pbo) a busy GPU just before each copy out: is it a round trip?
+ *   atlascalls=once | each | kept              (readback=pbo) also the atlas's calls around its reads: as first built, or as fixed
  *
  * The page writes its findings to window.__marchResult and the HUD, and
  * POSTs them to `result` on the server that served it (`serve.py`),
@@ -227,6 +232,212 @@ async function main() {
     const step = word & 0xffff, sub = (word >>> 16) & 0xf, check = (word >>> 20) & 0xf
     const n = (step & 0xf) + ((step >> 4) & 0xf) + ((step >> 8) & 0xf) + ((step >> 12) & 0xf) + sub
     return { step, sub, ok: ((~n) & 0xf) === check }
+  }
+
+  // --- the readout's reads (Phase 4e-3) ----------------------------------
+  // readback=sync|pbo reads what a pointer moving over the smoke reads,
+  // every readevery frames while the march draws: one 33x33 rectangle on
+  // each level (a pick's footprint widened by VolumeAtlas's margin of
+  // 16), moved each time so nothing is read twice, from the array shown.
+  // sync waits in readPixels, as VolumeAtlas.readShown does; pbo reads
+  // into pixel buffers behind a fence and copies them out once it has
+  // signalled, polled at the start of each frame, as requestShown and
+  // collectReads do. The frame intervals of a run in each mode, beside a
+  // run without, say what reading costs the picture and the playback:
+  // issueMs is the time spent in the reading call, collectMs in the copy
+  // out (firstCopyMs its first getBufferSubData, restCopyMs the others),
+  // framesToLand the frames from a read to its copy. The browser's frame
+  // timestamps can hide a stall on the main thread, so each step also
+  // keeps the intervals and the callback's own time by performance.now().
+  // pack=1 reads a batch into one pixel buffer at offsets, so the copy
+  // out is one round trip rather than one a level; collect=task copies
+  // out in a task of its own after the frame's callback rather than first
+  // thing in it.
+  const READBACK = ['sync', 'pbo'].includes(Q.get('readback')) ? Q.get('readback') : null
+  const READ_EVERY = Math.max(1, Math.round(Number(Q.get('readevery') || 6)))
+  const READ_SIDE = 33
+  const PACK = READBACK === 'pbo' && Q.get('pack') === '1'
+  const COLLECT = READBACK === 'pbo' && Q.get('collect') === 'task' ? 'task' : 'start'
+  // probe=heavy, a diagnostic and not one of the start page's runs: just
+  // before the copy out, queue a draw that keeps the GPU busy (heavyloop
+  // iterations a pixel over 512 x 512), then time the copy and, after
+  // it, a one-pixel read of that draw, which waits for it (probeWaitMs).
+  // A copy Chrome serves from what it already brought back takes no
+  // time and leaves the waiting to the one-pixel read; a copy that is a
+  // round trip to the GPU process waits behind the busy draw itself and
+  // leaves the one-pixel read nothing to wait for.
+  // atlascalls=once | each: make the calls VolumeAtlas.requestShown makes
+  // around its reads that wait on Chrome's GPU process although they
+  // read nothing back: saveVolumeGlState's getParameter of the two pixel
+  // row lengths (which Chrome's client does not cache), and a
+  // checkFramebufferStatus, once a page or before each rectangle.
+  // queryMs times the first, statusMs the second; both count in issueMs.
+  // atlascalls=kept is the atlas as fixed (keptPixelStore): every value
+  // saveVolumeGlState still asks, all of which Chrome's client holds,
+  // the status check once a page, and the copy-read binding asked
+  // before the copy out, as collectReads does.
+  const ATLAS_CALLS = READBACK === 'pbo' && ['once', 'each', 'kept'].includes(Q.get('atlascalls')) ? Q.get('atlascalls') : null
+  const HELD_ASKS = ['ACTIVE_TEXTURE', 'TEXTURE_BINDING_2D', 'TEXTURE_BINDING_2D_ARRAY', 'READ_FRAMEBUFFER_BINDING',
+    'DRAW_FRAMEBUFFER_BINDING', 'PIXEL_UNPACK_BUFFER_BINDING', 'PIXEL_PACK_BUFFER_BINDING', 'UNPACK_ALIGNMENT',
+    'UNPACK_SKIP_ROWS', 'UNPACK_SKIP_PIXELS', 'UNPACK_FLIP_Y_WEBGL', 'UNPACK_PREMULTIPLY_ALPHA_WEBGL',
+    'UNPACK_COLORSPACE_CONVERSION_WEBGL', 'PACK_SKIP_ROWS', 'PACK_SKIP_PIXELS']
+  let statusChecked = false
+  const PROBE = READBACK === 'pbo' && Q.get('probe') === 'heavy'
+  const HEAVY_LOOP = Math.max(1, Math.round(Number(Q.get('heavyloop') || 20000)))
+  const readStats = READBACK ? { mode: READBACK, every: READ_EVERY, rects: L.levels.length, side: READ_SIDE,
+                                 pack: PACK, collect: READBACK === 'pbo' ? COLLECT : null,
+                                 probe: PROBE ? 'heavy' : null, heavyLoop: PROBE ? HEAVY_LOOP : null,
+                                 atlasCalls: ATLAS_CALLS,
+                                 issueMs: [], collectMs: [], firstCopyMs: [], restCopyMs: [], framesToLand: [],
+                                 probeWaitMs: [], queryMs: [], statusMs: [], gaveUp: 0, failed: 0, skippedBusy: 0 } : null
+  if (readStats) result.readback = readStats
+  const layerFb = READBACK ? gl.createFramebuffer() : null
+  const readBuf = new Uint8Array(READ_SIDE * READ_SIDE * 4)
+  const packBuf = PACK ? new Uint8Array(readBuf.length * L.levels.length) : null
+  let readCount = 0
+  let readInFlight = null
+  function readRects() {
+    readCount++
+    const w = L.raster.width - READ_SIDE, h = L.raster.height - READ_SIDE
+    return L.levels.map((_, k) => ({ k, x: (readCount * 37 + k * 11) % w, y: (readCount * 23 + k * 7) % h }))
+  }
+  function issueRead() {
+    // One batch on its way at a time, as a pointer's next pick waits on
+    // the last one's.
+    if (READBACK === 'pbo' && readInFlight) { readStats.skippedBusy++; return }
+    const rects = readRects()
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layerFb)
+    const t0 = performance.now()
+    let statusMs = 0
+    if (ATLAS_CALLS === 'kept') {
+      for (const name of HELD_ASKS) gl.getParameter(gl[name])
+      readStats.queryMs.push(performance.now() - t0)
+    } else if (ATLAS_CALLS) {
+      gl.getParameter(gl.PACK_ROW_LENGTH)
+      gl.getParameter(gl.UNPACK_ROW_LENGTH)
+      readStats.queryMs.push(performance.now() - t0)
+    }
+    const buffers = []
+    if (PACK) {
+      const b = gl.createBuffer()
+      buffers.push(b)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, readBuf.length * rects.length, gl.STREAM_READ)
+    }
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i]
+      gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, arrays[front], 0, r.k)
+      if (ATLAS_CALLS === 'each' || (ATLAS_CALLS && ATLAS_CALLS !== 'each' && !statusChecked)) {
+        const ts = performance.now()
+        gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER)
+        statusMs += performance.now() - ts
+        statusChecked = true
+      }
+      if (READBACK === 'sync') {
+        gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, readBuf)
+        continue
+      }
+      if (PACK) {
+        gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, i * readBuf.length)
+        continue
+      }
+      const b = gl.createBuffer()
+      buffers.push(b)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, readBuf.length, gl.STREAM_READ)
+      gl.readPixels(r.x, r.y, READ_SIDE, READ_SIDE, gl.RGBA, gl.UNSIGNED_BYTE, 0)
+    }
+    if (READBACK === 'pbo') {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      // Without a flush the fence may sit unsubmitted, and never signal.
+      gl.flush()
+      if (sync) readInFlight = { sync, buffers, issuedAt: performance.now(), frames: 0 }
+      else { for (const b of buffers) gl.deleteBuffer(b); readStats.failed++ }
+    }
+    readStats.issueMs.push(performance.now() - t0)
+    if (ATLAS_CALLS) readStats.statusMs.push(statusMs)
+    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0)
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+  }
+  let heavy = null
+  const probePixel = new Uint8Array(4)
+  function heavyDraw() {
+    if (!heavy) {
+      const p = gl.createProgram()
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, `#version 300 es
+void main() { gl_Position = vec4(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0, 0.0, 1.0); }`))
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+uniform float uSeed;
+uniform int uLoop;
+out vec4 outColor;
+void main() {
+  float a = gl_FragCoord.x * uSeed + gl_FragCoord.y;
+  for (int i = 0; i < uLoop; i++) a = sin(a) * 1.0001 + cos(a * 1.3);
+  outColor = vec4(fract(a));
+}`))
+      gl.linkProgram(p)
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p))
+      // A renderbuffer, so no texture unit the march uses is rebound.
+      const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer()
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb)
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 512, 512)
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb)
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb)
+      heavy = { p, fb, vao: gl.createVertexArray(), seed: gl.getUniformLocation(p, 'uSeed'), loop: gl.getUniformLocation(p, 'uLoop') }
+    }
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, heavy.fb)
+    gl.viewport(0, 0, 512, 512)
+    gl.useProgram(heavy.p)
+    gl.uniform1f(heavy.seed, Math.random())
+    gl.uniform1i(heavy.loop, HEAVY_LOOP)
+    gl.bindVertexArray(heavy.vao)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.bindVertexArray(null)
+    gl.useProgram(prog)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.flush()
+  }
+  function dropRead() {
+    gl.deleteSync(readInFlight.sync)
+    for (const b of readInFlight.buffers) gl.deleteBuffer(b)
+    readInFlight = null
+  }
+  function collectRead() {
+    if (!readInFlight) return
+    readInFlight.frames++
+    const status = gl.clientWaitSync(readInFlight.sync, 0, 0)
+    if (status === gl.TIMEOUT_EXPIRED) {
+      // VolumeAtlas gives up on reading later past this, and reads now.
+      if (performance.now() - readInFlight.issuedAt > 1000) { readStats.gaveUp++; dropRead() }
+      return
+    }
+    if (status === gl.WAIT_FAILED) { readStats.failed++; dropRead(); return }
+    if (PROBE) heavyDraw()
+    const t0 = performance.now()
+    if (ATLAS_CALLS === 'kept') gl.getParameter(gl.COPY_READ_BUFFER_BINDING)
+    let first = null
+    for (const b of readInFlight.buffers) {
+      gl.bindBuffer(gl.COPY_READ_BUFFER, b)
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, PACK ? packBuf : readBuf)
+      if (first === null) first = performance.now() - t0
+    }
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null)
+    const total = performance.now() - t0
+    if (PROBE) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, heavy.fb)
+      const t1 = performance.now()
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probePixel)
+      readStats.probeWaitMs.push(performance.now() - t1)
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
+    }
+    readStats.collectMs.push(total)
+    readStats.firstCopyMs.push(first ?? 0)
+    readStats.restCopyMs.push(total - (first ?? 0))
+    readStats.framesToLand.push(readInFlight.frames)
+    dropRead()
   }
 
   // Palette LUT, built the way buildColorScaleLut builds it.
@@ -633,7 +844,28 @@ void main() {
   const p95 = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length * 0.95)] : null }
   async function timeSteps(steps) {
     const intervals = [], finishMs = [], gpuMs = [], queries = []
-    let last = null, azimuth = 0, noPose = 0
+    // By performance.now(): between callbacks, and inside one.
+    const wallIntervals = [], callbackMs = []
+    let last = null, lastWall = null, azimuth = 0, noPose = 0
+    // Chrome's long animation frames (over 50 ms), where it reports them.
+    let longFrames = null, observer = null
+    try {
+      if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+        longFrames = { count: 0, maxMs: 0, blockingMs: 0 }
+        // Entries from the callback's list and from takeRecords(), which
+        // returns a plain array.
+        const note = entries => {
+          for (const e of entries) {
+            longFrames.count++
+            longFrames.maxMs = Math.max(longFrames.maxMs, e.duration)
+            longFrames.blockingMs += e.blockingDuration ?? 0
+          }
+        }
+        observer = new PerformanceObserver(list => note(list.getEntries()))
+        observer.observe({ type: 'long-animation-frame' })
+        observer.note = note
+      }
+    } catch { longFrames = null }
     const until = performance.now() + SECONDS * 1000
     // Per eye in a headset: the eyes' viewports, recorded once.
     const raf = XR ? cb => xrSession && xrSession.requestAnimationFrame(cb) : cb => requestAnimationFrame(cb)
@@ -643,6 +875,9 @@ void main() {
         // A run that has reported (timed out, lost its context) stops
         // drawing, so it does not compete with its own POST.
         if (reported) { resolve(); return }
+        const wall = performance.now()
+        if (lastWall !== null) wallIntervals.push(wall - lastWall)
+        lastWall = wall
         if (last !== null) intervals.push(now - last)
         last = now
         azimuth += 0.5
@@ -651,6 +886,9 @@ void main() {
         // frame; it stays outside the timed draw and the GPU query, as the
         // 2D callback does.
         if (XR && activeVideo) activeVideo.pollFrame()
+        // Reads that are done land before the frame draws, as
+        // earthTileLayer's volume layer lands them; outside the timing.
+        if (READBACK === 'pbo' && COLLECT === 'start') collectRead()
         if (timer) { q = gl.createQuery(); gl.beginQuery(timer.TIME_ELAPSED_EXT, q) }
         const t0 = performance.now()
         if (XR) {
@@ -671,6 +909,10 @@ void main() {
         }
         if (timer) { gl.endQuery(timer.TIME_ELAPSED_EXT); queries.push(q) }
         if (intervals.length % 10 === 5) { gl.finish(); finishMs.push(performance.now() - t0) }
+        // A pick between frames: after the draw, so a read that waits
+        // waits for it, as one from a pointer event waits for the last frame.
+        if (READBACK && intervals.length % READ_EVERY === 0) issueRead()
+        if (READBACK === 'pbo' && COLLECT === 'task') setTimeout(collectRead, 0)
         for (let i = queries.length - 1; i >= 0; i--) {
           const qq = queries[i]
           if (gl.getQueryParameter(qq, gl.QUERY_RESULT_AVAILABLE)) {
@@ -678,12 +920,25 @@ void main() {
             gl.deleteQuery(qq); queries.splice(i, 1)
           }
         }
+        callbackMs.push(performance.now() - wall)
         if (now < until) raf(frame); else resolve()
       }
       raf(frame)
     })
+    if (observer) {
+      try { observer.note(observer.takeRecords()) } catch { /* the count so far stands */ }
+      observer.disconnect()
+    }
+    const wallMedian = median(wallIntervals)
     return { steps, frames: intervals.length, intervalMedianMs: median(intervals), intervalP95Ms: p95(intervals),
-             intervalMaxMs: intervals.length ? Math.max(...intervals) : null, finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length,
+             intervalMaxMs: intervals.length ? Math.max(...intervals) : null,
+             wallIntervalMedianMs: wallMedian, wallIntervalP95Ms: p95(wallIntervals),
+             wallIntervalMaxMs: wallIntervals.length ? Math.max(...wallIntervals) : null,
+             // A callback more than half an interval late: a frame missed.
+             lateFrames: wallMedian === null ? null : wallIntervals.filter(x => x > wallMedian * 1.5).length,
+             callbackMedianMs: median(callbackMs), callbackP95Ms: p95(callbackMs),
+             callbackMaxMs: callbackMs.length ? Math.max(...callbackMs) : null, longFrames,
+             finishMedianMs: median(finishMs), gpuMedianMs: median(gpuMs), gpuSamples: gpuMs.length,
              ...(XR ? { framesWithoutPose: noPose } : {}) }
   }
   function render() {
@@ -693,7 +948,9 @@ void main() {
                    `gpu ${result.renderer}`, `MAX_TEXTURE_SIZE ${result.maxTexture}  layers ${result.maxLayers}`]
     for (const s of result.steps) {
       lines.push(`steps ${String(s.steps).padStart(3)}: frame ${s.intervalMedianMs?.toFixed(1)} ms (p95 ${s.intervalP95Ms?.toFixed(1)})`
-        + `  draw+finish ${s.finishMedianMs?.toFixed(1) ?? '—'} ms  gpu ${s.gpuMedianMs?.toFixed(2) ?? '—'} ms`)
+        + `  draw+finish ${s.finishMedianMs?.toFixed(1) ?? '—'} ms  gpu ${s.gpuMedianMs?.toFixed(2) ?? '—'} ms`
+        + `  by clock ${s.wallIntervalMedianMs?.toFixed(1) ?? '—'} ms (p95 ${s.wallIntervalP95Ms?.toFixed(1) ?? '—'}, max ${s.wallIntervalMaxMs?.toFixed(1) ?? '—'}, late ${s.lateFrames ?? '—'})`
+        + `  callback p95 ${s.callbackP95Ms?.toFixed(1) ?? '—'} ms`)
     }
     if (result.video) {
       const v = result.video
@@ -705,6 +962,17 @@ void main() {
         + ` longest run without a timestep ${Math.max(v.maxFramesSinceShown, v.framesSinceShown)} frames`
         + ` / ${Math.max(v.maxMsSinceShown, openMs(v)).toFixed(0)} ms (one timestep is ${v.framesPerTimestep})`)
       if (v.seekMs.length) lines.push(`seek to timestep: median ${median(v.seekMs).toFixed(0)} ms over ${v.seekMs.length}`)
+    }
+    if (readStats) {
+      const r = readStats
+      lines.push(`readback ${r.mode} every ${r.every} frames: ${r.issueMs.length} reads, in the call median ${median(r.issueMs)?.toFixed(2) ?? '—'} ms`
+        + ` p95 ${p95(r.issueMs)?.toFixed(2) ?? '—'} ms max ${r.issueMs.length ? Math.max(...r.issueMs).toFixed(1) : '—'} ms`
+        + (r.mode === 'pbo' ? `, copy out median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms (first copy ${median(r.firstCopyMs)?.toFixed(2) ?? '—'} ms)`
+          + `${r.pack ? ', packed' : ''}, collected ${r.collect === 'task' ? 'in a task' : 'first in the frame'}`
+          + `, frames to land median ${median(r.framesToLand) ?? '—'}`
+          + ` max ${r.framesToLand.length ? Math.max(...r.framesToLand) : '—'}, gave up ${r.gaveUp}, failed ${r.failed}`
+          + (r.atlasCalls ? `, the atlas's calls (${r.atlasCalls}): ${r.atlasCalls === 'kept' ? 'held asks' : 'row lengths'} median ${median(r.queryMs)?.toFixed(2) ?? '—'} ms, status median ${median(r.statusMs)?.toFixed(2) ?? '—'} ms` : '')
+          + (r.probe ? `, busy GPU (${r.heavyLoop}): copy median ${median(r.collectMs)?.toFixed(2) ?? '—'} ms, the wait after it median ${median(r.probeWaitMs)?.toFixed(2) ?? '—'} ms` : '') : ''))
     }
     for (const e of result.errors) lines.push(`error: ${e}`)
     log(lines.join('\n'))
@@ -809,6 +1077,24 @@ async function report() {
     v.uploadMs = undefined; v.copyMs = undefined; v.headerReadMs = undefined
     if (v.polledFrames) v.droppedByMetadata = null
   }
+  const rb = result.readback
+  if (rb && Array.isArray(rb.issueMs)) {
+    const sorted = a => [...a].sort((x, y) => x - y)
+    const at = (a, q) => a.length ? sorted(a)[Math.floor(a.length * q)] : null
+    Object.assign(rb, { reads: rb.issueMs.length,
+                        issueMedianMs: at(rb.issueMs, 0.5), issueP95Ms: at(rb.issueMs, 0.95),
+                        issueMaxMs: rb.issueMs.length ? Math.max(...rb.issueMs) : null,
+                        collectMedianMs: at(rb.collectMs, 0.5), collectP95Ms: at(rb.collectMs, 0.95),
+                        collectMaxMs: rb.collectMs.length ? Math.max(...rb.collectMs) : null,
+                        firstCopyMedianMs: at(rb.firstCopyMs, 0.5), firstCopyP95Ms: at(rb.firstCopyMs, 0.95),
+                        firstCopyMaxMs: rb.firstCopyMs.length ? Math.max(...rb.firstCopyMs) : null,
+                        restCopyMedianMs: at(rb.restCopyMs, 0.5), restCopyP95Ms: at(rb.restCopyMs, 0.95),
+                        restCopyMaxMs: rb.restCopyMs.length ? Math.max(...rb.restCopyMs) : null,
+                        framesToLandMedian: at(rb.framesToLand, 0.5), framesToLandP95: at(rb.framesToLand, 0.95),
+                        framesToLandMax: rb.framesToLand.length ? Math.max(...rb.framesToLand) : null })
+    rb.issueMs = undefined; rb.collectMs = undefined; rb.framesToLand = undefined
+    rb.firstCopyMs = undefined; rb.restCopyMs = undefined
+  }
   result.finishedAt = new Date().toISOString()
   window.__marchResult = result
   const body = JSON.stringify(result, null, 1)
@@ -885,9 +1171,12 @@ async function next(k) {
     return
   }
   const dev = `device=${encodeURIComponent(DEVICE)}`
-  // A run-all keeps to its own group: the 2D runs, or the VR runs.
+  // A run-all keeps to its own group: the 2D runs, the VR runs, or the
+  // readout's reads.
+  const group = r => (r && r.xr ? 'xr' : r && r.readback ? 'readback' : 'flat')
+  const mine = runs[k] ? group(runs[k]) : (XR ? 'xr' : 'flat')
   let n = k + 1
-  while (n < runs.length && Boolean(runs[n].xr) !== XR) n++
+  while (n < runs.length && group(runs[n]) !== mine) n++
   const to = n < runs.length ? `march.html?${runs[n].query}&${dev}&auto=${n}` : `index.html?done=1&${dev}`
   const line = document.createElement('div')
   hud.appendChild(line)

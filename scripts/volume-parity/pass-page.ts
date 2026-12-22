@@ -108,7 +108,28 @@ function base64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
-export function runPassCase(job: PassJob): PassResult {
+/** The next animation frame: the readout's reads land between tasks. */
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+/** How long a pick may wait for its reads before it counts as unread. */
+const PICK_DEADLINE_MS = 1500
+
+/**
+ * The readout at `(x, y)`, through reads that do not wait (Phase 4e-3):
+ * asked, then asked again each frame after `collectReads` until the
+ * texels have landed, as `MapRenderer` does once the layer says so.
+ */
+async function pickLanded(pass: VolumePass, x: number, y: number): Promise<ReturnType<VolumePass['pick']>> {
+  const deadline = performance.now() + PICK_DEADLINE_MS
+  let p = pass.pick(x, y)
+  while (p === 'pending' && performance.now() < deadline) {
+    await nextFrame()
+    if (pass.collectReads()) p = pass.pick(x, y)
+  }
+  return p
+}
+
+export async function runPassCase(job: PassJob): Promise<PassResult> {
   const layout = parseVolumeLayout(job.layout)
   if (!layout) return { error: 'layout did not parse', drawn: false, pixels: null, picks: [] }
   const canvas = document.createElement('canvas')
@@ -156,13 +177,21 @@ export function runPassCase(job: PassJob): PassResult {
     const view = job.view ?? DEFAULT_VOLUME_VIEW
     pass.setView({ ...view, exaggeration: view.exaggeration * 2, densityPerKm: view.densityPerKm * 3 })
     pass.setTerrainExaggeration(0)
-    const picks = job.picks.map(([x, y]) => {
-      const p = pass!.pick(x, y)
-      if (p === 'unread') return 'unread'
-      return p ? { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData } : null
-    })
+    const picks: PickAnswer[] = []
+    let neverLanded = 0
+    for (const [x, y] of job.picks) {
+      const p = await pickLanded(pass, x, y)
+      // Reads that never landed fail the case on their own, rather than
+      // pass where the mirror could not say either.
+      if (p === 'pending') neverLanded++
+      if (p === 'unread' || p === 'pending') picks.push('unread')
+      else picks.push(p ? { lat: p.lat, lon: p.lon, heightM: p.heightM, value: p.reading.value, noData: p.reading.noData } : null)
+    }
     const glError = gl.getError()
-    return { error: glError ? `GL error 0x${glError.toString(16)}` : null, drawn, pixels: base64(pixels), picks }
+    const error = glError
+      ? `GL error 0x${glError.toString(16)}`
+      : neverLanded > 0 ? `the reads of ${neverLanded} pick(s) never landed` : null
+    return { error, drawn, pixels: base64(pixels), picks }
   } catch (e) {
     return { error: String(e), drawn: false, pixels: null, picks: [] }
   } finally {

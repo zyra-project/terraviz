@@ -64,10 +64,11 @@ import {
   volumeProgramReady,
   type Vec3,
   type VolumeProgramCompile,
-  type VolumeReadout,
+  type VolumeReadoutResult,
   type VolumeSpec,
 } from './volumePass'
 import { shellTopRadius } from './volumeRaymarch'
+import { logger } from '../utils/logger'
 import type { VolumeView } from './volumeView'
 
 /** The shell's top in the globe's radii, for the session's fly-to,
@@ -337,6 +338,10 @@ export interface VrVolumeHandle {
   /** Whether the last `march` drew anything: what the disclosure
    *  follows, so it never names a volume that is not on the globe. */
   readonly drawing: boolean
+  /** Whether the last `march` landed, or gave up on, any of the
+   *  readout's reads (Phase 4e-3): `pick` would read what came back, so
+   *  the probe asks again at once rather than at its next tick. */
+  readonly readsLanded: boolean
   /**
    * The readout along a ray in the scene's world, from `origin` toward
    * `direction` (a controller's, Phase 3d): the flat globe's
@@ -344,11 +349,12 @@ export interface VrVolumeHandle {
    * the globe where that march stood it. `null` while nothing is drawn,
    * or where the volume draws nothing worth reading along the ray;
    * `'unread'` where it may show but could not be read; `null` too from
-   * an origin inside the Earth. Each rectangle
-   * of texels the ray needs anew costs one synchronous `readPixels`.
-   * May throw, as the flat globe's may: the caller logs it.
+   * an origin inside the Earth. Texels the ray needs anew are read
+   * without waiting for the GPU (Phase 4e-3): `'pending'` until a later
+   * `march` lands them, and then asked for again. May throw, as the flat
+   * globe's may: the caller logs it.
    */
-  pick(origin: THREE.Vector3, direction: THREE.Vector3): VolumeReadout
+  pick(origin: THREE.Vector3, direction: THREE.Vector3): VolumeReadoutResult
   /** Why the volume is not drawn, when it cannot be. */
   readonly failure: string | null
   /** The march's texture size last frame, for the dev readout. */
@@ -409,6 +415,8 @@ export function createVrVolume(
   let viewProblem: string | null = null
   let frameProblem: string | null = null
   let marchProblem: string | null = null
+  let readsLanded = false
+  let collectLogged = false
   let steps = 0
   let drawing = false
   /** The globe's world matrix and sphere radius the last march drew
@@ -663,6 +671,16 @@ export function createVrVolume(
     },
 
     march(cameras, globe, globeRadius) {
+      // Land the readout's reads that are done (`pick`), before this
+      // frame's march: the XR loop draws every frame, so nothing else
+      // need ask for one. A throw costs the readout, never the frame.
+      try {
+        readsLanded = pass?.collectReads() ?? false
+      } catch (e) {
+        readsLanded = false
+        if (!collectLogged) logger.warn("[VR] the volume readout's reads could not be landed:", e)
+        collectLogged = true
+      }
       eyes.clear()
       mesh.visible = false
       steps = 0
@@ -685,6 +703,10 @@ export function createVrVolume(
 
     get drawing() {
       return drawing
+    },
+
+    get readsLanded() {
+      return readsLanded
     },
 
     pick(origin, direction) {

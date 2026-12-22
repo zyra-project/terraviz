@@ -55,7 +55,7 @@ import {
 import { computeTransmittanceLut } from './atmosphereLut'
 import { EARTH_ASSET_BASE } from '../config/endpoints'
 import type { AssemblyDecision, VolumeFrameSource } from './volumeAtlas'
-import type { VolumePass, VolumeReadout, VolumeSpec } from './volumePass'
+import type { VolumePass, VolumeReadoutResult, VolumeSpec } from './volumePass'
 import { volumeViewProblem, type VolumeView } from './volumeView'
 
 // Pick step counts once at module load. The shader source is a
@@ -1355,10 +1355,16 @@ export interface EarthTileLayerControl {
    * The volume's readout at normalised device coordinates of the canvas,
    * by the frame last drawn (`VolumePass.pick`): `null` where no volume
    * shows there, or none is drawn, and `'unread'` where one may show but
-   * the readout cannot say what. Reads back from the GPU, so it is for
-   * a pointer, not a loop.
+   * the readout cannot say what. Reads back from the GPU, usually
+   * without waiting for it (Phase 4e-3): `'pending'` while the texels the
+   * ray needs are on their way, and `onVolumeReadsLanded` says when to
+   * ask again. For a pointer, not a loop.
    */
-  pickVolume(ndcX: number, ndcY: number): VolumeReadout
+  pickVolume(ndcX: number, ndcY: number): VolumeReadoutResult
+  /** Be told, from an animation frame, when texels a `pickVolume` came
+   *  back `'pending'` for have landed or been given up on, so it is
+   *  asked again; or of none. */
+  onVolumeReadsLanded(listener: (() => void) | null): void
 }
 
 /** What `addVolumeFrame` did with a frame. */
@@ -1465,6 +1471,41 @@ export function createEarthTileLayer(): EarthTileLayerControl {
   let volumePendingFrame: VolumeFrameSource | null = null
   let volumeState: VolumeState = 'none'
   let volumeStateListener: ((state: VolumeState) => void) | null = null
+  let volumeReadsLandedListener: (() => void) | null = null
+  /** The animation frame that polls the readout's reads (`pollVolumeReads`). */
+  let volumeReadsPoll = 0
+  let volumeReadsPollFailed = false
+  /**
+   * Land the readout's reads once an animation frame while any are on
+   * their way (Phase 4e-3), and tell the listener when any batch is done
+   * with. Its own frame rather than MapLibre's: on a still globe that
+   * would redraw the whole globe each frame only to poll a fence, for the
+   * frame or two a read takes to land. A poll that throws is logged once
+   * and stops; the next `'pending'` starts another.
+   */
+  const pollVolumeReads = () => {
+    if (volumeReadsPoll || disposed) return
+    volumeReadsPoll = requestAnimationFrame(() => {
+      volumeReadsPoll = 0
+      if (!volumePass || disposed) return
+      let settled = false
+      try {
+        settled = volumePass.collectReads()
+      } catch (e) {
+        if (!volumeReadsPollFailed) logger.warn("[EarthTileLayer] the volume readout's reads could not be landed:", e)
+        volumeReadsPollFailed = true
+        return
+      }
+      if (settled) {
+        try {
+          volumeReadsLandedListener?.()
+        } catch (e) {
+          logger.warn('[EarthTileLayer] the volume readout could not read again:', e)
+        }
+      }
+      if (volumePass?.readsPending) pollVolumeReads()
+    })
+  }
   const setVolumeState = (state: VolumeState) => {
     if (state === volumeState) return
     volumeState = state
@@ -2371,6 +2412,8 @@ export function createEarthTileLayer(): EarthTileLayerControl {
       if (cloudTex) gl2.deleteTexture(cloudTex)
       if (datasetTex) gl2.deleteTexture(datasetTex)
       if (transmittanceLutTex) gl2.deleteTexture(transmittanceLutTex)
+      if (volumeReadsPoll) cancelAnimationFrame(volumeReadsPoll)
+      volumeReadsPoll = 0
       volumePass?.dispose()
       volumePass = null
     },
@@ -2720,7 +2763,12 @@ export function createEarthTileLayer(): EarthTileLayerControl {
     },
     pickVolume(ndcX, ndcY) {
       if (!volumePass || disposed) return null
-      return volumePass.pick(ndcX, ndcY)
+      const reading = volumePass.pick(ndcX, ndcY)
+      if (reading === 'pending') pollVolumeReads()
+      return reading
+    },
+    onVolumeReadsLanded(listener) {
+      volumeReadsLandedListener = listener
     },
   }
 }
