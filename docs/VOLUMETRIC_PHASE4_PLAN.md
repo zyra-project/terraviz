@@ -1616,14 +1616,21 @@ measure against.
 - **When it still waits.** Where reading later cannot answer: a fence
   unsignalled for a second, one that fails, or none made reads now for
   the rest of that atlas, until a new volume builds another (Phase 0's
-  longest wait was a quarter of that); after three batches in a row
-  land on a timestep gone, the next ask reads now, once; and an ask for
-  texels that landed for this timestep and were trimmed from the cache
-  since reads now. The second is `F = 1` at a fast playback rate,
-  where the timestep can change every frame before any read lands and
-  the readout would otherwise ask for good and show nothing; the first
-  datasets play a few timesteps a second, and a batch lands in a frame
-  or two. The third is a backstop: two reads that trimmed each other's
+  longest wait was a quarter of that); after three batches land on a
+  timestep gone with no pick answered between, the rest of the next
+  pick reads now; and an ask for texels that landed for this timestep
+  and were trimmed from the cache since reads now. The second is
+  `F = 1` at a fast playback rate, where the timestep can change every
+  frame before any read lands and the readout would otherwise ask for
+  good and show nothing; the first datasets play a few timesteps a
+  second, and a batch lands in a frame or two. It lasts for the whole
+  pick, until `VolumePass` tells the atlas the pick has its answer
+  (`readoutAnswered`) or the timestep changes, and only an answer ends
+  a run, not a batch landing: over a lifted floor a pick asks twice,
+  the ground and then the levels, and Copilot's review of the PR found
+  that a read now lasting one ask went to the ground and left the
+  levels pending for good, and that a ground batch landing reset the
+  run while the levels' went stale every time. The third is a backstop: two reads that trimmed each other's
   texels as each landed would otherwise pend for good. Review found
   one way to that (over a lifted floor, the trim before the levels'
   read took ground the next pick's first read wanted), closed at its

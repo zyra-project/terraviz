@@ -482,8 +482,9 @@ export const VOLUME_READS_IN_FLIGHT = 4
  *  wait for a read behind a playing native atlas was about 250 ms. */
 export const VOLUME_READ_GIVE_UP_MS = 1000
 
-/** How many batches in a row may land on a timestep no longer shown
- *  before the next ask reads now (`requestShown`). */
+/** How many batches may land on a timestep no longer shown, with no
+ *  readout answered between, before the readout's next ask reads now
+ *  (`requestShown`, `readoutAnswered`). */
 export const VOLUME_STALE_READS_BEFORE_WAIT = 3
 
 /** How many landed rectangles a layer remembers for the timestep shown
@@ -526,8 +527,13 @@ export class VolumeAtlas {
   private inFlight: PendingReads[] = []
   /** Reading later failed for this atlas: read now (`requestShown`). */
   private readsWait = false
-  /** Batches in a row that landed on a timestep gone (`collectReads`). */
+  /** Batches that landed on a timestep gone since the readout last had
+   *  an answer (`collectReads`, `readoutAnswered`). */
   private staleReads = 0
+  /** The timestep a run of those made read now, until the readout has
+   *  its answer: every ask of that pick waits, the ground's and then the
+   *  levels' over a lifted floor (`requestShown`). */
+  private waitGeneration: number | null = null
   private disposed = false
   private readonly transpose: { program: WebGLProgram; origin: WebGLUniformLocation | null; vao: WebGLVertexArrayObject } | null
   private readonly assembly: VolumeAssembly
@@ -837,12 +843,19 @@ export class VolumeAtlas {
    * Reads now (`readShown`) once reading later has failed for this
    * atlas (a fence that has not signalled in `VOLUME_READ_GIVE_UP_MS`, or
    * none made; a new volume builds a new atlas, which tries again); for
-   * one ask after `VOLUME_STALE_READS_BEFORE_WAIT` batches in a row
-   * landed on a timestep gone, since at one frame a timestep and a fast
-   * playback rate the timestep can change every frame, before any read
-   * lands, and the readout would otherwise ask for good and show nothing;
-   * and for an ask of what already landed for this timestep and was
-   * trimmed since. Those asks wait, as every read did before Phase 4e-3.
+   * the rest of the readout's pick once `VOLUME_STALE_READS_BEFORE_WAIT`
+   * batches have landed on a timestep gone with no answer between, since
+   * at one frame a timestep and a fast playback rate the timestep can
+   * change every frame, before any read lands, and the readout would
+   * otherwise ask for good and show nothing; and for an ask of what
+   * already landed for this timestep and was trimmed since. Those asks
+   * wait, as every read did before Phase 4e-3. A pick over a lifted
+   * floor asks twice, the ground and then the levels, so the read now
+   * lasts until the readout says it has its answer (`readoutAnswered`),
+   * or the timestep changes, rather than for one ask, which the ground
+   * would take and leave the levels to pend; and a batch that lands
+   * does not end the run, since the ground's can land while the levels'
+   * go stale every time (PR 610 review).
    */
   requestShown(rects: ReadonlyArray<ReadonlyArray<TexelRect>>, margin = VOLUME_READ_MARGIN): VolumeTexels | 'pending' | null {
     if (this.readsWait) return this.readShown(rects, margin)
@@ -851,8 +864,9 @@ export class VolumeAtlas {
     if (plan.wanted.length === 0) return this.shownTexels(plan.cached)
     if (this.staleReads >= VOLUME_STALE_READS_BEFORE_WAIT) {
       this.staleReads = 0
-      return this.readShown(rects, margin)
+      this.waitGeneration = this.shownGeneration
     }
+    if (this.waitGeneration === this.shownGeneration) return this.readShown(rects, margin)
     // Asked again for what already landed for this timestep and has since
     // been trimmed: reading it later again could be trimmed again before
     // it is asked for, so this ask waits and is sure to end.
@@ -925,7 +939,6 @@ export class VolumeAtlas {
             landed.push(read.rect)
             if (landed.length > LANDED_PER_LEVEL) landed.shift()
           }
-          this.staleReads = 0
         } else {
           this.staleReads++
         }
@@ -942,6 +955,17 @@ export class VolumeAtlas {
       return false
     }
     return settled
+  }
+
+  /**
+   * The readout has its answer, from texels or with none to read: a pick
+   * that did not come back `'pending'`. Ends a run of batches landed on
+   * a timestep gone, and the read now such a run started
+   * (`requestShown`). `VolumePass` says so after each pick.
+   */
+  readoutAnswered(): void {
+    this.staleReads = 0
+    this.waitGeneration = null
   }
 
   /** Reads `requestShown` started that have not landed or been dropped:

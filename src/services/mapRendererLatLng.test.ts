@@ -1067,6 +1067,28 @@ describe('the readout over a volume', () => {
     expect(mark(map)?.hidden).toBe(false)
   })
 
+  it('keeps a center reading on its way when the pointer leaves, and reads and says it once it lands', () => {
+    // A pointer's reading shown, then Enter, whose texels are on their way.
+    const { map, renderer, pickVolume } = withVolume(inTurn(pick, 'pending', pick))
+    const onUpdate = vi.fn()
+    const onClear = vi.fn()
+    renderer.setLatLngCallbacks(onUpdate, onClear)
+    map.fire('mousemove', at(100, 50))
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'pointer')
+    keyMove(map)
+    map.fire('render', {})
+    expect(pickVolume).toHaveBeenCalledTimes(2)
+    map.fire('mouseout', {})
+    // The pointer's reading goes with the pointer...
+    expect(onClear).toHaveBeenCalledTimes(1)
+    landed(renderer)
+    // ...and the keyboard's lands, said as a new reading.
+    expect(pickVolume).toHaveBeenCalledTimes(3)
+    expect(pickVolume).toHaveBeenLastCalledWith(0, 0)
+    expect(onUpdate).toHaveBeenLastCalledWith(38.2, -97.5, pick, 'center')
+    expect(mark(map)?.hidden).toBe(false)
+  })
+
   it('drops any reading on its way when the camera moves, the pointer’s too', () => {
     const { map, renderer, pickVolume } = withVolume(inTurn('pending', pick))
     renderer.setLatLngCallbacks(vi.fn(), vi.fn())

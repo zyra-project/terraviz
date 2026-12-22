@@ -339,7 +339,7 @@ describe("the readout's reads, later or now", () => {
     Object.assign(atlas, {
       gl, layout: near8k(), arrays: [{}, {}], filling: 1, hasShown: true, disposed: false,
       shownGeneration: 1, readBacks: null, readFb: null, readFbComplete: false, readRgba: new Uint8Array(0),
-      inFlight: [], readsWait: false, staleReads: 0,
+      inFlight: [], readsWait: false, staleReads: 0, waitGeneration: null,
       frameTex: {}, frameFb: {}, layerFb: {}, levelLut: {}, transpose: null,
     })
     const next = () => { (atlas as unknown as { shownGeneration: number }).shownGeneration++ }
@@ -374,7 +374,7 @@ describe("the readout's reads, later or now", () => {
     expect(ctl.readsNow).toBe(0)
   })
 
-  it('drops a read whose timestep has gone, and reads now after a run of them', () => {
+  it('drops a read whose timestep has gone, and reads the rest of the pick now after a run of them', () => {
     const { atlas, ctl, next } = atlasOn()
     ctl.status = GL.CONDITION_SATISFIED
     for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT; i++) {
@@ -385,23 +385,65 @@ describe("the readout's reads, later or now", () => {
       expect(atlas.readsPending).toBe(false)
     }
     expect(ctl.readsLater).toBe(VOLUME_STALE_READS_BEFORE_WAIT)
-    // The timestep outran every read: this one waits.
+    // The timestep outran every read: this pick waits, and so does its
+    // next ask, the levels' after the ground's over a lifted floor.
     expect(value(atlas.requestShown(ask()))).toBe(NOW)
     expect(ctl.readsNow).toBe(1)
-    // And the next new texels are read later again.
+    expect(atlas.requestShown(askMany(5, 1, 200))).not.toBe('pending')
+    expect(ctl.readsNow).toBe(2)
+    atlas.readoutAnswered()
+    // And the next pick's new texels are read later again.
     expect(atlas.requestShown(ask(60))).toBe('pending')
-    expect(ctl.readsNow).toBe(1)
+    expect(ctl.readsNow).toBe(2)
     expect(atlas.collectReads()).toBe(true)
     const landed = atlas.requestShown(ask(60)) as { fetch(l: number, c: number, r: number): number }
     expect(landed.fetch(3, 71, 10)).toBe(LATER)
-    // A read that lands ends a run: as many again in a row as before it
-    // still read later.
+    atlas.readoutAnswered()
+    // An answer ends a run: as many again as before it still read later.
     for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT - 1; i++) {
       expect(atlas.requestShown(ask(120))).toBe('pending')
       next()
       expect(atlas.collectReads()).toBe(true)
     }
     expect(atlas.requestShown(ask(120))).toBe('pending')
+    expect(ctl.readsNow).toBe(2)
+  })
+
+  it('reads now after such a run though the ground landed each time, where the levels never did', () => {
+    // Over a lifted floor: the ground's read lands on its timestep, then
+    // the levels' goes out and lands on a timestep gone, pick after pick.
+    // The ground's landing must not end the run, or no pick ever ends.
+    const { atlas, ctl, next } = atlasOn()
+    ctl.status = GL.CONDITION_SATISFIED
+    const ground = (i: number) => askMany(5, 1, 300 + 10 * i)
+    for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT; i++) {
+      expect(atlas.requestShown(ground(i))).toBe('pending')
+      expect(atlas.collectReads()).toBe(true)
+      expect(atlas.requestShown(ground(i))).not.toBe('pending')
+      expect(atlas.requestShown(ask(20 * i))).toBe('pending')
+      next()
+      expect(atlas.collectReads()).toBe(true)
+    }
+    expect(ctl.readsNow).toBe(0)
+    // The next pick reads both of its asks now, and has its answer.
+    expect(atlas.requestShown(ground(9))).not.toBe('pending')
+    expect(value(atlas.requestShown(ask()))).toBe(NOW)
+    expect(ctl.readsNow).toBe(2)
+  })
+
+  it('reads now only through the timestep the run made wait, when no answer comes', () => {
+    const { atlas, ctl, next } = atlasOn()
+    ctl.status = GL.CONDITION_SATISFIED
+    for (let i = 0; i < VOLUME_STALE_READS_BEFORE_WAIT; i++) {
+      expect(atlas.requestShown(ask(20 * i))).toBe('pending')
+      next()
+      expect(atlas.collectReads()).toBe(true)
+    }
+    expect(value(atlas.requestShown(ask()))).toBe(NOW)
+    // A reader that never says it has its answer (the parity page's own
+    // reads, say) reads later again from the next timestep.
+    next()
+    expect(atlas.requestShown(ask())).toBe('pending')
     expect(ctl.readsNow).toBe(1)
   })
 

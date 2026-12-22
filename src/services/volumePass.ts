@@ -777,7 +777,11 @@ export class VolumePass {
     // volume on screen the readout could not read.
     if (this.gl.isContextLost()) return null
     const volume = { layout: spec.layout, scale: spec.scale, lut: lutBytes, levelLut }
-    return readout(volume, drawn.rays, drawn.view, (rects) => atlas.requestShown(rects))
+    const result = readout(volume, drawn.rays, drawn.view, (rects) => atlas.requestShown(rects))
+    // A pick answered ends the atlas's run of reads that landed on a
+    // timestep gone, and any read now it started for this pick.
+    if (result !== 'pending') atlas.readoutAnswered()
+    return result
   }
 
   /**

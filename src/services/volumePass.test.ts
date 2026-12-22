@@ -40,6 +40,8 @@ const atlasReads = vi.hoisted(() => ({
   collected: 0,
   settles: false,
   pending: false,
+  /** Picks the pass said were answered (`readoutAnswered`). */
+  answered: 0,
 }))
 vi.mock('./volumeAtlas', async (importOriginal) => {
   const real = await importOriginal<typeof import('./volumeAtlas')>()
@@ -55,6 +57,9 @@ vi.mock('./volumeAtlas', async (importOriginal) => {
     collectReads() {
       atlasReads.collected++
       return atlasReads.settles
+    }
+    readoutAnswered() {
+      atlasReads.answered++
     }
     get readsPending() {
       return atlasReads.pending
@@ -661,14 +666,23 @@ describe('the readout', () => {
         requested.push(rects)
         return 'pending'
       }) as never
+      const answered = atlasReads.answered
       expect(pass.pick(0, 0)).toBe('pending')
       expect(pass.pickAlong(rays.eye, rays.d0)).toBe('pending')
       expect(requested).toHaveLength(2)
-      // Not read some other way meanwhile.
+      // Not read some other way meanwhile, and not answered.
       expect(asked).toHaveLength(0)
-      // Once landed, the same ask reads.
+      expect(atlasReads.answered).toBe(answered)
+      // Once landed, the same ask reads, and the atlas hears it was
+      // answered, which ends its run of reads landed on a timestep gone.
       atlasReads.request = null
       expect(pass.pick(0, 0)).toEqual(pickVolumeRay(rays, 0, 0, volumeOf(l), DEFAULT_VOLUME_VIEW, reader(l, field).read))
+      expect(atlasReads.answered).toBe(answered + 1)
+      // A pick with no frame drawn asks the atlas nothing, and says
+      // nothing to it either.
+      pass.skipFrame()
+      expect(pass.pick(0, 0)).toBeNull()
+      expect(atlasReads.answered).toBe(answered + 1)
     })
 
     it('stops at the ground while its read is on its way, over a lifted floor', () => {

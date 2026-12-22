@@ -1781,9 +1781,14 @@ export class MapRenderer implements GlobeRenderer {
       rest = null
       // A pointer's reading on its way is of a place it has left.
       if (waiting?.at === 'pointer') waiting = null
-      // The pointer leaving says nothing of the keyboard's reading.
+      // The pointer leaving says nothing of the keyboard's reading, shown
+      // or still on its way (Enter or a key move answered 'pending').
       if (shown?.at === 'center') return
+      const center = waiting
+      // A pointer's reading shown is of a place it has left; the center's
+      // on its way still lands, and is still said (PR 610 review).
       clear()
+      waiting = center
     }
     const keyDown = (e: KeyboardEvent) => {
       if (MODIFIER_KEYS.has(e.key)) return

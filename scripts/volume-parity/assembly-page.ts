@@ -512,6 +512,16 @@ async function requestShownCheck(
       }
     })
   }
+  /** Ask as the readout does: an answer, from texels or none, tells the
+   *  atlas so (`readoutAnswered`, as `VolumePass` does after a pick),
+   *  which ends its run of reads landed on a timestep gone. Without it
+   *  the probe left on its way across every offer would make the atlas
+   *  read now from the third. */
+  const ask = (rects: TexelRect[][]) => {
+    const tx = guarded(() => atlas.requestShown(rects))
+    if (tx !== 'pending') atlas.readoutAnswered()
+    return tx
+  }
   /** Draw frames, collecting, until nothing is on its way. */
   const land = async (): Promise<number> => {
     const deadline = performance.now() + LANDING_DEADLINE_MS
@@ -531,10 +541,10 @@ async function requestShownCheck(
     // a timestep gone, before asking for it, so what it landed is what
     // the ask reads.
     if ((await land()) < 0) result.error ??= 'the probe never landed'
-    let tx = guarded(() => atlas.requestShown(probe))
+    let tx = ask(probe)
     if (tx === 'pending') {
       if ((await land()) < 0) result.error ??= 'the probe never landed'
-      tx = guarded(() => atlas.requestShown(probe))
+      tx = ask(probe)
     }
     hold(probe, tx)
   }
@@ -543,7 +553,7 @@ async function requestShownCheck(
   // margin and all, of the texel on level 3 it holds was never read.
   const asked: TexelRect[][] = Array.from({ length: n }, (_, k) =>
     k >= 3 && k % 2 ? [{ col0: 40 + k, row0: 20 + (k % 4), col1: 47 + k, row1: 24 + (k % 4) }] : [])
-  const first = guarded(() => atlas.requestShown(asked))
+  const first = ask(asked)
   result.pended = first === 'pending'
   if (first !== 'pending') hold(asked, first)
   else {
@@ -556,7 +566,7 @@ async function requestShownCheck(
     }) as typeof gl.readPixels
     let again: ReturnType<VolumeAtlas['requestShown']> | undefined
     try {
-      again = guarded(() => atlas.requestShown(asked))
+      again = ask(asked)
     } finally {
       gl.readPixels = original
     }
@@ -564,7 +574,7 @@ async function requestShownCheck(
     hold(asked, again)
   }
   // Left on its way, for the next offer's check.
-  guarded(() => atlas.requestShown(probe))
+  ask(probe)
   result.stateDiffs = [...diffs]
   return result
 }
