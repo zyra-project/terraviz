@@ -97,8 +97,12 @@ export interface DatasetLoaderCallbacks {
  * time label, or appState fields that belong to the primary panel.
  */
 export interface DatasetLoaderOptions {
-  /** Whether this load is targeting the primary viewport. Default `true`. */
-  isPrimary?: boolean
+  /**
+   * Whether this load is targeting the primary viewport. Default `true`.
+   * A function is asked once the media is ready, for a load during which
+   * another panel may become the primary.
+   */
+  isPrimary?: boolean | (() => boolean)
   /**
    * Phase 3pg/C — skip the legacy `_4096` / `_2048` / `_1024`
    * suffix-probing pass for image datasets. Set to `true` when
@@ -112,9 +116,9 @@ export interface DatasetLoaderOptions {
   directImageUrl?: boolean
   /**
    * Whether anyone still wants this load. Asked when a video shows no
-   * frame and again before one is put on the globe, so a load the user
-   * has moved on from neither opens a second stream, nor counts as a
-   * failure nobody saw, nor covers what replaced it. It ends with a
+   * frame and again before a picture is put on the globe, so a load the
+   * user has moved on from neither opens a second stream, nor counts as
+   * a failure nobody saw, nor covers what replaced it. It ends with a
    * `LoadSupersededError` instead. Default: yes.
    */
   isWanted?: () => boolean
@@ -129,6 +133,11 @@ export class LoadSupersededError extends Error {
   }
 }
 
+/** Whether the load drives the shared transport, as of now. */
+function drivesTransport({ isPrimary = true }: DatasetLoaderOptions): boolean {
+  return typeof isPrimary === 'function' ? isPrimary() : isPrimary
+}
+
 // --- Image loading ---
 
 /** Load an image dataset onto the globe, trying progressively lower resolutions on mobile. */
@@ -140,7 +149,6 @@ export async function loadImageDataset(
   callbacks: DatasetLoaderCallbacks,
   options: DatasetLoaderOptions = {},
 ): Promise<HTMLImageElement> {
-  const isPrimary = options.isPrimary ?? true
   const directImageUrl = options.directImageUrl ?? false
 
   // Check for offline-cached version first
@@ -158,10 +166,11 @@ export async function loadImageDataset(
     img = await loadImageFromNetwork(dataset, isMobile, directImageUrl)
   }
 
+  if (options.isWanted && !options.isWanted()) throw new LoadSupersededError()
   renderer.updateTexture(img, overlayOptionsFromDataset(dataset))
 
   // Only the primary drives the singular time label and playback UI.
-  if (isPrimary) {
+  if (drivesTransport(options)) {
     if (dataset.startTime) {
       const showTime = isSubDailyPeriod(dataset.period)
       appState.timeLabel = formatDate(new Date(dataset.startTime), showTime)
@@ -374,10 +383,11 @@ async function showFirstFrame(
   isMobile: boolean,
   stuckAfterMs: number,
 ): Promise<void> {
-  await openInTime(openVideoSource(source, hlsService, video, isMobile), { onlyWhileVisible: true })
+  await openInTime(openVideoSource(source, hlsService, video, isMobile), video, { onlyWhileVisible: true })
   await waitForDecodableFrame(video, {
     mediaOpened: hlsService.mediaOpened,
     mediaArrived: hlsService.mediaArrived,
+    downloadHeld: () => hlsService.getStreamStage() === 'held',
     stuckAfterMs,
     onlyWhileVisible: true,
   })
@@ -427,7 +437,6 @@ export async function loadVideoDataset(
   callbacks: DatasetLoaderCallbacks,
   options: DatasetLoaderOptions = {},
 ): Promise<{ hlsService: HLSService; videoTexture: VideoTextureHandle }> {
-  const isPrimary = options.isPrimary ?? true
   const isWanted = options.isWanted ?? (() => true)
   let hlsService = new HLSService()
   let video = hlsService.createVideo()
@@ -448,8 +457,8 @@ export async function loadVideoDataset(
       if (!isWanted()) throw new LoadSupersededError()
       if (!(err instanceof VideoWaitError)) throw err
       reportNoFrame(err, 1, hlsService, video)
-      // Only a stuck player is tried again, and only hls.js's, whose wait
-      // ended early for it. A slow download would start over from
+      // Only a stuck player is tried again, and only hls.js's, the one
+      // path that can tell. A slow download would start over from
       // nothing, with hls.js already retrying it.
       if (err.kind !== 'stuck' || hlsService.getPlayerPath() !== 'mse') throw err
       // A fresh element and a fresh MediaSource, since nothing says which
@@ -474,7 +483,7 @@ export async function loadVideoDataset(
     // Pass `period` and `frames.count` so the cadence matches the
     // imagery rather than the ms-per-frame estimate — fixes the
     // climate-dataset label-crawl bug (Plan §5.1).
-    if (isPrimary) {
+    if (drivesTransport(options)) {
       if (dataset.startTime && dataset.endTime) {
         const start = new Date(dataset.startTime)
         const end = new Date(dataset.endTime)
@@ -512,7 +521,7 @@ export async function loadVideoDataset(
     // drives the singular mute button visibility — non-primary videos
     // share the same mute control, so skip if we're not primary.
     // (The primary's hls service always wins the button.)
-    if (isPrimary) {
+    if (drivesTransport(options)) {
       const muteBtn = document.getElementById('mute-btn') as HTMLElement | null
       if (muteBtn) {
         muteBtn.style.display = hlsService.hasAudio ? '' : 'none'
@@ -523,7 +532,7 @@ export async function loadVideoDataset(
     videoTexture.needsUpdate = true
 
     // Scrubber + playback transport are singular — primary only.
-    if (isPrimary) {
+    if (drivesTransport(options)) {
       const scrubber = document.getElementById('scrubber') as HTMLInputElement
       if (scrubber) {
         scrubber.max = SCRUBBER_MAX

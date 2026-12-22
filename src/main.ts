@@ -301,6 +301,9 @@ interface PanelState {
    * screen must compare them rather than trusting `dataset` alone.
    */
   mediaDatasetId: string | null
+  /** The load that last claimed this panel (`claimPanel`), or null once
+   *  the panel has been emptied or its load let go. */
+  load: object | null
 }
 
 function createPanelState(): PanelState {
@@ -311,6 +314,7 @@ function createPanelState(): PanelState {
     image: null,
     loadedAt: null,
     mediaDatasetId: null,
+    load: null,
   }
 }
 
@@ -1707,11 +1711,9 @@ class InteractiveSphere {
     this.renderer?.removeNightLights()
     this.renderer?.disableSunLighting()
 
+    const isWanted = this.claimPanel(slot)
     try {
-      await this.displayDataset(datasetId, gen, trigger, loadStartWall)
-      // Nothing to clean up in either superseded case: a load that is not
-      // wanted ends its own player, and whatever the panel holds now
-      // belongs to the load that replaced this one.
+      await this.displayDataset(datasetId, gen, isWanted, trigger, loadStartWall)
       if (gen !== this.loadGeneration) {
         logger.debug('[App] loadDataset superseded:', datasetId)
         return
@@ -1723,7 +1725,14 @@ class InteractiveSphere {
       // try/finally scoped to the slot it pinned at entry, so we
       // don't need to touch it here — doing so risks clearing the
       // wrong panel if the user promoted a different slot mid-load.
-      if (gen !== this.loadGeneration || error instanceof LoadSupersededError) {
+      //
+      // Nothing to clean up when superseded: a load that is not wanted
+      // ends its own player, and whatever the panel holds now belongs to
+      // the load that replaced this one. Asked of the panel, not of
+      // `loadGeneration`: a playlist's next entry replaces this load
+      // without a new generation, and a load on another globe starts one
+      // without replacing it.
+      if (!isWanted() || error instanceof LoadSupersededError) {
         logger.debug('[App] loadDataset superseded (error ignored):', datasetId)
         return
       }
@@ -1739,10 +1748,37 @@ class InteractiveSphere {
     }
   }
 
+  /**
+   * Make a new load the one that panel `slot` is waiting for. The answer
+   * says whether it still is: another load into that panel, the panel
+   * being emptied or taken away, or going home ends it, and a load on
+   * another globe does not.
+   */
+  private claimPanel(slot: number): () => boolean {
+    const load = {}
+    const panel = this.panelStates[slot]
+    if (panel) panel.load = load
+    // The load this one replaces leaves its overlay to it.
+    this.viewports.setPanelLoading(slot, false)
+    return () => this.panelStates[slot]?.load === load
+  }
+
+  /** Let go of every load still running, so that none can land over what
+   *  comes next, or say over it that it failed. */
+  private abandonLoads(): void {
+    this.loadGeneration++
+    this.panelStates.forEach((panel, slot) => {
+      if (!panel.load) return
+      panel.load = null
+      this.viewports.setPanelLoading(slot, false)
+    })
+  }
+
   /** Resolve, render, and apply a dataset (image or video) to the sphere. */
   private async displayDataset(
     datasetId: string,
     gen: number,
+    isWanted: () => boolean,
     trigger: import('./types').LoadTrigger = 'default',
     loadStartWall: number = Date.now(),
   ): Promise<void> {
@@ -1806,6 +1842,9 @@ class InteractiveSphere {
       showPlaybackControls: (show: boolean) => this.showPlaybackControls(show),
       showTimeLabel: (show: boolean) => this.showTimeLabel(show),
     }
+    // Asked when the media is ready, not now: another globe may be the
+    // active one by then, and the transport and time label are its own.
+    const isPrimary = (): boolean => this.viewports.getPrimaryIndex() === targetSlot
 
     // Show a per-panel loading overlay so the user sees "Loading…"
     // instead of the confusing Blue Marble intermediate state. Wrap
@@ -1831,18 +1870,13 @@ class InteractiveSphere {
         })
         return
       } else if (dataService.isImageDataset(dataset)) {
-        const img = await loadImageDataset(dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks)
-        // Recorded before the generation check: the loader paints before
-        // it returns, so this picture is on the panel even when a newer
-        // load has started since, until that one replaces it. Not on a
-        // panel an unload has cleared, though: the unload clears its
-        // dataset at once and wipes the picture after.
-        const panelNow = this.panelStates[targetSlot]
-        if (panelNow?.dataset && this.viewports.getRendererAt(targetSlot) === targetRenderer) {
-          panelNow.image = img
+        const img = await loadImageDataset(
+          dataset, targetRenderer, this.appState, this.isMobile, loaderCallbacks, { isPrimary, isWanted },
+        )
+        if (this.panelStates[targetSlot]) {
+          this.panelStates[targetSlot].image = img
           this.setPanelMedia(targetSlot, dataset.id)
         }
-        if (gen !== this.loadGeneration) return
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'image', Date.now() - loadStartWall)
       } else if (dataService.isVideoDataset(dataset)) {
         // Clear any previously-cached image element for this slot —
@@ -1855,21 +1889,15 @@ class InteractiveSphere {
         try {
           result = await loadVideoDataset(
             dataset, targetRenderer, this.appState, this.isMobile, this.playback, loaderCallbacks,
-            { isWanted: () => gen === this.loadGeneration && this.panelStates[targetSlot]?.dataset === dataset },
+            { isPrimary, isWanted },
           )
         } finally {
           this.videoLoadEnded(targetSlot)
         }
-        // If a newer load started while we were awaiting, discard these results.
-        // Don't dispose videoTexture here — setVideoTexture already placed it on
-        // the sphere material, so the next load's setVideoTexture will replace it.
-        if (gen !== this.loadGeneration) {
-          result.hlsService.destroy()
-          return
-        }
         this.storePanelVideoResult(targetSlot, result, dataset.id)
+        // For another globe's video too, which this one then follows.
         this.attachPrimaryVideoSync()
-        this.doStartPlaybackLoop()
+        if (isPrimary()) this.doStartPlaybackLoop()
         // A dataset that starts its own tour gives the camera to the tour.
         this.armDatasetVolume(targetSlot, dataset, { frame: !dataset.runTourOnLoad, settles: settlesAtStart })
         this.emitLayerLoaded(dataset, targetSlot, trigger, 'hls', Date.now() - loadStartWall)
@@ -1878,11 +1906,11 @@ class InteractiveSphere {
       }
     } finally {
       // Guard against a superseded load hiding the newer load's
-      // overlay: only clear if we're still the most recent load.
-      if (gen === this.loadGeneration) {
-        this.viewports.setPanelLoading(targetSlot, false)
-      }
+      // overlay: only clear if the panel is still this load's.
+      if (isWanted()) this.viewports.setPanelLoading(targetSlot, false)
     }
+    // Orbit's legend and a tour are for the latest load alone.
+    if (gen !== this.loadGeneration) return
 
     // Fetch and cache the legend image; generate a text description for non-vision mode.
     this.primeOrbitLegend(dataset)
@@ -1895,7 +1923,7 @@ class InteractiveSphere {
     // JSON uses `worldIndex: 1` to mean "the current globe", which
     // the tour engine would otherwise route to panel 1 and clobber
     // whatever the user had there in a multi-globe layout.
-    if (dataset.runTourOnLoad && gen === this.loadGeneration && !this.tourEngine) {
+    if (dataset.runTourOnLoad && !this.tourEngine) {
       const ref = dataset.runTourOnLoad
       try {
         if (ref.startsWith('http://') || ref.startsWith('https://') || ref.endsWith('.json')) {
@@ -2069,51 +2097,53 @@ class InteractiveSphere {
 
     // Per-panel loading indicator so the user sees "Loading…" on the
     // target globe instead of a confusing Blue Marble intermediate.
+    const isWanted = this.claimPanel(targetSlot)
     this.viewports.setPanelLoading(targetSlot, true, dataset.title)
 
-    if (dataService.isImageDataset(dataset)) {
-      const img = await loadImageDataset(
-        dataset, targetRenderer, this.appState, this.isMobile, tourLoaderCallbacks,
-        { isPrimary: isPrimarySlot },
-      )
-      if (this.panelStates[targetSlot]) {
-        this.panelStates[targetSlot].image = img
-        this.setPanelMedia(targetSlot, dataset.id)
-      }
-      this.emitLayerLoaded(dataset, targetSlot, 'tour', 'image', Date.now() - tourLoadStartWall)
-    } else if (dataService.isVideoDataset(dataset)) {
-      // Clear any previously-cached image element for this slot —
-      // if the user just switched from an image dataset to a video
-      // dataset, the old decoded image is no longer referenced and
-      // should be released so its backing bytes can be GC'd.
-      if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = null
-      this.makeRoomForVideo(targetSlot)
-      const isWanted = (): boolean => this.panelStates[targetSlot]?.dataset === dataset
-      let result: Awaited<ReturnType<typeof loadVideoDataset>>
-      try {
-        result = await loadVideoDataset(
-          dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
+    try {
+      if (dataService.isImageDataset(dataset)) {
+        const img = await loadImageDataset(
+          dataset, targetRenderer, this.appState, this.isMobile, tourLoaderCallbacks,
           { isPrimary: isPrimarySlot, isWanted },
         )
-      } catch (err) {
-        if (err instanceof LoadSupersededError) return
-        // The tour goes on without it, so the overlay must not stay.
-        if (isWanted()) this.viewports.setPanelLoading(targetSlot, false)
-        throw err
-      } finally {
-        this.videoLoadEnded(targetSlot)
+        if (this.panelStates[targetSlot]) {
+          this.panelStates[targetSlot].image = img
+          this.setPanelMedia(targetSlot, dataset.id)
+        }
+        this.emitLayerLoaded(dataset, targetSlot, 'tour', 'image', Date.now() - tourLoadStartWall)
+      } else if (dataService.isVideoDataset(dataset)) {
+        // Clear any previously-cached image element for this slot —
+        // if the user just switched from an image dataset to a video
+        // dataset, the old decoded image is no longer referenced and
+        // should be released so its backing bytes can be GC'd.
+        if (this.panelStates[targetSlot]) this.panelStates[targetSlot].image = null
+        this.makeRoomForVideo(targetSlot)
+        let result: Awaited<ReturnType<typeof loadVideoDataset>>
+        try {
+          result = await loadVideoDataset(
+            dataset, targetRenderer, this.appState, this.isMobile, this.playback, tourLoaderCallbacks,
+            { isPrimary: isPrimarySlot, isWanted },
+          )
+        } finally {
+          this.videoLoadEnded(targetSlot)
+        }
+        this.storePanelVideoResult(targetSlot, result, dataset.id)
+        if (isPrimarySlot) {
+          this.attachPrimaryVideoSync()
+          this.doStartPlaybackLoop()
+        }
+        // The tour sets the camera; a framing ease would cancel its move.
+        this.armDatasetVolume(targetSlot, dataset, { frame: false })
+        this.emitLayerLoaded(dataset, targetSlot, 'tour', 'hls', Date.now() - tourLoadStartWall)
       }
-      this.storePanelVideoResult(targetSlot, result, dataset.id)
-      if (isPrimarySlot) {
-        this.attachPrimaryVideoSync()
-        this.doStartPlaybackLoop()
-      }
-      // The tour sets the camera; a framing ease would cancel its move.
-      this.armDatasetVolume(targetSlot, dataset, { frame: false })
-      this.emitLayerLoaded(dataset, targetSlot, 'tour', 'hls', Date.now() - tourLoadStartWall)
+    } catch (err) {
+      if (!isWanted() || err instanceof LoadSupersededError) return
+      throw err
+    } finally {
+      // After a failure too: the tour goes on without it.
+      if (isWanted()) this.viewports.setPanelLoading(targetSlot, false)
     }
 
-    this.viewports.setPanelLoading(targetSlot, false)
     this.primeOrbitLegend(dataset)
     // No runTourOnLoad check — the tour engine is in control
   }
@@ -3743,12 +3773,9 @@ class InteractiveSphere {
    * Preview is deliberately NOT standalone: `endTour` calls
    * `goHome()` for standalone tours, which would strip
    * `?tourEdit=` from the URL and unmount the dock when a
-   * preview finishes naturally. Bumping `loadGeneration`
-   * matches the supersede-in-flight-loads behaviour from the
-   * old `playTour` (the previous call ran
-   * `++this.loadGeneration` before `startTour`; we replicate
-   * it here so a dataset load in flight when Preview fires
-   * can't land mid-tour and clobber state). Copilot
+   * preview finishes naturally. `abandonLoads`, as in
+   * `playTour`, so that a dataset load in flight when Preview
+   * fires can't land mid-tour and clobber state. Copilot
    * discussion_r3293605064.
    */
   playInlineTour(tourFile: TourFile): void {
@@ -3757,11 +3784,11 @@ class InteractiveSphere {
     // `this.tourEngine` is non-null. If a `playTour` is mid-fetch
     // (engine not yet created), the flag from that call would
     // leak into the preview and trip the goHome branch in
-    // `endTour`. The loadGeneration bump below supersedes the
+    // `endTour`. `abandonLoads` below supersedes the
     // in-flight fetch, but we still need to clear the flag the
     // bumped fetch already set. Copilot discussion_r3293611214.
     this.tourIsStandalone = false
-    ++this.loadGeneration
+    this.abandonLoads()
     this.runTourFromFile(tourFile, window.location.href)
   }
 
@@ -3910,6 +3937,7 @@ class InteractiveSphere {
       showPlaybackControls: (_show: boolean) => { /* handled above */ },
       showTimeLabel: (_show: boolean) => { /* handled above */ },
     }
+    const isWanted = this.claimPanel(this.viewports.getPrimaryIndex())
     try {
       // `directImageUrl: true` skips the loader's legacy `_4096` /
       // `_2048` / `_1024` resolution-suffix probing — those would
@@ -3922,12 +3950,13 @@ class InteractiveSphere {
         this.appState,
         this.isMobile,
         loaderCallbacks,
-        { directImageUrl: true },
+        { directImageUrl: true, isWanted },
       )
       this.appState.currentDataset = frameDataset
       notifyDatasetChanged(frameDataset)
       this.announce(`Loaded frame: ${resolved.displayName}`)
     } catch (err) {
+      if (!isWanted() || err instanceof LoadSupersededError) return
       logger.error('[App] loadFrameFromChat failed:', err)
       this.announce('Failed to load frame.')
     }
@@ -4146,9 +4175,7 @@ class InteractiveSphere {
     if (!panel) return
     panel.hlsService = result.hlsService
     panel.videoTexture = result.videoTexture
-    // The video is the picture now. An image load this one superseded
-    // can record its picture after the video load began (it paints
-    // before it can tell), so the image is let go here as well.
+    // The video is the picture now.
     panel.image = null
     // Recorded with the stream, not with the catalog row: this is the
     // claim "the pixels on this panel are this dataset's".
@@ -4985,6 +5012,10 @@ class InteractiveSphere {
     if (!panel) return
     const isPrimarySlot = slot === this.viewports.getPrimaryIndex()
 
+    // A tour's unload. Going home has sent its own for every panel, and
+    // this sends nothing for a panel already accounted for.
+    this.emitLayerUnloadedForSlot(slot, 'tour')
+
     // Clean the video stream, texture, and (if primary) the shared
     // playback state. cleanupPanelVideo handles both.
     this.cleanupPanelVideo(slot)
@@ -4996,8 +5027,8 @@ class InteractiveSphere {
     panel.image = null
     panel.mediaDatasetId = null
     panel.loadedAt = null
-    // A load still running here now has nowhere to land, and it leaves
-    // the overlay to whoever took the panel from it.
+    // A load still running here now has nowhere to land.
+    panel.load = null
     this.viewports.setPanelLoading(slot, false)
     // After the clear, not before: `emitLayerUnloadedForSlot` runs while
     // the panel still holds the outgoing row (it reports on it), so
@@ -5227,10 +5258,13 @@ class InteractiveSphere {
     // A load still running must not land on the Earth this puts back, or
     // put its error over it. Whoever started it returns early now, so a
     // loading screen it had up is taken down here.
-    ++this.loadGeneration
+    this.abandonLoads()
     if (document.getElementById('loading-screen')?.style.display !== 'none') this.setLoading(false)
     this.clearError()
     this.stopTour()
+    // `stopTour` leaves this set when the tour was still being fetched,
+    // and the next tour to end would go home for it.
+    this.tourIsStandalone = false
     // Emit layer_unloaded for every panel that currently has a
     // dataset so dwell_ms can be accounted for. Runs before
     // unloadAllPanels() so panelStates[*].dataset is still populated.
@@ -5297,9 +5331,9 @@ class InteractiveSphere {
    * Usage: window.app.playTour('/assets/test-tour.json')
    */
   async playTour(url: string): Promise<void> {
-    const gen = ++this.loadGeneration
+    this.abandonLoads()
     this.tourIsStandalone = true
-    await this.startTour(url, gen)
+    await this.startTour(url, this.loadGeneration)
   }
 
   /**

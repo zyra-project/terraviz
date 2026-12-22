@@ -249,10 +249,19 @@ describe('waitForDecodableFrame: slow or stuck', () => {
     expect(run.error?.kind).toBe('slow')
   })
 
+  it('calls it stuck when the browser has told the player not to download', async () => {
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: Promise.resolve(), mediaArrived: new Promise(() => {}), downloadHeld: () => true,
+    })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(run.error?.kind).toBe('stuck')
+  })
+
   describe('openInTime', () => {
-    function open(opening: Promise<void>, onlyWhileVisible = false) {
+    function open(opening: Promise<void>, onlyWhileVisible = false, video = document.createElement('video')) {
       const run = { error: null as unknown, resolved: false }
-      openInTime(opening, { timeoutMs: 20000, onlyWhileVisible })
+      openInTime(opening, video, { timeoutMs: 20000, onlyWhileVisible })
         .then(() => { run.resolved = true }, e => { run.error = e })
       return run
     }
@@ -261,6 +270,22 @@ describe('waitForDecodableFrame: slow or stuck', () => {
       const run = open(new Promise(() => {}))
       await vi.advanceTimersByTimeAsync(20000)
       expect(run.error).toMatchObject({ name: 'VideoWaitError', kind: 'slow' })
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    // A single file with its index at the end has to arrive whole.
+    it('gives a file time for as long as it is still arriving', async () => {
+      const video = document.createElement('video')
+      const run = open(new Promise(() => {}), false, video)
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(15000)
+        video.dispatchEvent(new Event('progress'))
+      }
+      await vi.advanceTimersByTimeAsync(19999)
+      expect(run.error).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(run.error).toMatchObject({ kind: 'slow' })
+      video.dispatchEvent(new Event('progress'))
       expect(vi.getTimerCount()).toBe(0)
     })
 

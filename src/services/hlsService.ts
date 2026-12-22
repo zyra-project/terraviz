@@ -34,9 +34,14 @@ export type PlayerPath = 'mse' | 'native' | 'file'
  * How far an hls.js load has got: its MediaSource `closed` or `open`,
  * the first of the video `asked` for, or `arrived`. Whose turn it is
  * follows: `closed` and `arrived` wait on the browser's player, `open`
- * on hls.js or a playlist, `asked` on the network.
+ * on hls.js or a playlist, `asked` on the network. `held` is `open` or
+ * `asked` while the browser has told hls.js to stop downloading, as the
+ * iPhone's ManagedMediaSource may (`endstreaming`): the player's turn.
  */
-export type StreamStage = 'closed' | 'open' | 'asked' | 'arrived'
+export type StreamStage = 'closed' | 'open' | 'asked' | 'held' | 'arrived'
+
+/** The wait before asking again for a manifest that failed; it doubles. */
+const MANIFEST_RETRY_MS = 500
 
 export interface VideoProxyFile {
   quality: string
@@ -616,17 +621,29 @@ export class HLSService {
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
               if (networkRecoveries < MAX_RECOVERIES) {
                 networkRecoveries++
-                // `startLoad` resumes playlists and fragments, never the
-                // manifest. Before that has parsed, hls.js would sit idle
-                // after it, and this promise would never settle.
-                if (settled) this.hls?.startLoad()
-                else this.hls?.loadSource(hlsUrl)
+                if (settled) {
+                  this.hls?.startLoad()
+                } else {
+                  // `startLoad` resumes playlists and fragments, never the
+                  // manifest. Before that has parsed, hls.js would sit idle
+                  // after it, and this promise would never settle. After a
+                  // wait, because a dropped connection fails at once and
+                  // would use up every try in milliseconds.
+                  setTimeout(() => {
+                    if (generation === this.loadGeneration) this.hls?.loadSource(hlsUrl)
+                  }, MANIFEST_RETRY_MS * 2 ** (networkRecoveries - 1))
+                }
               } else {
                 fail(data.type, data.details,
                   new Error(`HLS network error after ${MAX_RECOVERIES} retries: ${data.details}`))
               }
             } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-              if (mediaRecoveries < MAX_RECOVERIES) {
+              if (!settled) {
+                // No level the browser can decode. `recoverMediaError`
+                // never asks for the manifest again, so nothing would
+                // follow it; the caller may have an MP4 to try.
+                fail(data.type, data.details, new Error(`HLS media error: ${data.details}`))
+              } else if (mediaRecoveries < MAX_RECOVERIES) {
                 mediaRecoveries++
                 // If the device can't handle the current level, drop one
                 // rung to prevent repeatedly hitting the same wall.
@@ -781,7 +798,8 @@ export class HLSService {
 
   /** How far the latest hls.js load has got; null on the other paths. */
   getStreamStage(): StreamStage | null {
-    return this.streamStage
+    const waiting = this.streamStage === 'open' || this.streamStage === 'asked'
+    return waiting && this.hls && !this.hls.bufferingEnabled ? 'held' : this.streamStage
   }
 
   /**

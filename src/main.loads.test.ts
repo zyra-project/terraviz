@@ -7,7 +7,7 @@ import { VideoWaitError } from './utils/mediaReadiness'
 
 /**
  * What `main.ts` does when a dataset load ends after the visitor has
- * moved on, and what "Try again" loads.
+ * moved on, what "Try again" loads, and what a tour says it unloaded.
  *
  * `InteractiveSphere` is not exported, so the app is booted the way the
  * page boots it. jsdom has no WebGL, so boot stops at the WebGL check;
@@ -27,10 +27,40 @@ vi.mock('./services/dataService', () => ({
 const emit = vi.hoisted(() => vi.fn())
 vi.mock('./analytics', async (original) => ({ ...(await original<object>()), emit }))
 
+/** The loads the real `displayDataset` and the tour path start, each
+ *  settled by its test. */
+interface MediaLoad {
+  id: string
+  isWanted: () => boolean
+  isPrimary: () => boolean
+  finish: () => void
+  fail: (e: unknown) => void
+}
+const media = vi.hoisted(() => [] as MediaLoad[])
+vi.mock('./services/datasetLoader', async (original) => ({
+  ...(await original<object>()),
+  loadVideoDataset: (...args: unknown[]) => new Promise((resolve, reject) => {
+    const { isWanted, isPrimary } = args[6] as { isWanted: () => boolean; isPrimary: boolean | (() => boolean) }
+    media.push({
+      id: (args[0] as { id: string }).id,
+      isWanted,
+      isPrimary: () => (typeof isPrimary === 'function' ? isPrimary() : isPrimary),
+      finish: () => resolve({
+        hlsService: {
+          destroy: () => {}, getVideo: () => null, getSourceUrl: () => null, onFatalError: () => {}, paused: true,
+        },
+        videoTexture: { dispose: () => {}, needsUpdate: false },
+      }),
+      fail: reject,
+    })
+  }),
+}))
+
 interface Panel {
   dataset: { id: string } | null
   loadedAt: number | null
   hlsService: { destroy: () => void } | null
+  load: object | null
   [key: string]: unknown
 }
 
@@ -39,10 +69,17 @@ let app: any
 let primary: number
 let panels: Panel[]
 let load: { reject: (e: unknown) => void; resolve: () => void }
+/** The globes with "Loading…" on them. */
+let overlays: Set<number>
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!
 const bannerUp = (): boolean => !$('error-message').classList.contains('hidden')
 const player = () => ({ destroy: vi.fn(), getVideo: () => null })
+const unloaded = (): Array<{ layer_id: string; reason: string }> =>
+  emit.mock.calls.map(([e]) => e).filter(e => e.event_type === 'layer_unloaded')
+/** Stands in for anything whose methods only mark something on a globe. */
+const inert = (own: Record<string, unknown> = {}): object =>
+  new Proxy(own, { get: (o, name: string) => o[name] ?? (() => undefined) })
 
 beforeAll(async () => {
   // Boot reads the node's profile.
@@ -66,8 +103,12 @@ beforeEach(() => {
     <div id="info-panel"><button id="info-header"></button></div>
     <input id="elsewhere">`
   emit.mockClear()
+  media.length = 0
+  overlays = new Set()
   primary = 0
-  panels = [0, 1].map(() => ({ dataset: null, loadedAt: null, hlsService: null, videoTexture: null, image: null, mediaDatasetId: null }))
+  panels = [0, 1].map(() => ({
+    dataset: null, loadedAt: null, hlsService: null, videoTexture: null, image: null, mediaDatasetId: null, load: null,
+  }))
   app.panelStates = panels
   const viewports: Record<string, unknown> = {
     getPrimaryIndex: () => primary,
@@ -76,9 +117,9 @@ beforeEach(() => {
     getPrimary: () => null,
     getAll: () => [],
     promoteToPrimary: (slot: number) => { if (slot < panels.length) primary = slot },
+    setPanelLoading: (slot: number, on: boolean) => { if (on) overlays.add(slot); else overlays.delete(slot) },
   }
-  // Every other method marks something on a globe there is not one of.
-  app.viewports = new Proxy(viewports, { get: (own, name: string) => own[name] ?? (() => {}) })
+  app.viewports = inert(viewports)
   // The load itself, up to the point where it holds its panel.
   app.displayDataset = vi.fn((id: string) => new Promise<void>((resolve, reject) => {
     panels[primary].dataset = { id }
@@ -120,6 +161,87 @@ describe('a load that ends after the visitor has moved on', () => {
     await loading
     expect(bannerUp()).toBe(true)
     expect(playing.destroy).not.toHaveBeenCalled()
+  })
+})
+
+describe('a load on its way to a globe', () => {
+  beforeEach(() => {
+    // The real one, up to the media.
+    delete app.displayDataset
+    const globes = [inert(), inert()]
+    app.viewports = inert({
+      ...app.viewports,
+      getPrimaryIndex: () => primary,
+      getPanelCount: () => panels.length,
+      getRendererAt: (slot: number) => globes[slot],
+      getAll: () => globes,
+      setPanelLoading: (slot: number, on: boolean) => { if (on) overlays.add(slot); else overlays.delete(slot) },
+    })
+    vi.spyOn(app, 'doStartPlaybackLoop').mockImplementation(() => {})
+  })
+
+  it('is let go at once when the visitor goes home, on every globe', async () => {
+    void app.loadDataset('A')
+    primary = 1
+    void app.loadDataset('B')
+    expect(media.map(m => m.isWanted())).toEqual([true, true])
+    expect(overlays).toEqual(new Set([0, 1]))
+    // Emptying the globes takes Home a while, one after the other.
+    void app.goHome().catch(() => {})
+    expect(media.map(m => m.isWanted())).toEqual([false, false])
+    expect(overlays).toEqual(new Set())
+  })
+
+  // A playlist starts its next entry without a new generation.
+  it('gives way to the next load on the same globe, and says nothing if it then fails', async () => {
+    const skipped = app.loadDataset('A')
+    void app.loadDataset('B')
+    expect(media.map(m => m.isWanted())).toEqual([false, true])
+    const playing = player()
+    panels[0].hlsService = playing
+    media[0].fail(new Error('404'))
+    await skipped
+    expect(playing.destroy).not.toHaveBeenCalled()
+    expect(bannerUp()).toBe(false)
+    expect(overlays).toEqual(new Set([0]))
+  })
+
+  it('still lands when a dataset is opened on another globe, whose transport it leaves alone', async () => {
+    const first = app.loadDataset('A')
+    primary = 1
+    app.loadGeneration++
+    void app.loadDataset('B')
+    expect(media[0].isWanted()).toBe(true)
+    expect(media.map(m => m.isPrimary())).toEqual([false, true])
+    media[0].finish()
+    await first
+    expect(panels[0]).toMatchObject({ mediaDatasetId: 'A', loadedAt: expect.any(Number) })
+    expect(overlays).toEqual(new Set([1]))
+    expect(app.doStartPlaybackLoop).not.toHaveBeenCalled()
+  })
+
+  it('leaves no "Loading…" on the globe when a tour\'s dataset fails', async () => {
+    const step = app.loadDatasetForTour('A')
+    expect(overlays).toEqual(new Set([0]))
+    media[0].fail(new Error('404'))
+    await expect(step).rejects.toThrow('404')
+    expect(overlays).toEqual(new Set())
+  })
+
+  it('is reported unloaded under its own name when a tour moves on, or clears the globe', async () => {
+    const show = async (id: string): Promise<void> => {
+      const step = app.loadDatasetForTour(id)
+      media.at(-1)!.finish()
+      await step
+    }
+    await show('A')
+    await show('B')
+    expect(unloaded()).toMatchObject([{ layer_id: 'A', reason: 'tour' }])
+    await app.unloadPanelDataset(0)
+    expect(unloaded()).toMatchObject([{ layer_id: 'A' }, { layer_id: 'B', reason: 'tour' }])
+    // And once only, when the next one loads there.
+    await show('C')
+    expect(unloaded()).toHaveLength(2)
   })
 })
 
@@ -186,8 +308,6 @@ describe('"Try again"', () => {
 
 describe('layer_unloaded', () => {
   it('is sent for a dataset that loaded, and not for one that failed', async () => {
-    const unloaded = (): unknown[] =>
-      emit.mock.calls.map(([e]) => e).filter(e => e.event_type === 'layer_unloaded').map(e => e.layer_id)
     const failing = app.loadDataset('failed')
     load.reject(new VideoWaitError('slow'))
     await failing
@@ -199,6 +319,6 @@ describe('layer_unloaded', () => {
     expect(unloaded()).toEqual([])
 
     void app.loadDataset('next')
-    expect(unloaded()).toEqual(['loaded'])
+    expect(unloaded()).toMatchObject([{ layer_id: 'loaded', reason: 'replaced' }])
   })
 })

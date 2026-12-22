@@ -49,7 +49,7 @@ export const VIDEO_STUCK_AFTER_MS = 8000
 /**
  * Why a wait for a first frame ended without one: `slow`, no video data
  * arrived in time, or `stuck`, the browser never opened the player for
- * the data, or never made a frame of it.
+ * the data, told it to stop downloading, or never made a frame of it.
  */
 export type VideoWaitFailure = 'slow' | 'stuck'
 
@@ -86,7 +86,13 @@ export interface WaitForFrameOptions {
    */
   mediaArrived?: Promise<void>
   /**
-   * With the two above: give up as `stuck` once the player has owed the
+   * Whether the browser has told the player not to download, asked when
+   * the wait gives up. Nothing arriving is then the player's doing, not
+   * the connection's (`StreamStage`'s `held`).
+   */
+  downloadHeld?: () => boolean
+  /**
+   * With `mediaOpened` and `mediaArrived`: give up as `stuck` once the player has owed the
    * next step for this long. `timeoutMs` then limits only the download:
    * data that arrives in its last second still gets this long to show.
    */
@@ -103,8 +109,14 @@ export interface WaitForFrameOptions {
 }
 
 /** Call `onExpire` after `ms`; with `onlyWhileVisible`, after `ms` of the
- *  page being in sight without a break. Returns the cancel. */
-function startDeadline(ms: number, onlyWhileVisible: boolean, onExpire: () => void): () => void {
+ *  page being in sight without a break; with `receiving`, after `ms` in
+ *  which that element received nothing. Returns the cancel. */
+function startDeadline(
+  ms: number,
+  onlyWhileVisible: boolean,
+  onExpire: () => void,
+  receiving?: HTMLVideoElement,
+): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
   const restart = (): void => {
     clearTimeout(timer)
@@ -113,9 +125,11 @@ function startDeadline(ms: number, onlyWhileVisible: boolean, onExpire: () => vo
   }
   restart()
   if (onlyWhileVisible) document.addEventListener('visibilitychange', restart)
+  receiving?.addEventListener('progress', restart)
   return () => {
     clearTimeout(timer)
     if (onlyWhileVisible) document.removeEventListener('visibilitychange', restart)
+    receiving?.removeEventListener('progress', restart)
   }
 }
 
@@ -131,15 +145,18 @@ function watchHidden(): { wasHidden: () => boolean; stop: () => void } {
 }
 
 /**
- * `opening` (an `HLSService.loadStream` or `loadDirect`), or a `slow`
- * failure when it has not settled in time.
+ * `opening` (an `HLSService.loadStream` or `loadDirect` for `video`), or
+ * a `slow` failure when it has not settled in time.
  *
  * Neither has a limit of its own, and each waits on an answer that may
  * never come: a manifest, or the element's `loadedmetadata`. Without
  * this the visitor watches "Loading…" for as long as they care to.
+ * The time counts from the last data `video` itself received: a single
+ * file with its index at the end has to arrive whole before it opens.
  */
 export function openInTime(
   opening: Promise<void>,
+  video: HTMLVideoElement,
   options: Pick<WaitForFrameOptions, 'timeoutMs' | 'onlyWhileVisible'> = {},
 ): Promise<void> {
   const { timeoutMs = VIDEO_LOAD_TIMEOUT_MS, onlyWhileVisible = false } = options
@@ -149,7 +166,7 @@ export function openInTime(
       hidden.stop()
       cancel()
       reject(new VideoWaitError('slow', null, hidden.wasHidden()))
-    })
+    }, video)
     opening.then(resolve, reject).finally(() => {
       hidden.stop()
       cancel()
@@ -201,6 +218,7 @@ export function waitForDecodableFrame(
     pauseWhenReady = false,
     mediaOpened,
     mediaArrived,
+    downloadHeld,
     stuckAfterMs,
     onlyWhileVisible = false,
   } = options
@@ -232,7 +250,7 @@ export function waitForDecodableFrame(
     function giveUp(): void {
       if (settled) return
       settle()
-      const playersTurn = !opened || arrived || video.buffered.length > 0
+      const playersTurn = !opened || arrived || video.buffered.length > 0 || downloadHeld?.()
       reject(new VideoWaitError(playersTurn ? 'stuck' : 'slow', playRefusal, hidden.wasHidden()))
     }
 
