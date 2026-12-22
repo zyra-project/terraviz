@@ -51,7 +51,7 @@
  */
 
 import type * as THREE from 'three'
-import type { VolumeReadout } from './volumePass'
+import type { VolumeReadoutResult } from './volumePass'
 import type { VrVolumeReadout } from './vrVolumeStrip'
 import { formatProbeReading } from './datasetProbe'
 import { formatVolumeLevel, formatVolumeUnread } from '../ui/volumeControlsUI'
@@ -59,23 +59,25 @@ import { t } from '../i18n'
 
 /** What the readout reads a ray with: `vrVolume`'s `pick`. */
 export interface VrVolumePicker {
-  pick(origin: THREE.Vector3, direction: THREE.Vector3): VolumeReadout
+  pick(origin: THREE.Vector3, direction: THREE.Vector3): VolumeReadoutResult
 }
 
 /**
  * The volume's reading along `rays`: a cell read along any of them, the
- * first ray's that reads one; else the words for a value that could not
- * be read, where any ray met one; else `null` (the surface's readout
- * then stands).
+ * first ray's that reads one; else `'pending'` where a ray's texels are
+ * still on their way from the GPU (Phase 4e-3), since that ray may yet
+ * read a cell; else the words for a value that could not be read, where
+ * any ray met one; else `null` (the surface's readout then stands).
  */
 export function readVolumeAlongRays(
   rays: readonly THREE.Ray[],
   volume: VrVolumePicker,
   onError: (e: unknown) => void,
-): VrVolumeReadout | null {
+): VrVolumeReadout | 'pending' | null {
   let unread = false
+  let pending = false
   for (const ray of rays) {
-    let readout: VolumeReadout
+    let readout: VolumeReadoutResult
     try {
       readout = volume.pick(ray.origin, ray.direction)
     } catch (e) {
@@ -83,8 +85,10 @@ export function readVolumeAlongRays(
       readout = 'unread'
     }
     if (readout === 'unread') unread = true
+    else if (readout === 'pending') pending = true
     else if (readout) return { value: formatProbeReading(readout.reading), level: formatVolumeLevel(readout) }
   }
+  if (pending) return 'pending'
   return unread ? { unavailable: formatVolumeUnread() } : null
 }
 
@@ -133,7 +137,10 @@ export interface VolumeProbe {
 /**
  * Read the volume along `rays` at `now` for the bar, holding what was
  * last read (`holdVolumeReadout`, kept while `keep`: a ray on the bar)
- * and showing the hint while nothing is.
+ * and showing the hint while nothing is. A read still on its way reads
+ * as nothing new this tick: what is held stays on its own clock, and the
+ * session reads again on the frame after its reads land
+ * (`VrVolume.readsLanded`), ahead of its next tick.
  */
 export function probeVolume(
   held: HeldVolumeReadout,
@@ -144,6 +151,6 @@ export function probeVolume(
   keep = false,
 ): VolumeProbe {
   const reading = readVolumeAlongRays(rays, volume, onError)
-  const next = holdVolumeReadout(held, reading, now, keep)
+  const next = holdVolumeReadout(held, reading === 'pending' ? null : reading, now, keep)
   return { held: next, showing: next.shown !== null, bar: next.shown ?? volumeReadoutHint() }
 }

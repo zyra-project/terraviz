@@ -19,7 +19,7 @@ import {
   volumeReadoutHint,
   type VrVolumePicker,
 } from './vrVolumeReadout'
-import type { VolumePick, VolumeReadout } from './volumePass'
+import type { VolumePick, VolumeReadoutResult } from './volumePass'
 
 const CELL: VolumePick = {
   lat: 38,
@@ -32,7 +32,7 @@ const CELL: VolumePick = {
 const ray = (x: number) => new THREE.Ray(new THREE.Vector3(x, 1, 0), new THREE.Vector3(0, 0, -1))
 
 /** A picker that answers each ray by its origin's x. */
-function picker(byX: Record<number, VolumeReadout | Error>): VrVolumePicker & { asked: number[] } {
+function picker(byX: Record<number, VolumeReadoutResult | Error>): VrVolumePicker & { asked: number[] } {
   const asked: number[] = []
   return {
     asked,
@@ -84,6 +84,14 @@ describe('readVolumeAlongRays', () => {
     expect(readVolumeAlongRays([ray(0), ray(1)], picker({ 0: failure, 1: CELL }), () => {})).toEqual({ value: '42 ug m-3', level: '2.5 km above ground' })
   })
 
+  it('waits on a ray whose texels are on their way, over one that could not be read', () => {
+    // That ray may yet read a cell, which would win.
+    expect(readVolumeAlongRays([ray(0), ray(1)], picker({ 0: 'unread', 1: 'pending' }), () => {})).toBe('pending')
+    expect(readVolumeAlongRays([ray(0)], picker({ 0: 'pending' }), () => {})).toBe('pending')
+    // A cell another ray reads now is the reading.
+    expect(readVolumeAlongRays([ray(0), ray(1)], picker({ 0: 'pending', 1: CELL }), () => {})).toEqual({ value: '42 ug m-3', level: '2.5 km above ground' })
+  })
+
   it('words a cell in the no-data band as the 2D readout does', () => {
     const p = picker({ 0: { ...CELL, heightM: 0, reading: { ...CELL.reading, noData: true } } })
     expect(readVolumeAlongRays([ray(0)], p, () => {})).toEqual({ value: 'No data', level: 'near the ground' })
@@ -125,6 +133,18 @@ describe('holdVolumeReadout', () => {
 })
 
 describe('probeVolume', () => {
+  it('reads nothing new while texels are on their way: what is held stays, on its own clock', () => {
+    const first = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: CELL }), 0, () => {})
+    const waiting = probeVolume(first.held, [ray(0)], picker({ 0: 'pending' }), 100, () => {})
+    expect(waiting.showing).toBe(true)
+    expect(waiting.bar).toEqual(first.bar)
+    expect(waiting.held.readAt).toBe(0)
+    // Nothing held: the hint, and the surface's readout stands for the tick.
+    const none = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: 'pending' }), 0, () => {})
+    expect(none.showing).toBe(false)
+    expect(none.bar).toEqual(volumeReadoutHint())
+  })
+
   it('shows what the rays read, and says so, so the surface gives way', () => {
     const p = probeVolume(NOTHING_HELD, [ray(0)], picker({ 0: CELL }), 0, () => {})
     expect(p.showing).toBe(true)

@@ -1288,8 +1288,8 @@ measure against.
   said. A reading taken again says nothing new: one still waiting to
   be said says the newest, as the strip does, and none is said for each
   timestep. Each one costs a read back from the GPU, at most once a
-  timestep; 4e-3 is the readback that does not stall. Pointer readings
-  have the same gap, from before (4e-3). A pointer that moves takes the readout back, also between a
+  timestep; 4e-3 made that read stop waiting for the GPU, for pointer
+  readings too ([As built (4e-3)](#as-built-4e-3)). A pointer that moves takes the readout back, also between a
   key's last frame and its paint; a `mousemove` that moved nothing (a
   browser's, under a resting pointer) and the pointer leaving the
   canvas do not take it from the keyboard.
@@ -1551,6 +1551,228 @@ measure against.
   saying the hedged chip's name; five taps on a held-level reading, and
   whether the value at its end is heard; the three-caption legend at
   400 % and 320 px, through its scroll region.
+
+#### As built (4e-3)
+
+- **Why the read had to stop waiting.** Each rectangle of texels a
+  pick needed anew was a `readPixels` on the globe's own context, which
+  returns only once the GPU has finished everything queued before it:
+  the frame being drawn and the atlas's last upload. Phase 0 measured
+  that same wait behind a playing native atlas (its header reads):
+  7.4 and 19.1 ms median on desktop Chrome for the two native encodes,
+  about 30 ms at p95, one read near 250 ms each; 17 to 18 ms on an
+  iPhone. A frame at 60 Hz is 16.7 ms, so a pointer moving over a
+  playing volume cost a frame or more per new rectangle, and at `F = 1`
+  every timestep empties the cache.
+- **Reads that do not wait** (`VolumeAtlas.requestShown`). The
+  rectangles a pick needs that are not read yet are read into one pixel
+  buffer (`PIXEL_PACK_BUFFER`), a rectangle at an offset each, which
+  returns at once, with one fence after them and a `flush`, and the pick
+  answers `'pending'`. One buffer a batch, not one a rectangle as first
+  built: a copy out Chrome cannot serve from what it already brought
+  back is a round trip to its GPU process, so one call a batch costs
+  least (the device passes below).
+- **Nothing on the way waits.** A read that does not wait is only as
+  good as every other call made around it, and in Chrome any call that
+  returns something Chrome's client does not answer from its own cache
+  is a round trip to the GPU process; on desktop Chrome on the 4K encode the first
+  in a frame cost the whole frame (below). Three were on the way, found
+  in review and then measured: the copy out, served without one once
+  the fence has signalled (Chrome keeps a copy of a `STREAM_READ`
+  buffer brought back behind the fence) but only for the first call:
+  Chrome then lets that copy go, so a second call on the buffer is a
+  round trip, and one call a batch is required, not just cheapest; `checkFramebufferStatus` before every rectangle, now made until
+  one layer passes and then not again, since every layer of both arrays
+  has one size and format; and three of the pixel-store values
+  `saveVolumeGlState` saved, the pack alignment and the two row
+  lengths, which Chrome's client keeps but does not answer from (the
+  second review found
+  the alignment after the first had found the row lengths; Chromium's
+  source lists all three among the values it asks the GPU process for).
+  Those are now asked once a context and followed through the
+  context's own `pixelStorei` (`keptPixelStore`), through which
+  anything on the page sets them (three.js sets the unpack row length
+  on its own context, MapLibre none of the three), so the state put
+  back is still the host's to the value. It wraps again if something
+  replaces the wrapper, and a lost context puts the values back to the
+  defaults a restored one starts from. The parity page now changes all
+  three between calls, a fault apiece proves it follows them, and a
+  Vitest guard records every call on the way to a read later and
+  landing it, after the first, and fails on any `getParameter` Chrome
+  does not answer itself and on any call outside a short list of those
+  that do not wait (a `getError` added while debugging would fail it). The uploads share `saveVolumeGlState`, so a timestep offered
+  no longer asks for those three either; a transposed layout's uploads
+  still ask the color mask, which waits, behind the header read that
+  waits for the GPU anyway.
+  `collectReads`, called once an animation frame while reads are on
+  their way, polls each fence with a zero timeout (a fence's status changes
+  only between tasks, so never within the one that set it) and copies a
+  signalled batch out (`getBufferSubData`) into the same per-timestep
+  cache `readShown` keeps, then the owner asks again and reads from it.
+  A batch whose timestep is gone by then is dropped unread. A rectangle
+  already on its way is not asked for twice, and no more than four
+  batches are on their way at once, so a sweep across the smoke queues
+  no backlog.
+- **When it still waits.** Where reading later cannot answer: a fence
+  unsignalled for a second, one that fails, or none made reads now for
+  the rest of that atlas, until a new volume builds another (Phase 0's
+  longest wait was a quarter of that); after three batches land on a
+  timestep gone with no pick answered between, the rest of the next
+  pick reads now; and an ask for texels that landed for this timestep
+  and were trimmed from the cache since reads now. The second is
+  `F = 1` at a fast playback rate, where the timestep can change every
+  frame before any read lands and the readout would otherwise ask for
+  good and show nothing; the first datasets play a few timesteps a
+  second, and a batch lands in a frame or two. It lasts for the whole
+  pick, until `VolumePass` tells the atlas the pick has its answer
+  (`readoutAnswered`) or the timestep changes, and only an answer ends
+  a run, not a batch landing: over a lifted floor a pick asks twice,
+  the ground and then the levels, and Copilot's review of the PR found
+  that a read now lasting one ask went to the ground and left the
+  levels pending for good, and that a ground batch landing reset the
+  run while the levels' went stale every time. The third is a backstop: two reads that trimmed each other's
+  texels as each landed would otherwise pend for good. Review found
+  one way to that (over a lifted floor, the trim before the levels'
+  read took ground the next pick's first read wanted), closed at its
+  source: the trim leaves alone every layer a read asks nothing of, and
+  the levels' read asks again for all the ground the first read took.
+- **What the visitor sees.** The strip a frame or two later than
+  before, never cleared in between: while texels are on their way,
+  nothing is said and the strip keeps what it showed. The flat globe
+  polls the reads from an animation frame of its own while any are on
+  their way, not by asking MapLibre for frames, which on a still globe
+  would redraw the whole globe only to poll a fence (review); once a
+  batch is done with, the layer says so (`onVolumeReadsLanded`), and
+  `MapRenderer` reads the same point again by the frame drawn then: a
+  pointer's place, or the center of the view for a keyboard reading,
+  still with 4e-1's rules for what is said. A reading asked for since,
+  a clear, the volume set or dropped, any camera move, or the pointer
+  leaving (for a pointer's) drops the one waiting. A new timestep does
+  not read the center over a pointer's reading still waiting, and a
+  center reading still to be said (Enter, a keyboard move) is said when
+  it lands even if a new timestep read the center again first. In the
+  headset a pick still waiting reads as nothing new that tick, so what
+  is held stays on its own clock, and wins over a ray that could not be
+  read (it may yet read a cell); `vrVolume`'s `march` lands the reads
+  each frame, and on the frame after a batch is done with the session
+  probes at once rather than at its next 10 Hz tick.
+- **Checked.** Vitest: the atlas's branches on a context that answers
+  as the test says (one buffer a batch, each rectangle landed from its
+  own offset, the completeness check made once, no buffer made, a
+  context lost mid-read, the pack alignment and row lengths asked once
+  and followed through `pixelStorei` (on their own context only, and
+  through a wrapper put over theirs), nothing called after the first
+  read that waits on Chrome's GPU process, in-flight limit, a run of stale batches, a fence
+  that times out, fails, or is not made, a lost context, dispose, the
+  trim leaving other layers alone and a trimmed landing read now), the
+  pass passing `'pending'` on (stopping at the ground over a lifted
+  floor, and asking for that ground again in the levels' read), the
+  layer's poll (one at a time, stopped when nothing is on its way and
+  on removal, a throw logged once), the strip's re-reads and what drops
+  or keeps them, and the headset's hold. The parity harness (`npm run check:volume-parity`, SwiftShader)
+  gained a check after every offer: texels nobody has read pend on a
+  new timestep, land within frames as `collectReads` runs, and asked
+  again read every texel right with no `readPixels`; a probe left on
+  its way across the next offer reads that offer's timestep, never the
+  one it was asked on; and the GL state is put back, the copy-read
+  buffer included. The probe is given frames to land or be dropped
+  before it is asked for: in the offer's own task its fence cannot have
+  signalled, and a first cut that collected it there missed the
+  timestep-gone fault. Seven faults of its own (a read later counting
+  rows from the bottom, landing a level off, landing another
+  rectangle's bytes, landing on a timestep gone, served before it
+  lands, the copy-read buffer not put back, a read now into the page's
+  pixel buffer), and the pass check's picks are
+  asked again each frame until they land (a pick whose reads never land
+  fails the case).
+- **Measured on a device.** The spike page (`march.html`) has a
+  `readback=sync|pbo` mode that reads what a moving pointer reads (one
+  33 × 33 rectangle a level, 15 levels, moved each time) every 6 frames
+  while the stream plays at 64 steps, and reports the time in the
+  reading call, the copy out, and frames to land; the start page's
+  "Run the readout's reads" runs the 4K control and the native 8K
+  encode with no reads, reads that wait and reads that do not. All on
+  desktop Chrome 159 on an RTX 4090 Laptop (ANGLE D3D11) and its 60 Hz
+  panel, 2026-12-21 and 22. First pass, as first built (one buffer a
+  rectangle), one run each:
+
+  | Encode | Reads | In the call (ms, median / p95 / max) | Copy out (ms, median / p95 / max) | Frames to land (median / max) |
+  |---|---|---|---|---|
+  | 4K control | wait | 23.2 / 30.3 / 45.2 | — | — |
+  | 4K control | do not wait | 0.0 / 0.1 / 0.2 | 18.2 / 20.5 / 34.1 | 3 / 3 |
+  | native 8K | wait | 5.6 / 28.2 / 166 | — | — |
+  | native 8K | do not wait | 0.1 / 0.2 / 0.2 | 1.2 / 18.8 / 39.0 | 2 / 4 |
+
+  The reading call stopped waiting, but the copy out cost 18 ms of main
+  thread a read on the 4K control, against 23 for the read that waits.
+  Three diagnostics the page gained since then found where that went:
+  - **The copy itself does not have to wait.** `probe=heavy` queues a
+    draw that keeps the GPU busy just before the copy, then times a
+    one-pixel read of that draw after it. In a freshly started Chrome
+    the copy took 0.3 to 1.0 ms and the wait moved to the one-pixel
+    read, which is Chrome serving the copy from what it brought back
+    behind the fence; with one buffer a batch (`pack=1`) the 4K copy
+    was 0.3 to 0.8 ms median at any window size.
+  - **The frame went to the atlas's other calls.** On the 4K encode the
+    first call in a frame that waits on Chrome's GPU process paid about
+    a frame (0.3 ms on the native encode). Made as the atlas first made
+    them (`atlascalls=each`), the row-length `getParameter`s cost
+    16.8 ms median and the status checks 7.1, with 38 late frames; with
+    the status checked once (`once`), the queries alone still cost
+    16.7 ms. That is what "Nothing on the way waits" above removed.
+  - **A long-running Chrome paid a frame on every copy.** The PC
+    owner's own Chrome, open since before the tests, paid 16.8 to
+    16.9 ms on every copy at 100 % zoom and in a Guest window alike
+    (so neither zoom nor profile); quit and reopened, the same link
+    paid 0.4 ms median, 0.9 at p95. The page reports the same build,
+    GPU and ANGLE renderer in both. What puts a Chrome in that state is
+    not known: a display unplugged while it ran is a guess (Windows
+    still listed the 4090 driving a 4K display no longer attached).
+    Visitors keep Chrome open for days, which is why the copy out stays
+    one call a batch.
+
+  Then the read path as built (`atlascalls=kept`, the calls the atlas
+  now makes: only values Chrome answers itself, the status checked
+  once) against the two earlier ones, reads that wait, and no reads:
+  two passes of each, the second in reverse order, a freshly started
+  Chrome for each page, 78 to 80 reads a run, none given up, failed or
+  skipped. Pass 1 ‖ pass 2; times in ms:
+
+  | Encode | Reads | In the call (median / p95 / max) | Copy out (median / p95) | Late frames | Dropped (browser) |
+  |---|---|---|---|---|---|
+  | 4K control | none | — | — | 1 ‖ 1 | 1 ‖ 1 |
+  | 4K control | wait | 22.4 / 32.0 / 80.0 ‖ 21.9 / 27.7 / 55.3 | — | 32 ‖ 18 | 2 ‖ 1 |
+  | 4K control | **as built** | **0.0 / 0.1 / 0.8 ‖ 0.1 / 0.2 / 0.8** | 0.6 / 17.2 ‖ 0.9 / 17.2 | **1 ‖ 2** | 1 ‖ 2 |
+  | 4K control | status once, queries | 1.0 / 16.9 / 17.3 ‖ 16.8 / 18.0 / 33.4 | 0.7 / 16.9 ‖ 0.8 / 17.1 | 2 ‖ 2 | 1 ‖ 2 |
+  | 4K control | as first built | 24.6 / 27.5 / 39.4 ‖ 4.6 / 10.5 / 36.8 | 0.6 / 10.8 ‖ 0.4 / 1.1 | 41 ‖ 2 | 0 ‖ 2 |
+  | native 8K | none | — | — | 34 ‖ 119 | 28 ‖ 10 |
+  | native 8K | wait | 4.5 / 24.7 / 109 ‖ 3.7 / 35.2 / 116 | — | 47 ‖ 30 | 20 ‖ 19 |
+  | native 8K | **as built** | **0.0 / 0.1 / 0.9 ‖ 0.1 / 0.1 / 1.0** | 0.3 / 1.3 ‖ 0.3 / 0.8 | **40 ‖ 44** | 21 ‖ 14 |
+  | native 8K | status once, queries | 0.8 / 17.9 / 59.0 ‖ 0.7 / 17.2 / 36.2 | 0.3 / 16.7 ‖ 0.3 / 13.8 | 75 ‖ 71 | 53 ‖ 51 |
+  | native 8K | as first built | 3.9 / 28.6 / 68.8 ‖ 3.8 / 22.4 / 109 | 0.2 / 1.0 ‖ 0.2 / 11.4 | 27 ‖ 59 | 17 ‖ 29 |
+
+  As built, the reading call is 0.0 to 0.1 ms median and at most 1 ms
+  on both encodes in both passes, and every read landed within 3
+  frames. On the 4K control it ran 1 and 2 late frames, the same as no
+  reads at all; on the native encode 40 and 44, inside the 34 to 119
+  that decoding alone ran. The earlier call patterns are bimodal from
+  one fresh Chrome to the next (the row-length query 0.7 to 1.0 ms
+  median in one launch, a full frame on every read in another), which
+  is why the first pass could not be read from one run, and why a
+  call that does not wait is worth more than a call that usually does
+  not. **What is left** is the copy out's tail on the 4K control:
+  17.2 ms at p95 in both passes, so at least one copy in twenty still
+  waits a frame in a fresh Chrome, and in a long-running one, every
+  copy did. It is one call a batch, made in the layer's own animation
+  frame, a frame or two after the ask; not chased further in 4e-3.
+  Not measured: the iPhone and the Quest, where the same code runs and
+  Phase 0's header reads waited 17 to 18 ms on the iPhone. The run
+  files are on the PC that served them (`results/`, device
+  `desktop-chrome-console`, passes 10 and 11; the owner's runs under
+  `desktop-chrome-zoom100`, `-guest` and `-restarted`).
+- **Not changed.** `readShown` stays, for the parity harness and as the
+  fallback above. `?vrStats`'s readout time now counts the issuing
+  call; the copy out is inside `march`.
 
 ### 4f — first dataset
 

@@ -19,6 +19,11 @@ const fake = vi.hoisted(() => ({
   decision: { kind: 'copy', completes: true } as unknown,
   drawn: [] as ArrayLike<number>[],
   terrain: [] as number[],
+  /** What `pick` answers, and the reads behind a `'pending'` one:
+   *  `collectReads` lands one per call while `reads` is above zero. */
+  reading: { lat: 1, lon: 2 } as unknown,
+  reads: 0,
+  collectThrows: false,
 }))
 
 vi.mock('./volumePass', () => {
@@ -63,7 +68,17 @@ vi.mock('./volumePass', () => {
     }
     pick(x: number, y: number) {
       fake.log.push(`pick ${x} ${y}`)
-      return { lat: 1, lon: 2 }
+      return fake.reading
+    }
+    collectReads() {
+      fake.log.push('collectReads')
+      if (fake.collectThrows) throw new Error('getBufferSubData failed')
+      if (fake.reads === 0) return false
+      fake.reads--
+      return true
+    }
+    get readsPending() {
+      return fake.reads > 0
     }
     dispose() {
       fake.log.push('dispose')
@@ -116,6 +131,9 @@ describe('earthTileLayer volume', () => {
     fake.failConstruction = false
     fake.failOnVolume = null
     fake.decision = { kind: 'copy', completes: true }
+    fake.reading = { lat: 1, lon: 2 }
+    fake.reads = 0
+    fake.collectThrows = false
   })
 
   it('holds the latest frame until the pass exists, then offers it into the volume', async () => {
@@ -216,6 +234,80 @@ describe('earthTileLayer volume', () => {
     await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
     expect(ctl.pickVolume(0.25, -0.5)).toEqual({ lat: 1, lon: 2 })
     expect(fake.log).toContain('pick 0.25 -0.5')
+  })
+
+  describe("the readout's reads on their way (Phase 4e-3)", () => {
+    const collects = () => fake.log.filter((x) => x === 'collectReads').length
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+
+    it('polls them on animation frames, not MapLibre’s, until they land, and says each time', async () => {
+      const { ctl, gl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      const landed = vi.fn()
+      ctl.onVolumeReadsLanded(landed)
+      fake.reading = 'pending'
+      fake.reads = 2
+      expect(ctl.pickVolume(0, 0)).toBe('pending')
+      // Asked again before a frame: one poll, not two.
+      expect(ctl.pickVolume(0, 0)).toBe('pending')
+      await until(() => landed.mock.calls.length === 2, 'both batches to land')
+      await nextFrame()
+      // Nothing on its way: the poll stopped with the second landing.
+      expect(collects()).toBe(2)
+      // The volume layer's frame polls nothing (a still globe draws none).
+      ;(ctl.volumeLayer as unknown as Drawable).render(gl, { defaultProjectionData: { projectionTransition: 1 }, modelViewProjectionMatrix: [] })
+      expect(collects()).toBe(2)
+    })
+
+    it('stops polling once the layer is removed', async () => {
+      const { ctl, gl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      fake.reading = 'pending'
+      fake.reads = 1
+      expect(ctl.pickVolume(0, 0)).toBe('pending')
+      ;(ctl.layer as unknown as Layer).onRemove(fakeMap, gl)
+      // Asked for after the poll's, so it would have run by now.
+      await nextFrame()
+      expect(collects()).toBe(0)
+    })
+
+    it('logs a poll that throws once, stops it, and polls again for the next pending readout', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { ctl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      fake.reading = 'pending'
+      fake.reads = 5
+      fake.collectThrows = true
+      ctl.pickVolume(0, 0)
+      await until(() => collects() === 1, 'the first poll')
+      await nextFrame()
+      expect(collects()).toBe(1)
+      ctl.pickVolume(0, 0)
+      await until(() => collects() === 2, 'the next poll')
+      const said = warn.mock.calls.filter((c) => String(c[0]).includes("reads could not be landed"))
+      expect(said).toHaveLength(1)
+      warn.mockRestore()
+    })
+
+    it('keeps polling through a listener that throws', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { ctl } = await added()
+      ctl.setVolume(A)
+      await until(() => fake.log.includes('setVolume A'), 'the pass to be built')
+      const landed = vi.fn(() => {
+        throw new Error('the strip went away')
+      })
+      ctl.onVolumeReadsLanded(landed)
+      fake.reading = 'pending'
+      fake.reads = 2
+      ctl.pickVolume(0, 0)
+      await until(() => landed.mock.calls.length === 2, 'both batches to land')
+      expect(warn).toHaveBeenCalledWith('[EarthTileLayer] the volume readout could not read again:', expect.any(Error))
+      warn.mockRestore()
+    })
   })
 
   it('lifts the floor by the terrain set before and after the pass exists, and says when it cannot', async () => {

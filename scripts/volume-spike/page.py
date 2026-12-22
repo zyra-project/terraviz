@@ -176,6 +176,24 @@ def runs_for(layouts: dict) -> list[dict]:
     if 'native8k_g8' in layouts:
         runs.append({'label': f'In VR, with the stream: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1', 'xr': True})
         runs.append({'label': f'In VR, with the stream, half resolution: {RUN_NAMES["native8k_g8"]}', 'query': 'plan=native8k_g8&src=video&xr=1&xrscale=0.5', 'xr': True})
+    # Phase 4e-3 of the volume plan: what the readout's reads cost the
+    # playing stream, waiting for the GPU (sync) and not (pbo), each beside
+    # the same run without them; and two ways to copy the reads out that
+    # do not wait: one buffer a read instead of one a level (pack), and
+    # the copy in a task of its own after the frame (collect=task). Twice
+    # over, since one run of each did not separate the stream's own
+    # dropped frames from the reads'. A group of their own on the start
+    # page, not part of Run all.
+    modes = (('', 'no reads'), ('&readback=sync', 'reads that wait'), ('&readback=pbo', 'reads that do not wait'),
+             ('&readback=pbo&pack=1', 'reads that do not wait, one buffer a read'),
+             ('&readback=pbo&collect=task', 'reads that do not wait, copied out after the frame'))
+    for n in (1, 2):
+        for k in ('ctrl4k_g8', 'native8k_g8'):
+            if k not in layouts:
+                continue
+            for mode, says in modes:
+                query = f'plan={k}&src=video&steps=64&seconds=8{mode}&pass={n}'
+                runs.append({'label': f'Readout reads, {says}: {RUN_NAMES[k]} (pass {n})', 'query': query, 'readback': True})
     return runs
 
 
