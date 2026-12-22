@@ -92,9 +92,10 @@ export interface WaitForFrameOptions {
    */
   downloadHeld?: () => boolean
   /**
-   * With `mediaOpened` and `mediaArrived`: give up as `stuck` once the player has owed the
-   * next step for this long. `timeoutMs` then limits only the download:
-   * data that arrives in its last second still gets this long to show.
+   * With `mediaOpened` and `mediaArrived`: give up as `stuck` once the
+   * player has owed the next step for this long. `timeoutMs` then limits
+   * only the download: it counts from when the player opened, and data
+   * that arrives in its last second still gets this long to show.
    */
   stuckAfterMs?: number
   /**
@@ -260,18 +261,22 @@ export function waitForDecodableFrame(
       resolve()
     }
 
-    const stopDownloadClock = giveUpAfter(timeoutMs)
-    const stopOpeningClock = mediaOpened && stuckAfterMs !== undefined ? giveUpAfter(stuckAfterMs) : undefined
+    // One clock at a time, each for whoever owes the next step: the
+    // player to open, the download, then the player to show a frame.
+    let stopClock = giveUpAfter(opened ? timeoutMs : stuckAfterMs ?? timeoutMs)
+    const nextClock = (ms: number): void => {
+      stopClock()
+      stopClock = giveUpAfter(ms)
+    }
     void mediaOpened?.then(() => {
+      if (settled) return
       opened = true
-      stopOpeningClock?.()
+      if (!arrived) nextClock(timeoutMs)
     })
     void mediaArrived?.then(() => {
       if (settled) return
       arrived = true
-      if (stuckAfterMs === undefined) return
-      stopDownloadClock()
-      giveUpAfter(stuckAfterMs)
+      if (stuckAfterMs !== undefined) nextClock(stuckAfterMs)
     })
 
     video.addEventListener('canplay', onCanPlay)

@@ -238,6 +238,42 @@ describe('waitForDecodableFrame: slow or stuck', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  // Nothing can download before the player opens, so the time it took to
+  // open is not the connection's to answer for.
+  it('gives the download its whole time from when the player opened', async () => {
+    let open = (): void => {}
+    let arrive = (): void => {}
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(r => { open = r }), mediaArrived: new Promise(r => { arrive = r }),
+    })
+    await vi.advanceTimersByTimeAsync(7000)
+    open()
+    await vi.advanceTimersByTimeAsync(19000)
+    expect(run.error).toBeNull()
+    arrive()
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('stuck')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('calls that download slow when its whole time has gone', async () => {
+    let open = (): void => {}
+    const run = wait({
+      timeoutMs: 20000, stuckAfterMs: 8000,
+      mediaOpened: new Promise(r => { open = r }), mediaArrived: new Promise(() => {}),
+    })
+    await vi.advanceTimersByTimeAsync(7000)
+    open()
+    await vi.advanceTimersByTimeAsync(19999)
+    expect(run.error).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.error?.kind).toBe('slow')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('stops that clock when the player opens', async () => {
     const run = wait({
       timeoutMs: 20000, stuckAfterMs: 8000,
